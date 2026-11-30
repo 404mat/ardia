@@ -1,19 +1,7 @@
 import {
-  allEngines,
-  controllingExtensionEngine,
-  appUrlRoute,
-  engineById,
-  extensionEngineId,
-  fixupUrl,
-  makeCustomEngine,
-  resolveInput,
-  validateEngine,
-  type CustomSearchEngine,
-  type EngineInput,
-  type ExtensionSearchEngine,
-  type SearchEngine,
-  isProviderEntryList,
-  type ProviderEntry,
+  allEngines, controllingExtensionEngine, customEnginesFrom, appUrlRoute, engineById, extensionEngineId, fixupUrl, makeCustomEngine, resolveInput,
+  validateEngine, validSearchTemplate, isProviderEntryList,
+  type CustomSearchEngine, type EngineInput, type ExtensionSearchEngine, type SearchEngine, type ProviderEntry,
 } from "@ardia/core";
 import type { StateCreator } from "zustand";
 import { fromLegacyUrl } from "../../lib/legacy";
@@ -27,17 +15,18 @@ import type { SavedObject } from "../../lib/savedDocument";
 import type { JsonSchema } from "../../lib/jsonSchema";
 import { PROVIDERS_SCHEMA } from "../omnibox/providerSchema";
 import { COMMAND_BAR_START_SCHEMA, isCommandBarStart, type CommandBarStart } from "../omnibox/commandBarStart";
-import { noteAutoHideTabsChosen } from "../telemetry/autoHideTabsChoices";
+import { PRESS_MOTIONS } from "../../lib/pressMotion";
 import { READER_FONTS, READER_SIZE_NAMES } from "../reader/tokens";
-import { noteMinimalismToggled } from "../telemetry/minimalismCounts";
+import { noteSettingChoices } from "../telemetry/settingChoices";
+import { checkedSettingsPatch, settledPatch } from "./settingsPatch";
 
 export const DEFAULT_PROFILE_ID = "default";
 
 export type SettingSpec<T> = { default: T; valid: (value: unknown) => boolean; synced: boolean; schema: JsonSchema; values?: readonly T[] };
 
 const SYNCED = true;
-
-const isRecordOf = (v: unknown, item: (x: unknown) => boolean) => isFields(v) && Object.values(v).every(item);
+const isPlain = (v: unknown): v is Record<string, unknown> => isFields(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+const isRecordOf = (v: unknown, item: (x: unknown) => boolean) => isPlain(v) && Object.values(v).every(item);
 const isWidth = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v > 0;
 const hasStrings = (v: unknown, keys: readonly string[]) => isFields(v) && keys.every((k) => isString(v[k]));
 
@@ -54,11 +43,7 @@ const text = (d: string, synced = false): SettingSpec<string> => ({ default: d, 
 const width = (d: number): SettingSpec<number> => ({ default: d, valid: isWidth, synced: false, schema: WIDTH });
 const fraction = (d: number, synced = false): SettingSpec<number> => ({ default: d, valid: (v) => typeof v === "number" && v >= 0 && v <= 1, synced, schema: { type: "number", minimum: 0, maximum: 1 } });
 const oneOf = <const V extends readonly string[]>(values: V, d: V[number], synced = false): SettingSpec<V[number]> & { values: V } => ({
-  default: d,
-  values,
-  valid: (v) => values.includes(v as string),
-  synced,
-  schema: { type: "string", enum: values },
+  default: d, values, valid: (v) => values.includes(v as string), synced, schema: { type: "string", enum: values },
 });
 const shaped = <T,>(d: T, valid: (v: unknown) => boolean, schema: JsonSchema, synced = false): SettingSpec<T> => ({ default: d, valid, synced, schema });
 
@@ -72,8 +57,8 @@ export const SETTING_SPECS = {
   customSearchEngines: shaped<CustomSearchEngine[]>([], (v) => Array.isArray(v) && v.every((e) => hasStrings(e, ["id", "name", "keyword", "url"])), engineRecords(["id", "name", "keyword", "url"]), SYNCED),
   extensionSearchEngines: shaped<ExtensionSearchEngine[]>(
     [],
-    (v) => Array.isArray(v) && v.every((e) => hasStrings(e, ["profile", "extensionId", "name", "keyword", "url"])),
-    engineRecords(["profile", "extensionId", "name", "keyword", "url"]),
+    (v) => Array.isArray(v) && v.every((e) => hasStrings(e, ["profile", "extensionId", "extensionName", "name", "keyword", "url"]) && (e.suggestUrl === undefined || isString(e.suggestUrl)) && typeof e.isDefault === "boolean"),
+    { type: "array", items: { type: "object", properties: { ...Object.fromEntries(["profile", "extensionId", "extensionName", "name", "keyword", "url", "suggestUrl"].map((k) => [k, { type: "string" }])), isDefault: { type: "boolean" } }, required: ["profile", "extensionId", "extensionName", "name", "keyword", "url", "isDefault"] } },
   ),
   searchSuggestions: flag(true, SYNCED),
   commandBarHistory: flag(true, SYNCED),
@@ -81,19 +66,25 @@ export const SETTING_SPECS = {
   tabLayout: oneOf(["sidebar", "top"], "sidebar", SYNCED),
   sidebarSide: oneOf(["left", "right"], "left", SYNCED),
   autoHideTabs: flag(false, SYNCED),
-  hideToolbarWhileScrolling: flag(true, SYNCED),
+  hideToolbarWhileScrolling: flag(false, SYNCED),
   newTabPosition: oneOf(["top", "bottom", "nextToCurrent"], "bottom", SYNCED),
   newTabButtonPosition: oneOf(["top", "bottom"], "bottom", SYNCED),
+  tabStripMode: oneOf(["classic", "simple", "genius"], "simple", SYNCED),
+  showTabMenuButton: flag(true, SYNCED),
   appLinksFirst: flag(false, SYNCED),
   newTabOpens: oneOf(["page", "commandBar"], "page", SYNCED),
   newTabUrl: text("", SYNCED),
   warnBeforeClosingLastTab: flag(true, SYNCED),
-  keepTopAppsRunning: flag(false, SYNCED),
+  afterClosingTab: oneOf(["previouslyActive", "tabAbove", "tabBelow"], "previouslyActive", SYNCED),
+  tabSwitcherOrder: oneOf(["recent", "inOrder"], "recent", SYNCED), tabSwitcherView: oneOf(["thumbnails", "compactList", "none"], "thumbnails", SYNCED),
+  keepTopAppsRunning: flag(false, SYNCED), pinnedTabsReopenAtPinnedUrl: flag(true, SYNCED),
+  tabReorderHaptics: flag(true, SYNCED),
+  swipeBetweenTabs: flag(true, SYNCED),
   undoReopensClosedTab: flag(false, SYNCED),
   warnBeforeMovingTabsToProfile: flag(true, SYNCED),
   shareTabsAcrossWindows: flag(false),
   extendWebsiteColor: flag(true, SYNCED),
-  cmdClickCreatesTabGroup: flag(true, SYNCED),
+  cmdClickCreatesTabGroup: flag(false, SYNCED),
   optShiftClickOpensInGroup: flag(true, SYNCED),
   peekModifier: oneOf(["alt", "shift", "off"], "shift", SYNCED),
   peekLinksToOtherSites: flag(true, SYNCED),
@@ -112,8 +103,11 @@ export const SETTING_SPECS = {
   closedTopAppTiles: flag(true, SYNCED), topAppFolders: flag(true, SYNCED),
   unreadHiddenSites: shaped<string[]>([], isStringList, STRING_LIST, SYNCED),
   neverTranslateSites: shaped<Record<string, string[]>>({}, (v) => isRecordOf(v, isStringList), recordOf(STRING_LIST)),
+  developerModeSites: shaped<Record<string, boolean>>({}, (v) => isRecordOf(v, (on) => typeof on === "boolean"), recordOf({ type: "boolean" }), SYNCED),
   autoPictureInPicture: flag(true, SYNCED),
   playingNowAcrossProfiles: flag(false, SYNCED),
+  sidebarMediaControls: flag(true, SYNCED),
+  commandScrollZoom: flag(true, SYNCED),
   blockAutoplayEverywhere: flag(false, SYNCED),
   blockNotificationRequests: flag(false, SYNCED),
   videoUpscaling: flag(true, SYNCED),
@@ -129,6 +123,7 @@ export const SETTING_SPECS = {
   selectedTopApp: oneOf(["ring", "fill", "outline"], "ring", SYNCED),
   elementOutlines: flag(true, SYNCED),
   interfaceStyle: oneOf(["glass", "classic"], "glass", SYNCED),
+  windowButtons: oneOf(["native", "trafficLights", "hidden"], "native"),
   glassTintWithTheme: flag(false, SYNCED),
   glassTintAmount: fraction(0.8, SYNCED),
   fadeUnloadedTabs: flag(false, SYNCED),
@@ -137,18 +132,20 @@ export const SETTING_SPECS = {
   batterySaverWhen: oneOf(["lowBattery", "unplugged", "never"], "lowBattery"),
   unloadProfilesAfter: oneOf(["never", "5m", "15m", "1h", "2h"], "never"),
   memorySaver: flag(true),
-  memorySaverMode: oneOf(["moderate", "balanced", "maximum"], "balanced"),
+  busyTabWarnings: flag(true),
+  memorySaverMode: oneOf(["moderate", "balanced", "maximum"], "balanced"), sleepUnusedTabsAfter: oneOf(["never", "1h", "4h", "12h", "24h"], "never"),
   loadProfilesWhenOpened: flag(true),
   keepActiveSites: shaped<string[]>([], isStringList, STRING_LIST, SYNCED),
   extensionSidePanelWidth: width(360),
   showFullUrl: flag(false, SYNCED),
   allowJavaScriptFromAppleEvents: flag(false),
   cliControl: flag(false),
-  compactCliPill: flag(false, SYNCED),
+  showCliPill: flag(true, SYNCED), compactCliPill: flag(false, SYNCED),
   showBookmarks: flag(true, SYNCED),
   bookmarksBar: oneOf(["always", "newTab", "never"], "never", SYNCED),
   bookmarksImportDismissed: flag(false),
   appearance: oneOf(["auto", "light", "dark"], "auto", SYNCED),
+  pageScrollBars: oneOf(["system", "thin"], "system", SYNCED),
   addressBar: oneOf(["toolbar", "sidebar"], "toolbar", SYNCED),
   compactToolbar: flag(false, SYNCED),
   addressBarButtons: oneOf(["hover", "always"], "hover", SYNCED),
@@ -156,20 +153,33 @@ export const SETTING_SPECS = {
   borderlessMode: flag(false, SYNCED),
   tabCornerRadius: shaped<number | null>(null, validTabCorners, { type: ["integer", "null"], minimum: TAB_CORNERS.min, maximum: TAB_CORNERS.max }, SYNCED),
   minimalismMode: flag(false, SYNCED),
+  minimalismPinnedIcons: oneOf(["letters", "logos"], "letters", SYNCED),
   pageFrameZeroInFullScreen: flag(false, SYNCED),
   pageFrameZeroWhenTabsHidden: flag(false, SYNCED),
   commandBarPlacement: oneOf(["field", "centred", "centredOnClick"], "field", SYNCED),
   commandBarStart: shaped<CommandBarStart>({}, isCommandBarStart, COMMAND_BAR_START_SCHEMA),
+  pressMotion: oneOf(PRESS_MOTIONS, "still"),
+  folderStyle: oneOf(["profile", "neutral"], "profile"),
+  liveFolderIcon: oneOf(["folder", "service"], "folder"),
   spacesFollowAppearance: flag(true),
+  adaptTextToColor: flag(true, SYNCED),
   defaultProfileId: text(DEFAULT_PROFILE_ID),
   showProfileDots: flag(true, SYNCED),
-  profileSwitcherIcons: flag(false, SYNCED),
   shortcuts: shaped<Record<string, string[]>>({}, (v) => isRecordOf(v, isStringList), recordOf(STRING_LIST), SYNCED),
+  mouseShortcuts: shaped<Record<string, string[]>>({}, (v) => isRecordOf(v, isStringList), recordOf(STRING_LIST), SYNCED),
   openLinksInLittleArdia: flag(true),
-  littleArdiaSize: shaped<[number, number]>([900, 640], (v) => Array.isArray(v) && v.length === 2 && v.every(isWidth), { type: "array", prefixItems: [WIDTH, WIDTH], minItems: 2, maxItems: 2 }),
+  littleArdiaOpensNewTabLinks: flag(true, SYNCED),
+  littleArdiaShortcutFromAnyApp: flag(false),
+  littleArdiaSize: shaped<[number, number]>([900, 640], (v) => Array.isArray(v) && v.length === 2 && isWidth(v[0]) && isWidth(v[1]), { type: "array", prefixItems: [WIDTH, WIDTH], minItems: 2, maxItems: 2 }),
+  engineMode: oneOf(["automatic", "chromium", "webkit"], "automatic"),
   pageEngine: oneOf(["chromium", "webkit"], "chromium"),
   websiteEngines: shaped<Record<string, "chromium" | "webkit">>({}, (v) => isRecordOf(v, (e) => e === "chromium" || e === "webkit"), recordOf({ type: "string", enum: ["chromium", "webkit"] })),
   protectedVideoInWebKit: flag(true),
+  offerWebKitForProtectedVideo: flag(true),
+  engineSwitchKeepsPage: flag(true),
+  engineSwitchAsksAboutUnsavedWork: flag(true),
+  engineSwitchCarriesSiteData: flag(true),
+  webKitFraudWarnings: flag(false),
   launchActions: shaped<string[]>([], (v) => isStringList(v) && v.length <= 20, { type: "array", items: { type: "string" }, maxItems: 20 }),
   omniboxProviders: shaped<ProviderEntry[]>([], isProviderEntryList, PROVIDERS_SCHEMA),
   readerTextSize: oneOf(READER_SIZE_NAMES, "medium", SYNCED),
@@ -181,8 +191,8 @@ export type SettingKey = keyof Specs;
 export const SETTING_KEYS = Object.keys(SETTING_SPECS) as SettingKey[];
 
 export type Settings = { -readonly [K in SettingKey]: Specs[K]["default"] };
-export type SettingsMeta = { chosen: string[]; inferred: string[] };
-export const NO_SETTINGS_META: SettingsMeta = { chosen: [], inferred: [] };
+export type SettingsMeta = { chosen: string[]; inferred: string[]; chosenAt?: Record<string, number> };
+const NO_SETTINGS_META: SettingsMeta = { chosen: [], inferred: [] };
 
 export type BatterySaverWhen = Settings["batterySaverWhen"];
 export type PeekModifier = Settings["peekModifier"];
@@ -192,7 +202,7 @@ export type SplitLinkModifier = Settings["splitLinkModifier"];
 export const splitLinkModifierOf = (settings: Pick<Settings, "peekModifier" | "splitLinkModifier">): SplitLinkModifier =>
   settings.splitLinkModifier === "alt" && settings.peekModifier === "alt" ? "altShift" : settings.splitLinkModifier;
 
-export function withLinkKeysApart(settings: Settings, patch: Partial<Settings>): Partial<Settings> {
+function withLinkKeysApart(settings: Settings, patch: Partial<Settings>): Partial<Settings> {
   if ((patch.peekModifier ?? settings.peekModifier) !== "alt" || (patch.splitLinkModifier ?? settings.splitLinkModifier) !== "alt") return patch;
   return "splitLinkModifier" in patch && !("peekModifier" in patch) ? { ...patch, peekModifier: "shift" } : { ...patch, splitLinkModifier: "altShift" };
 }
@@ -205,20 +215,20 @@ export function parseSettings(raw: unknown): Settings {
   const saved = isFields(raw) ? raw : {};
   const value = (key: SettingKey) => (SETTING_SPECS[key].valid(saved[key]) ? saved[key] : SETTING_SPECS[key].default);
   const settings = Object.fromEntries(SETTING_KEYS.map((key) => [key, value(key)])) as Settings;
+  settings.customSearchEngines = customEnginesFrom(settings.customSearchEngines);
+  if (saved.hideBookmarksBarImport === true) settings.bookmarksImportDismissed = true;
   return { ...settings, ...withLinkKeysApart(settings, {}) };
 }
 
 export function parseSettingsMeta(raw: unknown): SettingsMeta {
   const meta = isFields(raw) ? raw : {};
-  return { chosen: isStringList(meta.chosen) ? meta.chosen : [], inferred: isStringList(meta.inferred) ? meta.inferred : [] };
+  const chosenAt = isFields(meta.chosenAt) ? Object.fromEntries(Object.entries(meta.chosenAt).filter((entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1]))) : {};
+  return { chosen: isStringList(meta.chosen) ? meta.chosen : [], inferred: isStringList(meta.inferred) ? meta.inferred : [], ...(Object.keys(chosenAt).length ? { chosenAt } : {}) };
 }
 
 export const validSettingValue = (key: SettingKey, value: unknown) => SETTING_SPECS[key].valid(value);
 
-const engineCache = new WeakMap<
-  CustomSearchEngine[],
-  { legacyUrl: string; extension: ExtensionSearchEngine[]; engines: SearchEngine[] }
->();
+const engineCache = new WeakMap<CustomSearchEngine[], { legacyUrl: string; extension: ExtensionSearchEngine[]; engines: SearchEngine[] }>();
 
 export function searchEngines(settings: Settings): SearchEngine[] {
   const custom = settings.customSearchEngines;
@@ -226,7 +236,7 @@ export function searchEngines(settings: Settings): SearchEngine[] {
   const cached = engineCache.get(custom);
   if (cached && cached.legacyUrl === settings.customSearchUrl && cached.extension === extension) return cached.engines;
   const engines = allEngines(custom, extension);
-  if (settings.customSearchUrl.includes("%s")) {
+  if (validSearchTemplate(settings.customSearchUrl)) {
     const at = engines.findIndex((e) => e.extension);
     engines.splice(at < 0 ? engines.length : at, 0, { id: "custom", name: "Custom", keyword: "custom", url: settings.customSearchUrl, custom: true });
   }
@@ -247,7 +257,10 @@ export function searchUrlPrefix(settings: Settings): string {
   return defaultSearchEngine(settings).url;
 }
 
-export const resolveTyped = (settings: Settings, input: string): string => resolveInput(fromLegacyUrl(input.trim()), searchUrlPrefix(settings));
+export const resolveTyped = (settings: Settings, input: string): string => {
+  const typed = fromLegacyUrl(input.trim());
+  return /^(?:view-source:)?chrome:\/\/settings(?:[/?#]|$)/i.test(typed) ? typed : resolveInput(typed, searchUrlPrefix(settings));
+};
 
 export function customNewTabUrl(settings: Pick<Settings, "newTabOpens" | "minimalismMode" | "newTabUrl">): string | undefined {
   if (newTabOpensOf(settings) !== "page") return undefined;
@@ -255,29 +268,28 @@ export function customNewTabUrl(settings: Pick<Settings, "newTabOpens" | "minima
   return url && opensAsNewTab(url) ? url : undefined;
 }
 
-const opensAsNewTab = (url: string) => /^https?:\/\/[^/?#]/i.test(url) || url === "about:blank" || appUrlRoute(url)?.kind === "page";
+const opensAsNewTab = (url: string) => /^https?:\/\/[^/?#]/i.test(url) || url === "about:blank" || /^chrome-extension:\/\/[a-p]{32}(?:[/?#]|$)/.test(url) || appUrlRoute(url)?.kind === "page";
 
 function validateCustomEngine(settings: Settings, input: EngineInput, ignoreId?: string): string | null {
   return validateEngine(input, searchEngines(settings), ignoreId);
 }
 
-function withPageFrameDependencies(settings: Settings, patch: Partial<Settings>): Partial<Settings> {
-  const next = { ...settings, ...patch };
-  if (next.pageFrameZeroInFullScreen && !next.pageFrameZeroWhenTabsHidden && !("pageFrameZeroWhenTabsHidden" in patch)) {
-    return { ...patch, pageFrameZeroWhenTabsHidden: true };
-  }
-  return patch;
+export function writableSettingsPatch(raw: Partial<Settings>): { patch: Partial<Settings>; rejected: string[] } {
+  const { patch, rejected } = checkedSettingsPatch(raw, SETTING_SPECS);
+  return { patch: "customSearchEngines" in patch ? { ...patch, customSearchEngines: customEnginesFrom(patch.customSearchEngines) } : patch, rejected };
 }
 
-export function choose(s: Pick<BrowserState, "settings" | "settingsMeta">, patch: Partial<Settings>): Pick<BrowserState, "settings" | "settingsMeta"> {
+export const settingsWith = (settings: Settings, patch: Partial<Settings>): Settings => ({ ...settings, ...writableSettingsPatch(patch).patch });
+
+export function choose(s: Pick<BrowserState, "settings" | "settingsMeta">, patch: Partial<Settings>, { inferring = false } = {}): Pick<BrowserState, "settings" | "settingsMeta"> {
   const { chosen, inferred } = s.settingsMeta;
-  if (patch.autoHideTabs !== undefined && patch.autoHideTabs !== s.settings.autoHideTabs) noteAutoHideTabsChosen();
-  if (patch.minimalismMode !== undefined && patch.minimalismMode !== s.settings.minimalismMode) noteMinimalismToggled(patch.minimalismMode);
-  patch = withPageFrameDependencies(s.settings, patch);
+  patch = settledPatch(s.settings, patch, SETTING_SPECS);
+  noteSettingChoices(s.settings, patch, inferring);
   const next = { ...s.settings, ...patch };
   const added = Object.keys(patch).filter((k) => !chosen.includes(k));
-  const left = inferred.filter((k) => !(k in patch));
-  const settingsMeta = added.length || left.length !== inferred.length ? { chosen: added.length ? [...chosen, ...added] : chosen, inferred: left } : s.settingsMeta;
+  const left = inferring ? [...new Set([...inferred, ...Object.keys(patch)])] : inferred.filter((k) => !(k in patch));
+  const chosenAt = inferring ? s.settingsMeta.chosenAt : { ...s.settingsMeta.chosenAt, ...Object.fromEntries(Object.keys(patch).map((key) => [key, Date.now()])) };
+  const settingsMeta = { chosen: added.length ? [...chosen, ...added] : chosen, inferred: left, ...(chosenAt ? { chosenAt } : {}) };
   return { settings: next, settingsMeta };
 }
 
@@ -334,7 +346,7 @@ function windowsFollowingAutoHideTabs(s: Pick<BrowserState, "settings" | "window
 export type SettingsSlice = {
   settings: Settings;
   settingsMeta: SettingsMeta;
-  updateSettings(patch: Partial<Settings>, options?: { fromSync?: boolean }): void;
+  updateSettings(patch: Partial<Settings>, options?: { fromSync?: boolean; inferred?: boolean }): void;
   setSearchEngine(id: string): void;
   addCustomEngine(input: EngineInput): { id: string } | { error: string };
   updateCustomEngine(id: string, input: EngineInput): string | null;
@@ -347,11 +359,12 @@ const newEngineId = () => `engine-${Date.now().toString(36)}-${(++engineCounter)
 export const createSettingsSlice: StateCreator<BrowserState, [], [], SettingsSlice> = (set, get) => ({
   settings: DEFAULT_SETTINGS,
   settingsMeta: NO_SETTINGS_META,
-  updateSettings(patch, { fromSync = false } = {}) {
+  updateSettings(raw, { fromSync = false, inferred = false } = {}) {
+    const { patch } = writableSettingsPatch(raw);
     set((s) => {
       const windows = windowsFollowingAutoHideTabs(s, patch);
-      if (fromSync) return { settings: { ...s.settings, ...withPageFrameDependencies(s.settings, patch) }, ...windows };
-      return { ...choose(s, withLinkKeysApart(s.settings, patch)), ...windows };
+      if (fromSync) return { settings: { ...s.settings, ...settledPatch(s.settings, patch, SETTING_SPECS) }, ...windows };
+      return { ...choose(s, withLinkKeysApart(s.settings, patch), { inferring: inferred }), ...windows };
     });
   },
 

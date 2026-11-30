@@ -38,6 +38,8 @@ class SnapshotOptionsRecord : Record {
     @Field val quality: Int? = null
 
     @Field val coveredInsets: List<Double>? = null
+
+    @Field val windowCopy: Boolean? = null
 }
 
 class RequestAnswerRecord : Record {
@@ -80,8 +82,16 @@ class PageViewModule : Module() {
         }
 
         OnActivityEntersForeground {
-            appContext.currentActivity?.let(PhonePages::attach)
-            android.os.Handler(android.os.Looper.getMainLooper()).post { PhonePages.permissionAsks.pump() }
+            val activity = appContext.currentActivity
+            val main = android.os.Handler(android.os.Looper.getMainLooper())
+            ForegroundAttach.dispatch(android.os.Looper.myLooper() == android.os.Looper.getMainLooper(), main::post) {
+                if (activity != null && ForegroundAttach.stillHost(activity, appContext.currentActivity)) PhonePages.attach(activity)
+            }
+            main.post { PhonePages.permissionAsks.pump() }
+        }
+
+        OnActivityEntersBackground {
+            PhonePages.leftForeground()
         }
 
         OnActivityDestroys {
@@ -181,12 +191,31 @@ class PageViewModule : Module() {
 
         AsyncFunction("setDesktopSite") { pageId: String, enabled: Boolean -> PhonePages.require(pageId).setDesktopSite(enabled) }.runOnQueue(Queues.MAIN)
 
-        AsyncFunction("download") { pageId: String, url: String -> PhonePages.require(pageId).download(url) }.runOnQueue(Queues.MAIN)
+        AsyncFunction("download") { pageId: String, url: String, fileName: String? -> PhonePages.require(pageId).download(url, fileName) }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("print") { pageId: String ->
             val activity = PhonePages.hostActivity() ?: return@AsyncFunction false
             val page = PhonePages.page(pageId) ?: throw CodedException("ERR_NO_PAGE", "No page is open with id $pageId", null)
             PagePrinting.print(activity, page).also { shown -> if (PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB print ${if (shown) "sheet shown" else "refused"} for page $pageId") }
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("summarizePage") { pageId: String -> PhonePages.summarize(pageId) }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("dismissPageSummaries") { -> PhonePages.dismissSummaries() }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("pageSummariesEnabled") { -> PageSummaryChoice.isEnabled(context) }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("setPageSummariesEnabled") { enabled: Boolean ->
+            PageSummaryChoice.enable(context, enabled)
+            if (!enabled) PhonePages.dismissSummaries()
+            PageSummaryChoice.isEnabled(context)
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("pageSummaryProvider") { -> PageSummaryChoice.stored(context).raw }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("setPageSummaryProvider") { provider: String ->
+            PageSummaryChoice.choose(context, PageSummaryProvider.of(provider))
+            PageSummaryChoice.stored(context).raw
         }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("translation") { -> PhonePages.translation(context).state() }.runOnQueue(Queues.MAIN)
@@ -209,7 +238,7 @@ class PageViewModule : Module() {
         AsyncFunction("snapshot") Coroutine { pageId: String, options: SnapshotOptionsRecord ->
             withContext(Dispatchers.Main) {
                 val covered = options.coveredInsets?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
-                PhonePages.snapshot(pageId, options.maxWidth ?: com.ardia.browser.Page.SNAPSHOT_WIDTH, options.quality ?: SNAPSHOT_QUALITY, covered)
+                PhonePages.snapshot(pageId, options.maxWidth ?: com.ardia.browser.Page.SNAPSHOT_WIDTH, options.quality ?: SNAPSHOT_QUALITY, covered, options.windowCopy ?: true)
             }
         }
 
@@ -234,6 +263,8 @@ class PageViewModule : Module() {
         AsyncFunction("discardBackgroundPages") { keeping: String? -> PhonePages.discardBackgroundPages(keeping) }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("livePageIds") { -> PhonePages.livePageIds() }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("setShownPage") { pageId: String? -> PhonePages.setShownPage(pageId) }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("saveState") { pageId: String -> PhonePages.saveState(pageId) }.runOnQueue(Queues.MAIN)
 
@@ -301,6 +332,14 @@ class PageViewModule : Module() {
             )
         }.runOnQueue(Queues.MAIN)
 
+        AsyncFunction("setPageScheme") { scheme: String? ->
+            if (scheme != null && scheme != PhoneSitePreferences.PAGE_LIGHT && scheme != PhoneSitePreferences.PAGE_DARK) throw PagePayloads.badArgs("Unknown page scheme $scheme")
+            val engine = PhonePages.engine(context)
+            PhonePages.sitePreferences.pageScheme = scheme
+            engine.pageNight = PhonePages.sitePreferences.pageNight
+            engine.pageIsNight
+        }.runOnQueue(Queues.MAIN)
+
         AsyncFunction("setNightShade") { mode: String?, host: String?, isPrivate: Boolean? ->
             val engine = PhonePages.engine(context)
             val parsed = mode?.let { PhoneSitePreferences.mode(it) ?: throw PagePayloads.badArgs("Unknown Night Shade mode $it") }
@@ -309,6 +348,12 @@ class PageViewModule : Module() {
             } else {
                 PhonePages.sitePreferences.setSiteNightShade(host, isPrivate == true, parsed)
             }
+            engine.refreshSitePreferences()
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("forgetNightShadeVerdicts") { since: Double? ->
+            val engine = PhonePages.engine(context)
+            PhonePages.sitePreferences.forgetNightShadeVerdicts(since?.toLong())
             engine.refreshSitePreferences()
         }.runOnQueue(Queues.MAIN)
 
@@ -379,6 +424,10 @@ class PageViewModule : Module() {
                 view.toneInsets = insets?.takeIf { it.size == 2 }?.let { it[0] to it[1] } ?: (0.0 to 0.0)
             }
 
+            Prop("bottomInsetTransitionMs") { view: PageView, millis: Int? -> view.bottomInsetTransitionMs = (millis ?: 0).coerceIn(0, 300) }
+
+            Prop("summaryBottomInset") { view: PageView, inset: Double? -> view.summaryBottomInset = (inset ?: 0.0).coerceAtLeast(0.0) }
+
             Prop("obscuredInsets") { view: PageView, insets: List<Double>? ->
                 view.obscuredInsets = insets?.takeIf { it.size == 2 }?.let { it[0].coerceAtLeast(0.0) to it[1].coerceAtLeast(0.0) } ?: (0.0 to 0.0)
             }
@@ -388,7 +437,10 @@ class PageViewModule : Module() {
                 view.obscuredColours = (pair?.get(0)?.toLong()?.toInt()) to (pair?.get(1)?.toLong()?.toInt())
             }
 
-            OnViewDidUpdateProps { view -> view.bind() }
+            OnViewDidUpdateProps { view ->
+                view.updateObscuredInsets()
+                view.bind()
+            }
 
             OnViewDestroys { view -> view.unbind() }
 

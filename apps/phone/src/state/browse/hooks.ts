@@ -13,6 +13,8 @@ export const useNavigation = <T>(id: string | null, select: (navigation: PageSta
 
 export const usePageTone = (id: string | null): PageTone | null => usePages((s) => (id ? shownPageTone(s, id) : null));
 
+export const usePageTopTone = (id: string | null, stored: string | null): string | null => usePages((s) => (id ? (shownPageTone(s, id)?.top ?? stored) : null));
+
 export const useFrozenOrder = () => useBrowse((s) => s.frozenOrder);
 
 export const useOpeningTab = () => useBrowse((s) => s.opening);
@@ -20,6 +22,12 @@ export const useOpeningTab = () => useBrowse((s) => s.opening);
 export const usePageVeiled = (id: string) => useBrowse((s) => s.veiled === id);
 
 export const usePageCovered = (id: string) => useBrowse((s) => s.covered === id);
+
+export const usePageArriving = (id: string) => useBrowse((s) => s.arriving === id);
+
+export const useArrivalCover = () => useBrowse((s) => s.arrivalCover);
+
+export const useOpeningCover = () => useBrowse((s) => s.openingCover);
 
 export const useLeavingTab = () => useBrowse((s) => s.leaving);
 

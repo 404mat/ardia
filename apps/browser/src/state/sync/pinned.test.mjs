@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 const { useBrowser } = await import("../browser/store.ts");
 const folders = await import("../pins/tileFolders.ts");
-const { Clock, emptyScope, syncScope } = await import("@ardia/sync");
+const { Clock, emptyScope, startRebase, syncScope } = await import("@ardia/sync");
+const { useEditClock } = await import("./editClock.ts");
 const pinnedArea = await import("./pinned.ts");
 const previous = await import("./fixtures/pinned-v0.2.40.ts");
 
@@ -29,16 +30,17 @@ class Folder {
 }
 
 class Device {
-  constructor(id, folder, adapters = () => pinnedArea.pinnedAreaAdapters("default")) {
+  constructor(id, folder, adapters = () => pinnedArea.pinnedAreaAdapters("default"), now = Date.now) {
     this.id = id;
     this.folder = folder;
     this.adapters = adapters;
     S().hydrate({});
     this.browser = S();
     this.scope = emptyScope();
-    this.clock = new Clock(id);
+    this.clock = new Clock(id, null, now);
   }
   with(fn) {
+    useEditClock(this.clock);
     useBrowser.setState(this.browser, true);
     try {
       return fn();
@@ -47,6 +49,7 @@ class Device {
     }
   }
   async sync() {
+    useEditClock(this.clock);
     useBrowser.setState(this.browser, true);
     try {
       const adapters = this.adapters();
@@ -83,10 +86,10 @@ function seed(device) {
   });
 }
 
-test("the pinned area syncs tile folders, then rows, the row order, pinned groups' None colour and pinned group tabs' homes, then the pins themselves", () => {
+test("the pinned area syncs tile folders, then rows, the row order, pinned groups' None colour and pinned group tabs' homes, then the pins themselves, then the tiles' letters", () => {
   assert.deepEqual(
     pinnedArea.pinnedAreaAdapters("default").map((a) => a.prefix),
-    ["tilefold:", "pinrow:", "pord:g:", "pgc:", "pgh:", "pin"],
+    ["tilefold:", "pinrow:", "pord:g:", "pgc:", "pgh:", "pin", "plet:"],
   );
 });
 
@@ -280,4 +283,279 @@ test("a None group's copy in a second window stays None through a rename from an
   await syncAll([b, a]);
   assert.deepEqual(copies().map((x) => [x.name, x.color]), [["Read later", "none"], ["Read later", "none"]], "both copies keep None");
   assert.equal(pinnedGroupOf(a, "Read later")?.color, "none", "and None isn't deleted for everyone");
+});
+
+test("a tile's custom letters reach the other Mac with the pin, change there, clear there, and an older Mac keeps them unapplied", async () => {
+  const folder = new Folder();
+  const a = new Device("devA", folder);
+  const b = new Device("devB", folder);
+  const old = new Device("devOld", folder, previousVersion);
+  seed(a);
+  b.with(() => S().createWindow({ url: "https://b-home.example/" }));
+  old.with(() => S().createWindow({ url: "https://old-home.example/" }));
+  const letters = (device, h) => device.with(() => S().tabs[tabOf(h)]?.tileLetters);
+  a.with(() => S().updateTab(tabOf("mail"), { tileLetters: "MA" }));
+  await syncAll([a, b, old]);
+  assert.equal(letters(b, "mail"), "MA", "the letters come with the new pin");
+  assert.equal(letters(b, "cal"), undefined);
+  const key = a.with(() => `plet:${S().tabs[tabOf("mail")].pinKey ?? tabOf("mail")}`);
+  assert.ok(old.scope.unapplied.includes(key), "the previous version keeps the record unapplied");
+  b.with(() => S().updateTab(tabOf("mail"), { tileLetters: "GM" }));
+  await syncAll([b, a]);
+  assert.equal(letters(a, "mail"), "GM");
+  a.with(() => S().updateTab(tabOf("mail"), { tileLetters: undefined }));
+  await syncAll([a, b]);
+  assert.equal(letters(b, "mail"), undefined, "clearing them clears them everywhere");
+});
+
+test("a tile's letters stay synced while it is a pinned row, so moving it back to Top Apps on another Mac brings them back", async () => {
+  const folder = new Folder();
+  const a = new Device("devA", folder);
+  const b = new Device("devB", folder);
+  seed(a);
+  b.with(() => S().createWindow({ url: "https://b-home.example/" }));
+  a.with(() => S().updateTab(tabOf("mail"), { tileLetters: "MA" }));
+  await syncAll([a, b]);
+  a.with(() => S().pinTabs([tabOf("mail")], true, true));
+  await syncAll([a, b]);
+  assert.equal(b.with(() => S().tabs[tabOf("mail")]?.pin?.as), "row", "the move reached B");
+  assert.equal(b.with(() => S().tabs[tabOf("mail")]?.tileLetters), "MA", "B keeps the letters on the row");
+  const key = a.with(() => `plet:${S().tabs[tabOf("mail")].pinKey ?? tabOf("mail")}`);
+  assert.equal(a.scope.records[key]?.v, "MA", "the record is still there");
+  b.with(() => S().pinTabs([tabOf("mail")], true, false));
+  await syncAll([b, a]);
+  assert.equal(a.with(() => S().tabs[tabOf("mail")]?.pin?.as), "tile");
+  assert.equal(a.with(() => S().tabs[tabOf("mail")]?.tileLetters), "MA", "back in Top Apps with its letters");
+});
+
+class HoldingFolder extends Folder {
+  held = new Set();
+  transport() {
+    const inner = super.transport();
+    return {
+      ...inner,
+      read: async (scope, known) => {
+        const result = await inner.read(scope, known);
+        return { ...result, files: result.files.filter((f) => !this.held.has(f.id)), present: result.present.filter((id) => !this.held.has(id)) };
+      },
+    };
+  }
+}
+
+test("letters that arrive before their pin wait for it, and never come back empty on either Mac", async () => {
+  const folder = new HoldingFolder();
+  const a = new Device("devA", folder);
+  const b = new Device("devB", folder);
+  seed(a);
+  b.with(() => S().createWindow({ url: "https://b-home.example/" }));
+  await a.sync();
+  const pinsFile = [...folder.files.keys()].at(-1);
+  a.with(() => S().updateTab(tabOf("mail"), { tileLetters: "MA" }));
+  await a.sync();
+  folder.held.add(pinsFile);
+  await b.sync();
+  await b.sync();
+  assert.equal(b.with(() => tabOf("mail")), undefined, "B has the letters' record but not the pin yet");
+  folder.held.clear();
+  await syncAll([b, a, b, a]);
+  assert.equal(b.with(() => S().tabs[tabOf("mail")]?.tileLetters), "MA", "the waiting letters land on the pin");
+  assert.equal(a.with(() => S().tabs[tabOf("mail")]?.tileLetters), "MA", "and A keeps them");
+});
+
+test("unpinning a tile with letters removes its letters' record on both Macs", async () => {
+  const folder = new Folder();
+  const a = new Device("devA", folder);
+  const b = new Device("devB", folder);
+  seed(a);
+  b.with(() => S().createWindow({ url: "https://b-home.example/" }));
+  a.with(() => S().updateTab(tabOf("mail"), { tileLetters: "MA" }));
+  await syncAll([a, b]);
+  const key = a.with(() => `plet:${S().tabs[tabOf("mail")].pinKey ?? tabOf("mail")}`);
+  assert.equal(b.scope.records[key]?.v, "MA");
+  a.with(() => S().togglePin(tabOf("mail")));
+  await syncAll([a, b, a]);
+  assert.equal(a.scope.records[key]?.v, null, "A tombstones the letters with the pin");
+  assert.equal(b.scope.records[key]?.v, null, "and so does B");
+});
+
+test("a Mac that syncs before it has a window keeps the letters waiting for their pins, and opening a window clears them nowhere", async () => {
+  const folder = new Folder();
+  const a = new Device("devA", folder);
+  const b = new Device("devB", folder);
+  seed(a);
+  a.with(() => S().updateTab(tabOf("mail"), { tileLetters: "MA" }));
+  await a.sync();
+  await b.sync();
+  await b.sync();
+  assert.equal(b.with(() => tabOf("mail")), undefined, "no window, so no pin yet on B");
+  b.with(() => S().createWindow({ url: "https://b-home.example/" }));
+  await syncAll([b, a, b, a]);
+  assert.equal(b.with(() => S().tabs[tabOf("mail")]?.tileLetters), "MA", "the letters land with the pin");
+  assert.equal(a.with(() => S().tabs[tabOf("mail")]?.tileLetters), "MA", "and A keeps them");
+  const key = a.with(() => `plet:${S().tabs[tabOf("mail")].pinKey ?? tabOf("mail")}`);
+  assert.equal(a.scope.records[key]?.v, "MA");
+});
+
+test("a tile's letters survive a stay in a pinned group, even for a Mac that joins meanwhile, and come back with it to Top Apps", async () => {
+  const folder = new Folder();
+  const a = new Device("devA", folder);
+  const b = new Device("devB", folder);
+  seed(a);
+  b.with(() => S().createWindow({ url: "https://b-home.example/" }));
+  a.with(() => S().updateTab(tabOf("mail"), { tileLetters: "MA" }));
+  await syncAll([a, b]);
+  const key = a.with(() => S().tabs[tabOf("mail")].pinKey ?? tabOf("mail"));
+  a.with(() => {
+    const groupId = S().groupTabs([tabOf("row")], { pinned: true, name: "Reading" });
+    S().placeTabs([tabOf("mail")], { pinned: false, groupId });
+  });
+  await syncAll([a, b]);
+  assert.ok(memberOf(a, key), "mail is in A's pinned group");
+  assert.equal(a.scope.records[`plet:${key}`]?.v, "MA", "the record stays while it's grouped");
+  const c = new Device("devC", folder);
+  c.with(() => S().createWindow({ url: "https://c-home.example/" }));
+  await syncAll([c, a, b, c]);
+  assert.equal(memberOf(c, key)?.tileLetters, "MA", "the Mac that joined gets the letters on the grouped tab");
+  const grouped = a.with(() => memberOf(a, key).id);
+  a.with(() => S().pinTabs([grouped], true, false));
+  await syncAll([a, b, c, a, b, c]);
+  for (const [name, device] of [["A", a], ["B", b], ["C", c]]) {
+    const tab = device.with(() => Object.values(S().tabs).find((t) => (t.pinKey ?? t.id) === key && t.pin?.as === "tile"));
+    assert.equal(tab?.tileLetters, "MA", `${name} has the tile back with its letters`);
+  }
+});
+
+test("with Reopen closed pinned tabs at their pinned URL off, another Mac's edit to an unrelated pin keeps a closed pin's last page", async () => {
+  const folder = new Folder();
+  const a = new Device("devA", folder);
+  const b = new Device("devB", folder);
+  seed(a);
+  b.with(() => S().createWindow({ url: "https://b-home.example/" }));
+  await syncAll([a, b]);
+  const away = "https://mail.example/inbox/42";
+  b.with(() => {
+    S().updateSettings({ pinnedTabsReopenAtPinnedUrl: false });
+    const mail = tabOf("mail");
+    S().activate(mail);
+    S().updateTab(mail, { url: away, title: "Message" });
+    S().closeTab(mail);
+    assert.equal(S().tabs[mail].url, away);
+    assert.equal(S().tabs[mail].page.kind, "asleep");
+  });
+  a.with(() => S().updateTab(tabOf("row"), { customTitle: "Renamed" }));
+  await syncAll([a, b]);
+  b.with(() => {
+    assert.equal(S().tabs[tabOf("row")].customTitle, "Renamed", "the edit arrived");
+    assert.equal(S().tabs[tabOf("mail")].url, away, "and the closed pin kept its last page");
+  });
+  b.with(() => S().updateSettings({ pinnedTabsReopenAtPinnedUrl: true }));
+  a.with(() => S().updateTab(tabOf("row"), { customTitle: "Renamed again" }));
+  await syncAll([a, b]);
+  b.with(() => assert.equal(S().tabs[tabOf("mail")].url, "https://mail.example/", "on again, the next edit sends it home"));
+});
+
+test("a hash-only pinned URL edit synced from another Mac moves a sleeping pin to the new route and drops the history it would have restored", async () => {
+  const folder = new Folder();
+  const a = new Device("devA", folder);
+  const b = new Device("devB", folder);
+  seed(a);
+  b.with(() => S().createWindow({ url: "https://b-home.example/" }));
+  await syncAll([a, b]);
+  const route = "https://mail.example/#/inbox";
+  b.with(() => {
+    const mail = tabOf("mail");
+    S().updateTab(mail, { page: { kind: "asleep", wake: `restore:${mail}` } });
+  });
+  a.with(() => S().setPinnedUrl(tabOf("mail"), route));
+  await syncAll([a, b]);
+  b.with(() => {
+    const mail = S().tabs[tabOf("mail")];
+    assert.equal(mail.pinnedUrl, route);
+    assert.equal(mail.url, route);
+    assert.equal(mail.page.kind, "asleep");
+    assert.equal(mail.page.wake, undefined, "the old entry isn't restored over the new route");
+  });
+});
+
+test("a synced pinned URL edit that only drops a trailing slash still drops the sleeping pin's old history", async () => {
+  const folder = new Folder();
+  const a = new Device("devA", folder);
+  const b = new Device("devB", folder);
+  seed(a);
+  b.with(() => S().createWindow({ url: "https://b-home.example/" }));
+  a.with(() => S().setPinnedUrl(tabOf("mail"), "https://mail.example/section/"));
+  await syncAll([a, b]);
+  b.with(() => {
+    const mail = tabOf("mail");
+    assert.equal(S().tabs[mail].url, "https://mail.example/section/");
+    S().updateTab(mail, { page: { kind: "asleep", wake: `restore:${mail}` } });
+  });
+  a.with(() => S().setPinnedUrl(tabOf("mail"), "https://mail.example/section"));
+  await syncAll([a, b]);
+  b.with(() => {
+    const mail = S().tabs[tabOf("mail")];
+    assert.equal(mail.url, "https://mail.example/section");
+    assert.equal(mail.page.wake, undefined);
+  });
+});
+
+test("a rebase gives a pinned group tab the synced home back over the older one a restored session holds", async () => {
+  const folder = new Folder();
+  const sessionBacked = () => pinnedArea.pinnedAreaAdapters("default").map((adapter) => ({ ...adapter, sessionBacked: true }));
+  const a = new Device("devA", folder, sessionBacked);
+  const b = new Device("devB", folder, sessionBacked);
+  const m = seedGroup(a);
+  b.with(() => S().createWindow({ url: "https://b-home.example/" }));
+  await syncAll([a, b]);
+  assert.equal(memberOf(b, m)?.pinnedUrl, "https://start.example/");
+  const older = b.browser;
+  a.with(() => S().setPinnedUrl(m));
+  await syncAll([a, b]);
+  assert.equal(memberOf(b, m)?.pinnedUrl, "https://later.example/");
+
+  b.browser = older;
+  startRebase(b.scope);
+  await syncAll([b, a]);
+  assert.equal(memberOf(b, m)?.pinnedUrl, "https://later.example/", "the restored session takes the synced home");
+  assert.equal(memberOf(a, m)?.pinnedUrl, "https://later.example/", "and the older home never goes out");
+  await syncAll([b, a]);
+  assert.equal(memberOf(a, m)?.pinnedUrl, "https://later.example/", "not on the cycles after the rebase either");
+});
+
+test("a rebase keeps a tile turned into a row here and not sent yet, since its choice is newer than the synced tile", async () => {
+  const folder = new Folder();
+  const sessionBacked = () => pinnedArea.pinnedAreaAdapters("default").map((adapter) => ({ ...adapter, sessionBacked: true }));
+  const a = new Device("devA", folder, sessionBacked);
+  const b = new Device("devB", folder, sessionBacked);
+  seed(a);
+  b.with(() => S().createWindow({ url: "https://b-home.example/" }));
+  await syncAll([a, b]);
+  assert.ok(area(b).includes("mail:tile"));
+  b.with(() => S().placeTabs([tabOf("mail")], { pinned: true, row: true }));
+  assert.ok(area(b).includes("mail:row"));
+  startRebase(b.scope);
+  await syncAll([b, a]);
+  assert.ok(area(b).includes("mail:row"), "the rebase keeps the row chosen here");
+  assert.ok(area(a).includes("mail:row"), "and it reaches the other Mac");
+});
+
+test("a tile turned into a row here in the same millisecond the synced tile was stamped still wins the rebase", async () => {
+  const folder = new Folder();
+  const sameMs = () => 4_000_000_000_000;
+  const sessionBacked = () => pinnedArea.pinnedAreaAdapters("default").map((adapter) => ({ ...adapter, sessionBacked: true }));
+  const a = new Device("devA", folder, sessionBacked, sameMs);
+  const b = new Device("devB", folder, sessionBacked, sameMs);
+  seed(a);
+  b.with(() => S().createWindow({ url: "https://b-home.example/" }));
+  await syncAll([a, b]);
+  const mailKey = b.with(() => { const t = S().tabs[tabOf("mail")]; return t.pinKey ?? t.id; });
+  const synced = b.scope.records[`pinrow:${mailKey}`];
+  assert.ok(synced, "the tile arrived as a synced record");
+  b.with(() => S().placeTabs([tabOf("mail")], { pinned: true, row: true }));
+  const chosen = b.with(() => S().pinChoices.default[mailKey]);
+  assert.ok(chosen > synced.h, "the choice made here sorts after every record this Mac has seen");
+  startRebase(b.scope);
+  await syncAll([b, a]);
+  assert.ok(area(b).includes("mail:row"), "the rebase keeps the row chosen here");
+  assert.ok(area(a).includes("mail:row"), "and it reaches the other Mac");
 });

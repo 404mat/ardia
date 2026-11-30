@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Pressable, ScrollView, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { useShallow } from "zustand/react/shallow";
 import { haptics } from "../../state/app/haptics";
 import { hideArchiveCard } from "../../state/browse/archiveCard";
-import { closeAllFromDeck, closeTabFromDeck, newIncognitoTab, newTab, openArchive, openSpaces, openTab, reopenLastClosed } from "../../state/browse/store";
+import { closeAllFromDeck, closeTabFromDeck, newTab, openTab } from "../../state/browse/store";
+import { deckMoreMenuItems } from "../tabs/DeckHeader";
+import { PLUS_HINT, plusMenuItems } from "../tabs/ChromeButtons";
 import { menuOpenedHaptic, tabTitle } from "../../state/browse/tabMenus";
 import { editPageQuery } from "../../state/page/actions";
-import { openSettings } from "../../state/settings/hooks";
 import { openRemote, selectProfile } from "../../state/sync/actions";
 import { useSelectedProfile, useSyncStatus, useSyncView } from "../../state/sync/hooks";
 import { remoteTitle } from "../../state/sync/spaces";
@@ -16,13 +17,18 @@ import { tabsInSpace } from "../../state/tabs/spaces";
 import { useTabs } from "../../state/tabs/store";
 import { recencyOrder, type BrowserTab } from "../../state/tabs/tabModels";
 import { countUsage } from "../../state/telemetry/telemetry";
-import { capsule, ChromeSurface, ConfirmDialog, Favicon, font, IncognitoSpecs, rolesFor, startInk, startLayout, Symbol, tabsInk, tabsLayout, useTheme, type Confirmation, type MenuItem } from "../ui";
+import { actionWords } from "../../lib/sharedWords";
+import { backdropShade, capsule, ChromeSurface, ConfirmSheet, Favicon, font, iconRoles, IncognitoSpecs, PlateInk, rolesFor, shadowCss, smoothCorners, startInk, startLayout, SurfaceInkProvider, surfaceInkFor, Symbol, Tappable, tabsInk, tabsLayout, useTheme, type Confirmation, usePressStyle } from "../ui";
+import { legibleInk } from "../../lib/color";
+import { plateIsDark } from "../../lib/readableInk";
 import { confirmInSheet, MenuTrigger, spaceSystemImage } from "../ui/MenuTrigger";
-import { barAddress, spokenAddress } from "../browsing/FloatingBar";
+import { barAddress } from "../browsing/FloatingBar";
 import { spaceMenuSymbol, SpaceTitle } from "../search/StartSpaces";
 import { DUO } from "./duoLayout";
-import { HostLabel, SidebarGlyph } from "./DuoToolbar";
-import { duoInk } from "./tokens";
+import { DuoAddressField, useTabPrivate } from "./DuoToolbar";
+import { CLOSE_TAB } from "../tabs/tabCard";
+import { dotBesideGlyph, NoticeDot, withUpdateWords } from "../settings/UpdateDot";
+import { useUpdateDot } from "../../state/appUpdate/store";
 
 export type DuoSidebarVariant = "overlay" | "panel";
 
@@ -31,7 +37,7 @@ type Props = { variant: DuoSidebarVariant; onClose: () => void };
 export function DuoSidebar({ variant, onClose }: Props) {
   const theme = useTheme();
   const incognito = useIncognito();
-  const dark = theme.dark || incognito;
+  const dark = variant === "overlay" ? incognito || backdropShade(theme, "canvas", false) : backdropShade(theme, "start", incognito);
   const status = useSyncStatus();
   const view = useSyncView();
   const shown = useSelectedProfile();
@@ -62,11 +68,11 @@ export function DuoSidebar({ variant, onClose }: Props) {
   };
   return (
     <View testID={variant === "overlay" ? "duoSidebar" : "duoPanel"} accessibilityLabel={variant === "overlay" ? "Sidebar" : "Tabs"} style={styles.fill}>
-      {variant === "overlay" ? <View testID="duoSidebarFill" pointerEvents="none" style={[StyleSheet.absoluteFill, styles.overlayFill, { backgroundColor: incognito ? tabsInk.incognitoSheet : theme.surface }]} /> : null}
+      {variant === "overlay" ? <View testID="duoSidebarFill" pointerEvents="none" style={[StyleSheet.absoluteFill, styles.overlayFill, { backgroundColor: incognito ? tabsInk.incognitoSheet : theme.canvas, boxShadow: shadowCss("floating", dark) }]} /> : null}
       <View testID="duoSidebarHeader" style={[styles.header, { marginTop: variant === "overlay" ? DUO.sidebarHeaderTop : DUO.panelTop }]}>
         <View style={styles.switcher}>
           {current && spaces.length > 1 ? (
-            <MenuTrigger
+            <MenuTrigger frost={null}
               items={spaces.map((space) => ({ label: space.name, icon: spaceMenuSymbol(space) ?? undefined, systemImage: spaceSystemImage(space.name, space.icon), checked: space.syncId === current.syncId, onPress: () => choose(space.syncId) }))}
               trigger="tap"
               fixedOrder
@@ -75,14 +81,16 @@ export function DuoSidebar({ variant, onClose }: Props) {
               place={{ width: tabsLayout.menuWidth }}
             >
               {({ onPress }) => (
-                <Pressable accessibilityRole="button" accessibilityLabel={`Space, ${current.name}`} accessibilityHint="Shows your Mac’s spaces." onPress={onPress}>
-                  <SpaceTitle space={current} dark={dark} showsChevron />
-                </Pressable>
+                <Tappable kind="text" label={`Space, ${current.name}`} hint="Shows your Mac’s spaces." onPress={onPress ?? noop}>
+                  <SpaceTitle space={current} showsChevron />
+                </Tappable>
               )}
             </MenuTrigger>
           ) : current ? (
             <View accessible accessibilityRole="header" accessibilityLabel={current.name}>
-              <SpaceTitle space={current} dark={dark} showsChevron={false} />
+              <SurfaceInkProvider dark={dark}>
+                <SpaceTitle space={current} showsChevron={false} />
+              </SurfaceInkProvider>
             </View>
           ) : (
             <Text accessibilityRole="header" numberOfLines={1} style={[font.body, styles.semibold, { color: rolesFor(dark).headerText }]}>
@@ -90,40 +98,34 @@ export function DuoSidebar({ variant, onClose }: Props) {
             </Text>
           )}
         </View>
-        <MoreMenu dark={dark} hasTabs={order.length > 0} syncEnabled={status.isEnabled} onCloseAll={confirmCloseAll} />
+        <MoreMenu dark={dark} syncEnabled={status.isEnabled} />
         {variant === "overlay" ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="Hide Sidebar" onPress={onClose} style={styles.headerButton}>
-            <SidebarGlyph size={DUO.sidebarGlyph} color={rolesFor(dark).foregroundPrimary} />
-          </Pressable>
+          <Tappable kind="icon" label="Hide Sidebar" onPress={onClose} style={styles.headerButton}>
+            <Symbol name={iconRoles.sidebar} size={DUO.sidebarGlyph} color={rolesFor(dark).foregroundPrimary} />
+          </Tappable>
         ) : null}
       </View>
       <View style={styles.fieldRow}>
         <AddressField dark={dark} onClose={onClose} />
       </View>
-      <SpacePages spaces={spaces} current={current} showsTiles={variant === "overlay"} dark={dark} onChoose={choose} onClose={onClose} />
-      {confirmation ? <ConfirmDialog confirmation={confirmation} onClose={() => setConfirmation(null)} /> : null}
+      <SpacePages spaces={spaces} current={current} showsTiles={variant === "overlay"} dark={dark} onChoose={choose} onClose={onClose} onCloseAll={order.length > 0 ? confirmCloseAll : undefined} />
+      {confirmation ? <ConfirmSheet confirmation={confirmation} onClose={() => setConfirmation(null)} /> : null}
     </View>
   );
 }
 
-function MoreMenu({ dark, hasTabs, syncEnabled, onCloseAll }: { dark: boolean; hasTabs: boolean; syncEnabled: boolean; onCloseAll: () => void }) {
-  const canReopen = useCanReopen();
-  const items: MenuItem[] = [
-    { label: "Archive", onPress: openArchive },
-    ...(syncEnabled ? [{ label: "Spaces From Your Mac", onPress: openSpaces }] : []),
-    "divider",
-    { label: "New Incognito Tab", onPress: newIncognitoTab },
-    ...(canReopen ? [{ label: "Reopen Closed Tab", onPress: reopenLastClosed }] : []),
-    ...(hasTabs ? [{ label: "Close All Tabs", destructive: true, onPress: onCloseAll }] : []),
-    "divider",
-    { label: "Settings", onPress: () => openSettings() },
-  ];
+const noop = () => undefined;
+
+function MoreMenu({ dark, syncEnabled }: { dark: boolean; syncEnabled: boolean }) {
+  const updateDot = useUpdateDot();
+  const items = deckMoreMenuItems({ syncEnabled, updateDot });
   return (
-    <MenuTrigger items={items} trigger="tap" fixedOrder haptic={menuOpenedHaptic} dark={dark} place={{ width: tabsLayout.menuWidth }}>
+    <MenuTrigger frost={null} items={items} trigger="tap" fixedOrder haptic={menuOpenedHaptic} dark={dark} place={{ width: tabsLayout.menuWidth }}>
       {({ onPress }) => (
-        <Pressable testID="duoSidebarMore" accessibilityRole="button" accessibilityLabel="More" onPress={onPress} style={styles.headerButton}>
-          <Symbol name="ellipsis" size={DUO.sidebarMoreGlyph} color={rolesFor(dark).foregroundPrimary} />
-        </Pressable>
+        <Tappable testID="duoSidebarMore" kind="icon" label={withUpdateWords(actionWords.more, updateDot)} onPress={onPress ?? noop} style={styles.headerButton}>
+          <Symbol name={iconRoles.more} size={DUO.sidebarMoreGlyph} color={rolesFor(dark).foregroundPrimary} />
+          {updateDot ? <NoticeDot style={dotBesideGlyph(DUO.hitTarget)} /> : null}
+        </Tappable>
       )}
     </MenuTrigger>
   );
@@ -131,29 +133,15 @@ function MoreMenu({ dark, hasTabs, syncEnabled, onCloseAll }: { dark: boolean; h
 
 function AddressField({ dark, onClose }: { dark: boolean; onClose: () => void }) {
   const tab = useSelectedTab();
-  const address = tab ? barAddress(tab) : null;
   const edit = () => {
     onClose();
     if (tab) editPageQuery();
     else newTab();
   };
-  return (
-    <ChromeSurface testID="duoSidebarAddress" shape="capsule" cornerRadius={capsule(DUO.sidebarFieldHeight)} dark={dark} style={styles.field}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Address"
-        accessibilityValue={{ text: spokenAddress(address) }}
-        accessibilityHint="Opens search with this page’s address."
-        onPress={edit}
-        style={styles.fieldHit}
-      >
-        <HostLabel address={address} dark={dark} />
-      </Pressable>
-    </ChromeSurface>
-  );
+  return <DuoAddressField layout="sidebar" tab={tab} dark={dark} onPress={edit} />;
 }
 
-function SpacePages({ spaces, current, showsTiles, dark, onChoose, onClose }: { spaces: SyncedProfile[]; current: SyncedProfile | null; showsTiles: boolean; dark: boolean; onChoose: (id: string) => void; onClose: () => void }) {
+function SpacePages({ spaces, current, showsTiles, dark, onChoose, onClose, onCloseAll }: { spaces: SyncedProfile[]; current: SyncedProfile | null; showsTiles: boolean; dark: boolean; onChoose: (id: string) => void; onClose: () => void; onCloseAll?: () => void }) {
   const [width, setWidth] = useState(0);
   const pager = useRef<FlatList<SyncedProfile>>(null);
   const index = Math.max(0, spaces.findIndex((space) => space.syncId === current?.syncId));
@@ -171,12 +159,12 @@ function SpacePages({ spaces, current, showsTiles, dark, onChoose, onClose }: { 
     shownIndex.current = at;
     onChoose(page.syncId);
   };
-  if (spaces.length <= 1) return <SpaceList space={spaces[0] ?? null} isCurrent showsTiles={showsTiles} dark={dark} onClose={onClose} />;
+  if (spaces.length <= 1) return <SpaceList space={spaces[0] ?? null} isCurrent showsTiles={showsTiles} dark={dark} onClose={onClose} onCloseAll={onCloseAll} />;
   return (
     <>
       <View style={styles.pages} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
         {width > 0 ? (
-          <FlatList
+          <FlatList overScrollMode="never"
             ref={pager}
             testID="duoSidebarPager"
             data={spaces}
@@ -193,7 +181,7 @@ function SpacePages({ spaces, current, showsTiles, dark, onChoose, onClose }: { 
               const isCurrent = item.syncId === current?.syncId;
               return (
                 <View style={{ width }} accessibilityElementsHidden={!isCurrent} importantForAccessibility={isCurrent ? "auto" : "no-hide-descendants"}>
-                  <SpaceList space={item} isCurrent={isCurrent} showsTiles={showsTiles} dark={dark} onClose={onClose} />
+                  <SpaceList space={item} isCurrent={isCurrent} showsTiles={showsTiles} dark={dark} onClose={onClose} onCloseAll={onCloseAll} />
                 </View>
               );
             }}
@@ -213,14 +201,14 @@ function useSpaceTabs(space: SyncedProfile | null, isCurrent: boolean, deckOrder
   }, [isCurrent, space, deckOrder, open, spaces]);
 }
 
-function SpaceList({ space, isCurrent, showsTiles, dark, onClose }: { space: SyncedProfile | null; isCurrent: boolean; showsTiles: boolean; dark: boolean; onClose: () => void }) {
+function SpaceList({ space, isCurrent, showsTiles, dark, onClose, onCloseAll }: { space: SyncedProfile | null; isCurrent: boolean; showsTiles: boolean; dark: boolean; onClose: () => void; onCloseAll?: () => void }) {
   const roles = rolesFor(dark);
   const order = useDeckOrder();
   const tabs = useSpaceTabs(space, isCurrent, order);
   const selected = useSelectedTab();
   const tiles = showsTiles ? (space?.pinned.tiles ?? []) : [];
   return (
-    <ScrollView testID="duoSidebarList" style={styles.pages} contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}>
+    <ScrollView bounces={false} overScrollMode="never" testID="duoSidebarList" style={styles.pages} contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}>
       {tiles.length && space ? <SidebarTiles tiles={tiles} profileId={space.syncId} dark={dark} onClose={onClose} /> : null}
       <Text accessibilityRole="header" style={[font.subheadline, styles.heading, { color: roles.secondaryLabel }]}>
         Today
@@ -238,34 +226,51 @@ function SpaceList({ space, isCurrent, showsTiles, dark, onClose }: { space: Syn
           onCloseTab={() => closeTabFromDeck(tab.id)}
         />
       ))}
-      <Pressable
-        testID="duoSidebarNewTab"
-        accessibilityRole="button"
-        accessibilityLabel="New Tab"
-        onPress={() => {
-          onClose();
-          newTab();
-        }}
-        style={styles.newTab}
-      >
-        <View style={styles.rowIcon}>
-          <Symbol name="plus" size={DUO.sidebarPlusGlyph} color={roles.secondaryLabel} />
-        </View>
-        <Text style={[font.body, { color: roles.secondaryLabel }]}>New Tab</Text>
-      </Pressable>
+      <NewTabRow dark={dark} onClose={onClose} onCloseAll={onCloseAll} />
     </ScrollView>
   );
 }
 
-function TabRow({ tab, dark, selected, onOpen, onCloseTab }: { tab: BrowserTab; dark: boolean; selected: boolean; onOpen: () => void; onCloseTab: () => void }) {
+function NewTabRow({ dark, onClose, onCloseAll }: { dark: boolean; onClose: () => void; onCloseAll?: () => void }) {
   const roles = rolesFor(dark);
+  const incognito = useIncognito();
+  const canReopen = useCanReopen();
+  return (
+    <MenuTrigger frost={null} items={plusMenuItems(incognito, canReopen, onCloseAll)} trigger="longPress" haptic={menuOpenedHaptic} dark={dark} place={{ width: tabsLayout.menuWidth }}>
+      {({ onLongPress }) => (
+        <Tappable
+          testID="duoSidebarNewTab"
+          kind="row"
+          label={actionWords.newTab}
+          hint={PLUS_HINT}
+          onPress={() => {
+            onClose();
+            newTab();
+          }}
+          onLongPress={onLongPress}
+          style={styles.newTab}
+        >
+          <View style={styles.rowIcon}>
+            <Symbol name={iconRoles.newTab} size={DUO.sidebarPlusGlyph} color={roles.secondaryLabel} />
+          </View>
+          <Text style={[font.body, { color: roles.secondaryLabel }]}>{actionWords.newTab}</Text>
+        </Tappable>
+      )}
+    </MenuTrigger>
+  );
+}
+
+function TabRow({ tab, dark: listDark, selected, onOpen, onCloseTab }: { tab: BrowserTab; dark: boolean; selected: boolean; onOpen: () => void; onCloseTab: () => void }) {
+  const dark = selected ? plateIsDark({ requested: listDark, incognitoLook: tab.isPrivate, themeDark: listDark, os: Platform.OS }) : listDark;
+  const roles = surfaceInkFor(dark).roles;
   const title = tabTitle(tab);
   const host = barAddress(tab).host;
+  const rowHitStyle = usePressStyle("text", { style: styles.rowHit });
   return (
-    <MenuTrigger items={[{ label: "Close Tab", destructive: true, onPress: onCloseTab }]} haptic={menuOpenedHaptic} dark={dark} place={{ width: tabsLayout.menuWidth }} style={styles.rowPitch}>
+    <MenuTrigger frost={null} items={[{ label: CLOSE_TAB, icon: "xmark", destructive: true, onPress: onCloseTab }]} haptic={menuOpenedHaptic} dark={dark} place={{ width: tabsLayout.menuWidth }} style={styles.rowPitch}>
       {({ onLongPress }) => (
         <View testID={`duoSidebarRow:${tab.id}`} style={styles.row}>
-          {selected ? <ChromeSurface testID="duoSidebarRowGlass" shape="rounded" cornerRadius={DUO.sidebarRowRadius} interactive={false} dark={dark} style={StyleSheet.absoluteFill} /> : null}
+          {selected ? <ChromeSurface testID="duoSidebarRowGlass" shape="rounded" cornerRadius={DUO.sidebarRowRadius} interactive={false} incognito={tab.isPrivate} dark={dark} style={StyleSheet.absoluteFill} /> : null}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={title}
@@ -273,7 +278,7 @@ function TabRow({ tab, dark, selected, onOpen, onCloseTab }: { tab: BrowserTab; 
             accessibilityState={{ selected }}
             onPress={onOpen}
             onLongPress={onLongPress}
-            style={styles.rowHit}
+            style={rowHitStyle}
           >
             <View style={styles.rowIcon}>{tab.isPrivate ? <IncognitoSpecs size={DUO.sidebarPrivateGlyph} color={roles.secondaryLabel} /> : <Favicon iconUrl={tab.faviconUrl} pageUrl={tab.url || null} size={DUO.sidebarRowIcon} />}</View>
             <Text numberOfLines={1} style={[font.body, styles.rowTitle, { color: roles.foregroundPrimary }]}>
@@ -281,9 +286,9 @@ function TabRow({ tab, dark, selected, onOpen, onCloseTab }: { tab: BrowserTab; 
             </Text>
           </Pressable>
           {selected ? (
-            <Pressable testID="duoSidebarRowClose" accessibilityRole="button" accessibilityLabel="Close Tab" onPress={onCloseTab} style={styles.rowClose}>
+            <Tappable testID="duoSidebarRowClose" kind="icon" label={CLOSE_TAB} onPress={onCloseTab} style={styles.rowClose}>
               <Symbol name="xmark" size={DUO.sidebarCloseGlyph} color={roles.secondaryLabel} />
-            </Pressable>
+            </Tappable>
           ) : null}
         </View>
       )}
@@ -315,18 +320,19 @@ function SidebarTiles({ tiles, profileId, dark, onClose }: { tiles: PinnedTile[]
 function SidebarTile({ tile, dark, onOpen }: { tile: PinnedTile; dark: boolean; onOpen: (tab: { url: string; title: string; key: string }) => void }) {
   const folder = tile.folder?.length ? tile.folder : null;
   const label = remoteTitle(tile.title, tile.url);
+  const incognito = useTabPrivate(useSelectedTab());
   const face = (onPress: () => void) => (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityHint={folder ? "Shows the folder’s tabs." : undefined} onPress={onPress} style={styles.tileSlot}>
-      <ChromeSurface testID="duoSidebarTile" shape="rounded" cornerRadius={startLayout.tileRadius} dark={dark} style={styles.tile}>
+    <Tappable kind="icon" label={label} hint={folder ? "Shows the folder’s tabs." : undefined} onPress={onPress} style={styles.tileSlot}>
+      <ChromeSurface testID="duoSidebarTile" shape="rounded" cornerRadius={startLayout.tileRadius} incognito={incognito} dark={dark} style={styles.tile}>
         <View pointerEvents="none" style={folder ? styles.folderInk : null}>
-          {folder ? <Symbol name="folderFill" size={startLayout.tileIcon * startLayout.folderIconShare} color={rolesFor(dark).formAccent} /> : <Favicon iconUrl={null} pageUrl={tile.url} size={startLayout.tileIcon} />}
+          {folder ? <PlateInk>{(plate) => <Symbol name="folderFill" size={startLayout.tileIcon * startLayout.folderIconShare} color={legibleInk(plate.roles.formAccent, plate.dark)} />}</PlateInk> : <Favicon iconUrl={null} pageUrl={tile.url} size={startLayout.tileIcon} />}
         </View>
       </ChromeSurface>
-    </Pressable>
+    </Tappable>
   );
   if (!folder) return face(() => onOpen(tile));
   return (
-    <MenuTrigger items={folder.map((tab) => ({ label: remoteTitle(tab.title, tab.url), onPress: () => onOpen(tab) }))} trigger="tap" haptic={menuOpenedHaptic} dark={dark} place={{ width: tabsLayout.menuWidth }} style={styles.tileSlot}>
+    <MenuTrigger frost={null} items={folder.map((tab) => ({ label: remoteTitle(tab.title, tab.url), onPress: () => onOpen(tab) }))} trigger="tap" haptic={menuOpenedHaptic} dark={dark} place={{ width: tabsLayout.menuWidth }} style={styles.tileSlot}>
       {({ onPress }) => face(onPress ?? (() => undefined))}
     </MenuTrigger>
   );
@@ -345,7 +351,7 @@ function PageDots({ count, index, dark }: { count: number; index: number; dark: 
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  overlayFill: { borderRadius: DUO.sidebarRadius, borderCurve: "continuous", boxShadow: duoInk.sidebarShadow },
+  overlayFill: { borderRadius: DUO.sidebarRadius, ...smoothCorners },
   header: {
     height: DUO.sidebarHeaderHeight,
     flexDirection: "row",
@@ -358,18 +364,16 @@ const styles = StyleSheet.create({
   semibold: { fontWeight: "600" },
   headerButton: { width: DUO.hitTarget, height: DUO.hitTarget, alignItems: "center", justifyContent: "center" },
   fieldRow: { paddingHorizontal: DUO.sidebarPadding },
-  field: { height: DUO.sidebarFieldHeight },
-  fieldHit: { flex: 1, paddingHorizontal: DUO.sidebarFieldPadding, justifyContent: "center", alignItems: "flex-start" },
   pages: { flex: 1 },
   list: { paddingHorizontal: DUO.sidebarPadding, paddingBottom: DUO.sidebarPadding },
   heading: { fontWeight: "500", paddingLeft: DUO.sidebarHeadingLead, paddingTop: DUO.sidebarHeadingTop, paddingBottom: DUO.sidebarHeadingBottom },
   rowPitch: { height: DUO.sidebarRowPitch, justifyContent: "center" },
-  row: { height: DUO.sidebarRowHeight, flexDirection: "row", alignItems: "center", borderRadius: DUO.sidebarRowRadius },
+  row: { height: DUO.sidebarRowHeight, flexDirection: "row", alignItems: "center", borderRadius: DUO.sidebarRowRadius, ...smoothCorners },
   rowHit: { flex: 1, height: DUO.sidebarRowHeight, flexDirection: "row", alignItems: "center", gap: DUO.sidebarRowGap, paddingLeft: DUO.sidebarRowLead },
   rowIcon: { width: DUO.sidebarRowIcon, alignItems: "center", justifyContent: "center" },
   rowTitle: { flexShrink: 1 },
   rowClose: { width: DUO.sidebarRowClose, height: DUO.sidebarRowHeight, alignItems: "center", justifyContent: "center" },
-  newTab: { height: DUO.sidebarRowPitch, flexDirection: "row", alignItems: "center", gap: DUO.sidebarRowGap, paddingLeft: DUO.sidebarRowLead },
+  newTab: { height: DUO.sidebarRowPitch, flexDirection: "row", alignItems: "center", gap: DUO.sidebarRowGap, paddingLeft: DUO.sidebarRowLead, borderRadius: DUO.sidebarRowRadius, ...smoothCorners },
   tiles: { paddingTop: DUO.sidebarPadding, gap: startLayout.tileGap },
   tileRow: { flexDirection: "row", gap: startLayout.tileGap },
   tileSlot: { flex: 1 },

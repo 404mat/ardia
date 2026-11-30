@@ -1,4 +1,5 @@
 import type { EventSubscription } from "expo-modules-core";
+import type { AppWindowsNative } from "./generated/native";
 
 export type Rect4 = [number, number, number, number];
 
@@ -15,12 +16,12 @@ export type WindowControlsNative = {
 };
 
 export type WindowEvent =
-  | { type: "focus"; id: string; fromPage?: boolean }
+  | { type: "focus"; id: string; fromPage?: boolean; restored?: boolean; field?: number }
   | { type: "close"; id: string }
   | { type: "frame"; id: string; frame: [number, number, number, number]; restored?: [number, number, number, number]; fitted?: boolean }
   | { type: "fullScreen"; id: string; on: boolean; display?: string }
   | { type: "maximized"; id: string; on: boolean }
-  | { type: "sidebarEdge"; id: string; over: boolean; point: [number, number]; screenEdge?: "stopped" | "passed" }
+  | { type: "sidebarEdge"; id: string; over: boolean; point: [number, number]; screenEdge?: "crossed" | "returned"; overlay?: boolean; heldByMenu?: "app" | "system" }
   | { type: "closeRequest"; id: string };
 
 export type OpenWindowOptions = {
@@ -29,10 +30,11 @@ export type OpenWindowOptions = {
   incognito?: boolean;
   title?: string;
   focus?: boolean;
-  kind?: "browser" | "small" | "settings" | "import" | "popup";
+  kind?: "browser" | "small" | "settings" | "import" | "popup" | "intro";
   profile?: string;
   size?: [number, number];
   behind?: string;
+  cover?: string;
   chromeWindow?: string;
   claim?: string;
   pointer?: [number, number];
@@ -41,29 +43,8 @@ export type OpenWindowOptions = {
   maximized?: boolean;
 };
 
+export type WindowGeometry = { frame: Rect4; zoomed: boolean; fullScreen: boolean; pageFullScreen?: boolean; miniaturized: boolean; visible: boolean; display: string | null; refused?: "offscreen" | "invalid"; transition?: "busy" | "timeout" };
+
 export type DragPreviewShape = "hidden" | "pill" | "card";
 
-export type WindowsNative = {
-  windowCornerRadius(): number;
-  drawnWindowCornerRadius(): number;
-  addListener(name: "onWindowEvent", listener: (e: WindowEvent) => void): EventSubscription;
-  openWindow(id: string, options: OpenWindowOptions): Promise<void>;
-  closeWindow(id: string): Promise<void>;
-  animateWindowClose(id: string, after: string | null): Promise<void>;
-  focusWindow(id: string): Promise<void>;
-  restoreFullScreen(ids: string[], focus: string | null): Promise<void>;
-  setTrafficLightsCenter(id: string, center: [number, number] | null, trailing: boolean): Promise<void>;
-  watchSidebarEdge(id: string, on: boolean, hold: number, right: boolean, whilePressed: boolean): Promise<void>;
-  dragPreviewBegin(windowId: string, chip: Rect4, grab: [number, number]): Promise<void>;
-  dragPreviewPage(base64: string, frame: Rect4): Promise<void>;
-  dragPreviewUpdate(shape: DragPreviewShape, point: [number, number]): Promise<void>;
-  dragPreviewCancel(): Promise<void>;
-  dragPreviewPlaceholder(title: string, favicon: string | null): Promise<void>;
-  dragPreviewEnd(windowId: string | null, frame: Rect4 | null): Promise<void>;
-  raiseView(tag: number, levels: number, raised: boolean): Promise<void>;
-  windowFrame(id: string): Promise<Rect4 | null>;
-  frameCornerRadius(id: string): Promise<number>;
-  setWindowTitle(id: string, title: string): Promise<void>;
-  windowIds(): Promise<string[]>;
-  replyToTerminate(ok: boolean): Promise<void>;
-};
+export type WindowsNative = AppWindowsNative;

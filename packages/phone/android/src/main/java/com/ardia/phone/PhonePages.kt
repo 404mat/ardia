@@ -11,6 +11,7 @@ import com.ardia.browser.DevelopmentWebViewEngine
 import com.ardia.browser.DownloadFailure
 import com.ardia.browser.DownloadOutcome
 import com.ardia.browser.DownloadProgress
+import com.ardia.browser.DownloadStart
 import com.ardia.browser.Page
 import com.ardia.browser.PageEvent
 import com.ardia.browser.PageSetup
@@ -64,6 +65,9 @@ object PhonePages {
         private set
     lateinit var snapshots: PageSnapshots
         private set
+    private var notices: DownloadNotifications? = null
+
+    fun downloadNotices(context: Context): DownloadNotifications = notices ?: DownloadNotifications(context.applicationContext ?: context).also { notices = it }
     val fullscreen = FullscreenHost()
 
     var pageSink: EventSink? = null
@@ -97,6 +101,10 @@ object PhonePages {
         made.filter = blocking.pageFilter(isPrivate = false)
         made.privateFilter = blocking.pageFilter(isPrivate = true)
         made.onPrivateBrowsingEnded = ::privateBrowsingEnded
+        made.addPrivateSessionEndListener { session -> downloadNotices(context).endPrivateSession(session) }
+        made.onPageNightChange = { night -> pageSink?.invoke(mapOf("name" to "pages.dark", "dark" to night)) }
+        made.pageNight = sitePreferences.pageNight
+        made.onNightShadeVerdict = { use -> scope.launch(Dispatchers.IO) { PendingCounts.add(context, PendingCounts.nightShadeField(use), UsageConsent.window(context)) } }
         if (PhoneLab.isOn) {
             made.desktopTrace = { pageId, line ->
                 android.util.Log.i("PAGELAB", line)
@@ -104,12 +112,24 @@ object PhonePages {
             }
         }
         shared = made
+        made.show(shownPageId)
         downloads = SystemDownloads(context, made)
+        host?.get()?.let { activity -> actAsOldWebView(made, activity) }
         host?.get()?.let(made::attach)
         made.warmUp()
         blocking.start()
-        scope.launch { downloads.active.collect { list -> downloadSink?.invoke(mapOf("name" to "downloads.progress", "downloads" to list.map(::progress))) } }
-        scope.launch { downloads.outcomes.collect { outcome -> downloadSink?.invoke(finished(outcome)) } }
+        scope.launch {
+            downloads.active.collect { list ->
+                downloadNotices(context).progressed(list)
+                downloadSink?.invoke(mapOf("name" to "downloads.progress", "downloads" to list.map(::progress)))
+            }
+        }
+        scope.launch {
+            downloads.identifiedOutcomes.collect { identified ->
+                downloadNotices(context).finished(identified.id, identified.outcome)
+                downloadSink?.invoke(finished(identified.id, identified.outcome))
+            }
+        }
         scope.launch { blocking.changes.collect { blockingSink?.invoke(mapOf("name" to "blocking.state", "state" to blocking.state())) } }
         return made
     }
@@ -118,12 +138,26 @@ object PhonePages {
         host = WeakReference(activity)
         watchDraws(activity.window.decorView)
         if (shared == null && UpgradeGate.pending(activity)) return
-        engine(activity).attach(activity)
+        val attached = engine(activity)
+        actAsOldWebView(attached, activity)
+        attached.attach(activity)
+        attached.enterFront()
         blocking.refreshIfDue()
     }
 
+    private fun actAsOldWebView(engine: DevelopmentWebViewEngine, activity: Activity) {
+        if (LaunchExtras.allowedInThisBuild && activity.intent?.getBooleanExtra(WITHOUT_PRIVATE_PAGES_EXTRA, false) == true) engine.multiProfileSupported = false
+    }
+
+    fun leftForeground() {
+        shared?.leaveFront()
+    }
+
     fun detach(activity: Activity) {
-        if (host?.get() === activity) host = null
+        if (host?.get() === activity) {
+            host = null
+            shared?.leaveFront()
+        }
         if (drawWatched?.get() === activity.window.decorView) watchDraws(null)
         shared?.detach(activity)
         if (fullscreen.isShowing) fullscreen.hide("the activity detached")
@@ -175,6 +209,20 @@ object PhonePages {
 
     fun require(pageId: String): Page = page(pageId) ?: throw CodedException("ERR_NO_PAGE", "No page is open with id $pageId", null)
 
+    private var shownPageId: String? = null
+
+    fun setShownPage(pageId: String?) {
+        shownPageId = pageId
+        val engine = shared ?: return
+        engine.show(pageId)
+        if (pageId != null && hostIsResumed()) engine.enterFront()
+    }
+
+    private fun hostIsResumed(): Boolean {
+        val activity = host?.get() as? androidx.lifecycle.LifecycleOwner ?: return false
+        return activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+    }
+
     fun activate(pageId: String) {
         val engine = shared ?: return
         val page = engine.existing(pageId) ?: return
@@ -189,6 +237,14 @@ object PhonePages {
     fun viewLeaves(pageId: String, view: PageView) {
         if (views[pageId]?.get() === view) views.remove(pageId)
     }
+
+    fun summarize(pageId: String): Boolean = views[pageId]?.get()?.takeIf { it.page?.id == pageId }?.summarize(PageSummarySession.Trigger.Menu) == true
+
+    fun dismissSummaries() {
+        for (view in views.values.mapNotNull { it.get() }) view.dismissSummary(animated = true)
+    }
+
+    fun report(pageId: String, name: String, vararg fields: Pair<String, Any?>) = send(pageId, name, *fields)
 
     fun discardBackgroundPages(keeping: String?) {
         val engine = shared ?: return
@@ -235,21 +291,38 @@ object PhonePages {
         )
     }
 
-    suspend fun snapshot(pageId: String, maxWidth: Int, quality: Int, covered: Pair<Double, Double>?): Map<String, Any?>? {
+    private var snapshotCookies = 0
+
+    suspend fun snapshot(pageId: String, maxWidth: Int, quality: Int, covered: Pair<Double, Double>?, windowCopy: Boolean = true): Map<String, Any?>? {
         val page = require(pageId)
-        val generation = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { visuals.generation(pageId) }
+        val (generation, shown, frameAtStart) = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+            val view = views[pageId]?.get()
+            Triple(visuals.generation(pageId), view, view?.takeIf { it.isAttachedToWindow }?.let(::frameInWindow))
+        }
         val started = android.os.SystemClock.uptimeMillis()
-        val drawn = page.snapshot(maxWidth) ?: return null
+        val (viewAtStart, viewIdentity) = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { (page as? WebViewPage).let { it?.viewVersion to (it?.viewIdentity ?: 0) } }
+        val cookie = snapshotCookies++
+        android.os.Trace.beginAsyncSection("ardia:snapshot", cookie)
+        val drawn = try {
+            page.snapshot(maxWidth, windowCopy)
+        } finally {
+            android.os.Trace.endAsyncSection("ardia:snapshot", cookie)
+        } ?: return null
+        val viewSettled = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+            val web = page as? WebViewPage
+            val still = web != null && web.viewVersion == viewAtStart && web.viewIdentity == viewIdentity
+            if (still) web?.whenViewMoves { moved -> scope.launch { send(pageId, "page.viewMoved", "view" to moved.toDouble(), "viewId" to viewIdentity.toDouble()) } }
+            still
+        }
         val captured = android.os.SystemClock.uptimeMillis()
         val route = (page as? WebViewPage)?.lastCaptureRoute
         val web = page.view.value
-        val shown = views[pageId]?.get()
         val insets = covered ?: shown?.croppedToneInsets()
         val bare = if (route == CaptureRoute.WindowCopy && web != null && web.width > 0 && insets != null) withoutCovered(drawn, web.width, web.resources.displayMetrics.density, insets) else drawn
         val banded = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { shown?.let { view -> view.bands().takeUnless { it.isEmpty }?.let { view to it } } }
         val picture = banded?.let { (view, bands) -> PageBands.compose(bare, view.width, view.height, bands, view.bandColours().first, view.bandColours().second) } ?: bare
         if (picture !== bare && picture !== drawn) bare.takeIf { it !== drawn }?.recycle()
-        val frame = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { views[pageId]?.get()?.let(::frameInWindow) }
+        val frame = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { views[pageId]?.get()?.takeIf { it.isAttachedToWindow }?.let(::frameInWindow) } ?: frameAtStart
         val decoded = picture.copy(Bitmap.Config.ARGB_8888, false)
         val writeStarted = android.os.SystemClock.uptimeMillis()
         val written = snapshots.publish(pageId, page, picture, decoded, page.isPrivate, quality, ImageMemory::pinDecoded) { uri, generation ->
@@ -262,7 +335,7 @@ object PhonePages {
             val done = android.os.SystemClock.uptimeMillis()
             android.util.Log.i("PAGELAB", "PAGELAB snapshot $pageId ${picture.width}x${picture.height} by ${if (route == CaptureRoute.WindowCopy) "window copy" else "view draw"}, captured in ${captured - started} ms, ${if (held) "decoded picture pinned in the image cache, resolved before its JPEG lands" else if (written["kept"] == true) "blank, the previous picture kept" else "not pinned, resolved once its JPEG landed"} ${done - captured} ms after capture, page view in window ${frame ?: "unknown"} (dp), top inset cropped ${insets?.first ?: 0.0} dp")
         }
-        return written + ("route" to if (route == CaptureRoute.WindowCopy) "windowCopy" else "draw") + ("frame" to frame)
+        return written + ("route" to if (route == CaptureRoute.WindowCopy) "windowCopy" else "draw") + ("frame" to frame) + ("view" to (viewAtStart ?: 0L).toDouble()) + ("viewId" to viewIdentity.toDouble()) + ("viewSettled" to (viewSettled && frame == frameAtStart))
     }
 
     private fun frameInWindow(view: android.view.View): Map<String, Double> {
@@ -426,11 +499,13 @@ object PhonePages {
             }
             is PageEvent.Download -> {
                 val download = event.download
-                val downloadId = downloads.enqueue(download)
+                val started = downloads.start(download)
+                if (started is DownloadStart.Started) downloadNotices(app).started(started.id, download, id)
                 send(
                     id,
                     "page.download",
-                    "downloadId" to downloadId?.toString(),
+                    "downloadId" to (started as? DownloadStart.Started)?.id?.toString(),
+                    "failure" to (started as? DownloadStart.Refused)?.failure?.let(::downloadFailure),
                     "url" to download.url,
                     "fileName" to download.fileName,
                     "mimeType" to download.mimeType,
@@ -443,6 +518,7 @@ object PhonePages {
                 send(id, "page.longPress", "target" to PagePayloads.pressTarget(event.target), "x" to (event.x / density).toDouble(), "y" to (event.y / density).toDouble())
             }
             PageEvent.CloseRequested -> send(id, "page.closeRequested")
+            is PageEvent.ProcessEnded -> send(id, "page.processEnded", "outcome" to event.outcome.wire)
             is PageEvent.ExternalAppMissing -> send(id, "page.externalAppMissing", "url" to event.url)
         }
     }
@@ -452,12 +528,31 @@ object PhonePages {
     }
 
     private fun privateBrowsingEnded() {
+        notices?.endPrivateSession(null)
         sitePreferences.endPrivateBrowsing()
         blocking.endPrivateBrowsing()
         snapshots.endPrivateBrowsing()
         popups.entries.removeAll { it.value.isPrivate }
         pageSink?.invoke(mapOf("name" to "pages.privateSessionEnded"))
     }
+
+    fun cancelDownload(context: Context, id: Long) {
+        if (shared != null) downloads.cancel(id)
+        downloadNotices(context).cancelled(id)
+    }
+
+    fun cancelDownloadFromNotice(context: Context, id: Long, isPrivate: Boolean) {
+        cancelDownload(context, id)
+        if (!isPrivate) PendingCounts.add(context, DOWNLOAD_NOTIFICATION_CANCELS, UsageConsent.window(context))
+        downloadSink?.invoke(mapOf("name" to "downloads.cancelled", "id" to id.toString()))
+    }
+
+    fun retryDownloadFromNotice(context: Context, id: Long) {
+        downloadNotices(context).cancelled(id)
+        downloadSink?.invoke(mapOf("name" to "downloads.retryRequested", "id" to id.toString()))
+    }
+
+    const val DOWNLOAD_NOTIFICATION_CANCELS = "download_notification_cancels"
 
     private fun progress(progress: DownloadProgress): Map<String, Any?> = mapOf(
         "id" to progress.id.toString(),
@@ -468,9 +563,9 @@ object PhonePages {
         "isQueued" to progress.isQueued,
     )
 
-    private fun finished(outcome: DownloadOutcome): Map<String, Any?> = when (outcome) {
-        is DownloadOutcome.Finished -> mapOf("name" to "downloads.finished", "fileName" to outcome.fileName, "uri" to outcome.uri?.toString(), "failure" to null)
-        is DownloadOutcome.Failed -> mapOf("name" to "downloads.finished", "fileName" to outcome.fileName, "uri" to null, "failure" to downloadFailure(outcome.reason))
+    private fun finished(id: Long, outcome: DownloadOutcome): Map<String, Any?> = when (outcome) {
+        is DownloadOutcome.Finished -> mapOf("name" to "downloads.finished", "id" to id.toString(), "fileName" to outcome.fileName, "uri" to outcome.uri?.toString(), "failure" to null, "isPrivate" to outcome.isPrivate)
+        is DownloadOutcome.Failed -> mapOf("name" to "downloads.finished", "id" to id.toString(), "fileName" to outcome.fileName, "uri" to null, "failure" to downloadFailure(outcome.reason), "isPrivate" to outcome.isPrivate)
     }
 
     private fun downloadFailure(failure: DownloadFailure): String = when (failure) {
@@ -488,4 +583,6 @@ object PhonePages {
         CodedException("ERR_PRIVATE_PAGES_UNAVAILABLE", "Private pages need a WebView with multi-profile support", null)
 
     private const val SITE_PREFERENCES = "ardia-site-preferences"
+
+    private const val WITHOUT_PRIVATE_PAGES_EXTRA = "ArdiaWithoutPrivatePages"
 }

@@ -9,6 +9,50 @@ public final class LookModule: Module {
 
     Function("hasGlass") { () -> Bool in true }
 
+    Function("glassRender") { () -> String in
+      GlassReport.render(classic: false).rawValue
+    }
+
+    Function("rememberLaunchLook") { (saved: [String: Any]) -> Bool in
+      LaunchLookWrites.remember(LaunchLook.recalled(saved: saved))
+    }
+
+    OnCreate {
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          GlassMetal.shared.onFailed = { PendingCounts.add(PendingCounts.glassShadersFailed) }
+          GlassMetal.shared.prepare()
+          if PhoneTestBuild.isOn, let seconds = UserDefaults.standard.object(forKey: "ArdiaGlassScroll").flatMap({ Double(String(describing: $0)) }), seconds > 0 {
+            let period = UserDefaults.standard.object(forKey: "ArdiaGlassScrollPeriod").flatMap { Double(String(describing: $0)) } ?? 4
+            let reach = UserDefaults.standard.object(forKey: "ArdiaGlassScrollReach").flatMap { Double(String(describing: $0)) } ?? 2400
+            let zoom = UserDefaults.standard.object(forKey: "ArdiaGlassZoom").flatMap { Double(String(describing: $0)) }
+            GlassLabScroll.start(after: 8, for: seconds, period: max(period, 0.2), reach: CGFloat(reach), zoom: zoom.map { CGFloat($0) })
+          }
+          if PhoneTestBuild.isOn, let delay = UserDefaults.standard.object(forKey: "ArdiaGlassNavigate").flatMap({ Double(String(describing: $0)) }), let target = UserDefaults.standard.string(forKey: "ArdiaGlassNavigateTo").flatMap(URL.init(string:)) {
+            GlassLabNavigate.start(after: delay, to: target, stopAfter: UserDefaults.standard.object(forKey: "ArdiaGlassStopAfter").flatMap { Double(String(describing: $0)) })
+          }
+          if PhoneTestBuild.flag("ArdiaGlassRimProbe") { GlassLabRim.start(after: 6) }
+          if PhoneTestBuild.isOn, let delay = UserDefaults.standard.object(forKey: "ArdiaGlassReload").flatMap({ Double(String(describing: $0)) }), delay > 0 { GlassLabReload.start(after: delay) }
+          if PhoneTestBuild.flag("ArdiaGlassProbe") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+              MainActor.assumeIsolated {
+                let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+                if let window = windows.first(where: \.isKeyWindow) ?? windows.first { GlassProbe.run(in: window) }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    OnAppEntersForeground {
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          GlassMetal.shared.retryFailed()
+        }
+      }
+    }
+
     Function("setPageFrost") { (mode: String) throws -> String in
       guard PhoneTestBuild.isOn else { throw LookLabOnly() }
       let solid = mode == "solid"
@@ -31,6 +75,7 @@ public final class LookModule: Module {
       Prop("color") { (view: DeckBackdropView, value: String?) in view.colors.color = value }
       Prop("themeColors") { (view: DeckBackdropView, value: [String]?) in view.colors.themeColors = value }
       Prop("darkThemeColors") { (view: DeckBackdropView, value: [String]?) in view.colors.darkThemeColors = value }
+      Prop("themeLook") { (view: DeckBackdropView, value: [String: Any]?) in view.colors.themeLook = ThemeLook(sanitizing: value) }
       Prop("dark") { (view: DeckBackdropView, value: Bool?) in view.dark = value }
       Prop("reduceMotion") { (view: DeckBackdropView, value: Bool?) in view.reduceMotion = value }
       Prop("reduceTransparency") { (view: DeckBackdropView, value: Bool?) in view.reduceTransparency = value }
@@ -42,6 +87,7 @@ public final class LookModule: Module {
       Prop("color") { (view: ProfileBackdropView, value: String?) in view.colors.color = value }
       Prop("themeColors") { (view: ProfileBackdropView, value: [String]?) in view.colors.themeColors = value }
       Prop("darkThemeColors") { (view: ProfileBackdropView, value: [String]?) in view.colors.darkThemeColors = value }
+      Prop("themeLook") { (view: ProfileBackdropView, value: [String: Any]?) in view.colors.themeLook = ThemeLook(sanitizing: value) }
       Prop("dark") { (view: ProfileBackdropView, value: Bool?) in view.dark = value }
       Prop("themed") { (view: ProfileBackdropView, value: Bool?) in view.themed = value == true }
       Prop("softened") { (view: ProfileBackdropView, value: Bool?) in view.softened = value == true }
@@ -57,25 +103,36 @@ public final class LookModule: Module {
 
     View(FrostSourceView.self) {
       ViewName("FrostSource")
-      Prop("name") { (_: FrostSourceView, _: String?) in }
+      Prop("name") { (view: FrostSourceView, value: String?) in view.name = value }
     }
 
     View(GlassView.self) {
       ViewName("Glass")
+      Prop("source") { (view: GlassView, value: String?) in view.source = value }
       Prop("shape") { (view: GlassView, value: String?) in view.shape = GlassView.Shape(rawValue: value ?? "") ?? .capsule }
       Prop("cornerRadius") { (view: GlassView, value: Double?) in view.cornerRadius = CGFloat(value ?? 0) }
       Prop("tint") { (view: GlassView, value: UIColor?) in view.tint = value }
+      Prop("clarity") { (view: GlassView, value: Double?) in view.clarity = GlassClarity.clamp(value) }
       Prop("interactive") { (view: GlassView, value: Bool?) in view.interactive = value ?? true }
       Prop("dark") { (view: GlassView, value: Bool?) in view.dark = value }
       Prop("reduceTransparency") { (view: GlassView, value: Bool?) in view.reduceTransparency = value == true }
       Prop("surface") { (view: GlassView, value: String?) in view.surface = GlassView.Surface(rawValue: value ?? "") ?? .glass }
       Prop("tinted") { (view: GlassView, value: Bool?) in view.tinted = value == true }
       Prop("barShadow") { (view: GlassView, value: Bool?) in view.barShadow = value == true }
+      Prop("classicChrome") { (view: GlassView, value: ClassicChrome?) in view.classicChrome = value ?? ClassicChrome() }
       Prop("shown") { (view: GlassView, value: Bool?) in view.shown = value ?? true }
       Prop("shownMs") { (view: GlassView, value: Double?) in view.shownDuration = max(0, value ?? 200) / 1000 }
+      Prop("fadesWithReduceMotion") { (view: GlassView, value: Bool?) in view.fadesWithReduceMotion = value == true }
+      Prop("carriesContent") { (view: GlassView, value: Bool?) in view.carriesContent = value == true }
+      Prop("shownTravel") { (view: GlassView, value: Double?) in view.shownTravel = CGFloat(max(0, value ?? 0)) }
+      Events("onShownEnd")
+      Prop("privately") { (view: GlassView, value: Bool?) in view.privately = value == true }
+      Prop("overlay") { (view: GlassView, value: Bool?) in view.overlay = value == true }
+      Prop("tellsTone") { (view: GlassView, value: Bool?) in view.tellsTone = value ?? true }
       Prop("color") { (view: GlassView, value: String?) in view.colors.color = value }
       Prop("themeColors") { (view: GlassView, value: [String]?) in view.colors.themeColors = value }
       Prop("darkThemeColors") { (view: GlassView, value: [String]?) in view.colors.darkThemeColors = value }
+      Prop("themeLook") { (view: GlassView, value: [String: Any]?) in view.colors.themeLook = ThemeLook(sanitizing: value) }
       OnViewDidUpdateProps { (view: GlassView) in view.render() }
     }
 
@@ -87,6 +144,7 @@ public final class LookModule: Module {
       Prop("color") { (view: FrostView, value: String?) in view.colors.color = value }
       Prop("themeColors") { (view: FrostView, value: [String]?) in view.colors.themeColors = value }
       Prop("darkThemeColors") { (view: FrostView, value: [String]?) in view.colors.darkThemeColors = value }
+      Prop("themeLook") { (view: FrostView, value: [String: Any]?) in view.colors.themeLook = ThemeLook(sanitizing: value) }
       Prop("dark") { (view: FrostView, value: Bool?) in view.dark = value }
       Prop("reduceTransparency") { (view: FrostView, value: Bool?) in view.reduceTransparency = value }
       OnViewDidUpdateProps { (view: FrostView) in view.render() }
@@ -169,7 +227,7 @@ final class DeckBackdropView: LookHostView {
 
   func render() {
     let look = colors.color == nil && (colors.themeColors ?? []).isEmpty ? ProfileLook.plum : colors.look
-    show(TabsBackdrop(look: look, reduceMotion: reduceMotion, reduceTransparency: reduceTransparency), dark: colors.isIncognito ? true : dark)
+    show(TabsBackdrop(look: look, themeLook: colors.shownThemeLook, reduceMotion: reduceMotion, reduceTransparency: reduceTransparency), dark: colors.isIncognito ? true : dark)
   }
 }
 
@@ -181,8 +239,7 @@ final class ProfileBackdropView: LookHostView {
   var fadesOut = false
 
   func render() {
-    if themed { LaunchLook.remember(colors) }
-    show(ProfileBackdrop(look: colors.look, themed: themed, softened: softened, fadesOut: fadesOut), dark: colors.isIncognito ? true : dark)
+    show(ProfileBackdrop(look: colors.look, themeLook: colors.shownThemeLook, themed: themed, softened: softened, fadesOut: fadesOut), dark: colors.isIncognito ? true : dark)
   }
 }
 
@@ -199,132 +256,29 @@ final class FilmGrainView: LookHostView {
   }
 }
 
-final class FrostSourceView: ExpoView {}
-
-final class GlassView: ExpoView {
-  enum Shape: String {
-    case capsule
-    case circle
-    case rounded
-  }
-
-  enum Surface: String {
-    case glass
-    case classic
-  }
-
-  static let classicEdge = UIColor.label.withAlphaComponent(0.12)
-  static let classicEdgeWidth: CGFloat = 0.5
-  static let classicShadowRadius: CGFloat = 10
-  static let classicShadowOffset = CGSize(width: 0, height: 2)
-
-  var shape: Shape = .capsule
-  var cornerRadius: CGFloat = 0
-  var tint: UIColor?
-  var interactive = true
-  var dark: Bool?
-  var reduceTransparency = false
-  var surface: Surface = .glass
-  var tinted = false
-  var barShadow = false
-  var shown = true
-  var shownDuration: TimeInterval = 0.2
-  var colors = LookColors()
-
-  private let effectView = UIVisualEffectView()
-  private var applied: (tint: UIColor?, interactive: Bool, classic: Bool, tinted: Bool, shown: Bool, colors: LookColors)?
-
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
-    backgroundColor = .clear
-    effectView.isAccessibilityElement = false
-    super.insertSubview(effectView, at: 0)
-    registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: GlassView, _: UITraitCollection) in
-      view.applyClassicEdgeAndShadow()
+final class FrostSourceView: ExpoView {
+  var name: String? {
+    didSet {
+      guard name != oldValue else { return }
+      if let oldValue { GlassSources.unregister(oldValue, self) }
+      if window != nil, let name { GlassSources.register(name, self) }
     }
   }
 
-  override func insertSubview(_ view: UIView, at index: Int) {
-    if view === effectView || effectView.superview !== self {
-      super.insertSubview(view, at: index)
-    } else {
-      super.insertSubview(view, at: index + 1)
-    }
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    guard let name else { return }
+    if window != nil { GlassSources.register(name, self) } else { GlassSources.unregister(name, self) }
   }
+}
 
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    effectView.frame = bounds
-    sendSubviewToBack(effectView)
-    applyShape()
-  }
-
-  var isSolid: Bool { reduceTransparency || surface == .classic }
-
-  func render() {
-    overrideUserInterfaceStyle = dark.map { $0 ? .dark : .light } ?? .unspecified
-    let classic = isSolid
-    if let applied, applied.tint == tint, applied.interactive == interactive, applied.classic == classic, applied.tinted == tinted, applied.shown == shown, applied.colors == colors {
-      applyShape()
-      return
-    }
-    let appearing = applied?.shown == false && shown
-    applied = (tint, interactive, classic, tinted, shown, colors)
-    let surface = { [self] in
-      if classic {
-        effectView.effect = nil
-        effectView.backgroundColor = tinted ? UIColor(colors.look.surface) : .systemBackground
-        effectView.alpha = shown ? 1 : 0
-      } else {
-        let glass = UIGlassEffect(style: .regular)
-        glass.isInteractive = interactive
-        glass.tintColor = tint
-        effectView.backgroundColor = .clear
-        effectView.alpha = 1
-        effectView.effect = shown ? glass : nil
-      }
-    }
-    if appearing, window != nil, shownDuration > 0, !UIAccessibility.isReduceMotionEnabled {
-      UIView.animate(withDuration: shownDuration, delay: 0, options: [.curveEaseOut, .beginFromCurrentState], animations: surface)
-    } else {
-      surface()
-    }
-    applyShape()
-  }
-
-  private func applyShape() {
-    switch shape {
-    case .capsule, .circle:
-      effectView.cornerConfiguration = .capsule()
-    case .rounded:
-      effectView.cornerConfiguration = .uniformCorners(radius: .fixed(Double(cornerRadius)))
-    }
-    effectView.clipsToBounds = isSolid
-    effectView.layer.cornerRadius = isSolid ? classicRadius : 0
-    effectView.layer.cornerCurve = .continuous
-    applyClassicEdgeAndShadow()
-  }
-
-  private var classicRadius: CGFloat {
-    shape == .rounded ? cornerRadius : min(bounds.width, bounds.height) / 2
-  }
-
-  private func applyClassicEdgeAndShadow() {
-    let classic = isSolid
-    effectView.layer.borderWidth = classic ? Self.classicEdgeWidth : 0
-    effectView.layer.borderColor = classic ? Self.classicEdge.resolvedColor(with: traitCollection).cgColor : nil
-    let shadows = classic && barShadow
-    layer.shadowOpacity = shadows ? 1 : 0
-    guard shadows else {
-      layer.shadowPath = nil
-      return
-    }
-    let dark = traitCollection.userInterfaceStyle == .dark
-    layer.shadowColor = UIColor.black.withAlphaComponent(dark ? 0.4 : 0.12).cgColor
-    layer.shadowRadius = Self.classicShadowRadius / 2
-    layer.shadowOffset = Self.classicShadowOffset
-    layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: classicRadius).cgPath
-  }
+struct ClassicChrome: Record {
+  @Field var fill: UIColor? = nil
+  @Field var edgeWidth: Double = 0
+  @Field var edge: UIColor? = nil
+  @Field var shadowRadius: Double = 0
+  @Field var shadowY: Double = 0
+  @Field var shadow: UIColor? = nil
 }
 
 final class FrostView: LookHostView {

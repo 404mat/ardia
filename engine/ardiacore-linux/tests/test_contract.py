@@ -9,7 +9,11 @@ import unittest
 class ContractTests(unittest.TestCase):
     def test_allowlist_only_targets_existing_nonsecret_services(self):
         root = Path(__file__).resolve().parents[3]
-        source = (root / 'engine/ardiacore-linux/src/ardia/linux/ac_linux_contract.h').read_text()
+        source = (root / 'engine/ardiacore-desktop/src/ardia/desktop/generated/ac_desktop_routes.h').read_text()
+        contract = (root / 'engine/ardiacore-linux/src/ardia/linux/ac_linux_contract.h').read_text()
+        self.assertIn('#include "ardia/desktop/generated/ac_desktop_routes.h"', contract)
+        self.assertIn('using ardia::desktop_routes::kRoutes;', contract)
+        self.assertNotIn('kRoutes[]', contract)
         services = set(re.findall(r'^AC_(?:ENGINE|PROFILE|ARGS)_CALL\((ac_\w+)\b',  '\n'.join(path.read_text() for path in (root / 'engine/chromium/src/chrome/browser/ardia').glob('*.cc')), re.MULTILINE))
         routes = re.findall(r'\{"([\w.]+)", "(ac_\w+)", "(\w*)"\}', source)
         self.assertGreater(len(routes), 30)
@@ -29,7 +33,9 @@ class ContractTests(unittest.TestCase):
         source = (root / 'ardia/linux/ac_linux_host.cc').read_text()
         start = source.index('TabBinding* ShellHostView::ClaimedBinding(')
         end = source.index('\nbool ShellHostView::CloseTab(', start)
-        guard = source[start:end]
+        gone_start = source.index('bool ShellHostView::TabIsGone(')
+        gone_end = source.index('\nTabBinding* ShellHostView::ClaimedBinding(', gone_start)
+        guard = source[gone_start:gone_end] + source[start:end]
         code = r'''
 #include "ardia/linux/ac_linux_contract.h"
 #include <cassert>
@@ -66,6 +72,7 @@ struct ShellHostView {
   std::map<int, std::unique_ptr<TabBinding>> bindings_;
   TabBinding* Binding(int id) { auto it = bindings_.find(id); return it == bindings_.end() ? nullptr : it->second.get(); }
   TabBinding* ClaimedBinding(const base::DictValue&);
+  bool TabIsGone(int id);
 };
 ARDIA_NATIVE_GUARD
 using namespace ardiacore::linux_contract;
@@ -99,8 +106,23 @@ int main() {
   binding.claim.clear();
   assert(!owner.ClaimedBinding(request));
   binding.claim = "replacement";
+  assert(!owner.TabIsGone(7));
   binding.value = nullptr;
   assert(!owner.ClaimedBinding(request));
+  assert(owner.TabIsGone(7));
+  binding.replaced_ids = {3};
+  assert(owner.TabIsGone(3));
+  binding.value = &contents;
+  assert(!owner.TabIsGone(3));
+  assert(owner.TabIsGone(9));
+  assert(!owner.TabIsGone(0));
+  assert(!owner.TabIsGone(-1));
+  binding.replaced_ids.clear();
+  owner.bindings_.erase(7);
+  assert(owner.TabIsGone(7));
+  assert(ReleasedTabIsGone(false, false));
+  assert(ReleasedTabIsGone(true, false));
+  assert(!ReleasedTabIsGone(true, true));
   assert(CanReclaim("", ""));
   assert(CanReclaim("current", "current"));
   assert(!CanReclaim("current", ""));
@@ -126,7 +148,7 @@ int main() {
             cpp = Path(scratch) / 'contract.cc'
             binary = Path(scratch) / 'contract'
             cpp.write_text(code.replace("ARDIA_NATIVE_GUARD", guard))
-            result = subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root), str(cpp), '-o', str(binary)], capture_output=True, text=True)
+            result = subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root), '-I', str(root.parents[1] / 'ardiacore-desktop' / 'src'), str(cpp), '-o', str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             subprocess.run([str(binary)], check=True)
 

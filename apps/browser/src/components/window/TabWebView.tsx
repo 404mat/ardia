@@ -4,18 +4,24 @@ import type { PageEngine } from "../../state/engines/engines";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { StyleSheet } from "react-native";
 import { focus, switchToTab } from "../../state/browser/actions";
-import { notePictureInPictureBackToTab, notePictureInPictureClickSkip, notePictureInPictureDragged } from "../../state/telemetry/pictureInPictureCounts";
+import { notePictureInPictureActivated, notePictureInPictureBackToTab, notePictureInPictureClickSkip, notePictureInPictureDragged, notePictureInPictureHandleUnstash, notePictureInPictureReleased, notePictureInPictureResized, notePictureInPictureStandIn } from "../../state/telemetry/pictureInPictureCounts";
 import { noteRendererResponsive, noteRendererUnresponsive } from "../../state/telemetry/freezes";
-import { noteFavicon } from "../../state/favicons/favicons";
-import { adoptIconPage, dropOutlivedFavicon, noteIconPage } from "../../state/favicons/iconPage";
-import { restoredThemeColor } from "../../state/windows/launchLook";
-import { noteTabReady } from "../../state/app/cliControl";
+import { notePageFullScreenTransition } from "../../state/telemetry/windowPlacementCounts";
+import { adoptIconPage, dropOutlivedFavicon, showPageFavicon } from "../../state/favicons/iconPage";
+import { endThemeHold, heldThemeColor } from "../../state/windows/launchLook";
+import { noteTabReady } from "../../state/app/programControl";
 import { isQuitting } from "../../state/app/quit";
 import { useProfileTheme } from "./ThemeScope";
 import { opaqueCard } from "../ui/opaqueCard";
 import { handOff, takeHandOff, wantsPage } from "../../state/tabs/tabPages";
 import { noteDiscarded, noteGone, noteReady } from "../../state/tabs/tabLifecycle";
-import { noteWebKitPage, offerWebKit, persistEngine } from "../../state/engines/actions";
+import { noteTabHidden, presentTab, trackPageArrival } from "../../state/tabs/busyTabWatch";
+import { forgetCommittedDocumentIfGone, notePageCommit, noteWebKitPage, persistEngine, refusedVideoSiteOf } from "../../state/engines/actions";
+import { offerWebKit } from "../../state/engines/siteMoves";
+import { heldBySwap, watchFirstPaint } from "../../state/engines/engineSwap";
+import { useRetiringEngine } from "../../state/engines/hooks";
+import { noteProtectedVideoRefusal } from "../../state/telemetry/protectedVideoCounts";
+import { consentToken } from "../../state/telemetry/client";
 import { webviewRef, webviews } from "../../state/tabs/webviewHandles";
 import { noteIssued, takeStartedNavigation } from "../../state/tabs/earlyNavigate";
 import { currentEngineProfile, currentTab, isTabSilenced } from "../../state/browser/current";
@@ -29,9 +35,14 @@ import type { Tab } from "../../state/browser/types";
 import { zoomChangedByUser } from "../../state/site/zoomBubble";
 import { markTabReady, patchPage, pageOf } from "../../state/tabs/pageState";
 import { popupBlocked, showAutofillPrompt, showExternalApp, showPasswordPrompt } from "../../state/site/prompts";
-import { leftPage, pageAskedToClose, pageEnded } from "../../state/tabs/pageEvents";
+import { fieldProviderHint, fieldProviderOpened, verificationCodeFound, type FieldProviderHint, type FieldProviderOpened, type VerificationCodeFound } from "../../state/site/passwordManager";
+import { verificationCodeDocument, verificationCodeTabGone } from "../../state/site/verificationCodes";
+import { hoverStatus } from "../../state/tabs/hoverStatus";
+import { endPageDocument, forgetPageDocument, notePageDocument } from "../../state/plugins/pageBarDocuments";
+import { arrivedOnFirstPage, leftPage, pageAskedToClose, pageEnded } from "../../state/tabs/pageEvents";
 import { copyLinkToSelection, searchSelection, setPageSelection } from "../../state/site/selection";
 import { shareFromPage } from "../../state/site/share";
+import { navigateFromPage } from "../../state/tabs/pageCommands";
 import { useAutoPictureInPicture } from "../../state/media/pip";
 import { requestDisplayMedia } from "../../state/media/screenShare";
 import { setNowPlaying, setPictureInPictureState } from "../../state/media/media";
@@ -41,9 +52,12 @@ import { escapePressed } from "../../state/windows/unclaimedEscape";
 import { withoutFragment } from "../../lib/url";
 import { adoptOf, loadedPage, navigationOf } from "../../state/tabs/pageSession";
 import { noteCommit } from "../../state/automation/automationEvents";
-import { forgetUnreadIfGone, noteAppBadge, noteUnreadFavicon, noteUnreadLoading, noteUnreadPageEnded } from "../../state/tabs/unread";
+import { notePluginStateCommit } from "../../state/plugins/stateCommits";
+import { noteTypedRedirectCommit } from "../../state/omnibox/typedRedirects";
+import { forgetUnreadIfGone, noteAppBadge, noteUnreadLoading, noteUnreadPageEnded } from "../../state/tabs/unread";
 import { trackPageProcessGone } from "../../state/telemetry/diagnostics";
-import { releaseTranslation, translateCrashContext } from "../../state/site/translate";
+import { defaultTarget, languageName, releaseTranslation, revertPage, translateCrashContext, translatePage, translation, useTranslatePageMenu } from "../../state/site/translate";
+import { translatePageMenuItems } from "../../state/site/translateMenu";
 import { notePagePress, notePagePressRefused } from "../../state/telemetry/tabPresses";
 import { noteWebKitFocusRestore } from "../../state/telemetry/pageFocusReturns";
 import { noteAutoPictureInPictureKept, notePageOverlay, noteReopenedPage, noteSiteControls, noteWebKitPageKeptHidden } from "../../state/telemetry/usage";
@@ -52,22 +66,49 @@ import { isAdoptKind } from "../../state/tabs/adoptIds";
 import { firstPagePending, isBlankAddress, noteFirstPagePending, reportedAddress, reportedTitle } from "../../state/tabs/pendingAddress";
 import { STATUS_FLIP_BAND } from "./tokens";
 import { startHidingElement } from "../../state/site/hiddenElements";
+import { forgetPeekHandover, notePeekRecipient, peekDonorTaken } from "../../state/peek/donors";
+import { promotedFromPeek } from "../../state/peek/actions";
+import { consumedCallbackUrl } from "../../state/tabs/callbackUrls";
 
 const webViewTab = (t: Tab | undefined) => ({ navigation: navigationOf(t), adoptId: adoptOf(t), profileId: t?.profileId ?? "", shownUrl: t?.url ?? "" });
 
 type TabWebViewProps = { tabId: string; visible: boolean; selected?: boolean; warm: boolean; peekOf?: string };
 
+const ARRIVING = [StyleSheet.absoluteFill, { opacity: 0 }];
+
 export const TabWebView = memo(function TabWebView(props: TabWebViewProps) {
   const engine = useTabEngine(props.tabId);
-  return <EngineWebView key={engine} engine={engine} {...props} />;
+  const retiring = useRetiringEngine(props.tabId, engine);
+  const shown = useRef(engine);
+  const holding = useRef<PageEngine | null>(null);
+  if (shown.current !== engine) {
+    const leavingUnpainted = holding.current !== null;
+    holding.current = retiring === shown.current && props.visible && !leavingUnpainted ? retiring : null;
+    shown.current = engine;
+  }
+  if (holding.current && (retiring !== holding.current || !props.visible)) holding.current = null;
+  const held = holding.current;
+  const live = <EngineWebView key={engine} engine={engine} arriving={!!held} {...props} />;
+  if (!held) return live;
+  const old = <EngineWebView key={held} engine={held} retired {...props} />;
+  return held === "chromium" ? [old, live] : [live, old];
 });
 
-function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine }: TabWebViewProps & { engine: PageEngine }) {
+function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine, retired = false, arriving = false }: TabWebViewProps & { engine: PageEngine; retired?: boolean; arriving?: boolean }) {
+  const asPeek = peekOf !== undefined;
+  const isDonor = () => asPeek && promotedFromPeek(tabId);
+  const handedToTab = () => isDonor() && peekDonorTaken(tabId);
   const { navigation, adoptId, profileId, shownUrl } = useTabValue(tabId, webViewTab, shallowEqual);
   const neighbour = useBrowserWhile(warm, (s) => warm && s.windows[s.tabs[tabId]?.windowId ?? ""]?.profileId !== profileId);
   const tab = () => currentTab(tabId);
-  const ref = useMemo(() => webviewRef(tabId), [tabId]);
+  const ref = useMemo(() => {
+    const register = webviewRef(tabId);
+    return (handle: Parameters<typeof register>[0]) => (handle && peekOf !== undefined && promotedFromPeek(tabId) ? undefined : register(handle));
+  }, [tabId]);
   const autoPictureInPicture = useAutoPictureInPicture(tabId, visible);
+  const translateMenu = useTranslatePageMenu(tabId);
+  const pageMenuItems = useMemo(() => (translation ? translatePageMenuItems(translateMenu, languageName(defaultTarget())) : []), [translateMenu]);
+  useEffect(() => (visible ? presentTab(tabId) : noteTabHidden(tabId)), [tabId, visible]);
   const pageColor = useProfilesValue(profileId, (profiles) => (isIncognitoProfile(profileId) ? "incognito" : (profiles[profileId]?.color ?? "plum")));
   const theme = useProfileTheme(profileId);
   const backdrop = useMemo(() => opaqueCard(theme), [theme.card, theme.windowTint[0], theme.windowTint[1]]);
@@ -83,7 +124,7 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine }
   const arrived = useRef(!!handoff && (handoff.seq === navigation?.seq || isBlankAddress(navigation?.url ?? "")));
   const loadsOnCreate = useRef(engine === "webkit" && !handoff ? navigation?.seq : undefined);
   useEffect(() => {
-    if (!navigation) return;
+    if (!navigation || retired || isDonor()) return;
     noteIssued(tabId, navigation.seq);
     if (arrived.current) {
       arrived.current = false;
@@ -103,21 +144,38 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine }
     void webviews.get(tabId)?.loadUrl(navigation.url, { userInitiated: !!navigation.userInitiated });
   }, [seq]);
   const fromNewTab = useRef(pageOf(tabId).wasNewTab && !adoptId);
+  const documentReporter = useRef({}).current;
   useEffect(() => {
     persistEngine(tabId, engine);
     return () => {
+      forgetPageDocument(tabId, documentReporter);
+      forgetCommittedDocumentIfGone(tabId);
+      if (wentRetired.current) return;
+      if (handedToTab()) return forgetPeekHandover(tabId);
       noteGone(tabId);
+      endThemeHold(tabId);
+      verificationCodeTabGone(tabId);
       noteFirstPagePending(tabId, false);
       forgetUnreadIfGone(tabId);
     };
   }, []);
   const waitsOffScreen = engine === "webkit" && warm && !visible;
-  useEffect(() => {
-    if (waitsOffScreen) noteWebKitPageKeptHidden();
-  }, [waitsOffScreen]);
+  useEffect(() => { if (waitsOffScreen) noteWebKitPageKeptHidden(); }, [waitsOffScreen]);
   const mountedProfile = useRef(profileId);
+  const wentRetired = useRef(false);
+  useLayoutEffect(() => {
+    const revived = wentRetired.current && !retired;
+    wentRetired.current = retired;
+    if (revived) watchFirstPaint(tabId, engine, visible);
+    if (!retired) return;
+    setPageProgress(tabId, 0);
+    pageEnded(tabId);
+    noteGone(tabId);
+    noteFirstPagePending(tabId, false);
+  }, [retired]);
   useLayoutEffect(
     () => () => {
+      if (wentRetired.current || handedToTab()) return;
       const t = tab();
       const sameEngine = currentTabEngine(tabId) === engine;
       if (wantsPage(t) && sameEngine && currentEngineProfile(t.profileId) === currentEngineProfile(mountedProfile.current) && !isQuitting()) handOff(tabId, currentEngineProfile(t.profileId), engine);
@@ -138,9 +196,10 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine }
 
   return (
     <WebView
-      ref={ref}
+      ref={retired ? undefined : ref}
       engine={engine}
-      style={StyleSheet.absoluteFill}
+      retired={retired}
+      style={arriving ? ARRIVING : StyleSheet.absoluteFill}
       url={navigation?.url ?? (adoptId ? tab()?.url : undefined)}
       profile={currentEngineProfile(profileId)}
       adoptId={adoptId}
@@ -152,17 +211,27 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine }
       warm={warm}
       neighbour={neighbour}
       autoPictureInPicture={autoPictureInPicture}
+      pageMenuItems={pageMenuItems}
       pageColor={pageColor}
       contentsBackgroundColor={backdrop}
       shownUrl={shownUrl}
       onReady={() => {
+        if (peekOf === undefined) notePeekRecipient(tabId);
         markTabReady(tabId);
         noteTabReady(tabId);
         noteReady(tabId);
         void webviews.get(tabId)?.setMuted(isTabSilenced(tabId));
+        watchFirstPaint(tabId, engine, visible);
       }}
       onNavigationChange={({ url: reported, title: reportedPageTitle, canGoBack, canGoForward, isLoading, themeColor, themeColorSource, initialDocumentAccessed, committedInitial, committedUrl, committedAt, httpStatus }) => {
+        if (consumedCallbackUrl(tabId, reported, committedUrl)) return;
+        const pageArrived = trackPageArrival(tabId);
         noteCommit(tabId, committedUrl, committedAt, httpStatus);
+        notePluginStateCommit(tabId, committedUrl, committedAt);
+        verificationCodeDocument(tabId, committedAt);
+        if (!retired) notePageCommit(tabId, committedAt);
+        notePageDocument(tabId, reported, committedUrl, committedAt, isIncognitoProfile(profileId), documentReporter);
+        if (!retired) noteTypedRedirectCommit(tabId, { url: reported, title: reportedPageTitle, committedUrl, committedAt, isLoading });
         if (reopening.current && reported && !isBlankAddress(reported)) {
           reopening.current = false;
           noteReopenedPage(canGoBack);
@@ -182,11 +251,11 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine }
         const restoring = restore.current !== null;
         if (target !== null && isBlankAddress(url) && !target.startsWith("about:") && untouched) {
           noteFirstPagePending(tabId, true);
-          updateLive(tabId, { isLoading: true });
+          if (!heldBySwap(tabId, { isLoading: true })) updateLive(tabId, { isLoading: true });
           return;
         }
         noteFirstPagePending(tabId, firstPagePending({ url, committedInitial, isLoading }));
-        const shownTheme = restoredThemeColor(tabId, url, themeColor, isLoading);
+        const shownTheme = heldThemeColor(tabId, url, themeColor, isLoading);
         pending.current = null;
         const kept = pageOf(tabId).newTabShown;
         if (kept) {
@@ -198,34 +267,29 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine }
           patchPage(tabId, { newTabShown: null });
         }
         if (fromNewTab.current && url && !isBlankAddress(url)) patchPage(tabId, { backToNewTab: true });
-        const shownTitle = !title && restoring ? (tab()?.title ?? title) : title;
-        updateTab(tabId, { url, title: shownTitle }, { isLoading, canGoBack, canGoForward, themeColor: shownTheme });
+        const held = heldBySwap(tabId, { isLoading });
+        const shownTitle = !title && (restoring || held) ? (tab()?.title ?? title) : title;
+        updateTab(tabId, { url, title: shownTitle }, { isLoading: isLoading && !held, canGoBack, canGoForward, themeColor: shownTheme });
+        pageArrived();
         dropOutlivedFavicon(tabId, url, isLoading);
         if (engine === "webkit") noteWebKitPage(tabId, { url, title, isLoading, committedUrl: committedUrl ?? "" });
-        if (lastPage.current !== null && withoutFragment(url) !== lastPage.current) leftPage(tabId, url, lastPage.current, engine, peekOf !== undefined);
+        if (lastPage.current !== null && withoutFragment(url) !== lastPage.current) leftPage(tabId, url, lastPage.current, engine);
+        else if (lastPage.current === null) arrivedOnFirstPage(tabId, url, engine);
         lastPage.current = withoutFragment(url);
         patchPage(tabId, { themeColorSource: themeColorSource ?? null });
       }}
-      onLoadError={() => {
-        pending.current = null;
-      }}
+      onLoadError={() => { pending.current = null; }}
       onDownloadNavigation={({ committedUrl, skipped }) => {
         pending.current = null;
         downloadNavigated(tabId, committedUrl, skipped);
       }}
-      onProgress={(progress) => !prewarmOnly() && setPageProgress(tabId, progress)}
-      onZoom={({ zoom, user }) => {
+      onProgress={(progress) => !prewarmOnly() && !heldBySwap(tabId, { progress }) && setPageProgress(tabId, progress)}
+      onZoom={({ zoom, user, scroll }) => {
         updateTab(tabId, { zoom });
-        if (user) zoomChangedByUser(tabId);
+        if (user) zoomChangedByUser(tabId, scroll);
       }}
       onFindResult={({ count, active }) => setFind(tabId, { count, active })}
-      onFavicon={(favicon) => {
-        if (!favicon || !tab()) return;
-        noteIconPage(tabId);
-        updateTab(tabId, { favicon });
-        noteFavicon(tabId, favicon);
-        noteUnreadFavicon(tabId, tab()?.url ?? "", favicon);
-      }}
+      onFavicon={(favicon) => showPageFavicon(tabId, favicon)}
       onAppBadge={(badge) => noteAppBadge(tabId, badge)}
       onMedia={({ playing, muted }) => {
         updateLive(tabId, { playingAudio: playing });
@@ -235,16 +299,22 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine }
       onPictureInPicture={(state) => setPictureInPictureState(tabId, state)}
       onAutoPictureInPictureKept={noteAutoPictureInPictureKept}
       onPictureInPictureDragged={notePictureInPictureDragged}
+      onPictureInPictureResized={notePictureInPictureResized}
       onPictureInPictureSkip={notePictureInPictureClickSkip}
+      onPictureInPictureUnstashed={notePictureInPictureHandleUnstash}
+      onPictureInPictureReleased={notePictureInPictureReleased}
+      onPictureInPictureStandIn={notePictureInPictureStandIn}
+      onPictureInPictureActivated={notePictureInPictureActivated}
       onMediaFault={noteWebKitMediaFault}
       onDisplayMediaRequest={(request) => requestDisplayMedia(tabId, request)}
       onOpenWindow={onOpenWindow}
       onStatus={(status, fromBottom) => {
         const statusAtTop = !!status && fromBottom !== null && fromBottom < STATUS_FLIP_BAND;
         if (statusAtTop) notePageOverlay("statusAtTop");
-        patchPage(tabId, status ? { status, statusAtTop } : { status });
+        patchPage(tabId, status ? { status: hoverStatus(status), statusAtTop } : { status });
       }}
       onCrashed={(crashed) => {
+        if (crashed) endPageDocument(tabId, documentReporter);
         if (!isQuitting()) {
           pageEnded(tabId);
           patchPage(tabId, { crashed, unresponsive: false, fullscreen: false, status: "" });
@@ -262,6 +332,7 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine }
         patchPage(tabId, { unresponsive: false });
       }}
       onFullscreen={(fullscreen) => patchPage(tabId, { fullscreen })}
+      onFullScreenTransition={notePageFullScreenTransition}
       onMediaAccess={(mediaAccess) => patchPage(tabId, { mediaAccess: mediaAccess.camera || mediaAccess.microphone || mediaAccess.screen ? mediaAccess : null })}
       onSecurity={(security) => !prewarmOnly() && patchPage(tabId, { security })}
       onContentBlocked={({ count }) => patchPage(tabId, { blocked: count })}
@@ -285,13 +356,23 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine }
         else if (command === "copyLinkToHighlight") void copyLinkToSelection(tabId);
         else if (command === "escape") escapePressed(tabId, "page");
         else if (command === "hideElement" && point) void startHidingElement(tabId, point);
+        else if (command === "translatePage") void translatePage(tabId, defaultTarget(), "page_menu");
+        else if (command === "showOriginal") void revertPage(tabId);
+        else if (command === "back" || command === "forward") navigateFromPage(tabId, command);
       }}
       onSelection={(selection) => setPageSelection(tabId, selection)}
       onScroll={(state) => noteScroll(tabId, state)}
-      onProtectedMedia={(request) => offerWebKit(tabId, request)}
+      onProtectedMedia={(request) => {
+        if (engine === "chromium") noteProtectedVideoRefusal(request, consentToken(), refusedVideoSiteOf(tabId));
+        offerWebKit(tabId, request);
+      }}
       onAutoplayBlocked={(count) => noteSiteControls("autoplayPlaysBlocked", count)}
+      onFieldProviderOpened={(opened: FieldProviderOpened) => fieldProviderOpened(tabId, opened)}
+      onFieldProviderHint={(hint: FieldProviderHint) => fieldProviderHint(tabId, hint)}
+      onVerificationCodeFound={(found: VerificationCodeFound) => verificationCodeFound(tabId, found)}
       onNotificationClose={closeWebNotification}
       onDiscarded={(url, reason) => {
+        endPageDocument(tabId, documentReporter);
         releaseTranslation(tabId);
         pending.current = url;
         fromNewTab.current = false;
@@ -302,10 +383,10 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine }
         noteDiscarded(tabId, reason);
         noteUnreadPageEnded(tabId);
       }}
-      onActivateRequest={({ reason }) => {
+      onActivateRequest={({ reason, fromOtherApp }) => {
         const t = tab();
         if (!t) return;
-        if (reason === "pictureInPicture") notePictureInPictureBackToTab(engine);
+        if (reason === "pictureInPicture") notePictureInPictureBackToTab(engine, fromOtherApp === true);
         switchToTab(tabId);
         focus(t.windowId);
       }}

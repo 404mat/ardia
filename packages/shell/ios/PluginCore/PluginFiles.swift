@@ -12,6 +12,68 @@ struct OpenedFolder {
 
 struct FolderRefusal: Error {
   let reason: String
+  var cause: FailureCause = .other
+}
+
+enum FailureCause: String {
+  case permission
+  case disk
+  case folder
+  case mismatch
+  case unpack
+  case server
+  case network
+  case timeout
+  case io
+  case other
+
+  init(errno code: Int32) {
+    switch code {
+    case EACCES, EPERM: self = .permission
+    case ENOSPC, EDQUOT, EROFS: self = .disk
+    case EXDEV, ENOTDIR, ELOOP, EEXIST, ENOTEMPTY: self = .folder
+    default: self = .io
+    }
+  }
+
+  private static let transferFileCodes: Set<URLError.Code> = [
+    .cannotCreateFile, .cannotOpenFile, .cannotCloseFile, .cannotWriteToFile, .cannotRemoveFile, .cannotMoveFile, .fileDoesNotExist, .fileIsDirectory,
+    .noPermissionsToReadFile,
+  ]
+
+  init(file error: Error) {
+    let outer = error as NSError
+    let posix = [outer, outer.userInfo[NSUnderlyingErrorKey] as? NSError].compactMap { $0 }.first { $0.domain == NSPOSIXErrorDomain }
+    if let posix {
+      self.init(errno: Int32(posix.code))
+      return
+    }
+    switch (outer.domain, outer.code) {
+    case (NSCocoaErrorDomain, NSFileWriteNoPermissionError), (NSCocoaErrorDomain, NSFileReadNoPermissionError): self = .permission
+    case (NSCocoaErrorDomain, NSFileWriteOutOfSpaceError), (NSCocoaErrorDomain, NSFileWriteVolumeReadOnlyError): self = .disk
+    case (NSURLErrorDomain, URLError.noPermissionsToReadFile.rawValue): self = .permission
+    default: self = .io
+    }
+  }
+
+  static func urlCode(of error: Error) -> URLError.Code? {
+    let raw = error as NSError
+    return raw.domain == NSURLErrorDomain ? URLError.Code(rawValue: raw.code) : nil
+  }
+
+  init(transfer error: Error) {
+    guard let code = Self.urlCode(of: error) else {
+      self.init(file: error)
+      return
+    }
+    if code == .timedOut {
+      self = .timeout
+    } else if Self.transferFileCodes.contains(code) {
+      self.init(file: error)
+    } else {
+      self = .network
+    }
+  }
 }
 
 enum ManifestRead: Equatable {
@@ -141,6 +203,31 @@ enum PluginFiles {
       data.append(contentsOf: chunk[0..<got])
       if data.count > limit { return nil }
     }
+  }
+
+  static let maxScriptEntry = 16 << 20
+  static let maxPluginText = 1 << 20
+
+  static func scriptEntry(_ relative: String, in folder: OpenedFolder) -> String? {
+    guard let parts = pathParts(relative) else { return nil }
+    let fd = openBeneath(folder.fd, relative, flags: O_RDONLY | O_NONBLOCK)
+    guard fd >= 0 else { return nil }
+    defer { Darwin.close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size <= off_t(maxScriptEntry) else { return nil }
+    return parts.joined(separator: "/")
+  }
+
+  static func readText(_ relative: String, in folder: OpenedFolder, limit: Int = maxPluginText) -> Result<String, FolderRefusal> {
+    guard pathParts(relative) != nil else { return .failure(FolderRefusal(reason: "the path isn't a plain path inside the plugin's folder")) }
+    let fd = openBeneath(folder.fd, relative, flags: O_RDONLY | O_NONBLOCK)
+    if fd < 0 { return .failure(FolderRefusal(reason: errno == ELOOP ? "the path goes through a link" : "the file wasn't found")) }
+    defer { Darwin.close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return .failure(FolderRefusal(reason: "the path isn't a file")) }
+    guard info.st_size <= off_t(limit), let data = readAll(fd, limit: limit) else { return .failure(FolderRefusal(reason: "the file is over \(limit >> 20) MB")) }
+    guard let text = String(data: data, encoding: .utf8) else { return .failure(FolderRefusal(reason: "the file isn't UTF-8 text")) }
+    return .success(text)
   }
 
   static func localProgram(_ relative: String, in folder: OpenedFolder) -> String? {

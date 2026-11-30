@@ -1,7 +1,8 @@
 import type { ConnectResult, PhraseCheck, SyncedDevice, SyncedProfile, SyncedView, SyncPhase, SyncStatus } from "../../platform/sync.ts";
 import { copy } from "../../lib/platformCopy.ts";
+import { syncWords } from "../../lib/sharedWords.ts";
 
-export const MAC_HINT = "On your Mac: Settings › Sync › Connect Another Device.";
+export const MAC_HINT = "On your Mac: Settings › General › Sync › Connect Another Device.";
 export const YOUR_MAC = "Your Mac";
 export const JUST_NOW_MS = 60_000;
 
@@ -28,7 +29,7 @@ export function syncRowSubtitle(status: SyncStatus): StatusLine {
     case "folder":
       return { text: "Choose Your Sync Folder Again", isWarning: true };
     case "phrase":
-      return { text: "Enter Your Recovery Phrase", isWarning: true };
+      return { text: syncWords.enterRecoveryPhrase, isWarning: true };
     case "reset":
       return { text: "Out of Sync", isWarning: true };
     case "stalled":
@@ -157,6 +158,19 @@ export function shownProfile(view: SyncedView, status: Pick<SyncStatus, "isEnabl
   return shown ?? profileOf(view, status.selectedProfileId ?? view.selectedProfileId);
 }
 
+export function launchSpace(view: SyncedView, status: Pick<SyncStatus, "isEnabled" | "selectedProfileId">, picked: string | null): SyncedProfile | null {
+  if (!status.isEnabled) return null;
+  return (picked !== null ? view.profiles.find((p) => p.syncId === picked) : undefined) ?? shownProfile(view, status);
+}
+
+export const pickAfterView = (picked: string | null, view: SyncedView) => (picked !== null && view.selectedProfileId === picked ? null : picked);
+
+export const syncViewLoaded = (view: SyncedView, received: boolean) => received && view.cacheRead !== false;
+
+export function startupPatch(status: SyncStatus | null, view: SyncedView | null, seen: { status: boolean; view: boolean }): { status?: SyncStatus; view?: SyncedView } {
+  return { ...(status && !seen.status ? { status } : {}), ...(view && !seen.view ? { view } : {}) };
+}
+
 export function sendReceivers(view: SyncedView, profileId: string | null): SyncedDevice[] {
   const profile = view.profiles.find((p) => p.syncId === profileId);
   if (!profile) return [];
@@ -173,6 +187,10 @@ export const receivedToast = (sender: string, count: number) => (count === 1 ? `
 export const sentToast = (device: string) => `Sent to ${device}`;
 
 export const couldNotSendToast = (device: string) => `Couldn’t Send to ${device}`;
+
+export const COULD_NOT_SEND_DETAIL = "Check your connection and try again.";
+
+export const sentDetail = (host: string | null, isPrivate: boolean) => (isPrivate || !host ? null : host);
 
 export const PINNED_TOAST = "Pinned to Your Mac";
 export const COULD_NOT_PIN_TOAST = "Couldn’t Pin to Your Mac";

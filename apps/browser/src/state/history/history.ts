@@ -6,20 +6,23 @@ import { engineProfiles } from "../profiles/engineProfiles";
 import type { ClosedTab, HistoryEntry } from "../browser/types";
 import { withImportedCleaned } from "../pins/importedCleaned";
 import { isWebPageUrl } from "../../lib/url";
+import { clearTypedRedirects, removeTypedRedirects } from "../omnibox/typedRedirectsStore";
+import { MAX_HISTORY } from "./historyLimits";
 
 export type HistoryView = { list: HistoryEntry[]; floor: number; ready: boolean };
 
 export type HistorySlice = {
   history: Record<string, HistoryView>;
 
-  removeHistory(profileId: string, urls: string[]): void;
+  removeHistory(profileId: string, urls: string[]): Promise<void>;
   clearHistory(profileId: string, since?: number, until?: number): void;
-  importHistory(profileId: string, entries: Omit<HistoryEntry, "favicon">[]): number;
+  importHistory(profileId: string, entries: Omit<HistoryEntry, "favicon">[]): Promise<HistoryImportOutcome>;
   importCleanedTabs(entries: ClosedTab[]): { added: number; already: number };
 };
 
-export const MAX_HISTORY = 100_000;
-export const MAX_VISIT_TIMES = 50;
+type HistoryImportOutcome = { added: number; batches: number; failedBatches: number };
+
+export { MAX_HISTORY, MAX_VISIT_TIMES } from "./historyLimits";
 export const SUGGESTION_HISTORY = 5000;
 export const SUGGESTION_FREQUENT = 2000;
 export const FREQUENT_VISITS = 4;
@@ -70,14 +73,35 @@ function withoutVisitsBetween(entry: HistoryEntry, since: number, until: number)
 
 const failed = (what: string) => (error: unknown) => console.warn(`[history] ${what}`, error);
 
+const newestFirst = (a: HistoryEntry, b: HistoryEntry) => b.lastVisit - a.lastVisit;
+
+type RunningImport = { engine: string; removed: Set<string>; cleared: { since: number; until: number }[] };
+const runningImports = new Set<RunningImport>();
+
+const importsInto = (engine: string) => [...runningImports].filter((run) => run.engine === engine);
+
+export function skipInRunningImports(engine: string, since: number | undefined, until: number) {
+  const range = { since: since ?? -Infinity, until };
+  const runs = importsInto(engine);
+  for (const run of runs) run.cleared.push(range);
+  return () => {
+    for (const run of runs) run.cleared = run.cleared.filter((r) => r !== range);
+  };
+}
+
 export const createHistorySlice: StateCreator<BrowserState, [], [], HistorySlice> = (set, get) => ({
   history: {},
 
   removeHistory(profileId, urls) {
-    if (!urls.length || isIncognitoProfile(profileId)) return;
+    if (!urls.length || isIncognitoProfile(profileId)) return Promise.resolve();
     const gone = new Set(urls);
+    const engine = engineProfile(get(), profileId);
+    removeTypedRedirects(engine, urls);
+    for (const run of importsInto(engine)) for (const url of urls) run.removed.add(url);
     set((s) => withHistoryList(s, engineProfile(s, profileId), historyOf(s, profileId).filter((h) => !gone.has(h.url))));
-    void deleteHistoryUrls(engineProfile(get(), profileId), urls).catch(failed("delete"));
+    const deleted = deleteHistoryUrls(engineProfile(get(), profileId), urls).then(() => undefined);
+    deleted.catch(failed("delete"));
+    return deleted;
   },
 
   importCleanedTabs(entries) {
@@ -86,27 +110,48 @@ export const createHistorySlice: StateCreator<BrowserState, [], [], HistorySlice
     return { added, already };
   },
 
-  importHistory(profileId, entries) {
-    if (isIncognitoProfile(profileId)) return 0;
-    const rows = entries.filter((e) => isWebPageUrl(e.url));
-    let added = 0;
+  async importHistory(profileId, entries) {
+    if (isIncognitoProfile(profileId)) return { added: 0, batches: 0, failedBatches: 0 };
+    const rows = entries.filter((e) => isWebPageUrl(e.url) && e.lastVisit > 0);
+    const placed = new Map<string, HistoryEntry>();
+    let evicted: HistoryEntry[] = [];
     set((s) => {
       const byUrl = new Map(historyOf(s, profileId).map((h) => [h.url, h]));
       for (const e of rows) {
-        const existing = byUrl.get(e.url);
-        if (existing) continue;
-        added++;
-        byUrl.set(e.url, { url: e.url, title: e.title, favicon: null, visits: Math.max(1, e.visits), lastVisit: e.lastVisit, visitTimes: [e.lastVisit] });
+        if (byUrl.has(e.url)) continue;
+        const entry = { url: e.url, title: e.title, favicon: null, visits: Math.max(1, e.visits), lastVisit: e.lastVisit, visitTimes: [e.lastVisit] };
+        byUrl.set(e.url, entry);
+        placed.set(e.url, entry);
       }
-      const merged = [...byUrl.values()].sort((a, b) => b.lastVisit - a.lastVisit).slice(0, MAX_HISTORY);
-      return withHistoryList(s, engineProfile(s, profileId), merged);
+      const merged = [...byUrl.values()].sort(newestFirst);
+      evicted = merged.slice(MAX_HISTORY).filter((h) => placed.get(h.url) !== h);
+      return withHistoryList(s, engineProfile(s, profileId), merged.slice(0, MAX_HISTORY));
     });
-    void importHistoryRows(engineProfile(get(), profileId), rows).catch(failed("import"));
-    return added;
+    const run: RunningImport = { engine: engineProfile(get(), profileId), removed: new Set(), cleared: [] };
+    const stillWanted = (row: { url: string; lastVisit: number }) =>
+      !run.removed.has(row.url) && !run.cleared.some((c) => row.lastVisit >= c.since && row.lastVisit <= c.until);
+    runningImports.add(run);
+    const { written, batches, failures } = await importHistoryRows(run.engine, rows, stillWanted).finally(() => runningImports.delete(run));
+    failures.forEach(failed("import"));
+    const landed = new Set(written.map((r) => r.url));
+    const unsaved = new Set([...placed].filter(([url]) => !landed.has(url)).map(([, entry]) => entry));
+    set((s) => {
+      const list = historyOf(s, profileId);
+      const kept = unsaved.size ? list.filter((h) => !unsaved.has(h)) : list;
+      const listed = new Set(kept.map((h) => h.url));
+      const missing = [...placed.values()].filter((h) => !unsaved.has(h) && !listed.has(h.url) && stillWanted(h));
+      const back = unsaved.size ? evicted.filter((h) => !listed.has(h.url) && stillWanted(h)) : [];
+      if (kept.length === list.length && !missing.length && !back.length) return s;
+      return withHistoryList(s, engineProfile(s, profileId), [...kept, ...missing, ...back].sort(newestFirst).slice(0, MAX_HISTORY));
+    });
+    return { added: placed.size - unsaved.size, batches, failedBatches: failures.length };
   },
 
   clearHistory(profileId, since, until = Infinity) {
     if (isIncognitoProfile(profileId)) return;
+    const engine = engineProfile(get(), profileId);
+    clearTypedRedirects(engine, since, until);
+    skipInRunningImports(engine, since, until);
     set((s) => {
       const engine = engineProfile(s, profileId);
       if (since === undefined && until === Infinity) return withHistoryList(s, engine, []);

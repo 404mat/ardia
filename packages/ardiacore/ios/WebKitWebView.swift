@@ -1,16 +1,28 @@
 import AppKit
 import WebKit
 
+struct WebKitReportedTheme {
+  let color: String
+  let source: String
+}
+
 final class WebKitWebView: WKWebView {
   var onFocus: (() -> Void)?
   var onPressRefused: (() -> Void)?
+  var onNavigate: ((WebKitPagePresses.Navigation) -> Void)?
   private var presses = WebKitPagePresses()
   var mediaFrames: [String: WKFrameInfo] = [:]
+  var fullscreenPlaceholders: [NSView] = []
+  var scriptFrames: [String: WKFrameInfo] = [:]
   var playingFrames = Set<String>()
   let nowPlaying = ArdiaNowPlaying()
   var captureOrigins: [String: Set<String>] = [:]
   var autoPictureInPictureRule = WebKitAutoPictureInPicture()
+  var reportedTheme: WebKitReportedTheme?
+  var sampledThemeCounted = false
   private var keyUpOfReservedKey: UInt16?
+  private(set) var lastContextClick: NSPoint?
+  private(set) var lastMouseUp: NSPoint?
 
   override init(frame: CGRect, configuration: WKWebViewConfiguration) {
     super.init(frame: frame, configuration: configuration)
@@ -44,11 +56,25 @@ final class WebKitWebView: WKWebView {
 
   private func admits(_ event: NSEvent) -> Bool {
     switch presses.verdict(for: event, on: self) {
-    case .pass: return true
-    case .drop: return false
+    case .pass:
+      notePress(event)
+      return true
+    case .drop, .swallow: return false
     case .refuse:
       onPressRefused?()
       return false
+    case .navigate(let direction):
+      onNavigate?(direction)
+      return false
+    }
+  }
+
+  private func notePress(_ event: NSEvent) {
+    switch event.type {
+    case .rightMouseDown: lastContextClick = event.locationInWindow
+    case .leftMouseDown where event.modifierFlags.contains(.control): lastContextClick = event.locationInWindow
+    case .leftMouseUp: lastMouseUp = event.locationInWindow
+    default: break
     }
   }
 
@@ -81,12 +107,29 @@ final class WebKitWebView: WKWebView {
     super.keyDown(with: event)
   }
 
+  private var page: WebKitTab? { superview as? WebKitTab }
+
+  @objc func notePagePress() {
+    page?.emit("pagePress")
+  }
+
+  @objc func zoomByCommandScroll(_ direction: Int) {
+    guard let page else { return }
+    ArdiaEvents.emit("webKit.counted", data: ArdiaConsentStamp.begin().onto(["name": "scrollZoom"]))
+    page.zoomStep(direction)
+  }
+
   override func keyUp(with event: NSEvent) {
     if keyUpOfReservedKey == event.keyCode {
       keyUpOfReservedKey = nil
       return
     }
     super.keyUp(with: event)
+  }
+
+  override func cancelOperation(_ sender: Any?) {
+    if let event = NSApp.currentEvent, event.type == .keyDown, !event.modifierFlags.isDisjoint(with: [.command, .option, .control]) { return }
+    page?.emit("command", ["command": "escape", "text": ""])
   }
 
   override func resignFirstResponder() -> Bool {
@@ -96,19 +139,8 @@ final class WebKitWebView: WKWebView {
 
   override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
     super.willOpenMenu(menu, with: event)
-    if LaunchConfig.shared.background {
-      NSLog("[webkit] context menu (background mode, not shown): %@", menu.items.map(\.title).joined(separator: ", "))
-      menu.removeAllItems()
-      return
-    }
-    let renames = [
-      "WKMenuItemIdentifierOpenLinkInNewWindow": "Open Link in New Tab",
-      "WKMenuItemIdentifierOpenImageInNewWindow": "Open Image in New Tab",
-      "WKMenuItemIdentifierOpenMediaInNewWindow": "Open Video in New Tab",
-      "WKMenuItemIdentifierOpenFrameInNewWindow": "Open Frame in New Tab",
-    ]
-    for item in menu.items {
-      if let id = item.identifier?.rawValue, let title = renames[id] { item.title = title }
-    }
+    guard LaunchConfig.shared.background else { return }
+    if !menu.items.isEmpty { NSLog("[webkit] context menu (background mode, not shown): %@", menu.items.map(\.title).joined(separator: ", ")) }
+    menu.removeAllItems()
   }
 }

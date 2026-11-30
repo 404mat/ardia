@@ -1,7 +1,9 @@
 import type { ViewProps } from "react-native";
 import type { ExternalAppRequest } from "./permissions";
 import type { FaviconImage } from "./favicons";
-import type { PageCookie, PageEngine } from "./webkit";
+import type { ChromiumSiteDataReply, ChromiumSiteDataRequest, PageCookie, PageEngine } from "./webkit";
+
+export type FullScreenTransition = { entering: boolean; waitedMs: number; epoch: string };
 
 export type NavigationState = {
   url: string;
@@ -19,6 +21,10 @@ export type NavigationState = {
 };
 
 export type AppBadge = { origin: string; count: number | null; flag: boolean };
+export type FieldProviderPanelRefusal = "hidden" | "notFocused" | "unavailable" | "notKey" | "notEditing" | "throttled" | "refused" | "noPanel";
+export type FieldProviderOpened = { via: "badge" | "menu"; shown: boolean; reason?: FieldProviderPanelRefusal; panel?: "above" | "below" };
+export type FieldProviderHint = { state: "shown" | "dismissed" };
+export type VerificationCodeFound = { token: string; app: string; main: boolean };
 
 export type MediaState = { playing: boolean; muted: boolean };
 
@@ -40,7 +46,7 @@ export type NowPlaying = {
 export type MediaCommand = "play" | "pause" | "toggle" | "next" | "previous" | "seekBy" | "seekTo" | "stop";
 export type MediaAccess = { camera: boolean; microphone: boolean; screen: boolean };
 
-export type OpenDisposition = "foreground" | "background" | "window" | "popup" | "incognito" | "current" | "split" | "peek";
+type OpenDisposition = "foreground" | "background" | "window" | "popup" | "incognito" | "current" | "split" | "peek";
 
 export type OpenWindowRequest = {
   url: string;
@@ -67,8 +73,10 @@ export type PageShare = {
   text?: string;
   fileUrl?: string;
 };
+export type PageMenuItem = { id: PageMenuCommand; title: string };
+export type PageMenuCommand = "translatePage" | "showOriginal";
 export type PageCommand = {
-  command: "search" | "ask" | "copyLinkToHighlight" | "escape" | "share" | "hideElement";
+  command: "search" | "ask" | "copyLinkToHighlight" | "escape" | "share" | "hideElement" | "back" | "forward" | PageMenuCommand;
   text: string;
   point?: [number, number];
   modifiers?: { metaKey?: boolean; shiftKey?: boolean; altKey?: boolean; middle?: boolean };
@@ -79,8 +87,8 @@ export type LoadError = { url: string; code: number; text: string };
 export type NavigationEntry = { url: string; title: string; current: boolean };
 export type CrashInfo = { status: number; reason: "abnormal" | "killed" | "crashed" | "oom" | "launchFailed" | "integrity" | "unknown"; code: number };
 
-export type CertificatePrincipal = { commonName: string; displayName: string; organizations: string[]; country: string };
-export type Certificate = {
+type CertificatePrincipal = { commonName: string; displayName: string; organizations: string[]; country: string };
+type Certificate = {
   subject: CertificatePrincipal;
   issuer: CertificatePrincipal;
   validFrom: number;
@@ -115,14 +123,22 @@ export type WebNotification = {
   isMainFrame: boolean;
 };
 
-export type PictureInPictureShown = { kind: "video" | "document"; active: true; fullScreenSpaces: boolean; leftApp?: boolean; leftTab: boolean; epoch: string; closedBy?: "app" | "chrome"; auto?: boolean };
+type PictureInPictureShown = { kind: "video" | "document"; active: true; fullScreenSpaces: boolean; leftApp?: boolean; leftTab: boolean; epoch: string; closedBy?: "app" | "chrome"; auto?: boolean };
 export type PictureInPictureState = { kind: "video" | "document"; active: boolean; closedBy?: "app" | "chrome"; auto?: boolean } | PictureInPictureShown;
 export type PictureInPictureDrag = { offCursor: boolean; slowMove: boolean; epoch: string };
 export type PictureInPictureSkip = { seconds: number; epoch: string };
-export type AutoPictureInPictureHold = "onScreen" | "appSwitch" | "nothingPlaying";
+export type PictureInPictureStandIn = { pinch: boolean; timedOut: boolean; unfocused: boolean; fromOtherApp: boolean; epoch: string };
+export type PictureInPictureUnstash = { epoch: string };
+type PictureInPictureReleaseOutcome = "corner" | "flickTuck" | "tuck" | "pullOut" | "cornerPull" | "placed";
+export type PictureInPictureRelease = { outcome: PictureInPictureReleaseOutcome; epoch: string };
+export type PictureInPictureActivation = { move: boolean; activated: boolean; epoch: string };
+export type PictureInPictureResize = { inside: boolean; cursorShown: boolean; epoch: string };
+export const AUTO_PICTURE_IN_PICTURE_MISSES = ["missedTabSwitch", "missedAppSwitch", "missedSpaceSwitch", "missedOther", "missedSiteAsked", "leftOnSpaceSwitch", "leftOnSpaceSwitchJoining"] as const;
+export type AutoPictureInPictureMiss = (typeof AUTO_PICTURE_IN_PICTURE_MISSES)[number];
+type AutoPictureInPictureHold = "onScreen" | "appSwitch" | "nothingPlaying" | "closedWhileAway" | AutoPictureInPictureMiss;
 export type MediaFault = { reason: string; muted?: boolean; blockerActive?: boolean };
 export type ControlPress = { clickAt: number; control: number };
-export type ActivateRequest = { reason: "pictureInPicture" };
+export type ActivateRequest = { reason: "pictureInPicture" | "page" | "window"; fromOtherApp?: boolean };
 export type DisplayMediaSource = {
   id: string;
   kind: "screen" | "window";
@@ -133,9 +149,9 @@ export type DisplayMediaSource = {
   height: number;
 };
 export type DisplayMediaAudio = { tab: boolean; screen: boolean; window: "application" | "system" | null };
-export type DisplayMediaRequest = { id: string; origin: string; frameOrigin?: string; audio: DisplayMediaAudio | null; sources: DisplayMediaSource[] };
+export type DisplayMediaRequest = { id: string; origin: string; frameOrigin?: string; audio: DisplayMediaAudio | null; sources: DisplayMediaSource[]; controller?: boolean };
 
-export type ZoomState = { zoom: number; host: string; isDefault: boolean; pinchScale: number; user: boolean };
+export type ZoomState = { zoom: number; host: string; isDefault: boolean; pinchScale: number; user: boolean; scroll?: "" | "wheel" | "merged" };
 export type ContentBlockedState = { count: number; url: string };
 
 export type PasswordPrompt = {
@@ -163,15 +179,16 @@ export type AutofillPrompt = {
   oldLabel?: string;
 };
 export type AutofillPromptAnswer = "accept" | "decline" | "dismiss";
-export type ExtensionActionResult = "none" | "popup" | "sidePanel";
+type ExtensionActionResult = "none" | "popup" | "sidePanel";
 
 export type PageSelection = { text: string; rect: { x: number; y: number; width: number; height: number } };
 export type ScrollState = "down" | "up" | "top";
 export type FocusRestoreOutcome = "focused" | "kept" | "refused" | "gaveUp" | "unknown";
-export type ProtectedMediaRequest = { keySystem: string; main: boolean };
+export type ProtectedMediaRequest = { keySystem: string; main: boolean; stage?: "access" | "createMediaKeys" | "licence" | "keystatus" };
 
 export type WebViewProps = ViewProps & {
   engine?: PageEngine;
+  retired?: boolean;
   url?: string;
   profile?: string;
   adoptId?: string;
@@ -189,6 +206,7 @@ export type WebViewProps = ViewProps & {
   pageColor?: string;
   shownUrl?: string;
   autoPictureInPicture?: boolean;
+  pageMenuItems?: PageMenuItem[];
   onNavigationChange?: (state: NavigationState) => void;
   onProgress?: (progress: number) => void;
   onFavicon?: (url: string, candidates: string[]) => void;
@@ -199,6 +217,7 @@ export type WebViewProps = ViewProps & {
   onPopupBlocked?: (popup: BlockedPopup) => void;
   onFindResult?: (result: FindResult) => void;
   onFullscreen?: (fullscreen: boolean) => void;
+  onFullScreenTransition?: (transition: FullScreenTransition | null) => void;
   onStatus?: (text: string, fromBottom: number | null) => void;
   onCrashed?: (info: CrashInfo) => void;
   onUnresponsive?: () => void;
@@ -213,7 +232,12 @@ export type WebViewProps = ViewProps & {
   onPictureInPicture?: (state: PictureInPictureState) => void;
   onAutoPictureInPictureKept?: (reason: AutoPictureInPictureHold, epoch: string) => void;
   onPictureInPictureDragged?: (drag: PictureInPictureDrag) => void;
+  onPictureInPictureResized?: (resize: PictureInPictureResize) => void;
   onPictureInPictureSkip?: (skip: PictureInPictureSkip) => void;
+  onPictureInPictureStandIn?: (standIn: PictureInPictureStandIn) => void;
+  onPictureInPictureUnstashed?: (unstash: PictureInPictureUnstash) => void;
+  onPictureInPictureReleased?: (release: PictureInPictureRelease) => void;
+  onPictureInPictureActivated?: (activation: PictureInPictureActivation) => void;
   onMediaFault?: (fault: MediaFault) => void;
   onActivateRequest?: (request: ActivateRequest) => void;
   onDisplayMediaRequest?: (request: DisplayMediaRequest) => void;
@@ -234,10 +258,14 @@ export type WebViewProps = ViewProps & {
   onPreferredSize?: (size: { width: number; height: number }) => void;
   onTransferRefused?: (fromWindowId: string) => void;
   onAppBadge?: (badge: AppBadge) => void;
+  onFieldProviderOpened?: (opened: FieldProviderOpened) => void;
+  onFieldProviderHint?: (hint: FieldProviderHint) => void;
+  onVerificationCodeFound?: (found: VerificationCodeFound) => void;
 };
 
 export type WebViewHandle = {
   nativeTag(): number | null;
+  isAttached?(): boolean | Promise<boolean | undefined>;
   loadUrl(url: string, options?: { userInitiated?: boolean }): Promise<void>;
   goBack(): Promise<void>;
   goForward(): Promise<void>;
@@ -252,7 +280,7 @@ export type WebViewHandle = {
   find(text: string, forward: boolean, findNext: boolean): Promise<void>;
   stopFinding(clearSelection: boolean): Promise<void>;
   print(): Promise<void>;
-  runPageCommand(name: "savePage" | "systemPrint" | "caretBrowsing"): Promise<void>;
+  runPageCommand(name: "savePage" | "systemPrint" | "caretBrowsing" | "viewSource"): Promise<void>;
   showDevTools(panel?: string): Promise<void>;
   executeJavaScript(code: string): Promise<void>;
   evaluate<T = unknown>(code: string): Promise<T | null>;
@@ -265,14 +293,18 @@ export type WebViewHandle = {
   requestPictureInPicture(press: ControlPress): Promise<boolean>;
   takeControlPress(press: ControlPress): Promise<boolean>;
   exitPictureInPicture(): Promise<void>;
+  armElementPick?(): Promise<number | null>;
+  takeElementPick?(armed: number): Promise<boolean>;
 
   getSecurityInfo(): Promise<SecurityInfo | null>;
   pageCookies(urls: string[]): Promise<PageCookie[]>;
+  siteData(request: ChromiumSiteDataRequest): Promise<ChromiumSiteDataReply | null>;
   openBlockedPopup(id: string, always?: boolean): Promise<void>;
   clearSiteData(): Promise<{ cookies: number | false; storage: boolean }>;
 
   resolvePasswordPrompt(answer: PasswordPromptAnswer, edits?: { username?: string; password?: string; offer?: string }): Promise<void>;
   resolveAutofillPrompt(id: number, answer: AutofillPromptAnswer): Promise<void>;
+  answerAutofillPrompt?(id: number, answer: AutofillPromptAnswer): Promise<boolean>;
   executeExtensionAction(extensionId: string): Promise<ExtensionActionResult | null>;
 
   resolveDisplayMedia(id: string, sourceId: string | null, audio?: boolean): Promise<void>;
@@ -282,7 +314,31 @@ export type WebViewHandle = {
   resolveUnresponsive(terminate: boolean): Promise<void>;
   discard(options?: { unload?: boolean }): Promise<DiscardOutcome>;
   sleepIfHidden(seconds: number): Promise<DiscardRefusal[]>;
+  sleepIfUnused?(seconds: number): Promise<DiscardRefusal[]>;
+  wakeIfSleeping?(): Promise<boolean>;
   setFrozen(frozen: boolean): Promise<void>;
+};
+
+export type WebViewNativeHandle = Omit<
+  WebViewHandle,
+  | "nativeTag"
+  | "isAttached"
+  | "evaluate"
+  | "loadUrl"
+  | "resolvePasswordPrompt"
+  | "answerAutofillPrompt"
+  | "discard"
+  | "requestPictureInPicture"
+  | "takeControlPress"
+> & {
+  readonly nativeTag: number | null;
+  answerAutofillPrompt(id: number, answer: string): Promise<boolean>;
+  requestPictureInPicture(clickAt: number, control: number): Promise<boolean>;
+  takeControlPress(clickAt: number, control: number): Promise<boolean>;
+  evaluate(code: string): Promise<string | null>;
+  loadUrl(url: string, userInitiated?: boolean): Promise<void>;
+  resolvePasswordPrompt(answer: string, username: string | null, password: string | null): Promise<void>;
+  discard(unload: boolean): Promise<DiscardOutcome>;
 };
 
 export type DiscardOutcome = "discarded" | "already" | "refused" | "unsupported";

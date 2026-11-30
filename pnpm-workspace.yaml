@@ -1,10 +1,12 @@
 packages:
   - apps/*
   - packages/*
+  - "!apps/linux"
   - "!apps/site"
   - "!apps/dashboard"
   - "!apps/videos"
   - "!apps/phone"
+  - "!apps/bot"
   - "!packages/phone"
 
 nodeLinker: hoisted

@@ -2,6 +2,11 @@ import Foundation
 import Observation
 import WebKit
 
+public enum PageScheme: String, Codable, Sendable {
+  case light
+  case dark
+}
+
 public enum NightShadeMode: String, Codable, Sendable, CaseIterable, Identifiable {
   case disabled
   case automatic
@@ -68,13 +73,22 @@ public final class BrowsingPreferences {
   static let keys = (
     nightShade: "browsing.nightShade", swipe: "browsing.swipeNavigation", appLinks: "browsing.appLinks",
     suggestions: "browsing.searchSuggestions", engine: "browsing.searchEngine", sites: "browsing.sites",
-    translateLanguage: "browsing.translateLanguage", translateConfirmed: "browsing.translateConfirmed"
+    translateLanguage: "browsing.translateLanguage", translateConfirmed: "browsing.translateConfirmed",
+    pageScheme: "browsing.pageScheme"
   )
   static let siteLimit = 500
 
   @ObservationIgnored private let defaults: UserDefaults
   @ObservationIgnored var onNightShadeChange: (@MainActor () -> Void)?
   @ObservationIgnored var onSwipeNavigationChange: (@MainActor () -> Void)?
+  @ObservationIgnored var onPageSchemeChange: (@MainActor () -> Void)?
+
+  public var pageScheme: PageScheme? {
+    didSet {
+      defaults.set(pageScheme?.rawValue, forKey: Self.keys.pageScheme)
+      if pageScheme != oldValue { onPageSchemeChange?() }
+    }
+  }
 
   public var nightShade: NightShadeMode {
     didSet {
@@ -117,12 +131,14 @@ public final class BrowsingPreferences {
   }
 
   public let sitePermissions: SitePermissions
+  public let nightShadeVerdicts: NightShadeVerdicts
   public private(set) var sites: [String: SiteSettings]
   private var privateSites: [String: SiteSettings] = [:]
 
   public init(defaults: UserDefaults, sitePermissions: SitePermissions? = nil) {
     self.defaults = defaults
     nightShade = defaults.string(forKey: Self.keys.nightShade).flatMap(NightShadeMode.init(rawValue:)) ?? .disabled
+    pageScheme = defaults.string(forKey: Self.keys.pageScheme).flatMap(PageScheme.init(rawValue:))
     swipeNavigation = defaults.string(forKey: Self.keys.swipe).flatMap(SwipeNavigationMode.init(rawValue:)) ?? .anywhere
     appLinks = defaults.string(forKey: Self.keys.appLinks).flatMap(AppLinkPreference.init(rawValue:)) ?? .ardia
     searchSuggestions = defaults.object(forKey: Self.keys.suggestions) as? Bool ?? true
@@ -130,6 +146,7 @@ public final class BrowsingPreferences {
     translateLanguage = defaults.string(forKey: Self.keys.translateLanguage).flatMap { PageTranslation.isLanguageCode($0) ? $0 : nil }
     translateConfirmed = defaults.bool(forKey: Self.keys.translateConfirmed)
     self.sitePermissions = sitePermissions ?? SitePermissions(defaults: defaults)
+    nightShadeVerdicts = NightShadeVerdicts(defaults: defaults)
     sites = (defaults.data(forKey: Self.keys.sites)).flatMap { try? JSONDecoder().decode([String: SiteSettings].self, from: $0) } ?? [:]
   }
 
@@ -150,6 +167,7 @@ public final class BrowsingPreferences {
   public func endPrivateBrowsing() {
     let hadNightShade = privateSites.values.contains { $0.nightShade != nil }
     privateSites.removeAll()
+    nightShadeVerdicts.endPrivateBrowsing()
     if hadNightShade { onNightShadeChange?() }
   }
 
@@ -194,12 +212,13 @@ public enum BrowsingDataKind: String, CaseIterable, Sendable, Identifiable {
 
 public enum BrowsingDataCleaner {
   @MainActor
-  public static func clear(_ kinds: Set<BrowsingDataKind>, since date: Date? = nil, tabs: TabStore, store: WKWebsiteDataStore = .default()) async {
+  public static func clear(_ kinds: Set<BrowsingDataKind>, since date: Date? = nil, tabs: TabStore, nightShadeVerdicts: NightShadeVerdicts, store: WKWebsiteDataStore = .default()) async {
     let cacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache, WKWebsiteDataTypeOfflineWebApplicationCache]
     var types: Set<String> = []
     if kinds.contains(.cache) { types.formUnion(cacheTypes) }
     if kinds.contains(.cookiesAndSiteData) { types.formUnion(WKWebsiteDataStore.allWebsiteDataTypes().subtracting(cacheTypes)) }
     if kinds.contains(.history) { tabs.clearHistory(since: date) }
+    if !kinds.isDisjoint(with: [.history, .cookiesAndSiteData]) { nightShadeVerdicts.clear(since: date) }
     if kinds.contains(.cache) { URLCache.shared.removeAllCachedResponses() }
     guard !types.isEmpty else { return }
     await store.removeData(ofTypes: types, modifiedSince: date ?? .distantPast)

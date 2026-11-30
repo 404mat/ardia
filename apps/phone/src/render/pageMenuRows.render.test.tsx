@@ -1,8 +1,10 @@
 import { useDefaultBrowser } from "../state/settings/defaultBrowser";
-import { Dimensions, Platform, StyleSheet } from "react-native";
+import { Dimensions, Platform } from "react-native";
 import { act, type ReactTestInstance } from "react-test-renderer";
 import "../platform/copy";
 import { PageMenu } from "../components/browsing/PageMenu";
+import { blocking } from "../platform/blocking";
+import { pages } from "../platform/pages";
 import * as pageActions from "../state/page/actions";
 import { usePages } from "../state/pages/store";
 import { useSettingsNav } from "../state/settings/nav";
@@ -25,6 +27,8 @@ beforeEach(() => {
   useBrowse.setState({ surface: "browsing", sheet: null });
   useSettingsNav.setState({ open: false, stack: [{ page: "root" }], popping: false });
   useDefaultBrowser.setState({ status: { isDefault: false, canAsk: true } });
+  jest.spyOn(pages, "nightShade").mockResolvedValue({ mode: "disabled" } as never);
+  jest.spyOn(blocking, "isEnabledForSite").mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -48,46 +52,68 @@ const hiddenFromReaders = (node: ReactTestInstance) => {
 };
 const textSize = (scale: number) => Dimensions.set({ window: { ...realWindow, fontScale: scale }, screen: { ...realWindow, fontScale: scale } });
 
-test("each toggle row is one switch for screen readers, named and with its state, and its own switch is hidden from them", async () => {
+const BLOCKERS = "Block Ads and Trackers";
+
+test("each toggle row is one switch for screen readers, named and with its state, and its words are hidden so they aren't read twice", async () => {
   const root = await openMenu();
-  const row = host(root, "menuToggle:Night Shade");
+  const row = host(root, `menuToggle:${BLOCKERS}`);
   expect(row.props.accessibilityRole).toBe("switch");
-  expect(row.props.accessibilityLabel).toBe("Night Shade");
-  expect(row.props.accessibilityState).toMatchObject({ checked: false, disabled: false });
-  const inner = row.findAll((node) => typeof node.props.onChange === "function" && node.props.label === "Night Shade")[0]!;
-  expect(hiddenFromReaders(inner)).toBe(true);
+  expect(row.props.accessibilityLabel).toBe(BLOCKERS);
+  expect(row.props.accessibilityState).toMatchObject({ checked: true, disabled: false });
+  expect(root.root.findAll((node) => typeof node.type === "string" && node.props.accessibilityRole === "switch" && node.props.accessibilityLabel === BLOCKERS)).toHaveLength(1);
+  const words = root.root.findAll((node) => typeof node.type === "string" && node.props.children === BLOCKERS)[0]!;
+  expect(hiddenFromReaders(words)).toBe(true);
+  unmount(root);
+});
+
+test("the blockers switch closes the menu and reloads the page and says so in its hint", async () => {
+  const flip = jest.spyOn(pageActions, "setBlockersOn").mockImplementation(() => undefined as never);
+  const root = await openMenu();
+  expect(host(root, `menuToggle:${BLOCKERS}`).props.accessibilityHint).toBe("Closes the menu and reloads the page.");
+  act(() => root.root.findAll((node) => node.props.testID === `menuToggle:${BLOCKERS}` && typeof node.props.onPress === "function")[0]!.props.onPress());
+  expect(flip).toHaveBeenCalledWith(false);
+  unmount(root);
+});
+
+test("the page menu has no Night Shade, Page Zoom or Desktop Site rows, and no History, Bookmarks or Downloads: those live in Site Settings and the tab switcher's menu", async () => {
+  const root = await openMenu();
+  const words = textOf(root);
+  for (const gone of ["Night Shade", "Page Zoom", "Desktop Site", "History", "Bookmarks", "Downloads"]) expect(words).not.toContain(gone);
+  expect(root.root.findAll((node) => typeof node.type === "string" && ["menuToggle:Night Shade", "menuToggle:Desktop Site", "menuZoom"].includes(node.props.testID))).toHaveLength(0);
+  expect(words).toContain("Site Settings");
   unmount(root);
 });
 
 onAndroid("on Android a tap anywhere on a toggle row flips it, as Compose's toggleable row", async () => {
-  const flip = jest.spyOn(pageActions, "setNightShadeOn").mockImplementation(() => undefined as never);
+  const flip = jest.spyOn(pageActions, "setBlockersOn").mockImplementation(() => undefined as never);
   const root = await openMenu();
-  act(() => root.root.findAll((node) => node.props.testID === "menuToggle:Night Shade" && typeof node.props.onPress === "function")[0]!.props.onPress());
-  expect(flip).toHaveBeenCalledWith(true);
+  const row = root.root.findAll((node) => node.props.testID === `menuToggle:${BLOCKERS}` && typeof node.props.onPress === "function")[0]!;
+  expect(textOf({ root: row } as never)).toContain(BLOCKERS);
+  act(() => row.props.onPress());
+  expect(flip).toHaveBeenCalledWith(false);
   unmount(root);
 });
 
-onIos("on iPhone the row itself takes no tap, as SwiftUI's Toggle, but VoiceOver's double tap flips it", async () => {
-  const flip = jest.spyOn(pageActions, "setNightShadeOn").mockImplementation(() => undefined as never);
+onIos("on iPhone only the switch itself takes a tap, as SwiftUI's Toggle, and it is the one VoiceOver activates", async () => {
+  const flip = jest.spyOn(pageActions, "setBlockersOn").mockImplementation(() => undefined as never);
   const root = await openMenu();
-  const row = host(root, "menuToggle:Night Shade");
-  expect(row.props.onPress).toBeUndefined();
-  act(() => row.props.onAccessibilityTap());
-  expect(flip).toHaveBeenCalledWith(true);
+  const knob = root.root.findAll((node) => node.props.testID === `menuToggle:${BLOCKERS}` && typeof node.props.onPress === "function")[0]!;
+  expect(textOf({ root: knob } as never)).not.toContain(BLOCKERS);
+  expect(root.root.findAll((node) => typeof node.props.onPress === "function" && textOf({ root: node } as never).includes(BLOCKERS))).toHaveLength(0);
+  act(() => knob.props.onPress());
+  expect(flip).toHaveBeenCalledWith(false);
   unmount(root);
 });
 
-test("at large text the tiles become rows and the zoom controls stack under their label: 1.3× on Android as Compose, accessibility sizes on iPhone as SwiftUI", async () => {
+test("at large text the menu takes its large layout with the title under the navigation capsule: from 1.3× on Android as Compose, at accessibility sizes on iPhone as SwiftUI", async () => {
   textSize(1.4);
   const root = await openMenu();
-  const zoomStacked = () => StyleSheet.flatten(host(root, "menuZoom").props.style).flexDirection !== "row";
-  const readerIsRow = () => root.root.findAll((node) => typeof node.type === "string" && node.props.accessibilityRole === "button" && textOf({ root: node } as never) === "Reader").some((node) => StyleSheet.flatten(node.props.style)?.flexDirection === "row");
-  expect(readerIsRow()).toBe(Platform.OS === "android");
-  expect(zoomStacked()).toBe(Platform.OS === "android");
+  const titleBelow = (menu: typeof root) => host(menu, "pageMenuCapsuleRow").findAll((node) => node.props.testID === "pageMenuTitle").length === 0 && host(menu, "pageMenuCapsule").findAll((node) => node.props.testID === "pageMenuTitle").length > 0;
+  expect(titleBelow(root)).toBe(Platform.OS === "android");
   unmount(root);
   textSize(1.7);
   const larger = await openMenu();
-  expect(StyleSheet.flatten(host(larger, "menuZoom").props.style).flexDirection).not.toBe("row");
+  expect(titleBelow(larger)).toBe(true);
   unmount(larger);
 });
 

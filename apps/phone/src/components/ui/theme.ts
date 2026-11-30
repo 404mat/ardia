@@ -1,11 +1,19 @@
 import { createContext, useContext, useMemo } from "react";
-import { useDarkScheme } from "../../state/settings/appearance";
+import { useDarkScheme, usePageDarkScheme } from "../../state/settings/appearance";
 import { backdropStops, presetLook, showsTheme, windowTintStops, type PresetSpec, type ProfileLook } from "../../lib/profileLook";
-import { colorRoles, PROFILE_COLORS, type ColorRoles, type ProfileColor } from "./tokens";
+import { withAlpha } from "../../lib/color";
+import { colorRoles, PROFILE_COLORS, tabsInk, type ColorRoles, type ProfileColor } from "./tokens";
+import { useDesign } from "./design";
+import { rolesFromScheme } from "./materialRoles";
+import { schemeFor } from "../../lib/material/schemePick";
+import { useMaterialSchemePair } from "./materialTheme";
+import { spaceAccentFor, type SpaceAccent } from "./accentRoles";
+
+export { spaceAccentFor, type SpaceAccent } from "./accentRoles";
 
 export type StartBackdrop = { colors: string[]; diagonal: boolean };
 
-export type Theme = ColorRoles & { backdrop: [string, string]; surface: string; start: StartBackdrop };
+export type Theme = ColorRoles & SpaceAccent & { backdrop: [string, string]; canvas: string; start: StartBackdrop };
 
 export const rolesFor = (dark: boolean): ColorRoles => (dark ? colorRoles.dark : colorRoles.light);
 
@@ -17,18 +25,44 @@ export const PROFILE_PRESETS: PresetSpec[] = (Object.keys(PROFILE_COLORS) as Pro
 
 export const DEFAULT_PROFILE_COLOR: ProfileColor = "plum";
 
-const DEFAULT_LOOK = presetLook(PROFILE_PRESETS.find((preset) => preset.key === DEFAULT_PROFILE_COLOR)!);
+const presetLookFor = (key: ProfileColor) => presetLook(PROFILE_PRESETS.find((preset) => preset.key === key)!);
+
+const DEFAULT_LOOK = presetLookFor(DEFAULT_PROFILE_COLOR);
+
+export const PRIVATE_ACCENT: SpaceAccent = spaceAccentFor(presetLookFor("neutral"), true);
+
+const privateAccentRoles = { ...PRIVATE_ACCENT, accent: PRIVATE_ACCENT.spaceAccent, formAccent: PRIVATE_ACCENT.spaceAccentInk };
+
+export const incognitoTheme = (base: Theme): Theme => ({ ...base, ...rolesFor(true), ...privateAccentRoles });
 
 export const ProfileLookContext = createContext<ProfileLook>(DEFAULT_LOOK);
 
 export const useProfileLook = () => useContext(ProfileLookContext);
 
-export function useTheme(): Theme {
+const IncognitoLookContext = createContext(false);
+
+export const IncognitoLook = IncognitoLookContext.Provider;
+
+export const useIncognitoLook = () => useContext(IncognitoLookContext);
+
+export const useTheme = (): Theme => useThemeFor(useDarkScheme(), useIncognitoLook());
+
+export const usePageTheme = (): Theme => useThemeFor(usePageDarkScheme(), false);
+
+function useThemeFor(schemeDark: boolean, incognitoLook: boolean): Theme {
   const look = useProfileLook();
-  const dark = useDarkScheme();
+  const material = useDesign() === "material";
+  const pair = useMaterialSchemePair();
   return useMemo(() => {
-    const backdrop = windowTintStops(look, dark);
+    const dark = schemeDark || (incognitoLook && !material);
+    if (material) {
+      const scheme = schemeFor(pair, dark);
+      const canvas = scheme.surface;
+      return { ...rolesFromScheme(scheme, dark), spaceAccent: scheme.primary, spaceAccentInk: scheme.primary, spaceAccentGlyph: scheme.primary, onSpaceAccent: scheme.onPrimary, spaceAccentWash: withAlpha(scheme.primary, 0.12), backdrop: [canvas, canvas], canvas, start: { colors: [canvas, scheme.surfaceContainerLow], diagonal: false } };
+    }
+    const backdrop: [string, string] = incognitoLook ? [...tabsInk.incognitoBackdrop] : windowTintStops(look, dark);
     const start = { colors: backdropStops(look, dark, true), diagonal: showsTheme(look, dark, true) };
-    return { ...rolesFor(dark), backdrop, surface: backdrop[0], start };
-  }, [look, dark]);
+    const space = incognitoLook ? PRIVATE_ACCENT : spaceAccentFor(look, dark);
+    return { ...rolesFor(dark), ...space, accent: space.spaceAccent, formAccent: space.spaceAccentInk, backdrop, canvas: backdrop[0], start };
+  }, [look, schemeDark, incognitoLook, material, pair]);
 }

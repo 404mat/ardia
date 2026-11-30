@@ -11,16 +11,12 @@ const stub = await import("../../test-native/index.ts");
 
 const S = () => useBrowser.getState();
 
-const DIA = [
-  [0.0337, 0.303], [0.0629, 0.616], [0.0837, 0.805], [0.1212, 0.968], [0.1379, 1.011], [0.1629, 1.011], [0.1837, 1.003],
-  [0.0263, 0.246], [0.0596, 0.524], [0.0805, 0.8], [0.1055, 0.951], [0.1305, 1.008], [0.1555, 1.011], [0.1805, 1.003],
-  [0.0324, 0.316], [0.0657, 0.586], [0.0949, 0.846], [0.1032, 0.973], [0.1365, 1.011], [0.1532, 1.011], [0.1782, 1.005],
-];
-
-test("the slide follows Dia's measured rise and never passes its final width (#1630: Dia's 1 % overshoot laid pages out 3 pt too wide and back)", () => {
-  const rms = Math.sqrt(DIA.reduce((sum, [t, x]) => sum + (dm.slideAt(t) - Math.min(1, x)) ** 2, 0) / DIA.length);
-  assert.ok(rms < 0.025, `rms ${rms.toFixed(3)} against Dia's trace with its overshoot taken out`);
-  assert.ok(dm.slideAt(0.1) > 0.9, "90 % of the travel in 100 ms, as Dia");
+test("the slide is an ease-in-out over 200 ms that never passes its final width (#1630: an overshoot laid pages out too wide and back)", () => {
+  assert.equal(dm.DOCK_SLIDE.duration, 200);
+  assert.deepEqual([...dm.DOCK_SLIDE_CURVE], [0.42, 0, 0.58, 1]);
+  assert.ok(Math.abs(dm.slideAt(0.1) - 0.5) < 0.001, `half the travel at half the time: ${dm.slideAt(0.1)}`);
+  assert.ok(dm.slideAt(0.02) < 0.05, "starts gently");
+  assert.ok(dm.slideAt(0.18) > 0.95, "lands gently");
   let last = 0;
   for (let ms = 0; ms <= 400; ms++) {
     const x = dm.slideAt(ms / 1000);
@@ -54,12 +50,15 @@ test("the traffic lights go with the sidebar: at their place when it's shown, pa
   }
 });
 
-test("the peek keeps the same gap on every edge, with a 4 pt minimum", () => {
+test("the peek sits as far in from the window's edges as the page card, at every frame, and 1 pt in at a zero frame", () => {
   for (let inset = PAGE_FRAME.min; inset <= PAGE_FRAME.max; inset++) {
     const frame = dm.cardFrameOf(inset);
-    const gap = Math.max(4, inset);
+    const gap = Math.max(1, inset);
     assert.deepEqual([frame.peek.left, frame.peek.top, frame.peek.bottom], [gap, gap, gap]);
-    if (inset >= 4) checkPeekCoversCard(frame);
+    if (inset >= 1) {
+      assert.equal(frame.peek.radius, frame.radius, `frame ${inset}: the peek's corners are the card's`);
+      checkPeekCoversCard(frame);
+    }
   }
   assert.equal(DEFAULT_PEEK.left, PAGE_FRAME.default);
 });
@@ -113,7 +112,7 @@ test("the card radius follows the native window radius minus the frame, and the 
   assert.equal(dm.cardFrameOf(0).radius, 0, "edge to edge: square corners; the window rounds the page");
   assert.equal(dm.cardFrameOf(12).radius, 7);
   assert.equal(dm.cardFrameOf(4).radius, 15);
-  assert.equal(pageFrameOf(18, 19, dm.peekRadius()).radius, 2);
+  assert.equal(pageFrameOf(18, 19).radius, 2);
   assert.ok(dm.cardFrameOf(0).splitGap > 0, "split panes keep a hairline gap edge to edge, so they still read as two pages");
   assert.deepEqual(dm.toolbarLightsCenter(false, 0), [25, 21]);
   assert.deepEqual(dm.toolbarLightsCenter(false), [...dm.LIGHTS_CENTER]);
@@ -121,10 +120,9 @@ test("the card radius follows the native window radius minus the frame, and the 
 });
 
 test("on a window drawn at 16 pt, a thin frame's corner nests in the window's and the default frame keeps its 10 pt", () => {
-  const peek = dm.peekRadius();
-  assert.ok(Math.abs(pageFrameOf(1, 19, peek, 16).radius - 46 / 3) < 1e-9, "1 pt in from a 16 pt corner: 15 pt concentric, plus a ninth of the 3 pt the default frame adds");
-  for (const inset of [9, 12]) assert.equal(pageFrameOf(inset, 19, peek, 16).radius, pageFrameOf(inset, 19, peek).radius);
-  assert.equal(pageFrameOf(0, 19, peek, 16).radius, 0);
+  assert.ok(Math.abs(pageFrameOf(1, 19, 16).radius - 46 / 3) < 1e-9, "1 pt in from a 16 pt corner: 15 pt concentric, plus a ninth of the 3 pt the default frame adds");
+  for (const inset of [9, 12]) assert.equal(pageFrameOf(inset, 19, 16).radius, pageFrameOf(inset, 19).radius);
+  assert.equal(pageFrameOf(0, 19, 16).radius, 0);
 });
 
 test("the motion flag is per window, and ending it twice is harmless", () => {
@@ -181,10 +179,11 @@ test("the sidebar's own button (address bar in the sidebar) always fits; back, f
 });
 
 test("in window full screen the sidebar's button sits at Arc's 29 pt, with no room left for traffic lights (macOS shows them in its own title bar)", () => {
-  assert.equal(dm.headerToggleX(true), 29);
-  assert.equal(dm.headerToggleX(false), dm.HEADER_TOOLS.toggleX);
+  const headerToggleX = (windowFullScreen) => dm.headerToggleXIn({ windowFullScreen, pageFullScreen: false, controlsRow: false });
+  assert.equal(headerToggleX(true), 29);
+  assert.equal(headerToggleX(false), dm.HEADER_TOOLS.toggleX);
   for (let w = 150; w <= 400; w += 0.5) {
-    const { buttons, step } = dm.navButtonsFitting(w, 30, true, dm.headerToggleX(true));
+    const { buttons, step } = dm.navButtonsFitting(w, 30, true, headerToggleX(true));
     const windowed = dm.navButtonsFitting(w).buttons.length;
     assert.ok(buttons.length >= windowed, `${w}: full screen never fits fewer buttons`);
     const last = w - dm.HEADER_TOOLS.edge - 15;
@@ -212,11 +211,169 @@ const ARC_HIDE = [
   [[0, 0], [0.017, 0.328], [0.034, 0.654], [0.05, 0.853], [0.075, 0.956], [0.092, 1]],
 ];
 
-test("Arc's peek slides in on its measured spring and leaves on its ease-in-out; its hide is a 100 ms ease-out", () => {
-  for (const motion of ARC_PEEK_IN) {
-    const rms = fitT0(motion, (t) => springAt(t, dm.ARC_PEEK_SPRING));
-    assert.ok(rms < 0.04, `peek in rms ${rms.toFixed(3)}`);
+const ARC_TRACED_SPRING = { response: 0.18, damping: 0.8 };
+const { Animated, animations } = await import("react-native");
+const { mount } = await import("../../test-hooks.mjs");
+const { usePeek } = await import("./usePeek.ts");
+
+test("page-frame previews retain the last committed traffic-light and peek positions", async () => {
+  const { slidingCenter, useStableDuringFramePreview } = await import("./useDockLights.ts");
+  const { useOnboarding } = await import("../../state/onboarding/onboarding.ts");
+  const initialOnboarding = useOnboarding.getState();
+  useOnboarding.setState({ windowId: null, baseline: {} });
+  let view;
+  try {
+    view = mount(
+      ({ lightPlacement }) => useStableDuringFramePreview("w1", lightPlacement),
+      { props: { lightPlacement: { lights: [25, 30], peekAt: { left: 9, top: 9 } } } },
+    );
+    view.discard({ lightPlacement: { lights: [32, 34], peekAt: { left: 12, top: 12 } } });
+    useOnboarding.setState({ windowId: "w1", baseline: { pageFrame: 9 } });
+    const preview = view.rerender({ lightPlacement: { lights: [32, 34], peekAt: { left: 12, top: 12 } } });
+    assert.deepEqual(preview.lights, [25, 30]);
+    assert.deepEqual(preview.peekAt, { left: 9, top: 9 });
+    for (const lights of [dm.LIGHTS_CENTER, dm.ARC_LIGHTS_CENTER]) {
+      const o = { width: 227.5, moving: false, peeking: true, fullscreen: false, lights, right: false, peekAt: preview.peekAt };
+      assert.deepEqual(slidingCenter(o, 0, 1), slidingCenter({ ...o, peekAt: { left: 9, top: 9 } }, 0, 1));
+      assert.notDeepEqual(slidingCenter(o, 0, 1), slidingCenter({ ...o, peekAt: { left: 12, top: 12 } }, 0, 1));
+    }
+  } finally {
+    view?.unmount();
+    useOnboarding.setState(initialOnboarding);
   }
+});
+
+function revealStartedBy(arc) {
+  const started = [];
+  const { timing, spring } = Animated;
+  Animated.timing = (value, config) => (started.push({ kind: "timing", ...config }), timing(value, config));
+  Animated.spring = (value, config) => (started.push({ kind: "spring", ...config }), spring(value, config));
+  const peek = mount(() => usePeek(true, arc));
+  try {
+    peek.value.show();
+  } finally {
+    Animated.timing = timing;
+    Animated.spring = spring;
+    peek.unmount();
+  }
+  assert.equal(started.length, 1, "one animation starts the reveal");
+  return started[0];
+}
+
+function revealCurve(arc) {
+  const reveal = revealStartedBy(arc);
+  assert.equal(reveal.kind, "timing", `${arc ? "Arc" : "Dia"} layout: a timing curve, not a spring that can carry past its target`);
+  assert.equal(reveal.toValue, 1);
+  assert.equal(reveal.useNativeDriver, true);
+  assert.equal(typeof reveal.easing, "function");
+  assert.equal(reveal.easing(0), 0, "first frame starts at 0");
+  assert.equal(reveal.easing(1), 1, "final frame lands on 1");
+  const seconds = reveal.duration / 1000;
+  return { duration: reveal.duration, at: (t) => reveal.easing(Math.max(0, Math.min(1, t / seconds))) };
+}
+
+for (const arc of [true, false]) {
+  test(`${arc ? "Arc's" : "Dia's"} layout: the peek usePeek starts slides in on an ease-out over 150 ms that never passes its final width or pulls back (#3631: Arc's 1.5 % overshoot detached the panel from the window's edge)`, () => {
+    const { duration, at } = revealCurve(arc);
+    assert.equal(duration, dm.PEEK_IN_MS);
+    assert.equal(dm.PEEK_IN_MS, 150);
+    assert.equal(dm.PEEK_IN_MS, dm.ARC_PEEK_OUT_MS, "in as quickly as it leaves");
+    let last = 0;
+    for (let ms = 0; ms <= 400; ms++) {
+      const x = at(ms / 1000);
+      assert.ok(x >= last && x <= 1, `${ms} ms: ${x} after ${last}`);
+      last = x;
+    }
+    for (const hz of [60, 120]) {
+      const frames = Array.from({ length: Math.ceil((hz * duration) / 1000) + 2 }, (_, i) => at(i / hz));
+      assert.ok(Math.max(...frames) <= 1, `${hz} Hz: peak ${Math.max(...frames)}`);
+      assert.ok(frames.every((x, i) => i === 0 || x >= frames[i - 1]), `${hz} Hz: one way only`);
+    }
+    assert.ok(at(0.05) > 0.7, `most of the way in 50 ms: ${at(0.05)}`);
+    assert.ok(at(0.1) > 0.95, `all but a hair by 100 ms: ${at(0.1)}`);
+    assert.equal(at(duration / 1000), 1, "at rest when the slide ends, no tail");
+    const travel = 227.5 + 12;
+    const pastFinal = Math.max(...Array.from({ length: 400 }, (_, ms) => at(ms / 1000) * travel)) - travel;
+    assert.ok(pastFinal <= 0, `the panel never passes its final edge (${pastFinal} pt)`);
+  });
+
+  test(`${arc ? "Arc's" : "Dia's"} layout: the traffic lights in the peek ride the curve usePeek starts, never past their place in the panel, never back`, async () => {
+    const { slidingCenter } = await import("./useDockLights.ts");
+    const { at } = revealCurve(arc);
+    for (const right of [false, true]) {
+      const o = { width: 227.5, moving: false, peeking: true, fullscreen: false, lights: arc ? dm.ARC_LIGHTS_CENTER : dm.LIGHTS_CENTER, right, peekAt: DEFAULT_PEEK };
+      const rest = slidingCenter(o, 0, 1)[0];
+      let last = slidingCenter(o, 0, 0)[0];
+      for (let ms = 0; ms <= 400; ms += 1000 / 120) {
+        const [x] = slidingCenter(o, 0, at(ms / 1000));
+        assert.ok(last <= x && x <= rest, `${right ? "right" : "left"} ${ms.toFixed(1)} ms: ${x} after ${last}, rest ${rest}`);
+        last = x;
+      }
+      assert.equal(last, rest);
+    }
+  });
+}
+
+test("Arc's traced peek overshoots 1.5 %; ours keeps its pace up to there without passing 1", () => {
+  const { at } = revealCurve(true);
+  const arcPeak = Math.max(...ARC_PEEK_IN.flat().map(([, x]) => x));
+  assert.ok(arcPeak > 1.01, `Arc's traced peek overshoots (${arcPeak}), ours doesn't`);
+  const arcSpringPeak = Math.max(...Array.from({ length: 400 }, (_, i) => springAt(i / 1000, ARC_TRACED_SPRING)));
+  assert.ok(Math.abs(arcSpringPeak - arcPeak) < 0.002, `Arc's traced spring peaks with its traces: ${arcSpringPeak}`);
+  for (const motion of ARC_PEEK_IN) {
+    const rms = fitT0(motion.map(([t, x]) => [t, Math.min(x, 1)]), at);
+    assert.ok(rms < 0.04, `keeps Arc's pace up to its overshoot: rms ${rms.toFixed(3)}`);
+  }
+});
+
+test("a reveal that passes its final width is counted once, under the consent in force when that reveal began, also when it reverses a hide; a hide stops counting (#3631)", async (t) => {
+  const { mock } = await import("node:test");
+  const { useSidebarLights } = await import("./useDockLights.ts");
+  const { setConsentPeriod } = await import("../../state/telemetry/consentPeriod.ts");
+  const { takeDockCounts } = await import("../../state/telemetry/dockCounts.ts");
+  mock.timers.enable({ apis: ["setTimeout"] });
+  animations.held = true;
+  const opens = [];
+  const dock = new Animated.Value(0);
+  const view = mount(() => {
+    const peek = usePeek(true, true, () => false, () => {}, (bounce) => opens.push(bounce));
+    useSidebarLights("w1", dock, peek.slide, { width: 227.5, moving: false, peeking: peek.live, fullscreen: false, lights: dm.ARC_LIGHTS_CENTER, right: false, peekAt: DEFAULT_PEEK }, peek.sampleSlide);
+    return peek;
+  });
+  t.after(() => {
+    view.unmount();
+    animations.finish();
+    animations.held = false;
+    mock.timers.reset();
+    setConsentPeriod(false, null);
+  });
+  const frame = (value) => (animations.step(view.value.slide, value), view.value);
+  const hideNow = () => (view.value.hide(true), mock.timers.tick(0), assert.equal(view.value.leaving, true, "sliding away"));
+  takeDockCounts();
+  setConsentPeriod(true, "peek-first");
+  view.value.show();
+  frame(0.6);
+  hideNow();
+  frame(1.015);
+  assert.equal(takeDockCounts().sidebar_peeks_past_target, 0, "a frame after the hide began isn't the reveal's");
+  setConsentPeriod(false, null);
+  view.value.show();
+  frame(0.6);
+  hideNow();
+  setConsentPeriod(true, "peek-reversal");
+  view.value.show();
+  assert.deepEqual(opens, [false, true, true], "each reversal is a new reveal");
+  frame(1.015);
+  frame(1.01);
+  assert.equal(takeDockCounts().sidebar_peeks_past_target, 1, "counted once, under the consent taken as it reversed");
+  hideNow();
+  view.value.show();
+  setConsentPeriod(true, "peek-later");
+  frame(1.02);
+  assert.equal(takeDockCounts().sidebar_peeks_past_target, 0, "a reveal begun under an earlier consent period isn't counted in a later one");
+});
+
+test("Arc's peek leaves on its ease-in-out; its hide is a 100 ms ease-out", () => {
   const hide = (t) => (t <= 0 ? 0 : t >= dm.ARC_HIDE_MS / 1000 ? 1 : dm.easeOutCubic(t / (dm.ARC_HIDE_MS / 1000)));
   for (const motion of ARC_HIDE) {
     const rms = fitT0(motion, hide);
@@ -227,14 +384,13 @@ test("Arc's peek slides in on its measured spring and leaves on its ease-in-out;
   assert.equal(dm.easeInOutCubic(0), 0);
   assert.equal(dm.easeInOutCubic(0.5), 0.5);
   assert.equal(dm.easeInOutCubic(1), 1);
-  const peak = Math.max(...Array.from({ length: 400 }, (_, i) => springAt(i / 1000, dm.ARC_PEEK_SPRING)));
-  const arcPeak = Math.max(...ARC_PEEK_IN.flat().map(([, x]) => x));
-  assert.ok(Math.abs(peak - arcPeak) < 0.002, `the panel's overshoot ${peak}, Arc's ${arcPeak}`);
 });
 
-test("the peek stays off the window edge even when the page frame is zero", () => {
+test("the peek stays off the window edge even when the page frame is zero, its corner nested in the window's", () => {
   const frameZero = dm.cardFrameOf(PAGE_FRAME.min).peek;
-  assert.deepEqual([frameZero.left, frameZero.top, frameZero.bottom], [4, 4, 4]);
+  assert.deepEqual([frameZero.left, frameZero.top, frameZero.bottom], [1, 1, 1]);
+  assert.equal(frameZero.radius, 18);
+  assert.equal(pageFrameOf(0, 19, 16).peek.radius, 15);
   assert.equal(dm.peekBleed(frameZero.left), 0);
   assert.equal(dm.peekBleed(DEFAULT_PEEK.left), 0);
 });

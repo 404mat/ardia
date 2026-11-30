@@ -1,14 +1,21 @@
 import { customNewTabUrl, SETTING_SPECS, type Settings, type SettingSpec } from "../settings/settings";
 import { commandBarStartFlags } from "../omnibox/commandBarStart";
+import { WIDEVINE_COMPONENT_ID, type EngineComponent } from "../../platform/app";
 import { lookUse, type LookBlocks } from "../../lib/themeLook";
+import { type PresetLookFields } from "../../lib/profileLook";
+import { editedPresetCount } from "../../lib/presetLook";
 import { currentThemeLook } from "../config/basePalette";
 import type { BrowserWindow } from "../browser/types";
 import { shownSidebarWidth } from "../../lib/windowLayout";
 import { systemIncreaseContrast } from "../app/systemContrast";
 import { isNavigationOrFunctionKey, storedShortcut } from "../commands/shortcuts";
+import { isMouseKey } from "../commands/mouseButtons";
 import { currentInterfaceScale } from "../settings/interfaceScale";
 import { INTERFACE_SCALE, interfaceScalePercent, rootLength, windowLength } from "../../lib/interfaceScale";
 import { drawnWindowCornerRadius } from "../../platform/windows";
+import { desktopButtonLayout, useDesktopButtons, type DesktopButtons } from "../windows/windowButtons";
+import { buttonLayoutCount, buttonLayoutSide } from "../../lib/windowButtonLayout";
+import { windowButtonsChoosable } from "../../lib/windowChrome";
 
 export const SETTINGS_SNAPSHOT_EVENT = "settings_snapshot";
 
@@ -47,6 +54,7 @@ export function settingsSnapshot(settings: Settings): Record<string, string> {
     ...out,
     ...commandBarStartFlags(settings.commandBarStart),
     ...customShortcutCounts(settings.shortcuts),
+    custom_mouse_shortcuts: String(Object.values(settings.mouseShortcuts ?? {}).filter((stored) => isMouseKey(stored[0] ?? "")).length),
     setting_interfaceScale: String(interfaceScalePercent(currentInterfaceScale())),
     default_interfaceScale: String(interfaceScalePercent(INTERFACE_SCALE.default)),
     system_increase_contrast: encode(systemIncreaseContrast())!,
@@ -56,12 +64,33 @@ export function settingsSnapshot(settings: Settings): Record<string, string> {
   };
 }
 
-export const appIconSetting = (icon: string | null): Record<string, string> =>
-  icon && /^[a-z]{1,16}$/.test(icon) ? { setting_app_icon: icon, default_app_icon: "default" } : {};
+export function windowButtonLayoutSnapshot(desktop: DesktopButtons = useDesktopButtons.getState(), choosable = windowButtonsChoosable): Record<string, string> {
+  if (!choosable) return {};
+  const layout = desktopButtonLayout(desktop);
+  return { window_buttons_side: buttonLayoutSide(layout), window_buttons_count: String(buttonLayoutCount(layout)), window_buttons_from_desktop: typeof desktop.raw === "string" ? "true" : "false", window_buttons_tiling_desktop: desktop.tiling ? "true" : "false" };
+}
 
-export const customColorProfiles = (profiles: Record<string, { theme?: unknown }>): Record<string, string> => ({
-  custom_color_profiles: String(Object.values(profiles).filter((profile) => !!profile.theme).length),
-});
+const APP_ICON_ON_BUNDLE = new Set(["default", "picked", "missing", "other"]);
+
+export const appIconSetting = (icon: string | null, onBundle: string | null = null): Record<string, string> =>
+  icon && /^[a-z]{1,16}(-flat)?$/.test(icon) ? { setting_app_icon: icon, default_app_icon: "default", ...(onBundle && APP_ICON_ON_BUNDLE.has(onBundle) ? { app_icon_on_bundle: onBundle } : {}) } : {};
+
+export function customColorProfiles(profiles: Record<string, PresetLookFields>, defaultProfileId?: string): Record<string, string> {
+  const all = Object.values(profiles);
+  const main = defaultProfileId ? profiles[defaultProfileId] : undefined;
+  return {
+    custom_color_profiles: String(all.filter((profile) => !!profile.theme).length),
+    edited_presets: String(all.reduce((sum, profile) => sum + editedPresetCount(profile), 0)),
+    ...(main ? { default_profile_color_edited: main.theme ? "true" : "false" } : {}),
+  };
+}
+
+const NOT_INSTALLED = "0.0.0.0";
+
+const widevineInstalled = (components: EngineComponent[]) => components.some((c) => c.id === WIDEVINE_COMPONENT_ID && c.version !== NOT_INSTALLED);
+
+export const widevineSetting = (components: EngineComponent[] | null): Record<string, string> =>
+  components ? { setting_widevine_installed: widevineInstalled(components) ? "true" : "false", default_widevine_installed: "false" } : {};
 
 export const openTabSyncProfiles = (profiles: Record<string, { syncTabs?: true }>): Record<string, string> => ({
   sync_open_tabs_profiles: String(Object.values(profiles).filter((profile) => !!profile.syncTabs).length),

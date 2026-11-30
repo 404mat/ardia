@@ -2,15 +2,17 @@
 # Build the Expo iPhone app for App Store Connect and send it to TestFlight.
 #
 #   apps/phone/scripts/release-ios <build number> [--version <release version>] [--commit REV] [--no-upload]
-#                                  [--development] [--unsigned] [--default-browser] [--out <dir>]
+#                                  [--development [--lab]] [--unsigned] [--no-default-browser] [--out <dir>]
 #   apps/phone/scripts/release-ios -h | --help
 #
 # The Expo counterpart of main's scripts/release-ios.sh, which archives the SwiftUI app. Same app record, same
 # bundle ids and extensions, same version scheme: the release version is --version (a stable 0.2.47 or a
-# nightly 0.2.47-nightly.2), without it the Mac app's MARKETING_VERSION. Every target's
-# CFBundleShortVersionString is its Apple form and the app's ArdiaReleaseVersion key carries the release
-# version, so the Settings footer reads "Ardia 0.2.47 Nightly 2 (10)" from TestFlight. The build number must
-# be above the highest App Store Connect holds (apps/phone/scripts/asc.mjs next-build).
+# nightly 0.2.47-nightly.2), without it the Mac app's MARKETING_VERSION. An upload takes the iPhone's pinned
+# version, apps/phone/ios/Config/release-version, which the App Store submission shares, refuses any other
+# --version, and refuses a build below apps/phone/ios/Config/first-iphone-only-build. Every target's
+# CFBundleShortVersionString is its Apple form and the app's ArdiaReleaseVersion key carries the release version,
+# so the Settings footer reads "Ardia 0.2.47 Nightly 2 (10)" from TestFlight. The build number must be above the
+# highest App Store Connect holds (apps/phone/scripts/asc.mjs next-build).
 #
 # The JavaScript is REV's (default HEAD), from a git export as build-sim-app does, compiled with Hermes with
 # the lab off, and handed to the archive's bundle phase through ARDIA_PREBUILT_BUNDLE with a stamp
@@ -20,17 +22,23 @@
 #
 # Checks before anything leaves the machine: the bundle id, every target's version and build, the release
 # version, three extensions, the stamp, Hermes bytecode, the lab off, the stripped frameworks, the app's
-# dSYM matching its binary, the default browser flag and, when signed, the entitlements (the app group,
-# and the web-browser entitlement only with --default-browser).
+# dSYM matching its binary, the default browser flag, every privacy API having its purpose string
+# (check-privacy-keys) and, when signed, the entitlements (the app group,
+# and the web-browser entitlement unless --no-default-browser).
 #
 # --unsigned archives without signing and stops after the checks: proof without the Apple account.
 # --no-upload signs the archive and stops: nothing reaches App Store Connect, whose app-store export opens an
 # upload record and takes the build number even when it only writes an .ipa. Otherwise it exports and uploads.
 # --development signs the archive and exports a development-signed .ipa instead, for the iPhones registered on
 # the team (asc.mjs register-device), to install over a cable with xcrun devicectl device install app; it never
-# uploads and opens no upload record.
+# uploads and opens no upload record. Its build number may carry a dotted suffix, like 22.140: iOS Release's device
+# mode adds its run number to the next App Store Connect build, so every phone build shows its own number.
+# --lab, with --development only, turns the lab on in that build (ArdiaTestBuild YES and the JS lab), so its PAGELAB
+# and MEDIALAB lines reach the phone's log: a way to read a phone's own logs without a local signing identity.
 # Signing and upload take ASC_KEY (path to the .p8), ASC_KEY_ID and ASC_ISSUER, or the account Xcode is signed
 # in to. Output and logs go to dist/ios-expo/<release version>-<build>, or --out.
+# RELEASE_COMPILATION_CACHE_CAS_PATH, when set, turns on Xcode's compilation cache for the archive, kept in that
+# directory (CI restores and saves it).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -46,14 +54,15 @@ help() {
   exit 0
 }
 
-build="" release_version="" rev=HEAD upload=1 development=0 unsigned=0 default_browser=NO out=""
+build="" release_version="" rev=HEAD upload=1 development=0 unsigned=0 default_browser=YES out="" lab=NO
 while [ $# -gt 0 ]; do
   case "$1" in
     -h | --help) help ;;
     --no-upload) upload=0; shift ;;
     --development) development=1; upload=0; shift ;;
     --unsigned) unsigned=1; upload=0; shift ;;
-    --default-browser) default_browser=YES; shift ;;
+    --lab) lab=YES; shift ;;
+    --no-default-browser) default_browser=NO; shift ;;
     --out) [ $# -ge 2 ] || die "--out needs a directory"; out="$2"; shift 2 ;;
     --version) [ $# -ge 2 ] || die "--version needs a release version"; release_version="$2"; shift 2 ;;
     --commit) [ $# -ge 2 ] || die "--commit needs a revision"; rev="$2"; shift 2 ;;
@@ -61,8 +70,23 @@ while [ $# -gt 0 ]; do
     *) [ -z "$build" ] || die "one build number, got $build and $1"; build="$1"; shift ;;
   esac
 done
-[[ "$build" =~ ^[1-9][0-9]*$ ]] || die "the build number must be a positive integer (apps/phone/scripts/release-ios --help)"
+if [ "$development" = 1 ]; then
+  [[ "$build" =~ ^[1-9][0-9]*(\.[0-9]+){0,2}$ ]] || die "a development build number is a positive integer or up to three dot-separated ones, like 22.140 (apps/phone/scripts/release-ios --help)"
+else
+  [[ "$build" =~ ^[1-9][0-9]*$ ]] || die "the build number must be a positive integer (apps/phone/scripts/release-ios --help)"
+fi
 [ "$development" = 0 ] || [ "$unsigned" = 0 ] || die "--development signs the build: it can't go with --unsigned"
+[ "$lab" = NO ] || [ "$development" = 1 ] || die "--lab goes only with --development: a build that can reach App Store Connect keeps the lab off"
+labJs=false
+[ "$lab" = NO ] || labJs=true
+
+if [ "$upload" = 1 ]; then
+  pinned="$(node "$here/asc.mjs" version)" || die "the iPhone's pinned version can't be read (above)"
+  firstBuild="$(node "$here/asc.mjs" version --first-build)" || die "the first iPhone-only build can't be read (above)"
+  [ -n "$release_version" ] || release_version="$pinned"
+  [ "$release_version" = "$pinned" ] || die "an upload takes the pinned iPhone version $pinned (apps/phone/ios/Config/release-version), not $release_version: change the pin in a commit"
+  [ "$build" -ge "$firstBuild" ] || die "build $build is below $firstBuild, the first iPhone-only build (apps/phone/ios/Config/first-iphone-only-build)"
+fi
 
 if [ -z "$release_version" ]; then
   release_version="$(mac_marketing_version)"
@@ -129,12 +153,17 @@ phone="$exportDir/apps/phone"
 entry="$(cd "$phone" && node -e "require('expo/scripts/resolveAppEntry')" "$phone" ios absolute | tail -n 1)"
 cli="$(cd "$phone" && node --print "require.resolve('@expo/cli', { paths: [require.resolve('expo/package.json')] })")"
 reactNative="$(cd "$phone" && node --print "require('path').dirname(require.resolve('react-native/package.json'))")"
-run_logged bundle env EXPO_PUBLIC_ARDIA_LAB=false sh -c "cd '$phone' && node '$cli' export:embed --entry-file '$entry' --platform ios --dev false --reset-cache --bundle-output '$out/js/main.jsbundle' --assets-dest '$prebuilt' --minify false --config-cmd \"'$(command -v node)' '$reactNative/cli.js' config\""
+run_logged bundle env EXPO_PUBLIC_ARDIA_LAB=$labJs sh -c "cd '$phone' && node '$cli' export:embed --entry-file '$entry' --platform ios --dev false --reset-cache --bundle-output '$out/js/main.jsbundle' --assets-dest '$prebuilt' --minify false --config-cmd \"'$(command -v node)' '$reactNative/cli.js' config\""
 run_logged hermes "$hermesc" -emit-binary -max-diagnostic-width=80 -O -out "$prebuilt/main.jsbundle" "$out/js/main.jsbundle"
 /usr/libexec/PlistBuddy -c "Add :ArdiaBuildCommit string $commit" -c "Add :ArdiaBuildDirty string no" -c "Add :ArdiaBuildSource string $bundleSource" -c "Add :ArdiaBuildNative string $nativeCommit, clean" "$prebuilt/stamp.plist" >/dev/null
 
 signing=(-allowProvisioningUpdates ${auth[@]+"${auth[@]}"})
+extra_build_settings=()
+if [ -n "${RELEASE_COMPILATION_CACHE_CAS_PATH:-}" ]; then
+  extra_build_settings=("COMPILATION_CACHE_ENABLE_CACHING=YES" "COMPILATION_CACHE_CAS_PATH=$RELEASE_COMPILATION_CACHE_CAS_PATH")
+fi
 [ "$unsigned" = 0 ] || signing=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
+"$root/packages/core-rs/scripts/build-xcframework.sh"
 run_logged archive xcodebuild archive \
   -workspace "$phoneIos/Ardia.xcworkspace" -scheme Ardia -configuration Release \
   -destination "generic/platform=iOS" \
@@ -144,9 +173,11 @@ run_logged archive xcodebuild archive \
   MARKETING_VERSION="$version" \
   ARDIA_RELEASE_VERSION="$release_version" \
   ARDIA_DEFAULT_BROWSER="$default_browser" \
-  ARDIA_TEST_BUILD=NO \
+  ARDIA_TEST_BUILD=$lab \
   ARDIA_PREBUILT_BUNDLE="$prebuilt" \
-  COMPILER_INDEX_STORE_ENABLE=NO
+  ENABLE_SIGNATURE_AGGREGATION=NO \
+  COMPILER_INDEX_STORE_ENABLE=NO \
+  ${extra_build_settings[@]+"${extra_build_settings[@]}"}
 
 app="$archive/Products/Applications/Ardia.app"
 [ -d "$app" ] || die "the archive has no Ardia.app"
@@ -164,7 +195,13 @@ for extension in com.ardia.browser.ios.share com.ardia.browser.ios.widgets com.a
 done
 [ "$(find "$app/PlugIns" -maxdepth 1 -name '*.appex' | wc -l | tr -d ' ')" = 3 ] || die "the archive should hold three extensions"
 [ "$(plist_value "$app" ArdiaDefaultBrowser)" = "$default_browser" ] || die "the app offers the default browser steps: $(plist_value "$app" ArdiaDefaultBrowser), expected $default_browser"
-[ "$(plist_value "$app" ArdiaTestBuild)" = NO ] || die "the app is a test build: ArdiaTestBuild $(plist_value "$app" ArdiaTestBuild)"
+if [ "$default_browser" = YES ]; then
+  for key in NSPhotoLibraryUsageDescription NSLocationAlwaysUsageDescription NSLocationAlwaysAndWhenInUseUsageDescription NSHomeKitUsageDescription NSBluetoothAlwaysUsageDescription NSBluetoothPeripheralUsageDescription NSHealthShareUsageDescription NSHealthUpdateUsageDescription; do
+    [ -z "$(plist_value "$app" "$key")" ] || die "the app asks for $key, which Apple refuses in a default browser"
+  done
+fi
+"$here/check-privacy-keys" "$app" $([ "$default_browser" = YES ] && echo --default-browser) || die "the app calls an API whose purpose string is missing or refused (above)"
+[ "$(plist_value "$app" ArdiaTestBuild)" = "$lab" ] || die "ArdiaTestBuild is $(plist_value "$app" ArdiaTestBuild), not $lab"
 [ "$(plist_value "$app" ArdiaBuildCommit)" = "$commit" ] || die "the app's stamp says JS ${commit:-none}: $(plist_value "$app" ArdiaBuildCommit)"
 [ "$(plist_value "$app" ArdiaBuildDirty)" = no ] || die "the app's stamp says dirty"
 [ "$(head -c 4 "$app/main.jsbundle" | xxd -p)" = c61fbc03 ] || die "main.jsbundle is not Hermes bytecode"

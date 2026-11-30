@@ -75,7 +75,7 @@ beforeEach(() => {
   counted = jest.spyOn(telemetry, "countUsage").mockImplementation(() => undefined);
   jest.spyOn(haptics, "selection").mockImplementation(() => undefined);
   jest.spyOn(syncActions, "selectProfile").mockImplementation((id) => showSpace(id));
-  jest.spyOn(syncStore, "showSpace").mockImplementation((id) => showSpace(id));
+  jest.spyOn(syncStore, "pickSpace").mockImplementation((id) => showSpace(id));
 });
 
 afterEach(() => {
@@ -109,7 +109,7 @@ const pressable = (root: Root, label: string) => root.root.findAll((node) => nod
 function holdCard(root: Root, design: Design, id: string) {
   const order = cards(root);
   const index = order.indexOf(id);
-  const g = deckGeometry(393, 873, 40, 24, 0, Platform.OS, design, deckHeaderBottom());
+  const g = deckGeometry(393, 873, 40, 24, 0, Platform.OS, design, deckHeaderBottom(), 55, "arc");
   const y = g.cardCenterY;
   let x = 0;
   while (x < 393 && deckCardAt(g, order.length, initialDeckScroll(order.length), x, y) !== index) x += 2;
@@ -126,7 +126,7 @@ function holdCard(root: Root, design: Design, id: string) {
 
 function SelectedPage() {
   const tab = useSelectedTab();
-  return tab ? <BrowsingScreen tab={tab} /> : null;
+  return tab ? <BrowsingScreen tabId={tab.id} /> : null;
 }
 
 const page = (design: Design) =>
@@ -273,11 +273,11 @@ test("a new tab lands in the current space, and in the redesign leaves the deck 
 test("opening a tab from another space, as Switch to Tab can, shows its space first; the original never switches", () => {
   setUp("redesigned");
   act(() => browse.openTab("t0"));
-  expect(syncStore.showSpace).toHaveBeenCalledWith("personal");
+  expect(syncStore.pickSpace).toHaveBeenCalledWith("personal");
   expect(currentTabs().selectedId).toBe("t0");
   expect(sorted(deckOrder(currentTabs()).map((t) => t.id))).toEqual(PERSONAL);
-  (syncStore.showSpace as jest.Mock).mockClear();
+  (syncStore.pickSpace as jest.Mock).mockClear();
   setUp("original");
   act(() => browse.openTab("t0"));
-  expect(syncStore.showSpace).not.toHaveBeenCalled();
+  expect(syncStore.pickSpace).not.toHaveBeenCalled();
 });

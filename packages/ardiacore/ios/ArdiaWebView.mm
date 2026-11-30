@@ -22,21 +22,6 @@ NSMutableDictionary<NSNumber *, NSMutableArray *> *RecentEvents() {
 }
 
 const char kDropTypesKey = 0;
-
-void TallyDropTypes(NSView *root, BOOL accept, NSUInteger &unregistered, NSUInteger &reregistered) {
-  if (!root) return;
-  NSArray<NSPasteboardType> *held = objc_getAssociatedObject(root, &kDropTypesKey);
-  if (accept && held) {
-    objc_setAssociatedObject(root, &kDropTypesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [root registerForDraggedTypes:held];
-    reregistered++;
-  } else if (!accept && !held && root.registeredDraggedTypes.count) {
-    objc_setAssociatedObject(root, &kDropTypesKey, root.registeredDraggedTypes, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [root unregisterDraggedTypes];
-    unregistered++;
-  }
-  for (NSView *sub in root.subviews) TallyDropTypes(sub, accept, unregistered, reregistered);
-}
 }
 
 namespace ardia_web_view {
@@ -118,6 +103,8 @@ void NoteEvent(int browserId, NSString *name, NSDictionary *payload) {
   NSMutableDictionary *brief = [NSMutableDictionary dictionary];
   for (NSString *key in payload) {
     id value = payload[key];
+    if ([value isKindOfClass:NSString.class] && [value rangeOfString:@"^otpauth(-migration)?:" options:NSRegularExpressionSearch | NSCaseInsensitiveSearch].location == 0)
+      value = [value substringToIndex:[value rangeOfString:@":"].location + 1];
     brief[key] = [value isKindOfClass:NSString.class] && [value length] > 200 ? [value substringToIndex:200] : value;
   }
   [list addObject:@{@"name" : name, @"payload" : brief, @"t" : @(round(CACurrentMediaTime() * 1000))}];
@@ -126,11 +113,16 @@ void NoteEvent(int browserId, NSString *name, NSDictionary *payload) {
 }
 
 void AcceptDrops(NSView *root, BOOL accept) {
-  NSUInteger unregistered = 0;
-  NSUInteger reregistered = 0;
-  TallyDropTypes(root, accept, unregistered, reregistered);
-  if (!unregistered && !reregistered) return;
-  [ArdiaEvents emit:@"engine.pageDropTypesChanged" data:[ArdiaConsentStamp.begin onto:@{@"unregistered" : @(unregistered), @"reregistered" : @(reregistered)}]];
+  if (!root) return;
+  NSArray<NSPasteboardType> *held = objc_getAssociatedObject(root, &kDropTypesKey);
+  if (accept && held) {
+    objc_setAssociatedObject(root, &kDropTypesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [root registerForDraggedTypes:held];
+  } else if (!accept && !held && root.registeredDraggedTypes.count) {
+    objc_setAssociatedObject(root, &kDropTypesKey, root.registeredDraggedTypes, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [root unregisterDraggedTypes];
+  }
+  for (NSView *sub in root.subviews) AcceptDrops(sub, accept);
 }
 }
 
@@ -250,6 +242,10 @@ void AcceptDrops(NSView *root, BOOL accept) {
   [self schedulePainting];
 }
 
+- (NSArray<NSDictionary<NSString *, NSString *> *> *)pageMenuItems {
+  return _pageMenuItems ?: @[];
+}
+
 - (void)setAutoPictureInPicture:(BOOL)autoPictureInPicture {
   _autoPictureInPicture = autoPictureInPicture;
   [self autoPictureInPictureInputsChanged];
@@ -341,6 +337,10 @@ void ArdiaWebViewsSetFieldTiming(BOOL on) {
   return RecentEvents()[@(browserId)] ?: @[];
 }
 
++ (void)devNoteEvent:(NSString *)name payload:(NSDictionary *)payload browser:(int)browserId {
+  NoteEvent(browserId, name, payload);
+}
+
 static BOOL gReportsCommits = NO;
 
 + (BOOL)reportsCommits {
@@ -348,7 +348,14 @@ static BOOL gReportsCommits = NO;
 }
 
 + (void)setReportsCommits:(BOOL)reportsCommits {
+  const BOOL turnedOn = reportsCommits && !gReportsCommits;
   gReportsCommits = reportsCommits;
+  if (!turnedOn) return;
+  for (ArdiaWebView *view in LiveViews().allObjects) {
+    if (!view->_tab) continue;
+    view->_sent.navigation = nil;
+    [view emitNavigation];
+  }
 }
 
 + (int)browserIdOfTab:(NSString *)tabId {

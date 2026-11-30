@@ -1,19 +1,24 @@
 import { create } from "zustand";
 import {
   closePage,
+  isRefusedSnapshot,
   pages,
   type FindResult,
   type PageEngineEvent,
   type PageNavigationState,
+  type PageProcessOutcome,
   type PageRequest,
   type PageScrollPosition,
   type PageSnapshot,
   type PageState,
   type PageTone,
   type PageViewHandle,
+  type RefusedSnapshot,
 } from "../../platform/pages";
+import { callNow } from "../../lib/callNow";
 
-export type { FindResult, PageEngineEvent, PageNavigationState, PageRequest, PageScrollPosition, PageSnapshot, PageState, PageTone, PageViewHandle };
+export type { FindResult, PageEngineEvent, PageNavigationState, PageProcessOutcome, PageRequest, PageScrollPosition, PageSnapshot, PageState, PageTone, PageViewHandle, RefusedSnapshot };
+export { isRefusedSnapshot };
 
 type PagesState = {
   navigation: Record<string, PageState>;
@@ -130,13 +135,46 @@ export const settled = <T>(call: () => Promise<T>, fallback: T): Promise<T> =>
     .then(call)
     .catch(() => fallback);
 
+const settledSync = <T>(call: () => T, fallback: T): T => {
+  try {
+    return call();
+  } catch {
+    return fallback;
+  }
+};
+
+export function snapshotsCommitted(entries: Record<string, string>) {
+  if (!Object.keys(entries).length) return;
+  try {
+    pages.snapshotsCommitted(entries);
+  } catch {
+    return;
+  }
+}
+
 export function deletePageSnapshots(ids: readonly string[]) {
+  if (!ids.length) return;
+  if (settledSync(() => pages.deletesSnapshotsTogether(), false)) {
+    void settled(() => pages.deleteSnapshotsFor([...ids]), undefined);
+    return;
+  }
   for (const id of ids) void settled(() => pages.deleteSnapshots(id), undefined);
 }
 
 export const endPrivateSession = () => void settled(() => pages.endPrivateSession(), undefined);
 
-export const snapshotPage = (id: string): Promise<PageSnapshot | null> => settled(() => pages.snapshot(id, { maxWidth: 600, quality: 72 }), null);
+export type SnapshotTiming = "now" | "quiet";
+
+export const snapshotPage = (id: string, windowCopy = true, timing: SnapshotTiming = "now"): Promise<PageSnapshot | RefusedSnapshot | null> =>
+  settled(() => pages.snapshot(id, { maxWidth: 600, quality: 72, ...(windowCopy ? {} : { windowCopy }), ...(timing === "quiet" ? { quiet: true } : {}) }), null);
+
+export function snapshotIsCurrent(id: string): boolean | null {
+  try {
+    return pages.snapshotIsCurrent(id);
+  } catch {
+    return null;
+  }
+}
 
 export const savePageState = (id: string): Promise<string | null> => settled(() => pages.saveState(id), null);
 
@@ -144,7 +182,16 @@ export const pageScrollPosition = (id: string): Promise<PageScrollPosition | nul
 
 export const openPageInBackground = (id: string, url: string, isPrivate: boolean) => settled(() => pages.open(id, { url, isPrivate }), undefined);
 
+export const warmPageInBackground = (id: string, url: string, title: string, savedState: string | null) => settled(async () => {
+  await pages.open(id, { url, title, isPrivate: false, ...(savedState ? { savedState } : {}) });
+  return true;
+}, false);
+
+export const closeWarmPage = (id: string) => settled(() => pages.close(id), undefined);
+
 export const livePageIds = (): Promise<string[]> => settled(() => pages.ids(), []);
+
+export const setShownPage = (pageId: string | null) => callNow(() => pages.setShownPage(pageId));
 
 export function listenToPages(listener: (event: PageEngineEvent) => void) {
   try {

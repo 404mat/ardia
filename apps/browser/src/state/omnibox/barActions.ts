@@ -3,9 +3,11 @@ import type { BrowserCommand } from "../../platform/commands";
 import { isBookmarked } from "../bookmarks/bookmarks";
 import { hidesBookmarkCommand } from "../bookmarks/visibility";
 import { useBrowser, type BrowserState } from "../browser/store";
-import { activeTab, bookmarkProfileId, isPinnedRow, pinnedSectionTitle } from "../browser/model";
+import { activeTab, bookmarkProfileId, isPinnedRow, pinnedSectionTitle, tabLayoutOf } from "../browser/model";
 import { canTidy } from "../pins/tidy";
-import { commandBarTitle, commandSymbol, UNAVAILABLE_COMMANDS } from "../commands/commandCatalog";
+import { hasDuplicateTabs } from "../pins/duplicateTabs";
+import { sortableCount } from "../sidebar/sortTabs";
+import { commandBarTitle, commandSymbol, LITTLE_ARDIA_DISABLED_COMMANDS, UNAVAILABLE_COMMANDS } from "../commands/commandCatalog";
 import { menuBarRevision, shortcutHint } from "../commands/commandShortcuts";
 import type { Tab } from "../browser/types";
 import { organizeActions } from "./organizeActions";
@@ -14,6 +16,7 @@ import { isWebPageUrl } from "../../lib/url";
 import { pluginActionsRevision, pluginBarActions } from "../plugins/commands";
 import { currentPlugins } from "../plugins/store";
 import { eligibleKind } from "../automation/automationWindows";
+import { isSmallWindow } from "../windows/small";
 
 type Context = { s: BrowserState; windowId: string; tab: Tab | undefined };
 
@@ -21,12 +24,14 @@ type ActionDef = {
   command: BrowserCommand;
   arg?: string;
   title?: (c: Context) => string;
-  icon?: string;
+  icon?: string | ((c: Context) => string);
   keywords?: string[];
-  needs?: "page" | "webPage" | "tab" | "profiles" | "pins";
+  needs?: "page" | "webPage" | "tab" | "profiles" | "pins" | "duplicates" | "sortable";
 };
 
 const page = "page" as const;
+
+const layoutSwitchesTo = ({ s, windowId }: Context) => (tabLayoutOf(s, windowId) === "sidebar" ? "top" : "sidebar");
 
 const DEFS: ActionDef[] = [
   { command: "newTab", keywords: ["open tab"] },
@@ -34,6 +39,7 @@ const DEFS: ActionDef[] = [
   { command: "newIncognitoWindow", keywords: ["private window", "incognito"] },
   { command: "closeTab", needs: "tab" },
   { command: "closeAllTabs", keywords: ["clear unpinned tabs", "close unpinned tabs", "clear today"] },
+  { command: "closeDuplicateTabs", keywords: ["close duplicate tabs", "dedupe", "deduplicate tabs", "duplicates", "remove duplicate tabs"], needs: "duplicates" },
   { command: "reopenClosedTab", keywords: ["undo close", "restore tab"] },
   {
     command: "togglePin",
@@ -54,6 +60,8 @@ const DEFS: ActionDef[] = [
   { command: "searchTabs" },
   { command: "cleanUpTabs", keywords: ["tidy tabs"] },
   { command: "tidyPins", keywords: ["tidy pinned tabs", "organize pins", "pinned folders", "remove duplicate pins"], needs: "pins" },
+  { command: "sortTabs", arg: "site", keywords: ["sort by site", "sort by domain", "order tabs"], needs: "sortable" },
+  { command: "sortTabs", arg: "title", keywords: ["sort by title", "sort by name", "alphabetize tabs", "order tabs"], needs: "sortable" },
   { command: "newGroupWithTabs", keywords: ["tab group"], needs: "tab" },
   { command: "reload", keywords: ["refresh"], needs: page },
   { command: "forceReload", keywords: ["hard reload", "hard refresh"], needs: page },
@@ -88,6 +96,12 @@ const DEFS: ActionDef[] = [
   { command: "savePage", icon: "square.and.arrow.down", keywords: ["save as"], needs: page },
   { command: "cast", icon: "tv", keywords: ["cast tab"], needs: page },
   { command: "toggleFullUrl", title: ({ s }) => (s.settings.showFullUrl ? "Hide Full URL" : "Show Full URL") },
+  {
+    command: "toggleTabLayout",
+    title: (c) => (layoutSwitchesTo(c) === "top" ? "Show Tabs Across the Top" : "Show Tabs in Sidebar"),
+    icon: (c) => (layoutSwitchesTo(c) === "top" ? "rectangle.topthird.inset.filled" : c.s.settings.sidebarSide === "right" ? "sidebar.right" : "sidebar.left"),
+    keywords: ["tab layout", "top tabs", "tabs on top", "tabs across the top", "horizontal tabs", "horizontal row", "tab bar", "tab strip", "vertical tabs", "vertical sidebar", "sidebar tabs", "tabs in sidebar"],
+  },
   { command: "toggleSidebar", keywords: ["toggle sidebar", "hide sidebar", "show sidebar", "focus mode"] },
   { command: "toggleBookmarksBar", keywords: ["bookmarks bar"] },
   { command: "downloads", keywords: ["show downloads", "dl"] },
@@ -111,8 +125,18 @@ const DEFS: ActionDef[] = [
 
 const actionId = (d: Pick<ActionDef, "command" | "arg">) => (d.arg ? `${d.command}:${d.arg}` : d.command);
 
+const LITTLE_ARDIA_HIDDEN: ReadonlySet<string> = new Set(LITTLE_ARDIA_DISABLED_COMMANDS);
+
+const KEYWORDS_BY_ACTION: ReadonlyMap<string, readonly string[]> = DEFS.reduce((byId, d) => {
+  if (d.keywords) byId.set(actionId(d), [...(byId.get(actionId(d)) ?? []), ...d.keywords]);
+  return byId;
+}, new Map<string, string[]>());
+
+export const commandBarKeywords = (id: string): readonly string[] => KEYWORDS_BY_ACTION.get(id) ?? [];
+
 export function barActions(s: BrowserState, windowId: string): CommandAction[] {
   const w = s.windows[windowId];
+  const small = isSmallWindow(w);
   const tab = activeTab(s, windowId);
   const c: Context = { s, windowId, tab };
   const out: CommandAction[] = [];
@@ -122,13 +146,16 @@ export function barActions(s: BrowserState, windowId: string): CommandAction[] {
     if (d.needs === "tab" && !tab) continue;
     if (d.needs === "profiles" && w?.kind === "private") continue;
     if (d.needs === "pins" && !canTidy(s, windowId)) continue;
+    if (d.needs === "duplicates" && !hasDuplicateTabs(s, windowId)) continue;
+    if (d.needs === "sortable" && sortableCount(s, { windowId }) < 2) continue;
     if (hidesBookmarkCommand(s.settings, d.command) || UNAVAILABLE_COMMANDS.has(d.command)) continue;
+    if (small && LITTLE_ARDIA_HIDDEN.has(d.command)) continue;
     const id = actionId(d);
     const hint = shortcutHint(id, s);
     out.push({
       id,
       title: d.title?.(c) ?? commandBarTitle(d.command, d.arg),
-      icon: d.icon ?? commandSymbol(d.command, d.arg),
+      icon: (typeof d.icon === "function" ? d.icon(c) : d.icon) ?? commandSymbol(d.command, d.arg),
       ...(hint ? { hint } : {}),
       ...(d.keywords ? { keywords: d.keywords } : {}),
     });
@@ -142,7 +169,7 @@ export function barActions(s: BrowserState, windowId: string): CommandAction[] {
     });
   }
   out.push(...organizeActions(s, windowId));
-  if (eligibleKind(s, windowId)) out.push(...pluginBarActions(currentPlugins()));
+  if (eligibleKind(s, windowId)) out.push(...pluginBarActions(currentPlugins(), windowId));
   return out;
 }
 

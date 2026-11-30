@@ -1,11 +1,9 @@
-import { Platform } from "react-native";
 import { create } from "zustand";
 import { currentPreferences, setPreference } from "../settings/store";
 import { offersArchiveCard } from "../tabs/tabModels";
 
 const ARCHIVE_CARD_DELAY_MS = 150;
 const DISMISS_AFTER_CHOICE_MS = 600;
-const MARKS_ON_OFFER = Platform.OS !== "ios";
 
 export const useArchiveCard = create<{ showing: boolean }>()(() => ({ showing: false }));
 
@@ -19,22 +17,20 @@ function later(run: () => void, ms: number) {
   }, ms);
 }
 
-export function offerArchiveCard(openTabs: number) {
-  if (!offersArchiveCard(currentPreferences().archiveCardShown, openTabs)) return;
-  if (MARKS_ON_OFFER) setPreference("archiveCardShown", true);
+export function offerArchiveCard(openTabs: number): boolean {
+  if (!offersArchiveCard(currentPreferences().archiveCardShown, openTabs)) return false;
   later(() => useArchiveCard.setState({ showing: true }), ARCHIVE_CARD_DELAY_MS);
+  return true;
 }
 
 export function offerArchiveCardNow(openTabs: number) {
   if (!offersArchiveCard(currentPreferences().archiveCardShown, openTabs)) return;
-  if (MARKS_ON_OFFER) setPreference("archiveCardShown", true);
   if (timer) clearTimeout(timer);
   timer = null;
   useArchiveCard.setState({ showing: true });
 }
 
 export function showArchiveCardNow() {
-  if (MARKS_ON_OFFER) setPreference("archiveCardShown", true);
   later(() => useArchiveCard.setState({ showing: true }), ARCHIVE_CARD_DELAY_MS);
 }
 

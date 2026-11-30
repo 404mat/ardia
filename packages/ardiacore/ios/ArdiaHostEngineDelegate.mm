@@ -30,33 +30,16 @@ static void EndFailedPageDragsAtMouseUp() {
   if (!installed) NSLog(@"[ardiacore] page drag session override not installed: WebContentsViewCocoa has no %@", NSStringFromSelector(begin));
 }
 
-#if DEBUG
-static void LogPageDragEnters() {
-  const SEL enter = @selector(draggingEntered:);
-  for (NSString *name in @[ @"WebContentsViewCocoa", @"RenderWidgetHostViewCocoa" ]) {
-    const bool installed = ardia_runtime::ReplaceMethod(NSClassFromString(name), enter, ^id(IMP original) {
-      return ^NSDragOperation(NSView *view, id<NSDraggingInfo> info) {
-        NSLog(@"[ardiacore] page drag entered: %@", NSStringFromClass(view.class));
-        return ((NSDragOperation(*)(NSView *, SEL, id<NSDraggingInfo>))original)(view, enter, info);
-      };
-    });
-    if (!installed) NSLog(@"[ardiacore] page drag-enter log not installed: %@ has no %@", name, NSStringFromSelector(enter));
-  }
-}
-#endif
-
 @implementation ArdiaHostEngineDelegate
 
 - (void)engineDidStart {
   ArdiaLaunchSequence.shared.engineStartedAt = NSDate.date.timeIntervalSince1970 * 1000;
+  ArdiaLaunchSequence.shared.engineStartUsage = ArdiaLaunchSequence.processUsageNow;
   NSLog(@"[ardiacore] engine started (Chromium %@)", ArdiaCoreEngine.sharedEngine.chromiumVersion);
   ArdiaLaunchSequence.shared.engineRunning = YES;
   WatchReservedShortcuts();
   ardia_host::InstallActivationGuardsLate();
   EndFailedPageDragsAtMouseUp();
-#if DEBUG
-  LogPageDragEnters();
-#endif
   if (gScratchDataDir && ardia_host::Background())
     ardia_host::InstallTestCrashGuard([gDataDirectory stringByDeletingLastPathComponent]);
   ArdiaCoreEngine *engine = ArdiaCoreEngine.sharedEngine;
@@ -70,6 +53,9 @@ static void LogPageDragEnters() {
   NSBundle *bundle = [NSBundle bundleForClass:ArdiaHostEngineDelegate.class];
   NSString *path = [bundle pathForResource:@"page_script" ofType:@"js"];
   NSString *script = path ? [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] : nil;
+  NSString *metricsPath = [bundle pathForResource:@"page_metrics" ofType:@"js"];
+  NSString *metrics = metricsPath ? [NSString stringWithContentsOfFile:metricsPath encoding:NSUTF8StringEncoding error:nil] : nil;
+  if (script && metrics) script = ardia_host::WithPageMetrics(script, metrics);
   if (script) engine.pageScript = script;
   [ArdiaLaunchSequence.shared reach:ArdiaLaunchEngineStarted];
 
@@ -132,6 +118,7 @@ static void LogPageDragEnters() {
 
 - (void)engineQuitCancelled {
   NSLog(@"[ardiacore] quit cancelled");
+  [NSNotificationCenter.defaultCenter postNotificationName:@"ArdiaHostQuitCancelled" object:nil];
   if (ArdiaHost.quitCancelledHandler) ArdiaHost.quitCancelledHandler();
 }
 

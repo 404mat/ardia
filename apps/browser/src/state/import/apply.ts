@@ -1,3 +1,4 @@
+import { asSecret } from "@ardia/core";
 import { savePassword } from "../../platform/passwords";
 import {
   importModule,
@@ -12,7 +13,12 @@ import {
   type SpaceSuggestion,
 } from "../../platform/importModule";
 import { passwordImportTally } from "../telemetry/passwordSaves";
-import { bookmarkRoots, type BookmarkDraft } from "../bookmarks/bookmarks";
+import { withPresetChosen } from "../../lib/presetLook";
+import { noteHistoryImport, noteRepeatBookmarks } from "../telemetry/importRuns";
+import { reloadEngineHistory } from "../history/engineSync";
+import type { ConsentToken } from "../telemetry/choice";
+import { bookmarkRoots } from "../bookmarks/bookmarks";
+import { bookmarksCurrent } from "../bookmarks/engineSync";
 import { useBrowser } from "../browser/store";
 import { engineProfile, isIncognitoProfile } from "../browser/model";
 import { openPages, pageKey } from "../tabs/pageKeys";
@@ -21,45 +27,65 @@ import { DEFAULT_PROFILE } from "../profiles/profiles";
 import { focusedWindowOf } from "../windows/ui";
 import { originOfLogin } from "../site/savedPasswords";
 import { importFavicons, importTabs, linksOf, windowFor } from "./tabImport";
+import { bookmarkedPages, mergeImportedBookmarks } from "./bookmarkMerge";
+import { readImportedFolders, saveImportedFolders } from "./importedFolders";
 
 export { importTabs };
-export { importArcSpace, importDiaSpace } from "./sidebarTree";
+export { importArcSpace } from "./sidebarTree";
 
-export type { BrowserProfile, BrowserSource, DiaTabsResult, ImportedExtension, ImportKind, ImportResult, SpaceSuggestion, SpaceSummary } from "../../platform/importModule";
+export type { BrowserProfile, BrowserSource, DiaTabsResult, ImportedExtension, ImportedSearchEngine, ImportKind, ImportResult, SpaceSummary } from "../../platform/importModule";
 
 export type ImportCounts = { bookmarks: number; history: number; tabs: number; passwords: number; cookies: number; addresses: number; cards: number; rules: number; archived: number; settings: number };
 
 export const emptyCounts = (): ImportCounts => ({ bookmarks: 0, history: 0, tabs: 0, passwords: 0, cookies: 0, addresses: 0, cards: 0, rules: 0, archived: 0, settings: 0 });
 
-const toDraft = (n: ImportedNode): BookmarkDraft =>
-  n.type === "url"
-    ? { title: n.title || n.url || "", url: n.url ?? "", addedAt: n.dateAdded }
-    : { title: n.title, addedAt: n.dateAdded, children: (n.children ?? []).map(toDraft) };
+const linkCount = (nodes: ImportedNode[], counts: (link: ImportedNode) => boolean = () => true): number =>
+  nodes.reduce((n, c) => n + (c.type === "url" ? (counts(c) ? 1 : 0) : linkCount(c.children ?? [], counts)), 0);
 
-const linkCount = (nodes: ImportedNode[]): number => nodes.reduce((n, c) => n + (c.type === "url" ? 1 : linkCount(c.children ?? [])), 0);
+export const untitledLinks = (root: ImportedNode | undefined): number => linkCount(root?.children ?? [], (link) => link.title === "");
 
-export function importBookmarks(profileId: string, root: ImportedNode | undefined, browserName: string): number {
+export async function importBookmarks(
+  profileId: string,
+  root: ImportedNode | undefined,
+  browserName: string,
+  consent?: ConsentToken | null,
+  onFailed?: (kind: ImportKind) => void,
+): Promise<number> {
   if (!root?.children?.length) return 0;
+  if (!(await bookmarksCurrent(engineProfile(useBrowser.getState(), profileId)))) {
+    onFailed?.("bookmarks");
+    return 0;
+  }
   if (!bookmarkRoots(useBrowser.getState(), profileId)) useBrowser.getState().addBookmarkTree(profileId, []);
   const roots = bookmarkRoots(useBrowser.getState(), profileId)!;
   const toolbar = root.children.filter((c) => c.role === "toolbar").flatMap((c) => c.children ?? []);
   const rest = root.children.filter((c) => c.role !== "toolbar");
-  const other = rest.flatMap((c) => (c.role === "other" || !c.role ? (c.type === "folder" ? (c.children ?? []) : [c]) : [c]));
-  const title = `Imported from ${browserName}`;
-  const place = (nodes: ImportedNode[], parentId: string) => {
-    if (!nodes.length) return;
-    const parent = useBrowser.getState().bookmarks.nodes[parentId];
-    const empty = parent?.kind === "folder" && parent.children.length === 0;
-    const drafts = nodes.map(toDraft);
-    useBrowser.getState().addBookmarkTree(profileId, empty ? drafts : [{ title, children: drafts }], parentId);
-  };
-  place(toolbar, roots.bar);
-  place(other, roots.other);
-  return linkCount([...toolbar, ...other]);
+  const other = rest.flatMap((c) => (c.type === "folder" && (c.role === "other" || c.role === "list") ? (c.children ?? []) : [c]));
+  const s = useBrowser.getState();
+  const engine = engineProfile(s, profileId);
+  const nodes = { ...s.bookmarks.nodes };
+  const seen = bookmarkedPages(nodes, [roots.bar, roots.other]);
+  const made = readImportedFolders();
+  const merged = mergeImportedBookmarks(nodes, seen, [{ rootId: roots.bar, nodes: toolbar }, { rootId: roots.other, nodes: other }], { source: browserName, engine, made });
+  if (merged.links || merged.folders) useBrowser.setState({ bookmarks: { ...s.bookmarks, nodes } });
+  const kept = Object.entries(made).filter(([id, f]) => f.engine !== engine || !s.bookmarksReady[engine] || nodes[id]);
+  if (Object.keys(merged.made).length || kept.length !== Object.keys(made).length) saveImportedFolders({ ...Object.fromEntries(kept), ...merged.made }, consent ?? null);
+  noteRepeatBookmarks({ skipped: merged.skipped, foldersReused: merged.intoEarlier ? 1 : 0 }, consent);
+  return merged.links;
 }
 
-export function importHistory(profileId: string, entries: { url: string; title: string; visits: number; lastVisit: number }[]): number {
-  return useBrowser.getState().importHistory(profileId, entries);
+export async function importHistory(
+  profileId: string,
+  entries: { url: string; title: string; visits: number; lastVisit: number }[],
+  onFailed?: (kind: ImportKind) => void,
+  consent?: ConsentToken | null,
+): Promise<number> {
+  const engine = engineProfile(useBrowser.getState(), profileId);
+  const { added, batches, failedBatches } = await useBrowser.getState().importHistory(profileId, entries);
+  if (batches) void reloadEngineHistory(engine);
+  noteHistoryImport(batches, failedBatches, consent);
+  if (failedBatches) onFailed?.("history");
+  return added;
 }
 
 async function importPasswords(profileId: string, credentials: Credential[]): Promise<number> {
@@ -68,13 +94,13 @@ async function importPasswords(profileId: string, credentials: Credential[]): Pr
   for (const c of credentials) {
     const origin = originOfLogin(c.realm?.startsWith("http") ? c.realm : c.url);
     if (!origin || !c.password) continue;
-    if (await tally.attempt(savePassword(engineProfile(useBrowser.getState(), profileId), origin, c.username, c.password))) saved++;
+    if (await tally.attempt(savePassword(engineProfile(useBrowser.getState(), profileId), origin, c.username, asSecret("password", c.password)))) saved++;
   }
   tally.done();
   return saved;
 }
 
-export async function importNative(
+async function importNative(
   profileId: string,
   token: string | undefined,
   kinds: ("cookies" | "autofill")[],
@@ -125,12 +151,13 @@ export async function applyResult(
   browserName: string,
   requested: ImportKind[],
   onFailed?: (kind: ImportKind) => void,
+  consent?: ConsentToken | null,
 ): Promise<ImportCounts> {
   const toolbar = (result.bookmarks?.children ?? []).filter((c) => c.role === "toolbar");
   importFavicons(profileId, result.favicons, [...result.favorites.map((t) => t.url), ...(result.spaces.length ? [] : result.tabs.map((t) => t.url)), ...linksOf(toolbar)]);
   const counts = emptyCounts();
-  counts.bookmarks += importBookmarks(profileId, result.bookmarks, browserName);
-  if (result.history.length) counts.history += importHistory(profileId, result.history);
+  counts.bookmarks += await importBookmarks(profileId, result.bookmarks, browserName, consent, onFailed);
+  if (result.history.length) counts.history += await importHistory(profileId, result.history, onFailed, consent);
   const native = (["cookies", "autofill"] as const).filter((k) => requested.includes(k));
   Object.assign(counts, await importNative(profileId, result.vaultToken, native, onFailed));
   if (result.tabs.length && !result.spaces.length) counts.tabs += importTabs(profileId, result.tabs, "Imported");
@@ -139,11 +166,11 @@ export async function applyResult(
   return counts;
 }
 
-export async function applySafari(profileId: string, data: SafariExport, cookies = true, onFailed?: (kind: ImportKind) => void): Promise<ImportCounts> {
+export async function applySafari(profileId: string, data: SafariExport, cookies = true, onFailed?: (kind: ImportKind) => void, consent?: ConsentToken | null): Promise<ImportCounts> {
   const counts = emptyCounts();
-  counts.bookmarks = importBookmarks(profileId, data.bookmarks, "Safari");
+  counts.bookmarks = await importBookmarks(profileId, data.bookmarks, "Safari", consent, onFailed);
   const history = data.profiles.find((p) => !p.name)?.history ?? data.profiles[0]?.history ?? [];
-  counts.history = importHistory(profileId, history);
+  counts.history = await importHistory(profileId, history, onFailed, consent);
   Object.assign(counts, await importNative(profileId, data.vaultToken, cookies ? ["cookies", "autofill"] : ["autofill"], onFailed));
   if (data.tabs.length) counts.tabs += importTabs(profileId, data.tabs, "Imported");
   counts.passwords = await importPasswords(profileId, data.credentials);
@@ -195,7 +222,8 @@ export function adoptSpaceIdentity(profileId: string, space: Pick<SpaceSuggestio
   if (!profile || !untouched || !name || s.profileOrder.length !== 1) return false;
   s.updateProfile(profileId, { name, icon: space.emoji ?? null });
   const color = profileColorFor(space.color);
-  if (color) s.setProfileLook(profileId, { color });
+  const chosen = color && s.profiles[profileId] ? withPresetChosen(s.profiles[profileId]!, color) : null;
+  if (chosen) s.setProfileLook(profileId, chosen);
   return true;
 }
 

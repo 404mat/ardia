@@ -10,7 +10,7 @@ import { refreshActionStates } from "./actionStates";
 import { focusedWindowOf } from "../windows/ui";
 import { onProfilesUnloaded } from "../profiles/profileLoading";
 import { noteExtensionActionTabChangeSkipped } from "../telemetry/workCounts";
-import { consentToken } from "../telemetry/client";
+import { consentToken, type ConsentToken } from "../telemetry/client";
 import { warnFor } from "../telemetry/logs";
 
 const ACTION_EVENT_COALESCE_MS = 150;
@@ -26,7 +26,7 @@ export function watchActionsOf(profile: string): boolean {
 }
 
 const dirtyActions = new Set<string>();
-const dirtyLists = new Set<string>();
+const dirtyLists = new Map<string, ConsentToken | null>();
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
 const windowsOf = (s: BrowserState, profile: string) => s.windowOrder.filter((windowId) => extensionProfile(s, windowId) === profile);
@@ -42,7 +42,7 @@ function showsAction(profile: string, extensionId: string) {
 function flushActionChanges() {
   flushTimer = null;
   if (AppState.currentState !== "active") return;
-  for (const profile of dirtyLists) if (loadedProfiles.has(profile)) void refreshExtensionsAfterChange(profile);
+  for (const [profile, consent] of dirtyLists) if (loadedProfiles.has(profile)) void refreshExtensionsAfterChange(profile, consent);
   dirtyLists.clear();
   if (dirtyActions.size) {
     const profiles = [...dirtyActions];
@@ -62,19 +62,37 @@ function flushSoon() {
   flushTimer ??= setTimeout(flushActionChanges, ACTION_EVENT_COALESCE_MS);
 }
 
+function actionInputs(s: BrowserState): string {
+  let key = focusedWindowOf(s) ?? "";
+  for (const windowId of s.windowOrder) key += `\u0001${windowId}\u0002${extensionProfile(s, windowId)}\u0002${activeTabId(s, windowId) ?? ""}`;
+  return key;
+}
+
+function activeReadinessChanged(s: BrowserState, ready: Record<string, number>, before: Record<string, number>): boolean {
+  return s.windowOrder.some((windowId) => {
+    const tabId = activeTabId(s, windowId);
+    return !!tabId && ready[tabId] !== before[tabId];
+  });
+}
+
 export function startActionStates() {
   onProfilesUnloaded((profiles) => {
     for (const profile of profiles) loadedProfiles.delete(profile);
   });
   onExtensionActionChanged(({ profile, id, kind }) => {
-    if (kind === "registry") dirtyLists.add(profile);
+    if (kind === "registry") dirtyLists.set(profile, dirtyLists.has(profile) ? dirtyLists.get(profile)! : consentToken());
     else if (showsAction(profile, id)) dirtyActions.add(profile);
     else return;
     flushSoon();
   });
   AppState.addEventListener("change", (state) => state === "active" && flushSoon());
-  useBrowser.subscribe((s, prev) => {
-    if (s.windows !== prev.windows || focusedWindowOf(s) !== focusedWindowOf(prev)) return void refreshActionStates();
+  let inputs = actionInputs(useBrowser.getState());
+  useBrowser.subscribeTo(["windows", "windowOrder", "ui", "tabs", "profiles"], (s, prev) => {
+    const next = actionInputs(s);
+    if (next !== inputs) {
+      inputs = next;
+      return void refreshActionStates();
+    }
     if (s.tabs === prev.tabs) return;
     const navigated = s.windowOrder.filter((id) => {
       const active = activeTabId(s, id);
@@ -90,7 +108,7 @@ export function startActionStates() {
   });
   usePages.subscribe((p, prev) => {
     if (p.ready === prev.ready) return;
-    void refreshActionStates();
+    if (activeReadinessChanged(useBrowser.getState(), p.ready, prev.ready)) void refreshActionStates();
     const actions = useExtensions.getState().actions;
     const gone = Object.keys(actions).filter((id) => !p.ready[id]);
     if (!gone.length) return;

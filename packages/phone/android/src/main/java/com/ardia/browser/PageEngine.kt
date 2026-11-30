@@ -60,11 +60,11 @@ interface Page : AutoCloseable {
 
     fun setDesktopSite(enabled: Boolean)
 
-    fun download(url: String)
+    fun download(url: String, fileName: String? = null)
 
     suspend fun readableContent(): ReadableContent
 
-    suspend fun snapshot(maxWidth: Int = SNAPSHOT_WIDTH): Bitmap?
+    suspend fun snapshot(maxWidth: Int = SNAPSHOT_WIDTH, windowCopy: Boolean = true): Bitmap?
 
     suspend fun sampleTone(topInset: Int, bottomInset: Int): PageTone?
 

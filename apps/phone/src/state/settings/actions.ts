@@ -1,10 +1,12 @@
 import { create } from "zustand";
+import { nightShadeDefaultChanged } from "../page/actions";
 import type { InterfaceStyleChoice, SchemeChoice } from "../../lib/appearance";
 import { appVersion } from "../../platform/appInfo";
 import { haptics } from "../app/haptics";
 import { blocking, type BlockingCategory, type BlockingState } from "../../platform/blocking";
 import { pages } from "../../platform/pages";
-import { openExternal, shareText } from "../../platform/system";
+import { cleanUrl, linkLines } from "@ardia/core/src/cleanUrl.ts";
+import { openExternal, shareLinkList } from "../../platform/system";
 import { openPage } from "../browse/store";
 import { history } from "../history/store";
 import { forgetHiddenHistory } from "../library/store";
@@ -14,10 +16,11 @@ import { applySearchEngine } from "../search/store";
 import { showToast } from "../toasts/store";
 import { clearArchivedTabs, currentTabs, setAutoArchiveInterval } from "../tabs/store";
 import type { AutoArchiveInterval } from "../tabs/tabModels";
+import { countUsage } from "../telemetry/telemetry";
 import { closeSettings } from "./nav";
-import type { ColorChoice, NightShadeMode, Preferences, SwipeNavigationMode } from "./preferences";
-import { clearSince, exportableUrls, FALLBACK_ENGINES, FILTER_LIST_ADDRESS, pickerEngines, listsUpdateFailed, websiteDataKinds, type ClearChoice, type ClearRange } from "./settingsRules";
-import { currentPreferences, setPreference } from "./store";
+import { clampGlassClarity, clampPageCornerRadius, type ColorChoice, type MediaSkipSeconds, type NightShadeMode, type Preferences, type SwipeNavigationMode } from "./preferences";
+import { CLEARED_TOAST, clearedDetail, clearSince, exportableUrls, FALLBACK_ENGINES, FILTER_LIST_ADDRESS, pickerEngines, listsUpdateFailed, websiteDataKinds, type ClearChoice, type ClearRange } from "./settingsRules";
+import { currentPreferences, savePreference, setPreference, showPreference } from "./store";
 
 export type { BlockingState };
 export { appVersion };
@@ -73,14 +76,59 @@ export const setAutoOpenKeyboard = (on: boolean) => setPreference("autoOpensKeyb
 export const setSwipeNavigation = (mode: SwipeNavigationMode) => setPreference("swipeNavigation", mode);
 export const setCollapsesBottomBar = (on: boolean) => setPreference("collapsesBottomBar", on);
 export const setColorChoice = (choice: ColorChoice) => setPreference("colorChoice", choice);
+export const setDynamicColors = (on: boolean) => setPreference("dynamicColors", on);
+
+export function retireMaterialYou() {
+  if (!currentPreferences().materialYou) return;
+  try {
+    setPreference("materialYou", false);
+    countUsage("material_you_turned_off");
+  } catch {
+    showPreference("materialYou", false);
+  }
+}
 export const setInterfaceStyle = (choice: InterfaceStyleChoice) => setPreference("interfaceStyle", choice);
 export const setSchemeChoice = (choice: SchemeChoice) => setPreference("schemeChoice", choice);
+export const setPageBorder = (on: boolean) => setPreference("pageBorder", on);
+export const setAutoPictureInPicture = (on: boolean) => setPreference("autoPictureInPicture", on);
+export const setKeepsPlaying = (on: boolean) => setPreference("keepsPlaying", on);
+export const setMiniPlayer = (on: boolean) => setPreference("miniPlayer", on);
+export const setMiniPlayerEverySpace = (on: boolean) => setPreference("miniPlayerEverySpace", on);
+export const setMediaSkipSeconds = (seconds: MediaSkipSeconds) => setPreference("mediaSkipSeconds", seconds);
+export const setPageCornerRadius = (radius: number) => setPreference("pageCornerRadius", clampPageCornerRadius(radius));
+
+let clarityAtDragStart: number | null = null;
+
+export function beginGlassClarityDrag() {
+  clarityAtDragStart ??= currentPreferences().glassClarity;
+}
+
+export function setGlassClarity(clarity: number, settled = clarityAtDragStart === null) {
+  const next = clampGlassClarity(clarity);
+  if (!settled) {
+    beginGlassClarityDrag();
+    return showPreference("glassClarity", next);
+  }
+  const start = clarityAtDragStart ?? currentPreferences().glassClarity;
+  clarityAtDragStart = null;
+  if (next === start) return showPreference("glassClarity", next);
+  savePreference("glassClarity", next);
+  countUsage("glass_clarity_changed");
+}
+
+export function settleGlassClarity() {
+  if (clarityAtDragStart !== null) setGlassClarity(currentPreferences().glassClarity, true);
+}
+
 export const setArchiveInterval = (interval: AutoArchiveInterval) => setAutoArchiveInterval(interval);
 
 export function setDefaultNightShade(mode: NightShadeMode) {
   setPreference("nightShade", mode);
   useEngines.setState({ nightShade: mode });
-  quietly(() => pages.setNightShade(mode, null, false));
+  quietly(async () => {
+    await pages.setNightShade(mode, null, false);
+    nightShadeDefaultChanged();
+  });
 }
 
 const withBlocking = (call: () => Promise<unknown>) =>
@@ -134,16 +182,25 @@ export async function applyMyFilters(text: string) {
   return result;
 }
 
+function clearsByTime(): boolean {
+  try {
+    return pages.clearsWebsiteDataSince();
+  } catch {
+    return true;
+  }
+}
+
 export async function clearBrowsingData(choice: ClearChoice, range: ClearRange) {
   if (choice.history) {
     const since = clearSince(range, Date.now());
     history().clear(since);
     forgetHiddenHistory(since);
+    await settled(() => pages.forgetNightShadeVerdicts(since), undefined);
   }
   const kinds = websiteDataKinds(choice);
   if (kinds.length) await settled(() => pages.clearWebsiteData(kinds, clearSince(range, Date.now())), undefined);
   if (choice.archive && range === "allTime") clearArchivedTabs();
-  showToast("Cleared Browsing Data", "checkmark");
+  showToast({ title: CLEARED_TOAST, detail: clearedDetail(choice, range, clearsByTime()), icon: "checkmark" });
 }
 
 export const websiteDataClearsByTime = () => pages.clearsWebsiteDataSince();
@@ -154,7 +211,7 @@ export function exportOpenTabs() {
     showToast("No Open Tabs", "warning");
     return;
   }
-  quietly(() => shareText(urls.join("\n"), "Open Tabs from Ardia"));
+  quietly(() => shareLinkList(linkLines(urls.map(cleanUrl), false), "Open Tabs from Ardia"));
 }
 
 export function openFromSettings(url: string) {

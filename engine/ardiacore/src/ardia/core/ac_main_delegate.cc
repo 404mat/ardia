@@ -8,6 +8,8 @@
 #include <variant>
 #include <vector>
 
+#include "ardia/core/ac_fatal_note.h"
+#include "ardia/core/ac_feature_switches.h"
 #include "base/base_switches.h"
 #include "base/command_line.h"
 #include "base/environment.h"
@@ -25,6 +27,7 @@
 #include "chrome/browser/browser_process_impl.h"
 #include "chrome/browser/chrome_browser_main.h"
 #include "chrome/browser/chrome_browser_main_extra_parts.h"
+#include "chrome/browser/ardia/ac_cli_console_ring.h"
 #include "chrome/browser/ardia/ac_scripts_policy.h"
 #include "chrome/browser/chrome_content_browser_client.h"
 #include "chrome/common/chrome_paths.h"
@@ -161,6 +164,7 @@ class ACBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
     AppKeepAlive() = std::make_unique<ScopedKeepAlive>(
         KeepAliveOrigin::APP_CONTROLLER, KeepAliveRestartOption::DISABLED);
     StartLifetimeObservers();
+    ardia::InstallCliConsoleRing();
   }
   void PostBrowserStart() override {
     g_browser_started = true;
@@ -314,13 +318,6 @@ void KeepMemoryReducer(base::CommandLine* command_line) {
   }
 }
 
-void MergeFeatures(base::CommandLine* command_line, const char* list, std::string_view features) {
-  const std::string current = command_line->GetSwitchValueASCII(list);
-  command_line->RemoveSwitch(list);
-  command_line->AppendSwitchASCII(list, current.empty() ? std::string(features)
-                                                        : current + "," + std::string(features));
-}
-
 constexpr int kDiskSpaceCheckSeconds = 60;
 
 void QuietIdleTimers(base::CommandLine* command_line) {
@@ -342,6 +339,7 @@ std::optional<int> ACMainDelegate::BasicStartupComplete() {
                 "Glic,GlicActor,GlicActorUi,ApiGlicPrivate,ContextualCueing,"
                 "GlicZeroStateSuggestions,SettingsGlowupJourneys");
   if (!command_line->HasSwitch(switches::kProcessType)) {
+    NoteFatalMessagesInCrashReports();
     g_ardia_background_instance = BackgroundInstance();
     DecideTestGateAtStartup();
     KeepRealProfileClosed(command_line, "at startup");
@@ -352,6 +350,7 @@ std::optional<int> ACMainDelegate::BasicStartupComplete() {
     command_line->AppendSwitch("keep-old-history");
     command_line->RemoveSwitch(switches::kMakeDefaultBrowser);
     MergeFeatures(command_line, switches::kEnableFeatures, "WebContentsDiscard");
+    ReportDanglingUnretainedWithoutCrashing(command_line);
     QuietIdleTimers(command_line);
   }
   if (command_line->HasSwitch(extensions::switches::kExtensionProcess)) {

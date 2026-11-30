@@ -4,7 +4,7 @@ import type { SplitHalfMark } from "../../state/sidebar/dragMarks";
 import { pinSlot } from "./pinZone";
 import { pinSlotPitch, type Frame, inside, isGroupItem, type Item, type Pointed, tailKey } from "./dragModel";
 
-export type Aim = {
+type Aim = {
   spot: DropSpot | null;
   gapKey: string | null;
   sequence?: string[];
@@ -103,7 +103,7 @@ const group: Zone = (p) => {
 const split: Zone = (p) => {
   if (!p.splits) return null;
   const target = p.splitTarget();
-  return target ? { spot: { zone: "split", targetId: p.leadTab(target.key), side: target.side }, gapKey: null, split: target } : null;
+  return target ? { spot: { zone: "split", targetId: p.leadTab(target.key), side: target.side }, gapKey: p.kept.gapKey, pitch: p.kept.pitch, split: target } : null;
 };
 
 const pinnedRows: Zone = (p) => {

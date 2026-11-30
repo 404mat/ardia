@@ -7,6 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'src'
+DESKTOP_SOURCE = SOURCE.parents[1] / 'ardiacore-desktop' / 'src'
 FILES = [SOURCE / 'ardia/linux' / f'ac_linux_{name}.cc' for name in ['page_messages', 'link_gesture', 'link_tabs', 'page_evaluation']]
 FIXTURE = ROOT / 'tests/fixtures/page_state.h'
 
@@ -26,7 +27,7 @@ class PageMessageTests(unittest.TestCase):
         cls.binary = directory / 'page-messages'
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
                         '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie', '-I', str(directory),
-                        '-I', str(SOURCE), *map(str, FILES), str(ROOT / 'tests/page_messages_test.cc'), '-o', str(cls.binary)],
+                        '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE), *map(str, FILES), str(ROOT / 'tests/page_messages_test.cc'), '-o', str(cls.binary)],
                        check=True, text=True, timeout=90)
 
     @classmethod
@@ -42,6 +43,17 @@ class PageMessageTests(unittest.TestCase):
 
     def test_only_the_current_primary_main_document_drives_tab_state(self):
         self.run_case('senders')
+
+    def test_a_subframe_press_is_kept_per_origin_bounded_and_reset_with_the_page(self):
+        self.run_case('trusted-inputs')
+
+    def test_a_new_primary_page_forgets_presses_before_greeting_its_frames(self):
+        channel = (SOURCE / 'ardia/linux/ac_linux_page_channel.cc').read_text()
+        body = channel[channel.index('void LinuxPageChannel::PrimaryPageChanged('):]
+        body = body[:body.index('\n}\n')]
+        self.assertLess(body.index('trusted_inputs_.Reset();'), body.index('Greet(*frame)'))
+        hello = channel[channel.index('case LinuxPageMessageKind::kHello:'):channel.index('case LinuxPageMessageKind::kPeekHello:')]
+        self.assertIn('trusted_inputs_.Reset();', hello)
 
     def test_payloads_are_rebuilt_from_validated_fields(self):
         self.run_case('normalization')
@@ -118,7 +130,7 @@ class PageMessageTests(unittest.TestCase):
         forget = host[host.index('  void ForgetRendererPageOptions() {'):]
         self.assertIn('PushPeekSiteTabs(peek_site_tabs_.Clear());', forget[:forget.index('\n  }\n')])
         self.assertIn('if (link && page_ && owner_->OpensNewTabLinksInPlace())', host)
-        self.assertIn('ReportOpened(opened, url, target, disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB);', host)
+        self.assertIn('ReportOpened(opened, url, target, disposition == WindowOpenDisposition::kNewForegroundTab);', host)
 
     def test_a_link_kept_in_place_closes_its_tab_once_chromium_has_put_it_in_a_strip(self):
         host = (SOURCE / 'ardia/linux/ac_linux_host.cc').read_text()

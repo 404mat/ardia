@@ -25,13 +25,19 @@ export const tabRows = {
         autoHideTabs: {
           title: "Auto-hide tabs",
           explained: true,
-          description: `Tabs slide away until you point at the window's edge. ${keyText("⌘S")} toggles them in one window.`,
-          keywords: ["hide tabs", "hide sidebar", "show sidebar", "toggle sidebar", "hide tab bar", "tab strip", "top tabs", "focus mode", "full screen", "zen"],
+          description: "Tabs slide away until you point at the edge.",
+          keywords: ["hide tabs", "hide sidebar", "show sidebar", "toggle sidebar", "sidebar shortcut", "cmd s", "change shortcut", "hide tab bar", "tab strip", "top tabs", "focus mode", "full screen", "zen", "window edge", "slide", "one window"],
+        },
+        tabStripMode: {
+          title: "Tabs across the top",
+          description: "Simple gives every tab one width and a count that opens the list. Genius adds tabs beside their source, folded sleeping tabs and the playing tab at the edge.",
+          keywords: ["simple", "genius", "classic", "tab width", "tab strip", "horizontal tabs", "top tabs", "too many tabs", "scroll tabs", "tab count", "fold", "playing", "same width", "overflow"],
+          shown: (_, env) => env.top,
         },
         hideToolbarWhileScrolling: {
           title: "Hide toolbar while scrolling",
           description: "Scrolling down shrinks the toolbar to a thin strip.",
-          keywords: ["auto hide toolbar", "address bar hides", "collapse", "compact", "scroll", "shrink", "shrinking", "address bar shrinks", "toolbar shrinks", "page shifts", "page jumps"],
+          keywords: ["hide toolbar", "auto hide toolbar", "toolbar hides", "address bar hides", "collapse", "compact", "scroll", "shrink", "shrinking", "address bar shrinks", "toolbar shrinks", "page shifts", "page jumps"],
         },
         buttons: {
           title: "Buttons",
@@ -55,11 +61,17 @@ export const tabRows = {
           description: "How tabs whose page isn't loaded look.",
           keywords: ["unloaded", "asleep", "sleeping", "discarded", "dim", "grey", "gray", "inactive", "pinned", "closed", "fade icons of unloaded tabs", "strikethrough", "strike", "line through", "crossed out", "memory saver", "title", "strike through sleeping tabs", "fade", "strike through"],
         },
+        pinnedTabsReopenAtPinnedUrl: {
+          title: "Reopen closed pinned tabs at their pinned URL",
+          explained: true,
+          description: "Off, a pinned tab you close comes back on the last page it showed. A pinned tab's Customize menu changes it for that tab.",
+          keywords: ["pinned", "pinned url", "home", "reset", "reopen", "closed", "close", "cmd w", "last page", "last visited", "remember", "restore", "original url", "top apps", "arc", "dia"],
+        },
         keepTopAppsRunning: {
           title: "Keep Top Apps running when closed",
           explained: true,
-          description: `${keyText("⌘W")} switches away but keeps the page loaded, so notifications still arrive.`,
-          keywords: ["top apps", "pinned tiles", "favorites", "essentials", "cmd w", "close", "unload", "keep loaded", "keep running", "background", "arc"],
+          description: `${keyText("⌘W")} switches away but keeps the page loaded for notifications.`,
+          keywords: ["top apps", "pinned tiles", "favorites", "essentials", "cmd w", "close", "unload", "keep loaded", "keep running", "background", "arc", "notifications still arrive"],
         },
         closedTopAppTiles: {
           title: "Draw tiles for closed Top Apps",
@@ -80,6 +92,18 @@ export const tabRows = {
           description: "Hold one Top App over another to make a folder.",
           keywords: ["folder", "folders", "top apps", "pinned tiles", "favorites", "group", "tile folder", "stack"],
         },
+        tabReorderHaptics: {
+          title: "Haptic feedback when reordering tabs",
+          description: "The trackpad ticks as a dragged tab moves to a new place or over another window.",
+          keywords: ["haptic", "haptics", "trackpad", "force touch", "tick", "vibration", "feedback", "drag", "reorder", "move tabs"],
+          shown: () => PLATFORM_FEATURES.haptics,
+        },
+        swipeBetweenTabs: {
+          title: "Swipe between tabs",
+          description: "Swipe with two fingers on the address bar to change tabs.",
+          keywords: ["swipe", "gesture", "trackpad", "two fingers", "next tab", "previous tab", "toolbar", "address bar", "scroll", "left", "right", "tab above", "tab below"],
+          shown: () => PLATFORM_FEATURES.trackpadGestures,
+        },
         showTabHoverMenu: {
           title: "Show tab hover menu",
           description: "Rest on a tab to see its address and quick actions.",
@@ -98,8 +122,8 @@ export const tabRows = {
         playingNowAcrossProfiles: {
           title: "Keep Playing now across profiles",
           explained: true,
-          description: "Media playing in one profile stays in the sidebar of every profile, like Arc's spaces.",
-          keywords: ["playing now", "now playing", "media card", "media controls", "sidebar player", "music", "spotify", "youtube", "spaces", "swipe", "follow", "persist", "every space", "all spaces", "arc"],
+          description: "Media playing in one profile shows in every profile's sidebar.",
+          keywords: ["playing now", "now playing", "media card", "media controls", "sidebar player", "music", "spotify", "youtube", "spaces", "swipe", "follow", "persist", "every space", "all spaces", "arc", "arc's spaces", "every profile"],
         },
         videoUpscaling: {
           title: "Video upscaling",
@@ -120,8 +144,10 @@ export const tabRows = {
         newTabUrl: {
           title: "Custom address",
           explained: true,
-          description: "A page to open instead of the New Tab page. Leave empty for the default.",
-          keywords: ["custom new tab", "new tab url", "home page", "homepage", "start page", "custom url", "cmd t", "new tab page address"],
+          description: PLATFORM_FEATURES.extensionNewTabOverride
+            ? "A page to open instead of the New Tab page: a web address or an extension's page. Leave empty for the default, or for the page a New Tab extension sets."
+            : "A page to open instead of the New Tab page: a web address or an extension's page. Leave empty for the default.",
+          keywords: ["custom new tab", "new tab url", "home page", "homepage", "start page", "custom url", "cmd t", "new tab page address", "extension", "chrome-extension", "speed dial"],
           shown: (s) => newTabOpensOf(s) === "page",
           needs: "Set New tab opens to New Tab page",
         },
@@ -129,6 +155,11 @@ export const tabRows = {
           title: "Add new tabs",
           description: `Where ${keyText("⌘T")} puts the new tab.`,
           keywords: ["new tab position", "next to current tab", "after current tab", "beside", "right of", "below", "adjacent", "end", "left", "top", "bottom", "order", "cmd t", "new tab button", "plus", "+", "sticky", "docked", "position"],
+        },
+        showTabMenuButton: {
+          title: "Show tab menu button",
+          description: "Use the chevron next to New Tab to see open tabs and reopen closed ones.",
+          keywords: ["overflow menu", "hide chevron", "new tab arrow"],
         },
         appLinksFirst: {
           title: "Put links from other apps first",
@@ -151,6 +182,20 @@ export const tabRows = {
           title: "Open links from other apps in Little Ardia",
           keywords: ["little ardia", "little arc", "arc", "little window", "small window", "mini window", "external links", "links from other apps", "open links", "discord", "slack", "mail", "messages"],
         },
+        littleArdiaOpensNewTabLinks: {
+          title: "Keep new-tab links inside a Little Ardia window",
+          explained: true,
+          description: `New-tab links load in place. ${keyText("⌘")}-click still opens behind.`,
+          keywords: ["target blank", "new tab", "links", "inside", "little ardia", "load right there", "behind", "command click"],
+          shown: () => PLATFORM_FEATURES.keepsNewTabLinksInLittleArdia,
+        },
+        littleArdiaShortcutFromAnyApp: {
+          title: "Shortcut opens Little Ardia from other apps",
+          explained: true,
+          description: "Its shortcut works while another app is in front.",
+          shown: () => PLATFORM_FEATURES.littleArdiaShortcutFromAnyApp,
+          keywords: ["global shortcut", "global hotkey", "hotkey", "shortcut", "any app", "other apps", "system wide", "option command n", "new little ardia window", "in front", "keeps the shortcut"],
+        },
         peekLinksToOtherSites: {
           title: "Links to other sites open in",
           explained: true,
@@ -172,8 +217,8 @@ export const tabRows = {
         peekButtons: {
           title: "Show Peek buttons",
           explained: true,
-          description: "Close, Open as Tab and Split View sit in the Peek's title bar, or float beside it on the left or right.",
-          keywords: ["peek", "buttons", "close", "expand", "split view", "left", "right", "side", "position", "arc", "zen", "glance"],
+          description: "Close, Open as Tab and Split View, in the title bar or beside it.",
+          keywords: ["peek", "buttons", "close", "expand", "split view", "left", "right", "side", "position", "arc", "zen", "glance", "open as tab", "title bar", "float", "beside"],
         },
       },
     },

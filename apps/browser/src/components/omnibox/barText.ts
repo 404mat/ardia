@@ -3,7 +3,7 @@ import type { BarSnapshot } from "../../state/omnibox/barState";
 
 export type Selection = { start: number; end: number };
 
-export type BarText = {
+type BarText = {
   typed: string;
   edited: boolean;
   suppressCompletion: boolean;
@@ -26,6 +26,10 @@ export type BarEvent =
   | { kind: "selected"; index: number }
   | { kind: "select"; selection: Selection }
   | { kind: "selectionApplied" };
+
+const DRAFT_EDITS: ReadonlySet<BarEvent["kind"]> = new Set(["typed", "edited", "caretAccepted", "tabAccepted", "calculated", "completionDropped", "enteredScope", "leftScope", "reset"]);
+
+export const editsDraft = (e: BarEvent) => DRAFT_EDITS.has(e.kind);
 
 export function initialBar(restored: BarSnapshot | null, initialText: string): BarText {
   return {
@@ -101,6 +105,9 @@ export function selectionTracker(initial: Selection, now = Date.now) {
     },
     collapse() {
       current = { start: 0, end: 0 };
+    },
+    rebase() {
+      before = current;
     },
     beforeEdit: () => (now() - movedAt < CARET_WITH_KEY_MS ? before : current),
   };

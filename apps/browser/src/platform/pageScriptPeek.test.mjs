@@ -60,6 +60,9 @@ function environment({ top = true, page = "https://page.example", selection = nu
     }
     click() {
       clicked.push(this);
+      const e = new MouseEvent("click", { trusted: false, path: [this] });
+      for (const fn of this.listeners?.click ?? []) fn(e);
+      this.onclick?.(e);
     }
   }
   class HTMLAnchorElement extends HTMLElement {
@@ -82,6 +85,10 @@ function environment({ top = true, page = "https://page.example", selection = nu
       this.path = init.path ?? [];
       this.prevented = false;
       this.stopped = false;
+      this.phase = 0;
+    }
+    get eventPhase() {
+      return this.phase;
     }
     get defaultPrevented() {
       return this.prevented;
@@ -157,7 +164,15 @@ function environment({ top = true, page = "https://page.example", selection = nu
     }
   }
   const document = new Document();
-  const window = { open: (...args) => opened.push(args), setTimeout: (fn) => timers.push(fn) };
+  const window = {
+    open: (...args) => {
+      opened.push(args);
+      if ("openResult" in window) return window.openResult;
+      if (/^_(self|top|parent)$/i.test(args[1] ?? "")) return window;
+      return { opener: window, location: { href: args[0] ? String(args[0]) : "about:blank" }, history: { length: 1 }, document: { body: { childElementCount: 0, textContent: "" } } };
+    },
+    setTimeout: (fn) => timers.push(fn),
+  };
   class UserActivation {
     get isActive() {
       return activation.active;
@@ -186,9 +201,18 @@ function environment({ top = true, page = "https://page.example", selection = nu
     window,
     document,
     addEventListener: (type, fn) => (listeners[type] ??= []).push(fn),
-    listen: (type, fn, options) => (bubbling[type] ??= []).push({ fn, once: !!options?.once }),
-    unlisten: (type, fn) => (bubbling[type] = (bubbling[type] ?? []).filter((l) => l.fn !== fn)),
-    asNative: (native, call) => (...args) => call(native, window, args),
+    listen: function (type, fn, options) {
+      if (this instanceof Element) return ((this.listeners ??= {})[type] ??= []).push(fn);
+      (bubbling[type] ??= []).push({ fn, once: !!options?.once });
+    },
+    unlisten: function (type, fn) {
+      if (this instanceof Element) return (this.listeners[type] = this.listeners[type].filter((l) => l !== fn));
+      bubbling[type] = (bubbling[type] ?? []).filter((l) => l.fn !== fn);
+    },
+    asNative: (native, call) =>
+      function (...args) {
+        return call(native, this ?? window, args);
+      },
     Navigator,
     UserActivation,
     navigator,
@@ -209,12 +233,16 @@ function environment({ top = true, page = "https://page.example", selection = nu
   new Function(...Object.keys(env), source)(...Object.values(env));
   const fire = (type, path, init = {}, page) => {
     const e = new MouseEvent(type, { path: [...path, document, window], ...init });
+    e.phase = 1;
     for (const fn of listeners[type] ?? []) fn(e);
+    e.phase = 3;
     page?.(e);
-    if (e.propagationStopped) return e;
-    const after = bubbling[type] ?? [];
-    bubbling[type] = after.filter((l) => !l.once);
-    for (const l of after) l.fn(e);
+    if (!e.propagationStopped) {
+      const after = bubbling[type] ?? [];
+      bubbling[type] = after.filter((l) => !l.once);
+      for (const l of after) l.fn(e);
+    }
+    e.phase = 0;
     return e;
   };
   const gesture = (path, keys, { move = 0, release = path, between, page } = {}) => {
@@ -600,6 +628,7 @@ test("a plain click on a link that opens a new tab notes it at the end of the cl
   const env = environment();
   env.gesture([env.link("https://other.example/x", { target: "_blank" })], {});
   assert.deepEqual(newTabLinks(env), ["https://other.example/x"]);
+  assert.equal(env.sent.find((m) => m.kind === "newTabLink").blankWindow, undefined);
   env.flush();
   assert.deepEqual(newTabLinks(env), ["https://other.example/x"], "noted once");
   env.gesture([env.link("https://other.example/y", { target: "_blank" })], {}, { page: (e) => e.stopPropagation() });
@@ -631,6 +660,62 @@ test("window.open is noted only while the page has a user activation, with the a
   assert.equal(env.opened.length, 5, "every call still reaches the browser's own window.open");
 });
 
+test("a page that cancels the click and clicks its own new-tab link instead notes it, as Linear's menus do", () => {
+  const env = environment();
+  const shown = env.link("https://github.com/o/r/pull/1?from=linear", { target: "_blank" });
+  const standIn = env.link("https://github.com/o/r/pull/1?from=linear", { target: "_blank" });
+  env.gesture([shown], {}, {
+    page: (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      env.activation.active = true;
+      standIn.click();
+    },
+  });
+  env.flush();
+  assert.deepEqual(newTabLinks(env), ["https://github.com/o/r/pull/1?from=linear"]);
+  assert.deepEqual(env.clicked, [standIn], "the page's click still reaches the browser");
+  assert.deepEqual(standIn.listeners.click, [], "no listener stays on the link");
+});
+
+test("a scripted click on a link is noted only with a user activation, a new-tab target, an http(s) address and its default left alone", () => {
+  const env = environment();
+  env.link("https://other.example/timer", { target: "_blank" }).click();
+  env.activation.active = true;
+  for (const target of ["_self", "_top"]) env.link(`/${target}`, { target }).click();
+  env.link("/none").click();
+  env.link("/file.zip", { target: "_blank", download: "" }).click();
+  env.link("mailto:a@b.example", { target: "_blank" }).click();
+  env.div().click();
+  const editable = env.link("/edit", { target: "_blank" });
+  editable.editable = true;
+  editable.click();
+  const cancelled = env.link("/cancelled", { target: "_blank" });
+  cancelled.onclick = (e) => e.preventDefault();
+  cancelled.click();
+  const rewritten = env.link("/tracked", { target: "_blank" });
+  rewritten.onclick = () => rewritten.setAttribute("href", "https://other.example/landing");
+  rewritten.click();
+  env.link("/named", { target: "results" }).click();
+  assert.deepEqual(newTabLinks(env), ["https://other.example/landing", "https://page.example/named"]);
+  assert.equal(env.clicked.length, 11, "every call still reaches the browser's own click");
+});
+
+test("a scripted click is judged by the link its handlers leave: a target they add counts, a download they add doesn't", () => {
+  const env = environment();
+  env.activation.active = true;
+  const targeted = env.link("/targeted");
+  targeted.onclick = () => targeted.setAttribute("target", "_blank");
+  targeted.click();
+  const downloaded = env.link("/export.csv", { target: "_blank" });
+  downloaded.onclick = () => downloaded.setAttribute("download", "export.csv");
+  downloaded.click();
+  const kept = env.link("/kept", { target: "_blank" });
+  kept.onclick = () => kept.setAttribute("target", "_self");
+  kept.click();
+  assert.deepEqual(newTabLinks(env), ["https://page.example/targeted"]);
+});
+
 test("a named target or the page's <base target> counts; _self, _top, _parent and no target don't", () => {
   const env = environment();
   for (const target of ["_self", "_TOP", "_parent"]) env.gesture([env.link(`/${target}`, { target })], {});
@@ -654,6 +739,97 @@ test("a modified, cancelled, untrusted or non-primary click isn't noted", () => 
   env.gesture([blank("/cancelled")], {}, { page: (e) => e.preventDefault() });
   env.flush();
   assert.deepEqual(newTabLinks(env), []);
+});
+
+test("a cancelled click that opens no window leaves nothing for a later blank window to borrow", () => {
+  const env = environment();
+  env.gesture([env.link("https://other.example/routed", { target: "_blank" })], {}, { page: (e) => e.preventDefault() });
+  env.flush();
+  env.activation.active = true;
+  env.window.open("", "_blank");
+  env.window.open("about:blank");
+  env.flush();
+  assert.deepEqual(newTabLinks(env), []);
+});
+
+test("a new-tab link whose click the page cancels to open a blank window itself is noted, as Gmail's message links are (#4110)", () => {
+  const env = environment({ page: "https://mail.google.com" });
+  const wrapped = "https://www.google.com/url?q=https://other.example/&source=gmail";
+  const a = env.link("https://other.example/", { target: "_blank" });
+  env.gesture([a], {}, {
+    page: (e) => {
+      e.preventDefault();
+      a.setAttribute("href", wrapped);
+      env.activation.active = true;
+      env.window.open("", "_blank");
+    },
+  });
+  env.flush();
+  assert.deepEqual(newTabLinks(env), [wrapped]);
+  assert.equal(env.sent.find((m) => m.kind === "newTabLink").blankWindow, true, "native pairs it only with a blank tab, oldest first");
+  const stopped = env.link("https://other.example/stopped", { target: "_blank" });
+  env.gesture([stopped], {}, { page: (e) => (e.preventDefault(), e.stopPropagation(), env.window.open("about:blank")) });
+  env.flush();
+  assert.deepEqual(newTabLinks(env), [wrapped, "https://other.example/stopped"], "a stopped click is noted once dispatch is over");
+  const late = env.link("https://other.example/late", { target: "_blank" });
+  env.gesture([late], {}, { page: (e) => e.preventDefault() });
+  env.window.open("");
+  env.flush();
+  assert.deepEqual(newTabLinks(env), [wrapped, "https://other.example/stopped"], "a blank window opened after the click's dispatch isn't tied to it");
+});
+
+test("a cancelled click is tied only to a new blank window it opened while the click was being handled", () => {
+  const env = environment();
+  const cancelled = (href, open) => env.gesture([env.link(href, { target: "_blank" })], {}, { page: (e) => (e.preventDefault(), open?.()) });
+  cancelled("https://other.example/self", () => env.window.open("", "_self"));
+  cancelled("https://other.example/top", () => env.window.open("about:blank", "_top"));
+  env.window.openResult = null;
+  cancelled("https://other.example/noopener", () => env.window.open("", "_blank", "noopener"));
+  delete env.window.openResult;
+  env.window.openResult = { opener: env.window, location: { href: "https://reused.example/" }, history: { length: 3 } };
+  cancelled("https://other.example/reused", () => env.window.open("", "named"));
+  delete env.window.openResult;
+  env.flush();
+  assert.deepEqual(newTabLinks(env), []);
+  const stopped = env.link("https://other.example/stopped-late", { target: "_blank" });
+  env.gesture([stopped], {}, { page: (e) => (e.preventDefault(), e.stopPropagation()) });
+  env.window.open("");
+  env.flush();
+  assert.deepEqual(newTabLinks(env), [], "an opening after a stopped click's dispatch, before its cleanup, isn't tied to it");
+  const named = { opener: env.window, location: { href: "about:blank" }, history: { length: 1 }, document: { body: { childElementCount: 0, textContent: "" } } };
+  env.window.openResult = named;
+  cancelled("https://other.example/first", () => env.window.open("", "_blank"));
+  cancelled("https://other.example/named-again", () => env.window.open("", "_blank"));
+  delete env.window.openResult;
+  cancelled("https://other.example/named-target", () => env.window.open("", "results"));
+  env.flush();
+  assert.deepEqual(newTabLinks(env), ["https://other.example/first"], "a window window.open already returned, or a named target, is never a new tab");
+  env.window.openResult = { opener: env.window, location: { href: "about:blank" }, history: { length: 1 }, document: { body: { childElementCount: 2, textContent: "Report" } } };
+  cancelled("https://other.example/written", () => env.window.open("", "_blank"));
+  delete env.window.openResult;
+  env.flush();
+  assert.deepEqual(newTabLinks(env), ["https://other.example/first"], "a blank window the page wrote content into is the page's own, never a new-tab link");
+  cancelled("https://other.example/fresh", () => env.window.open("", "_blank"));
+  env.flush();
+  assert.deepEqual(newTabLinks(env), ["https://other.example/first", "https://other.example/fresh"]);
+});
+
+test("a cancelled click whose page opened its own window with an address is noted once, by that address", () => {
+  const env = environment();
+  const a = env.link("https://other.example/shown", { target: "_blank" });
+  env.gesture([a], {}, {
+    page: (e) => {
+      e.preventDefault();
+      env.activation.active = true;
+      env.window.open("https://other.example/opened");
+    },
+  });
+  env.flush();
+  assert.deepEqual(newTabLinks(env), ["https://other.example/opened"]);
+  const same = env.link("/in-page");
+  env.gesture([same], {}, { page: (e) => e.preventDefault() });
+  env.flush();
+  assert.deepEqual(newTabLinks(env), ["https://other.example/opened"], "a cancelled link that replaces the page is never noted");
 });
 
 test("downloads, non-http(s) links and links in editable content aren't noted", () => {

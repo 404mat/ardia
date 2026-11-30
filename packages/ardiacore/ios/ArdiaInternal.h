@@ -40,6 +40,9 @@ void DropHeldEvent(NSString *event, NSString *eventId);
 NSString *AppDisposition(NSString *chromeDisposition);
 
 void InstallActivationGuardsEarly();
+bool HasArmedPanels();
+void SweepFileArmsAtLaunch();
+NSArray<NSURL *> *_Nullable ArmedPanelPicks(NSSavePanel *panel, NSWindow *_Nullable parent, bool *handled, NSString *_Nullable *_Nonnull armId);
 void InstallActivationGuardsLate();
 bool Background();
 void LogActivation(NSString *what);
@@ -53,9 +56,18 @@ NSString *PageMoveAt(NSWindow *window, NSPoint point);
 NSString *HoverProbeDev(NSWindow *window, NSString *_Nullable argument);
 NSString *HoverProbeLine();
 void WatchHover();
+inline void KeepHitsWhileClear(NSView *view, bool keep) {
+  if ([view respondsToSelector:NSSelectorFromString(@"setArdiaKeepsHitsWhileClear:")]) [view setValue:@(keep) forKey:@"ardiaKeepsHitsWhileClear"];
+}
+void ReportHoverEpisodeAtQuit();
+bool HoverEpisodeReportedAtQuitOpen();
+NSInteger HoverEpisodeReportedAtQuitSeconds();
+void MarkHoverEpisodeCommittedAtQuit();
+void CancelHoverEpisodeAtQuit();
 void WatchPageCursor();
 NSString *PageCursorDev(NSWindow *window, NSString *_Nullable argument);
 NSString *PaintProbeLine();
+void CheckPaintingAfterProfileSwitch(NSWindow *_Nullable window);
 void WatchPainting();
 NSString *DescribeFocusWindow(NSWindow *_Nullable window);
 void NoteFocusChange(NSString *what, NSWindow *_Nullable window);
@@ -77,10 +89,10 @@ ArdiaCoreTab *_Nullable PasswordPromptTab(ArdiaWebView *view, ArdiaCoreTab *_Nul
 }
 
 @interface ArdiaTabStrip (Engine)
-+ (void)changedInWindow:(ArdiaWindowController *)controller profile:(ArdiaCoreProfile *)profile;
-+ (void)changedInWindow:(ArdiaWindowController *)controller profile:(ArdiaCoreProfile *)profile cause:(nullable id)cause;
++ (void)changedInWindow:(ArdiaWindowController *)controller profile:(ArdiaCoreProfile *)profile trigger:(NSString *)trigger;
++ (void)changedInWindow:(ArdiaWindowController *)controller profile:(ArdiaCoreProfile *)profile cause:(nullable id)cause note:(NSDictionary *)note;
 + (void)windowClosed:(ArdiaWindowController *)controller;
-+ (void)activated:(ArdiaCoreTab *)tab inWindow:(ArdiaWindowController *)controller;
++ (NSDictionary *)activated:(ArdiaCoreTab *)tab inWindow:(ArdiaWindowController *)controller;
 + (nullable ArdiaCoreTab *)activeTabInWindow:(ArdiaWindowController *)controller profile:(ArdiaCoreProfile *)profile;
 + (void)removed:(ArdiaCoreTab *)tab fromWindow:(ArdiaWindowController *)controller;
 + (void)setPinned:(BOOL)pinned tab:(ArdiaCoreTab *)tab;

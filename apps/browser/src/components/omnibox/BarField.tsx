@@ -1,11 +1,13 @@
 import type { SearchScope } from "@ardia/core";
 import { useLayoutEffect, useRef, type ComponentProps, type RefObject } from "react";
 import { findNodeHandle, TextInput } from "react-native";
-import { useTheme } from "../ui";
+import { caretColor, useTheme } from "../ui";
 import { barFieldMarks } from "../../state/omnibox/barMarks";
 import { PASTED_TYPES } from "./omniboxKeys";
+import { useHeldEscape } from "../ui/fieldKeys";
 import { useClaimFollowsFocus, type FocusClaim } from "./claimFollowsFocus";
 import { useRevertRepair } from "./useRevertRepair";
+import { watchBarField } from "../../state/omnibox/barKeyLoss";
 import { BAR, BAR_TYPE } from "./tokens";
 
 type InputProps = ComponentProps<typeof TextInput>;
@@ -19,6 +21,7 @@ export function BarField({
   focusEcho,
   onSelection,
   claim,
+  watchBlurs = false,
   ...events
 }: {
   inputRef: RefObject<TextInput | null>;
@@ -29,8 +32,10 @@ export function BarField({
   scope: SearchScope | null;
   incognito: boolean;
   claim?: FocusClaim;
-} & Pick<InputProps, "value" | "onLayout" | "onChangeText" | "onSubmitEditing" | "onFocus" | "onBlur" | "keyDownEvents" | "onKeyDown">) {
+  watchBlurs?: boolean;
+} & Pick<InputProps, "value" | "onLayout" | "onChangeText" | "onSubmitEditing" | "onFocus" | "onBlur" | "keyDownEvents" | "onKeyDown" | "keyUpEvents" | "onKeyUp">) {
   const theme = useTheme();
+  const heldEscape = useHeldEscape();
   const nativeText = useRef<string | null>(null);
   useLayoutEffect(() => {
     const native = nativeText.current;
@@ -40,7 +45,8 @@ export function BarField({
   useLayoutEffect(() => {
     const mounted = tag();
     barFieldMarks.field("mount", variant, mounted);
-    return () => barFieldMarks.field("unmount", variant, mounted);
+    const unwatch = watchBlurs ? watchBarField(mounted) : () => {};
+    return () => (barFieldMarks.field("unmount", variant, mounted), unwatch());
   }, []);
   const claimOnFocus = useClaimFollowsFocus(inputRef, claim);
   const repair = useRevertRepair(inputRef, variant, events.value, events.onChangeText, onSelection);
@@ -49,6 +55,8 @@ export function BarField({
     <TextInput
       ref={inputRef}
       {...events}
+      {...heldEscape.upProps}
+      onKeyDown={(e) => heldEscape.down(e) || events.onKeyDown?.(e)}
       onChangeText={repair.changed}
       onFocus={(e) => (barFieldMarks.field("focus", variant, tag()), claimOnFocus(), events.onFocus?.(e))}
       onBlur={(e) => (barFieldMarks.field("blur", variant, tag()), events.onBlur?.(e))}
@@ -75,7 +83,9 @@ export function BarField({
       placeholderTextColor={theme.placeholder}
       pastedTypes={PASTED_TYPES}
       selectionColor={theme.selection}
+      cursorColor={caretColor(theme)}
       enableFocusRing={false}
+      ardiaCentersCapitals
       style={{
         flex: 1,
         ...type,

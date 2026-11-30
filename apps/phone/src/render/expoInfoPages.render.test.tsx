@@ -51,10 +51,10 @@ onIos("Clear Browsing Data is main's form on Expo UI: Time Range, the Clear swit
   await done(root);
 });
 
-onIos("About Ardia has main's three links with their arrows and Open Source Licenses; Licenses lists each credit with its license and address", async () => {
+onIos("About Ardia has the version, main's three links with their arrows and Open Source Licenses; Licenses lists each credit with its license and address", async () => {
   const openLink = jest.spyOn(settingsActions, "openFromSettings").mockImplementation(() => undefined);
   const about = await open({ page: "about" });
-  expect(texts(about.page)).toEqual(expect.arrayContaining(["Ardia", "ardia.dev", "Release Notes", "Source Code", "Open Source Licenses"]));
+  expect(texts(about.page)).toEqual(expect.arrayContaining(["Ardia", settingsActions.appVersion(), "ardia.dev", "Release Notes", "Source Code", "Open Source Licenses"]));
   expect(within(about.page, (props) => props.systemName === "arrow.up.forward")).toHaveLength(3);
   await press(within(about.page, (props) => typeof props.onButtonPress === "function" || typeof props.onPress === "function").find((node) => texts(node).includes("Release Notes"))!);
   expect(openLink).toHaveBeenCalledWith("https://ardia.dev/release-notes");
@@ -63,6 +63,14 @@ onIos("About Ardia has main's three links with their arrows and Open Source Lice
   expect(texts(licenses.page)).toEqual(expect.arrayContaining(["EasyList", "Public Suffix List", "publicsuffix.org"]));
   expect(within(licenses.page, (props) => props.label === "License").length).toBeGreaterThan(3);
   expect(within(licenses.page, (props) => props.title === "Code in This App")).toHaveLength(1);
+  const creditRow = (name: string) =>
+    within(licenses.page, () => true)
+      .map(texts)
+      .filter((lines) => lines.includes(name) && lines.some((line) => /License/.test(line)))
+      .sort((a, b) => a.length - b.length)[0]!;
+  expect(creditRow("Ardia")).toEqual(expect.arrayContaining(["This app.", "Apache License 2.0"]));
+  expect(creditRow("Ardia for Mac")).toContain("GNU General Public License 3.0");
+  expect(creditRow("Ardia for Mac")).not.toContain("Apache License 2.0");
   await done(licenses.root);
 });
 

@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { bottomBarCollapses } from "../../lib/barCollapse";
+import { siteOrigin } from "../../lib/siteOrigin";
 import { permissionSummary, PERMISSION_NAMES, sortedPermissions } from "../../lib/sitePermissionNames";
 import type { SitePermissionGrant } from "../../platform/pages";
 import { refreshSitePermissions, revokeSiteAccess, useSitePermissions } from "../../state/settings/sitePermissions";
@@ -7,20 +9,21 @@ import { setBlockingCategory, setCollapsesBottomBar, setDefaultNightShade, setSw
 import { usePreferences } from "../../state/settings/hooks";
 import { popSettings, pushSettings, type SettingsRoute } from "../../state/settings/nav";
 import { formatNumber } from "../../state/settings/settingsRules";
-import { Dialog, Favicon, font, settingsLayout, settingsTint, Symbol, useTheme, type DialogButton } from "../ui";
+import { Dialog, Favicon, font, settingsLayout, settingsTint, Symbol, useDesign, useTheme, type DialogButton } from "../ui";
 import { Divider, Group, NavRow, PickerRow, SettingsPage, ToggleRow } from "./SettingsKit";
 import { useSyncEnabled, useSyncView } from "../../state/sync/hooks";
 import { syncedEngineName } from "../../state/sync/syncRules";
+import { dismissWords } from "../../lib/sharedWords";
 
 export const SWIPE_NAVIGATION = [
-  { id: "anywhere" as const, title: "From Anywhere" },
-  { id: "screenEdges" as const, title: "From Screen Edges" },
+  { id: "anywhere" as const, title: "Anywhere" },
+  { id: "screenEdges" as const, title: "Edges" },
   { id: "disabled" as const, title: "Off" },
 ];
 
 export const NIGHT_SHADE = [
   { id: "disabled" as const, title: "Off" },
-  { id: "automatic" as const, title: "Automatic" },
+  { id: "automatic" as const, title: "Auto" },
   { id: "always" as const, title: "Always" },
 ];
 
@@ -74,23 +77,19 @@ export function SiteSettingsPage() {
   );
 }
 
-function AllowedSites() {
-  const theme = useTheme();
+export function AllowedSites({ origin }: { origin?: string } = {}) {
   const listed = useSitePermissions((s) => s.listed);
-  const grants = useSitePermissions((s) => s.grants);
+  const every = useSitePermissions((s) => s.grants);
+  const grants = origin === undefined ? every : every.filter((grant) => siteOrigin(grant.origin) === origin);
   useEffect(() => {
     void refreshSitePermissions();
   }, []);
-  if (!listed) return null;
+  if (!listed || !grants.length) return null;
   return (
-    <Group header="Camera, Microphone and Location" footer="Sites you allowed keep access on this phone until you revoke it. Private tabs always ask.">
-      {grants.length ? (
-        grants.map((grant, index) => <AllowedSite key={grant.origin} grant={grant} divider={index < grants.length - 1} />)
-      ) : (
-        <View style={styles.row}>
-          <Text style={[font.body, { color: theme.secondaryLabel }]}>None</Text>
-        </View>
-      )}
+    <Group header="Permissions">
+      {grants.map((grant, index) => (
+        <AllowedSite key={grant.origin} grant={grant} divider={index < grants.length - 1} />
+      ))}
     </Group>
   );
 }
@@ -107,7 +106,7 @@ function AllowedSite({ grant, divider }: { grant: SitePermissionGrant; divider: 
   const buttons: DialogButton[] = [
     ...(kinds.length > 1 ? kinds.map((kind) => ({ title: `Revoke ${PERMISSION_NAMES[kind]}`, destructive: true, onPress: () => revoke(kind) })) : []),
     { title: kinds.length > 1 ? "Revoke All" : `Revoke ${summary}`, destructive: true, onPress: () => revoke() },
-    { title: "Cancel", onPress: () => setAsking(false) },
+    { title: dismissWords.cancel, onPress: () => setAsking(false) },
   ];
   return (
     <View>
@@ -138,12 +137,13 @@ function AllowedSite({ grant, divider }: { grant: SitePermissionGrant; divider: 
 const SITE_FAVICON = 22;
 
 export function SiteSettingsGroups({ openRoute }: { openRoute: (route: SettingsRoute) => void }) {
+  const design = useDesign();
   const state = useBlocking((s) => s.state);
   const nightShade = useEngines((s) => s.nightShade);
   const enabledLists = state?.lists.filter((list) => list.isEnabled).length ?? 0;
   const trusted = state?.exemptHosts.length ?? 0;
   const swipe = usePreferences((p) => p.swipeNavigation);
-  const collapses = usePreferences((p) => p.collapsesBottomBar);
+  const collapses = bottomBarCollapses(design, usePreferences((p) => p.collapsesBottomBar));
   return (
     <>
       <Group>
@@ -160,7 +160,7 @@ export function SiteSettingsGroups({ openRoute }: { openRoute: (route: SettingsR
         <NavRow title="Filter Lists" icon="line3HorizontalDecrease" tint={settingsTint.neutral} value={formatNumber(enabledLists)} divider onPress={() => openRoute({ page: "filterLists" })} />
         <NavRow title="Trusted Sites" icon="checkmarkShield" tint={settingsTint.green} value={trusted ? String(trusted) : "None"} onPress={() => openRoute({ page: "trustedSites" })} />
       </Group>
-      <Group footer="Change one site from its page menu.">
+      <Group>
         <PickerRow title="Night Shade" icon="moonFill" tint={settingsTint.nightShade} options={NIGHT_SHADE} selected={nightShade} divider onSelect={setDefaultNightShade} />
         <PickerRow
           title="Swipe to Navigate"

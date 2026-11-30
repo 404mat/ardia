@@ -2,6 +2,7 @@
 
 #include "chrome/browser/ardia/ac_engine.h"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -89,6 +90,7 @@ int PortArg(const base::DictValue& dict) {
 struct Imported {
   std::unique_ptr<net::CanonicalCookie> cookie;
   GURL source_url;
+  bool dated = false;
 };
 
 std::optional<Imported> ToCookie(const base::Value& entry, base::Time now) {
@@ -123,7 +125,8 @@ std::optional<Imported> ToCookie(const base::Value& entry, base::Time now) {
     return std::nullopt;
   }
 
-  base::Time creation = TimeArg(*dict, "created").value_or(now);
+  const std::optional<base::Time> created = TimeArg(*dict, "created");
+  base::Time creation = created.value_or(now);
   if (creation > now) {
     creation = now;
   }
@@ -164,26 +167,101 @@ std::optional<Imported> ToCookie(const base::Value& entry, base::Time now) {
       cookie->Path() != *path) {
     return std::nullopt;
   }
-  return Imported{std::move(cookie), std::move(source_url)};
+  return Imported{std::move(cookie), std::move(source_url),
+                  created.has_value()};
 }
 
 struct Counts {
   int imported = 0;
   int rejected = 0;
   int existing = 0;
+  int replaced = 0;
+  int same_site_kept = 0;
 };
+
+enum class Existing { kKeep, kReplaceOlder };
+
+std::optional<net::CookieSameSite> ChromiumSameSiteWebKitCannotTell(
+    const net::CanonicalCookie& carried,
+    const net::CanonicalCookie& present) {
+  const bool webkit_has_no_none =
+      present.SameSite() == net::CookieSameSite::NO_RESTRICTION &&
+      carried.SameSite() == net::CookieSameSite::UNSPECIFIED &&
+      carried.SecureAttribute();
+  if (webkit_has_no_none) {
+    return present.SameSite();
+  }
+  return std::nullopt;
+}
+
+bool Changed(const net::CanonicalCookie& from,
+             const net::CanonicalCookie& to,
+             net::CookieSameSite to_same_site) {
+  return from.Value() != to.Value() || from.ExpiryDate() != to.ExpiryDate() ||
+         from.SecureAttribute() != to.SecureAttribute() ||
+         from.IsHttpOnly() != to.IsHttpOnly() ||
+         from.SameSite() != to_same_site;
+}
+
+bool Supersedes(const Imported& imported,
+                const net::CanonicalCookie& present,
+                net::CookieSameSite same_site) {
+  return imported.dated && Changed(present, *imported.cookie, same_site) &&
+         imported.cookie->CreationDate() >
+             std::max(present.CreationDate(), present.LastUpdateDate());
+}
+
+bool TakeSameSite(Imported& imported, net::CookieSameSite same_site) {
+  const net::CanonicalCookie& carried = *imported.cookie;
+  net::CookieInclusionStatus status;
+  std::unique_ptr<net::CanonicalCookie> kept =
+      net::CanonicalCookie::CreateSanitizedCookie(
+          imported.source_url, carried.Name(), carried.Value(),
+          carried.IsDomainCookie() ? carried.Domain() : std::string(),
+          carried.Path(), carried.CreationDate(), carried.ExpiryDate(),
+          carried.LastAccessDate(), carried.SecureAttribute(),
+          carried.IsHttpOnly(), same_site, carried.Priority(),
+          carried.PartitionKey(), &status);
+  if (!kept || !kept->IsEquivalent(carried) || kept->SameSite() != same_site) {
+    return false;
+  }
+  imported.cookie = std::move(kept);
+  return true;
+}
 
 network::mojom::CookieManager* CookieManagerOf(Profile* profile) {
   return profile->GetDefaultStoragePartition()
       ->GetCookieManagerForBrowserProcess();
 }
 
+struct Write {
+  const Imported* imported;
+  bool replaces;
+  bool same_site_kept;
+};
+
+enum class Outcome { kRejected, kImported, kReplaced, kReplacedSameSiteKept };
+
 void Written(base::WeakPtr<Profile> profile,
              Counts counts,
              Reply reply,
-             const std::vector<bool>& results) {
-  for (bool included : results) {
-    ++(included ? counts.imported : counts.rejected);
+             const std::vector<Outcome>& results) {
+  for (Outcome outcome : results) {
+    switch (outcome) {
+      case Outcome::kRejected:
+        ++counts.rejected;
+        break;
+      case Outcome::kImported:
+        ++counts.imported;
+        break;
+      case Outcome::kReplaced:
+        ++counts.replaced;
+        break;
+      case Outcome::kReplacedSameSiteKept:
+        ++counts.replaced;
+        ++counts.same_site_kept;
+        break;
+    }
   }
   if (!profile) {
     return reply.Error("profile closed");
@@ -194,13 +272,16 @@ void Written(base::WeakPtr<Profile> profile,
             reply.Send(base::DictValue()
                            .Set("imported", counts.imported)
                            .Set("rejected", counts.rejected)
-                           .Set("existing", counts.existing));
+                           .Set("existing", counts.existing)
+                           .Set("replaced", counts.replaced)
+                           .Set("sameSiteKept", counts.same_site_kept));
           },
           std::move(reply), counts));
 }
 
 void WriteNew(base::WeakPtr<Profile> profile,
               std::vector<Imported> cookies,
+              Existing existing,
               Counts counts,
               Reply reply,
               const std::vector<net::CanonicalCookie>& present) {
@@ -212,39 +293,55 @@ void WriteNew(base::WeakPtr<Profile> profile,
   for (const net::CanonicalCookie& cookie : present) {
     by_domain[cookie.Domain()].push_back(&cookie);
   }
-  std::vector<const Imported*> fresh;
-  for (const Imported& imported : cookies) {
-    bool exists = false;
-    auto it = by_domain.find(imported.cookie->Domain());
-    if (it != by_domain.end()) {
-      for (const net::CanonicalCookie* other : it->second) {
-        if (imported.cookie->IsEquivalent(*other)) {
-          exists = true;
-          break;
-        }
-      }
+  std::vector<Write> writes;
+  for (Imported& imported : cookies) {
+    std::vector<const net::CanonicalCookie*>& same_domain =
+        by_domain[imported.cookie->Domain()];
+    auto equivalent = std::ranges::find_if(
+        same_domain, [&](const net::CanonicalCookie* other) {
+          return imported.cookie->IsEquivalent(*other);
+        });
+    if (equivalent == same_domain.end()) {
+      writes.push_back({&imported, false, false});
+      same_domain.push_back(imported.cookie.get());
+      continue;
     }
-    if (exists) {
+    if (existing != Existing::kReplaceOlder) {
       ++counts.existing;
-    } else {
-      fresh.push_back(&imported);
-      by_domain[imported.cookie->Domain()].push_back(imported.cookie.get());
+      continue;
     }
+    const std::optional<net::CookieSameSite> chromium_same_site =
+        ChromiumSameSiteWebKitCannotTell(*imported.cookie, **equivalent);
+    if (!Supersedes(imported, **equivalent,
+                    chromium_same_site.value_or(imported.cookie->SameSite()))) {
+      ++counts.existing;
+      continue;
+    }
+    const bool same_site_kept =
+        chromium_same_site && TakeSameSite(imported, *chromium_same_site);
+    writes.push_back({&imported, true, same_site_kept});
+    *equivalent = imported.cookie.get();
   }
 
-  base::RepeatingCallback<void(bool)> barrier = base::BarrierCallback<bool>(
-      fresh.size(),
-      base::BindOnce(&Written, profile, counts, std::move(reply)));
+  base::RepeatingCallback<void(Outcome)> barrier =
+      base::BarrierCallback<Outcome>(
+          writes.size(),
+          base::BindOnce(&Written, profile, counts, std::move(reply)));
   network::mojom::CookieManager* manager = CookieManagerOf(profile.get());
-  for (const Imported* imported : fresh) {
-    manager->SetCanonicalCookie(*imported->cookie, imported->source_url,
-                                net::CookieOptions::MakeAllInclusive(),
-                                base::BindOnce(
-                                    [](base::RepeatingCallback<void(bool)> done,
-                                       net::CookieAccessResult result) {
-                                      done.Run(result.status.IsInclude());
-                                    },
-                                    barrier));
+  for (const Write& write : writes) {
+    const Outcome landed = !write.replaces ? Outcome::kImported
+                           : write.same_site_kept
+                               ? Outcome::kReplacedSameSiteKept
+                               : Outcome::kReplaced;
+    manager->SetCanonicalCookie(
+        *write.imported->cookie, write.imported->source_url,
+        net::CookieOptions::MakeAllInclusive(),
+        base::BindOnce(
+            [](base::RepeatingCallback<void(Outcome)> done, Outcome landed,
+               net::CookieAccessResult result) {
+              done.Run(result.status.IsInclude() ? landed : Outcome::kRejected);
+            },
+            barrier, landed));
   }
 }
 
@@ -277,10 +374,16 @@ AC_PROFILE_CALL(ac_cookies_import, ardia::Sensitive{ardia::kMaxArgsBytes}) {
     return call.TakeReply().Send(base::DictValue()
                                      .Set("imported", 0)
                                      .Set("rejected", counts.rejected)
-                                     .Set("existing", 0));
+                                     .Set("existing", 0)
+                                     .Set("replaced", 0)
+                                     .Set("sameSiteKept", 0));
   }
+  const ardia::Existing existing = call.Bool("replaceOlder")
+                                       ? ardia::Existing::kReplaceOlder
+                                       : ardia::Existing::kKeep;
   ardia::CookieManagerOf(call.profile())
-      ->GetAllCookies(
-          base::BindOnce(&ardia::WriteNew, call.profile()->GetWeakPtr(),
-                         std::move(cookies), counts, call.TakeReply()));
+      ->GetAllCookies(base::BindOnce(&ardia::WriteNew,
+                                     call.profile()->GetWeakPtr(),
+                                     std::move(cookies), existing, counts,
+                                     call.TakeReply()));
 }

@@ -1,5 +1,5 @@
 #!/bin/bash
-# corex-test <commit> [--patch FILE] [--device SERIAL | --device-build | --device-run SERIAL] [Gradle --tests filters…]
+# corex-test <commit> [--patch FILE] [--device SERIAL | --device-build | --device-run SERIAL] [[--tests] test filters…]
 # Runs the phone's Kotlin unit tests (:ardia-phone-native, :app and :ardia-design testDebugUnitTest) on corex, in the bots container, in
 # corex-build's build-only clone at a pushed commit, so no Gradle runs on the Mac. --patch FILE (or - for stdin)
 # applies a diff from the main checkout on top of the commit for this run only; the clone is reset when the run
@@ -32,6 +32,7 @@ while [ $# -gt 0 ]; do
     --device) device="$2"; shift ;;
     --device-build) device="build" ;;
     --device-run) device="run:$2"; shift ;;
+    --tests) filters+=(--tests "$2"); shift ;;
     *) filters+=(--tests "$1") ;;
   esac
   shift
@@ -92,7 +93,7 @@ INSTRUMENTED
   echo "tests took $(( $(date +%s) - started )) s"
   exit "$status"
 fi
-branch="${ARDIA_BUILD_BRANCH:-t3/unify-expo-architecture}"
+branch="${ARDIA_BUILD_BRANCH:-main}"
 gib=$((1024 * 1024 * 1024))
 
 [ "$(uname)" = "Linux" ] || { echo "corex-test runs on corex" >&2; exit 64; }

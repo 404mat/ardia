@@ -9,8 +9,8 @@
 #include <utility>
 #include <vector>
 
-#include "ardia/linux/ac_linux_sync_crypto.h"
 #include "ardia/linux/ac_linux_sync_json.h"
+#include "ardia/linux/ac_linux_sync_keys.h"
 #include "ardia/linux/ac_linux_sync_keystore.h"
 
 namespace ardia::linux_sync {
@@ -62,6 +62,7 @@ inline constexpr Method kMethods[] = {
     {"ArdiaSync.savePassword", Route::kPasswords},
     {"ArdiaSync.claimAuthority", Route::kClaim},
     {"ArdiaSync.releaseAuthority", Route::kRelease},
+    {"ArdiaSync.core", Route::kCore},
 };
 
 inline constexpr int64_t kAuthorityLeaseMs = 30000;
@@ -106,6 +107,7 @@ class StoredLogin {
   std::string username;
   std::string password;
   double created_ms = 0;
+  double modified_ms = 0;
 };
 
 struct LoginRead {
@@ -118,8 +120,13 @@ struct PasswordSave {
   std::string origin;
   std::string username;
   std::string sealed;
-  bool replacing = false;
+  std::optional<std::string> replaced;
   bool holdable = true;
+};
+
+struct SyncedLogin {
+  StoredLogin login;
+  std::optional<StoredLogin> replaced;
 };
 
 std::optional<std::string> LoginOrigin(std::string_view realm);
@@ -148,6 +155,17 @@ class DisclosureWindow {
   std::optional<int64_t> granted_ms_;
 };
 
+struct OpenFailureCounts {
+  void Note(OpenError error);
+  bool empty() const { return format + authentication + too_large + other == 0; }
+  JsonValue ToJson() const;
+
+  double format = 0;
+  double authentication = 0;
+  double too_large = 0;
+  double other = 0;
+};
+
 struct CoreOptions {
   std::string default_folder;
   std::string device_name;
@@ -163,7 +181,7 @@ class SyncCore {
   Outcome Dispatch(std::string_view method, const std::vector<JsonValue>& args, int64_t now_seconds);
   Outcome SaveKit(const std::string& path, std::string_view created);
   Outcome SealLogins(LoginRead read);
-  std::optional<StoredLogin> OpenLogin(const PasswordSave& save);
+  std::optional<SyncedLogin> OpenLogin(const PasswordSave& save);
 
   bool unlocked() const { return keys_ != nullptr; }
   bool unreadable() const { return unreadable_; }

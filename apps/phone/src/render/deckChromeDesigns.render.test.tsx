@@ -1,15 +1,20 @@
 import { Dimensions, Platform, StyleSheet } from "react-native";
 import { getAnimatedStyle } from "react-native-reanimated";
 import { act } from "react-test-renderer";
+import { State } from "react-native-gesture-handler";
+import { fireGestureHandler, getByGestureTestId } from "react-native-gesture-handler/jest-utils";
 import { DeckBar } from "../components/tabs/DeckBar";
 import { IncognitoChip } from "../components/tabs/DeckChrome";
 import { TabDeck } from "../components/tabs/TabDeck";
-import { ConfirmDialog, DesignProvider, IncognitoSpecs, Symbol, SystemGlyph } from "../components/ui";
-import { deckGeometry } from "../lib/deckGeometry";
+import { BarPlusGlyph, ConfirmSheet, elevation, PressInPlace, shadowCss, ToggleIconButton, controlRadius, controlSize, DesignProvider, press, IncognitoSpecs, NoResultsState, reachesTarget, rolesFor, Symbol, SystemGlyph, tabsLayout } from "../components/ui";
+import { IncognitoEyes } from "../components/ui/IncognitoEyes";
+import { PRIVATE_ACCENT } from "../components/ui/theme";
+import { DECK, DECK_ARC, deckGeometry, redesignedBarCenterFromBottom } from "../lib/deckGeometry";
 import { designFor, type Design } from "../lib/design";
 import { haptics } from "../state/app/haptics";
 import { useArchiveCard } from "../state/browse/archiveCard";
 import * as browse from "../state/browse/store";
+import { useLibrary } from "../state/library/store";
 import * as settingsNav from "../state/settings/nav";
 import * as syncActions from "../state/sync/actions";
 import { OFF_STATUS, useSync, type SyncedProfile } from "../state/sync/store";
@@ -100,6 +105,17 @@ test("the original deck keeps its bar and its Incognito chip, and none of the re
   unmount(root);
 });
 
+test("the original deck's Incognito chip is a continuous rounded rectangle on the control radius, not a capsule, and dims on press", () => {
+  const root = renderSurface(<IncognitoChip count={2} top={0} onPress={() => undefined} />);
+  const chip = root.root.findAll((node) => node.props.testID === "deckIncognitoChip" && typeof node.props.style === "function")[0]!;
+  const rest = StyleSheet.flatten(chip.props.style({ pressed: false }));
+  expect(rest).toMatchObject({ borderRadius: controlRadius(tabsLayout.chipHeight), borderCurve: "continuous" });
+  expect(rest.borderRadius).toBeLessThan(tabsLayout.chipHeight / 2);
+  expect(StyleSheet.flatten(chip.props.style({ pressed: true })).opacity).toBe(press.filledOpacity);
+  expect(chip.props.accessibilityLabel).toBe("Incognito, 2 tabs");
+  unmount(root);
+});
+
 test("the redesign drops the old bar and chip for main's header and bottom bar", () => {
   withPrivateTabs(2);
   const root = deck();
@@ -110,29 +126,36 @@ test("the redesign drops the old bar and chip for main's header and bottom bar",
   unmount(root);
 });
 
-test("the redesigned cards sit 24 points lower than the original's, centred in the band between main's header and bar", () => {
+test("the redesigned cards stack as Arc Search's: two thirds of the screen wide and tall, centred a little under the screen's middle, with 20-point corners; the original keeps its own band, and on Android the bar sits 4 points above the gesture bar", () => {
   const { width, height } = Dimensions.get("window");
   const original = deck("original");
   const before = cardCentres(original);
   unmount(original);
+  for (const centre of before) expect(centre).toBeCloseTo(deckGeometry(width, height, SAFE_TOP, SAFE_BOTTOM, 0, Platform.OS, "original", 48).cardCenterY, 5);
   const root = deck();
   const after = cardCentres(root);
   expect(after.length).toBeGreaterThan(0);
-  const expected = deckGeometry(width, height, SAFE_TOP, SAFE_BOTTOM, 0, Platform.OS, "redesigned", 48).cardCenterY;
-  for (const centre of after) expect(centre).toBeCloseTo(expected, 5);
-  for (const centre of before) expect(centre).toBeCloseTo(expected - 24, 5);
+  const arc = deckGeometry(width, height, SAFE_TOP, SAFE_BOTTOM, 0, Platform.OS, "redesigned", 48, DECK.displayCornerRadius, "arc");
+  for (const centre of after) expect(centre).toBeCloseTo(arc.cardCenterY, 5);
+  expect(arc.cardWidth).toBeCloseTo(width * DECK_ARC.cardWidthRatio, 5);
+  expect(StyleSheet.flatten(hosts(root, "deckCard")[0]!.props.style)).toMatchObject({ width: arc.cardWidth, height: arc.cardHeight });
+  expect(arc.cardCorner).toBe(20);
+  const barLift = redesignedBarCenterFromBottom(SAFE_BOTTOM, Platform.OS) - (Math.max(SAFE_BOTTOM, 20) + 11);
+  expect(barLift).toBe(Platform.OS === "android" ? 17 : 0);
   unmount(root);
 });
 
-test("the header is centred 26 points under the safe top, 24 in from the sides like the bottom bar, and its ··· is a 44-point glass circle", () => {
+test("the header is centred 26 points under the safe top, 24 in from the sides like the bottom bar, and its More is a 44-point glass circle, whose menu lifts out as a circle", () => {
   const root = deck();
   const header = style(root, "deckHeader");
   expect(header.top + header.height / 2).toBe(SAFE_TOP + 26);
   expect(header).toMatchObject({ paddingHorizontal: 24, gap: 8 });
-  expect(header.paddingHorizontal).toBe(style(root, "deckBottomBar").paddingHorizontal);
+  expect(style(root, "deckBottomBar")).toMatchObject({ paddingLeft: header.paddingHorizontal, paddingRight: header.paddingHorizontal });
   const more = root.root.findAll((node) => Array.isArray(node.props.items) && node.props.place && node.props.items.some((item: { label?: string }) => item?.label === "Settings"))[0]!;
   expect(more.props.place).toMatchObject({ right: 24 });
   expect(style(root, "deckHeaderMore")).toMatchObject({ width: 44, height: 44, borderRadius: 22 });
+  expect(root.root.findAll((node) => node.props.testID === "deckHeaderMore" && node.props.shape === "circle").length).toBeGreaterThan(0);
+  expect(more.props.previewRadius).toBe(22);
   unmount(root);
 });
 
@@ -155,84 +178,78 @@ test("without spaces the switcher reads Tabs; with one space it is that space's 
   unmount(many);
 });
 
-test("the ··· menu holds Archive, New Incognito Tab, Close All Tabs and Settings, adding Spaces From Your Mac with sync on and Reopen Closed Tab when there is one", () => {
+test("the ··· menu holds History, Bookmarks, Downloads and Settings, adding Spaces with sync on, and no tab actions whatever there is to reopen; the Archive lives in Settings, not the deck", () => {
+  jest.spyOn(tabHooks, "useCanReopen").mockReturnValue(true);
   const plain = deck();
   act(() => pressable(plain, "More").props.onPress());
-  expect(menuLabels(plain)).toEqual(["Archive", "New Incognito Tab", "Close All Tabs", "Settings"]);
+  expect(menuLabels(plain)).toEqual(["History", "Bookmarks", "Downloads", "Settings"]);
   unmount(plain);
   withSpaces([profile("work", "Work")]);
-  jest.spyOn(tabHooks, "useCanReopen").mockReturnValue(true);
   const full = deck();
   act(() => pressable(full, "More").props.onPress());
-  expect(menuLabels(full)).toEqual(["Archive", "Spaces From Your Mac", "New Incognito Tab", "Reopen Closed Tab", "Close All Tabs", "Settings"]);
+  expect(menuLabels(full)).toEqual(["Spaces", "History", "Bookmarks", "Downloads", "Settings"]);
   unmount(full);
 });
 
-test("each ··· row does its action: the Archive and Spaces sheets, a private tab, reopening, Settings, and Close All asks first", () => {
+test("each ··· row does its action: the Spaces sheet, each Library section and Settings", () => {
   withSpaces([profile("work", "Work")]);
-  jest.spyOn(tabHooks, "useCanReopen").mockReturnValue(true);
-  const incognito = jest.spyOn(browse, "newIncognitoTab").mockImplementation(() => undefined);
-  const reopen = jest.spyOn(browse, "reopenLastClosed").mockImplementation(() => undefined);
   const settings = jest.spyOn(settingsNav, "openSettings").mockImplementation(() => undefined);
-  const closeAll = jest.spyOn(browse, "closeAllFromDeck").mockImplementation(() => undefined);
   const root = deck();
   const choose = (label: string) => {
     act(() => pressable(root, "More").props.onPress());
     pickMenu(root, label);
   };
-  choose("Archive");
-  expect(browse.useBrowse.getState().sheet).toBe("archive");
-  act(() => browse.useBrowse.setState({ sheet: null }));
-  choose("Spaces From Your Mac");
+  choose("Spaces");
   expect(browse.useBrowse.getState().sheet).toBe("spaces");
   act(() => browse.useBrowse.setState({ sheet: null }));
-  choose("New Incognito Tab");
-  expect(incognito).toHaveBeenCalledTimes(1);
-  choose("Reopen Closed Tab");
-  expect(reopen).toHaveBeenCalledTimes(1);
+  const sections = ["History", "Bookmarks", "Downloads"].map((label) => {
+    choose(label);
+    const { open, section } = useLibrary.getState();
+    act(() => useLibrary.setState({ open: false }));
+    return open ? section : null;
+  });
+  expect(sections).toEqual(["history", "bookmarks", "downloads"]);
   choose("Settings");
   expect(settings).toHaveBeenCalledTimes(1);
-  choose("Close All Tabs");
-  expect(closeAll).not.toHaveBeenCalled();
-  const dialog = root.root.findAll((node) => node.type === ConfirmDialog)[0]!;
-  expect(dialog.props.confirmation.title).toBe("Close 9 Tabs?");
-  act(() => dialog.props.confirmation.run());
-  expect(closeAll).toHaveBeenCalledTimes(1);
   unmount(root);
 });
 
-test("the Incognito pill shows only while there are private tabs, with their count, and its menu closes them after asking", () => {
-  const none = deck();
-  expect(host(none, "deckIncognitoPill")).toBeUndefined();
-  unmount(none);
+test("the bottom switch stands in for an Incognito pill: no pill, and holding the switch closes the private tabs after asking", () => {
   withPrivateTabs(2);
   const leave = jest.spyOn(browse, "leaveIncognito").mockImplementation(() => undefined);
   const root = deck();
-  const pill = host(root, "deckIncognitoPill")!;
-  expect(pill.props.accessibilityLabel).toBe("Incognito, 2 tabs");
-  expect(textOf({ root: pill } as Root)).toBe("2");
-  act(() => pressable(root, "Incognito, 2 tabs").props.onPress());
+  expect(host(root, "deckIncognitoPill")).toBeUndefined();
+  act(() => incognitoSwitch(root)!.props.onLongPress());
   expect(menuLabels(root)).toEqual(["Close Incognito Tabs"]);
   pickMenu(root, "Close Incognito Tabs");
-  const dialog = root.root.findAll((node) => node.type === ConfirmDialog)[0]!;
-  expect(dialog.props.confirmation.title).toBe("Close Incognito Tabs?");
-  act(() => dialog.props.confirmation.run());
+  const sheet = root.root.findAll((node) => node.type === ConfirmSheet)[0]!;
+  expect(sheet.props.confirmation.title).toBe("Close Incognito Tabs?");
+  act(() => pressable(root, "Close Incognito Tabs").props.onPress());
   expect(leave).toHaveBeenCalledTimes(1);
   unmount(root);
 });
 
-test("the bottom bar is the Incognito switch, the Search Tabs capsule and a 48-point plus, with no grid button, 8 apart, 24 in from the sides, centred 11 points above the safe bottom", () => {
+test("the switch has no long press while there are no private tabs", () => {
+  const root = deck();
+  expect(incognitoSwitch(root)!.props.onLongPress).toBeUndefined();
+  unmount(root);
+});
+
+test("the bottom bar is the Incognito switch, the Search Tabs pill and a 48-point plus, each round, with no grid button, 8 apart, 24 in from the sides, centred 11 points above the safe bottom on iPhone and where the browsing bar sits on Android", () => {
   const { height } = Dimensions.get("window");
   const root = deck();
   const bar = style(root, "deckBottomBar");
-  expect(bar).toMatchObject({ height: 48, gap: 8, paddingHorizontal: 24 });
+  expect(bar).toMatchObject({ height: 48, gap: 8, paddingLeft: 24, paddingRight: 24 });
   let place = host(root, "deckBottomBar")!.parent;
   while (place && StyleSheet.flatten(place.props.style)?.position !== "absolute") place = place.parent;
-  expect((StyleSheet.flatten(place!.props.style).top as number) + 24).toBe(height - Math.max(SAFE_BOTTOM, 20) - 11);
+  const anchor = StyleSheet.flatten(place!.props.style);
+  const centerFromBottom = redesignedBarCenterFromBottom(SAFE_BOTTOM, Platform.OS);
+  if (Platform.OS === "android") expect(anchor).toMatchObject({ bottom: centerFromBottom - 24 });
+  else expect((anchor.top as number) + 24).toBe(height - centerFromBottom);
   expect(host(root, "deckBarGrid")).toBeUndefined();
   expect(style(root, "deckBarIncognito")).toMatchObject({ width: 48, height: 48, borderRadius: 24 });
   expect(style(root, "deckBarPlus")).toMatchObject({ width: 48, height: 48, borderRadius: 24 });
-  expect(style(root, "deckSearchTabs")).toMatchObject({ borderRadius: 24, paddingLeft: 13, paddingRight: 16 });
+  expect(style(root, "deckSearchTabs")).toMatchObject({ borderRadius: 24, paddingLeft: 16, paddingRight: 16 });
   const pieces = ["deckBarIncognito", "deckSearchTabs", "deckBarPlus"];
   const shown = host(root, "deckBottomBar")!.findAll((node) => typeof node.type === "string" && pieces.includes(node.props.testID)).map((node) => node.props.testID);
   expect(shown.filter((id, at) => id !== shown[at - 1])).toEqual(pieces);
@@ -240,26 +257,97 @@ test("the bottom bar is the Incognito switch, the Search Tabs capsule and a 48-p
   unmount(root);
 });
 
+test("with sync on the bottom bar's left button is Spaces, as the start page's is with no tabs, and the Incognito switch moves to the header between the switcher and the ···, on 44-point glass with 28-point eyes", () => {
+  withPrivateTabs(2);
+  withSpaces([profile("work", "Work")]);
+  const root = deck();
+  const pieces = ["deckBarSpaces", "deckSearchTabs", "deckBarPlus"];
+  const shown = host(root, "deckBottomBar")!.findAll((node) => typeof node.type === "string" && [...pieces, "deckBarIncognito"].includes(node.props.testID)).map((node) => node.props.testID);
+  expect(shown.filter((id, at) => id !== shown[at - 1])).toEqual(pieces);
+  expect(style(root, "deckBarSpaces")).toMatchObject({ width: 48, height: 48, borderRadius: 24 });
+  const order = host(root, "deckHeader")!.findAll((node) => typeof node.type === "string" && ["deckSwitcher", "deckBarIncognito", "deckHeaderMore"].includes(node.props.testID)).map((node) => node.props.testID);
+  expect(order.filter((id, at) => id !== order[at - 1])).toEqual(["deckSwitcher", "deckBarIncognito", "deckHeaderMore"]);
+  expect(style(root, "deckBarIncognito")).toMatchObject({ width: 44, height: 44, borderRadius: 22 });
+  expect(host(root, "deckBarIncognitoGlyph")!.findAll((node) => node.type === IncognitoEyes && node.props.size === 28)).toHaveLength(1);
+  const toggle = incognitoSwitch(root)!;
+  expect(toggle.props.accessibilityHint).toBe("Shows your Incognito tabs.");
+  act(() => toggle.props.onLongPress());
+  expect(menuLabels(root)).toEqual(["Close Incognito Tabs"]);
+  const menu = root.root.findAll((node) => Array.isArray(node.props.items) && node.props.items.some((item: { label?: string }) => item.label === "Close Incognito Tabs") && node.props.place)[0]!;
+  expect(menu.props.place).toMatchObject({ right: 24 });
+  expect(menu.props.place.top).toBeGreaterThan(SAFE_TOP);
+  unmount(root);
+});
+
+test("the bar's Spaces button opens the Spaces sheet, is named and hinted for screen readers, stays in Incognito, and is counted only outside it; the header switch still toggles Incognito", () => {
+  withSpaces([profile("work", "Work")]);
+  const root = deck();
+  const spaces = pressable(root, "Spaces");
+  expect(spaces.props.accessibilityHint).toBe("Shows your Mac’s spaces.");
+  act(() => spaces.props.onPress());
+  expect(browse.useBrowse.getState().sheet).toBe("spaces");
+  expect(counted.mock.calls.filter(([name]) => name === "deck_spaces_button_taps")).toHaveLength(1);
+  act(() => browse.useBrowse.setState({ sheet: null }));
+  act(() => incognitoSwitch(root)!.props.onPress());
+  act(() => jest.advanceTimersByTime(600));
+  expect(useTabs.getState().incognito).toBe(true);
+  act(() => pressable(root, "Spaces").props.onPress());
+  expect(browse.useBrowse.getState().sheet).toBe("spaces");
+  expect(counted.mock.calls.filter(([name]) => name === "deck_spaces_button_taps")).toHaveLength(1);
+  act(() => browse.useBrowse.setState({ sheet: null }));
+  unmount(root);
+});
+
 const incognitoSwitch = (root: Root) => root.root.findAll((node) => node.props.accessibilityLabel === "Incognito" && node.props.accessibilityRole === "switch" && typeof node.props.onPress === "function")[0];
 
-test("the bar's left button is an Incognito switch: Arc Search's open eyes, 30 points, drawn on 48-point glass, read as a switch with a hint, and only in the redesign Android's app doesn't run", () => {
+test("the bar's left button is an Incognito switch: Arc Search's two solid eyes, 30 points, drawn on 48-point glass, read as a switch with a hint, on both phones and only in the redesign", () => {
   const root = deck();
   const toggle = incognitoSwitch(root)!;
   expect(toggle.props.accessibilityState).toMatchObject({ checked: false });
   expect(toggle.props.accessibilityHint).toBe("Shows your Incognito tabs.");
-  expect(host(root, "deckBarIncognitoGlyph")!.findAll((node) => node.type === Symbol && node.props.name === "eyes" && node.props.size === 30)).toHaveLength(1);
+  expect(host(root, "deckBarIncognitoGlyph")!.findAll((node) => node.type === IncognitoEyes && node.props.size === 30)).toHaveLength(1);
+  expect(host(root, "deckBarIncognitoGlyph")!.findAll((node) => node.type === Symbol)).toHaveLength(0);
   expect(host(root, "deckBarIncognitoGlyph")!.findAll((node) => node.type === IncognitoSpecs)).toHaveLength(0);
   expect(root.root.findAll((node) => node.type === SystemGlyph && node.props.systemName === "eyes")).toHaveLength(0);
   expect(root.root.findAll((node) => node.props.testID === "deckBarIncognito" && node.props.incognito === true)).toHaveLength(0);
   expect(host(root, "deckBarIncognitoOn")).toBeUndefined();
   unmount(root);
-  const android = deck(designFor("android"));
-  expect(incognitoSwitch(android)).toBeUndefined();
-  expect(host(android, "deckBarIncognito")).toBeUndefined();
-  unmount(android);
+  expect(designFor("android")).toBe("redesigned");
+  const original = deck("original");
+  expect(incognitoSwitch(original)).toBeUndefined();
+  expect(host(original, "deckBarIncognito")).toBeUndefined();
+  unmount(original);
 });
 
-test("a tap on the switch shows only the Incognito tabs, fills the whole switch and closes its eyes, the plus makes Incognito tabs, and a second tap brings the normal deck back; only the switch to Incognito is counted", () => {
+test("the deck's Incognito switch is the search tray's toggled icon: its eyes dim in place on the touch with no spring and its glass keeps full alpha, gives the bar haptic, keeps its 48-point glass and names Close Incognito Tabs for screen readers", () => {
+  withPrivateTabs(2);
+  const barPress = jest.spyOn(haptics, "barPress").mockImplementation(() => undefined);
+  const root = deck();
+  const toggle = incognitoSwitch(root)!;
+  expect(root.root.findAll((node) => node.type === ToggleIconButton && node.props.testID === "deckBarIncognitoSwitch")).toHaveLength(1);
+  expect(StyleSheet.flatten(toggle.props.style)).toMatchObject({ width: 48, height: 48 });
+  expect(StyleSheet.flatten(toggle.props.style).opacity).toBeUndefined();
+  const eyes = root.root.findAll((node) => node.type === IncognitoEyes)[0]!;
+  let dimmed = eyes.parent;
+  while (dimmed && typeof dimmed.type !== "string") dimmed = dimmed.parent;
+  const touch = getByGestureTestId("toggleIconButton:Incognito") as unknown as { handlers: { onTouchesDown: (event: unknown, manager: unknown) => void; onTouchesUp: (event: unknown, manager: unknown) => void } };
+  const manager = { fail: () => undefined };
+  act(() => touch.handlers.onTouchesDown({ allTouches: [], changedTouches: [] }, manager));
+  expect(getAnimatedStyle(dimmed!).opacity).toBeCloseTo(press.iconOpacity, 5);
+  act(() => touch.handlers.onTouchesUp({ allTouches: [], changedTouches: [] }, manager));
+  expect(getAnimatedStyle(dimmed!).opacity).toBe(1);
+  act(() => toggle.props.onPressIn());
+  expect(barPress).toHaveBeenCalledTimes(1);
+  const holdsGlass = (node: { findAll: (test: (inner: { props: { testID?: string } }) => boolean) => unknown[] }) => node.findAll((inner) => inner.props.testID === "deckBarIncognito").length > 0;
+  expect(root.root.findAll((node) => node.type === ToggleIconButton && holdsGlass(node))).toHaveLength(1);
+  expect(root.root.findAll((node) => node.type === PressInPlace && holdsGlass(node))).toHaveLength(0);
+  expect(typeof toggle.props.onLongPress).toBe("function");
+  const named = (toggle.props.accessibilityActions ?? []) as { name: string; label?: string }[];
+  expect(named.some((action) => action.name === "Close Incognito Tabs" || action.label === "Close Incognito Tabs")).toBe(true);
+  unmount(root);
+});
+
+test("a tap on the switch shows only the Incognito tabs, fills the whole switch and turns its eyes to the switch's ink, the plus makes Incognito tabs, and a second tap brings the normal deck back; only the switch to Incognito is counted", () => {
   withPrivateTabs(2);
   const root = deck();
   expect(hosts(root, "deckCard")).toHaveLength(9);
@@ -270,8 +358,8 @@ test("a tap on the switch shows only the Incognito tabs, fills the whole switch 
   expect(incognitoSwitch(root)!.props.accessibilityState).toMatchObject({ checked: true });
   expect(incognitoSwitch(root)!.props.accessibilityHint).toBe("Shows your tabs.");
   expect(root.root.findAll((node) => node.props.testID === "deckBarIncognito" && node.props.incognito === true).length).toBeGreaterThan(0);
-  expect(StyleSheet.flatten(host(root, "deckBarIncognitoOn")!.props.style)).toMatchObject({ width: 48, height: 48, borderRadius: 24 });
-  expect(host(root, "deckBarIncognitoGlyph")!.findAll((node) => node.type === Symbol && node.props.name === "eyesClosed")).toHaveLength(1);
+  expect(host(root, "deckBarIncognitoOn")).toBeUndefined();
+  expect(host(root, "deckBarIncognitoGlyph")!.findAll((node) => node.type === IncognitoEyes && node.props.incognito === true)).toHaveLength(1);
   expect(pressable(root, "New Incognito Tab")).toBeDefined();
   expect(counted.mock.calls.filter(([name]) => name === "deck_incognito_switches")).toHaveLength(1);
   act(() => incognitoSwitch(root)!.props.onPress());
@@ -279,6 +367,55 @@ test("a tap on the switch shows only the Incognito tabs, fills the whole switch 
   expect(useTabs.getState().incognito).toBe(false);
   expect(hosts(root, "deckCard")).toHaveLength(9);
   expect(counted.mock.calls.filter(([name]) => name === "deck_incognito_switches")).toHaveLength(1);
+  unmount(root);
+});
+
+test("Incognito carries one look through the whole deck in light mode: the private backdrop, private glass on the header, field, switch and plus, a dark keyboard and dark ink", () => {
+  const privateGlass = (root: Root, id: string) => root.root.findAll((node) => node.props.testID === id && node.props.incognito === true).length > 0;
+  const chrome = ["deckHeaderMore", "deckSearchTabs", "deckBarIncognito", "deckBarPlus"];
+  const root = deck();
+  expect(searchField(root).props.keyboardAppearance).toBe("light");
+  expect(searchField(root).props.selectionColor).not.toBe(PRIVATE_ACCENT.spaceAccentInk);
+  expect(chrome.filter((id) => privateGlass(root, id))).toEqual([]);
+  expect(root.root.findAll((node) => node.props.testID === "deckIncognitoBackdrop")).toHaveLength(0);
+  act(() => incognitoSwitch(root)!.props.onPress());
+  act(() => jest.advanceTimersByTime(600));
+  expect(searchField(root).props.keyboardAppearance).toBe("dark");
+  expect(searchField(root).props.selectionColor).toBe(PRIVATE_ACCENT.spaceAccentInk);
+  expect(chrome.filter((id) => privateGlass(root, id))).toEqual(chrome);
+  expect(root.root.findAll((node) => node.props.testID === "deckIncognitoBackdrop").length).toBeGreaterThan(0);
+  const empty = root.root.findAll((node) => typeof node.type === "string" && node.props.children === "No Incognito Tabs")[0]!;
+  expect(StyleSheet.flatten(empty.props.style).color).toBe(rolesFor(true).label);
+  act(() => incognitoSwitch(root)!.props.onPress());
+  act(() => jest.advanceTimersByTime(1000));
+  expect(searchField(root).props.keyboardAppearance).toBe("light");
+  expect(chrome.filter((id) => privateGlass(root, id))).toEqual([]);
+  unmount(root);
+});
+
+test("the stack card's shadow is the named stack elevation role on both renderers, at the measured 6 down and 28 blur", () => {
+  expect(elevation.stack).toMatchObject({ y: 6, blur: 28, android: 14 });
+  const root = deck();
+  const card = style(root, "deckCard");
+  if (Platform.OS === "android") expect(card).toMatchObject({ elevation: elevation.stack.android, shadowColor: elevation.stack.light });
+  else expect(card.boxShadow).toBe(shadowCss("stack", false));
+  unmount(root);
+});
+
+test("the deck's + draws the shared bar plus, its Clear Text reaches 44 points with the shared dim, and the bar is the shared 48-point control", () => {
+  const root = deck();
+  expect(host(root, "deckBarPlusGlyph")!.findAll((node) => node.type === BarPlusGlyph)).toHaveLength(1);
+  expect(style(root, "deckBottomBar")).toMatchObject({ height: controlSize.bar });
+  search(root, "Site");
+  const clear = host(root, "deckSearchClear")!;
+  expect(clear.props.accessibilityLabel).toBe("Clear Text");
+  const { width, height } = StyleSheet.flatten(clear.props.style) as { width: number; height: number };
+  expect({ width, height }).toEqual({ width: 44, height: 44 });
+  expect(clear.props.hitSlop).toBeUndefined();
+  expect(reachesTarget(width, height)).toBe(true);
+  expect(root.root.findAll((node) => node.props.testID === "deckSearchClear" && node.props.glyph !== undefined)).toHaveLength(0);
+  const pressable = root.root.findAll((node) => node.props.testID === "deckSearchClear" && typeof node.props.style === "function")[0]!;
+  expect(StyleSheet.flatten(pressable.props.style({ pressed: true }))).toMatchObject({ opacity: 0.35 });
   unmount(root);
 });
 
@@ -298,14 +435,11 @@ test("the switch fades the shown side's cards out before the other side's cards 
   unmount(root);
 });
 
-test("with no Incognito tabs the switch shows an empty Incognito deck that says so, without the Archive link or the Archive capsule, and switching back shows every normal tab", () => {
-  act(() => useArchiveCard.setState({ showing: true }));
+test("with no Incognito tabs the switch shows an empty Incognito deck that says so, without the Archive link, and switching back shows every normal tab", () => {
   const root = deck();
-  expect(host(root, "archiveCapsule")).toBeDefined();
   act(() => incognitoSwitch(root)!.props.onPress());
   act(() => jest.advanceTimersByTime(600));
   expect(hosts(root, "deckCard")).toHaveLength(0);
-  expect(host(root, "archiveCapsule")).toBeUndefined();
   expect(textOf(root)).toContain("No Incognito Tabs");
   expect(textOf(root)).toContain("Incognito tabs aren’t saved to your history or the Archive.");
   expect(textOf(root)).not.toContain("Open Archive");
@@ -313,7 +447,62 @@ test("with no Incognito tabs the switch shows an empty Incognito deck that says 
   act(() => jest.advanceTimersByTime(600));
   expect(hosts(root, "deckCard")).toHaveLength(9);
   expect(textOf(root)).not.toContain("No Incognito Tabs");
-  expect(host(root, "archiveCapsule")).toBeDefined();
+  unmount(root);
+});
+
+test("on the material deck the Archive card a touch on the deck put away comes back after a switch to Incognito and back, as it does when the tabs reopen", () => {
+  withPrivateTabs(2);
+  const root = deck("material");
+  act(() => jest.advanceTimersByTime(600));
+  expect(host(root, "archiveCardPlace")).toBeDefined();
+  act(() =>
+    fireGestureHandler(getByGestureTestId("deckPan"), [
+      { state: State.BEGAN, x: 100, y: 400, absoluteX: 100, absoluteY: 400 },
+      { state: State.ACTIVE, x: 100, y: 400, absoluteX: 60, absoluteY: 400 },
+      { state: State.END, x: 100, y: 400, absoluteX: 60, absoluteY: 400 },
+    ]),
+  );
+  act(() => jest.advanceTimersByTime(600));
+  expect(host(root, "archiveCardPlace")).toBeUndefined();
+  const materialSwitch = () => root.root.findAll((node) => node.props.testID === "materialDeckIncognito" && typeof node.props.onPress === "function")[0]!;
+  act(() => materialSwitch().props.onPress());
+  act(() => jest.advanceTimersByTime(600));
+  expect(useTabs.getState().incognito).toBe(true);
+  expect(host(root, "archiveCardPlace")).toBeUndefined();
+  act(() => materialSwitch().props.onPress());
+  act(() => jest.advanceTimersByTime(600));
+  act(() => jest.advanceTimersByTime(200));
+  expect(useTabs.getState().incognito).toBe(false);
+  expect(host(root, "archiveCardPlace")).toBeDefined();
+  expect(counted.mock.calls.filter(([name]) => name === "archive_card_reoffers")).toHaveLength(1);
+  unmount(root);
+});
+
+test("on the material deck the Archive card comes back from Incognito while a search shows fewer than 8 of the 9 normal tabs, since it counts every open tab", () => {
+  withPrivateTabs(2);
+  const root = deck("material");
+  act(() => jest.advanceTimersByTime(600));
+  act(() =>
+    fireGestureHandler(getByGestureTestId("deckPan"), [
+      { state: State.BEGAN, x: 100, y: 400, absoluteX: 100, absoluteY: 400 },
+      { state: State.ACTIVE, x: 100, y: 400, absoluteX: 60, absoluteY: 400 },
+      { state: State.END, x: 100, y: 400, absoluteX: 60, absoluteY: 400 },
+    ]),
+  );
+  act(() => jest.advanceTimersByTime(600));
+  expect(host(root, "archiveCardPlace")).toBeUndefined();
+  search(root, "Site 3");
+  act(() => jest.advanceTimersByTime(600));
+  expect(hosts(root, "deckCard")).toHaveLength(1);
+  const materialSwitch = () => root.root.findAll((node) => node.props.testID === "materialDeckIncognito" && typeof node.props.onPress === "function")[0]!;
+  act(() => materialSwitch().props.onPress());
+  act(() => jest.advanceTimersByTime(600));
+  act(() => materialSwitch().props.onPress());
+  act(() => jest.advanceTimersByTime(600));
+  act(() => jest.advanceTimersByTime(200));
+  expect(useTabs.getState().incognito).toBe(false);
+  expect(host(root, "archiveCardPlace")).toBeDefined();
+  expect(counted.mock.calls.filter(([name]) => name === "archive_card_reoffers")).toHaveLength(1);
   unmount(root);
 });
 
@@ -335,9 +524,9 @@ test("closing the last Incognito card from the deck keeps the empty Incognito si
   unmount(root);
 });
 
-test("Android's original deck keeps its private tabs among the others, as before the switch", () => {
+test("the original deck keeps its private tabs among the others, as before the switch", () => {
   withPrivateTabs(2);
-  const root = deck(designFor("android"));
+  const root = deck("original");
   expect(hosts(root, "deckCard")).toHaveLength(11);
   act(() => useTabs.setState({ incognito: true }));
   act(() => jest.advanceTimersByTime(600));
@@ -345,34 +534,51 @@ test("Android's original deck keeps its private tabs among the others, as before
   unmount(root);
 });
 
-test("the plus opens a tab, and holding it offers a private tab and reopening without Close All, which lives in the ··· menu", () => {
+test("the plus opens a tab, and holding it offers a private tab, reopening and Close All Tabs, which asks first", () => {
   jest.spyOn(tabHooks, "useCanReopen").mockReturnValue(true);
   const opened = jest.spyOn(browse, "newTab").mockImplementation(() => undefined);
+  const incognito = jest.spyOn(browse, "newIncognitoTab").mockImplementation(() => undefined);
+  const reopen = jest.spyOn(browse, "reopenLastClosed").mockImplementation(() => undefined);
+  const closeAll = jest.spyOn(browse, "closeAllFromDeck").mockImplementation(() => undefined);
   const root = deck();
-  const plus = root.root.findAll((node) => node.props.accessibilityLabel === "New Tab" && typeof node.props.onLongPress === "function")[0]!;
-  act(() => plus.props.onPress());
+  const plus = () => root.root.findAll((node) => node.props.accessibilityLabel === "New Tab" && typeof node.props.onLongPress === "function")[0]!;
+  act(() => plus().props.onPress());
   expect(opened).toHaveBeenCalledTimes(1);
-  act(() => plus.props.onLongPress());
-  expect(menuLabels(root)).toEqual(["New Incognito Tab", "Reopen Closed Tab"]);
+  act(() => plus().props.onLongPress());
+  expect(menuLabels(root)).toEqual(["New Incognito Tab", "Reopen Closed Tab", "Close All Tabs"]);
+  pickMenu(root, "New Incognito Tab");
+  expect(incognito).toHaveBeenCalledTimes(1);
+  act(() => plus().props.onLongPress());
+  pickMenu(root, "Reopen Closed Tab");
+  expect(reopen).toHaveBeenCalledTimes(1);
+  act(() => plus().props.onLongPress());
+  pickMenu(root, "Close All Tabs");
+  expect(closeAll).not.toHaveBeenCalled();
+  const sheet = root.root.findAll((node) => node.type === ConfirmSheet)[0]!;
+  expect(sheet.props.confirmation.title).toBe("Close 9 Tabs?");
+  act(() => pressable(root, "Close All Tabs").props.onPress());
+  expect(closeAll).toHaveBeenCalledTimes(1);
   unmount(root);
 });
 
-test("Search Tabs filters the deck to the tabs whose title or address match, says No Matching Tabs when none do, and clearing brings every tab back", () => {
+test("Search Tabs filters the deck to the tabs whose title or address match, shows the shared No Results state when none do, and Clear Text brings every tab back", () => {
   const root = deck();
   expect(hosts(root, "deckCard")).toHaveLength(9);
   search(root, "Site 3");
   act(() => jest.advanceTimersByTime(600));
   expect(hosts(root, "deckCard")).toHaveLength(1);
-  expect(style(root, "deckSearchTabs").paddingRight).toBe(8);
+  expect(style(root, "deckSearchTabs").paddingRight).toBe(8 + 32 / 2 - 44 / 2);
   search(root, "site5.example");
   act(() => jest.advanceTimersByTime(600));
   expect(hosts(root, "deckCard")).toHaveLength(1);
   search(root, "nothing like it");
   act(() => jest.advanceTimersByTime(600));
   expect(hosts(root, "deckCard")).toHaveLength(0);
-  expect(textOf(root)).toContain("No Matching Tabs");
+  expect(textOf(root)).toContain("No Results");
+  expect(textOf(root)).toContain("“nothing like it”");
+  expect(root.root.findAll((node) => node.type === NoResultsState)).toHaveLength(1);
   expect(textOf(root)).not.toContain("No Open Tabs");
-  act(() => pressable(root, "Clear Search").props.onPress());
+  act(() => pressable(root, "Clear Text").props.onPress());
   act(() => jest.advanceTimersByTime(600));
   expect(hosts(root, "deckCard")).toHaveLength(9);
   expect(host(root, "deckSearchClear")).toBeUndefined();
@@ -393,29 +599,36 @@ test("opening Search Tabs counts search_tabs_opened once per focus, and never wh
   unmount(privately);
 });
 
-test("the redesign's Archive card is main's slim capsule, 43 points tall, centred 78.5 under the safe top and 24 in from the sides like the header; the cards move 26 points down while it shows, and its x dismisses it", () => {
+test("the redesigned deck shows no Archive banner, icon or link, even when the old offer is up, and its cards never move for one; the original deck still offers its Archive card", () => {
   act(() => useArchiveCard.setState({ showing: true }));
   const root = deck();
   expect(host(root, "archiveCardPlace")).toBeUndefined();
-  const place = style(root, "archiveCapsulePlace");
-  expect(place.top + 43 / 2).toBe(SAFE_TOP + 78.5);
-  expect(place.paddingHorizontal).toBe(24);
-  expect(style(root, "archiveCapsule")).toMatchObject({ minHeight: 43, borderRadius: 21.5, maxWidth: 560 });
-  act(() => jest.advanceTimersByTime(1000));
-  const shift = () => (getAnimatedStyle(host(root, "deckCards")!).transform as { translateY?: number }[]).find((step) => step.translateY !== undefined)!.translateY;
-  expect(shift()).toBeCloseTo(26, 1);
-  act(() => pressable(root, "Dismiss").props.onPress());
-  expect(useArchiveCard.getState().showing).toBe(false);
-  act(() => jest.advanceTimersByTime(1000));
   expect(host(root, "archiveCapsule")).toBeUndefined();
-  expect(shift()).toBeCloseTo(0, 1);
+  expect(root.root.findAll((node) => node.props.systemName === "archivebox" || node.props.name === "archivebox")).toHaveLength(0);
+  const before = cardCentres(root);
+  act(() => jest.advanceTimersByTime(1000));
+  expect(cardCentres(root)).toEqual(before);
+  unmount(root);
+  act(() => useArchiveCard.setState({ showing: true }));
+  const original = deck("original");
+  expect(host(original, "archiveCardPlace")).toBeDefined();
+  unmount(original);
+});
+
+test("the space switcher sits on a glass capsule as tall as More, and dims on the press", () => {
+  withSpaces([profile("work", "Work"), profile("home", "Home")]);
+  const root = deck();
+  expect(style(root, "deckSwitcherGlass")).toMatchObject({ borderRadius: 22 });
+  expect(root.root.findAll((node) => node.props.testID === "deckSwitcherGlass" && node.props.shape === "capsule").length).toBeGreaterThan(0);
+  const switcher = root.root.findAll((node) => node.props.accessibilityLabel === "Space, Work" && typeof node.props.style === "function")[0]!;
+  expect(StyleSheet.flatten(switcher.props.style({ pressed: true }))).toMatchObject({ opacity: 0.35 });
+  expect(StyleSheet.flatten(switcher.props.style({ pressed: false })).opacity).toBeUndefined();
   unmount(root);
 });
 
-test("on iPhone the Search Tabs placeholder is the system's placeholder tone (label at 30%) as main's TextField draws it; Android keeps its secondary tone", () => {
+test("the Search Tabs placeholder is the system's placeholder tone (label at 30%) on both phones, as main's TextField draws it", () => {
   const root = deck();
   const placeholder = searchField(root).props.placeholderTextColor;
-  if (Platform.OS === "ios") expect(placeholder).toBe("rgba(60,60,67,0.3)");
-  else expect(placeholder).not.toBe("rgba(60,60,67,0.3)");
+  expect(placeholder).toBe("rgba(60,60,67,0.3)");
   unmount(root);
 });

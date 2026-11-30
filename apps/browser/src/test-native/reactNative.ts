@@ -171,7 +171,10 @@ function animate(value: AnimatedValue | AnimatedValueXY, toValue: number | { x: 
 
 type Readable = number | Pick<AnimatedValue, "__getValue">;
 const read = (node: Readable) => (typeof node === "number" ? node : node.__getValue());
-const combined = (get: () => number) => ({ __getValue: get });
+const combined = (get: () => number) => {
+  const node = { __getValue: get, interpolate: (config: { inputRange: number[]; outputRange: number[] }) => ({ config, source: node }) };
+  return node;
+};
 
 export const PanResponder = { create: () => ({ panHandlers: {} }) };
 
@@ -187,7 +190,14 @@ export const Animated = {
   multiply: (a: Readable, b: Readable) => combined(() => read(a) * read(b)),
 };
 
-export const findNodeHandle = () => null;
+const layoutAnimations: unknown[] = [];
+
+export const LayoutAnimation = {
+  Types: { spring: "spring", linear: "linear", easeInEaseOut: "easeInEaseOut", easeIn: "easeIn", easeOut: "easeOut", keyboard: "keyboard" },
+  configureNext: (config: unknown) => void layoutAnimations.push(config),
+};
+
+export const findNodeHandle = (node?: { _nativeTag?: number } | null) => node?._nativeTag ?? null;
 
 export const unstable_batchedUpdates = (update: () => void) => update();
 

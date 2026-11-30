@@ -2,18 +2,24 @@ import { useState } from "react";
 import { View } from "react-native";
 import { useTheme } from "../../ui/theme";
 import { useSettings, useTabLayout } from "../../../state/browser/hooks";
-import { chooseSidebarSide, chooseTabLayout, updateSettings } from "../../../state/settings/actions";
+import { chooseScrollToolbar, chooseSidebarSide, chooseTabLayout, updateSettings } from "../../../state/settings/actions";
+import { TabStripModeChoices } from "./TabStripModeChoices";
+import { useNewTabsBesideByGenius } from "../../../state/tabs/stripSignals";
 import { customNewTabUrl, type Settings } from "../../../state/settings/settings";
 import { Box, Button, Checkbox, DialogActions, DialogTitle, PopUp, Segmented, Sheet, space, Text, TextField, Toggle, type Option, type SegmentOption } from "../../ui";
 import { durationMinutes, durationParts, type DurationUnit } from "../../../lib/time";
 import { cleanUpChoices, CUSTOM_CLEAN_UP, DAILY_CLEAN_UP_MINUTES } from "../../../state/settings/cleanUpAfter";
 import { closeSettingsSheet, showSettingsSheet } from "../../../state/settings/sheet";
-import { Anchor, Group, Row, SectionHeader, SettingToggle } from "../Form";
-import type { SettingId } from "../settingsIndex";
+import { Anchor, FormField, Group, Row, SectionHeader, SettingToggle } from "../Form";
+import { setting, type SettingId } from "../settingsIndex";
+import { ScrollToolbarPreview } from "../ChoicePreviews";
 import { MiniWindow } from "../MiniWindow";
 import { PictureChoice } from "../PictureChoice";
 import { useSettingsColors } from "../useSettingsColors";
 import { keyText } from "../../../state/commands/keyText";
+import { useShortcutHint } from "../../../state/commands/commandShortcuts";
+import { noteSettingsPick } from "../../../state/telemetry/settingsPickerCounts";
+import { CommandKeyField, ShortcutConflict, useCommandConflicts } from "../ShortcutField";
 import { PLATFORM_TERMS } from "../../../lib/platformTerms";
 import type { SettingsPlace } from "../../../state/settings/settingsWindows";
 
@@ -92,6 +98,8 @@ export function TabsPane(_place: SettingsPlace) {
 function LayoutSection() {
   const top = useTabLayout() === "top";
   const sidebarSide = useSettings((s) => s.sidebarSide);
+  const autoHideKeys = useShortcutHint("toggleSidebar");
+  const autoHideConflicts = useCommandConflicts("toggleSidebar");
   return (
     <>
       <SectionHeader title="Layout" />
@@ -103,18 +111,42 @@ function LayoutSection() {
           </Box>
         </Anchor>
         <Group>
-          <SettingToggle
-            anchor="tabs.autoHideTabs"
-            description={`Tabs slide away until you point at the window's ${top ? "top edge" : "edge"}. ${keyText("⌘S")} toggles them in one window.`}
-          />
+          <SettingToggle anchor="tabs.autoHideTabs" description={autoHideConflicts.length ? <ShortcutConflict titles={autoHideConflicts} /> : autoHideDescription(top, autoHideKeys)}>
+            <CommandKeyField command="toggleSidebar" onChange={(change) => change !== "mouse" && noteSettingsPick("autoHideTabsKeys", change)} />
+          </SettingToggle>
           <Row anchor="tabs.sidebarSide">
             <Segmented options={SIDEBAR_SIDES} value={sidebarSide} onChange={chooseSidebarSide} />
           </Row>
-          <SettingToggle anchor="tabs.hideToolbarWhileScrolling" />
           <ButtonsRow top={top} />
         </Group>
+        {top ? <TabStripModeChoices /> : null}
+        <ScrollToolbarChoices />
       </Box>
     </>
+  );
+}
+
+const autoHideDescription = (top: boolean, keys: string | undefined) => `Tabs slide away until you point at the ${top ? "top edge" : "edge"}.${keys ? ` ${keys} toggles.` : ""}`;
+
+const SCROLL_TOOLBAR: { hides: boolean; title: string; caption: string }[] = [
+  { hides: false, title: "Keep the toolbar", caption: "Stays put while the page scrolls." },
+  { hides: true, title: "Shrink while scrolling", caption: "Shrinks to a strip as you scroll down." },
+];
+
+function ScrollToolbarChoices() {
+  const hides = useSettings((s) => s.hideToolbarWhileScrolling);
+  return (
+    <Anchor id="tabs.hideToolbarWhileScrolling" shape="card">
+      <FormField label={setting("tabs.hideToolbarWhileScrolling").title}>
+        <Box row gap="xl" accessibilityRole="radiogroup">
+          {SCROLL_TOOLBAR.map((c) => (
+            <PictureChoice key={c.title} title={c.title} caption={c.caption} selected={hides === c.hides} onPress={() => chooseScrollToolbar(c.hides)} size="l">
+              <ScrollToolbarPreview hides={c.hides} />
+            </PictureChoice>
+          ))}
+        </Box>
+      </FormField>
+    </Anchor>
   );
 }
 
@@ -153,10 +185,13 @@ function TabsAndTopAppsSection() {
             minWidth={150}
           />
         </Row>
+        <SettingToggle anchor="tabs.pinnedTabsReopenAtPinnedUrl" />
         <SettingToggle anchor="tabs.keepTopAppsRunning" />
         <SettingToggle anchor="tabs.closedTopAppTiles" />
         <SettingToggle anchor="tabs.balancedTopApps" />
         <SettingToggle anchor="tabs.topAppFolders" />
+        <SettingToggle anchor="tabs.tabReorderHaptics" />
+        <SettingToggle anchor="tabs.swipeBetweenTabs" />
         <SettingToggle anchor="tabs.showTabHoverMenu" />
         <SettingToggle anchor="tabs.showFullUrlInTabHoverMenu" />
         <SettingToggle anchor="tabs.autoPictureInPicture" />
@@ -170,8 +205,9 @@ function TabsAndTopAppsSection() {
 function NewTabsSection() {
   const newTabOpens = useSettings((s) => s.newTabOpens);
   const minimal = useSettings((s) => s.minimalismMode);
-  const newTabPosition = useSettings((s) => s.newTabPosition);
   const top = useTabLayout() === "top";
+  const besideByGenius = useNewTabsBesideByGenius(top);
+  const newTabPosition = useSettings((s) => (besideByGenius ? "nextToCurrent" : s.newTabPosition));
   const choosePosition = (position: Settings["newTabPosition"]) =>
     updateSettings(position === "nextToCurrent" ? { newTabPosition: position } : { newTabPosition: position, newTabButtonPosition: position });
   return (
@@ -182,9 +218,10 @@ function NewTabsSection() {
           <PopUp value={minimal ? "commandBar" : newTabOpens} disabled={minimal} options={NEW_TAB_OPENS} onChange={(v) => updateSettings({ newTabOpens: v })} minWidth={160} />
         </Row>
         <NewTabUrlRow anchor="tabs.newTabUrl" />
-        <Row anchor="tabs.newTabPosition">
+        <Row anchor="tabs.newTabPosition" description={besideByGenius ? "Genius opens new tabs next to the current one until you choose here." : undefined}>
           <PopUp value={newTabPosition} options={top ? NEW_TABS_ACROSS : NEW_TABS_DOWN} onChange={choosePosition} minWidth={190} />
         </Row>
+        <SettingToggle anchor="tabs.showTabMenuButton" />
         <SettingToggle anchor="tabs.appLinksFirst" />
         <SettingToggle anchor="tabs.shareTabsAcrossWindows" />
       </Group>
@@ -229,6 +266,8 @@ function LinksSection() {
               : `A link from ${PLATFORM_TERMS.linkSourceExamples} opens as a new tab in the ${APP} window you used last.`
           }
         />
+        <SettingToggle anchor="tabs.littleArdiaOpensNewTabLinks" />
+        <SettingToggle anchor="tabs.littleArdiaShortcutFromAnyApp" />
         <Row anchor="tabs.peekLinksToOtherSites">
           <PopUp value={peekOtherSites ? "peek" : "same"} options={OTHER_SITE_LINKS} onChange={(v) => updateSettings({ peekLinksToOtherSites: v === "peek" })} />
         </Row>

@@ -14,8 +14,18 @@ the folder takes the servers' place and devices pair by entering the recovery ph
 
 Code:
 - `packages/sync/ios/Core`: plain Swift, also built by `packages/sync/Package.swift`.
-  - `RecoveryPhrase.swift`: the phrase (BIP-39).
-  - `SyncCrypto.swift`: keys, the file format and names.
+  - `RecoveryPhrase.swift`: the phrase (BIP-39). Swift still splits the text into words exactly as it always has
+    (`CharacterSet.lowercaseLetters`), then hands the Rust core only those words, with any that can't be a list word
+    replaced by `x`, so trailing whitespace, letters Unicode tables disagree on and the core's 4 KB phrase cap never
+    change what restores; the unknown word shown is the user's own at the index the core reports.
+  - `SyncCrypto.swift`: `SyncKeys`, a thin wrapper over the Rust core's C ABI (`ArdiaCoreRS`): keys, the file format
+    and names. Passwords decode without dropping a second leading U+FEFF (the core drops the one Foundation did).
+    Every refusal throws, `scopeTag` included. Open failures are counted by code only while sharing is on, under the
+    consent period they happened in (`SyncKeys.consentEpoch`, set by `SyncModule` from `ArdiaEvents.consentEpoch`;
+    nothing sets it on the iPhone, so it never counts there).
+  - `Wordlist.swift`: the English list, kept for `test_sync.py`, `scripts/e2e.mjs` and the wordlist checks.
+  - `SealedLogins.swift`: this Mac's saved logins sealed for sync. A login that won't seal is listed as passwordless,
+    as Windows lists one whose password it can't read, so sync leaves its copy alone instead of reading a deletion.
   - `SyncVault.swift`: the folder, with file coordination and partial files.
   - `SyncKeyStore.swift`: Keychain.
   - `RecoveryKit.swift`: PDF, text sheet and QR code.
@@ -36,7 +46,7 @@ Code:
   - `sentTabsAdapter.ts` and `sentTabs.ts`: `send:` records, and opening the tabs sent to this Mac.
   - `openTabs.ts`, `openTabsApply.ts`, `openTabsLocal.ts`, `openTabCloses.ts` and `openTabRecords.ts`: a profile's
     regular tabs when it syncs all open tabs (`otab:`), and the closes that go out with them.
-- `apps/browser/src/components/settings/panes/Sync.tsx` and `SyncSheets.tsx`: Settings › Sync.
+- `apps/browser/src/components/settings/panes/SyncSection.tsx` and `SyncSheets.tsx`: Settings › General › Sync.
 
 ## Threat model
 
@@ -185,7 +195,73 @@ Each scope holds a replica: `key → { h: HLC, v: value | null, o: [device, seq]
   but gone locally is a local deletion. Remote changes are applied only over keys with no
   unpublished edits. Each adapter publishes and then applies, with no wait in between, so an
   edit made while files were being read wins and isn't overwritten (tested).
-- **Joining.** Local data is published before remote data is applied, so joining is a union: no
+- **Rebase when the session went back in time** (#1577). The base lives in `sync.json` and the data it
+  describes partly in `session.json` (pins, settings, profiles and their looks), so a session restored from
+  a backup, an older build's own session file or a fresh start leaves the base ahead of the store, and the
+  three-way rule would read every pin the session lacks as deleted here and delete it on every Mac. Both
+  files carry a mark (`syncMark` in the session, `sessionMark` in `sync.json`). It is a revision, not a
+  launch id. Before any write that makes sync's saved state reflect a change to a session-backed adapter (the outgoing
+  batch's journal entry, a journal part with the cycle's base, the sealed checkpoint), and before the one that records a
+  finished rebase, `sync.json` gets a new mark (`markBeforeDurable` in `syncFiles.ts`). That `sync.json` save is awaited
+  before the write starts; if it fails, the write fails too and the mark stays owed for the next one, so nothing lands
+  that the mark doesn't cover. The store takes the mark only once a `sync.json` save holding that exact mark has landed
+  (`docSaved` in `sessionMarks.ts`, #4759), so the session saved next carries it, and that save holds everything the
+  write reflects; a mark `sync.json` never saved never reaches the session, nor does one acknowledged after the setup changed
+  or moved to a newer mark. Starting over (turning sync on, Stop Syncing) saves `sync.json` first and waits for
+  it, then clears the sealed checkpoint (awaited) and the journal. Until that lands the start-over stays owed:
+  nothing else writes `sync.json`, and every journal, apply or checkpoint write tries it first and refuses to
+  write without it, so a `sync.json` that didn't save reopens with all its recorded data. A newer start-over
+  replaces an older one still waiting, and only the newer one's follow-up runs. Stop Syncing forgets the sync key
+  only once its start-over has landed, and turning sync on or joining waits for any Stop still saving. Turning
+  sync on or joining waits for its own save too, and if that fails it puts sync back off, forgets the new key
+  and says so. Each checkpoint names the device that sealed it (`device`), and a setup never loads another
+  device's checkpoint; a setup made since then (`deviceCheckpoints` in `sync.json`) takes no checkpoint without
+  a name either, so one left behind by a reset that stopped part-way can't leak into the next setup.
+  Telemetry: `sync_mark_saves_refused` and `sync_start_overs_refused`. Equal marks therefore always mean the session on disk covers the sync state on disk; a
+  crash anywhere in between leaves them apart. While quitting, `sync.json` still moves on but the store doesn't (the
+  session has saved for the quit), so a write that lands during the quit leaves the marks apart and the next launch
+  rebases. A backup or an older build's file from earlier in the same launch holds an older mark too. When the marks
+  differ at launch, every scope starts a rebase (`startRebase`) under a new recovery id, and `sync.json` maps each scope
+  that owes one to that id (`rebaseScopes`); a scope leaves the map only once its own saved state, holding rebase flags
+  with that id (`rebaseId`), is on disk, and flags left from an earlier recovery never count for a later one. The
+  launch leaves the marks apart: only the rebase's own progress, journalled after its repair reached the store, moves
+  them on again. So a crash before the repaired session is saved rebases again on the next launch; a rebase already
+  under way when the app stops carries on from its saved flags; and a scope that hadn't saved anything yet when another
+  scope's progress made the marks match still rebases, from the list. A `sync.json` from before
+  the marks existed that already holds a base rebases once on the first launch that reads it. While an adapter that reads the
+  session (`sessionBacked`: the pinned area, settings and the profile, theme, Top Apps and All Open Tabs
+  records) rebases, it publishes only keys no device has a record of, and no deletions; the cycle applies
+  every record it has, tombstones included, so the store takes the synced state back. The exception is a value
+  the adapter can show is newer than the record: a setting chosen here after the record was written (each explicit choice
+  keeps its time in `settingsMeta.chosenAt`, saved with the session, so the value and its time are always saved together
+  and every desktop window shares them) or a pin placement
+  still in `pinChoices`, including a tile turned into a row or back and a pinned group moved among the rows; those go
+  out instead (`keepLocal`), also when the value is the one in the base while a different synced value waits (only
+  while rebasing, so a skewed clock can't make an old choice win in a normal sync). On Linux and Windows the chosen
+  times reach the sync authority with the session the windows share, before its first cycle. A rebasing adapter publishes after the cycle's pull,
+  and while anything in the scope is still downloading or damaged it neither publishes nor applies anything (its keys wait for the next cycle), so a
+  record on its way can't be outrun by an older session value. An adapter told it's rebasing takes the synced
+  value even where it would otherwise keep a local one that differs from its base (a pinned group tab's home). The rebase ends for an adapter once it applied
+  without deferring and with nothing held back. The scope keeps the list of adapters that finished, so one that
+  isn't running yet (Settings turned off in What Syncs, pinned tabs off) still rebases on its first cycle when it
+  comes back. Bookmarks, history, passwords and extensions live in Chrome's own files and aren't affected; open
+  tabs already send only closes made here. A local edit to an existing record that has neither a stamp nor a
+  pending choice (for example a profile's colour changed in the moments before a crash) loses to the synced record
+  in a rebase (tested in `packages/sync/src/scope.test.ts`, `state/sync/syncDataLoss.test.mjs` and
+  `state/sync/settingEditsRebase.test.mjs`: an older session, a backup from the same launch, a rebase cut short, a
+  setting changed before a crash).
+- **Joining.** A scope set to wait for the other devices (`awaitRemote`: the app scope of a Mac
+  that connected with a recovery phrase, and each profile scope it paired) joins once it has read
+  a file from another device and nothing in it is still downloading or damaged, or a day after
+  that held it back, and in any case a day after the scope first waited (`awaitSince`), so a scope whose
+  only file from another device never downloads doesn't wait for good. That day is a fallback with a known risk: a
+  scope that joins by it without having read a file from another device starts publishing its own settings, profile
+  names, colours and switches, stamped now, so a file that was still downloading and arrives later loses to them where
+  both hold the same record. The alternative, waiting with no limit, would leave a Mac in "First sync in progress" for
+  good when a file never arrives (#1945; before, the first file from
+  another device was enough, so a Mac whose
+  iCloud Drive was still downloading published its own settings, colours and switches over the
+  ones still on their way). Local data is published before remote data is applied, so joining is a union: no
   local bookmark, visit or password is lost. Settings and profile names are the exception
   (`adoptRemoteOnJoin`): a joining Mac takes the synced values and doesn't publish its defaults
   until it has read another device's file (`awaitRemote`). Data that existed before sync was
@@ -260,7 +336,7 @@ separated on the next publish.
 
 ## What syncs
 
-Per profile: each synced profile is its own scope, with its own opt-in (Settings › Sync ›
+Per profile: each synced profile is its own scope, with its own opt-in (Settings › General › Sync ›
 Profiles).
 - On joining, Personal pairs with the synced default profile and other profiles pair by name.
   - Pairing waits until the folder shows what to pair with: the synced default profile's record, or other profiles'
@@ -268,10 +344,27 @@ Profiles).
     written its profiles yet, or while iCloud Drive was still downloading that file, used to pair with what it had
     read so far: Personal got an id of its own, received none of the other Mac's Personal data, and both Macs then
     offered the other's Personal as a new profile (#514). A day after joining it pairs with whatever it has, so a folder
-    whose other devices sync no profile doesn't keep it waiting. Until it pairs, no profile is offered to add. Known
-    residuals: once the default record is in, other profiles pair by name with what has arrived, even while a file
-    with a later profile is still downloading; and a Mac that paired early before this fix keeps its pairing, with two
-    default records left in the folder.
+    whose other devices sync no profile doesn't keep it waiting. Until it pairs, no profile is offered to add. Pairing
+    also waits while anything in the app scope is still downloading or damaged, even once the default record is in, so
+    a profile whose record is in a later file pairs by name instead of getting an id of its own and showing on the other
+    Mac as a second copy (#1945, tested in `state/sync/syncDataLoss.test.mjs`). A theme or preset picked on a profile
+    before it pairs is kept (`themesChosenWhileJoining`). Known residual: a Mac that paired early before these fixes
+    keeps its pairing, with two records left in the folder.
+- A profile missing from this Mac's session keeps its link (#1577): a build that reads an older or newer `session.json`
+  than the one sync last saw, or a session restored from a backup, can lack profiles `sync.json` still links. The link
+  stays, its scope is left alone, the profile is offered as Add to This Mac, and adding it gives it back its old id, so a
+  session that still has it lines up again. The scope starts over from what's synced, but keeps its sequence number,
+  outbox and journal, so the other devices take this Mac's next batch instead of reading it as one they already have,
+  and the records those queued batches hold are put back and applied, so a pin still waiting to be sent comes back too.
+  The new scope also owes a rebase (`rebaseScopes`, saved before its first journal entry), so if a crash leaves the old
+  scope's checkpoint on disk with only the new scope's later changes on top, the old base entries can't be read as pins
+  deleted here.
+  When the old id can't be reused (its data is still waiting to be deleted), the link moves to the new id. A link
+  retires only when the profile is deleted on this Mac (the store's `deleteProfile` tells the engine; on Linux and
+  Windows a window that isn't the sync authority forwards it as `retireProfile`, which the authority applies once the
+  deletion reaches its own store; a forward no authority answers is tried again every 15 s for 10 minutes, and a window
+  that has become the authority meanwhile retires the profile itself). Before, a missing profile was taken out of sync at once and came back under a new
+  sync id, a second copy on every Mac.
 - A synced profile this Mac lacks is offered as "Add to This Mac", with "Add All" when there are several.
 - Profiles that share another's data (Dia's "Share data with another profile") sync their tabs;
   the shared data syncs with the profile that owns it.
@@ -322,7 +415,7 @@ Profiles).
 
 ### All open tabs
 
-A profile can sync every open tab, not just its pinned ones, Arc-style: Settings › Sync › All Open Tabs, one switch per
+A profile can sync every open tab, not just its pinned ones, Arc-style: Settings › General › Sync › All Open Tabs, one switch per
 synced profile, or Settings › Profiles › the profile › Sync All Open Tabs. The switch is `Profile.syncTabs` and syncs as
 `ptab:`. Tab sync runs for a profile when it syncs on this Mac, its switch is on and What Syncs › Open Tabs is on here.
 It covers profiles that share another's data (tabs are each profile's own).
@@ -352,7 +445,18 @@ It covers profiles that share another's data (tabs are each profile's own).
   doubles. The check needs no memory of the window closing, so closing and reopening between two syncs works too. Quitting and relaunching with the
   session restored publishes nothing (tab ids survive a relaunch; tested).
 - **Pins.** A tab pinned on one Mac deletes its `otab:t:` record and goes out as `pin:t:` under the same key; the pin
-  adapter, which runs first, pins the other Mac's regular tab, so it isn't doubled. Unpinning gives it back.
+  adapter, which runs first, pins the other Mac's regular tab, so it isn't doubled. Unpinning gives it back. A pin's
+  page counts as looked at when the pin adapter writes it: `applyPinned` compares the profile's tabs and parked pins
+  before and after it applies, and hands every page it set (a pin another Mac brings back, a sleeping copy a `pin:t:`
+  record moved, and the copies the mirror moves with it) to `openTabsPinPageWrites`, which keeps them in the open-tabs
+  memory of that scope (weakly keyed by the scope, so a deleted scope takes them along). A loaded pin whose page the
+  record left alone gets nothing. Pages are taken only while the profile syncs all open tabs and no newer `otab:on`
+  says it went off, and every hand-over and extraction drops pages for keys no tab or parked pin holds and pages no copy
+  or parked pin still shows. On unpin, a copy whose page is the one looked at, or one the pin adapter set, keeps the
+  other Mac's newer record; any other page is a navigation made here and is sent. A pin this Mac hasn't seen as an open
+  tab or had a page set on by the pin adapter since launch has no page looked at, so it keeps the newer record unless
+  the record is gone. The remembered page of a key goes once no tab or parked pin has it and its record is
+  deleted or compacted away, also while the profile has no window (tested).
 - **Turning it off.** The Mac where the switch went off tombstones every `otab:` record of the profile and writes
   `otab:on` `{ on: false }` in the same batch (and keeps tombstoning stragglers while it stays off, `tabsRetire` on the
   profile's link; it stops as soon as a newer `otab:on` `{ on: true }` shows the switch went back on elsewhere, even
@@ -422,7 +526,7 @@ What Chrome Sync does for extensions, through our folder (`packages/sync/src/ext
   doesn't publish an extension it holds a record for until it has applied that record.
 - **Older Macs** (0.2.38, the 0.2.39 nightlies) keep `ext:` records in their replica and snapshots without
   applying them. A build whose engine lacks `ac_extensions_sync_*` publishes and applies nothing for extensions.
-- Settings › Sync › What Syncs › Extensions turns it off; a profile that shares another's data has its owner's
+- Settings › General › Sync › What Syncs › Extensions turns it off; a profile that shares another's data has its owner's
   extensions.
 
 ### Passwords
@@ -473,7 +577,7 @@ Saved passwords are Chrome's (its password manager).
 
 ## UX (from Dia's binary)
 
-Settings › Sync. Dia puts sync in Account › Sync, with the section icon
+Settings › General › Sync. Dia puts sync in Account › Sync, with the section icon
 `arrow.triangle.2.circlepath`.
 
 - **Off.** The row reads "Sync · Off", with **Turn On Sync** and **Enter Recovery Phrase…**. If
@@ -481,6 +585,10 @@ Settings › Sync. Dia puts sync in Account › Sync, with the section icon
   **Other Options** (Dia's menu: "Set Up Without Another Device", "Enter Recovery Phrase").
   Below is the sync folder, with Choose…. If iCloud Drive is off it says so, links to iCloud
   settings, and offers another folder; test instances never default to iCloud Drive.
+  On Linux there's no cloud drive to default to: until a folder is chosen, the button is **Turn On…**, which asks
+  where the folder goes and makes an `Ardia Sync` folder inside the one picked. Two picks are used as they are: a
+  folder already named `Ardia Sync`, and a folder that already holds sync data, which goes to **Enter Recovery
+  Phrase…** instead of starting a second chain (`docs/linux-port.md` › Sync).
 - **Turn On Sync** makes a phrase and shows **Save Your Recovery Kit**, with Dia's copy:
   - "Your Recovery Kit contains all you need to recover your data should you lose access to
     this device."
@@ -494,13 +602,47 @@ Settings › Sync. Dia puts sync in Account › Sync, with the section icon
     placeholder "Enter your 24-word recovery phrase", the "%d/%d words" counter, "too many
     words", and Connect / "Connecting…" / Cancel.
   - Once connected, the sheet says "This Mac Is Syncing" and lists the synced profiles this Mac lacks, each with Add
-    to This Mac, and Add All (Settings › Sync › Profiles offers the same). Until the profiles have paired it says
+    to This Mac, and Add All (Settings › General › Sync › Profiles offers the same). Until the profiles have paired it says
     "Looking for the profiles on your other devices…", with the files still downloading.
   - It also shows the folder the phrase is checked against, with Change….
 - **On.**
-  - The status line uses Dia's words: "starting up", "updating", "updated just now", "not
-    syncing · last synced %@" and "offline" (the folder isn't there: a drive is unplugged, or
-    iCloud Drive is off). Downloads still to come add "· waiting for N files to download".
+  - The status line uses Dia's words: "starting up", "updating", "updated just now" and "not
+    syncing · last synced %@", plus "Sync folder unavailable" when the folder itself isn't there (a drive is
+    unplugged, iCloud Drive is off, or the folder was deleted), with the reason under the row. Downloads still to come
+    add "· waiting for N files to download". A cycle that finds the folder or this phrase's data gone at any point,
+    at its start, on a write or on a read, reports that state and never "updated": a whole folder gone is "Sync
+    folder unavailable", this phrase's folder gone from a folder that is there is the waiting state below. A failed
+    write is placed by asking for the folder's state (the Mac's `ERR_SYNC_CHAIN_MISSING` and the Linux and Windows
+    engine's `ERR_SYNC_FOLDER` alike), Recreate's first upload included; when the folder and chain are already back
+    by then (a drive that reconnected), the cycle runs again at once instead of reporting anything, and only a second
+    such failure in a row counts as missing. Each outage is one record in `sync.json` (`chainOutage`: the folder, the
+    consent token it was first seen under, and whether it was counted), cleared only by a cycle that finds the chain
+    healthy. It is counted at most once, and only if that token is still the current one, so an outage first seen with
+    sharing off is never counted, and a relaunch neither loses nor repeats the count. The Mac's read reports a missing chain itself. Linux and Windows read a missing
+    chain as an empty folder, so an empty read of a scope whose files this computer knew checks the chain at once,
+    and an empty read of a scope with no known files has the cycle check the chain once before "updated".
+  - **Recreate Folder…** takes the place of Connect Another Device… only when the folder is missing ("Sync folder
+    unavailable"), never in the waiting state: a cloud folder can look empty, or hold only `.DS_Store`, while its files
+    are still downloading, and a new chain there would race the one arriving (`folderRecovery.ts`). After a confirm it
+    saves what this Mac owes the new folder to `sync.json` first (the scopes whose snapshot is owed, and a mark that a
+    whole cycle is owed), checks the folder again, stops if the app is quitting, and then calls
+    `createChainInNewFolder`. Recreate never deletes, replaces or merges into anything it didn't make in that call:
+    if anything is at the folder's path when it gets there, empty or holding only Finder files included, it refuses
+    and the waiting state shows. On the Mac the call builds the folder and this phrase's chain in a temporary folder on
+    the same volume and renames it into place with `RENAME_EXCL`, so the pair appears at once or not at all. Where
+    the volume can't do that rename (ExFAT and FAT32 answer `ENOTSUP`; SMB and AFP shares take the same path and
+    haven't been tried live), it makes the folder with an exclusive mkdir, opens it (`O_DIRECTORY | O_NOFOLLOW`), and
+    goes on only if the open folder is the one at the path and empty. It makes the chain inside it with `mkdirat` and
+    reports success only if the path still leads to that folder and that chain. Any mismatch, or a chain already there,
+    answers that a folder is there, uploads nothing and removes nothing. The one cleanup is an `rmdir` of the folder
+    it made when its chain couldn't be made, and only while that folder is still the one at the path and empty. A known limit
+    of these volumes: an empty folder put at the path between the mkdir and the open passes that check and gets the
+    chain, since macOS has no exclusive open for a folder and a plain rename replaces an empty one. A failed try leaves
+    nothing behind, so it never blocks the next. Linux and Windows serve the call in `hostSync.ts`: they refuse a
+    folder that is there and otherwise use the engine's `createChain`, which keeps a short window and can leave an
+    empty folder if its second mkdir fails, until their engines get the same call (#4638). Pairing stays off until a
+    whole cycle has completed against the new folder, so every owed snapshot and every write queued while the folder
+    was gone has landed.
   - **Connect Another Device…** shows the steps for the other Mac and a QR code of the phrase: the
     iPhone app scans it (Sync With Mac), or the iPhone's camera copies it to paste on another Mac with Universal
     Clipboard. It also has Show
@@ -508,30 +650,43 @@ Settings › Sync. Dia puts sync in Account › Sync, with the section icon
     server.
   - **Advanced…** has Save Recovery Kit…, Copy Recovery Code (Dia's ⌥ item, copied as
     `org.nspasteboard.ConcealedType`), Sync Now, Show Sync Folder in Finder and Stop Syncing….
+  - On Linux the Sync Folder row has **Move…** (and Advanced… has Move Sync Folder…): it copies this phrase's files to
+    the folder picked and syncs through it from then on, or just points at a folder that already holds them, and
+    never touches the old folder (`state/sync/folderMove.ts`, `docs/linux-port.md` › Sync).
   - Then Profiles (toggles, and Add to This Mac), All Open Tabs (a switch per synced profile: "Every open tab syncs, not
     just pinned ones. Closing a tab closes it on your other Macs too."), What Syncs (Bookmarks, History, Open Tabs,
     Pinned Tabs and Groups, Passwords, Extensions, Settings) and Devices (each with "last synced …").
-- **Stop Syncing This Device?** Dia's copy, plus "Everything on this Mac stays as it is", with
-  Save Recovery Kit / Cancel / Stop Syncing.
+- **Stop Syncing This Device?** Dia's copy, reworded so it also fits setting sync up afresh: "To sync with your
+  other devices again, you'll need one that is still syncing, or the recovery phrase from your Recovery Kit. You
+  can also set up sync from scratch in an empty folder. Everything on this Mac stays as it is.", with Save
+  Recovery Kit / Cancel / Stop Syncing.
   - Then **Delete Sync Data?**: "Would you also like to permanently delete your synced data
     from the sync folder? …", the checkbox "I understand this cannot be undone", and Keep Sync
     Data / Delete My Sync Data.
   - Stopping removes this Mac's tabs and name from the other devices and forgets the key. It
     keeps all local data.
   - Deleting removes this phrase's chain folder. The other Macs then show Dia's "This device is
-    out of sync. Sync may have been reset from another device." and stop, keeping their data.
+    out of sync. Sync may have been reset from another device.", followed by "or the sync folder hasn't
+    finished syncing" (a cloud drive that hasn't delivered the folder or evicted it looks the same), and
+    stall. They keep their data, their key, their setup and their unsent changes, write nothing to the
+    folder, and carry on from where they were if the chain comes back. A chain deleted while a cycle runs
+    is never recreated by its writes: only turning sync on creates the chain, a write into a missing one fails with
+    `ERR_SYNC_CHAIN_MISSING` (Mac and Linux vaults), and the cycle stalls the same way. The line ends with "To set
+    sync up again, choose Stop Syncing.": Stop Syncing is how a Mac lets go, for example to join a new chain
+    another Mac set up in the same folder (issue #302). The phone apps still reset here.
 - **Overflow menu.** One other device with open tabs shows "Your %@ Tabs" (the kind of Mac, from
   its name: "Your MacBook Pro Tabs"; "Your iPhone Tabs" for an iPhone). Several roll up into **Your Devices**
   (`macbook.and.iphone`), a submenu per device (`iphone` for a phone, `laptopcomputer` or `desktopcomputer` for a
   Mac). Each lists "Recent Tabs"; picking one opens it in a new tab. The fallback name is "Unknown Device".
 - **Send to <device>** in a tab's menu sends it (see Sent tabs); with several devices it's **Send to Device**, a
-  submenu. Settings › Sync › Devices shows each device with its symbol.
+  submenu. Settings › General › Sync › Devices shows each device with its symbol.
 
 ## Cycle
 
 The engine (`apps/browser/src/state/sync/engine.ts`) runs a cycle 15 s after the last one, 3 s after a
 bookmark, settings, profile or group edit, and on Sync Now. A cycle:
-1. Checks the chain folder: gone means reset elsewhere; the folder missing means offline.
+1. Checks the chain folder: gone means stalled until it's back (nothing read or written, nothing
+   forgotten); the folder missing means offline.
 2. Syncs the app scope and links profiles.
 3. Syncs each synced profile's scope, publishing, flushing, pulling, and then publishing and
    applying per adapter.
@@ -576,6 +731,21 @@ bookmark, settings, profile or group edit, and on Sync Now. A cycle:
     - `companion/companion.test.ts`: the iPhone's adapters and cycle.
   - `apps/phone/scripts/bundle-shared.mjs --check`: the iPhone's bundle of this code is up to date.
   - `scripts/legacy-migration-e2e.mjs`: the migration tool run end to end on a scratch install.
+- Rust core (`packages/core-rs`; the Mac app, the iPhone and Linux link it, Windows still has its own C++):
+  `packages/core-rs/scripts/build-xcframework.sh` builds `ArdiaCoreRS.xcframework` (Mac, iPhone, simulator; release,
+  `panic = abort`, RustCrypto) into `packages/sync/ios/Frameworks`, untracked. The `ArdiaSync` podspec runs it at
+  `pod install` and vendors it, `packages/sync/Package.swift` takes it as a `binaryTarget` (so `swift test`, `ArdiaKit`
+  and `PhoneSync` link it), the iPhone's Podfile runs it before Xcode resolves its packages, and `scripts/agent/build-app`,
+  `apps/phone/scripts/build-sim-app` and `release-ios` run it before building. It does nothing while its inputs'
+  hash is unchanged. CI installs the toolchain with `.github/actions/core-rs-xcframework`. `ardia-sync-core` is this format and the recovery
+  phrase once more, matching Swift byte for byte, behind `ardia-crypto` (RustCrypto under cargo, BoringSSL inside
+  Chromium's GN build: [linux-port.md](linux-port.md) › The Rust sync core in the engine build) and a C ABI in `ardia-ffi` (`include/ardia_core.h`; ownership, caps and error rules in
+  `packages/core-rs/ABI.md`). `cargo test` reproduces every byte in `sync-vectors`, opens the Swift and Kotlin
+  random-nonce sets, both `windows-interop` vaults and `sealed-0.2.32.b64`, and checks every platform's wordlist copy.
+  `tests/phrase-cases.json` and `tests/password-read-cases.json` freeze how each platform reads unusual phrases and
+  sealed passwords today (Rust follows Swift, including Foundation's lenient base64 and its dropped leading U+FEFF);
+  `tests/linux-sync/test_linux_sync.py` runs Linux's `ac_linux_sync_keys.cc`, linked to the core, against the same vectors and cases. The Rust workflow (`.github/workflows/rust.yml`) runs all of it on
+  macOS, Linux and Windows.
 - `pnpm --filter @ardia/browser test` runs `src/state/sync/adapters.test.mjs` (4 tests against the real
   store: delete versus add, concurrent moves that would make a cycle, parked pinned tabs, passwords
   both ways), `src/state/sync/send.test.mjs` (sent tabs: one addressed elsewhere is never touched; it opens once and
@@ -620,8 +790,8 @@ bookmark, settings, profile or group edit, and on Sync Now. A cycle:
   - A third Mac joins from the folder as it is (logs and a snapshot) and converges.
   - Turning sync off on B keeps its bookmarks, history, settings, pinned tabs and passwords, and
     removes its key. A drops B's device and tabs, and what B does while off stays on B.
-  - Delete My Sync Data on A empties the folder. C shows Dia's reset message and stops, and A and C
-    keep all their data.
+  - Delete My Sync Data on A empties the folder. C shows Dia's out of sync message and stalls with
+    its key and setup kept, and A and C keep all their data.
 
   The runs found and fixed:
   - Settings whose value is null bounced between Macs: a null record is a tombstone, so settings

@@ -46,7 +46,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { basename, join, resolve } from "node:path";
 import { X509Certificate, createHash, createSign, generateKeyPairSync } from "node:crypto";
 import { crc32, deflateSync, inflateSync } from "node:zlib";
-import { attach as attachInstance, launch as launchInstance, onScreenWindows as windowsOf, reporter, sleep } from "../../../scripts/lib/instance.mjs";
+import { attach as attachInstance, isAlive, launch as launchInstance, onScreenWindows as windowsOf, reporter, sleep } from "../../../scripts/lib/instance.mjs";
 import { instanceEntries } from "../../../scripts/lib/launchEnv.mjs";
 
 // MARK: What each check needs
@@ -63,12 +63,12 @@ const usesPageA = [
   "private-windows-create", "extension-private-window", "extension-installed-bubble", "popup-window", "popup-window-full-screen", "autofill-save-prompts",
   "settings-services", "download-navigation", "page-events", "page-background", "external-app-answer",
   "external-app-from-extension",
-  "notifications", "now-playing", "media-state", "auto-picture-in-picture", "auto-picture-in-picture-app-switch", "auto-picture-in-picture-other-window", "auto-picture-in-picture-paused", "media-plays-on-move", "picture-in-picture-opt-out", "pip-window", "pip-framing", "report-recording-pip", "report-recording-guard", "report-recording-webkit-media", "page-focus",
+  "notifications", "now-playing", "media-state", "auto-picture-in-picture", "auto-picture-in-picture-app-switch", "auto-picture-in-picture-closed-stays-closed", "auto-picture-in-picture-other-window", "auto-picture-in-picture-paused", "auto-picture-in-picture-covered-quick", "media-plays-on-move", "picture-in-picture-opt-out", "pip-window", "pip-framing", "report-recording-pip", "report-recording-guard", "report-recording-webkit-media", "page-focus",
   "fullscreen-tab-switch", "fullscreen-native", "fullscreen-system-title-bar", "fullscreen-transition-picture", "fullscreen-hidden-page", "fullscreen-split-sibling",
   "fullscreen-pip", "autofill-suggestions", "images", "extension-surfaces", "frozen", "discard",
   "permission-prompt", "popup-blocked", "move-tab-slow-mount", "move-last-tab-slow-mount",
   "move-tab-closed-while-parked", "move-tab-to-window", "title-bar-close", "last-used-profile",
-  "webkit-tab", "webkit-move-tab", "webkit-zoom", "webkit-now-playing", "webkit-scroll", "webkit-js-reload",
+  "webkit-tab", "webkit-hidden-tab-uncovers", "webkit-move-tab", "webkit-zoom", "webkit-now-playing", "webkit-scroll", "webkit-js-reload",
   "window-close-before-reveal", "window-close-during-exit", "window-close-while-full-screen-restore-waits",
   "webkit-clearing-keeps-zoom", "webkit-private-session-ends-mid-transfer", "webkit-now-playing-frames",
   "page-view-calls", "tab-close-then-load", "tab-close-before-create", "tab-load-before-attach", "tab-create-interrupted-by-move", "tab-close-while-lent",
@@ -142,7 +142,7 @@ const attaching = argv[0] === "--attach";
 if (attaching) argv.shift();
 const keep = flag("--keep") || attaching;
 const audioOutputOf = (browserPid) => {
-  const utilities = execFileSync("ps", ["-A", "-ww", "-o", "ppid=,command="], { encoding: "utf8" }).split("\n")
+  const utilities = execFileSync("ps", ["-A", "-ww", "-o", "ppid=,command="], { encoding: "utf8", maxBuffer: 1 << 26 }).split("\n")
     .filter((line) => line.trim().split(/\s+/)[0] === String(browserPid) && line.includes("--type=utility"));
   if (!utilities.length) return null;
   return utilities.some((line) => line.includes(" --disable-audio-output")) ? "fake" : "speakers";
@@ -496,7 +496,7 @@ function adopt(i) {
 }
 if (kept) adopt(kept);
 else await launch();
-const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const alive = () => isAlive(pid);
 setInterval(() => { if (!exited && !alive()) exited = { pid }; }, 300).unref();
 const appLog = { join: () => (existsSync(stdout) ? readFileSync(stdout, "utf8") : "") };
 
@@ -665,6 +665,36 @@ const openTab = async (url, title, background = false) => {
     await until("A shown", async () => (await state()).active === first.id);
   }
   return tab;
+};
+const captureWindow = (windowNumber, png) =>
+  execFileSync("/usr/bin/python3", ["-I", "-c", [
+    "import ctypes, ctypes.util, sys",
+    "cg = ctypes.cdll.LoadLibrary(ctypes.util.find_library('CoreGraphics'))",
+    "cf = ctypes.cdll.LoadLibrary(ctypes.util.find_library('CoreFoundation'))",
+    "io = ctypes.cdll.LoadLibrary('/System/Library/Frameworks/ImageIO.framework/ImageIO')",
+    "class R(ctypes.Structure): _fields_ = [(n, ctypes.c_double) for n in 'xywh']",
+    "cg.CGWindowListCreateImage.restype = ctypes.c_void_p",
+    "cg.CGWindowListCreateImage.argtypes = [R, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32]",
+    "image = cg.CGWindowListCreateImage(R(float('inf'), float('inf'), 0, 0), 8, int(sys.argv[1]), 1 | 8)",
+    "image or sys.exit('no image')",
+    "path = sys.argv[2].encode()",
+    "cf.CFURLCreateFromFileSystemRepresentation.restype = cf.CFStringCreateWithCString.restype = ctypes.c_void_p",
+    "cf.CFURLCreateFromFileSystemRepresentation.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_bool]",
+    "cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]",
+    "io.CGImageDestinationCreateWithURL.restype = ctypes.c_void_p",
+    "io.CGImageDestinationCreateWithURL.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]",
+    "io.CGImageDestinationAddImage.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]",
+    "io.CGImageDestinationFinalize.argtypes = [ctypes.c_void_p]",
+    "url = cf.CFURLCreateFromFileSystemRepresentation(None, path, len(path), False)",
+    "dest = io.CGImageDestinationCreateWithURL(url, cf.CFStringCreateWithCString(None, b'public.png', 0x08000100), 1, None)",
+    "io.CGImageDestinationAddImage(dest, image, None)",
+    "io.CGImageDestinationFinalize(dest) or sys.exit('not written')",
+  ].join("\n"), String(windowNumber), png], { timeout: 20000 });
+const pngPixel = (png, fx, fy) => {
+  const [w, h] = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", png], { encoding: "utf8" }).trim().split(",").map(Number);
+  const raw = execFileSync("ffmpeg", ["-loglevel", "error", "-i", png, "-f", "rawvideo", "-pix_fmt", "rgba", "-"], { maxBuffer: 1 << 28 });
+  const x = Math.round((w - 1) * fx), y = Math.round((h - 1) * fy);
+  return [...raw.subarray((y * w + x) * 4, (y * w + x) * 4 + 4)];
 };
 const closeTab = (id) => evalApp(`ac.store.getState().closeTab("${id}"); return true`);
 const shownAndMounted = async (id) => {
@@ -2820,6 +2850,41 @@ try {
     }
   });
 
+  await check("content-blocker-unload-cycles", async () => {
+    const pageIdleMs = 36000;
+    const profile = `blocker-unload-cycles-${Date.now() % 1000}`;
+    const unload = async () => {
+      let last = null;
+      try {
+        await until("the profile unloaded", async () => {
+          if (!(await engine("profiles.loaded")).profiles.includes(profile)) return true;
+          if (!last || last.status === "busy") last = await engine("profiles.unloadIdle", { profile });
+          if (last.status === "busy") await sleep(2000);
+          return null;
+        }, 60000);
+      } catch (error) {
+        throw new Error(`${error.message}; last unload: ${JSON.stringify(last)}`);
+      }
+      return last?.status ?? null;
+    };
+    const cycles = [];
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await engine("contentBlocker.hiddenElements", { profile });
+      await sleep(pageIdleMs);
+      cycles.push(await unload());
+      await engine("contentBlocker.setAllowed", { host: "unload-cycles.test", allowed: true });
+      await engine("contentBlocker.setAllowed", { host: "unload-cycles.test", allowed: false });
+    }
+    await engine("contentBlocker.hiddenElements", { profile });
+    await sleep(pageIdleMs);
+    cycles.push(await unload());
+    const afterUnload = await evalApp(`return ac.engine.call("contentBlocker.hiddenElements", ${JSON.stringify({ profile })}).then((r) => ({ ok: r }), (e) => ({ error: e.message }))`);
+    if (afterUnload.error) throw new Error(`the first blocker call after an unload failed: ${afterUnload.error}`);
+    const state = await engine("contentBlocker.state");
+    if (!state?.stats?.ready) throw new Error("the blocker isn't ready after the profile unloaded twice");
+    return { profile, cycles, afterUnload };
+  });
+
   await check("content-blocker-private", async () => {
     const origin = `http://adpage.test:${server.address().port}`;
     const out = [];
@@ -3644,6 +3709,35 @@ try {
     return results;
   });
 
+  await check("auto-picture-in-picture-covered-quick", async () => {
+    const n = await engine("tabs.devWindowNumber", { tabId: first.id });
+    const win = (action) => engine("windows.dev", { window: n, action });
+    const tab = await openTab(`${secureBase}/video?covered-quick&file`, "Video");
+    try {
+      await startVideo(tab.id, true);
+      await until("live.playingAudio", async () => (await live(tab.id))?.playingAudio === true, 8000);
+      await until("onNowPlaying with video", async () => lastEvent(tab.id, "nowPlaying", (p) => p.state?.hasVideo && p.state?.playbackState === "playing"), 5000);
+      await win("fakeOcclusion:visible");
+      await sleep(600);
+      const since = (await eventsOf(tab.id)).at(-1)?.t ?? 0;
+      const covered = Date.now();
+      await win("fakeOcclusion:occluded");
+      await sleep(800);
+      await win("fakeOcclusion:visible");
+      const popped = (await eventsOf(tab.id)).find((x) => x.name === "pictureInPicture" && x.t > since && x.payload.kind === "video" && x.payload.active);
+      if (!popped) throw new Error("a video whose window was covered for 800 ms didn't pop out");
+      await until("the PiP closed with the window back", async () => {
+        const e = await lastEvent(tab.id, "pictureInPicture");
+        return e && e.t > popped.t && !e.payload.active ? e : null;
+      }, 5000);
+      return { coveredMs: 800, poppedWithinMs: Date.now() - covered };
+    } finally {
+      await win("fakeOcclusion:off").catch(() => null);
+      await closeTab(tab.id);
+      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    }
+  });
+
   await check("auto-picture-in-picture-app-switch", async () => {
     const n = await engine("tabs.devWindowNumber", { tabId: first.id });
     const appActive = async (on) => {
@@ -3707,6 +3801,70 @@ try {
       await appActive(true);
       if (pausedPopped) throw new Error("a paused video popped out on leaving the app with its window covered");
       return { stayedVisibility, covered: covered.payload, away, uncovered: uncovered.payload, back: back.payload, atSwitch: atSwitch.payload };
+    } finally {
+      await appActive(true).catch(() => null);
+      for (const action of ["fakeWindowServer:hides", "fakeOcclusion:off"]) await win(action).catch(() => null);
+      await closeTab(tab.id);
+      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    }
+  });
+
+  await check("auto-picture-in-picture-closed-stays-closed", async () => {
+    const n = await engine("tabs.devWindowNumber", { tabId: first.id });
+    const win = (action) => engine("windows.dev", { window: n, action });
+    const appActive = async (on) => {
+      const r = await win(`fakeAppActive:${on ? 1 : 0}`);
+      if (r !== (on ? "1" : "0")) throw new Error(`fakeAppActive: ${JSON.stringify(r)}`);
+    };
+    const mark = async (tabId) => (await eventsOf(tabId)).at(-1)?.t ?? 0;
+    const since = async (tabId, name, from) => (await eventsOf(tabId)).filter((x) => x.name === name && x.t > from);
+    const opened = async (tabId, from) => (await since(tabId, "pictureInPicture", from)).filter((x) => x.payload.kind === "video" && x.payload.active);
+    const glimpse = async () => {
+      await win("fakeWindowServer:shows");
+      await win("fakeOcclusion:visible");
+      await sleep(1500);
+      await win("fakeWindowServer:hides");
+      await win("fakeOcclusion:occluded");
+      await sleep(2500);
+    };
+    const tab = await openTab(`${secureBase}/video?auto&file`, "Video");
+    try {
+      await win("fakeOcclusion:visible");
+      await win("fakeWindowServer:shows");
+      await startVideo(tab.id, true);
+      await until("live.playingAudio", async () => (await live(tab.id))?.playingAudio === true, 8000);
+      await until("onNowPlaying with video", async () => lastEvent(tab.id, "nowPlaying", (p) => p.state?.hasVideo && p.state?.playbackState === "playing"), 5000);
+      await sleep(300);
+      const leftAt = await mark(tab.id);
+      await appActive(false);
+      await win("fakeWindowServer:hides");
+      await win("fakeOcclusion:occluded");
+      await until("auto PiP once the window was out of sight", async () => (await opened(tab.id, leftAt))[0] ?? null, 8000);
+      await until("Chrome's PiP window, styled", async () => (await pipWindows())?.find((w) => w.video && w.styled) ?? null, 5000);
+      const closedAt = await mark(tab.id);
+      await engine("tabs.devPictureInPictureAction", { action: "close" });
+      const closed = await until("closed with Chrome's close button", async () => (await since(tab.id, "pictureInPicture", closedAt)).find((x) => !x.payload.active) ?? null, 8000);
+      if (closed.payload.closedBy !== "chrome") throw new Error(`not closed as the user does: ${JSON.stringify(closed.payload)}`);
+      if ((await live(tab.id))?.playingAudio !== true) throw new Error("closing the Picture in Picture window paused the video");
+      for (let round = 0; round < 2; round++) {
+        await glimpse();
+        const again = await opened(tab.id, closedAt);
+        if (again.length) throw new Error(`a glimpse of the window reopened the Picture in Picture closed while away (round ${round}): ${JSON.stringify(again.map((x) => x.payload))}`);
+      }
+      const kept = (await since(tab.id, "autoPictureInPictureKept", closedAt)).map((x) => x.payload.reason ?? (x.payload.appSwitch ? "appSwitch" : "onScreen"));
+      if (kept.join() !== "closedWhileAway") throw new Error(`autoPictureInPictureKept after the close: ${JSON.stringify(kept)}`);
+      await win("fakeOcclusion:visible");
+      await appActive(true);
+      await sleep(800);
+      if ((await opened(tab.id, closedAt)).length) throw new Error("coming back opened Picture in Picture");
+      const leftAgainAt = await mark(tab.id);
+      await appActive(false);
+      await win("fakeOcclusion:occluded");
+      const reopened = await until("auto PiP again once the person came back and left", async () => (await opened(tab.id, leftAgainAt))[0] ?? null, 8000);
+      await win("fakeOcclusion:visible");
+      await appActive(true);
+      await until("auto PiP ended on coming back", async () => (await lastEvent(tab.id, "pictureInPicture"))?.payload?.active === false || null, 8000);
+      return { closed: closed.payload, glimpses: 2, kept, reopened: reopened.payload };
     } finally {
       await appActive(true).catch(() => null);
       for (const action of ["fakeWindowServer:hides", "fakeOcclusion:off"]) await win(action).catch(() => null);
@@ -3903,13 +4061,14 @@ try {
         rmSync(button, { force: true });
         await open();
         if ((await appActive(false)) !== "0") throw new Error("no app-active seam");
-        const from = logLines().length;
+        const from = Math.max(0, logLines().length - 1);
         try {
           if ((await engine("tabs.devPictureInPictureAction", { action: name })) !== "started") throw new Error("no button self-test");
           const clicked = await until(`the ${name} click`, async () => (existsSync(button) ? JSON.parse(readFileSync(button, "utf8")) : null), 10000);
           await sleep(300);
           const raised = logLines().slice(from).filter((l) => /^\S+ \S+ \S+ (makeKey|orderFront)/.test(l) && !l.includes("NativeWidgetMacFramelessNSWindow"));
-          return { ...clicked, raised };
+          const forced = logLines().slice(from).filter((l) => l.includes("activateIgnoringOtherApps (skipped in a test instance)")).length;
+          return { ...clicked, raised, forced };
         } finally {
           await appActive(true);
         }
@@ -3925,8 +4084,9 @@ try {
       const requests = (await eventsOf(tab.id)).filter((x) => x.name === "activateRequest").length;
       const back = await clickButton("backToTab");
       const backRequests = (await eventsOf(tab.id)).filter((x) => x.name === "activateRequest").length - requests;
-      if (!back.closed || !back.preventsActivation || back.activations !== 1 || backRequests !== 1)
-        throw new Error(`Chrome's Back to Tab: ${JSON.stringify({ back, backRequests })}`);
+      const backRequest = await lastEvent(tab.id, "activateRequest");
+      if (!back.closed || !back.preventsActivation || back.activations !== 1 || backRequests !== 1 || back.forced !== 1 || backRequest?.payload?.reason !== "pictureInPicture" || backRequest.payload.fromOtherApp !== true)
+        throw new Error(`Chrome's Back to Tab: ${JSON.stringify({ back, backRequests, backRequest })}`);
       await sleep(500);
       const reducesMotion = (() => {
         try {
@@ -3947,12 +4107,14 @@ try {
           const w = await shown();
           const [x, y] = rect(w.frame);
           return Math.abs(x - spot[corner][0]) < 1 && Math.abs(y - spot[corner][1]) < 1 && w.cornerRadius === 9 ? w : null;
-        }, 5000);
+        }, 5000).catch(async (e) => {
+          throw new Error(`${e.message}; it is at ${(await shown())?.frame} after ${JSON.stringify(JSON.parse(await pipAct("throw")).lastSwipe)}`);
+        });
         await pipAct(`frame:{{${Math.round(vx + (vw - pw) / 2)}, ${Math.round(vy + (vh - ph) / 2)}}, {${pw}, ${ph}}}`);
         await sleep(400);
-        await pipAct("swipe:240,-160,8");
+        await pipAct("swipe:240,-160,8,momentum");
         await landed("bottomRight");
-        for (const [kind, gesture] of [["swipe", "swipe:-400,300,8"], ["drag", "drag:-400,300,6,8"]]) {
+        for (const [kind, gesture] of [["swipe", "swipe:-400,300,8,momentum"], ["drag", "drag:-400,300,6,8"]]) {
           await pipAct(gesture);
           await landed("topLeft");
           const info = await pipAct("throw");
@@ -3961,8 +4123,94 @@ try {
           if (flight.corner !== "topLeft" || !radii.length || radii.some((r) => r !== 6))
             throw new Error(`a ${kind} thrown out of a corner isn't 6 pt in flight: ${JSON.stringify({ corner: flight.corner, radii })}`);
           corners[kind] = { frames: radii.length, flightRadius: [Math.min(...radii), Math.max(...radii)] };
-          await pipAct("swipe:400,-300,8");
+          await pipAct("swipe:400,-300,8,momentum");
           await landed("bottomRight");
+        }
+        await pipAct("swipe:-300,200,10,pause");
+        await sleep(900);
+        const carefully = rect((await shown()).frame);
+        if (Math.abs(carefully[0] - (spot.bottomRight[0] - 300)) > 1 || Math.abs(carefully[1] - (spot.bottomRight[1] + 200)) > 1)
+          throw new Error(`a swipe whose fingers stop before they lift should leave the PiP exactly where it was let go, but it is at ${carefully}`);
+        await pipAct("swipe:300,-200,8,momentum");
+        await landed("bottomRight");
+        await pipAct(`frame:{{${vx + vw - Math.round(pw * 0.2)}, ${vy + 10}}, {${pw}, ${ph}}}`);
+        const rightEdgeOpen = await until("the right edge taking a tuck", async () => ((await shown())?.stashed ? true : null), 2500).catch(() => false);
+        if (rightEdgeOpen) await pipAct("unstash");
+        await sleep(900);
+        await pipAct(`frame:{{${spot.bottomRight[0]}, ${spot.bottomRight[1]}}, {${pw}, ${ph}}}`);
+        await sleep(900);
+        corners.rightEdgeOpen = rightEdgeOpen;
+        if (rightEdgeOpen) {
+          await pipAct("swipe:60,0,6,momentum");
+          await landed("bottomRight");
+          corners.gentleFlickAtEdge = JSON.parse(await pipAct("throw")).lastSwipe.how;
+          await pipAct("swipe:150,0,6,momentum");
+          await until("a hard flick at the edge tucking the PiP away", async () => ((await shown())?.stashed ? true : null), 5000);
+          corners.flickedAway = JSON.parse(await pipAct("throw")).lastSwipe.how;
+          if (corners.flickedAway !== "flickedAway") throw new Error(`a hard flick at the edge should tuck it away: ${corners.flickedAway}`);
+          await pipAct("unstash");
+          await sleep(900);
+          await pipAct("swipe:-300,200,10,pause");
+          await sleep(900);
+          await pipAct("swipe:300,-200,8,momentum");
+          await landed("bottomRight");
+          const untucked = async (what, test) => until(what, async () => {
+            const w = await shown();
+            return w && !w.stashed && test(rect(w.frame)[0]) ? rect(w.frame)[0] : null;
+          }, 5000);
+          const tuck = async () => {
+            await pipAct("stash");
+            await until("the PiP tucked at the right edge", async () => ((await shown())?.stashed ? true : null), 5000);
+            await sleep(500);
+          };
+          await tuck();
+          await pipAct("swipe:-20,0,4,pause");
+          await sleep(1200);
+          if (!(await shown())?.stashed) throw new Error("a 20 pt pull on a tucked PiP should leave it tucked");
+          await pipAct("swipe:-60,0,6,pause");
+          corners.shortPull = await untucked("a tucked PiP pulled out 60 pt, most of it still past the edge, back out at that edge", (x) => Math.abs(x - (vx + vw - pw - 16)) < 1);
+          await pipAct(`frame:{{${vx + vw - Math.round(pw * 0.6)}, ${vy + 10}}, {${pw}, ${ph}}}`);
+          await sleep(1200);
+          if ((await shown())?.stashed) throw new Error("a PiP with 40% of it past the edge should stay where it was put: only more than half tucks it away");
+          await pipAct(`frame:{{${vx + vw - Math.round(pw * 0.4)}, ${vy + 10}}, {${pw}, ${ph}}}`);
+          await until("a PiP with 60% of it past the edge tucking away", async () => ((await shown())?.stashed ? true : null), 5000);
+          await sleep(500);
+          await pipAct(`swipe:${-Math.round(pw * 0.7)},0,8`);
+          corners.pulledOut = await untucked("a PiP pulled a little out of the tuck back at the edge it was tucked on", (x) => Math.abs(x - (vx + vw - pw - 16)) < 1);
+          await tuck();
+          await pipAct(`swipe:${-Math.round(vw * 0.7)},0,12`);
+          corners.pulledPastHalf = await untucked("a PiP pulled past the middle of the screen leaving the side it was tucked on", (x) => x + pw / 2 < vx + vw / 2);
+          const edged = `{{${vx + vw - Math.round(pw * 0.7)}, ${vy + 100}}, {${pw}, ${ph}}}`;
+          await until("the PiP resting 30% past the right edge", async () => {
+            if ((await shown())?.frame === edged) return true;
+            await pipAct(`frame:${edged}`);
+            await sleep(600);
+            return null;
+          }, 8000);
+          await sleep(600);
+          await pipAct("drag:40,0,3,8,0");
+          await until("a click-drag flicked at the edge the PiP is already past tucking it away", async () => ((await shown())?.stashed ? true : null), 5000).catch(async (e) => {
+            throw new Error(`${e.message}; it is at ${(await shown())?.frame} after ${JSON.stringify(JSON.parse(await pipAct("throw")).lastRelease)}`);
+          });
+          corners.dragFlickedAway = JSON.parse(await pipAct("throw")).lastRelease.outcome;
+          if (corners.dragFlickedAway !== "flickTuck") throw new Error(`a click-drag flicked at the edge should tuck it away as a flick: ${corners.dragFlickedAway}`);
+          await pipAct("unstash");
+          corners.arrowOut = await untucked("a tucked PiP brought back by its arrow", (x) => Math.abs(x - (vx + vw - pw - 16)) < 1);
+          const flight = JSON.parse(await pipAct("throw")).lastThrow;
+          if (flight.corner !== "none" || flight.frames.length < 10) throw new Error(`a PiP brought back by its arrow should come out on the spring: ${JSON.stringify({ corner: flight.corner, frames: flight.frames.length })}`);
+          await pipAct(`frame:{{${vx - Math.round(pw * 0.8)}, ${vy + 10}}, {${pw}, ${ph}}}`);
+          corners.leftEdgeOpen = await until("the left edge taking a tuck", async () => ((await shown())?.stashed ? true : null), 2500).catch(() => false);
+          if (corners.leftEdgeOpen) {
+            await sleep(500);
+            await pipAct("swipe:60,0,6,pause");
+            const out = await until("a PiP tucked on the left pulled out 60 pt, back out at that edge", async () => {
+              const w = await shown();
+              return w && !w.stashed && Math.abs(rect(w.frame)[0] - (vx + 16)) < 1 ? rect(w.frame)[0] : null;
+            }, 5000);
+            corners.leftPull = out;
+          }
+          await pipAct(`frame:{{${spot.bottomRight[0]}, ${spot.bottomRight[1]}}, {${pw}, ${ph}}}`);
+          await sleep(900);
         }
       }
       return {
@@ -3971,7 +4219,7 @@ try {
         closeButton: closed.point,
         playing: [before.time.toFixed(1), after.time.toFixed(1)],
         close: { activations: closed.activations, raised: closed.raised.length },
-        backToTab: { activations: back.activations, activateRequests: backRequests },
+        backToTab: { activations: back.activations, activateRequests: backRequests, forced: back.forced, fromOtherApp: backRequest.payload.fromOtherApp },
       };
     } finally {
       await closeTab(tab.id);
@@ -3987,30 +4235,6 @@ try {
       await pipByHand(tab.id);
       const shown = await until("the styled PiP window", async () => (await pipWindows())?.find((w) => w.video && w.styled && w.visible) ?? null, 5000);
       const pipAct = (action) => engine("tabs.devPictureInPictureAction", { action });
-      const captureWindow = (windowNumber, png) =>
-        execFileSync("/usr/bin/python3", ["-I", "-c", [
-          "import ctypes, ctypes.util, sys",
-          "cg = ctypes.cdll.LoadLibrary(ctypes.util.find_library('CoreGraphics'))",
-          "cf = ctypes.cdll.LoadLibrary(ctypes.util.find_library('CoreFoundation'))",
-          "io = ctypes.cdll.LoadLibrary('/System/Library/Frameworks/ImageIO.framework/ImageIO')",
-          "class R(ctypes.Structure): _fields_ = [(n, ctypes.c_double) for n in 'xywh']",
-          "cg.CGWindowListCreateImage.restype = ctypes.c_void_p",
-          "cg.CGWindowListCreateImage.argtypes = [R, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32]",
-          "image = cg.CGWindowListCreateImage(R(float('inf'), float('inf'), 0, 0), 8, int(sys.argv[1]), 1 | 8)",
-          "image or sys.exit('no image')",
-          "path = sys.argv[2].encode()",
-          "cf.CFURLCreateFromFileSystemRepresentation.restype = cf.CFStringCreateWithCString.restype = ctypes.c_void_p",
-          "cf.CFURLCreateFromFileSystemRepresentation.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_bool]",
-          "cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]",
-          "io.CGImageDestinationCreateWithURL.restype = ctypes.c_void_p",
-          "io.CGImageDestinationCreateWithURL.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]",
-          "io.CGImageDestinationAddImage.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]",
-          "io.CGImageDestinationFinalize.argtypes = [ctypes.c_void_p]",
-          "url = cf.CFURLCreateFromFileSystemRepresentation(None, path, len(path), False)",
-          "dest = io.CGImageDestinationCreateWithURL(url, cf.CFStringCreateWithCString(None, b'public.png', 0x08000100), 1, None)",
-          "io.CGImageDestinationAddImage(dest, image, None)",
-          "io.CGImageDestinationFinalize(dest) or sys.exit('not written')",
-        ].join("\n"), String(windowNumber), png], { timeout: 20000 });
       const pixels = (png, scale) => {
         const [w, h] = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", png], { encoding: "utf8" }).trim().split(",").map(Number);
         const raw = execFileSync("ffmpeg", ["-loglevel", "error", "-i", png, "-f", "rawvideo", "-pix_fmt", "rgba", "-"], { maxBuffer: 1 << 28 });
@@ -4759,13 +4983,34 @@ try {
       }, 8000).catch(async (e) => { throw new Error(`${e.message}; window ${JSON.stringify(await fsWindow(tab.id))}`); });
       const rgb = (hex) => [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
       const near = (c, ref, tol) => c.every((v, i) => Math.abs(v - ref[i]) <= tol);
+      const dark = (c) => Math.max(...c) < 40;
+      const withoutBars = (cells) => {
+        let rows = [0, 1, 2, 3, 4, 5].map((y) => cells.slice(y * 8, y * 8 + 8));
+        while (rows.length > 1 && rows[0].every(dark)) rows = rows.slice(1);
+        while (rows.length > 1 && rows.at(-1).every(dark)) rows = rows.slice(0, -1);
+        while (rows[0].length > 1 && rows.every((row) => dark(row[0]))) rows = rows.map((row) => row.slice(1));
+        while (rows[0].length > 1 && rows.every((row) => dark(row.at(-1)))) rows = rows.map((row) => row.slice(0, -1));
+        return rows;
+      };
       const kind = (f) => {
         if (!f.grid) return "none";
         const cells = f.grid.map(rgb);
         if (f.uniform >= 0.97 && cells.every((c) => Math.max(...c) < 32)) return "bare";
-        if (cells.filter((c) => near(c, [220, 30, 30], 45)).length >= 44) return "full";
-        if (cells.slice(0, 8).some((c) => c[2] > c[0] + 30) && cells.some((c) => c[0] > c[1] + 80)) return "windowed";
+        const rows = withoutBars(cells), shown = rows.flat();
+        const redOrRedOnBar = (c) => near(c, [220, 30, 30], 45) || (c[0] > c[1] + 60 && c[1] < 45 && c[2] < 45);
+        if (shown.length >= 24 && shown.filter(redOrRedOnBar).length >= shown.length * 0.9) return "full";
+        if (rows[0].some((c) => c[2] > c[0] + 30) && shown.some((c) => c[0] > c[1] + 80)) return "windowed";
         return "other";
+      };
+      const measured = (frames, field) => {
+        const values = frames.map((f) => f[field]);
+        return values.every((v) => typeof v === "number" && Number.isFinite(v)) ? Math.max(0, ...values) : NaN;
+      };
+      const shape = (f) => (f.page && f.page[3] > 0 ? f.page[2] / f.page[3] : null);
+      const pageShapeChange = (all, list) => {
+        const before = all.slice(0, all.indexOf(list[0])).filter(shape).at(-1);
+        const from = before && shape(before);
+        return from ? Math.round(Math.max(0, ...list.filter(shape).map((f) => Math.abs(shape(f) / from - 1))) * 1000) / 1000 : 0;
       };
       const run = async (cover) => {
         await act(`pageCover:${cover ? 1 : 0}`);
@@ -4789,7 +5034,10 @@ try {
           const kinds = laid.map(kind);
           return { frames: kinds.length, relayout: r.frames.length - laid.length, bare: kinds.filter((k) => k === "bare").length,
             stale: kinds.filter((k) => k !== want && k !== "bare").length, uncovered: laid.filter((f) => !f.cover).length,
-            kinds: [...new Set(kinds)], bareAtMs: laid.filter((f, i) => kinds[i] === "bare").map((f) => f.t - r.frames[0].t) };
+            stretch: measured(r.frames, "stretch"), crop: measured(r.frames, "crop"),
+            pageShapeChange: pageShapeChange(frames, r.frames),
+            kinds: [...new Set(kinds)], bareAtMs: laid.filter((f, i) => kinds[i] === "bare").map((f) => f.t - r.frames[0].t),
+            staleFrames: laid.filter((f, i) => kinds[i] !== want && kinds[i] !== "bare").slice(0, 2).map((f) => ({ atMs: f.t - r.frames[0].t, grid: f.grid })) };
         };
         const keyAt = frames[0]?.t ?? 0;
         const timing = (r) => {
@@ -4804,7 +5052,7 @@ try {
       if (off.in.bare < off.in.frames * 0.9 || off.out.bare < off.out.frames * 0.9)
         throw new Error(`without the page's picture the probe didn't see the bare background: ${JSON.stringify(off)}`);
       for (const [dir, r] of Object.entries({ in: on.in, out: on.out }))
-        if (r.bare || r.stale || r.uncovered || r.frames < 10 || r.relayout > 1) throw new Error(`the way ${dir}: ${JSON.stringify(r)}; all ${JSON.stringify(on)}`);
+        if (r.bare || r.stale || r.uncovered || r.frames < 10 || r.relayout > 1 || !(r.stretch <= 0.005) || !(r.crop <= 0.005)) throw new Error(`the way ${dir}: ${JSON.stringify(r)}; all ${JSON.stringify(on)}`);
       const other = await openTab(`${base}/fs-layout?pane`, "FS layout");
       let split;
       try {
@@ -5665,6 +5913,49 @@ try {
       return { favicon: !!before.favicon, zoom, entries: entries?.length };
     } finally {
       await closeTab(id);
+      await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
+    }
+  });
+
+  await check("webkit-hidden-tab-uncovers", async () => {
+    const green = await openTab(`${base}/solid?c=00ff00&t=Green`, "Green");
+    let blue = null, red = null;
+    try {
+      blue = await webkitTab("/solid?c=0000ff&t=Blue", "Blue");
+      red = await webkitTab("/solid?c=ff0000&t=Red", "Red");
+      const windowNumber = await engine("tabs.devWindowNumber", { tabId: green.id });
+      const lit = (px, channel) => px[channel] >= 180 && px.slice(0, 3).every((v, i) => i === channel || v <= px[channel] * 0.6);
+      const shows = async (id, label, channel, expectedWebKitTabs) => {
+        await evalApp(`ac.actions.switchToTab(${q(id)}); return true`);
+        await until(`${label} shown`, async () => (await state()).active === id);
+        const png = join(scratch, `webkit-hidden-tab-uncovers-${label}.png`);
+        let seen = null;
+        await until(`${label} drawn in a capture`, async () => {
+          captureWindow(windowNumber, png);
+          seen = pngPixel(png, 0.7, 0.6);
+          return lit(seen, channel) || null;
+        }, 8000).catch(() => {
+          throw new Error(`${label} isn't on screen: the window shows ${JSON.stringify(seen)} where its page should be`);
+        });
+        let visibleWebKitTabs = -1;
+        await until(`${label} leaves ${expectedWebKitTabs} unhidden WebKitTab view(s)`, async () => {
+          const views = JSON.parse(await engine("windows.dev", { window: windowNumber, action: "tabviews" }));
+          visibleWebKitTabs = views.filter((v) => v.class.endsWith(".WebKitTab") || v.class === "WebKitTab").length;
+          return visibleWebKitTabs === expectedWebKitTabs;
+        }, 4000).catch(() => {
+          throw new Error(`${label} left ${visibleWebKitTabs} unhidden WebKitTab view(s), expected ${expectedWebKitTabs}`);
+        });
+        return seen;
+      };
+      const earlier = await shows(green.id, "the earlier Chromium tab", 1, 0);
+      const webkit = await shows(blue, "the earlier WebKit tab", 2, 1);
+      const later = await shows(red, "the later WebKit tab", 0, 1);
+      const back = await shows(green.id, "the Chromium tab again", 1, 0);
+      return { earlier, webkit, later, back };
+    } finally {
+      if (red) await closeTab(red);
+      if (blue) await closeTab(blue);
+      await closeTab(green.id);
       await evalApp(`ac.actions.switchToTab("${first.id}"); return true`);
     }
   });

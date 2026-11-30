@@ -1,5 +1,6 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 let seed = 42;
 const rand = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
@@ -18,7 +19,7 @@ const WORDS = [
 const words = (n) => Array.from({ length: n }, () => pick(WORDS)).join(" ");
 const title = (n) => words(n).replace(/^\w/, (c) => c.toUpperCase());
 
-export function buildSeed(origin, appVersion = "") {
+export function buildSeed(origin, appVersion = "", { tabsOrigin = origin, activeDelayMs = 0, tabs: tabCount = 200 } = {}) {
   const now = Date.now();
   const profiles = {
     default: { id: "default", name: "Personal", color: "plum", icon: null, createdAt: 0 },
@@ -32,7 +33,7 @@ export function buildSeed(origin, appVersion = "") {
       id: `t-${profileId}-${i}`,
       windowId,
       profileId,
-      url: `${origin}/p/${profileId}-${i}`,
+      url: `${tabsOrigin}/p/${profileId}-${i}`,
       title: title(3 + (i % 5)),
       favicon: null,
       pinned: false,
@@ -52,7 +53,7 @@ export function buildSeed(origin, appVersion = "") {
   const layoutProfile = (profileId, count, pinned, groupSizes) => {
     const ids = [];
     let i = 0;
-    for (; i < pinned; i++) ids.push(tab(profileId, i, { pinned: true, pinnedUrl: `${origin}/p/${profileId}-${i}` }).id);
+    for (; i < pinned; i++) ids.push(tab(profileId, i, { pinned: true, pinnedUrl: `${tabsOrigin}/p/${profileId}-${i}` }).id);
     for (const [g, size] of groupSizes.entries()) {
       const members = [];
       for (let k = 0; k < size; k++, i++) members.push(tab(profileId, i).id);
@@ -65,10 +66,15 @@ export function buildSeed(origin, appVersion = "") {
     for (; i < count; i++) ids.push(tab(profileId, i).id);
     return ids;
   };
-  const personal = layoutProfile("default", 158, 8, [5, 5]);
+  const personal = layoutProfile("default", Math.max(30, tabCount - 42), 8, [5, 5]);
   const work = layoutProfile("work", 42, 4, [4]);
   const active = { default: personal[20], work: work[10] };
-  for (const [p, id] of Object.entries(active)) tabs.find((t) => t.id === id).lastActiveAt = now - 1000 * (p === "default" ? 1 : 2);
+  for (const [p, id] of Object.entries(active)) {
+    const t = tabs.find((x) => x.id === id);
+    t.lastActiveAt = now - 1000 * (p === "default" ? 1 : 2);
+    const url = t.url.replace(tabsOrigin, origin);
+    t.url = activeDelayMs ? `${url}?d=${activeDelayMs}` : url;
+  }
 
   const session = {
     version: 2,
@@ -141,18 +147,19 @@ export function buildSeed(origin, appVersion = "") {
     "downloads.json": { version: 2, downloads: [] },
     "release-notes.json": { version: 1, lastVersion: appVersion, pending: null },
     "onboarding.json": { version: 1, completedAt: now },
+    "telemetry.json": { version: 2, crashCursor: now },
     "perf-probe": "",
   };
 }
 
-export function writeSeed(dir, origin, appVersion) {
+export function writeSeed(dir, origin, appVersion, options) {
   mkdirSync(dir, { recursive: true });
-  for (const [name, value] of Object.entries(buildSeed(origin, appVersion))) {
+  for (const [name, value] of Object.entries(buildSeed(origin, appVersion, options))) {
     writeFileSync(join(dir, name), typeof value === "string" ? value : JSON.stringify(value));
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [dir, origin = "http://127.0.0.1:47817", version = ""] = process.argv.slice(2);
   if (!dir) throw new Error("usage: node seed.mjs <data dir> [server origin] [app version]");
   writeSeed(dir, origin, version);

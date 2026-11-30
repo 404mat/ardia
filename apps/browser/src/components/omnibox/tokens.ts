@@ -1,4 +1,5 @@
 import { curve, duration } from "../ui/motion";
+import { PANEL_FIELD_LIFT } from "../../lib/platformChrome";
 import { capsule, concentric, font, perLook, radius, space } from "../ui/tokens";
 
 export const PANEL_TEXT_LEFT = 48;
@@ -20,7 +21,7 @@ export const BAR_TYPE = {
 export const BAR = {
   iconSlot: ICON_SLOT,
   leadingIcon: 15,
-  panelFieldLift: -3,
+  panelFieldLift: PANEL_FIELD_LIFT,
   panel: {
     height: 55,
     heroHeight: 60,
@@ -54,6 +55,7 @@ export const GO_BUTTON = {
   padX: space.xl,
   radius: capsule(32),
   hoverOpacity: 0.9,
+  pressedOpacity: 0.78,
   gap: space.s,
   glyph: 11,
   glyphBox: 14,
@@ -88,8 +90,6 @@ export const SUGGESTION = {
 
 export const SELECTED_SUGGESTION_ALPHA = { dark: 0.56, light: 0.3 } as const;
 
-export const GROW = { duration: 130, easing: curve.outExpo } as const;
-
 export const SCOPE_PULSE = {
   fill: { dark: 0.28, light: 0.2 },
   ring: { dark: 0.55, light: 0.45 },
@@ -114,6 +114,7 @@ export const SITE_BRAND_COLORS: Readonly<Record<string, string>> = {
   "duckduckgo.com": "#DE5833",
   "perplexity.ai": "#20808D",
   "chatgpt.com": "#10A37F",
+  "claude.ai": "#D97757",
   "ecosia.org": "#36ACB8",
   "search.brave.com": "#FB542B",
   "kagi.com": "#FFB319",

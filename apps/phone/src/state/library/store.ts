@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { downloads } from "../../platform/downloads";
+import { openTab } from "../browse/store";
 import { history } from "../history/store";
 import { settled } from "../pages/store";
 import { dismissSearch } from "../search/store";
@@ -8,9 +9,11 @@ import { readPreferences, writePreference } from "../store/browserDatabase";
 import { browserDatabase } from "../store/database";
 import { selectedProfile, syncData } from "../sync/store";
 import { belongsToSpace } from "../tabs/spaces";
-import { useTabs } from "../tabs/store";
+import { openNewTab, useTabs } from "../tabs/store";
 import { countUsage } from "../telemetry/telemetry";
+import { markFailuresSeen } from "../downloads/outcomes";
 import { forgettingHidden, hidingEntry, historyEntries, keepingHidden, type HiddenHistory, type HistoryEntry, type HistoryVisitInput } from "./historyTimeline";
+import { destinationWords } from "../../lib/sharedWords";
 
 export type DownloadedFile = Awaited<ReturnType<typeof downloads.files>>[number];
 
@@ -18,11 +21,12 @@ export type LibrarySection = "history" | "bookmarks" | "downloads";
 
 export const LIBRARY_SECTIONS: readonly LibrarySection[] = ["history", "bookmarks", "downloads"];
 
-export const LIBRARY_NAMES: Record<LibrarySection, string> = { history: "History", bookmarks: "Bookmarks", downloads: "Downloads" };
+export const LIBRARY_NAMES: Record<LibrarySection, string> = { history: destinationWords.history, bookmarks: destinationWords.bookmarks, downloads: destinationWords.downloads };
 
 export const LIBRARY_SYMBOLS: Record<LibrarySection, string> = { history: "clock", bookmarks: "book", downloads: "arrow.down.circle" };
 
 export const LIBRARY_SEARCH_PROMPTS: Record<LibrarySection, string | null> = { history: "Search History", bookmarks: "Search Bookmarks", downloads: null };
+export const LIBRARY_CLEAR_DATA = "clearData";
 
 export const HIDDEN_HISTORY_KEY = "library.hiddenHistory";
 
@@ -33,6 +37,7 @@ const HISTORY_SCAN = 20_000;
 type LibraryState = {
   open: boolean;
   section: LibrarySection;
+  alone: boolean;
   path: string[];
   history: HistoryEntry[];
   historyLoaded: boolean;
@@ -40,24 +45,44 @@ type LibraryState = {
   filesLoaded: boolean;
 };
 
-export const useLibrary = create<LibraryState>()(() => ({ open: false, section: "history", path: [], history: [], historyLoaded: false, files: [], filesLoaded: false }));
+export const useLibrary = create<LibraryState>()(() => ({ open: false, section: "history", alone: false, path: [], history: [], historyLoaded: false, files: [], filesLoaded: false }));
 
-export function openLibrary(section: LibrarySection) {
-  useLibrary.setState({ open: true, section, path: [] });
-  countUsage("library_opened");
+export function openLibrary(section: LibrarySection, { alone = false }: { alone?: boolean } = {}) {
+  useLibrary.setState({ open: true, section, alone, path: [] });
+  if (section === "downloads") markFailuresSeen();
+  if (!useTabs.getState().incognito) countUsage("library_opened");
+}
+
+const DECK_MENU_COUNTS = { history: "deck_menu_history_opened", bookmarks: "deck_menu_bookmarks_opened", downloads: "deck_menu_downloads_opened" } as const;
+
+export function openLibraryFromDeck(section: keyof typeof DECK_MENU_COUNTS) {
+  if (!useTabs.getState().incognito) countUsage(DECK_MENU_COUNTS[section]);
+  openLibrary(section);
 }
 
 export const closeLibrary = () => useLibrary.setState({ open: false });
 
+export function libraryBack(): boolean {
+  const { open, path } = useLibrary.getState();
+  if (!open) return false;
+  if (path.length) popLibraryPage();
+  else closeLibrary();
+  return true;
+}
+
 export function openFromLibrary(url: string, title: string) {
+  const incognito = useTabs.getState().incognito;
   closeLibrary();
   dismissSearch();
-  openRemote(url, title, null);
+  if (!incognito) openRemote(url, title, null);
+  else if (/^https?:\/\//i.test(url)) openTab(openNewTab({ url, title, origin: "link", isPrivate: true }).id);
 }
 
 export function showLibrarySection(section: LibrarySection) {
-  if (useLibrary.getState().section === section) return;
+  const { section: shown, alone } = useLibrary.getState();
+  if (shown === section || alone) return;
   useLibrary.setState({ section, path: [] });
+  if (section === "downloads") markFailuresSeen();
 }
 
 export const pushLibraryPage = (page: string) => useLibrary.setState((state) => ({ path: [...state.path, page] }));

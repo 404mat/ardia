@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useContext, useState } from "react";
 import { PlatformColor, View } from "react-native";
 import { Button, ConfirmationDialog, Form, HStack, LabeledContent, NavigationLink, Picker, RNHostView, Section, SwipeActions, Text, Toggle, VStack } from "@expo/ui/swift-ui";
 import { accessibilityElement, accessibilityHint, font, foregroundStyle, frame, navigationBarTitleDisplayMode, navigationTitle, pickerStyle, tag, tint } from "@expo/ui/swift-ui/modifiers";
+import { bottomBarCollapses } from "../../lib/barCollapse";
 import { permissionSummary, PERMISSION_NAMES, sortedPermissions } from "../../lib/sitePermissionNames";
 import { setBlockingCategory, setCollapsesBottomBar, setDefaultNightShade, setSwipeNavigation, useBlocking, useEngines } from "../../state/settings/actions";
 import { usePreferences } from "../../state/settings/hooks";
@@ -9,52 +10,55 @@ import { settingsRouteKey } from "../../state/settings/nav";
 import { formatNumber } from "../../state/settings/settingsRules";
 import { refreshSitePermissions, revokeSiteAccess, useSitePermissions } from "../../state/settings/sitePermissions";
 import type { SitePermissionGrant } from "../../platform/pages";
-import { contentMargins, Favicon, modifierList, settingsChrome, settingsLayout, settingsSwitchStyle } from "../ui";
-import { ExpoRowLabel } from "./ExpoRowLabel";
+import { contentMargins, Favicon, modifierList, neverBounces, settingsChrome, settingsLayout, settingsSwitchStyle, useDesign } from "../ui";
+import { ExpoRowText } from "./ExpoRowLabel";
 import { NIGHT_SHADE, SWIPE_NAVIGATION } from "./SitePages";
+import { SettingsPageOpenedContext, useWhenOpened } from "./settingsOpened";
 
 const SECONDARY = { type: "hierarchical", style: "secondary" } as const;
 const FILL = Number.MAX_SAFE_INTEGER;
 
 export function ExpoSiteSettingsPage() {
+  const opened = useContext(SettingsPageOpenedContext);
+  const design = useDesign();
   const state = useBlocking((s) => s.state);
   const nightShade = useEngines((s) => s.nightShade);
   const swipe = usePreferences((p) => p.swipeNavigation);
-  const collapses = usePreferences((p) => p.collapsesBottomBar);
+  const collapses = bottomBarCollapses(design, usePreferences((p) => p.collapsesBottomBar));
   const enabledLists = state?.lists.filter((list) => list.isEnabled).length ?? 0;
   const trusted = state?.exemptHosts.length ?? 0;
   return (
-    <Form modifiers={modifierList(navigationTitle("Site Settings"), navigationBarTitleDisplayMode("inline"), tint(PlatformColor("systemBlue")), settingsChrome(), contentMargins({ edges: "top", length: settingsLayout.expoListTop }))}>
-      <Section>
+    <Form modifiers={modifierList(navigationTitle("Site settings"), navigationBarTitleDisplayMode("inline"), tint(PlatformColor("systemBlue")), settingsChrome(), neverBounces(), contentMargins({ edges: "top", length: settingsLayout.expoListTop }))}>
+      <Section title="Content blocking">
         <Toggle isOn={state?.blocksAds ?? true} onIsOnChange={(on) => setBlockingCategory("ads", on)} modifiers={modifierList(settingsSwitchStyle())}>
-          <ExpoRowLabel title="Block Ads" systemImage="hand.raised.fill" tint="ads" />
+          <ExpoRowText title="Block ads" />
         </Toggle>
         <Toggle isOn={state?.blocksTrackers ?? true} onIsOnChange={(on) => setBlockingCategory("trackers", on)} modifiers={modifierList(settingsSwitchStyle())}>
-          <ExpoRowLabel title="Block Trackers" systemImage="eyeglasses" tint="trackers" />
+          <ExpoRowText title="Block trackers" />
         </Toggle>
         <Toggle isOn={state?.hidesCookieBanners ?? true} onIsOnChange={(on) => setBlockingCategory("cookieBanners", on)} modifiers={modifierList(settingsSwitchStyle())}>
-          <ExpoRowLabel title="Block Cookie Banners" systemImage="list.bullet.rectangle.portrait.fill" tint="cookies" />
+          <ExpoRowText title="Block cookie banners" />
         </Toggle>
         <NavigationLink value={settingsRouteKey({ page: "filterLists" })}>
-          <LabeledContent label={<ExpoRowLabel title="Filter Lists" systemImage="line.3.horizontal.decrease" tint="neutral" />}>
+          <LabeledContent label={<ExpoRowText title="Filter lists" />}>
             <Text>{formatNumber(enabledLists)}</Text>
           </LabeledContent>
         </NavigationLink>
         <NavigationLink value={settingsRouteKey({ page: "trustedSites" })}>
-          <LabeledContent label={<ExpoRowLabel title="Trusted Sites" systemImage="checkmark.shield.fill" tint="green" />}>
+          <LabeledContent label={<ExpoRowText title="Trusted sites" />}>
             <Text>{trusted ? formatNumber(trusted) : "None"}</Text>
           </LabeledContent>
         </NavigationLink>
       </Section>
-      <Section footer={<Text>Change one site from its page menu.</Text>}>
-        <Picker label={<ExpoRowLabel title="Night Shade" systemImage="moon.fill" tint="nightShade" />} selection={nightShade} onSelectionChange={setDefaultNightShade} modifiers={[pickerStyle("menu"), tint("secondary")]}>
+      <Section title="Browsing">
+        <Picker label={<ExpoRowText title="Night Shade" />} selection={nightShade} onSelectionChange={setDefaultNightShade} modifiers={[pickerStyle("menu"), tint("secondary")]}>
           {NIGHT_SHADE.map((option) => (
             <Text key={option.id} modifiers={[tag(option.id)]}>
               {option.title}
             </Text>
           ))}
         </Picker>
-        <Picker label={<ExpoRowLabel title="Swipe to Navigate" systemImage="hand.draw.fill" tint="swipe" />} selection={swipe} onSelectionChange={setSwipeNavigation} modifiers={[pickerStyle("menu"), tint("secondary")]}>
+        <Picker label={<ExpoRowText title="Swipe to navigate" />} selection={swipe} onSelectionChange={setSwipeNavigation} modifiers={[pickerStyle("menu"), tint("secondary")]}>
           {SWIPE_NAVIGATION.map((option) => (
             <Text key={option.id} modifiers={[tag(option.id)]}>
               {option.title}
@@ -62,10 +66,10 @@ export function ExpoSiteSettingsPage() {
           ))}
         </Picker>
         <Toggle isOn={collapses} onIsOnChange={setCollapsesBottomBar} modifiers={modifierList(settingsSwitchStyle())}>
-          <ExpoRowLabel title="Collapse Bottom Bar" systemImage="platter.filled.bottom.and.arrow.down.iphone" tint="bottomBar" />
+          <ExpoRowText title="Collapse bottom bar" />
         </Toggle>
       </Section>
-      <AllowedSites />
+      {opened ? <AllowedSites /> : null}
     </Form>
   );
 }
@@ -73,13 +77,15 @@ export function ExpoSiteSettingsPage() {
 function AllowedSites() {
   const listed = useSitePermissions((s) => s.listed);
   const grants = useSitePermissions((s) => s.grants);
-  useEffect(() => {
+  useWhenOpened(() => {
     void refreshSitePermissions();
-  }, []);
-  if (!listed) return null;
+  });
+  if (!listed || !grants.length) return null;
   return (
-    <Section title="Camera, Microphone and Location" footer={<Text>Sites you allowed keep access on this iPhone until you revoke it. Private tabs always ask.</Text>}>
-      {grants.length ? grants.map((grant) => <AllowedSite key={grant.origin} grant={grant} />) : <Text modifiers={[foregroundStyle(SECONDARY)]}>None</Text>}
+    <Section title="Permissions">
+      {grants.map((grant) => (
+        <AllowedSite key={grant.origin} grant={grant} />
+      ))}
     </Section>
   );
 }

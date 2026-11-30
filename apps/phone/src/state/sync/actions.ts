@@ -3,11 +3,13 @@ import { haptics } from "../app/haptics";
 import { isDemoSession } from "../app/launchFlags";
 import { sync, type ConnectResult, type PhraseCheck, type SyncedDevice } from "../../platform/sync";
 import { choiceAfterMatchToggle, type ProfileLook } from "../../lib/profileLook";
+import { actionWords } from "../../lib/sharedWords";
 import { pasteText } from "../../platform/system";
 import { openTab, showDeck, useBrowse } from "../browse/store";
 import { history } from "../history/store";
 import { useOnboarding } from "../onboarding/store";
 import { settled } from "../pages/store";
+import { webHost } from "../../lib/url";
 import { applySearchEngine, feedSources } from "../search/store";
 import type { ColorChoice } from "../settings/preferences";
 import { setPreference } from "../settings/store";
@@ -20,17 +22,19 @@ import { findTab } from "../tabs/tabsState";
 import { moveTargets } from "../tabs/spaces";
 import { showToast, TOAST_LONG_DURATION_MS } from "../toasts/store";
 import { isPinnedOnMac, pinsOnTheirWay } from "./spaces";
-import { noteLocalChange, notePinSent, selectedProfile, selectedProfileId, startSyncSources, syncData, useSync } from "./store";
+import { noteLocalChange, notePinSent, pickSpace, selectedProfile, selectedProfileId, startSyncSources, syncData, useSync } from "./store";
 import { copy } from "../../lib/platformCopy";
 import { countUsage, usageCountingWindow } from "../telemetry/telemetry";
 import {
   CONNECTED_TOAST,
+  COULD_NOT_SEND_DETAIL,
   couldNotSendToast,
   pinAnnouncement,
   type PinOutcome,
   receivedSender,
   receivedToast,
   sendReceivers,
+  sentDetail,
   sentToast,
   SYNC_TO_PIN_TOAST,
 } from "./syncRules";
@@ -48,9 +52,12 @@ function announce(opened: BrowserTab[]) {
   }
   const ids = opened.map((tab) => tab.id);
   const sender = receivedSender(opened.map((tab) => tab.receivedFromDevice));
-  showToast(receivedToast(sender, ids.length), /iphone|android/i.test(sender) ? "iphone" : "laptop", TOAST_LONG_DURATION_MS, () => {
-    if (ids.length === 1 && findTab(currentTabs(), ids[0]!)) openTab(ids[0]!);
-    else void showDeck();
+  showToast(receivedToast(sender, ids.length), /iphone|android/i.test(sender) ? "iphone" : "laptop", TOAST_LONG_DURATION_MS, {
+    label: ids.length === 1 ? actionWords.open : actionWords.showTabs,
+    run: () => {
+      if (ids.length === 1 && findTab(currentTabs(), ids[0]!)) openTab(ids[0]!);
+      else void showDeck();
+    },
   });
   quietly(() => sync.clearIncoming());
 }
@@ -167,12 +174,12 @@ export const syncNow = () => settled(() => sync.syncNow(), undefined);
 
 export const setDeviceName = (name: string) => quietly(() => sync.setDeviceName(name));
 
-export function selectProfile(profileSyncId: string) {
-  quietly(() => sync.selectProfile(profileSyncId));
-}
+export const selectProfile = (profileSyncId: string) => pickSpace(profileSyncId);
 
 export function matchMyMac(on: boolean, look: ProfileLook) {
-  setPreference("colorChoice", choiceAfterMatchToggle(on, look, "plum") as ColorChoice | null);
+  const choice = choiceAfterMatchToggle(on, look, "plum") as ColorChoice | null;
+  if (choice === "custom" && look.custom) setPreference("customTheme", look.custom.theme);
+  setPreference("colorChoice", choice);
 }
 
 export function sendTargetsFor(tab: BrowserTab | null): SyncedDevice[] {
@@ -187,7 +194,8 @@ export async function sendTab(tab: BrowserTab, device: SyncedDevice) {
   const countUsage = usageCountingWindow();
   const sent = await settled(() => sync.send({ url: tab.url, title: tab.title, deviceId: device.id, profileSyncId: tab.profileSyncId, fromPrivateTab: tab.isPrivate }), false);
   if (sent && !tab.isPrivate) countUsage("tabs_sent");
-  showToast(sent ? sentToast(device.name) : couldNotSendToast(device.name), sent ? "sent" : "warning");
+  if (sent) showToast({ title: sentToast(device.name), detail: sentDetail(webHost(tab.url), tab.isPrivate), icon: "sent" });
+  else showToast({ title: couldNotSendToast(device.name), detail: COULD_NOT_SEND_DETAIL, icon: "warning" });
 }
 
 export const isTabPinned = (tab: BrowserTab | null) => Boolean(tab && syncData().status.isEnabled && isPinnedOnMac(selectedProfile(), tab.url, pinsOnTheirWay(syncData().view, syncData().pinsOnTheirWay)));
@@ -195,7 +203,7 @@ export const isTabPinned = (tab: BrowserTab | null) => Boolean(tab && syncData()
 export async function pinToMac(tab: BrowserTab, onSetup: () => void, showInTitle: ((text: string) => void) | null = null) {
   if (tab.isPrivate || !isSyncableUrl(tab.url)) return;
   if (!syncData().status.isEnabled) {
-    showToast(SYNC_TO_PIN_TOAST, "laptop", undefined, onSetup);
+    showToast(SYNC_TO_PIN_TOAST, "laptop", undefined, { label: actionWords.setUp, run: onSetup });
     return;
   }
   const announce = (outcome: PinOutcome) => {
@@ -219,8 +227,10 @@ export async function pinToMac(tab: BrowserTab, onSetup: () => void, showInTitle
   announce(pinned ? "pinned" : "failed");
 }
 
+export const opensRemotely = (url: string) => /^https?:\/\//i.test(url);
+
 export function openRemote(url: string, title: string, profileSyncId: string | null, pinnedKey: string | null = null) {
-  if (!/^https?:\/\//i.test(url)) return;
+  if (!opensRemotely(url)) return;
   useBrowse.setState({ sheet: null });
   setIncognito(false);
   if (profileSyncId && syncData().status.isEnabled && profileSyncId !== selectedProfileId()) selectProfile(profileSyncId);

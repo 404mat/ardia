@@ -20,7 +20,7 @@ export type { AppEvent, OpenURLSource };
 
 export { replyToTerminate } from "./windows";
 
-export { WIDEVINE_COMPONENT_ID } from "@ardia/ardiacore";
+export { WIDEVINE_COMPONENT_ID, type EngineComponent } from "@ardia/ardiacore";
 
 export const engineInfo = () => call("engine.info");
 export const listComponents = () => call("engine.components");
@@ -43,6 +43,7 @@ export const openExternalURL = (url: string) => App.openExternalURL(url);
 export const appIcons = (size = 64) => App.appIcons(size);
 export const currentAppIcon = () => App.appIcon();
 export const setAppIcon = (id: string) => App.setAppIcon(id);
+export const appIconOnBundle = () => App.appIconOnBundle();
 export const isInDock = () => App.isInDock();
 export const nativeInterfaceScale = () => App.interfaceScale();
 export const nativeInterfaceScaleRange = () => App.interfaceScaleRange();

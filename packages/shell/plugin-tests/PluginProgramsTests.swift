@@ -11,7 +11,7 @@ final class PluginProgramsTests: XCTestCase {
     let made = FileManager.default.temporaryDirectory.appendingPathComponent("plugin-programs-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
     root = PluginSandbox.resolved(made.path)!
-    places = ProgramPlaces(store: "\(root)/Programs", binDir: "\(root)/bin", legacy: "\(root)/OldCLI")
+    places = ProgramPlaces(store: "\(root)/Programs", binDir: "\(root)/bin")
   }
 
   override func tearDownWithError() throws {
@@ -27,12 +27,14 @@ final class PluginProgramsTests: XCTestCase {
     return folder
   }
 
+  var oldHome: LegacyInstall { LegacyInstall(owner: "greeter", program: "hello-tool", base: root, relative: "OldCLI", current: "current") }
+
   func install(_ folder: String, plugin: String = "greeter", version: String, adopt: Bool = false) throws -> ProgramsLinked {
     let opened = try XCTUnwrap(PluginFiles.openFolder(folder))
     defer { opened.close() }
     guard case .text(let text) = PluginFiles.readManifest(in: opened) else { throw XCTSkip("no manifest") }
     let approved = PluginFiles.approvalHash(text: text, folderId: opened.id)
-    return try PluginPrograms.install(plugin: plugin, from: opened, approved: approved, version: version, programs: [tool], places: places, adopt: adopt).get()
+    return try PluginPrograms.install(plugin: plugin, from: opened, approved: approved, version: version, programs: [tool], places: places, adoption: adopt ? oldHome : nil).get()
   }
 
   func run(_ path: String) -> String {
@@ -73,7 +75,7 @@ final class PluginProgramsTests: XCTestCase {
     guard case .text(let text) = PluginFiles.readManifest(in: opened) else { return XCTFail("no manifest") }
     let approved = PluginFiles.approvalHash(text: text, folderId: opened.id)
     for store in ["a", "b"] {
-      let elsewhere = ProgramPlaces(store: "\(root)/\(store)", binDir: "\(root)/bin-\(store)", legacy: nil)
+      let elsewhere = ProgramPlaces(store: "\(root)/\(store)", binDir: "\(root)/bin-\(store)")
       XCTAssertEqual(try PluginPrograms.install(plugin: "greeter", from: opened, approved: approved, version: "1.0.0", programs: [tool], places: elsewhere).get().linked, ["hello-tool"], store)
     }
   }
@@ -142,14 +144,264 @@ final class PluginProgramsTests: XCTestCase {
     let refused = try install(folder, version: "1.0.0")
     XCTAssertEqual(refused.linked, [])
     XCTAssertNotNil(refused.refused["hello-tool"])
+    XCTAssertEqual(refused.causes["hello-tool"], "taken")
     XCTAssertEqual(try String(contentsOfFile: binPath, encoding: .utf8), "mine")
     unlink(binPath)
     XCTAssertEqual(symlink("/opt/elsewhere/hello-tool", binPath), 0)
     XCTAssertEqual(try install(folder, version: "1.0.0").linked, [])
     unlink(binPath)
     XCTAssertEqual(symlink("\(root)/OldCLI/current/bin/hello-tool", binPath), 0)
+    XCTAssertEqual(try install(folder, version: "1.0.0").linked, [], "a dead old-home link is only taken by the plugin that adopts that home")
+    XCTAssertEqual(try install(folder, version: "1.0.0", adopt: true).linked, ["hello-tool"], "the old installer's exact launcher link with no old home behind it is a dead Ardia link, so it's replaced")
+    XCTAssertEqual(PluginPrograms.linkTarget(binPath), "\(pluginStore)/current/bin/hello")
+    unlink(binPath)
+    XCTAssertEqual(symlink("\(root)/OldCLI/0.2.41/bin/hello-tool", binPath), 0)
+    XCTAssertEqual(try install(folder, version: "1.0.0", adopt: true).linked, [], "a dead link anywhere else under the old home is still someone else's")
+    unlink(binPath)
+    XCTAssertEqual(symlink("\(root)/OldCLI/current/bin/hello-tool", binPath), 0)
+    try FileManager.default.createDirectory(atPath: "\(root)/OldCLI/0.2.41/bin", withIntermediateDirectories: true)
+    try "#!/bin/sh\n".write(toFile: "\(root)/OldCLI/0.2.41/bin/hello-tool", atomically: true, encoding: .utf8)
+    XCTAssertEqual(symlink("0.2.41", "\(root)/OldCLI/current"), 0)
     XCTAssertEqual(try install(folder, version: "1.0.0").linked, [], "only the plugin that adopts the old home may take its link")
     XCTAssertEqual(try install(folder, version: "1.0.0", adopt: true).linked, ["hello-tool"])
+    XCTAssertEqual(PluginPrograms.linkTarget(binPath), "\(pluginStore)/current/bin/hello")
+    unlink(binPath)
+    try FileManager.default.createDirectory(atPath: "\(root)/OldCLI/0.2.41/bin", withIntermediateDirectories: true)
+    XCTAssertEqual(symlink("\(root)/OldCLI/0.2.41/bin/hello-tool", binPath), 0)
+    XCTAssertEqual(try install(folder, version: "1.0.0", adopt: true).linked, [], "only the exact old launcher is taken over, not any path under the old home")
+  }
+
+  func testASymlinkedBinFolderYouOwnIsUsed() throws {
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    let real = "\(root)/dotfiles/bin"
+    try FileManager.default.createDirectory(atPath: real, withIntermediateDirectories: true)
+    XCTAssertEqual(symlink(real, places.binDir), 0)
+    let linked = try install(folder, version: "1.0.0")
+    XCTAssertEqual(linked.linked, ["hello-tool"], "a bin folder that's a link to a private folder you own takes the program")
+    XCTAssertEqual(PluginPrograms.linkTarget("\(real)/hello-tool"), "\(pluginStore)/current/bin/hello")
+    XCTAssertEqual(PluginPrograms.linkTarget(places.binDir), real, "the bin link itself is left as it was")
+    XCTAssertEqual(run(binPath), "one")
+    XCTAssertEqual(try install(folder, version: "1.0.0").linked, ["hello-tool"], "installing again reuses its own link")
+  }
+
+  func testASymlinkedBinFolderOthersCanChangeOrYouDontOwnIsRefused() throws {
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    let shared = "\(root)/shared/bin"
+    try FileManager.default.createDirectory(atPath: shared, withIntermediateDirectories: true)
+    XCTAssertEqual(chmod("\(root)/shared", 0o777), 0)
+    XCTAssertEqual(symlink(shared, places.binDir), 0)
+    let refused = try install(folder, version: "1.0.0")
+    XCTAssertEqual(refused.linked, [])
+    XCTAssertEqual(refused.causes["hello-tool"], "bin_shared")
+    XCTAssertNil(PluginPrograms.linkTarget("\(shared)/hello-tool"))
+    unlink(places.binDir)
+    XCTAssertEqual(symlink("/usr/bin", places.binDir), 0)
+    let foreign = try install(folder, version: "1.0.0")
+    XCTAssertEqual(foreign.linked, [])
+    XCTAssertEqual(foreign.refused["hello-tool"], "\(places.binDir) isn't a folder you own")
+    XCTAssertEqual(foreign.causes["hello-tool"], "bin_folder")
+    unlink(places.binDir)
+    XCTAssertEqual(symlink("\(root)/missing", places.binDir), 0)
+    XCTAssertEqual(try install(folder, version: "1.0.0").causes["hello-tool"], "bin_folder", "a dangling bin link isn't followed or replaced")
+    XCTAssertEqual(PluginPrograms.linkTarget(places.binDir), "\(root)/missing")
+  }
+
+  func testABinLinkRedirectedThroughAFolderOthersCanChangeIsRefusedEvenWhenItEndsSomewherePrivate() throws {
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    let mine = "\(root)/private"
+    try FileManager.default.createDirectory(atPath: "\(mine)/bin", withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(atPath: "\(root)/shared", withIntermediateDirectories: true)
+    XCTAssertEqual(chmod("\(root)/shared", 0o777), 0)
+    XCTAssertEqual(symlink(mine, "\(root)/shared/redirect"), 0)
+    XCTAssertEqual(symlink("\(root)/shared/redirect/bin", places.binDir), 0)
+    let refused = try install(folder, version: "1.0.0")
+    XCTAssertEqual(refused.linked, [])
+    XCTAssertEqual(refused.causes["hello-tool"], "bin_shared", "another user could swap the redirect, so it isn't followed")
+    XCTAssertNil(PluginPrograms.linkTarget("\(mine)/bin/hello-tool"))
+    XCTAssertEqual(chmod("\(root)/shared", 0o755), 0)
+    XCTAssertEqual(try install(folder, version: "1.0.0").linked, ["hello-tool"], "the same chain through folders only you can change is followed")
+    XCTAssertEqual(PluginPrograms.linkTarget("\(mine)/bin/hello-tool"), "\(pluginStore)/current/bin/hello")
+  }
+
+  func testABinFolderOthersCanWriteIsRefusedEvenWithItsStickyBit() throws {
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    try FileManager.default.createDirectory(atPath: places.binDir, withIntermediateDirectories: true)
+    for mode in [mode_t(0o1777), 0o1775, 0o775, 0o757] {
+      XCTAssertEqual(chmod(places.binDir, mode), 0)
+      let refused = try install(folder, version: "1.0.0")
+      XCTAssertEqual(refused.linked, [], String(mode, radix: 8))
+      XCTAssertEqual(refused.causes["hello-tool"], "bin_shared", String(mode, radix: 8))
+      XCTAssertNil(PluginPrograms.linkTarget(binPath))
+    }
+    XCTAssertEqual(chmod(places.binDir, 0o755), 0)
+    XCTAssertEqual(try install(folder, version: "1.0.0").linked, ["hello-tool"])
+  }
+
+  func testALiveOldHomeReachedThroughASymlinkIsNeverOverwritten() throws {
+    let real = "\(root)/RealCLI"
+    try FileManager.default.createDirectory(atPath: "\(real)/0.2.41/bin", withIntermediateDirectories: true)
+    try "#!/bin/sh\necho old\n".write(toFile: "\(real)/0.2.41/bin/hello-tool", atomically: true, encoding: .utf8)
+    XCTAssertEqual(chmod("\(real)/0.2.41/bin/hello-tool", 0o755), 0)
+    XCTAssertEqual(symlink("0.2.41", "\(real)/current"), 0)
+    XCTAssertEqual(symlink(real, "\(root)/OldCLI"), 0)
+    try FileManager.default.createDirectory(atPath: places.binDir, withIntermediateDirectories: true)
+    XCTAssertEqual(symlink("\(root)/OldCLI/current/bin/hello-tool", binPath), 0)
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    let refused = try install(folder, version: "1.0.0", adopt: true)
+    XCTAssertEqual(refused.linked, [], "the old home can't be adopted through a link, and its launcher still runs, so it isn't dead")
+    XCTAssertEqual(refused.causes["hello-tool"], "taken")
+    XCTAssertEqual(PluginPrograms.linkTarget(binPath), "\(root)/OldCLI/current/bin/hello-tool")
+    XCTAssertEqual(run(binPath), "old")
+  }
+
+  func testALinkIntoTheStoreThatCantBeCheckedIsntTakenForDead() throws {
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    try FileManager.default.createDirectory(atPath: "\(places.store)/locked/current/bin", withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(atPath: places.binDir, withIntermediateDirectories: true)
+    XCTAssertEqual(symlink("\(places.store)/locked/current/bin/hello", binPath), 0)
+    XCTAssertEqual(chmod("\(places.store)/locked", 0o000), 0)
+    defer { chmod("\(places.store)/locked", 0o755) }
+    var info = stat()
+    XCTAssertNotEqual(stat(binPath, &info), 0)
+    XCTAssertEqual(errno, EACCES)
+    let refused = try install(folder, version: "1.0.0")
+    XCTAssertEqual(refused.linked, [], "EACCES isn't proof the target is gone")
+    XCTAssertEqual(refused.causes["hello-tool"], "other_plugin")
+    XCTAssertEqual(PluginPrograms.linkTarget(binPath), "\(places.store)/locked/current/bin/hello")
+  }
+
+  func testARelativeLinkIsResolvedFromTheBinFolderNotArdiasWorkingFolder() throws {
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    _ = try install(folder, version: "1.0.0")
+    unlink(binPath)
+    XCTAssertEqual(symlink("greeter/current/bin/hello", binPath), 0)
+    let before = FileManager.default.currentDirectoryPath
+    XCTAssertTrue(FileManager.default.changeCurrentDirectoryPath(places.store))
+    defer { FileManager.default.changeCurrentDirectoryPath(before) }
+    let refused = try install(folder, version: "1.0.0")
+    XCTAssertEqual(refused.linked, [], "from the bin folder it leads nowhere Ardia made, whatever the working folder")
+    XCTAssertEqual(refused.causes["hello-tool"], "taken")
+    XCTAssertEqual(PluginPrograms.linkTarget(binPath), "greeter/current/bin/hello")
+  }
+
+  func testMissingBinFoldersAreMadeOnlyUnderFoldersThatAreChecked() throws {
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    places = ProgramPlaces(store: places.store, binDir: "\(root)/home/a/b/bin")
+    XCTAssertEqual(try install(folder, version: "1.0.0").linked, ["hello-tool"], "missing folders under private ones are made, one by one")
+    var info = stat()
+    XCTAssertEqual(lstat("\(root)/home/a/b/bin", &info), 0)
+    XCTAssertEqual(info.st_uid, geteuid())
+    XCTAssertEqual(PluginPrograms.linkTarget("\(root)/home/a/b/bin/hello-tool"), "\(pluginStore)/current/bin/hello")
+
+    try FileManager.default.createDirectory(atPath: "\(root)/shared", withIntermediateDirectories: true)
+    XCTAssertEqual(chmod("\(root)/shared", 0o777), 0)
+    places = ProgramPlaces(store: places.store, binDir: "\(root)/shared/new/bin")
+    XCTAssertEqual(try install(folder, version: "1.0.0").causes["hello-tool"], "bin_shared")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: "\(root)/shared/new"), "nothing is made inside a folder other users can change")
+
+    let foreign = "/usr/ardia-test-\(UUID().uuidString)"
+    places = ProgramPlaces(store: places.store, binDir: "\(foreign)/bin")
+    XCTAssertEqual(try install(folder, version: "1.0.0").causes["hello-tool"], "bin_folder")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: foreign))
+  }
+
+  func testAPathIsSplitOnSlashBytesSoACombiningMarkCantHideAFolder() throws {
+    XCTAssertEqual(BinFolder.components(Array("/a/\u{0301}b".utf8)), [Array("a".utf8), Array("\u{0301}b".utf8)])
+    XCTAssertTrue("/a/\u{0301}b".split(separator: "/").contains { $0.utf8.contains(0x2F) }, "Swift's own split keeps the slash inside the mark's character")
+    XCTAssertNil(BinFolder.components([0x2F, 0x61, 0x00, 0x62]), "a NUL byte is refused")
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    let hidden = "\(root)/shared/\u{0301}evil"
+    try FileManager.default.createDirectory(atPath: "\(hidden)/bin", withIntermediateDirectories: true)
+    XCTAssertEqual(chmod("\(root)/shared", 0o777), 0)
+    places = ProgramPlaces(store: places.store, binDir: "\(hidden)/bin")
+    let refused = try install(folder, version: "1.0.0")
+    XCTAssertEqual(refused.causes["hello-tool"], "bin_shared", "the shared folder before the mark is checked like any other")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: "\(hidden)/bin/hello-tool"))
+  }
+
+  func testTheBinFolderDescriptorIsClosedOnExec() throws {
+    try FileManager.default.createDirectory(atPath: places.binDir, withIntermediateDirectories: true)
+    let bin = try BinFolder.open(places.binDir, creating: false).get()
+    let flags = fcntl(bin.fd, F_GETFD)
+    XCTAssertGreaterThanOrEqual(flags, 0, "the descriptor is open")
+    XCTAssertNotEqual(flags & FD_CLOEXEC, 0, "a program Ardia starts never inherits it")
+  }
+
+  func testADeadLinkThatEscapesTheStoreIsntTakenForArdias() throws {
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    try FileManager.default.createDirectory(atPath: places.binDir, withIntermediateDirectories: true)
+    for escaping in ["\(places.store)/../outside", "\(places.store)/gone/current/../../../outside/hello", "\(places.store)/greeter/current/../../../outside", "\(places.store)//gone/current/bin/hello"] {
+      unlink(binPath)
+      XCTAssertEqual(symlink(escaping, binPath), 0)
+      XCTAssertEqual(try install(folder, version: "1.0.0").linked, [], escaping)
+      XCTAssertEqual(PluginPrograms.linkTarget(binPath), escaping, "only the exact launcher shape Ardia makes is its own")
+    }
+    XCTAssertFalse(PluginPrograms.isLauncherPath("\(places.store)/../outside", in: places.store))
+    XCTAssertTrue(PluginPrograms.isLauncherPath("\(places.store)/gone/current/bin/hello", in: places.store))
+    XCTAssertFalse(PluginPrograms.isLauncherPath("\(places.store)/gone/1.0.0-abc/bin/hello", in: places.store))
+  }
+
+  func rawLink(_ target: [UInt8], at path: String) -> Int32 {
+    (target.map { CChar(bitPattern: $0) } + [0]).withUnsafeBufferPointer { symlink($0.baseAddress!, path) }
+  }
+
+  func rawTarget(_ path: String) -> [UInt8] {
+    var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+    let count = readlink(path, &buffer, Int(PATH_MAX))
+    return count > 0 ? buffer[0..<count].map { UInt8(bitPattern: $0) } : []
+  }
+
+  func testOnlyAnExactPluginIdInValidUTF8MakesALinkArdias() throws {
+    XCTAssertFalse(PluginPrograms.isName("greeter\n"), "a trailing newline isn't part of a name")
+    XCTAssertTrue(PluginPrograms.isName("greeter"))
+    let store = Array("\(places.store)/".utf8)
+    let newline = store + Array("gone\n/current/bin/hello".utf8)
+    let invalid = store + [0x67, 0xFF, 0x6F] + Array("/current/bin/hello".utf8)
+    let overlong = store + [0x67, 0xC0, 0xAF] + Array("/current/bin/hello".utf8)
+    for bytes in [newline, invalid, overlong] { XCTAssertNil(PluginPrograms.launcherOwner(bytes, in: places.store)) }
+    XCTAssertEqual(PluginPrograms.launcherOwner(store + Array("gone/current/bin/hello".utf8), in: places.store), "gone")
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    try FileManager.default.createDirectory(atPath: places.binDir, withIntermediateDirectories: true)
+    for bytes in [newline, invalid] {
+      unlink(binPath)
+      XCTAssertEqual(rawLink(bytes, at: binPath), 0)
+      XCTAssertEqual(try install(folder, version: "1.0.0").linked, [])
+      XCTAssertEqual(rawTarget(binPath), bytes, "the link is left byte for byte")
+    }
+  }
+
+  func testCleanupRemovesOnlyThisPluginsExactLaunchers() throws {
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    XCTAssertEqual(try install(folder, version: "1.0.0").linked, ["hello-tool"])
+    let left = [
+      "escape-up": "\(pluginStore)/../../outside",
+      "escape-in": "\(pluginStore)/current/../../../outside",
+      "prefix": "\(places.store)/greeterx/current/bin/hello",
+      "doubled": "\(places.store)//greeter/current/bin/hello",
+    ]
+    for (name, target) in left { XCTAssertEqual(symlink(target, "\(places.binDir)/\(name)"), 0) }
+    XCTAssertEqual(rawLink(Array("\(pluginStore)\n/current/bin/hello".utf8), at: "\(places.binDir)/newline"), 0)
+    PluginPrograms.withdraw(plugin: "greeter", programs: ["hello-tool"], places: places)
+    XCTAssertNil(PluginPrograms.linkTarget(binPath), "its own launcher goes")
+    for (name, target) in left { XCTAssertEqual(PluginPrograms.linkTarget("\(places.binDir)/\(name)"), target, name) }
+    XCTAssertEqual(rawTarget("\(places.binDir)/newline"), Array("\(pluginStore)\n/current/bin/hello".utf8))
+  }
+
+  func testADeadLinkIntoArdiasOwnStoreIsReplaced() throws {
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    try FileManager.default.createDirectory(atPath: places.binDir, withIntermediateDirectories: true)
+    XCTAssertEqual(symlink("\(places.store)/gone/current/bin/hello", binPath), 0)
+    XCTAssertEqual(try install(folder, version: "1.0.0").linked, ["hello-tool"], "a link Ardia made for a plugin that's gone is Ardia's to replace")
+    XCTAssertEqual(PluginPrograms.linkTarget(binPath), "\(pluginStore)/current/bin/hello")
+  }
+
+  func testALinkSpelledThroughAnotherPathToTheSameProgramIsReused() throws {
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    _ = try install(folder, version: "1.0.0")
+    XCTAssertEqual(symlink(places.store, "\(root)/store-alias"), 0)
+    unlink(binPath)
+    XCTAssertEqual(symlink("\(root)/store-alias/greeter/current/bin/hello", binPath), 0)
+    XCTAssertEqual(try install(folder, version: "1.0.0").linked, ["hello-tool"])
     XCTAssertEqual(PluginPrograms.linkTarget(binPath), "\(pluginStore)/current/bin/hello")
   }
 
@@ -197,12 +449,13 @@ final class PluginProgramsTests: XCTestCase {
     XCTAssertEqual(run(binPath), "one", "a folder put at the old path after approval is never read")
     var info = stat()
     XCTAssertEqual(stat("\(pluginStore)/current/bin/hello", &info), 0)
-    XCTAssertEqual(info.st_mode & 0o7777, 0o755)
+    XCTAssertEqual(info.st_mode & 0o7777, 0o555, "trimmed, then sealed read-only once it verified")
   }
 
   func testAdoptingTheOldHomeRepointsItsCurrentAndClearsItsUnusedVersions() throws {
     let legacy = "\(root)/OldCLI"
     for version in ["0.2.40", "0.2.41"] { try FileManager.default.createDirectory(atPath: "\(legacy)/\(version)/bin", withIntermediateDirectories: true) }
+    try "#!/bin/sh\n".write(toFile: "\(legacy)/0.2.41/bin/hello-tool", atomically: true, encoding: .utf8)
     try FileManager.default.createDirectory(atPath: "\(legacy)/0.2.40/.leases", withIntermediateDirectories: true)
     XCTAssertTrue(FileManager.default.createFile(atPath: "\(legacy)/0.2.40/.leases/\(getpid())", contents: nil))
     try FileManager.default.createDirectory(atPath: "\(legacy)/cua-driver", withIntermediateDirectories: true)
@@ -218,7 +471,9 @@ final class PluginProgramsTests: XCTestCase {
     XCTAssertEqual(run("\(legacy)/current/bin/hello"), "one", "paths saved through the old home keep working")
     let left = try FileManager.default.contentsOfDirectory(atPath: legacy).sorted()
     XCTAssertEqual(left, [".lock", "0.2.40", "cua-driver", "current", "usage.json"], "a running old version and the home's own state stay")
-    XCTAssertFalse(try install(folder, version: "1.0.0", adopt: true).adopted, "adopting twice changes nothing")
+    let again = try install(folder, version: "1.0.0", adopt: true)
+    XCTAssertFalse(again.adopted, "adopting twice changes nothing")
+    XCTAssertEqual(again.adoption, .already, "and says it was already Ardia's")
   }
 
   func testAfterUpdateIsMarkedPerVersion() throws {
@@ -311,7 +566,7 @@ final class PluginProgramsTests: XCTestCase {
     let approved = PluginFiles.approvalHash(text: text, folderId: opened.id)
     let result = PluginPrograms.install(plugin: "greeter", from: opened, approved: approved, version: "1.0.0", programs: [tool], places: places, expectedDigest: signed)
     guard case .failure(let refusal) = result else { return XCTFail("a changed payload installed") }
-    XCTAssertEqual(refusal.reason, "its files don't match the ones this Ardia was signed with")
+    XCTAssertEqual(refusal.reason, "its files don't match the ones Ardia downloaded and checked")
     XCTAssertEqual(versions(), [])
     XCTAssertNil(PluginPrograms.linkTarget(binPath))
     XCTAssertEqual(chmod("\(folder)/bin/hello", 0o755), 0)
@@ -342,6 +597,7 @@ final class PluginProgramsTests: XCTestCase {
     try "planted".write(toFile: "\(folder)/lib/__pycache__/x.pyc", atomically: true, encoding: .utf8)
     let linked = try install(folder, version: "1.0.0")
     XCTAssertFalse(FileManager.default.fileExists(atPath: "\(pluginStore)/\(linked.version)/lib/__pycache__"), "a cache in the source is never copied")
+    XCTAssertEqual(chmod("\(pluginStore)/\(linked.version)/lib", 0o755), 0)
     try FileManager.default.createDirectory(atPath: "\(pluginStore)/\(linked.version)/lib/__pycache__", withIntermediateDirectories: true)
     try "written by python".write(toFile: "\(pluginStore)/\(linked.version)/lib/__pycache__/y.pyc", atomically: true, encoding: .utf8)
     let again = try install(folder, version: "1.0.0")
@@ -400,15 +656,24 @@ final class PluginProgramsTests: XCTestCase {
   func testAdoptionWaitsForTheOldInstaller() throws {
     let legacy = "\(root)/OldCLI"
     try FileManager.default.createDirectory(atPath: "\(legacy)/0.2.41/bin", withIntermediateDirectories: true)
+    try "#!/bin/sh\n".write(toFile: "\(legacy)/0.2.41/bin/hello-tool", atomically: true, encoding: .utf8)
     XCTAssertEqual(symlink("0.2.41", "\(legacy)/current"), 0)
+    try FileManager.default.createDirectory(atPath: places.binDir, withIntermediateDirectories: true)
+    XCTAssertEqual(symlink("\(legacy)/current/bin/hello-tool", binPath), 0)
     let held = open("\(legacy)/.lock", O_RDWR | O_CREAT, 0o644)
     XCTAssertEqual(flock(held, LOCK_EX), 0)
     let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
-    XCTAssertFalse(try install(folder, version: "1.0.0", adopt: true).adopted)
+    let busy = try install(folder, version: "1.0.0", adopt: true)
+    XCTAssertFalse(busy.adopted)
+    XCTAssertTrue(busy.adoptBusy, "a held lock is reported, so Ardia tries again")
+    XCTAssertEqual(PluginPrograms.linkTarget(binPath), "\(legacy)/current/bin/hello-tool", "the PATH link isn't taken while the old installer holds its lock")
+    XCTAssertEqual(busy.linked, [])
+    XCTAssertNil(busy.refused["hello-tool"], "a busy old install isn't reported as someone else's link")
     XCTAssertEqual(PluginPrograms.linkTarget("\(legacy)/current"), "0.2.41", "an install in progress is left alone")
     XCTAssertTrue(FileManager.default.fileExists(atPath: "\(legacy)/0.2.41"))
     close(held)
     XCTAssertTrue(try install(folder, version: "1.0.0", adopt: true).adopted)
+    XCTAssertEqual(PluginPrograms.linkTarget(binPath), "\(pluginStore)/current/bin/hello", "the PATH link and current change together, under the lock")
   }
 
   func testAfterUpdateIsClaimedByOneProcessAtATime() throws {
@@ -434,5 +699,56 @@ final class PluginProgramsTests: XCTestCase {
     XCTAssertEqual(PluginPrograms.versionFolderName(version: "1.2.3-nightly.4", approved: String(repeating: "ab", count: 32)), "1.2.3-nightly.4-abababababab")
     XCTAssertEqual(PluginPrograms.versionFolderName(version: "../../x", approved: "0123456789abcdef"), "x-0123456789ab")
     XCTAssertEqual(PluginPrograms.versionFolderName(version: nil, approved: "0123456789abcdef"), "0.0.0-0123456789ab")
+  }
+}
+
+extension PluginProgramsTests {
+  func testAdoptionNeverFollowsALinkedFolderAndPrunesOnlyInsideTheOldHome() throws {
+    let elsewhere = "\(root)/elsewhere"
+    try FileManager.default.createDirectory(atPath: "\(elsewhere)/0.2.41/bin", withIntermediateDirectories: true)
+    try "#!/bin/sh\n".write(toFile: "\(elsewhere)/0.2.41/bin/hello-tool", atomically: true, encoding: .utf8)
+    XCTAssertEqual(symlink("0.2.41", "\(elsewhere)/current"), 0)
+    XCTAssertEqual(symlink(elsewhere, "\(root)/OldCLI"), 0)
+    XCTAssertFalse(PluginPrograms.legacyInstalled(oldHome), "a linked old home isn't one")
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    XCTAssertEqual(try install(folder, version: "1.0.0", adopt: true).adoption, .none)
+    XCTAssertEqual(PluginPrograms.linkTarget("\(elsewhere)/current"), "0.2.41", "nothing through the link changes")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: "\(elsewhere)/0.2.41"))
+  }
+
+  func testAnOldHomeWhoseCurrentPointsOutsideItIsntTakenOver() throws {
+    try FileManager.default.createDirectory(atPath: "\(root)/OldCLI", withIntermediateDirectories: true)
+    XCTAssertEqual(symlink("/usr/bin", "\(root)/OldCLI/current"), 0)
+    let folder = try makePlugin("greeter", version: "1.0.0", say: "one")
+    XCTAssertEqual(try install(folder, version: "1.0.0", adopt: true).adoption, .none)
+    XCTAssertEqual(PluginPrograms.linkTarget("\(root)/OldCLI/current"), "/usr/bin")
+  }
+}
+
+extension PluginProgramsTests {
+  func testAnUpdateWhileTheOldInstallerHoldsItsLockChangesNoLinkAndRunsNoAfterUpdate() throws {
+    let legacy = "\(root)/OldCLI"
+    try FileManager.default.createDirectory(atPath: "\(legacy)/0.2.41/bin", withIntermediateDirectories: true)
+    try "#!/bin/sh\n".write(toFile: "\(legacy)/0.2.41/bin/hello-tool", atomically: true, encoding: .utf8)
+    XCTAssertEqual(symlink("0.2.41", "\(legacy)/current"), 0)
+    let first = try makePlugin("greeter", version: "1.0.0", say: "one")
+    XCTAssertEqual(try install(first, version: "1.0.0", adopt: true).adoption, .adopted)
+    let adoptedCurrent = PluginPrograms.linkTarget("\(pluginStore)/current")
+    XCTAssertEqual(run(binPath), "one")
+    try FileManager.default.removeItem(atPath: first)
+    let second = try makePlugin("greeter", version: "2.0.0", say: "two")
+    let held = open("\(legacy)/.lock", O_RDWR | O_CREAT, 0o644)
+    XCTAssertEqual(flock(held, LOCK_EX), 0)
+    let busy = try install(second, version: "2.0.0", adopt: true)
+    XCTAssertTrue(busy.adoptBusy)
+    XCTAssertEqual(PluginPrograms.linkTarget("\(pluginStore)/current"), adoptedCurrent, "Ardia's own current isn't switched while the old installer holds its lock")
+    XCTAssertEqual(PluginPrograms.linkTarget("\(legacy)/current"), "\(pluginStore)/current")
+    XCTAssertEqual(run(binPath), "one", "what PATH runs is unchanged")
+    XCTAssertFalse(PluginPrograms.shouldRunAfterUpdate(busy, plugin: "greeter", places: places), "no afterUpdate starts on a busy result")
+    close(held)
+    let done = try install(second, version: "2.0.0", adopt: true)
+    XCTAssertEqual(done.adoption, .already)
+    XCTAssertEqual(run(binPath), "two")
+    XCTAssertTrue(PluginPrograms.shouldRunAfterUpdate(done, plugin: "greeter", places: places))
   }
 }

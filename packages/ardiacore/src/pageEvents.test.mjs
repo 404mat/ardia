@@ -16,10 +16,11 @@ const chromiumView = files(/^ArdiaWebView.*\.mm$/).map(native);
 const chromiumEmitters = files(/\.mm$/).map(native);
 const webKitTab = files(/^WebKitTab.*\.swift$/).map(native);
 const pageScript = native("page_script.js");
+const pageMetrics = native("page_metrics.js");
 const messageReceivers = ["ArdiaWebView+PageMessages.mm", "ArdiaWebView+Peek.mm"].map(native);
 
 const WEBKIT_ONLY_EVENTS = new Set(["mediaFault", "focusRestore"]);
-const WINDOWS_ENGINE_ONLY_EVENTS = new Set(["autoplayBlocked"]);
+const WINDOWS_ENGINE_ONLY_EVENTS = new Set();
 
 test("the Chromium view emits every page event in PAGE_EVENTS except the WebKit-only and Windows-engine-only ones, and nothing else", () => {
   const expected = [...PAGE_EVENTS].filter((name) => !WEBKIT_ONLY_EVENTS.has(name) && !WINDOWS_ENGINE_ONLY_EVENTS.has(name));
@@ -34,7 +35,7 @@ test("the WebKit tab emits only page events in PAGE_EVENTS, and every WebKit-onl
 });
 
 test("every kind the page script sends has a native receiver, and every receiver has a sender", () => {
-  const sent = collect([pageScript], /\bsend\("([A-Za-z]+)"/g);
+  const sent = [...collect([pageScript], /\bsend\("([A-Za-z]+)"/g), ...collect([pageMetrics], /\bpost\("([A-Za-z]+)"/g)];
   const received = collect(messageReceivers, /kind isEqualToString:@"([A-Za-z]+)"/g);
   assert.deepEqual(sorted(received), sorted(sent));
 });
@@ -81,6 +82,33 @@ test("the popup's streaming-site list is PROTECTED_VIDEO_SITES, https only, subd
 
 test("every kind native sends into a frame has a page-script handler, and every handler has a sender", () => {
   const called = collect(chromiumView, /kind:@"([A-Za-z]+)"/g);
-  const handled = collect([pageScript], /\bhandlers\.([A-Za-z]+) =/g);
+  const handled = collect([pageScript, pageMetrics], /\bhandlers\.([A-Za-z]+) =/g);
   assert.deepEqual(sorted(handled), sorted(called));
+});
+
+test("an automatic Picture in Picture held back reaches its handler with why, a close while away included", async () => {
+  const { deliverPageEvent } = await import("./pageEvents.ts");
+  const seen = [];
+  const props = { onAutoPictureInPictureKept: (reason, epoch) => seen.push([reason, epoch]) };
+  deliverPageEvent(props, { name: "autoPictureInPictureKept", data: { reason: "closedWhileAway", epoch: "e1" } });
+  deliverPageEvent(props, { name: "autoPictureInPictureKept", data: { reason: "nothingPlaying", epoch: "e2" } });
+  deliverPageEvent(props, { name: "autoPictureInPictureKept", data: { appSwitch: true, epoch: "e3" } });
+  deliverPageEvent(props, { name: "autoPictureInPictureKept", data: { appSwitch: false } });
+  assert.deepEqual(seen, [["closedWhileAway", "e1"], ["nothingPlaying", "e2"], ["appSwitch", "e3"], ["onScreen", ""]]);
+});
+
+test("a Picture in Picture pinch reaches its handler with whether the window was unfocused and whether another app was in front", async () => {
+  const { deliverPageEvent } = await import("./pageEvents.ts");
+  const seen = [];
+  const props = { onPictureInPictureStandIn: (standIn) => seen.push(standIn) };
+  deliverPageEvent(props, { name: "pictureInPictureStandIn", data: { pinch: true, timedOut: false, unfocused: true, fromOtherApp: true, epoch: "e1" } });
+  deliverPageEvent(props, { name: "pictureInPictureStandIn", data: { pinch: true, timedOut: true, unfocused: false, fromOtherApp: false, epoch: "e2" } });
+  deliverPageEvent(props, { name: "pictureInPictureStandIn", data: { pinch: false, timedOut: true, epoch: "e3" } });
+  deliverPageEvent(props, { name: "pictureInPictureStandIn", data: { pinch: "yes", timedOut: 0, unfocused: "1", fromOtherApp: null, epoch: "e4", extra: "dropped" } });
+  assert.deepEqual(seen, [
+    { pinch: true, timedOut: false, unfocused: true, fromOtherApp: true, epoch: "e1" },
+    { pinch: true, timedOut: true, unfocused: false, fromOtherApp: false, epoch: "e2" },
+    { pinch: false, timedOut: true, unfocused: false, fromOtherApp: false, epoch: "e3" },
+    { pinch: true, timedOut: false, unfocused: true, fromOtherApp: false, epoch: "e4" },
+  ]);
 });

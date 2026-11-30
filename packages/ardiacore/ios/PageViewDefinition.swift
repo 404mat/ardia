@@ -25,6 +25,7 @@ enum PageViewDefinition {
       Prop("contentsBackgroundColor") { (view: V, color: NSColor?) in view.page.contentsBackgroundColor = color }
       Prop("shownUrl") { (view: V, url: String?) in view.page.shownURL = url }
       Prop("autoPictureInPicture") { (view: V, enabled: Bool?) in view.page.autoPictureInPicture = enabled ?? false }
+      Prop("pageMenuItems") { (view: V, items: [[String: String]]?) in view.page.pageMenuItems = items ?? [] }
 
       AsyncFunction("loadUrl") { (view: V, url: String, userInitiated: Bool?) in
         view.page.loadURL(url, userInitiated: userInitiated ?? false)
@@ -73,12 +74,17 @@ enum PageViewDefinition {
         view.page.takeControlPress(clickAt: clickAt ?? 0, control: control ?? 0)
       }.runOnQueue(.main)
       AsyncFunction("exitPictureInPicture") { (view: V) in view.page.exitPictureInPicture() }.runOnQueue(.main)
+      AsyncFunction("armElementPick") { (view: V) -> Double in view.page.armElementPick() }.runOnQueue(.main)
+      AsyncFunction("takeElementPick") { (view: V, armed: Double) -> Bool in view.page.takeElementPick(armed) }.runOnQueue(.main)
 
       AsyncFunction("getSecurityInfo") { (view: V, promise: Promise) in
         view.page.securityInfo { promise.resolve($0) }
       }.runOnQueue(.main)
       AsyncFunction("pageCookies") { (view: V, urls: [String], promise: Promise) in
         view.page.pageCookies(urls) { promise.resolve($0 ?? []) }
+      }.runOnQueue(.main)
+      AsyncFunction("siteData") { (view: V, request: [String: Any], promise: Promise) in
+        view.page.siteData(request) { promise.resolve($0) }
       }.runOnQueue(.main)
       AsyncFunction("openBlockedPopup") { (view: V, id: String, always: Bool?) in
         view.page.openBlockedPopup(id, always: always ?? false)
@@ -95,6 +101,9 @@ enum PageViewDefinition {
       }.runOnQueue(.main)
       AsyncFunction("resolveAutofillPrompt") { (view: V, promptId: Int, action: String) in
         view.page.resolveAutofillPrompt(promptId, action: action)
+      }.runOnQueue(.main)
+      AsyncFunction("answerAutofillPrompt") { (view: V, promptId: Int, action: String) -> Bool in
+        view.page.answerAutofillPrompt(promptId, action: action)
       }.runOnQueue(.main)
       AsyncFunction("executeExtensionAction") { (view: V, extensionId: String) -> String? in
         view.page.executeExtensionAction(extensionId)
@@ -113,6 +122,9 @@ enum PageViewDefinition {
       AsyncFunction("discard") { (view: V, unload: Bool?) -> String in view.page.discard(unload: unload ?? false) }.runOnQueue(.main)
       AsyncFunction("sleepIfHidden") { (view: V, seconds: Double) -> [Int] in view.page.sleepIfHidden(for: seconds).map(\.intValue) }
         .runOnQueue(.main)
+      AsyncFunction("sleepIfUnused") { (view: V, seconds: Double) -> [Int] in view.page.sleepIfUnused(for: seconds).map(\.intValue) }
+        .runOnQueue(.main)
+      AsyncFunction("wakeIfSleeping") { (view: V) -> Bool in view.page.wakeIfSleeping() }.runOnQueue(.main)
       AsyncFunction("setFrozen") { (view: V, frozen: Bool) in view.page.frozen = frozen }.runOnQueue(.main)
 
       OnViewDidUpdateProps { (view: V) in view.propsDidUpdate() }

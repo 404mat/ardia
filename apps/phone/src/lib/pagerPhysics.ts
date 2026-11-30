@@ -9,7 +9,14 @@ export const PAGER = {
   opposingVelocity: 240,
   maxVelocity: 4000,
   minimumDistance: 14,
+  landedWithin: 6,
+  peekDistance: 56,
 } as const;
+
+export function landedNear(offset: number, target: number, width: number): boolean {
+  "worklet";
+  return width > 0 && Math.abs(offset - target * width) < PAGER.landedWithin;
+}
 
 export function rubberBand(distance: number, limit?: number): number {
   "worklet";
@@ -26,12 +33,18 @@ export function resolvedOffset(raw: number, hasLeft: boolean, hasRight: boolean,
   return 0;
 }
 
-export function snapTarget(offset: number, velocity: number, width: number, hasLeft: boolean, hasRight: boolean): number {
+export function pagerCommitDistance(dragSpan: number): number {
+  "worklet";
+  return Math.max(dragSpan, 0) * PAGER.commitFraction;
+}
+
+export function snapTarget(offset: number, velocity: number, width: number, hasLeft: boolean, hasRight: boolean, commitAt?: number): number {
   "worklet";
   if (width <= 0) return 0;
+  const commit = commitAt ?? pagerCommitDistance(width);
   const projected = offset + velocity * PAGER.projectionTime;
-  if (hasLeft && projected > width * PAGER.commitFraction && velocity > -PAGER.opposingVelocity) return 1;
-  if (hasRight && projected < -width * PAGER.commitFraction && velocity < PAGER.opposingVelocity) return -1;
+  if (hasLeft && projected > commit && velocity > -PAGER.opposingVelocity) return 1;
+  if (hasRight && projected < -commit && velocity < PAGER.opposingVelocity) return -1;
   return 0;
 }
 

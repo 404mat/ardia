@@ -15,36 +15,48 @@ codesign --verify --deep --strict "$app"
 [ -d "$archive/dSYMs/Ardia.app.dSYM" ] || die "the archive has no Ardia.app.dSYM"
 entitlements() { codesign -d --entitlements - --xml "$1" 2>/dev/null; }
 info() { plutil -extract "$1" raw "$app/Contents/Info.plist" 2>/dev/null; }
+mac_app="$(info ArdiaMacApp || echo react-native)"
 [ "$(info CFBundleIdentifier)" = com.ardia.browser ] || die "bundle id is $(info CFBundleIdentifier)"
 [ "$(info CFBundleExecutable)" = Ardia ] || die "executable is $(info CFBundleExecutable)"
 [ "$(info CFBundleShortVersionString)" = "$version" ] || die "CFBundleShortVersionString is $(info CFBundleShortVersionString)"
 [ "$(info CFBundleVersion)" = "$release_build" ] || die "CFBundleVersion is $(info CFBundleVersion), not $release_build"
 [ "$(info ACUpdateChannel)" = "$channel" ] || die "ACUpdateChannel is '$(info ACUpdateChannel)', not $channel"
-for key in SUFeedURL SUPublicEDKey NSDockTilePlugIn NSCameraUsageDescription NSMicrophoneUsageDescription \
-  NSBluetoothAlwaysUsageDescription NSLocationUsageDescription NSLocalNetworkUsageDescription; do
+required_keys=(SUFeedURL SUPublicEDKey NSCameraUsageDescription NSMicrophoneUsageDescription
+  NSBluetoothAlwaysUsageDescription NSLocationUsageDescription NSLocalNetworkUsageDescription)
+case "$mac_app" in
+  react-native) required_keys+=(NSDockTilePlugIn) ;;
+  gpui) required_keys+=(ArdiaGpuiCommit NSCalendarsFullAccessUsageDescription ACReleaseNotesURL) ;;
+  *) die "ArdiaMacApp is '$mac_app', neither react-native nor gpui" ;;
+esac
+for key in "${required_keys[@]}"; do
   [ -n "$(info "$key")" ] || die "Info.plist has no $key"
 done
 [ -d "$app/Contents/Frameworks/Sparkle.framework" ] || die "no Sparkle.framework"
-[ -d "$app/Contents/PlugIns/ArdiaDockTile.plugin" ] || die "no dock tile plug-in"
+if [ "$mac_app" = react-native ]; then
+  [ -d "$app/Contents/PlugIns/ArdiaDockTile.plugin" ] || die "no dock tile plug-in"
+else
+  [ "$(info SUFeedURL)" = "$(plutil -extract SUFeedURL raw "$macos/Ardia-macOS/Info.plist")" ] || die "the GPUI app's feed isn't the React Native app's"
+  [ "$(info SUPublicEDKey)" = "$(plutil -extract SUPublicEDKey raw "$macos/Ardia-macOS/Info.plist")" ] || die "the GPUI app's update key isn't the React Native app's"
+  [ -x "$app/Contents/Helpers/ArdiaPluginHost" ] || die "the GPUI app has no plugin host"
+  [ -f "$app/Contents/Resources/HSTS/subdomains.hosts" ] || [ -n "$(ls "$app/Contents/Resources/HSTS" 2>/dev/null)" ] || die "the GPUI app has no HSTS preload list"
+fi
 [ ! -e "$app/Contents/Helpers/ArdiaFairPlay.app" ] || die "the removed FairPlay helper is still in the app"
 [ -f "$app/Contents/embedded.provisionprofile" ] || die "no Developer ID provisioning profile (keychain groups need it)"
-for folder in "$app"/Contents/Resources/Plugins/*/; do
-  [ -d "$folder" ] || continue
-  name="$(basename "$folder")"
-  recorded="$(plutil -extract "ArdiaBuiltInPlugins.$name" raw "$app/Contents/Info.plist" 2>/dev/null || true)"
-  [ -n "$recorded" ] || die "Info.plist has no digest for the built-in plugin $name"
-  [ "$("$root/scripts/release/plugin-digest.py" "$folder")" = "$recorded" ] \
-    || die "the signed $name plugin's files don't match the digest in Info.plist: something changed them after export-sign.sh recorded it"
-  team="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
-  find "$folder" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -u+x \) -print0 | while IFS= read -r -d '' exe; do
-    file -b "$exe" | grep -q '^Mach-O' || continue
-    codesign --verify --strict "$exe" || die "$exe isn't validly signed"
-    signed="$(codesign -dv "$exe" 2>&1)"
-    grep -q 'flags=.*runtime' <<<"$signed" || die "$exe isn't signed with the hardened runtime"
-    [ "$(sed -n 's/^TeamIdentifier=//p' <<<"$signed")" = "$team" ] || die "$exe isn't signed by the app's team ($team)"
-  done
-done
-[ -f "$app/Contents/Resources/Plugins/cli/plugin.json" ] || die "the app has no built-in Command Line plugin"
+[ ! -e "$app/Contents/Resources/Plugins" ] || die "the app bundles plugins; official plugins are fetched on Install"
+! plutil -extract ArdiaBuiltInPlugins json -o /dev/null "$app/Contents/Info.plist" 2>/dev/null || die "Info.plist still lists built-in plugins"
+recorded_pin="$(plutil -extract ArdiaOfficialPlugins json -o - "$app/Contents/Info.plist" 2>/dev/null || true)"
+[ -n "$recorded_pin" ] || die "Info.plist has no ArdiaOfficialPlugins, so Install has nothing to fetch and verify against"
+expected_pin="$(python3 -I "$root/scripts/release/official-plugins.py" signed-pin)"
+python3 -I -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1]) == json.loads(sys.argv[2]) else 1)' "$recorded_pin" "$expected_pin" \
+  || die "Info.plist's ArdiaOfficialPlugins isn't apps/browser/official-plugins.json"
+recorded_registry="$(plutil -extract ArdiaProgramRegistry json -o - "$app/Contents/Info.plist" 2>/dev/null || true)"
+[ -n "$recorded_registry" ] || die "Info.plist has no ArdiaProgramRegistry"
+python3 -I "$root/scripts/release/official-plugins.py" verify-registry "$recorded_registry" \
+  || die "Info.plist's ArdiaProgramRegistry doesn't match the pin's reserved programs and legacy installs"
+pinned="$(mktemp -d /tmp/ac-verify-pin.XXXXXX)"
+python3 -I "$root/scripts/release/official-plugins.py" fixtures "$pinned" >/dev/null || { rm -rf "$pinned"; die "the pinned official plugins couldn't be fetched and verified against the pin"; }
+"$root/scripts/release/official-signatures.sh" "$pinned" || { rm -rf "$pinned"; die "a pinned official plugin has a program whose signature is invalid or another team's"; }
+rm -rf "$pinned"
 [ -f "$app/Contents/Resources/Extensions/ublock/manifest.json" ] || die "no uBlock Origin in the app"
 [ -f "$app/Contents/Resources/ContentRules/rulesets.json" ] || die "no WebKit content rules in the app"
 for file in "$root"/LICENSE* "$root/NOTICE"; do

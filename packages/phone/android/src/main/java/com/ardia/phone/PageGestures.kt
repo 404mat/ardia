@@ -61,6 +61,12 @@ internal object PageDragDecision {
         if (direction == SwipeDirection.Back) it.canScrollLeft else it.canScrollRight
     }
 
+    fun settlePull(contentClaimed: Boolean, report: TouchScrollers.Report?, pageReports: Boolean, millisSinceSlop: Long): Settle = when {
+        contentClaimed || report?.canScrollUp == true -> Settle.Yield
+        report != null || !pageReports || millisSinceSlop >= REPORT_WAIT_MILLIS -> Settle.Claim
+        else -> Settle.Wait
+    }
+
     data class Decided(val drag: Drag, val direction: SwipeDirection?)
 
     fun decide(
@@ -105,6 +111,8 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
     var closesPastBack: Boolean = false
     var reopensPastForward: Boolean = false
     var onSwipedPastHistory: ((SwipeDirection) -> Unit)? = null
+
+    val isDragging: Boolean get() = decided != null || busy
 
     private var downX = 0f
     private var downY = 0f
@@ -164,9 +172,16 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
                 tracker?.recycle()
                 tracker = VelocityTracker.obtain().also { it.addMovement(event) }
             }
-            MotionEvent.ACTION_POINTER_DOWN -> deciding = false
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                deciding = false
+                pending = null
+            }
             MotionEvent.ACTION_MOVE -> {
                 val waiting = pending
+                if (waiting != null && waiting.drag == PageDragDecision.Drag.Pull) {
+                    tracker?.addMovement(event)
+                    return settlePendingPull(current, event)
+                }
                 if (waiting != null) {
                     tracker?.addMovement(event)
                     val dx = event.x - downX
@@ -224,7 +239,7 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
                 lab {
                     val canScroll = "page scroll ${if (web?.canScrollHorizontally(-1) == true) "L" else "-"}${if (web?.canScrollHorizontally(1) == true) "R" else "-"}"
                     val history = "history ${if (state.canGoBack) "B" else "-"}${if (state.canGoForward) "F" else "-"}"
-                    val chosen = choice?.let { if (it.drag == PageDragDecision.Drag.Swipe) "swipe ${it.direction!!.name.lowercase()}, waiting" else "pull" } ?: "left to the page"
+                    val chosen = choice?.let { if (it.drag == PageDragDecision.Drag.Swipe) "swipe ${it.direction!!.name.lowercase()}, waiting" else "pull, checking the scroller" } ?: "left to the page"
                     "swipe decide dx ${dp(dx)} dy ${dp(dy)} dp, $canScroll, $history, scroller ${describe(scrollerReport(current))}, ${mode.raw} -> $chosen"
                 }
                 choice ?: return false
@@ -234,11 +249,9 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
                     pendingX = dx
                     return false
                 }
-                decided = choice
-                activationX = dx
-                activationY = dy
-                beginPull()
-                return true
+                pending = choice
+                pendingAt = event.eventTime
+                return settlePendingPull(current, event)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 deciding = false
@@ -246,6 +259,27 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
             }
         }
         return false
+    }
+
+    private fun settlePendingPull(current: Page, event: MotionEvent): Boolean {
+        val report = scrollerReport(current)
+        val waited = event.eventTime - pendingAt
+        when (PageDragDecision.settlePull(contentClaimed, report, TouchScrollers.everReported(current.view.value), waited)) {
+            PageDragDecision.Settle.Wait -> return false
+            PageDragDecision.Settle.Yield -> {
+                pending = null
+                lab { "pull left to the page after $waited ms: ${if (contentClaimed) "the page asked to keep it" else "a scroller under the finger can scroll up"}" }
+                return false
+            }
+            PageDragDecision.Settle.Claim -> {
+                pending = null
+                decided = PageDragDecision.Decided(PageDragDecision.Drag.Pull, null)
+                activationX = event.x - downX
+                activationY = event.y - downY
+                beginPull()
+                return true
+            }
+        }
     }
 
     fun contentTookTheDrag() {
@@ -256,7 +290,7 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
     private fun scrollerReport(current: Page): TouchScrollers.Report? = TouchScrollers.since(current.view.value, downAt)
 
     private fun describe(report: TouchScrollers.Report?): String = report?.let {
-        "${if (it.canScrollLeft) "L" else "-"}${if (it.canScrollRight) "R" else "-"} ${it.atMillis - downAt} ms after down"
+        "${if (it.canScrollLeft) "L" else "-"}${if (it.canScrollRight) "R" else "-"}${if (it.canScrollUp) "U" else "-"} ${it.atMillis - downAt} ms after down"
     } ?: "not reported"
 
     private fun dp(px: Float): Int = (px / density).toInt()
@@ -340,7 +374,7 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
 
     private fun finishSwipe(commit: Boolean, current: Page?) {
         val swiped = direction ?: return
-        animate(progress, if (commit) 1f else 0f, SWIPE_MILLIS, ::pose) {
+        animate(progress, if (commit) 1f else 0f, PageSettle.swipe.durationMillis, ::pose, PageSettle.swipe.interpolator) {
             if (!commit || current == null) {
                 reset()
                 return@animate
@@ -394,12 +428,12 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
 
     private fun finishPull(current: Page?) {
         if (current == null || !PullToRefreshRules.triggers(pull)) {
-            animate(pull, 0f, SnappySpring.settleMillis, ::showPull, SnappySpring.interpolator) { reset() }
+            animate(pull, 0f, PageSettle.pull.durationMillis, ::showPull, PageSettle.pull.interpolator) { reset() }
             return
         }
         indicator.refreshing = true
         current.reload()
-        animate(pull, PullToRefreshRules.HOLD_DP, SnappySpring.settleMillis, ::showPull, SnappySpring.interpolator) {
+        animate(pull, PullToRefreshRules.HOLD_DP, PageSettle.pull.durationMillis, ::showPull, PageSettle.pull.interpolator) {
             settle = scope.launch {
                 try {
                     withTimeoutOrNull(PullToRefreshRules.TIMEOUT_MILLIS) {
@@ -409,7 +443,7 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
                 } finally {
                     indicator.refreshing = false
                 }
-                animate(pull, 0f, SnappySpring.settleMillis, ::showPull, SnappySpring.interpolator) { reset() }
+                animate(pull, 0f, PageSettle.pull.durationMillis, ::showPull, PageSettle.pull.interpolator) { reset() }
             }
         }
     }
@@ -545,7 +579,6 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
 
     private companion object {
         const val INDICATOR_DP = 28f
-        const val SWIPE_MILLIS = 220L
         const val SETTLE_DELAY_MILLIS = 250L
         const val FADE_MILLIS = 200L
         const val PAST_HISTORY_HOLD_MILLIS = 700L
@@ -554,19 +587,10 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
     }
 }
 
-internal object SnappySpring {
-    const val RESPONSE_SECONDS = 0.3
-    const val DAMPING_FRACTION = 0.86
-    private const val SETTLED = 0.001
+internal object PageSettle {
+    const val SWIPE_RESPONSE_SECONDS = 0.15
+    const val PULL_RESPONSE_SECONDS = 0.3
 
-    private val natural = 2 * Math.PI / RESPONSE_SECONDS
-    private val decay = DAMPING_FRACTION * natural
-    private val ringing = natural * kotlin.math.sqrt(1 - DAMPING_FRACTION * DAMPING_FRACTION)
-
-    fun position(seconds: Double): Double =
-        1 - kotlin.math.exp(-decay * seconds) * (kotlin.math.cos(ringing * seconds) + decay / ringing * kotlin.math.sin(ringing * seconds))
-
-    val settleMillis: Long = (kotlin.math.ln((1 + decay / ringing) / SETTLED) / decay * 1000).toLong()
-
-    val interpolator = android.animation.TimeInterpolator { fraction -> position(fraction * settleMillis / 1000.0).toFloat() }
+    val swipe = MotionCurve.Spring(SWIPE_RESPONSE_SECONDS, 1.0)
+    val pull = MotionCurve.Spring(PULL_RESPONSE_SECONDS, 1.0)
 }

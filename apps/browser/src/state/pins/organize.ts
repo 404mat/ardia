@@ -7,8 +7,11 @@ import type { PinChoices, PinSync } from "./pinChoices";
 import { groupOf } from "./tabGrouping";
 import { placing, type TabPlacement } from "./placing";
 import { pinnedGroupMembers } from "../browser/structure";
-import { samePage } from "../../lib/url";
+import { sameAddress, samePage } from "../../lib/url";
 import { pinHome } from "./pinHomes";
+import { sameList } from "../../lib/lists";
+import { unpinsMirrors } from "../groups/sharedUngroupSplits";
+import { noteSharedGroupUnpin } from "../telemetry/sharedGroupCounts";
 
 export type OrganizeSlice = {
   selection: Record<string, string[]>;
@@ -16,6 +19,7 @@ export type OrganizeSlice = {
   pinChoices: PinChoices;
   pinSync: PinSync;
   topAppsMerged: string;
+  syncMark: string;
 
   setSelection(windowId: string, ids: string[]): void;
   clickTab(windowId: string, tabId: string, mods?: ClickMods): void;
@@ -93,13 +97,14 @@ export const createOrganizeSlice: StateCreator<BrowserState, [], [], OrganizeSli
   pinChoices: {},
   pinSync: {},
   topAppsMerged: "",
+  syncMark: "",
 
   setSelection(windowId, ids) {
     set((s) => {
       const view = new Set(viewTabIds(s, windowId));
       const next = [...new Set(ids)].filter((id) => view.has(id));
       const prev = s.selection[windowId] ?? [];
-      if (next.length === prev.length && next.every((id, i) => id === prev[i])) return {};
+      if (sameList(next, prev)) return {};
       return { selection: { ...s.selection, [windowId]: next } };
     });
   },
@@ -125,6 +130,7 @@ export const createOrganizeSlice: StateCreator<BrowserState, [], [], OrganizeSli
     const next = dropping(s, ids, drop);
     if (next === s) return false;
     set(next);
+    if (drop.type === "group" && unpinsMirrors(s, next, drop.groupId)) noteSharedGroupUnpin();
     return true;
   },
 
@@ -149,7 +155,7 @@ export const createOrganizeSlice: StateCreator<BrowserState, [], [], OrganizeSli
     const next = url ?? t?.url;
     if (!t || !next || !inPinnedContainer(get(), tabId)) return;
     get().updateTab(tabId, { pinnedUrl: next });
-    if (url && !samePage(t.url, url)) get().navigate(tabId, url);
+    if (url && !sameAddress(t.url, url)) get().navigate(tabId, url);
   },
 
 });

@@ -4,8 +4,9 @@ import { fireGestureHandler, getByGestureTestId } from "react-native-gesture-han
 import { getAnimatedStyle, runOnUI } from "react-native-reanimated";
 import { act, type ReactTestInstance } from "react-test-renderer";
 import { DECK_PULL, pullPagePose, pullShrink } from "../lib/deckPull";
-import { forgetPicturePainted, notePicturePainted, pictureKey } from "../lib/shownSnapshots";
-import { framesUntil, landOpeningPage, renderSurface, unmount, withTabs } from "../../test/render/harness";
+import { deckGeometry, deckLeading } from "../lib/deckGeometry";
+import { deckHeaderBottom } from "../components/tabs/DeckHeader";
+import { framesUntil, landOpeningPage, layOutDeckControls, renderSurface, unmount, withTabs } from "../../test/render/harness";
 
 const mockMotion = { reduced: false };
 
@@ -21,7 +22,9 @@ const { runDeckPullScript, DECK_PULL_SCRIPT } = require("../state/browse/deckPul
 const { sendDeckCommand } = require("../state/browse/deckCommands") as typeof import("../state/browse/deckCommands");
 const deckGrid = require("../state/browse/deckGrid") as typeof import("../state/browse/deckGrid");
 const browse = require("../state/browse/store") as typeof import("../state/browse/store");
+const { currentPhoneGeneration } = require("../state/browse/deckTurn") as typeof import("../state/browse/deckTurn");
 const { setRootSize } = require("../state/app/rootSize") as typeof import("../state/app/rootSize");
+const { resizeRoot } = require("../state/browse/deckHold") as typeof import("../state/browse/deckHold");
 const { writePreference } = require("../state/store/browserDatabase") as typeof import("../state/store/browserDatabase");
 const { browserDatabase } = require("../state/store/database") as typeof import("../state/store/database");
 const telemetry = require("../state/telemetry/telemetry") as typeof import("../state/telemetry/telemetry");
@@ -31,11 +34,11 @@ const lookModule = require("@ardia/phone-native/src/look") as typeof import("@ar
 
 const { deckPull, PULL_STAGE } = pull;
 
-const onIPhone = Platform.OS === "ios" ? test : test.skip;
-const onAndroid = Platform.OS === "android" ? test : test.skip;
 
 const SCREEN = { width: 393, height: 873 };
 const AWAY = 100_000;
+
+const onIos = Platform.OS === "android" ? test.skip : test;
 
 const mounted: ReturnType<typeof renderSurface>[] = [];
 
@@ -63,7 +66,7 @@ afterEach(() => {
   for (const root of mounted.splice(0)) unmount(root);
   act(() => pull.endDeckPull());
   act(() => jest.runOnlyPendingTimers());
-  act(() => jest.advanceTimersByTime(DECK_PULL.captureCapMs + DECK_PULL.paintCapMs + DECK_PULL.paintDeadlineMs + 100));
+  act(() => jest.advanceTimersByTime(1500));
   act(() => pull.endDeckPull());
   act(() => setRootSize(0, 0));
   writePreference(browserDatabase(), deckGrid.DECK_GRID_KEY, null);
@@ -96,18 +99,19 @@ function app() {
   mounted.push(root);
   act(() => jest.advanceTimersByTime(tabsMotion.deckStandby + 50));
   frame();
+  layOutDeckControls(root);
   return root;
 }
 
 type Step = { dy: number; velocityY?: number };
 
-function swipe(steps: Step[]) {
+function swipe(steps: Step[], finish: State = State.END) {
   const last = steps[steps.length - 1]!;
   act(() =>
     fireGestureHandler(getByGestureTestId("barSwipeUp"), [
       { state: State.BEGAN, translationX: 0, translationY: 0, velocityX: 0, velocityY: 0 },
       ...steps.map((step) => ({ state: State.ACTIVE, translationX: 0, translationY: step.dy, velocityX: 0, velocityY: step.velocityY ?? -300 })),
-      { state: State.END, translationX: 0, translationY: last.dy, velocityX: 0, velocityY: last.velocityY ?? -300 },
+      { state: finish, translationX: 0, translationY: last.dy, velocityX: 0, velocityY: last.velocityY ?? -300 },
     ]),
   );
   frame();
@@ -116,7 +120,20 @@ function swipe(steps: Step[]) {
 const order = (root: Root) =>
   root.root.findAll((node) => typeof node.type === "string" && (node.props.testID === "tabDeck" || node.props.testID === "pageBar")).map((node) => node.props.testID as string);
 
-onIPhone("on iPhone the deck waits under the page, laid out and parked off screen rather than undrawn, so a swipe can show it without a layout pass", () => {
+test("a Duo opened or closed while the deck waits hidden republishes the pull target at the new size, so the next swipe shrinks the page into a card of the current screen", () => {
+  app();
+  const before = deckPull.target.value!;
+  expect(before.screenWidth).toBe(SCREEN.width);
+  act(() => resizeRoot(951, 669));
+  frame();
+  const after = deckPull.target.value!;
+  expect(after.id).toBe(before.id);
+  expect(after.screenWidth).toBe(951);
+  expect(after.screenHeight).toBe(669);
+  expect(after.width).not.toBe(before.width);
+});
+
+test("on both phones the deck waits under the page, laid out and parked off screen rather than undrawn, so a swipe can show it without a layout pass", () => {
   const root = app();
   const deck = host(root, "tabDeck")!;
   expect(order(root)).toEqual(["tabDeck", "pageBar"]);
@@ -130,23 +147,15 @@ onIPhone("on iPhone the deck waits under the page, laid out and parked off scree
   expect(deckPull.target.value?.id).toBe(currentTabs().selectedId);
 });
 
-onAndroid("Android keeps its page over nothing and its waiting deck undrawn above it: no page layer, no pull wrapper, no blocker, and nothing arms the pull", () => {
-  const root = app();
-  expect(order(root)).toEqual(["pageBar", "tabDeck"]);
-  expect(StyleSheet.flatten(host(root, "tabDeck")!.props.style).display).toBe("none");
-  for (const id of ["pageLayer", "pagePull", "pagePullShadow", "pagePullBlocker", "pullGlyphs"]) expect(hosts(root, id)).toHaveLength(0);
-  expect(pull.deckPullArmed()).toBeNull();
-  expect(pull.deckStandbyId()).toBeNull();
-});
-
-onIPhone("the page follows the finger with no React render: every move sets where the live page is heading, it eases there over a few frames instead of jumping, its bottom edge rising with the finger's travel and its frame heading for its own card's, over the deck's backdrop alone", () => {
+test("the page follows the finger with no React render: every move sets where the live page is heading, it eases there over a few frames instead of jumping, its bottom edge rising with the finger's travel and its frame heading for its own card's, over the deck's backdrop alone", () => {
   const root = app();
   const id = currentTabs().selectedId!;
   const target = deckPull.target.value!;
   renders = [];
   act(() => void expect(pull.beginDeckPull(id, -22)).toBe(true));
-  expect(target.pull).toBeGreaterThan(target.reach * 2);
-  expect(Math.abs(target.centerX - SCREEN.width / 2)).toBeLessThan(2);
+  expect(target.pull).toBeGreaterThan(target.reach * 1.5);
+  const arc = deckGeometry(SCREEN.width, SCREEN.height, 40, 24, 0, Platform.OS, "redesigned", deckHeaderBottom(), 55, "arc");
+  expect(Math.abs(target.centerX - (deckLeading(arc, 0) + arc.cardWidth / 2))).toBeLessThan(2);
   expect(target.centerX - target.width / 2).toBeGreaterThan(0);
   expect(target.centerX + target.width / 2).toBeLessThan(SCREEN.width);
   let last = 1;
@@ -182,7 +191,7 @@ onIPhone("the page follows the finger with no React render: every move sets wher
   expect(moved(host(root, "pagePullBlocker")!).translateX).toBe(AWAY);
 });
 
-onIPhone("let go past the commit point, the page lands in its own card and only then does the deck take over: the page stays mounted through the landing, the swipe is counted, and the card it lands on is the selected one", () => {
+test("let go past the commit point, the page lands in its own card and only then does the deck take over: the page stays mounted through the landing, the swipe is counted, and the card it lands on is the selected one", () => {
   const root = app();
   const id = currentTabs().selectedId!;
   const before = new Set(hosts(root, "deckCard"));
@@ -200,7 +209,7 @@ onIPhone("let go past the commit point, the page lands in its own card and only 
   expect(deckPull.stage.value).toBe(PULL_STAGE.idle);
   const deck = host(root, "tabDeck")!;
   expect(moved(deck).translateX).toBe(0);
-  expect(deck.props.pointerEvents).toBe("auto");
+  expect(deck.props.jestAnimatedProps?.value?.pointerEvents ?? deck.props.pointerEvents).toBe("auto");
   expect(opacity(host(root, "deckCards")!)).toBe(1);
   expect(hosts(root, "deckCard").every((card) => before.has(card))).toBe(true);
   expect(hosts(root, "deckCard").every((card) => opacity(card) === 1)).toBe(true);
@@ -209,7 +218,7 @@ onIPhone("let go past the commit point, the page lands in its own card and only 
   expect(browse.useBrowse.getState().deckEntrance).toBeNull();
 });
 
-onIPhone("let go early, or dragged back down, the page grows back and nothing on the browsing surface has changed: the same screen, no render, the deck parked again, and the swipe counted as returned", () => {
+test("let go early, or dragged back down, the page grows back and nothing on the browsing surface has changed: the same screen, no render, the deck parked again, and the swipe counted as returned", () => {
   for (const steps of [[{ dy: -22 }, { dy: -70, velocityY: 0 }], [{ dy: -22 }, { dy: -190 }, { dy: -170, velocityY: 420 }]] as Step[][]) {
     const root = app();
     const screen = pagesShown(root)[0]!;
@@ -234,7 +243,17 @@ onIPhone("let go early, or dragged back down, the page grows back and nothing on
   }
 });
 
-onIPhone("a swipe in Incognito follows the finger too, and neither its landing nor its return is counted", () => {
+test("a cancelled long swipe returns, and an accepted long swipe with no finite release velocity still lands", () => {
+  app();
+  swipe([{ dy: -22 }, { dy: -170, velocityY: 0 }], State.CANCELLED);
+  framesUntil(() => deckPull.stage.value === PULL_STAGE.idle, 240);
+  expect(surface()).toBe("browsing");
+  swipe([{ dy: -22 }, { dy: -170, velocityY: Number.NaN }]);
+  framesUntil(() => surface() === "deck", 240);
+  expect(surface()).toBe("deck");
+});
+
+test("a swipe in Incognito follows the finger too, and neither its landing nor its return is counted", () => {
   act(() => useTabs.setState({ incognito: true }));
   const root = app();
   swipe([{ dy: -22 }, { dy: -60, velocityY: 0 }]);
@@ -246,7 +265,7 @@ onIPhone("a swipe in Incognito follows the finger too, and neither its landing n
   expect(counted).not.toHaveBeenCalledWith("deck_bar_swipes_returned");
 });
 
-onIPhone("a tap on the tabs button ends in the same landing as a released swipe, starting from rest, and isn't counted as a swipe", () => {
+test("a tap on the tabs button ends in the same landing as a released swipe, starting from rest, and isn't counted as a swipe", () => {
   const root = app();
   const button = root.root.findAll((node) => node.props.accessibilityLabel === "Tabs" && typeof node.props.onPress === "function")[0]!;
   act(() => void button.props.onPress());
@@ -259,12 +278,148 @@ onIPhone("a tap on the tabs button ends in the same landing as a released swipe,
   expect(counted).not.toHaveBeenCalledWith("deck_bar_swipes");
 });
 
-onIPhone("the handover waits for the fresh picture of the page: the capture starts with the pull, the waiting deck takes the new picture only once the landing has ended so its render can't stall the pull, and the deck takes over once it has painted in the card", async () => {
-  const FRESH = "file:///snapshots/pulled-fresh.jpg";
+const landingFrames = (root: Root, tapAfter: number | null) => {
+  const button = root.root.findAll((node) => node.props.accessibilityLabel === "Tabs" && typeof node.props.onPress === "function")[0]!;
+  act(() => void button.props.onPress());
+  let frames = 0;
+  while (surface() !== "deck" && frames < 120) {
+    frame();
+    frames += 1;
+    if (frames === tapAfter) {
+      const hit = deckPull.hit.value!;
+      const point = { absoluteX: deckLeading(hit.g, -1) + 4, absoluteY: hit.g.cardCenterY, x: 0, y: 0 };
+      act(() => fireGestureHandler(getByGestureTestId("landingTap"), [{ state: State.BEGAN, ...point }, { state: State.ACTIVE, ...point }, { state: State.END, ...point }]));
+    }
+  }
+  return frames;
+};
+
+test("a tap on a card while the deck is still landing is taken at once: the landing hurries to its end without a jump, the tapped card opens as it lands, the open is counted, and the hurried landing's first callback never acts", () => {
+  const root = app();
+  const plain = landingFrames(root, null);
+  act(() => browse.openTab(currentTabs().selectedId!));
+  for (let at = 0; at < 60; at++) frame();
+  unmount(mounted.pop()!);
+  const again = app();
+  const leaving = currentTabs().selectedId!;
+  const neighbour = currentTabs().open[currentTabs().open.findIndex((tab) => tab.id === leaving) - 1]!.id;
+  counted.mockClear();
+  let last = -1;
+  const jumps: number[] = [];
+  const watch = setInterval(() => {
+    const now = deckPull.shrink.value;
+    if (last >= 0 && deckPull.stage.value === PULL_STAGE.landing) jumps.push(Math.abs(now - last));
+    last = now;
+  }, 16);
+  const hurried = landingFrames(again, 2);
+  clearInterval(watch);
+  expect(hurried).toBeLessThan(plain);
+  expect(Math.max(...jumps)).toBeLessThan(0.35);
+  expect(counted).toHaveBeenCalledWith("deck_opens_while_landing");
+  framesUntil(() => browse.useBrowse.getState().surface === "browsing" && currentTabs().selectedId === neighbour, 240);
+  expect(currentTabs().selectedId).toBe(neighbour);
+  expect(browse.useBrowse.getState().surface).toBe("browsing");
+});
+
+test("once the page in front goes quiet its picture is made current, so a Tabs tap finds it current and copies nothing at the press; a picture still current isn't taken again", async () => {
   const id = currentTabs().selectedId!;
   act(() => browse.pageStateChanged(id, { url: "https://site0.example/", title: "Site 0", isLoading: false, isLive: true, canGoBack: false, canGoForward: false } as never));
+  let taken = 0;
+  jest.spyOn(pages, "snapshotIsCurrent").mockImplementation(() => taken > 0);
+  const snapped = jest.spyOn(pages, "snapshot").mockImplementation(async () => ({ uri: `file:///snapshots/quiet-${++taken}.jpg`, width: 600, height: 1333 }) as never);
+  const root = app();
+  await promisesSettled();
+  frame();
+  await promisesSettled();
+  expect(snapped).toHaveBeenCalledTimes(1);
+  act(() => browse.keepFrontPictureCurrent());
+  await promisesSettled();
+  expect(snapped).toHaveBeenCalledTimes(1);
+  const button = root.root.findAll((node) => node.props.accessibilityLabel === "Tabs" && typeof node.props.onPress === "function")[0]!;
+  act(() => void button.props.onPress());
+  for (let at = 0; at < 4; at++) {
+    frame();
+    await promisesSettled();
+  }
+  expect(snapped).toHaveBeenCalledTimes(1);
+  expect(counted).not.toHaveBeenCalledWith("deck_pictures_at_press");
+});
+
+test("on Android neither a Tabs tap nor a swipe copies the page while it moves, since drawing a moving page with a playing video dropped it for a frame; on iPhone a picture that isn't current is copied at the press", async () => {
+  const id = currentTabs().selectedId!;
+  act(() => browse.pageStateChanged(id, { url: "https://site0.example/", title: "Site 0", isLoading: false, isLive: true, canGoBack: false, canGoForward: false } as never));
+  act(() => updateTabById(id, { snapshotFileName: "file:///snapshots/before-moving.jpg" }));
+  jest.spyOn(browse, "keepFrontPictureCurrent").mockImplementation(() => undefined);
+  const snapped = jest.spyOn(pages, "snapshot").mockImplementation(async () => ({ uri: "file:///snapshots/moving.jpg", width: 600, height: 1333 }) as never);
+  const root = app();
+  act(() => jest.advanceTimersByTime(1600));
+  await promisesSettled();
+  snapped.mockClear();
+  const button = root.root.findAll((node) => node.props.accessibilityLabel === "Tabs" && typeof node.props.onPress === "function")[0]!;
+  act(() => void button.props.onPress());
+  for (let at = 0; at < 240 && surface() !== "deck"; at++) {
+    frame();
+    await promisesSettled();
+  }
+  expect(surface()).toBe("deck");
+  expect(snapped).toHaveBeenCalledTimes(Platform.OS === "android" ? 0 : 1);
+  act(() => browse.openTab(id));
+  for (let at = 0; at < 60; at++) frame();
+  snapped.mockClear();
+  swipe([{ dy: -22 }, { dy: -150 }]);
+  for (let at = 0; at < 240 && surface() !== "deck"; at++) {
+    frame();
+    await promisesSettled();
+  }
+  if (Platform.OS === "android") expect(snapped).not.toHaveBeenCalled();
+});
+
+test("a picture timer already waiting when a Tabs tap or a swipe starts copies nothing while the page moves; on iPhone only the press copy runs", async () => {
+  const id = currentTabs().selectedId!;
+  const loaded = (isLoading: boolean) => act(() => browse.pageStateChanged(id, { url: "https://site0.example/", title: "Site 0", isLoading, isLive: true, canGoBack: false, canGoForward: false } as never));
+  loaded(false);
+  act(() => updateTabById(id, { snapshotFileName: "file:///snapshots/before-load.jpg" }));
+  jest.spyOn(browse, "keepFrontPictureCurrent").mockImplementation(() => undefined);
+  const snapped = jest.spyOn(pages, "snapshot").mockImplementation(async () => ({ uri: "file:///snapshots/after-load.jpg", width: 600, height: 1333 }) as never);
+  const root = app();
+  act(() => jest.advanceTimersByTime(1600));
+  await promisesSettled();
+  const button = root.root.findAll((node) => node.props.accessibilityLabel === "Tabs" && typeof node.props.onPress === "function")[0]!;
+  const settleThenMove = async (move: () => void) => {
+    loaded(true);
+    loaded(false);
+    act(() => jest.advanceTimersByTime(600));
+    await promisesSettled();
+    snapped.mockClear();
+    move();
+    await promisesSettled();
+    const atPress = snapped.mock.calls.length;
+    expect(atPress).toBe(Platform.OS === "android" ? 0 : 1);
+    for (let at = 0; at < 240 && surface() !== "deck"; at++) {
+      frame();
+      await promisesSettled();
+    }
+    expect(surface()).toBe("deck");
+    expect(snapped.mock.calls.length).toBe(atPress);
+  };
+  await settleThenMove(() => act(() => void button.props.onPress()));
+  act(() => browse.openTab(id));
+  for (let at = 0; at < 100; at++) frame();
+  await promisesSettled();
+  await settleThenMove(() => swipe([{ dy: -22 }, { dy: -150 }]));
+});
+
+onIos("on iPhone the handover never waits for the fresh picture of the page: the capture starts with the pull, the deck takes over the frame after the landing, the page is gone with it, and the leaving card keeps its earlier picture under the fresh one until that has loaded", async () => {
+  const EARLIER = "file:///snapshots/pulled-earlier.jpg";
+  const FRESH = "file:///snapshots/pulled-fresh.jpg";
+  const id = currentTabs().selectedId!;
+  act(() => updateTabById(id, { snapshotFileName: EARLIER }));
+  act(() => browse.pageStateChanged(id, { url: "https://site0.example/", title: "Site 0", isLoading: false, isLive: true, canGoBack: false, canGoForward: false } as never));
+  jest.spyOn(browse, "keepFrontPictureCurrent").mockImplementation(() => undefined);
   const snapped = jest.spyOn(pages, "snapshot").mockImplementation(async () => ({ uri: FRESH, width: 600, height: 1333 }) as never);
   const root = app();
+  act(() => pictureOf(root, EARLIER)!.props.onLoad(LOADED));
+  frame();
   renders = [];
   swipe([{ dy: -22 }, { dy: -150 }]);
   await act(async () => {
@@ -273,29 +428,45 @@ onIPhone("the handover waits for the fresh picture of the page: the capture star
   });
   frame();
   expect(snapped).toHaveBeenCalledTimes(1);
-  const picture = () => host(root, "deckCards")!.findAll((node) => node.props.source?.uri === FRESH && typeof node.props.onLoad === "function" && typeof node.type !== "string")[0];
-  expect(picture()).toBeUndefined();
   expect(renders.filter((name) => name === "TabDeck" || name === "DeckCard")).toEqual([]);
-  framesUntil(() => deckPull.stage.value === PULL_STAGE.landed, 240);
-  await act(async () => {
-    jest.advanceTimersByTime(16);
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-  frame();
-  expect(picture()).toBeDefined();
-  expect(surface()).toBe("browsing");
-  expect(pagesShown(root)).toHaveLength(1);
-  act(() => picture()!.props.onLoad({ nativeEvent: { source: { width: 600, height: 1333 } } }));
-  framesUntil(() => surface() === "deck", 12);
+  framesUntil(() => deckPull.stage.value !== PULL_STAGE.landing, 240);
+  framesUntil(() => surface() === "deck", 2);
   expect(surface()).toBe("deck");
+  frame();
+  expect(pagesShown(root)).toHaveLength(0);
+  const card = () => hosts(root, "deckCard").find((node) => node.findAll((inner) => inner.props.source?.uri === FRESH && typeof inner.type === "string").length > 0)!;
+  expect(card()).toBeDefined();
+  const sources = () => [...new Set(card().findAll((node) => typeof node.props.onLoad === "function" && typeof node.type !== "string").map((node) => node.props.source?.uri))];
+  expect(sources()).toEqual([EARLIER, FRESH]);
+  const fresh = card().findAll((node) => node.props.source?.uri === FRESH && typeof node.props.onLoad === "function" && typeof node.type !== "string")[0]!;
+  act(() => fresh.props.onLoad({ nativeEvent: { source: { width: 600, height: 1333 } } }));
+  frame();
+  frame();
+  expect(sources()).toEqual([FRESH]);
+});
+
+test("with sync on the tabs circle's pull ghost is the deck bar's Spaces glyph, not the Incognito eyes, so the bar lands on the button the deck puts there", () => {
+  const { OFF_STATUS, useSync } = require("../state/sync/store") as typeof import("../state/sync/store");
+  const glyphsOf = (node: ReactTestInstance) => node.findAll((inner) => typeof inner.props.systemName === "string").map((inner) => inner.props.systemName);
+  const eyesOf = (node: ReactTestInstance) => node.findAll((inner) => inner.props.testID === "incognitoEyes" || (typeof inner.type !== "string" && (inner.type as { name?: string }).name === "IncognitoEyes"));
+  act(() => useSync.setState((state) => ({ ...state, status: { ...OFF_STATUS, isEnabled: true } })));
+  const synced = app();
+  const ghost = hosts(synced, "pullGhost")[0]!;
+  expect(glyphsOf(ghost)).toContain("laptopcomputer");
+  expect(eyesOf(ghost)).toHaveLength(0);
+  unmount(synced);
+  act(() => useSync.setState((state) => ({ ...state, status: OFF_STATUS })));
+  const plain = app();
+  expect(glyphsOf(hosts(plain, "pullGhost")[0]!)).not.toContain("laptopcomputer");
+  expect(eyesOf(hosts(plain, "pullGhost")[0]!).length).toBeGreaterThan(0);
+  unmount(plain);
 });
 
 const BROWSING_GLASS = ["floatingBarTabs", "floatingBarAddress", "floatingBarPlus"];
 const DECK_GLASS = ["deckBarIncognito", "deckSearchTabs", "deckBarPlus"];
 const DECK_GLYPHS = ["deckBarIncognitoGlyph", "deckSearchTabsContent", "deckBarPlusGlyph"];
 
-onIPhone("the bar is one bar throughout: its three glass shapes stay while the browsing glyphs cross-fade into the tab view's on them, the deck's bar takes the glass over in one commit once the page's bottom edge has cleared it, and gives it back if the finger comes down again", () => {
+test("the bar is one bar throughout: its three glass shapes stay while the browsing glyphs cross-fade into the tab view's on them, the deck's bar takes the glass over in one commit once the page's bottom edge has cleared it, and gives it back if the finger comes down again", () => {
   jest.spyOn(lookModule, "glassIsNative").mockImplementation(() => true);
   const root = app();
   const id = currentTabs().selectedId!;
@@ -346,6 +517,124 @@ onIPhone("the bar is one bar throughout: its three glass shapes stay while the b
   frame();
 });
 
+function deferUiWork() {
+  const reanimated = require("react-native-reanimated") as typeof import("react-native-reanimated");
+  const queued: (() => void)[] = [];
+  const spy = jest.spyOn(reanimated, "runOnUI").mockImplementation(((work: (...args: unknown[]) => void) => (...args: unknown[]) => void queued.push(() => work(...args))) as never);
+  return {
+    queued,
+    release: () => spy.mockRestore(),
+    runOnUi: () => act(() => queued.splice(0).forEach((work) => work())),
+  };
+}
+
+test("a pull ended on JS keeps the bar the page's: a bar-cleared report the page sent before that end is dropped when it reaches JS, and the end on the UI thread hands the bar back even after a report sent in between", () => {
+  act(() => {
+    deckPull.barCleared.value = true;
+    pull.setDeckOwnsBar(true);
+  });
+  const sentBefore = deckPull.barTurn.value;
+  const ui = deferUiWork();
+  act(() => pull.endDeckPull());
+  ui.release();
+  expect(pull.usePullBar.getState().deckOwns).toBe(false);
+  act(() => pull.reportDeckOwnsBar(true, sentBefore));
+  expect(pull.usePullBar.getState().deckOwns).toBe(false);
+  act(() => pull.reportDeckOwnsBar(true, deckPull.barTurn.value));
+  expect(pull.usePullBar.getState().deckOwns).toBe(true);
+  expect(ui.queued).toHaveLength(1);
+  ui.runOnUi();
+  frame();
+  expect(deckPull.barCleared.value).toBe(false);
+  expect(deckPull.barOwned.value).toBe(false);
+  expect(pull.usePullBar.getState().deckOwns).toBe(false);
+});
+
+test("a card that grows right after a pull ended keeps the bar: the old end's hand-back, reaching JS after the grow took the bar, never gives the bar back to the page mid-grow", () => {
+  const target = { id: currentTabs().selectedId!, screenWidth: SCREEN.width, screenHeight: SCREEN.height, width: 160, height: 356, centerX: 100, centerY: 300, corner: 12, screenCorner: 40, reach: 500, pull: 400 };
+  const ui = deferUiWork();
+  act(() => pull.endDeckPull());
+  act(() => void pull.growDeckPull(target, jest.fn(), jest.fn()));
+  ui.release();
+  expect(pull.usePullBar.getState().deckOwns).toBe(true);
+  expect(ui.queued).toHaveLength(2);
+  ui.runOnUi();
+  frame();
+  expect(deckPull.stage.value).toBe(PULL_STAGE.growing);
+  expect(deckPull.barOwned.value).toBe(true);
+  expect(pull.usePullBar.getState().deckOwns).toBe(true);
+});
+
+const onAndroid = Platform.OS === "android" ? test : test.skip;
+
+const PULL_SETTLE_STARTED_MS = 100;
+const PULL_SETTLE_CAP_MS = 1000;
+
+for (const lands of [true, false]) {
+  test(`a deck pull ${lands ? "lands" : "returns"} on the iPhone's springs after release on both phones`, () => {
+    app();
+    const id = currentTabs().selectedId!;
+    const settled = jest.fn();
+    act(() => {
+      pull.beginDeckPull(id, 0);
+      pull.trackDeckPull(-150);
+    });
+    caughtUp();
+    act(() => pull.settleDeckPull(lands, -300, settled));
+    frame();
+    act(() => void jest.advanceTimersByTime(PULL_SETTLE_STARTED_MS));
+    expect(settled).not.toHaveBeenCalled();
+    act(() => void jest.advanceTimersByTime(PULL_SETTLE_CAP_MS));
+    expect(settled).toHaveBeenCalledWith(id, lands, expect.any(Number), "", 0, expect.any(Number));
+  });
+}
+
+const barCenterFromTop = (root: Root, testID: string) => {
+  let at: ReactTestInstance | null = host(root, testID);
+  let y = 0;
+  let bottom: number | undefined;
+  let top: number | undefined;
+  while (at) {
+    if (typeof at.type === "string") {
+      y += moved(at).translateY ?? 0;
+      const flat = StyleSheet.flatten(at.props.style) ?? {};
+      if (top === undefined && bottom === undefined && (typeof flat.top === "number" || typeof flat.bottom === "number")) {
+        top = typeof flat.top === "number" ? flat.top : undefined;
+        bottom = typeof flat.bottom === "number" ? flat.bottom : undefined;
+      }
+    }
+    at = at.parent;
+  }
+  return (top !== undefined ? top : SCREEN.height - bottom! - 48) + 24 + y;
+};
+
+onAndroid("on Android, whose bar has no glass to hand over, the page's bar stays the one bar from the first move to the swap: it never moves, never empties, takes the tab view's glyphs as the page lands and holds them until the deck's identical bar replaces it in place, with no React hand-over mid-landing", () => {
+  const root = app();
+  const id = currentTabs().selectedId!;
+  const pageBar = barCenterFromTop(root, "floatingBar");
+  expect(barCenterFromTop(root, "deckBottomBar")).toBe(pageBar);
+  const owned: boolean[] = [];
+  const watch = pull.usePullBar.subscribe((state) => owned.push(state.deckOwns));
+  swipe([{ dy: -22 }, { dy: -60 }, { dy: -150 }]);
+  let frames = 0;
+  while (surface() !== "deck" && frames < 240) {
+    expect(barCenterFromTop(root, "floatingBar")).toBe(pageBar);
+    expect(hosts(root, "pullGhost")).toHaveLength(3);
+    if (deckPull.stage.value === PULL_STAGE.landed || deckPull.stage.value === PULL_STAGE.handed) {
+      expect(hosts(root, "pullGhost").map(opacity)).toEqual([1, 1, 1]);
+      expect(hosts(root, "pullGlyphs").every((glyphs) => opacity(glyphs) === 0)).toBe(true);
+    }
+    frame();
+    frames += 1;
+  }
+  watch();
+  expect(surface()).toBe("deck");
+  expect(owned).not.toContain(true);
+  expect(barCenterFromTop(root, "deckBottomBar")).toBe(pageBar);
+  expect(DECK_GLYPHS.map((glyphs) => opacity(host(root, glyphs)!))).toEqual([1, 1, 1]);
+  expect(currentTabs().selectedId).toBe(id);
+});
+
 const CACHED = "file:///snapshots/cached.jpg";
 const FRESH = "file:///snapshots/fresh.jpg";
 const LOADED = { nativeEvent: { source: { width: 600, height: 1333 } } };
@@ -354,24 +643,24 @@ const covered = (root: Root) => hosts(root, "deckCard").filter((card) => opacity
 
 function reducedMotionPage() {
   mockMotion.reduced = true;
+  jest.spyOn(browse, "keepFrontPictureCurrent").mockImplementation(() => undefined);
   const id = currentTabs().selectedId!;
   act(() => browse.pageStateChanged(id, { url: "https://site0.example/", title: "Site 0", isLoading: false, isLive: true, canGoBack: false, canGoForward: false } as never));
   return { id, snapped: jest.spyOn(pages, "snapshot").mockImplementation(async () => ({ uri: FRESH, width: 600, height: 1333 }) as never) };
 }
 
-async function freshPictureTakesOver(root: Root) {
-  expect(surface()).toBe("browsing");
-  expect(pictureOf(root, FRESH)).toBeUndefined();
+async function deckTakesOver(root: Root) {
+  framesUntil(() => surface() === "deck", 3);
+  expect(surface()).toBe("deck");
+  frame();
+  expect(pagesShown(root)).toHaveLength(0);
+  expect(covered(root)).toHaveLength(0);
   await promisesSettled();
   frame();
-  expect(pictureOf(root, FRESH)).toBeDefined();
-  expect(surface()).toBe("browsing");
-  act(() => pictureOf(root, FRESH)!.props.onLoad(LOADED));
-  framesUntil(() => surface() === "deck", 12);
-  expect(surface()).toBe("deck");
+  if (Platform.OS !== "android") expect(pictureOf(root, FRESH)).toBeDefined();
 }
 
-onIPhone("with Reduce Motion nothing tracks the finger and nothing waits: over a card whose picture is already painted the swipe starts the cross-fade within two frames, the page fades where it is, and when the fade ends the live page stands in its own card until its fresh picture has painted under it", async () => {
+test("with Reduce Motion nothing tracks the finger and nothing waits: over a card whose picture is already painted the swipe starts the cross-fade within two frames, the page fades where it is, and when the fade ends the deck takes over with the card showing its picture", async () => {
   const { id, snapped } = reducedMotionPage();
   act(() => updateTabById(id, { snapshotFileName: CACHED }));
   const root = app();
@@ -397,18 +686,14 @@ onIPhone("with Reduce Motion nothing tracks the finger and nothing waits: over a
     expect(opacity(ghost)).toBeGreaterThan(0);
     expect(opacity(ghost)).toBeLessThan(1);
   }
-  act(() => jest.advanceTimersByTime(DECK_PULL.fadeMs / 2 + 32));
-  expect(deckPull.stage.value).toBe(PULL_STAGE.landed);
-  const standing = host(root, "pagePull")!;
-  expect(opacity(standing)).toBe(1);
-  expect((moved(standing).scale ?? 1) * SCREEN.width).toBeCloseTo(target.width, 2);
-  expect(covered(root)).toHaveLength(1);
-  await freshPictureTakesOver(root);
-  expect(snapped).toHaveBeenCalledTimes(1);
+  act(() => jest.advanceTimersByTime(DECK_PULL.fadeMs / 2 + 16));
+  expect(target.width).toBeGreaterThan(0);
+  await deckTakesOver(root);
+  expect(snapped).toHaveBeenCalledTimes(Platform.OS === "android" ? 0 : 1);
   expect(counted).toHaveBeenCalledWith("deck_bar_swipes");
 });
 
-onIPhone("with Reduce Motion the waiting deck takes each new picture of the page in front as it lands, so the next request can fade over it; with normal motion it doesn't re-render for one", async () => {
+test("with Reduce Motion and with normal motion the waiting deck takes each new picture of the page in front as it lands, so the next request fades over it or lands on a card that already holds it, never on the face or a picture that failed to load", async () => {
   for (const reduced of [true, false]) {
     mockMotion.reduced = reduced;
     const id = currentTabs().selectedId!;
@@ -423,178 +708,193 @@ onIPhone("with Reduce Motion the waiting deck takes each new picture of the page
     });
     frame();
     expect(currentTabs().open.find((tab) => tab.id === id)!.snapshotFileName).toBe(uri);
-    expect(pictureOf(root, uri) !== undefined).toBe(reduced);
-    expect(renders.includes("TabDeck")).toBe(reduced);
+    expect(pictureOf(root, uri)).toBeDefined();
+    expect(renders.includes("TabDeck")).toBe(true);
     mounted.splice(mounted.indexOf(root), 1);
     unmount(root);
     act(() => updateTabById(id, { snapshotFileName: null }));
   }
 });
 
-onIPhone("with Reduce Motion and no painted picture in the card there is no fade and still no wait: within two frames of the tap the live page stands in its own card with the tabs around it, a cut as before the swipe followed the finger, and the card is never seen empty", async () => {
+test("with Reduce Motion and no picture in the card there is no fade and still no wait: within a few frames of the tap the deck takes over in a cut, the card draws the fresh picture as it arrives, and a card that never had a picture isn't counted late", async () => {
   const { snapped } = reducedMotionPage();
   const root = app();
-  const target = deckPull.target.value!;
   expect(moved(host(root, "tabDeck")!).translateX).toBe(AWAY);
   act(() => void browse.showDeck());
   frame();
-  frame();
-  expect(deckPull.stage.value).toBe(PULL_STAGE.landed);
-  const standing = host(root, "pagePull")!;
-  expect(opacity(standing)).toBe(1);
-  expect((moved(standing).scale ?? 1) * SCREEN.width).toBeCloseTo(target.width, 2);
+  expect(deckPull.stage.value).not.toBe(PULL_STAGE.fading);
+  await deckTakesOver(root);
   expect(moved(host(root, "tabDeck")!).translateX).toBe(0);
-  expect(covered(root)).toHaveLength(1);
   expect(hosts(root, "deckCard").length).toBeGreaterThan(1);
-  await freshPictureTakesOver(root);
-  expect(snapped).toHaveBeenCalledTimes(1);
+  expect(snapped).toHaveBeenCalledTimes(Platform.OS === "android" ? 0 : 1);
+  expect(counted).not.toHaveBeenCalledWith("deck_pictures_late");
 });
 
-onIPhone("the tab view's bar is never seen without its glyphs: when the page lands too low for the deck to have taken the bar, the deck's glyphs are in place from the frame the page is handed over, before the surface changes", () => {
+test("the tab view's bar is never seen without its glyphs: when the page lands too low for the deck to have taken the bar, the deck's glyphs are in place from the frame the page is handed over, before the surface changes", () => {
   jest.spyOn(lookModule, "glassIsNative").mockImplementation(() => true);
   reducedMotionPage();
   const root = app();
   act(() => pull.publishDeckStandby({ ...deckPull.target.value!, reach: 8 }));
   frame();
-  act(() => void browse.showDeck());
-  frame();
-  frame();
-  expect(deckPull.stage.value).toBe(PULL_STAGE.landed);
   expect(pull.usePullBar.getState().deckOwns).toBe(false);
-  expect(deckPull.barCleared.value).toBe(false);
   expect(DECK_GLYPHS.map((glyphs) => opacity(host(root, glyphs)!))).toEqual([0, 0, 0]);
-  act(() => runOnUI(pull.handOverDeckPull)());
-  frame();
-  expect(deckPull.stage.value).toBe(PULL_STAGE.handed);
-  expect(surface()).toBe("browsing");
+  act(() => void browse.showDeck());
+  for (let frames = 0; frames < 6 && surface() !== "deck"; frames++) {
+    frame();
+    if (deckPull.stage.value === PULL_STAGE.handed) expect(DECK_GLYPHS.map((glyphs) => opacity(host(root, glyphs)!))).toEqual([1, 1, 1]);
+  }
+  expect(surface()).toBe("deck");
   expect(DECK_GLYPHS.map((glyphs) => opacity(host(root, glyphs)!))).toEqual([1, 1, 1]);
+  expect(deckPull.barCleared.value).toBe(false);
 });
 
-const landed = () => {
-  frame();
-  frame();
-  expect(deckPull.stage.value).toBe(PULL_STAGE.landed);
-};
-
-onIPhone("a second request for the tabs while the landed page waits for its picture is ignored: the first one finishes and the old entrance never starts over it", async () => {
-  reducedMotionPage();
+test("a second request for the tabs while the page lands is ignored: one landing finishes, the old entrance never starts over it, and the deck takes over once", async () => {
+  const id = currentTabs().selectedId!;
+  act(() => browse.pageStateChanged(id, { url: "https://site0.example/", title: "Site 0", isLoading: false, isLive: true, canGoBack: false, canGoForward: false } as never));
+  jest.spyOn(pages, "snapshot").mockImplementation(async () => ({ uri: FRESH, width: 600, height: 1333 }) as never);
   const root = app();
+  const landing = jest.spyOn(pull, "landDeckPullFromRest");
   act(() => void browse.showDeck());
-  landed();
+  frame();
+  expect(deckPull.stage.value).toBe(PULL_STAGE.landing);
+  act(() => void browse.showDeck());
+  frame();
+  expect(surface()).toBe("browsing");
+  expect(browse.useBrowse.getState().deckEntrance).toBeNull();
+  expect(deckPull.stage.value).toBe(PULL_STAGE.landing);
+  framesUntil(() => surface() === "deck", 20);
+  expect(surface()).toBe("deck");
+  expect(browse.useBrowse.getState().deckEntrance).toBeNull();
+  expect(landing.mock.calls.length).toBeLessThanOrEqual(1);
+  expect(root).toBeDefined();
+});
+
+test("a Tabs tap right after a card opened, while its bar is still coming back, ends that open's grow and lands the page in its card, never a cut over an empty deck", () => {
+  withTabs(3);
+  browse.useBrowse.setState({ surface: "deck", sheet: null, deckEntrance: null, frozenOrder: null, opening: null });
+  const root = renderSurface(<Surfaces />);
+  mounted.push(root);
+  act(() => sendDeckCommand({ kind: "openFocused" }));
+  let landed = false;
+  for (let frames = 0; frames < 40 && surface() !== "browsing"; frames++) {
+    frame();
+    if (!landed && browse.useBrowse.getState().opening !== null) landed = landOpeningPage(root);
+  }
+  expect(surface()).toBe("browsing");
+  expect(pull.deckPullGrowing()).not.toBeNull();
+  act(() => void browse.showDeck());
+  frame();
+  frame();
+  expect(pull.deckPullGrowing()).toBeNull();
+  expect(deckPull.stage.value).toBe(PULL_STAGE.landing);
+  expect(surface()).toBe("browsing");
+  framesUntil(() => surface() === "deck", 20);
+  expect(surface()).toBe("deck");
+  expect(browse.useBrowse.getState().deckEntrance).toBeNull();
+});
+
+test("two card taps that land before React commits open only the first: its grow owns the animation, the second is dropped, and the first card's page takes over as its growth lands", () => {
+  withTabs(3);
+  browse.useBrowse.setState({ surface: "deck", sheet: null, deckEntrance: null, frozenOrder: null, opening: null });
+  const root = renderSurface(<Surfaces />);
+  mounted.push(root);
+  const cards = root.root.findAll((node) => (node.type as { name?: string; type?: { name?: string } })?.type?.name === "DeckCard" || (node.type as { name?: string })?.name === "DeckCard");
+  const first = cards[cards.length - 1]!;
+  const second = cards[0]!;
+  expect(first.props.tab.id).not.toBe(second.props.tab.id);
+  act(() => {
+    first.props.onOpen(first.props.index);
+    second.props.onOpen(second.props.index);
+  });
+  let landed = false;
+  let frames = 0;
+  for (; frames < 40 && surface() !== "browsing"; frames++) {
+    frame();
+    if (!landed && browse.useBrowse.getState().opening !== null) landed = landOpeningPage(root);
+  }
+  expect(surface()).toBe("browsing");
+  expect(currentTabs().selectedId).toBe(first.props.tab.id);
+  expect(frames * 16).toBeLessThan(DECK_PULL.growLostMs);
+});
+
+test("in Grid, two tile taps before React commits open only the first, though a Grid open is immediate and sets no grow", () => {
+  withTabs(3);
+  act(() => deckGrid.setDeckGrid(true));
+  browse.useBrowse.setState({ surface: "deck", sheet: null, deckEntrance: null, frozenOrder: null, opening: null });
+  const root = renderSurface(<Surfaces />);
+  mounted.push(root);
+  const grid = root.root.findAll((node) => (node.type as { name?: string })?.name === "TabGrid")[0]!;
+  const [first, second] = currentTabs().open;
+  act(() => {
+    grid.props.onOpen(first!.id);
+    grid.props.onOpen(second!.id);
+  });
+  for (let at = 0; at < 10; at++) frame();
+  expect(surface()).toBe("browsing");
+  expect(currentTabs().selectedId).toBe(first!.id);
+});
+
+test("a fast flick lands without overshooting the card, even with the finger's tracking spring still moving when it is let go", () => {
+  const root = app();
+  const id = currentTabs().selectedId!;
+  const settled = jest.fn();
+  act(() => runOnUI((tab: string) => {
+    "worklet";
+    pull.beginDeckPull(tab, 0);
+  })(id));
+  for (let step = 1; step <= 6; step++) {
+    act(() => runOnUI((at: number) => {
+      "worklet";
+      pull.trackDeckPull(at);
+    })(-44 * step));
+    frame();
+  }
+  expect(deckPull.shrink.value).toBeLessThan(1);
+  act(() => runOnUI((tab: string) => {
+    "worklet";
+    pull.releaseDeckPull(tab, -6000, true, () => undefined, settled);
+  })(id));
+  let most = 0;
+  for (let step = 0; step < 40; step++) {
+    frame();
+    most = Math.max(most, deckPull.shrink.value);
+  }
+  expect(most).toBeLessThanOrEqual(1.002);
+  expect(root).toBeDefined();
+});
+
+test("a Tabs tap while a long-held pull springs back is still ignored: the pull counts as in flight from its release, not from when the finger came down", () => {
+  app();
+  const id = currentTabs().selectedId!;
+  act(() => runOnUI((tab: string) => {
+    "worklet";
+    pull.beginDeckPull(tab, 0);
+  })(id));
+  act(() => browse.deckPullBegan(id));
+  for (let step = 1; step <= 120; step++) {
+    act(() => runOnUI((at: number) => {
+      "worklet";
+      pull.trackDeckPull(at);
+    })(-Math.min(step, 40)));
+    frame();
+  }
+  act(() => runOnUI((tab: string, settled: typeof browse.deckPullSettled) => {
+    "worklet";
+    pull.releaseDeckPull(tab, 0, false, () => undefined, settled);
+  })(id, browse.deckPullSettled));
+  act(() => browse.deckPullReleased(id, false));
+  frame();
+  expect(deckPull.stage.value).toBe(PULL_STAGE.returning);
   act(() => void browse.showDeck());
   frame();
   frame();
   expect(surface()).toBe("browsing");
   expect(browse.useBrowse.getState().deckEntrance).toBeNull();
-  expect(deckPull.stage.value).toBe(PULL_STAGE.landed);
-  await freshPictureTakesOver(root);
-});
-
-onIPhone("a pull's wait for its picture gives up only its own capture: one begun for another tab meanwhile is still held when the first pull hands over", async () => {
-  const { snapped } = reducedMotionPage();
-  const other = currentTabs().open.find((tab) => tab.id !== currentTabs().selectedId)!.id;
-  act(() => browse.pageStateChanged(other, { url: "https://site1.example/", title: "Site 1", isLoading: false, isLive: true, canGoBack: false, canGoForward: false } as never));
-  const root = app();
-  act(() => void browse.showDeck());
-  landed();
-  await promisesSettled();
-  frame();
-  expect(pictureOf(root, FRESH)).toBeDefined();
-  snapped.mockImplementation(() => new Promise(() => undefined));
-  act(() => browse.deckPullBegan(other, false));
-  act(() => pictureOf(root, FRESH)!.props.onLoad(LOADED));
-  framesUntil(() => surface() === "deck", 12);
-  expect(surface()).toBe("deck");
-  expect(browse.deckPullInFlight()).toBe(true);
-  act(() => browse.deckPullSettled(other, false));
-  expect(browse.deckPullInFlight()).toBe(false);
-});
-
-onIPhone("a pull whose picture arrives after a card has really begun to open stands down without ending that open: the card is growing on the UI thread before the stale wait is answered and still is after", async () => {
-  reducedMotionPage();
-  const root = app();
-  act(() => void browse.showDeck());
-  landed();
-  await promisesSettled();
-  frame();
-  expect(pictureOf(root, FRESH)).toBeDefined();
-  act(() => pull.endDeckPull());
-  act(() => browse.useBrowse.setState({ surface: "deck", sheet: null, deckEntrance: null, frozenOrder: null, opening: null, veiled: null, covered: null, leaving: null }));
-  frame();
-  expect(deckPull.stage.value).toBe(PULL_STAGE.idle);
-  act(() => sendDeckCommand({ kind: "openFocused" }));
-  frame();
-  frame();
-  expect(deckPull.stage.value).toBe(PULL_STAGE.growing);
-  const opening = pull.deckPullGrowing();
-  expect(opening).not.toBeNull();
-  const picture = pictureOf(root, FRESH);
-  expect(picture).toBeDefined();
-  act(() => picture!.props.onLoad(LOADED));
-  frame();
-  frame();
-  expect(deckPull.stage.value).toBe(PULL_STAGE.growing);
-  expect(pull.deckPullGrowing()).toBe(opening);
-  expect(surface()).toBe("deck");
-});
-
-onIPhone("the waits for a late picture share one deadline: a first picture that never paints and a replacement that never paints either still hand the page over about a second after the wait began, counted once", async () => {
-  const OLD = "file:///snapshots/older.jpg";
-  const { id, snapped } = reducedMotionPage();
-  const captures: ((snapshot: unknown) => void)[] = [];
-  snapped.mockImplementation(() => new Promise((resolve) => captures.push(resolve)) as never);
-  act(() => updateTabById(id, { snapshotFileName: OLD }));
-  const root = app();
-  act(() => void browse.showDeck());
-  landed();
-  await promisesSettled();
-  expect(captures.length).toBeGreaterThan(0);
-  act(() => jest.advanceTimersByTime(DECK_PULL.captureCapMs));
-  const began = Date.now();
-  expect(pictureOf(root, OLD)).toBeDefined();
-  act(() => jest.advanceTimersByTime(100));
-  await act(async () => {
-    captures.forEach((captured) => captured({ uri: FRESH, width: 600, height: 1333 }));
-    for (let turn = 0; turn < 10; turn++) await Promise.resolve();
-  });
-  act(() => jest.advanceTimersByTime(began + DECK_PULL.paintDeadlineMs - 120 - Date.now()));
-  expect(pictureOf(root, FRESH)).toBeDefined();
+  framesUntil(() => deckPull.stage.value === PULL_STAGE.idle, 60);
   expect(surface()).toBe("browsing");
-  expect(deckPull.stage.value).toBe(PULL_STAGE.landed);
-  expect(counted).not.toHaveBeenCalledWith("deck_pictures_late");
-  act(() => jest.advanceTimersByTime(began + DECK_PULL.paintDeadlineMs + 60 - Date.now()));
-  expect(surface()).toBe("deck");
-  expect(counted.mock.calls.filter(([name]) => name === "deck_pictures_late")).toHaveLength(1);
 });
 
-onIPhone("a replacement picture that has painted by the deadline is not counted late, even when the wait that ran out was for the picture it replaced", async () => {
-  const OLD = "file:///snapshots/older.jpg";
-  const { id, snapped } = reducedMotionPage();
-  const captures: ((snapshot: unknown) => void)[] = [];
-  snapped.mockImplementation(() => new Promise((resolve) => captures.push(resolve)) as never);
-  act(() => updateTabById(id, { snapshotFileName: OLD }));
-  app();
-  act(() => void browse.showDeck());
-  landed();
-  await promisesSettled();
-  act(() => jest.advanceTimersByTime(DECK_PULL.captureCapMs));
-  const began = Date.now();
-  act(() => jest.advanceTimersByTime(DECK_PULL.paintDeadlineMs - 150));
-  expect(surface()).toBe("browsing");
-  await act(async () => {
-    captures.forEach((captured) => captured({ uri: FRESH, width: 600, height: 1333 }));
-    for (let turn = 0; turn < 10; turn++) await Promise.resolve();
-  });
-  const replacement = pictureKey(`deck:${id}`, FRESH);
-  act(() => notePicturePainted(replacement));
-  expect(surface()).toBe("browsing");
-  act(() => jest.advanceTimersByTime(began + DECK_PULL.paintDeadlineMs + 60 - Date.now()));
-  forgetPicturePainted(replacement);
-  expect(surface()).toBe("deck");
-  expect(counted).not.toHaveBeenCalledWith("deck_pictures_late");
-});
-
-onIPhone("with Reduce Motion an overtaken card open is cleared when what overtook it left it recorded: a page opened from a link while the page fades in stays in front, and no opening is left behind", () => {
+test("with Reduce Motion an overtaken card open is cleared when what overtook it left it recorded: a page opened from a link while the page fades in stays in front, and no opening is left behind", () => {
   mockMotion.reduced = true;
   withTabs(3);
   browse.useBrowse.setState({ surface: "deck", sheet: null, deckEntrance: null, frozenOrder: null, opening: null });
@@ -616,7 +916,7 @@ onIPhone("with Reduce Motion an overtaken card open is cleared when what overtoo
   expect(pull.deckPullGrowing()).toBeNull();
 });
 
-onIPhone("with Reduce Motion a card open that has been overtaken doesn't come back: when another tab is put in front while the page fades in, the fade's end clears the open and leaves that tab selected and in front", () => {
+test("with Reduce Motion a card open that has been overtaken doesn't come back: when another tab is put in front while the page fades in, the fade's end clears the open and leaves that tab selected and in front", () => {
   mockMotion.reduced = true;
   withTabs(3);
   browse.useBrowse.setState({ surface: "deck", sheet: null, deckEntrance: null, frozenOrder: null, opening: null });
@@ -640,7 +940,7 @@ onIPhone("with Reduce Motion a card open that has been overtaken doesn't come ba
   expect(pull.deckPullGrowing()).toBeNull();
 });
 
-onIPhone("with normal motion an overtaken card open doesn't come back either: another tab put in front while the card grows, before its page is made, stays selected and in front", () => {
+test("with normal motion an overtaken card open doesn't come back either: another tab put in front while the card grows, before its page is made, stays selected and in front", () => {
   withTabs(3);
   browse.useBrowse.setState({ surface: "deck", sheet: null, deckEntrance: null, frozenOrder: null, opening: null });
   const root = renderSurface(<Surfaces />);
@@ -659,67 +959,7 @@ onIPhone("with normal motion an overtaken card open doesn't come back either: an
   expect(deckPull.stage.value).toBe(PULL_STAGE.idle);
 });
 
-onIPhone("the deck takes over only when the picture that is current at the handover has painted: a newer one that lands while an older one is awaited is drawn and awaited instead", async () => {
-  const OLD = "file:///snapshots/older.jpg";
-  const { id, snapped } = reducedMotionPage();
-  const captures: ((snapshot: unknown) => void)[] = [];
-  snapped.mockImplementation(() => new Promise((resolve) => captures.push(resolve)) as never);
-  act(() => updateTabById(id, { snapshotFileName: OLD }));
-  const root = app();
-  act(() => void browse.showDeck());
-  landed();
-  await promisesSettled();
-  expect(captures.length).toBeGreaterThan(0);
-  act(() => jest.advanceTimersByTime(DECK_PULL.captureCapMs + 16));
-  expect(pictureOf(root, OLD)).toBeDefined();
-  expect(surface()).toBe("browsing");
-  await act(async () => {
-    captures.forEach((captured) => captured({ uri: FRESH, width: 600, height: 1333 }));
-    for (let turn = 0; turn < 10; turn++) await Promise.resolve();
-  });
-  expect(currentTabs().open.find((tab) => tab.id === id)!.snapshotFileName).toBe(FRESH);
-  act(() => pictureOf(root, OLD)!.props.onLoad(LOADED));
-  frame();
-  frame();
-  frame();
-  expect(surface()).toBe("browsing");
-  expect(deckPull.stage.value).toBe(PULL_STAGE.landed);
-  expect(pictureOf(root, FRESH)).toBeDefined();
-  act(() => pictureOf(root, FRESH)!.props.onLoad(LOADED));
-  framesUntil(() => surface() === "deck", 12);
-  expect(surface()).toBe("deck");
-});
-
-onIPhone("a picture that hasn't painted when the paint cap runs out doesn't uncover an empty card: the live page keeps standing in the card for the longer cap, the deck takes over the moment the picture paints, and only if it never does is the page handed over and the late picture counted", async () => {
-  for (const paints of [true, false]) {
-    reducedMotionPage();
-    const root = app();
-    act(() => void browse.showDeck());
-    landed();
-    await promisesSettled();
-    frame();
-    expect(pictureOf(root, FRESH)).toBeDefined();
-    act(() => jest.advanceTimersByTime(DECK_PULL.paintCapMs + 100));
-    expect(surface()).toBe("browsing");
-    expect(deckPull.stage.value).toBe(PULL_STAGE.landed);
-    expect(opacity(host(root, "pagePull")!)).toBe(1);
-    expect(counted).not.toHaveBeenCalledWith("deck_pictures_late");
-    if (paints) act(() => pictureOf(root, FRESH)!.props.onLoad(LOADED));
-    else act(() => jest.advanceTimersByTime(DECK_PULL.paintDeadlineMs));
-    framesUntil(() => surface() === "deck", 12);
-    expect(surface()).toBe("deck");
-    expect(counted.mock.calls.filter(([name]) => name === "deck_pictures_late")).toHaveLength(paints ? 0 : 1);
-    mounted.splice(mounted.indexOf(root), 1);
-    unmount(root);
-    act(() => pull.endDeckPull());
-    act(() => jest.runOnlyPendingTimers());
-    counted.mockClear();
-    withTabs(5);
-    browse.useBrowse.setState({ surface: "browsing", sheet: null, deckEntrance: null, frozenOrder: null, opening: null, veiled: null, covered: null, leaving: null });
-  }
-});
-
-onIPhone("a request for the tabs that is still waiting for the deck is dropped when another tab comes in front, not answered over that tab; with the same page still in front it falls back to the old entrance", () => {
+test("a request for the tabs that finds no deck waiting for its page never waits for one: it is dropped when another tab comes in front, and with the same page still in front the old entrance starts on the next frame", () => {
   const first = currentTabs().selectedId!;
   const other = currentTabs().open.find((tab) => tab.id !== first)!.id;
   const root = renderSurface(<Surfaces />, { flushTimers: false });
@@ -729,25 +969,24 @@ onIPhone("a request for the tabs that is still waiting for the deck is dropped w
     void browse.showDeck();
     selectTabById(other);
   });
-  act(() => jest.advanceTimersByTime(DECK_PULL.standbyCapMs + 100));
+  frame();
+  frame();
   expect(surface()).toBe("browsing");
   expect(currentTabs().selectedId).toBe(other);
   expect(deckPull.stage.value).toBe(PULL_STAGE.idle);
   const never = jest.spyOn(pull, "whenDeckStandby").mockImplementation((_id, then) => {
-    const cap = setTimeout(() => then(false), DECK_PULL.standbyCapMs);
-    return () => clearTimeout(cap);
+    const next = requestAnimationFrame(() => then(false));
+    return () => cancelAnimationFrame(next);
   });
   act(() => void browse.showDeck());
   expect(never).toHaveBeenCalledTimes(1);
-  act(() => jest.advanceTimersByTime(DECK_PULL.standbyCapMs - 50));
-  expect(surface()).toBe("browsing");
-  act(() => jest.advanceTimersByTime(100));
+  frame();
   expect(surface()).toBe("deck");
   expect(deckPull.stage.value).toBe(PULL_STAGE.idle);
   expect(pull.peekDeckPullEntrance()).toBeNull();
 });
 
-onIPhone("with Reduce Motion a card opens as a cross-fade too: the deck holds still, can't be dragged and stays the surface, the page is made under it unseen, and once it is laid out it fades in over the cards and the deck lets go when the fade has ended", () => {
+test("with Reduce Motion a card opens as a cross-fade too: the deck holds still, can't be dragged and stays the surface, the page is made under it unseen, and once it is laid out it fades in over the cards and the deck lets go when the fade has ended", () => {
   mockMotion.reduced = true;
   withTabs(3);
   browse.useBrowse.setState({ surface: "deck", sheet: null, deckEntrance: null, frozenOrder: null, opening: null });
@@ -799,7 +1038,7 @@ onIPhone("with Reduce Motion a card opens as a cross-fade too: the deck holds st
   expect(opacity(host(root, "pagePull")!)).toBe(1);
 });
 
-onIPhone("with Grid chosen the waiting deck holds the grid, the page's target is its own tile, and the swipe lands there", () => {
+test("with Grid chosen the waiting deck holds the grid, the page's target is its own tile, and the swipe lands there", () => {
   writePreference(browserDatabase(), deckGrid.DECK_GRID_KEY, "true");
   act(() => deckGrid.forgetDeckGrid());
   const root = app();
@@ -823,7 +1062,7 @@ onIPhone("with Grid chosen the waiting deck holds the grid, the page's target is
   expect(hosts(root, "tabGridCell")).toHaveLength(5);
 });
 
-onIPhone("the scripted pull replays a fixed finger path through the gesture's own worklets: each pull commits and reopens the same tab, the last is let go early, and the log gets a line for tracking, one for landing and a last line", async () => {
+test("the scripted pull replays a fixed finger path through the gesture's own worklets: each pull commits and reopens the same tab, the last is let go early, and the log gets a line for tracking, one for landing and a last line", async () => {
   const lines: string[] = [];
   perf.enableInteractionPerf(true, (line) => lines.push(line));
   const root = app();
@@ -864,20 +1103,20 @@ test("the scripted pull only logs when no page is showing", async () => {
   expect(surface()).toBe("start");
 });
 
-onIPhone("a pull whose frames stalled is counted once it settles, and not in Incognito; a pull at the display's pace isn't", () => {
+test("a pull whose frames stalled is counted once it settles, and not in Incognito; a pull at the display's pace isn't", () => {
   const root = app();
   const id = currentTabs().selectedId!;
   swipe([{ dy: -22 }, { dy: -60, velocityY: 0 }]);
   framesUntil(() => deckPull.stage.value === PULL_STAGE.idle, 240);
   frame();
   expect(counted).not.toHaveBeenCalledWith("deck_pulls_hitched");
-  act(() => browse.deckPullSettled(id, false, DECK_PULL.hitchMs));
+  act(() => browse.deckPullSettled(id, false, DECK_PULL.hitchMs, "", 0, currentPhoneGeneration()));
   expect(counted).not.toHaveBeenCalledWith("deck_pulls_hitched");
-  act(() => browse.deckPullSettled(id, false, DECK_PULL.hitchMs + 1));
+  act(() => browse.deckPullSettled(id, false, DECK_PULL.hitchMs + 1, "", 0, currentPhoneGeneration()));
   expect(counted).toHaveBeenCalledWith("deck_pulls_hitched");
   counted.mockClear();
   act(() => useTabs.setState({ incognito: true }));
-  act(() => browse.deckPullSettled(id, false, 200));
+  act(() => browse.deckPullSettled(id, false, 200, "", 0, currentPhoneGeneration()));
   expect(counted).not.toHaveBeenCalledWith("deck_pulls_hitched");
   expect(root).toBeDefined();
 });

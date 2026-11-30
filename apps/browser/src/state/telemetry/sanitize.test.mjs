@@ -57,6 +57,15 @@ test("Hermes stacks keep function and bundle names, not the dev host, query or d
   for (const f of frames) assert.equal(f.platform, "custom");
 });
 
+test("a Hermes or V8 stack's header line, the error's own message, is never read as a frame", () => {
+  const stack = ["Error: Failed for someone@customer.example", "    at choose (index.bundle:1:2)"].join("\n");
+  const frames = parseStack(stack);
+  assert.deepEqual(frames.map((f) => f.function), ["choose"]);
+  assert.deepEqual(leaks(JSON.stringify(frames), "someone", "customer.example"), []);
+  const jsc = parseStack(["choose@index.bundle:1:2", "apply@[native code]"].join("\n"));
+  assert.deepEqual(jsc.map((f) => f.function), ["apply", "choose"]);
+});
+
 test("event properties are flat, plain and scrubbed", () => {
   const out = cleanProperties({
     kind: "history",
@@ -304,10 +313,18 @@ test("the settings snapshot reports borderless mode and its default without chan
   assert.deepEqual(cleanProperties(snap), snap);
 });
 
+test("the settings snapshot reports whether the tab menu button is shown and its default", () => {
+  const snap = settingsSnapshot({ ...DEFAULT_SETTINGS, showTabMenuButton: false });
+  assert.equal(snap.setting_showTabMenuButton, "false");
+  assert.equal(snap.default_showTabMenuButton, "true");
+});
+
 test("the snapshot says how many profiles have a custom colour, never which", () => {
   const theme = { stops: [{ x: 0, y: 0, color: { r: 0.88, g: 0.88, b: 0.88, a: 1 } }], intensity: 1, mode: "dark" };
   const counted = customColorProfiles({ a: { name: "Work", theme }, b: { name: "Home" }, c: { name: "Play", theme: null } });
-  assert.deepEqual(counted, { custom_color_profiles: "1" });
+  assert.deepEqual(counted, { custom_color_profiles: "1", edited_presets: "0" }, "a shown look that isn't this Mac's own isn't counted as edited");
+  const withDefault = customColorProfiles({ a: { name: "Work", color: "blue", theme, presetThemes: { plum: theme } } }, "a");
+  assert.deepEqual(withDefault, { custom_color_profiles: "1", edited_presets: "1", default_profile_color_edited: "true" }, "whether the default profile's colour is edited, never which colour");
   assert.deepEqual(cleanProperties(counted), counted);
 });
 
@@ -400,4 +417,99 @@ test("the snapshot reports the interface size in whole percent with its default,
     useInterfaceScale.setState({ scale: 1 });
   }
   assert.equal(settingsSnapshot(DEFAULT_SETTINGS).setting_interfaceScale, "100");
+});
+
+const shape = (prefix, separator, body) => `${prefix}${separator}${body}`;
+
+const TOKEN_SHAPES = {
+  github: shape("ghp", "_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"),
+  githubFineGrained: shape("github", "_pat_", "11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz"),
+  gitlab: shape("glpat", "-", "AbCdEf0123456789xYz_"),
+  openai: shape("sk", "-proj-", "AbCdEfGhIjKlMnOpQrStUvWx0123456789"),
+  anthropic: shape("sk", "-ant-api03-", "AbCdEfGhIjKlMnOpQrStUvWx0123456789-_AA"),
+  stripe: shape("sk", "_live_", "51HAbCdEfGhIjKlMnOpQrSt"),
+  slackBot: shape("xoxb", "-", "1234567890-0987654321-AbCdEfGhIjKlMnOp"),
+  slackApp: shape("xapp", "-", "1-A0123456789-0123456789012-abcdef0123"),
+  googleKey: shape("AIza", "", "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"),
+  googleAccess: shape("ya29", ".", "a0AfH6SMBx1y2z3AbCdEfGhIjKlMnOpQ"),
+  googleRefresh: shape("1", "//", "0gAbCdEfGhIjKlMnOpQrStUvWxYz"),
+  aws: shape("AKIA", "", "IOSFODNN7EXAMPLE"),
+  jwt: [shape("eyJ", "", "hbGciOiJIUzI1NiJ9"), shape("eyJ", "", "zdWIiOiIxMjM0NTY3ODkwIn0"), "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"].join("."),
+  base64: "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MEFCQ0RFRkdISUpLTE1OT1BRUlNU",
+  base64url: "QmFzZTY0VXJsU2VjcmV0XzEyMzQ1Njc4OTAtQUJDREVGR0hJSktM",
+};
+
+for (const [shape, token] of Object.entries(TOKEN_SHAPES)) {
+  test(`a ${shape} token never survives scrubbing, in text or a property`, () => {
+    for (const text of [`request failed with ${token} attached`, `${token}`, `auth=${token}`, `(${token})`]) {
+      assert.deepEqual(leaks(scrubText(text), token, token.slice(4, 20)), [], text);
+    }
+    assert.deepEqual(leaks(JSON.stringify(cleanProperties({ reason: `got ${token}` })), token, token.slice(4, 20)), []);
+    assert.deepEqual(leaks(errorMessage(new Error(`Bad credentials for ${token}`)), token, token.slice(4, 20)), []);
+  });
+}
+
+test("Authorization headers, key=value secrets and private keys are scrubbed", () => {
+  assert.equal(scrubText("sent Authorization: Bearer abc123.DEF456-ghi"), "sent Authorization: <token>");
+  assert.equal(scrubText("Basic dXNlcjpodW50ZXIy rejected"), "<token> rejected");
+  assert.equal(scrubText("login failed password=hunter2!x for user"), "login failed password=<secret> for user");
+  assert.equal(scrubText("client_secret: GOCSPX-abcdefgh"), "client_secret: <secret>");
+  assert.equal(scrubText("-----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXktdjEAAAAA"), "<token>");
+});
+
+test("ordinary words, identifiers and error text keep reading the same", () => {
+  for (const text of [
+    "Unexpected token u in JSON at position 0",
+    "basic authentication is off",
+    "token expired",
+    "token: expired",
+    "refresh token: missing",
+    "password: incorrect",
+    "secret=unset for this account",
+    "takeTabSwitcherOpensInWebKitCountsForEveryWindow failed",
+    "risk-assessment-framework-version is missing",
+    "Couldn't save the sync state; can't retry",
+  ]) assert.equal(scrubText(text), text);
+});
+
+test("a crash with the engine's posted-task frames sends them as their own entry after the crash, never on their own", () => {
+  const { exceptions } = nativeCrashExceptions({
+    signal: "SIGTRAP",
+    exceptionType: "EXC_BREAKPOINT",
+    frames: [{ image: "Chromium Framework", offset: 0x896a2b8 }],
+    postedFrames: [{ image: "Chromium Framework", offset: 0x83ab024 }, { image: "Chromium Framework", offset: 0x2b092fc }],
+  });
+  assert.deepEqual(exceptions.map((e) => e.type), ["EXC_BREAKPOINT", "PostedTask"]);
+  assert.deepEqual(exceptions[1].frames.map((f) => f.function), ["Chromium Framework + 0x2b092fc", "Chromium Framework + 0x83ab024"]);
+  assert.deepEqual(nativeCrashExceptions({ frames: [], postedFrames: [] }).exceptions.map((e) => e.type), ["Crash"]);
+});
+
+test("a crash's source places keep their file name through cleanProperties, and anything else in those fields is dropped", () => {
+  assert.deepEqual(cleanProperties({ crash_fatal_at: "logging.cc:843", crash_posted_from: "login_handler.cc:430" }), {
+    crash_fatal_at: "logging.cc:843",
+    crash_posted_from: "login_handler.cc:430",
+  });
+  assert.deepEqual(cleanProperties({ crash_fatal_at: "https://example.com/a.cc:1", crash_posted_from: "/Users/someone/a.cc:2" }), {
+    crash_fatal_at: null,
+    crash_posted_from: null,
+  });
+  for (const host of ["127.0.0.1:443", "example.com:443", "10.0.0.2:8080", "localhost:3000", "internal.example.rs:8443", "a.cc:0"]) {
+    assert.deepEqual(cleanProperties({ crash_fatal_at: host, crash_posted_from: host }), { crash_fatal_at: null, crash_posted_from: null }, host);
+  }
+  const long = `${"soft_navigation_heuristics_".padEnd(57, "x")}.cc:123`;
+  assert.equal(long.length, 64);
+  for (const place of ["task_annotator.cc:91", "RCTScrollView.m:1536", "ac_seams.mm:12", "CrashReports.swift:310", "lib.rs:4", long]) {
+    assert.equal(cleanProperties({ crash_posted_from: place }).crash_posted_from, place);
+  }
+});
+
+test("posted-task frames keep their image names exactly, underscores, spaces and percent signs included", () => {
+  const { exceptions } = nativeCrashExceptions({
+    frames: [{ image: "Chromium Framework", offset: 1 }],
+    postedFrames: [{ image: "libfoo_bar.dylib", offset: 0x20 }, { image: "100% sure", offset: 0x30 }, { image: "Ardia Core", offset: 0x10 }, { image: "/Users/someone/x.dylib", offset: 1 }],
+  });
+  const posted = exceptions.find((e) => e.type === "PostedTask");
+  assert.deepEqual(posted.frames.slice(1).map((f) => f.module), ["Ardia Core", "100% sure", "libfoo_bar.dylib"]);
+  assert.deepEqual(posted.frames.slice(1).map((f) => f.function), ["Ardia Core + 0x10", "100% sure + 0x30", "libfoo_bar.dylib + 0x20"]);
+  assert.ok(!posted.frames[0].module.includes("/Users"), "a path still goes through the path scrubber");
 });

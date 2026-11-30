@@ -27,9 +27,23 @@ public final class WebEngine {
   @ObservationIgnored public var onPopup: (@MainActor (_ opener: WebTab, _ popup: WebTab) -> Void)?
   @ObservationIgnored public var onOpenLink: (@MainActor (_ url: URL, _ opener: UUID, _ inBackground: Bool) -> Void)?
   @ObservationIgnored public var onPrivateBrowsingEnded: (@MainActor () -> Void)?
+  @ObservationIgnored public private(set) var shownTabID: UUID?
+  @ObservationIgnored public var onPageProcess: (@MainActor (_ tab: UUID, _ outcome: PageProcessOutcome, _ isPrivate: Bool) -> Void)?
   @ObservationIgnored public var omnibox: Omnibox?
   @ObservationIgnored private let pageScriptControllers = NSHashTable<WKUserContentController>.weakObjects()
+  @ObservationIgnored private var extraPageScripts: [WKUserScript] = []
+  @ObservationIgnored public var onPageScriptController: (@MainActor (WKUserContentController) -> Void)?
   @ObservationIgnored private var sharedPrivateDataStore: WKWebsiteDataStore?
+  @ObservationIgnored private var nightShadeBakes: [ObjectIdentifier: BakedNightShade] = [:]
+  @ObservationIgnored private var systemStyleWatches: [ObjectIdentifier: any UITraitChangeRegistration] = [:]
+  @ObservationIgnored private var reportedPageDark: Bool?
+  @ObservationIgnored public var onPageDarkChange: (@MainActor (Bool) -> Void)?
+
+  struct BakedNightShade: Equatable {
+    var host: String?
+    var isPrivate: Bool
+    var state: NightShadeBake
+  }
 
   public let preferences: BrowsingPreferences
 
@@ -41,6 +55,7 @@ public final class WebEngine {
     self.snapshots = snapshots
     preferences.onNightShadeChange = { [weak self] in self?.broadcastNightShade() }
     preferences.onSwipeNavigationChange = { [weak self] in self?.applySwipeNavigationPreference() }
+    preferences.onPageSchemeChange = { [weak self] in self?.applyPageStyle() }
     tabs.onTabsArchived = { [weak self] ids in
       for id in ids { self?.roster.remove(id) }
     }
@@ -66,7 +81,13 @@ public final class WebEngine {
       return page
     }()
     roster.activate(id)
+    page.pageShown()
     return page
+  }
+
+  func revive(_ page: WebTab) {
+    guard roster.page(page.id) === page else { return }
+    roster.activate(page.id)
   }
 
   public func existingWebTab(_ id: UUID) -> WebTab? {
@@ -99,6 +120,46 @@ public final class WebEngine {
   public func share(_ url: URL) {
     Task {
       shareRequest = await omnibox?.cleanURL(url) ?? url
+    }
+  }
+
+  public var pageStyle: UIUserInterfaceStyle {
+    switch preferences.pageScheme {
+    case .light: .light
+    case .dark: .dark
+    case nil: Self.systemStyle()
+    }
+  }
+
+  func pageStyleForNewPage() -> UIUserInterfaceStyle {
+    watchSystemStyle()
+    return pageStyle
+  }
+
+  static func systemStyle() -> UIUserInterfaceStyle {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+    return scene?.traitCollection.userInterfaceStyle ?? .unspecified
+  }
+
+  public var pageIsDark: Bool { pageStyle == .dark }
+
+  public func applyPageStyle() {
+    watchSystemStyle()
+    let style = pageStyle
+    for id in roster.liveIDs { roster.page(id)?.applyPageStyle(style) }
+    let dark = style == .dark
+    guard reportedPageDark != dark else { return }
+    reportedPageDark = dark
+    onPageDarkChange?(dark)
+  }
+
+  private func watchSystemStyle() {
+    for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) where systemStyleWatches[ObjectIdentifier(scene)] == nil {
+      systemStyleWatches[ObjectIdentifier(scene)] = scene.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { [weak self] (_: UIWindowScene, _: UITraitCollection) in
+        guard let self, self.preferences.pageScheme == nil else { return }
+        self.applyPageStyle()
+      }
     }
   }
 
@@ -139,22 +200,87 @@ public final class WebEngine {
     Task { await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) }
   }
 
-  func installPageScripts(on controller: WKUserContentController) {
-    guard !pageScriptControllers.contains(controller) else { return }
-    pageScriptControllers.add(controller)
-    controller.addScriptMessageHandler(PageMessageProxy(engine: self), contentWorld: ReadableContent.world, name: PageScripts.handlerName)
-    controller.addUserScript(WKUserScript(source: PageScripts.nightShade, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: ReadableContent.world))
+  func installPageScripts(on controller: WKUserContentController, host: String?, isPrivate: Bool) {
+    if !pageScriptControllers.contains(controller) {
+      pageScriptControllers.add(controller)
+      nightShadeBakes[ObjectIdentifier(controller)] = nil
+      controller.addScriptMessageHandler(PageMessageProxy(engine: self), contentWorld: ReadableContent.world, name: PageScripts.handlerName)
+      onPageScriptController?(controller)
+    }
+    bakeNightShade(into: controller, host: host, isPrivate: isPrivate)
+  }
+
+  public var keepsLive: Set<UUID> {
+    get { roster.kept }
+    set { roster.kept = newValue }
+  }
+
+  public var keepsLiveWhileMemoryAllows: Set<UUID> {
+    get { roster.keptWhileMemoryAllows }
+    set { roster.keptWhileMemoryAllows = newValue }
+  }
+
+  public func setExtraPageScripts(_ scripts: [WKUserScript]) {
+    extraPageScripts = scripts
+    for controller in pageScriptControllers.allObjects {
+      guard let baked = nightShadeBakes[ObjectIdentifier(controller)] else { continue }
+      rebuildUserScripts(of: controller, state: baked.state)
+    }
+  }
+
+  private func rebuildUserScripts(of controller: WKUserContentController, state: NightShadeBake) {
+    controller.removeAllUserScripts()
+    blocker.restoreUserScripts(on: controller)
+    controller.addUserScript(WKUserScript(source: PageScripts.nightShade(state), injectionTime: .atDocumentStart, forMainFrameOnly: true, in: ReadableContent.world))
+    for script in extraPageScripts { controller.addUserScript(script) }
+  }
+
+  func prepareNightShade(of controller: WKUserContentController, toHost host: String?, isPrivate: Bool) {
+    guard pageScriptControllers.contains(controller) else { return }
+    bakeNightShade(into: controller, host: host, isPrivate: isPrivate)
+  }
+
+  func bakedNightShade(of controller: WKUserContentController) -> BakedNightShade? {
+    nightShadeBakes[ObjectIdentifier(controller)]
+  }
+
+  func recordNightShadeVerdict(_ verdict: NightShadeVerdict, host: String?, isPrivate: Bool) {
+    preferences.nightShadeVerdicts.record(verdict, for: host, isPrivate: isPrivate)
+  }
+
+  private func bakeNightShade(into controller: WKUserContentController, host: String?, isPrivate: Bool) {
+    let key = ObjectIdentifier(controller)
+    let state = NightShadeBake(
+      mode: preferences.nightShade(for: host, isPrivate: isPrivate),
+      verdict: preferences.nightShadeVerdicts.verdict(for: host, isPrivate: isPrivate)
+    )
+    let previous = nightShadeBakes[key]
+    nightShadeBakes[key] = BakedNightShade(host: host, isPrivate: isPrivate, state: state)
+    guard previous?.state != state else { return }
+    rebuildUserScripts(of: controller, state: state)
+    let live = Set(pageScriptControllers.allObjects.map(ObjectIdentifier.init))
+    nightShadeBakes = nightShadeBakes.filter { live.contains($0.key) }
   }
 
   private func broadcastNightShade() {
+    for controller in pageScriptControllers.allObjects {
+      guard let baked = nightShadeBakes[ObjectIdentifier(controller)] else { continue }
+      bakeNightShade(into: controller, host: baked.host, isPrivate: baked.isPrivate)
+    }
     for id in roster.liveIDs {
       guard let page = roster.page(id) else { continue }
       page.applyNightShade(preferences.nightShade(for: page.host, isPrivate: page.isPrivate))
     }
   }
 
-  public func discardBackgroundTabs() {
-    roster.discardAll(except: tabs.selectedTabID)
+  public func discardBackgroundTabs(keepingShown: Bool = true) {
+    roster.discardAll(keeping: Set([tabs.selectedTabID, keepingShown ? shownTabID : nil].compactMap { $0 }))
+  }
+
+  public func show(_ id: UUID?) {
+    guard shownTabID != id else { return }
+    shownTabID = id
+    if let id { roster.page(id)?.pageShown() }
   }
 
   public func saveAll() {
@@ -173,10 +299,25 @@ public final class WebEngine {
   private func observeSystem() {
     let center = NotificationCenter.default
     notificationTasks.append(Task { [weak self] in
+      for await scene in center.notifications(named: UIScene.didDisconnectNotification).map({ ($0.object as? UIScene).map(ObjectIdentifier.init) }) {
+        guard let scene else { continue }
+        self?.systemStyleWatches[scene] = nil
+      }
+    })
+    notificationTasks.append(Task { [weak self] in
       for await _ in center.notifications(named: UIApplication.didReceiveMemoryWarningNotification).map({ _ in () }) {
         self?.discardBackgroundTabs()
       }
     })
+    notificationTasks.append(Task { [weak self] in
+      for await _ in center.notifications(named: UIApplication.didBecomeActiveNotification).map({ _ in () }) {
+        self?.pagesShown()
+      }
+    })
+  }
+
+  private func pagesShown() {
+    if let shownTabID { roster.page(shownTabID)?.pageShown() }
   }
 
   isolated deinit {
@@ -217,8 +358,17 @@ final class PageMessageProxy: NSObject, WKScriptMessageHandlerWithReply {
   }
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
-    guard let engine, let body = message.body as? [String: Any], body["type"] as? String == "nightShade" else { return (nil, nil) }
-    return (engine.preferences.nightShade(for: message.webView?.url?.host(), isPrivate: message.isFromPrivatePage).rawValue, nil)
+    guard let engine, let body = message.body as? [String: Any], let type = body["type"] as? String else { return (nil, nil) }
+    switch type {
+    case "nightShade":
+      return (engine.preferences.nightShade(for: message.webView?.url?.host(), isPrivate: message.isFromPrivatePage).rawValue, nil)
+    case "nightShadeVerdict":
+      guard message.frameInfo.isMainFrame, let verdict = (body["verdict"] as? String).flatMap(NightShadeVerdict.init(rawValue:)) else { return (nil, nil) }
+      engine.recordNightShadeVerdict(verdict, host: message.frameInfo.securityOrigin.host, isPrivate: message.isFromPrivatePage)
+      return (nil, nil)
+    default:
+      return (nil, nil)
+    }
   }
 }
 #endif

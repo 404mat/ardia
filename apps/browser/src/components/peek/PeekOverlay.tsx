@@ -1,81 +1,45 @@
 import { breadcrumb } from "@ardia/core";
-import { Button, WindowBackdrop, ink, PageCoverGate, Panel, PinchArea, pinchFollow, pinchSettle, reduceMotion, reduceMotionKnown, type PinchMotion } from "../ui";
+import { Button, WindowBackdrop, ink, PageCoverGate, Panel, PeekStage, reduceMotion, reduceMotionKnown, type PeekStageHandle, type PeekStageState } from "../ui";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Animated, Pressable, StyleSheet, View } from "react-native";
 import { useTheme } from "../ui/theme";
 import { useCardFrame } from "../window/cardFrame";
 import { usePeekSplitFull, useWindowPeeks } from "../../state/peek/hooks";
-import { useActiveTabId, useSettings, useTab } from "../../state/browser/hooks";
-import { useFullscreenTab } from "../../state/tabs/pageState";
+import { usePeekDonors } from "../../state/peek/donors";
+import { useSettings, useTab } from "../../state/browser/hooks";
 import type { Peek } from "../../state/peek/peek";
-import { PEEK_MOTION, PEEK_SCRIM } from "./tokens";
+import { PEEK_SCRIM } from "./tokens";
 import { PageLabel, SMALL_BAR_BUTTON, SMALL_INSET, SMALL_WINDOW_FRAME, SmallBar, smallWindowRadius, type SmallBarButton } from "../littleArdia/SmallChrome";
-import { shadow, space } from "../ui/tokens";
-import type { PeekButtons } from "../../state/settings/settings";
-import { dismissPeek, finishPeek, openPeekAsTab, openPeekInSplit, registerPeekMotion } from "../../state/peek/actions";
+import { dismissPeek, finishPeek, openPeekAsTab, openPeekInSplit, promotePeekNow, registerPeekMotion } from "../../state/peek/actions";
 import { keyText } from "../../state/commands/keyText";
 import { splitViewAvailable } from "../../state/splits/splits";
 import { notePinch } from "../../state/telemetry/usage";
+import { notePeekCloseAsked, notePeekDone, notePeekEntrance, notePeekInterrupt } from "../../state/telemetry/peekMotion";
+import { peekGeometry, type PeekRect } from "./peekGeometry";
+import { shadow, space } from "../ui/tokens";
+import type { PeekButtons } from "../../state/settings/settings";
+import { usePeekPageTop } from "./usePeekPageTop";
 import { SMALL_BAR_HEIGHT } from "../../state/windows/small";
+import { switchOn } from "../../state/app/switches";
+import { PLATFORM_FEATURES } from "../../lib/platformFeatures";
+import { endPeekToolbarPreview, previewPeekToolbar } from "../../state/peek/toolbarPreview";
+import { forgetPeekStage, notePeekStageState, pressPeekChrome, pressPeekScrim, type PeekButtonSurface } from "../../state/peek/gesturePresses";
 
-const INSET_FRACTION = 0.055;
-const MIN_INSET = 16;
-const START_SCALE = 0.12;
-const GROW = PEEK_MOTION.grow;
 const SIDE_GAP = space.m;
+const BEGIN_RETRIES = 30;
+const BEGIN_RETRY_MS = 16;
 const SIDE_ROOM = SMALL_BAR_BUTTON + 2 * SIDE_GAP;
 
-export function peekFrame(width: number, height: number, buttons: PeekButtons = "top") {
-  const x = Math.max(MIN_INSET, Math.round(width * INSET_FRACTION));
-  const y = Math.max(MIN_INSET, Math.round(height * INSET_FRACTION));
-  const left = buttons === "left" ? Math.max(x, SIDE_ROOM) : x;
-  const right = buttons === "right" ? Math.max(x, SIDE_ROOM) : x;
-  return { left, top: y, width: Math.max(0, width - left - right), height: Math.max(0, height - 2 * y) };
-}
+let generations = 0;
 
-function peekButtonList(windowId: string, splitFull: boolean): SmallBarButton[] {
+const sideRoomFor = (buttons: PeekButtons) => ({ left: buttons === "left" ? SIDE_ROOM : 0, right: buttons === "right" ? SIDE_ROOM : 0 });
+
+function peekButtonList(windowId: string, splitFull: boolean, surface: PeekButtonSurface): SmallBarButton[] {
   return [
-    ...(splitViewAvailable ? [{ icon: "rectangle.split.2x1", disabled: splitFull, tooltip: "Open in Split View", onPress: () => openPeekInSplit(windowId) }] : []),
-    { icon: "arrow.up.left.and.arrow.down.right", tooltip: `Open as Tab (${keyText("⌘O")})`, onPress: () => openPeekAsTab(windowId) },
-    { icon: "xmark", tooltip: "Close (Esc)", onPress: () => dismissPeek(windowId) },
+    ...(splitViewAvailable ? [{ icon: "rectangle.split.2x1", disabled: splitFull, tooltip: "Open in Split View", onPress: () => pressPeekChrome(windowId, surface, () => openPeekInSplit(windowId)) }] : []),
+    { icon: "arrow.up.left.and.arrow.down.right", tooltip: `Open as Tab (${keyText("⌘O")})`, onPress: () => pressPeekChrome(windowId, surface, () => openPeekAsTab(windowId)) },
+    { icon: "xmark", tooltip: "Close (Esc)", onPress: () => pressPeekChrome(windowId, surface, () => dismissPeek(windowId)) },
   ];
-}
-
-type PeekGeometry = {
-  fade: boolean;
-  width: number;
-  height: number;
-  frame: ReturnType<typeof peekFrame>;
-  from: { x: number; y: number };
-  windowRadius: number;
-  browserRadius: number;
-};
-
-function peekMotion(progress: Animated.Value, expand: Animated.Value, { fade, width, height, frame, from, windowRadius, browserRadius }: PeekGeometry) {
-  const dim = Animated.multiply(progress, expand.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }));
-  if (fade) {
-    const corners = { window: windowRadius, rim: windowRadius + StyleSheet.hairlineWidth, page: browserRadius };
-    return { scaleX: 1, scaleY: 1, translateX: 0, translateY: 0, corners, cardOpacity: progress, dim };
-  }
-  const centerX = frame.left + frame.width / 2;
-  const centerY = frame.top + frame.height / 2;
-  const grownX = width / Math.max(frame.width, 1);
-  const grownY = height / Math.max(frame.height, 1);
-  const opened = progress.interpolate({ inputRange: [0, 1], outputRange: [START_SCALE, 1] });
-  const grown = expand.interpolate({ inputRange: [0, 1], outputRange: [1, (grownX + grownY) / 2] });
-  const window = Animated.divide(expand.interpolate({ inputRange: [0, 1], outputRange: [windowRadius, browserRadius] }), grown);
-  return {
-    scaleX: Animated.multiply(opened, expand.interpolate({ inputRange: [0, 1], outputRange: [1, grownX] })),
-    scaleY: Animated.multiply(opened, expand.interpolate({ inputRange: [0, 1], outputRange: [1, grownY] })),
-    translateX: Animated.add(
-      progress.interpolate({ inputRange: [0, 1], outputRange: [from.x - centerX, 0] }),
-      expand.interpolate({ inputRange: [0, 1], outputRange: [0, width / 2 - centerX] }),
-    ),
-    translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [from.y - centerY, 0] }),
-    corners: { window, rim: Animated.add(window, StyleSheet.hairlineWidth), page: Animated.divide(browserRadius, grown) },
-    cardOpacity: progress.interpolate({ inputRange: [0, 0.35, 1], outputRange: [0, 1, 1] }),
-    dim,
-  };
 }
 
 export function PeekOverlay({
@@ -83,26 +47,37 @@ export function PeekOverlay({
   width,
   height,
   origin,
+  activeTabId,
+  fullscreenTabId,
   page,
 }: {
   windowId: string;
   width: number;
   height: number;
   origin: { x: number; y: number } | null;
+  activeTabId: string | undefined;
+  fullscreenTabId: string | undefined;
   page: (tabId: string, sourceId: string, width: number, shown: boolean, fullscreen: boolean) => ReactNode;
 }) {
   const peeks = useWindowPeeks(windowId);
-  const activeTabId = useActiveTabId();
-  const fullscreenTabId = useFullscreenTab(windowId);
-  if (!peeks.length || width <= 0 || height <= 0) return null;
-  return peeks.map((peek) => {
+  const donor = usePeekDonors((d) => d[windowId]);
+  const known = useRef(new Map<string, Peek>());
+  const listed = new Map<string, Peek>();
+  for (const peek of peeks) listed.set(peek.tabId, peek);
+  const donated = donor && !listed.has(donor.tabId) ? known.current.get(donor.tabId) : undefined;
+  if (donated) listed.set(donated.tabId, donated);
+  known.current = listed;
+  if (!listed.size || width <= 0 || height <= 0) return null;
+  return [...listed.values()].map((peek) => {
     const fullscreen = fullscreenTabId === peek.tabId;
+    const isDonor = peek === donated;
     return (
       <PeekCard
         key={peek.tabId}
         windowId={windowId}
         peek={peek}
-        shown={peek.sourceId === activeTabId && (!fullscreenTabId || fullscreen)}
+        donor={isDonor}
+        shown={isDonor || (peek.sourceId === activeTabId && (!fullscreenTabId || fullscreen))}
         width={width}
         height={height}
         origin={origin}
@@ -116,6 +91,7 @@ export function PeekOverlay({
 function PeekCard({
   windowId,
   peek,
+  donor,
   shown,
   width,
   height,
@@ -125,6 +101,7 @@ function PeekCard({
 }: {
   windowId: string;
   peek: Peek;
+  donor: boolean;
   shown: boolean;
   width: number;
   height: number;
@@ -134,172 +111,229 @@ function PeekCard({
 }) {
   const theme = useTheme();
   const card = useCardFrame();
-  const windowFrame = theme.dark ? SMALL_WINDOW_FRAME.dark : SMALL_WINDOW_FRAME.light;
   const buttons = useSettings((s) => s.peekButtons);
-  const frame = peekFrame(width, height, buttons);
-  const [motion, setMotion] = useState<"fade" | "grow" | null>(() => {
-    const reduce = reduceMotion();
-    return reduce === null ? null : reduce ? "fade" : "grow";
-  });
-  const fade = motion === "fade";
-  const [progress] = useState(() => new Animated.Value(0));
-  const [expand] = useState(() => new Animated.Value(0));
-  const leaving = useRef<"close" | "expand" | null>(null);
+  const [reduce, setReduce] = useState<boolean | null>(() => reduceMotion());
+  const [generation] = useState(() => ++generations);
+  const stage = useRef<PeekStageHandle>(null);
+  const seen = useRef({ entered: false, interrupted: false, done: false });
   const openedBefore = useRef(!shown);
-
-  const centerX = frame.left + frame.width / 2;
-  const centerY = frame.top + frame.height / 2;
-  const fromX = peek.from && origin ? Math.min(Math.max(peek.from.x - origin.x, 0), width) : centerX;
-  const fromY = peek.from && origin ? Math.min(Math.max(peek.from.y - origin.y, 0), height) : centerY;
+  const begun = useRef(false);
+  const [meshAllowed] = useState(() => switchOn("peekGenie"));
+  const pageTop = usePeekPageTop(windowId, peek.tabId);
+  const fromX = peek.from && origin ? peek.from.x - origin.x : null;
+  const fromY = peek.from && origin ? peek.from.y - origin.y : null;
+  const sideRoom = sideRoomFor(buttons);
+  const [toTab, setToTab] = useState(false);
+  const toTabNow = useRef(toTab);
+  toTabNow.current = toTab;
+  const pendingPromote = useRef<((started: boolean) => void) | null>(null);
+  const promoteNow = () => (stage.current?.promote(generation) ?? Promise.resolve(false)).catch(() => false);
+  const geometry = useMemo(
+    () =>
+      peekGeometry({
+        width,
+        height,
+        pageTop,
+        bar: SMALL_BAR_HEIGHT,
+        inset: card.inset,
+        restRadius: card.radius,
+        paneRadius: card.radius,
+        from: fromX === null || fromY === null ? null : { x: fromX, y: fromY },
+        fullscreen,
+        fitToTab: PLATFORM_FEATURES.nativePeekMotion,
+        atTabSize: toTab || donor,
+        sideRoom,
+      }),
+    [width, height, pageTop, card.inset, card.radius, fromX, fromY, fullscreen, sideRoom.left, sideRoom.right, toTab, donor],
+  );
 
   useEffect(() => {
-    if (motion) return;
+    if (reduce !== null) return;
     let live = true;
-    void reduceMotionKnown.then((reduce) => live && setMotion(reduce ? "fade" : "grow"));
+    void reduceMotionKnown.then((value) => live && setReduce(value));
     return () => void (live = false);
   }, []);
 
-  useEffect(() => {
-    if (!motion || !shown) return;
-    if (leaving.current === "close") return;
-    leaving.current = null;
-    const grow = fade
-      ? Animated.timing(progress, { toValue: 1, ...PEEK_MOTION.fadeIn, useNativeDriver: true })
-      : Animated.spring(progress, { toValue: 1, ...GROW, overshootClamping: true, restDisplacementThreshold: 0.001, restSpeedThreshold: 0.01, useNativeDriver: true });
-    if (openedBefore.current) {
-      progress.stopAnimation();
-      expand.stopAnimation();
-      progress.setValue(1);
-      expand.setValue(0);
-    } else {
-      grow.start();
-    }
-    openedBefore.current = true;
-    const close = () => {
-      if (leaving.current) return;
-      leaving.current = "close";
-      progress.stopAnimation();
-      Animated.timing(progress, { toValue: 0, ...PEEK_MOTION.close, useNativeDriver: true }).start(({ finished }) => {
-        if (finished) finishPeek(peek.tabId);
-      });
-    };
-    const expandToTab = (done: () => void) => {
-      if (leaving.current === "expand") return;
-      leaving.current = "expand";
-      progress.stopAnimation();
-      progress.setValue(1);
-      if (fade) return done();
-      Animated.timing(expand, { toValue: 1, ...PEEK_MOTION.expand, useNativeDriver: true }).start(done);
-    };
-    return registerPeekMotion(windowId, close, expandToTab);
-  }, [motion, shown]);
+  useEffect(
+    () => () => {
+      begun.current = false;
+      pendingPromote.current?.(false);
+      pendingPromote.current = null;
+      endPeekToolbarPreview(windowId, peek.tabId);
+    },
+    [],
+  );
 
-  const pinch: PinchMotion = {
-    reduce: fade,
-    idle: () => !!leaving.current,
-    begin: () => {
-      progress.stopAnimation();
-      expand.stopAnimation();
-    },
-    follow: (magnification) => {
-      const follow = pinchFollow(magnification, START_SCALE);
-      progress.setValue(follow.progress);
-      expand.setValue(follow.expand);
-    },
-    settle: () => pinchSettle([{ value: progress, to: 1 }, { value: expand, to: 0 }]),
-    open: () => {
-      notePinch("peek", "open");
-      openPeekAsTab(windowId);
-    },
-    close: () => {
-      notePinch("peek", "close");
-      dismissPeek(windowId);
-    },
+  useEffect(() => {
+    const resolve = pendingPromote.current;
+    if (!toTab || !resolve) return;
+    pendingPromote.current = null;
+    void promoteNow().then((started) => {
+      if (!started) setToTab(false);
+      resolve(started);
+    });
+  }, [toTab]);
+
+  const known = reduce !== null;
+  const [started, setStarted] = useState(false);
+  useEffect(() => {
+    if (!known || !shown || donor || begun.current) return;
+    begun.current = true;
+    const animated = !openedBefore.current;
+    const start = (tries: number) =>
+      void (stage.current?.begin(generation, animated) ?? Promise.resolve(false)).then((ok) => {
+        if (ok && begun.current) setStarted(true);
+        else if (!ok && tries > 0 && begun.current) setTimeout(() => start(tries - 1), BEGIN_RETRY_MS);
+      });
+    start(BEGIN_RETRIES);
+  }, [known, shown]);
+  useEffect(() => () => forgetPeekStage(peek.tabId), [peek.tabId]);
+  useEffect(() => {
+    if (!started || !shown || donor) return;
+    return registerPeekMotion(windowId, {
+      tabId: peek.tabId,
+      close: () => (pendingPromote.current ? Promise.resolve(false) : (stage.current?.close(generation) ?? Promise.resolve(false))),
+      promote: () => {
+        if (toTabNow.current) return promoteNow();
+        return new Promise<boolean>((resolve) => {
+          pendingPromote.current?.(false);
+          pendingPromote.current = resolve;
+          setToTab(true);
+        });
+      },
+    });
+  }, [started, shown]);
+
+  const onState = (state: PeekStageState) => {
+    if (state.generation !== generation) return;
+    notePeekStageState(peek.tabId, state.phase, state);
+    if (state.phase === "entering" && !seen.current.entered) {
+      seen.current.entered = true;
+      notePeekEntrance(state.entrance, !!state.fallback && state.entrance !== "fade", state.readyTimedOut);
+    }
+    if (state.interrupted && !seen.current.interrupted) {
+      seen.current.interrupted = true;
+      notePeekInterrupt();
+    }
   };
 
-  const windowRadius = smallWindowRadius();
-  const { scaleX, scaleY, translateX, translateY, corners, cardOpacity, dim } = useMemo(
-    () => peekMotion(progress, expand, { fade, width, height, frame, from: { x: fromX, y: fromY }, windowRadius, browserRadius: card.radius }),
-    [fade, width, height, frame.left, frame.top, frame.width, frame.height, fromX, fromY, windowRadius, card.radius],
-  );
-
-  const overlay = (
-    <View style={[StyleSheet.absoluteFill, !shown && { opacity: 0 }]} pointerEvents={motion && shown ? "box-none" : "none"}>
-      <Animated.View pointerEvents={fullscreen ? "none" : "auto"} style={[StyleSheet.absoluteFill, { opacity: fullscreen ? 0 : dim }]}>
-        <Pressable
-          accessibilityLabel="Close Peek"
-          onPress={() => dismissPeek(windowId)}
-          style={{ flex: 1, borderRadius: card.radius, backgroundColor: theme.dark ? PEEK_SCRIM.dark : PEEK_SCRIM.light }}
-        />
-      </Animated.View>
-      <Animated.View
-        style={
-          fullscreen
-            ? StyleSheet.absoluteFill
-            : { position: "absolute", ...frame, opacity: cardOpacity, transform: [{ translateX }, { translateY }, { scaleX }, { scaleY }] }
-        }
-      >
-        {!fullscreen && (
-          <Panel
-            radius={smallWindowRadius()}
-            border={null}
-            shadow={{ color: ink.black, opacity: windowFrame.shadowOpacity, radius: windowFrame.shadowRadius, offset: windowFrame.shadowOffset }}
-            style={StyleSheet.absoluteFill}
-          />
-        )}
-        <PinchArea enabled={!fullscreen && !!motion && shown} motion={pinch} style={{ flex: 1 }}>
-          <Animated.View style={{ flex: 1, borderRadius: fullscreen ? 0 : corners.window, overflow: "hidden" }}>
-            {!fullscreen && <WindowBackdrop vibrancy {...theme.backdrop} colors={theme.windowTint} grainOpacity={theme.grain} style={StyleSheet.absoluteFill} />}
-            {!fullscreen && <PeekBar windowId={windowId} tabId={peek.tabId} withButtons={buttons === "top"} />}
-            <Animated.View
-              style={
-                fullscreen
-                  ? { flex: 1 }
-                  : { flex: 1, marginLeft: card.inset, marginRight: card.inset, marginBottom: card.inset, borderRadius: corners.page, overflow: "hidden", backgroundColor: theme.card }
-              }
-            >
-              {page(peek.tabId, peek.sourceId, fullscreen ? width : frame.width - 2 * card.inset, shown, fullscreen)}
-            </Animated.View>
-          </Animated.View>
-        </PinchArea>
-        {!fullscreen && <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: corners.window, borderWidth: StyleSheet.hairlineWidth, borderColor: windowFrame.innerRim }]} />}
-        {!fullscreen && (
-          <Animated.View
-            pointerEvents="none"
-            style={{
-              position: "absolute",
-              left: -StyleSheet.hairlineWidth,
-              top: -StyleSheet.hairlineWidth,
-              right: -StyleSheet.hairlineWidth,
-              bottom: -StyleSheet.hairlineWidth,
-              borderRadius: corners.rim,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: windowFrame.outerRim,
-            }}
-          />
-        )}
-      </Animated.View>
-      {!fullscreen && buttons !== "top" && (
-        <Animated.View
-          style={{
-            position: "absolute",
-            top: frame.top + (SMALL_BAR_HEIGHT - SMALL_BAR_BUTTON) / 2,
-            left: buttons === "left" ? frame.left - SIDE_GAP - SMALL_BAR_BUTTON : frame.left + frame.width + SIDE_GAP,
-            gap: SIDE_GAP,
-            opacity: dim,
+  const cardRect = geometry.card;
+  const pageRect = geometry.page;
+  return (
+    <PageCoverGate covering={shown}>
+      <View style={[StyleSheet.absoluteFill, !shown && { opacity: 0 }]} pointerEvents={known && shown ? "box-none" : "none"}>
+        <PeekStage
+          ref={stage}
+          geometry={geometry}
+          reduceMotion={!!reduce}
+          gestures={shown && !donor && !fullscreen}
+          meshAllowed={meshAllowed}
+          style={StyleSheet.absoluteFill}
+          onPeekState={onState}
+          onPeekPinch={({ generation: g, outcome }) => {
+            if (g !== generation || outcome === "stay") return;
+            if (outcome === "open") {
+              setToTab(true);
+              previewPeekToolbar(windowId, peek.tabId, peek.sourceId);
+            }
+            notePinch("peek", outcome);
+          }}
+          onPeekAsked={({ generation: g, leave }) => g === generation && notePeekCloseAsked(leave)}
+          onPeekDone={({ generation: g, outcome }) => {
+            if (g !== generation || seen.current.done) return;
+            seen.current.done = true;
+            notePeekDone(outcome);
+            if (outcome === "closed") finishPeek(peek.tabId);
+            else promotePeekNow(windowId, peek.tabId);
           }}
         >
-          <PeekSideButtons windowId={windowId} />
+          <View collapsable={false} style={StyleSheet.absoluteFill}>
+            <Pressable
+              accessibilityLabel="Close Peek"
+              onPress={() => pressPeekScrim(windowId, () => dismissPeek(windowId))}
+              style={{ flex: 1, borderRadius: card.radius, backgroundColor: theme.dark ? PEEK_SCRIM.dark : PEEK_SCRIM.light }}
+            />
+            {!fullscreen && buttons !== "top" && (
+              <View
+                style={{
+                  position: "absolute",
+                  top: cardRect.y + (SMALL_BAR_HEIGHT - SMALL_BAR_BUTTON) / 2,
+                  left: buttons === "left" ? cardRect.x - SIDE_GAP - SMALL_BAR_BUTTON : cardRect.x + cardRect.width + SIDE_GAP,
+                  gap: SIDE_GAP,
+                }}
+              >
+                <PeekSideButtons windowId={windowId} />
+              </View>
+            )}
+          </View>
+          <PeekCardChrome windowId={windowId} tabId={peek.tabId} rect={cardRect} browserRadius={card.radius} withButtons={buttons === "top"} />
+          <PeekPageLayer rect={pageRect} background={donor ? undefined : theme.card} browserRadius={card.radius}>
+            {page(peek.tabId, peek.sourceId, pageRect.width, shown, fullscreen)}
+          </PeekPageLayer>
+        </PeekStage>
+      </View>
+    </PageCoverGate>
+  );
+}
+
+type PeekZoom = { toTab: Animated.Value; grown: Animated.AnimatedInterpolation<number> };
+
+function PeekCardChrome({ windowId, tabId, rect, browserRadius, withButtons, zoom }: { windowId: string; tabId: string; rect: PeekRect; browserRadius: number; withButtons: boolean; zoom?: PeekZoom }) {
+  const theme = useTheme();
+  const windowFrame = theme.dark ? SMALL_WINDOW_FRAME.dark : SMALL_WINDOW_FRAME.light;
+  const radius = smallWindowRadius();
+  const corner = zoom ? Animated.divide(zoom.toTab.interpolate({ inputRange: [0, 1], outputRange: [radius, browserRadius] }), zoom.grown) : radius;
+  const rim = zoom ? Animated.add(corner, StyleSheet.hairlineWidth) : radius + StyleSheet.hairlineWidth;
+  return (
+    <View collapsable={false} pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+      <View style={{ position: "absolute", left: rect.x, top: rect.y, width: rect.width, height: rect.height }}>
+        <Panel
+          radius={radius}
+          border={null}
+          shadow={{ color: ink.black, opacity: windowFrame.shadowOpacity, radius: windowFrame.shadowRadius, offset: windowFrame.shadowOffset }}
+          style={StyleSheet.absoluteFill}
+        />
+        <Animated.View style={{ flex: 1, borderRadius: corner, overflow: "hidden" }}>
+          <WindowBackdrop vibrancy {...theme.backdrop} colors={theme.windowTint} grainOpacity={theme.grain} style={StyleSheet.absoluteFill} />
+          <PeekBar windowId={windowId} tabId={tabId} withButtons={withButtons} />
         </Animated.View>
-      )}
+        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderRadius: corner, borderWidth: StyleSheet.hairlineWidth, borderColor: windowFrame.innerRim }]} />
+        <Animated.View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            left: -StyleSheet.hairlineWidth,
+            top: -StyleSheet.hairlineWidth,
+            right: -StyleSheet.hairlineWidth,
+            bottom: -StyleSheet.hairlineWidth,
+            borderRadius: rim,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: windowFrame.outerRim,
+          }}
+        />
+      </View>
     </View>
   );
-  return <PageCoverGate covering={shown}>{overlay}</PageCoverGate>;
+}
+
+function PeekPageLayer({ rect, background, browserRadius, zoom, children }: { rect: PeekRect; background: string | undefined; browserRadius: number; zoom?: PeekZoom; children: ReactNode }) {
+  return (
+    <View collapsable={false} pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+      <Animated.View
+        style={[
+          { position: "absolute", left: rect.x, top: rect.y, width: rect.width, height: rect.height, backgroundColor: background },
+          zoom && { borderRadius: Animated.divide(browserRadius, zoom.grown), overflow: "hidden" },
+        ]}
+      >
+        {children}
+      </Animated.View>
+    </View>
+  );
 }
 
 function PeekSideButtons({ windowId }: { windowId: string }) {
   const splitFull = usePeekSplitFull(windowId);
-  return peekButtonList(windowId, splitFull)
+  return peekButtonList(windowId, splitFull, "side")
     .reverse()
     .map((b) => (
       <View key={b.tooltip} style={{ width: SMALL_BAR_BUTTON, height: SMALL_BAR_BUTTON }}>
@@ -314,11 +348,5 @@ function PeekBar({ windowId, tabId, withButtons }: { windowId: string; tabId: st
   const splitFull = usePeekSplitFull(windowId);
   if (!tab) return null;
   const host = tab.url ? breadcrumb(tab.url).host : "";
-  return (
-    <SmallBar
-      fieldLeft={SMALL_INSET}
-      field={<PageLabel tab={tab} label={host ? `Peek: ${host}` : "Peek"} />}
-      buttons={withButtons ? peekButtonList(windowId, splitFull) : []}
-    />
-  );
+  return <SmallBar fieldLeft={SMALL_INSET} field={<PageLabel tab={tab} label={host ? `Peek: ${host}` : "Peek"} />} buttons={withButtons ? peekButtonList(windowId, splitFull, "bar") : []} />;
 }

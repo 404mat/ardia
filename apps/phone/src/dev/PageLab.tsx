@@ -1,6 +1,7 @@
 import {
   blocking,
   downloads,
+  isRefusedSnapshot,
   labLog,
   pages,
   PageView,
@@ -173,7 +174,7 @@ function Lab() {
       blocking.addListener((event) => setBlockingState(event.state)),
       downloads.addListener((event) => {
         if (event.name === "downloads.progress") setActive(event.downloads);
-        else {
+        else if (event.name === "downloads.finished") {
           setFinished(event);
           note(`download finished ${event.fileName} ${event.uri ?? event.failure}`);
         }
@@ -406,7 +407,7 @@ function Lab() {
           })} />
           <Button label="Snapshot" onPress={() => run("snapshot", async () => {
             const taken = await pages.snapshot(pageId);
-            setSnapshot(taken ?? "none");
+            setSnapshot(taken && !isRefusedSnapshot(taken) ? taken : "none");
             return taken;
           })} />
           <Button label="Save state" onPress={save} />

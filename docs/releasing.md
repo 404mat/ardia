@@ -1,6 +1,6 @@
 # Releasing
 
-Releases are GitHub releases of `mantrakp04/ardia`, tagged `v<version>`, on two channels: **stable** (`0.2.37`, a full
+Releases are GitHub releases of `ardia-browser/ardia`, tagged `v<version>`, on two channels: **stable** (`0.2.37`, a full
 release) and **nightly** (`0.2.37-nightly.1`, a GitHub prerelease: one fix, shipped the day it's made; "Channels" below).
 Since the Release workflow (`.github/workflows/release.yml`, "CI releases" below) a release is built and published in
 GitHub Actions. Each has these assets:
@@ -8,12 +8,14 @@ GitHub Actions. Each has these assets:
 - `Ardia-<version>.dmg`: what people download (the app and an `/Applications` link, in a window with the
   site's poster behind them: `scripts/dmg`, where `render.sh` redraws the picture and `layout.sh` the layout).
 - `Ardia-<version>.zip`: the archive Sparkle installs updates from.
+- `Ardia<build>-<earlier build>.delta`, up to three: Sparkle deltas from the newest earlier builds ("Deltas" below), so
+  an update downloads only what changed. The appcast lists each under the item's `sparkle:deltas`, EdDSA signed.
 - `appcast.xml`: the Sparkle feed, both channels' items in one file. The latest stable release's appcast is the feed
   (a nightly rewrites that asset; "Channels" below). Builds after 0.2.13 poll
   `https://ardia.dev/appcast.xml` (`SUFeedURL`), which counts the check by version and day (and whether
   it's the copy's first) and redirects to
-  `https://github.com/mantrakp04/ardia/releases/latest/download/appcast.xml`, the URL 0.2.13 and
-  earlier poll directly. The count can't block an update: see `infra/site/nginx.conf` and `docs/growth.md`
+  `https://github.com/ardia-browser/ardia/releases/latest/download/appcast.xml`. 0.2.13 and earlier
+  poll the same file under the repo's old name, `mantrakp04/ardia`, which GitHub redirects. The count can't block an update: see `infra/site/nginx.conf` and `docs/growth.md`
   › Installs.
 - `ArdiaCore-<engine tree>.tar.xz`, only in a release built locally from a Chromium tree whose `engine/` changed since
   the last one: the release's engine (Chrome's framework, stripped), so the app builds without a Chromium tree. Engines
@@ -26,6 +28,11 @@ GitHub Actions. Each has these assets:
 - `ArdiaCore-<engine tree:12>-symbols.tar.xz` and `ArdiaCore-<engine tree:12>-uuids.txt`, only on an `engine-<tree:12>`
   prerelease: the dSYMs of the engine's unstripped build and the UUID of each image they name, which
   `scripts/symbolicate-crash.sh` reads to name the frames of a crash in Chromium Framework. See "Engines" below.
+- `Ardia-<version>-symbols.tar.xz` and `Ardia-<version>-uuids.txt`, on every Mac release and nightly: the dSYM of the
+  app's own executable, `Ardia.app.dSYM` from the release's `Ardia.xcarchive`, and the UUID of the `Contents/MacOS/Ardia`
+  it names. `scripts/symbolicate-crash.sh` reads them to name the `Ardia + 0x…` frames of a crash. Unlike the build
+  artifact that holds the archive, which expires after 3 days, they stay on the release. See "Engines"
+  below.
 
 Each version's notes are a file in the repo, `docs/release-notes/<version>.md` (how to write one:
 `docs/release-notes/README.md`). The GitHub release, the update dialog and the website's
@@ -83,7 +90,7 @@ every copy on Stable sees only stable items. A copy on Nightly allows `nightly` 
 
 ## Every platform
 
-One version string names a release everywhere, and the same two channel names, Stable and Nightly, go with it. On the
+Desktop releases share a version across Mac, Linux and Windows. Ardia uses the Stable and Nightly channels. On the
 phones a build that isn't a release says Dev.
 
 - **Mac.** The channels above. Debug builds (local and agent builds) carry their own icon, `AppIcon-Dev.icon` (the sun
@@ -91,18 +98,22 @@ phones a build that isn't a release says Dev.
   app's defaults, so a Debug build ignores the picked app icon variant and keeps its own in the Dock
   (`IconStyle.shown`); Settings still previews the variants. Release builds, which every release is, keep
   `AppIcon.icon`. A Debug build still shows the committed version in About and Settings, nightly or not.
-- **iPhone.** The Mac's version, with `-nightly.<n>` dropped because Apple takes only `<major>.<minor>.<patch>`
-  (`apple_version_of` in `scripts/lib/releases.sh`); the full version rides in the `ArdiaReleaseVersion` Info.plist key.
-  The same build moves from TestFlight to the App Store, so the channel is read at run time: from TestFlight the app
-  calls itself Nightly ("0.2.47 Nightly 2"), from the App Store it's Stable ("0.2.47"). The Release workflow builds it
-  in the same run when dispatched with `iphone=true`: a dry run builds and signs it, a real run sends it to TestFlight
-  and its public testers after the Mac release publishes. If that job fails after the Mac release is out, re-run the
-  failed jobs of the same run, or dispatch iOS Release with `mode=upload` and the version; never re-run the whole
-  release. Builds already in TestFlight under the iPhone app's old 1.0 don't block the shared version, since nothing
-  was released on the App Store; any App Store version drafted under 1.0 has to move to the shared version before it
-  is submitted. Sending a build to App Store review stays a step a person takes (`docs/phone.md` › TestFlight). On the
-  Expo branch the iPhone app is the Expo app, and an upload with public testers is refused until the owner moves it
-  to them, so a real run with `iphone=true` stops at that job.
+- **iPhone.** TestFlight and the App Store use the version pinned in `apps/phone/ios/Config/release-version` (`1.0.1`
+  now; after it reaches the App Store, TestFlight needs `1.0.2` or later), changed in a commit on the owner's word.
+  App Store Connect supplies the next build number. Upload only when the owner asks for TestFlight. When it is part of a desktop release,
+  `iphone=true` opts in to the same TestFlight version. The dry run signs the iPhone archive and the real run uploads
+  to Internal after the desktop release publishes. The Public Testers submission is a separate `public-link` run.
+  If the iPhone job fails after the desktop release publishes, rerun the failed job or dispatch iOS Release on the
+  same commit. For a direct install on the owner's iPhone, use a local Xcode development build or the `device` IPA
+  over USB or Xcode's paired wireless connection. See [iPhone release and direct installs](phone.md#testflight-the-workflow-its-certificate-and-its-testers).
+  The App Store is separate runs on the owner's word, once a TestFlight build has processed: `mode=listing` pushes
+  the listing from `apps/phone/store/` (the version's copyright, which Apple requires, is `copyright` in its
+  `listing.json`, the holder in `NOTICE`), App Privacy is answered by hand in App Store Connect, then
+  `gh workflow run ios-release.yml -f mode=app-store -f build=<number> -f notes=<file in the repo>`, with its own App
+  Manager key (`ASC_APP_MANAGER_*`; the notary key stays Developer). It finds or
+  makes the App Store version for the build's version, attaches the build, sets What's New, checks the listing and
+  the App Review contact and notes, and submits for App Review. The release stays manual: the owner presses Release
+  in App Store Connect once Apple approves it ([The App Store](phone.md#the-app-store)).
 - **Android.** The Expo app's release version is its versionName, and its versionCode is major × 100,000,000 + minor ×
   1,000,000 + patch × 1,000 plus the nightly number, or 999 for a stable (0.2.47-nightly.2 is 2047002, 0.2.47 is
   2047999; `apps/phone/scripts/android-version.ts`). A build without one is Dev. It ships as an APK on GitHub Releases
@@ -140,12 +151,12 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
 - The **Developer ID Application: mantra patel (U5L5T3NGVV)** identity in the login keychain, and Xcode
   signed in to the team: the export fetches the Developer ID provisioning profile
   (`-allowProvisioningUpdates`) that the keychain-group entitlements need.
-- The **Sparkle EdDSA key**, a login keychain item (service `https://sparkle-project.org`, account
-  `ardia`, or the app's old name in lower case on the Mac that made it before the rename: `LegacyName.appName`;
-  release.sh finds either, `SPARKLE_ACCOUNT` overrides). Its public half is `SUPublicEDKey` in
-  `apps/browser/macos/Ardia-macOS/Info.plist`. Every update must be signed with it, so keep a backup:
-  `apps/browser/macos/Pods/Sparkle/bin/generate_keys --account <account> -x <file>` exports it, and `-f <file>`
-  imports it on another machine.
+- The **Sparkle EdDSA key**, as a file: `SPARKLE_KEY_FILE` (CI's `SPARKLE_ED_PRIVATE_KEY` secret). release.sh and
+  appcast.sh stop without it and never read the login keychain, where a lookup puts a password prompt on the screen
+  (`scripts/release/sparkle-key.test.mjs` fails on any script that runs `generate_keys` or `sign_update`, or
+  `generate_appcast` without `--ed-key-file`; test scripts sign with a throwaway key from a temp file). Its public half
+  is `SUPublicEDKey` in `apps/browser/macos/Ardia-macOS/Info.plist`. Every update must be signed with it, so keep a
+  backup of the file.
 - For notarization, an App Store Connect API key (Team Keys, Developer role). Keep `AuthKey_<id>.p8`
   outside the repo (e.g. `~/.private_keys/`, mode 600) and point `scripts/.notary.env` (untracked) at it:
   `NOTARY_KEY=<path>`, `NOTARY_KEY_ID=<id>`, `NOTARY_ISSUER=<issuer id>`. release.sh prefers it to the
@@ -157,7 +168,7 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
 - The engine: ArdiaCore's `Chromium Framework.framework` built in `~/chromium-build` (`scripts/agent/engine-build`;
   `docs/engine-build.md`), and `pod install` in `apps/browser/macos`. A framework built elsewhere goes in through
   `ARDIACORE_FRAMEWORK`. That skips the tree checks and ships no engine archive, unless `ARDIACORE_FRAMEWORK_ENGINE`
-  names the `engine/` git tree it was built from (`engine/engine-key.sh`: one hash of `engine/` and the offline game it packs, checked against HEAD). Then the
+  names the macOS engine key it was built from (`engine/engine-key.sh --platform macos`: one hash of what the macOS engine is built from, `engine/` but for Linux's lines of the series and the offline game it packs, checked against HEAD). Then the
   release packs that engine, and its source when it's Helium, as a build from the tree would.
 
 ## Cutting a release
@@ -170,11 +181,19 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
    `http://localhost:4321/release-notes#<version>`.
 3. Commit both ("Release <version>" or "Nightly <version>"), push, and dispatch the Release workflow ("CI releases"
    below), which runs the rest. Or run it here: `scripts/release.sh <version>` (a `-nightly.<n>`
-   version is a nightly). It stops right away if the notes file is missing or lacks its `date` and
-   `headline`, if the tree under `apps/browser`, `plugins`, `packages`, `engine` or `scripts/dmg` has uncommitted changes, or if the engine
+   version is a nightly). It starts with `scripts/release/preflight.mjs <version>` (about a second, one request for the
+   published appcast, which release.sh then builds the new feed on): it stops if the version fits no channel, the notes
+   file is missing, empty or lacks its `date` and `headline`, `MARKETING_VERSION` or `CURRENT_PROJECT_VERSION` has more
+   than one value across the project's configurations or the version isn't `<version>`, `Info.plist` doesn't take
+   `$(MARKETING_VERSION)` and `$(CURRENT_PROJECT_VERSION)`, the Arch `pkgver` that `update-pkgbuild.sh` derives isn't
+   right or the committed `.SRCINFO` drifted, the feed can't be read or is empty (only `APPCAST_BASE=none`, or a 404
+   with `RELEASE_FEED_MAY_BE_MISSING=1`, means there's no feed yet), the version is already in it, a stable isn't above the latest
+   stable in it (`publish.sh` would refuse it), or the build number isn't above every other build in it, stable or
+   nightly. The feed is one request with a 4-second limit and an 8 MB cap (counted in bytes as it streams, and on a feed file), parsed
+   with Python's ElementTree (no DTD, one plain `<channel>` with its items directly in it, as `appcast.py` reads it). Every later step takes the version, build number and
+   minimum macOS from the values it checked. Then it stops if the tree under `apps/browser`, `plugins`, `packages`, `engine` or `scripts/dmg` has uncommitted changes, or if the engine
    framework is older than the tree's ArdiaCore sources or the Chromium tree differs from `engine/ardiacore`
-   (`apply.sh --check`), if the version doesn't fit the channel or the notes' `channel`, if it can't read the published
-   appcast, if the build number isn't above every build in it, or (outside `--rc`) if `prebuilt-engines.tsv` lists no
+   (`apply.sh --check`), or (outside `--rc`) if `prebuilt-engines.tsv` lists no
    published engine for HEAD's `engine/` tree. Then it runs the stages in `scripts/release/` (`archive.sh`,
    `export-sign.sh`, `verify.sh`, `launch-check.sh`, `notarize.sh`, `package.sh`, `notes.sh`, `appcast.sh`; each
    prints its usage and runs alone). It writes `dist/<version>/`:
@@ -220,17 +239,19 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
      `<sparkle:channel>nightly</sparkle:channel>`. The new item embeds the notes' headline and body
      (Markdown, shown in Sparkle's update dialog) and links the page as its full release notes
      (`sparkle:fullReleaseNotesLink`: "You're up to date" › Version History opens it in a tab),
+     and lists the Sparkle deltas `appcast.sh` built from the earlier builds' zips ("Deltas" below),
    - copies `LICENSE*` and `NOTICE` into `Contents/Resources/Licenses` before signing, and checks they're there,
    - writes `release-notes.md` (the notes' body, then the standard Install and Source sections) and
      `provenance.txt` (the commit and the engine build it shipped).
 
    `scripts/release.sh <version> --rc` builds a candidate into `dist/<version>-rc/` from the working tree, as
    `<version>` with the next build number, notarized but never published: no notes file or clean tree needed (it
-   lists the uncommitted files it included).
+   lists the uncommitted files it included). Its preflight runs as `--mode candidate`: the version already being in
+   the feed only warns, a feed it can't read gives an appcast that starts from nothing, and the rest still fails it.
 4. Tag and publish (the Release workflow does this itself): `git tag v<version> && git push origin main v<version>`,
    then `.claude/skills/release/scripts/publish.sh <version>` (`--dry-run` prints what it would do). It merges the
    appcast onto the feed as published right now (`appcast.py merge`), creates the release (a stable one as latest, a
-   nightly as a prerelease that's never latest) with the DMG, zip and appcast,
+   nightly as a prerelease that's never latest) with the DMG, zip, deltas and appcast,
    and checks the feed lists the version on GitHub and on ardia.dev. A nightly also re-uploads the merged feed onto the
    latest stable release and `Ardia-Nightly.dmg` onto the `nightly` release. A new engine tree is published before the release
    by `scripts/publish-engine.sh` (`engine-<tree:12>`), never packed by release.sh. Last,
@@ -270,6 +291,15 @@ The Linux package ships on the same GitHub release. The Release workflow's `linu
   as a Debian package (setuid sandbox helper, polkit policy, AppArmor profile, computed `Depends`) and as an AppImage.
   The `.deb` is installed and purged in Debian 13 and Ubuntu 24.04 containers first; one that fails is left out and
   the rest ships ([linux-ci.md](linux-ci.md) › Linux releases).
+- `Ardia-<version>-linux-x64.rpm` and its `.sha256`: the same build as an RPM package for dnf and zypper (setuid
+  sandbox helper, polkit policy without the self-update action, AppArmor profile, `Requires` from rpm's generator),
+  installed, upgraded and removed in Fedora 43, AlmaLinux 9 and openSUSE Tumbleweed containers first; one that fails to build,
+  fails the smoke gate or fails to install is left out and the rest ships.
+- `Ardia-<version>-linux-x64.flatpak` and its `.sha256`: the single-file Flatpak bundle of `dev.ardia.Ardia`, built
+  from that tarball on Flathub's runtime and Chromium base app and installed and run in Ubuntu 24.04 and Fedora 43
+  containers first; one that fails to build or install is left out. `scripts/linux/linux_formats.py flathub
+  --version <version> --sha256 <tarball sha256> --out <folder>` writes the manifest that points Flathub at the
+  published tarball.
 - `ardia-bin-<version>.src.tar.gz` and its `.sha256`: the Arch PKGBUILD and `.SRCINFO` pinned to that tarball, for
   `makepkg -si` without the AUR.
 
@@ -291,9 +321,9 @@ The first stable release after that creates `ardia-bin` on the AUR. To create it
 `scripts/linux/arch/publish-aur.sh <the latest stable> --package <its tarball>` with `AUR_SSH_KEY_FILE` set to the key.
 
 The script refuses what `release.sh` refuses: a missing notes file or one whose frontmatter doesn't read, a
-`MARKETING_VERSION` other than `<version>`, and uncommitted changes (here under `apps/browser`, `apps/linux`,
-`plugins`, `packages`, `engine` or `scripts/linux`). It uses the exact Linux engine for HEAD's engine key
-(`engine/engine-key.sh`), published in ardia-browser/ardia. Without one the `linux` job fails and the macOS release
+`MARKETING_VERSION` other than `<version>`, and uncommitted changes (here under `apps/browser`, `apps/desktop`,
+`plugins`, `packages`, `engine` or `scripts/linux`). It uses the exact Linux engine for HEAD's Linux engine key
+(`engine/engine-key.sh --platform linux`), published in ardia-browser/ardia. Without one the `linux` job fails and the macOS release
 ships alone; build the engine, then run `scripts/linux/release.sh <version>` on a Linux machine at the release commit
 and the `gh release upload` command it prints. A nightly and a stable go the same way.
 See [linux-ci.md](linux-ci.md) › Linux releases.
@@ -305,16 +335,26 @@ See [linux-ci.md](linux-ci.md) › Linux releases.
 releases the commit it runs on, so first commit and push the version bump and the notes (steps 1 and 2), and publish
 the engine if `engine/` changed (below).
 
-- **preflight** checks the version against the channel, `MARKETING_VERSION`, the notes file and that `v<version>` isn't
-  out yet.
+- **preflight**, on Ubuntu in a few seconds, runs `scripts/release/preflight.mjs` (above) and checks that `v<version>`
+  isn't out yet. A real run fails on any of it. A dry run fails on all of it too, except a nightly that's already
+  released, listed in the feed at the checkout's build and still the newest build, which only warns, since
+  `publish.sh --dry-run` accepts that one and refuses an already released stable. The tag check follows the same rule:
+  a published `v<version>` only warns in a dry run when the preflight confirmed exactly that (`already_released=nightly-newest`
+  in its `--values-out`); with a feed that answers 404, or for anything else, it fails. A stable must also be above the
+  latest stable release's tag (`gh release view`), which catches the order `publish.sh` checks even when there's no feed. Both lookups tell GitHub's "release not
+  found" from a failed request, and a failed one stops the job instead of passing for "not published". So a dry run on a commit catches
+  whatever would stop the real run on it.
 - **checks**: `pnpm typecheck`, `pnpm test`, `pnpm shaders:check`.
-- **build**, on the `xcode-27` runner (Xcode 27.1, the same build as here), with no secrets: fetches the engine for
+- **build**, on Blacksmith's `blacksmith-12vcpu-macos-27` runner (Xcode 27.1, the same build as here), with no secrets: fetches the engine for
   this exact `engine/` tree (`fetch-engine.sh`), installs (pnpm, Pods), runs
   `scripts/release.sh <version> --phase build` (the archive, signed ad hoc, and the official plugins pinned in
   `apps/browser/official-plugins.json`, fetched and SHA-256 checked by `scripts/release/official-plugins.py bundle`)
   and uploads them as one tar. Caches: pnpm, Pods with Hermes, uBO, the engine and Xcode's
   compilation cache (per Xcode build and month).
-- **sign** installs nothing and restores no cache, so no dependency code runs next to the keys. It
+- **sign** installs nothing and restores no cache, so no dependency code runs next to the keys. A dry run's sign step runs the preflight as `--mode dry-run` (`RELEASE_PREFLIGHT_MODE`), not as a local
+  candidate, so a feed it can't read fails it there too. The step no
+  longer probes the feed with `curl -I`: `RELEASE_FEED_MAY_BE_MISSING=1` lets only a 404 mean there's no feed yet, so a
+  network error fails instead of building the appcast from nothing. It
   treats the build as untrusted: `.github/release/unpack-build.py` unpacks it into a new directory outside the checkout
   only if every member is the archive, `provenance.txt` or a file or folder under `plugins/<name>/` (no symlinks there;
   `plugins/cli/plugin.json` must be there), with no absolute or `..` path, hard link, device or path through a symlink,
@@ -335,8 +375,10 @@ the engine if `engine/` changed (below).
   run if the checkout changed, and only then it runs the launch check (`--phase check`, the final app opened hidden, uBO
   must be ready, the signature must survive), checks the zip's EdDSA signature against the app's `SUPublicEDKey`
   (`.github/release/check-sparkle.sh <dist> <version>`, so a `SPARKLE_ED_PRIVATE_KEY` that doesn't match the app
-  fails here instead of on every update) and uploads the DMG, zip, appcast and notes. A failed launch check
-  fails the run, so nothing publishes.
+  fails here instead of on every update; it checks each delta's length and signature the same way, and that `dist`
+  holds no delta the appcast doesn't list) and uploads the DMG, zip, deltas, appcast, notes and the app's symbols
+  (`Ardia-<version>-symbols.tar.xz` and `-uuids.txt`, which `release.sh --phase sign` packs from the build artifact's
+  `Ardia.xcarchive/dSYMs`). A failed launch check fails the run, so nothing publishes.
   Every `actions/*` step is pinned by commit SHA.
 - **publish** tags the commit and runs `publish.sh`. Before creating anything, `publish.sh` refuses a build that isn't
   above every other build in the merged feed, and a stable whose version isn't above the
@@ -351,8 +393,62 @@ the engine if `engine/` changed (below).
   runs only. The staged-rollout step that opens a release to everyone (`rollout-everyone.sh`, in the release skill)
   takes the same lock. The Homebrew tap needs a token that can push
   to `ardia-browser/homebrew-tap` (`HOMEBREW_TAP_TOKEN`); without it, run `update-tap.sh <version>` here afterwards.
+  The merge always starts from the live feed: when the latest stable release lists `appcast.xml` but it won't
+  download (3 tries), `publish.sh` stops instead of merging onto the sign job's older copy, which would drop what
+  shipped since. When the latest stable release has no usable `appcast.xml` (missing, or one that isn't a whole Sparkle
+  appcast with items, by preflight's `feedFacts` through `scripts/release/feed-check.mjs`), a real publish stops too, unless
+  `PUBLISH_NEW_FEED=1` says this release starts the feed; a dry run only notes it.
 
-`dry_run` (on by default) builds a release candidate (`release.sh --rc`: the next build number, no notes needed),
+### Feed recovery
+
+When `publish.sh` stops because the latest stable release has no usable `appcast.xml` (a nightly's `--clobber` re-upload
+that deleted the old file and then failed, or an asset removed by hand), put the last good feed back and re-run the
+publish (in CI, re-run the Release workflow's failed jobs):
+
+```bash
+gh run download <id of the last Release run that published> -R ardia-browser/ardia -n release -D /tmp/feed
+gh release upload "$(gh release view -R ardia-browser/ardia --json tagName -q .tagName)" -R ardia-browser/ardia --clobber /tmp/feed/appcast.xml
+```
+
+The sign job's `appcast.xml` in that run's `release` artifact (kept 14 days) is the live feed of that moment plus its
+release; when it's gone, take the latest stable release's own `appcast.xml` from the release before it
+(`gh release download <tag> -p appcast.xml`) and accept that nightlies since then drop out of the feed until the next
+publish. `PUBLISH_NEW_FEED=1` with a local `publish.sh` is only for a genuinely new feed (the first release on a new
+repo), never to get past a lost one: it publishes a feed without any earlier release. A dry run only notes a missing
+feed, so it can pass while the real run would stop.
+
+### Deltas
+
+`appcast.sh` reads the published appcast for the newest earlier zips (`appcast.py delta-bases`, 3 by default;
+`APPCAST_DELTAS` changes it, the repository variable of the same name in CI, and 0 turns deltas off with a warning). A
+stable builds deltas from earlier stables only, since stable copies only ever run a stable; a nightly from the newest
+releases of either channel, since nightly copies run both. It downloads each from its GitHub release within one time
+budget (`APPCAST_DELTA_FETCH_SECONDS`, 30 min: up to 3 attempts per zip, each given only what's left of it), each into
+its own folder, and keeps it only if its length matches the appcast's and the appcast's EdDSA signature (strict base64
+of 64 bytes, or the zip is skipped unread) verifies with the exported app's own `SUPublicEDKey` (`ed25519.swift`). A zip
+named like the new one, or one already staged, is skipped; without the app's key nothing is downloaded. It runs `generate_appcast --maximum-deltas <kept>` on
+them with the new zip, under its own `HOME` cleared each run (a stale `.delta..ignore` in
+`~/Library/Caches/Sparkle_generate_appcast` would suppress a delta), keeps only the new item (`appcast.py only`) and
+merges it onto the published feed (`appcast.py merge`), so earlier items keep their own URLs. Each delta must sit
+under `v<version>`'s release, be signed, verify with `sign_update --verify`, match its length and be smaller than the
+zip.
+
+Missing deltas never stop a release; they warn. When `generate_appcast` fails with the earlier zips, or lists a delta
+that isn't signed, doesn't verify with the app's key or isn't right, `appcast.sh` warns and builds the appcast again
+from the new zip alone; only that build failing stops the release (and `check-sparkle.sh`'s check of the zip's own
+signature). That covers earlier zips that wouldn't download, didn't match the
+appcast or ran out of time, no earlier release to build from (a note), and earlier zips that were there but
+`generate_appcast` made no delta from (a warning on a stable as on a nightly: check the sign job's log, since every
+update then downloads the whole zip). The run's summary says how many deltas shipped and from which builds.
+
+Sparkle picks the delta whose `sparkle:deltaFrom` is the running build and falls back to the full zip if the delta
+doesn't apply (an app bundle changed on disk), so a delta never blocks an update. Delta URLs are absolute GitHub
+release URLs; `ardia.dev/appcast.xml` only redirects to the feed, and `AppUpdater`'s feed override changes the feed URL
+alone. `appcast.py retarget` (the update test's local feed) drops the deltas, since the retagged test apps can't match
+them.
+
+`dry_run` (on by default) builds a release candidate (`release.sh --rc`, after a preflight as strict as a real run's
+but for "already released"),
 signed and notarized like a release, and runs `publish.sh --dry-run`: nothing is tagged or published. The site's `VERSION`, the landing page and the stable perf gate stay local (the release skill); the
 site redeploys by itself when the notes are pushed (`.github/workflows/deploy.yml`).
 
@@ -365,12 +461,14 @@ Secrets (repository secrets, these names):
 | `MACOS_PROVISIONING_PROFILE` | base64 of the Developer ID provisioning profile for `com.ardia.browser` (the keychain groups need it) |
 | `NOTARY_KEY_P8` | base64 of the App Store Connect API key `AuthKey_<id>.p8` |
 | `NOTARY_KEY_ID`, `NOTARY_ISSUER` | that key's id and issuer id |
+| `ASC_APP_MANAGER_KEY_P8`, `ASC_APP_MANAGER_KEY_ID`, `ASC_APP_MANAGER_ISSUER` | iOS Release's `app-store` mode only: base64 of a second App Store Connect API key with the App Manager role, its id and issuer id (`docs/phone.md` › The App Store) |
 | `SPARKLE_ED_PRIVATE_KEY` | the file `generate_keys -x` writes (as is) |
 | `HOMEBREW_TAP_TOKEN` (optional) | a token that can push to `ardia-browser/homebrew-tap` |
 
 A dry run without the notary secrets builds unnotarized; the others are required. `release.sh` reads the same
 material from `RELEASE_PROVISIONING_PROFILE`, `SPARKLE_KEY_FILE` and `NOTARY_KEY`/`NOTARY_KEY_ID`/`NOTARY_ISSUER`, so
-it can run that way here too; with none of them set it works as before (Xcode's export, the login keychain). Without
+it can run that way here too; without the first and last it falls back to Xcode's export and the notary profile, but
+the Sparkle key always comes from `SPARKLE_KEY_FILE`. Without
 `--phase` it does everything in one go, in the same order as before; `--phase build|sign|check` are the CI's three
 steps (the build with no keys, then signing and packaging, then the launch check once the keys are gone).
 
@@ -378,19 +476,45 @@ steps (the build with no keys, then signing and packaging, then the launch check
 
 The app links a prebuilt Chromium Framework, which a normal CI job can't build. It's built here
 (`docs/engine-build.md`); after building it, `scripts/publish-engine.sh` (`--dry-run` first) packs it as release.sh
-packs one (stripped, unpruned) with its Helium source, uploads both to the prerelease `engine-<engine tree:12>` (never
-latest, so the feed and the download links never move to it) and appends `<tree> engine-<tree:12> <sha256>` to
-`packages/ardiacore/prebuilt-engines.tsv`: commit and push that line before dispatching. A release whose `engine/`
-tree has no engine fails its build at once, saying which script to run.
+packs one (stripped, unpruned) with its Helium source, uploads both to the prerelease `engine-<key:12>` (never
+latest, so the feed and the download links never move to it) and appends `<key> engine-<key:12> <sha256>` to
+`packages/ardiacore/prebuilt-engines.tsv`: commit and push that line before dispatching. The key is the macOS one
+(`engine/engine-key.sh --platform macos`), so a Linux-only engine change needs no new Mac engine. A row may carry a
+fourth field, the key its engine was published under (its archive is `ArdiaCore-<that key:12>.tar.xz`): such rows map
+engines published before the per-platform keys to the new key of the commit they were built from. A release whose
+macOS key has no engine fails its build at once, saying which script to run.
 
 The same script uploads the engine's symbols: `ArdiaCore-<tree:12>-symbols.tar.xz`, the dSYMs the official build writes
 beside the framework in `out/Release_GN_arm64` (`Chromium Framework.dSYM` and the helpers'; function names only, as
 `symbol_level=0` builds no line tables), and `ArdiaCore-<tree:12>-uuids.txt`, a `<uuid> <arch> <DWARF file>` row per
 image. It copies them with the framework under the chromium lock and refuses a framework whose own dSYM doesn't carry its
-UUID. The framework itself is already stripped, so strip-engine.sh's copies in `symbols/` name almost nothing. A crash's
+UUID. After its upload it runs `scripts/lib/engine-symbols-published.sh` on the release and the packed framework: the
+release must carry both files, non-empty, the uuids file must name a DWARF file for each of the framework's UUIDs, and
+that file in the archive must be a dSYM with that UUID and the build's full symbol table (over 100,000 names; the
+stripped framework has a few thousand); otherwise it stops before the table line is written. The Release
+workflow runs the same check on the engine `fetch-engine.sh` picked (its `engine-match` `version=`) before it builds,
+so no app ships an engine whose crashes can't be named, as 0.2.45, 0.2.46 and the early 0.2.47 nightlies did (#2371).
+The framework itself is already stripped, so strip-engine.sh's copies in `symbols/` name almost nothing. A crash's
 "Chromium Framework + 0x2e2334" is named with `scripts/symbolicate-crash.sh <Chromium Framework UUID> 0x2e2334 …`: it
 finds the engine release whose rows hold that UUID, downloads that dSYM into `dist/engine-symbols` and runs
-`atos -arch arm64 -l 0x0` on the offsets. Engines published before the symbols were uploaded have none: the next build
+`atos -arch arm64 -offset` on the offsets. `-offset` reads each one as relative to the image's `__TEXT` segment, which is
+what a crash's `+ 0x…` is: `-l 0x0` only works for an image whose `__TEXT` starts at 0 (Chromium Framework, a dylib)
+and leaves every frame of Ardia, an executable whose `__TEXT` starts at `0x100000000`, unnamed.
+
+The app's own frames work the same way: a crash's "Ardia + 0x18828" is named with `scripts/symbolicate-crash.sh <Ardia
+image UUID> 0x18828 …`, the UUID being the one the crash's `crash_images` lists for Ardia. The script searches the app
+releases (`v<version>`, nightlies included) as well as the `engine-*` ones, newest first, and `--tag v<version>` goes
+straight to one. `release.sh` packs `Ardia.app.dSYM` from the archive's `dSYMs` through `scripts/lib/pack-symbols.sh
+--app` after `verify.sh`, and refuses an app whose executable's UUID no dSYM in the archive carries. `publish.sh`
+uploads the two files and refuses a `dist` that lacks either one, dry runs included. A local release always has them. In
+CI the build job's `build.tar` carries the whole `Ardia.xcarchive`, dSYMs included, `unpack-build.py` keeps them, the
+sign job packs the pair, checks both exist and its `release` artifact lists them, and the publish job checks them again
+after the download, before it tags; `scripts/symbolicate-crash.test.mjs` fails if that chain loses them. Releases from
+before the app's symbols were uploaded have none: the build artifact that held their archive has expired. Their
+`Ardia + 0x…` frames can still be named from the shipped binary with `scripts/symbols/name-stripped-build.mjs`
+(`docs/symbolication.md`). The dashboard names every published frame by itself through `scripts/symbolicate-frames.mjs`.
+
+Engines published before the symbols were uploaded have none: the next build
 overwrites `out/`'s dSYMs. To backfill one, rebuild its engine key; if the framework comes back with the published UUID,
 copy the framework and its dSYMs out of `out/` under the lock and upload the pair under the exact names
 `symbolicate-crash.sh` downloads (`key` is the release tag without `engine-`):
@@ -400,7 +524,7 @@ key=<tree:12> dir="dist/engine-$key-backfill" release_out="$HOME/chromium-build/
 mkdir -p "$dir/dsyms"
 scripts/agent/locked chromium -- bash -c 'cp -cR "$1/Chromium Framework.framework" "$2/" && cp -cR "$1"/*.dSYM "$2/dsyms/"' copy "$release_out" "$dir"
 scripts/lib/pack-symbols.sh "$dir/Chromium Framework.framework" "$dir/dsyms" "$dir/ArdiaCore-$key-symbols.tar.xz" "$dir/ArdiaCore-$key-uuids.txt"
-gh release upload "engine-$key" -R mantrakp04/ardia --clobber "$dir/ArdiaCore-$key-symbols.tar.xz" "$dir/ArdiaCore-$key-uuids.txt"
+gh release upload "engine-$key" -R ardia-browser/ardia --clobber "$dir/ArdiaCore-$key-symbols.tar.xz" "$dir/ArdiaCore-$key-uuids.txt"
 ```
 
 ## The engine switch (0.2.21 → 0.2.22)
@@ -442,13 +566,159 @@ icon is Ardia's (the Alerts helpers' shows on every notification): `engine/chrom
 
 Netnyahoo became Ardia. 0.2.32 and earlier are `com.netnyahoo.browser`, executable `Netnyahoo`, polling
 `https://netnyahoo.com/appcast.xml`; 0.2.33 is `com.ardia.browser`, `Ardia` and `https://ardia.dev/appcast.xml`. What
-Sparkle still needs stays: the EdDSA key, the Developer ID team and certificate, and a higher build number. The update
-zip's top folder keeps the installed name (`Netnyahoo.app`: Sparkle finds the new app only under it), and at its first
-launch the app renames itself to `Ardia.app` and moves its data, keychain items and settings across
+Sparkle still needs stays: the EdDSA key, the Developer ID team and certificate, and a higher build number. Until
+0.2.49 the update zip's top folder was `Netnyahoo.app`; from 0.2.50-nightly.1 it is `Ardia.app`, its deltas are
+`Ardia<build>-<base>.delta` and the appcast's channel is titled Ardia (`appcast.py` sets it). Sparkle installs it over an
+install of either name and keeps that name: it takes the archive's app by the installed file name, its CFBundleName, or
+as the archive's only app (checked with 0.2.49's Sparkle over a `Netnyahoo.app` whose CFBundleName is Netnyahoo too);
+`smoke.sh` and `gpui-smoke.sh` run `update-test.sh` over a scratch install of each name. At its first
+launch an old install renames itself to `Ardia.app` and moves its data, keychain items and settings across
 (`packages/sync/ios/Core/LegacyMigration.swift`, the only Swift file that spells the old names). A Dock tile pinned under the old name is pointed at Ardia.app in place (or dropped when Ardia is pinned too) and the Dock restarted, once, by the installed copy only (`LegacyDockTile.swift` beside it; 0.2.35). `smoke.sh` checks both
 feeds lead to the same appcast and the designated requirement holds under the new id; `update-test.sh` keeps the
 bundle ids apart; `carryover.mjs` drives the old build in its own names. netnyahoo.com stays attached to the site for
 good (`infra/site/hexclave.deploy.ts`).
+
+## The GPUI app as the nightly
+
+The GPUI rewrite (`crates/ardia-app`, built by the port's `scripts/build-gpui-macos.sh`) ships as the Mac nightly; the
+stable channel stays on the React Native app until the owner moves it, and Linux and Windows don't change. To macOS
+and Sparkle it is the same app: `com.ardia.browser`, executable `Ardia`, the same Developer ID team, designated
+requirement, provisioning profile, entitlements, feed and EdDSA key, and a higher build number. So Sparkle updates
+a React Native copy on the nightly channel in place, and macOS keeps its permissions, keychain items and passkeys.
+
+**Cutting one.** Dispatch the Release workflow with `mac_app: gpui` and, while `crates/ardia-app` isn't on the release
+commit, `gpui_ref` set to the port's full 40-character commit SHA. The preflight refuses anything else, a SHA with a
+failed or unfinished check, and one whose `GPUI crates` check (the port's `gpui.yml`: format, clippy with
+`-D warnings` and the tests of the GPUI crates, then a bundle without Chromium, on a Blacksmith Mac) didn't pass;
+skipped and neutral checks don't count. So the dry run and the release build the same reviewed, tested code. The port
+gets that check from its draft pull request into main. The version is an ordinary
+nightly (`<next stable>-nightly.<n>`, notes, `MARKETING_VERSION` and the build number bumped as usual): `release.sh`
+refuses `--app gpui` for a stable. Locally it is `GPUI_TREE=<port checkout> scripts/release.sh <version> --app gpui`
+with `RELEASE_PROVISIONING_PROFILE` set (the GPUI app has no Xcode archive, so it is always exported through the
+profile).
+
+**What changes in the pipeline.** Only the build phase: `scripts/release/gpui-archive.sh` builds the port with
+`build-gpui-macos.sh --release` against the prebuilt engine of the *port's* engine key (with `ARDIA_RELEASE_VERSION`
+set, so `--version`, diagnostics and plugin compatibility report the release version), and lays the result out as
+the `Ardia.xcarchive` the React Native build makes. It renames the executable to `Ardia` and the plugin host to
+`ArdiaPluginHost`, adds Sparkle 2.9.6 (pinned SHA-256), stamps the version, build, channel, `ArdiaMacApp=gpui` and
+`ArdiaGpuiCommit`, and copies the update and app keys (`SUFeedURL`, `SUPublicEDKey`, the `SU*` defaults,
+`ACReleaseNotesURL`, the feedback keys, the calendar usage string, `CFBundleLocalizations`) from the React Native
+`Info.plist`, so the two can't drift. It writes `dSYMs/Ardia.app.dSYM` (cargo's packed debug info, renamed) and
+checks its UUID against the executable. It refuses:
+
+- a port whose compiled-in `official-plugins.json` isn't this release's pin;
+- entitlements the React Native app isn't signed with (the main executable has no `allow-jit`; the renderer and GPU
+  helpers carry their own);
+- a bundler without the flags it uses;
+- an engine whose Chromium version isn't the port's `env.sh`.
+
+Both apps' releases also refuse an engine **older than the Chromium the newest published release actually shipped**:
+`scripts/release/shipped-engine.py` reads the Chromium Framework's `Info.plist` out of that release's update zip with
+range requests (a few hundred KB), so a GPUI nightly built from another tree, and the React Native release after it,
+are both held to what people run (`RELEASE_ENGINE_FLOOR` overrides it offline). Opening people's profiles in an
+older Chromium downgrades them.
+
+The sign phase reads `ArdiaMacApp` from the archive and checks the build against the port commit preflight pinned
+(`GPUI_PORT_SHA`, fetched into the release checkout). It reads that commit as data and never runs its code, since
+the release keys are on the runner by then: the engine key is the release checkout's own `engine/engine-key.sh`
+keying that commit, not the artifact's word, and must equal the one `provenance.txt` names; the framework's version
+must be a Chromium version (four numbers) and the one `engine/patches/build/env.sh` names at that commit; and the
+engine table is that commit's (`git show`; a candidate doesn't skip it). `scripts/release/engine-checks.sh` holds these
+checks. `verify.sh` skips the dock tile plug-in the GPUI app doesn't
+have and checks the feed and key match the React Native app's. Notarization, packaging, the appcast and deltas, the
+launch check and publishing are the React Native path unchanged, and the GitHub notes' Source section names the port
+commit. The workflow's `gpui-smoke` job (bash with `pipefail`; an Apple Development certificate of the team (the
+`SMOKE_CERTIFICATE_P12` and `SMOKE_CERTIFICATE_PASSWORD` secrets, through `signing.sh identity`, which refuses a
+Developer ID one: the smoke runs the candidate while that keychain is unlocked) signs its test copies. Without
+those secrets the copies are signed ad hoc (`SMOKE_ADHOC_FALLBACK`): Sparkle's update and the carry-overs still run, with
+the EdDSA signature as Sparkle's only check, and only the real-keychain carry-over, which needs a team-signed copy, is
+skipped; the pinned Sparkle release is its SDK) runs
+`.claude/skills/release/scripts/gpui-smoke.sh` on the signed zip for **every** release, and publish waits for it.
+It compares the release with the newest published nightly (the build nightly users run):
+
+- **A GPUI release:** it keeps the nightly's bundle id, feed, key, designated requirement and every entitlement
+  (passkeys and keychain groups included), with a higher build, on the nightly channel. `update-test.sh` has that
+  nightly's own Sparkle update a copy of it; `delta-test.sh` (CI only, since it runs under the real bundle id) has an
+  untouched copy install it from the delta the release built. `carryover.sh --gpui`: a React Native build (the newest
+  stable once a GPUI nightly is out) makes two profiles of data with a pinned tab; the GPUI app, started without
+  `ARDIA_DATA_DIR`, keeps its backup, restores and loads the active tab, keeps the pin, opens a new tab with its own
+  cookie and localStorage (`gpui-carryover.mjs`); then the React Native build reads every item back through its
+  engine, the GPUI-era tab, cookie and localStorage included. `signed-carryover.sh` (CI only, since it makes a
+  throwaway keychain the default) repeats it on the real keychain: both apps re-signed with the Developer ID identity
+  under one test bundle id and started as installed copies, the React Native app creates the Ardia Safe Storage item
+  and stores a cookie under it, and the GPUI app must decrypt it and send it back to the local server.
+- **A React Native release while the newest nightly is the GPUI app (the way back):** the same identity checks the
+  other way, the GPUI app's Sparkle updates a copy to it, and data it made, used in the GPUI app, reads back in it.
+- **Neither:** nothing to check.
+
+**The data.** Nothing is converted. The GPUI app reads the React Native formats (`session.json` v11, the sync store,
+`plugins.json`, `live.json`, telemetry, the `Chromium` profiles) and, built as `com.ardia.browser`, opens them where
+they are, `~/Library/Application Support/com.ardia.browser` (a dev build keeps `Ardia GPUI`; `--data-dir` naming the
+installed folder is the installed run, with the real keychain). The React Native app locks nothing of its own: the
+engine's process singleton (`Chromium/SingletonLock`) is the only lock, so the GPUI app uses the same one and writes
+nothing into the engine folder (a stray lock would make a fresh profile look used and the Safe Storage check take its
+recovery path). It refuses with an alert while that lock names a live Ardia process. When the React Native app wins
+the race after that check, Chromium's own answer decides: `ChromeMain` returns `PROFILE_IN_USE` (21) or
+`NORMAL_EXIT_PROCESS_NOTIFIED` (24), and the GPUI app then drops its unsaved session changes
+(`BrowserStore::abandon_unsaved`) and quits without writing over the other app's.
+**Owning the folder first.** The GPUI app reads and writes nothing in the shared folder until its engine holds the
+profile. The Mac engine's `chromium-profile-acquired-hook.patch` calls the app right after Chromium takes the process
+singleton (`SingletonLock`), before Local State, prefs or any profile is read; until then the app has only checked the
+lock and decided whether the folder needs adopting. In that call, with Chromium paused, it first snapshots the React
+Native documents, then loads the session and sets up the rest. A start whose engine hands the launch to the app
+holding the folder never gets the call, so it reads and writes nothing. An engine without the hook, or the mock engine
+on any folder that isn't scratch, is refused with an alert, so an installed profile is never opened without Chromium
+holding it.
+
+The snapshot, taken on the first run on a folder with a session (or only its daily backups), copies the top-level
+documents (`*.json`, `*.nns`) and the engine's `Local State`, `Last Version` and each profile's `Preferences` and
+`Secure Preferences` (a few hundred KB) into a new `Backups/.partial-react-native-<ms>/`, writing each file and folder
+with a full fsync and recording every file's size and SHA-256 in the copy's `session-files.json`; then it renames the
+copy to `Backups/react-native-<ms>/` and writes `gpui-adopted.json` naming it. A copy an interrupted start left, whose
+manifest still matches the documents, is kept instead of copied again. It refuses a `Backups` that is a link or a file
+before cleaning anything, creates every file it writes exclusively without following links, and opens what it reads
+without following links and without blocking, checking it is a regular file, so a FIFO fails the check. A marker is
+trusted only while every file in that manifest is there, regular, with its size and hash; otherwise the next start
+makes a new backup. When the snapshot can't be made, the call answers nonzero: Chromium stops before opening anything,
+the app shows an alert and exits 4, and nothing of the folder was opened.
+
+The snapshot is what the React Native app could lose to the switch: its own documents and the engine's settings.
+Chromium's own stores (history, passwords, cookies, bookmarks, extensions' data) are shared live by both apps and are
+not in it, as they never were in the React Native app's own backups (its daily `session-backup-*.json` hold the
+session documents only). The race is `handoff-race.sh` (in `gpui-smoke`), with `ARDIA_TEST_ADOPT=1` making its scratch
+instance adopt like an installed one (honoured only by a debug build or a copy not bundled as `com.ardia.browser`). A prewarm run
+(`ARDIA_PREWARM=1`, which the React Native app uses to warm a staged update) exits at once.
+
+**Sync.** The GPUI app moves the React Native sync state into its own store (`sync/`), leaves `sync.json` as a stub
+that names a newer version, and keeps the old files in `sync/legacy-g<generation>/`. The React Native app reads that
+stub as "sync is off". Keeping React Native's journal written in step from the GPUI engine would mean a second writer
+of its per-device sequence numbers and batch lists, and one drift would reuse a sequence number in the shared sync
+folder and corrupt what other devices read. So the stub stays. A rollback lands with sync off and the sync folder
+intact; turning sync on again joins as a new device (recovery phrase), which pulls everything the GPUI app had pushed.
+The React Native rollback build should rejoin by itself from `sync/legacy-g*/sync.json` and the sync key in the
+keychain, as a new device. That is the next change on the React Native side, and it isn't in this one.
+
+**Going back.** Sparkle never offers a lower build, so switching Settings › General to Stable alone keeps the GPUI app
+until a stable with a higher build ships (the next stable does: the build number is one counter for both). Three ways
+back, from the least to the most work:
+
+1. **For everyone (the kill switch).** Release the React Native app again as the next nightly
+   (`<next stable>-nightly.<n+1>`, `mac_app: react-native`): its higher build is offered to every GPUI nightly user,
+   and it opens the same folder. `gpui-smoke` checks that way back before it publishes. Use it for a bug that reaches
+   people's data.
+2. **For one person.** Quit Ardia, download a React Native release whose Chromium isn't older than the GPUI nightly's
+   (the release notes and `shipped-engine.py --zip <its zip>` say which; every release after a GPUI nightly passes the
+   engine floor, so the kill-switch nightly and the next stable always qualify), drag it over the app in Applications
+   and open it; then set Settings › General back to Stable, or the next GPUI nightly is offered again. Turn sync on
+   again if it was on. An older Chromium would open the profiles the nightly upgraded: don't install one to go back.
+3. **If the React Native app can't read what the GPUI app saved.** Quit it and copy the files in
+   `~/Library/Application Support/com.ardia.browser/Backups/react-native-<ms>/` back into the folder above (its
+   `Chromium/` files into `Chromium/`), **except the sync files** (`sync.json`, `sync-state*.nns`, `sync-journal*.nns`):
+   the stub the GPUI app left keeps sync off, and an old sync state would reuse sequence numbers the GPUI app already
+   wrote to the sync folder. Then open the React Native app and turn sync on again. That returns the tabs, pins,
+   settings and the engine's protected preferences to the moment of the switch; cookies, passwords and history live in
+   the shared engine profiles and keep everything since.
 
 ## Unnotarized builds
 

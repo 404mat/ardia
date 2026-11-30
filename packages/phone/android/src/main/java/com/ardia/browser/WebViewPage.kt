@@ -17,6 +17,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.MimeTypeMap
 import android.webkit.URLUtil
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -72,11 +73,14 @@ internal class WebViewPage(
     private var pendingUrl: String? = null
     private var desktopSite = savedBundle?.getBoolean(DESKTOP_SITE_KEY, false) ?: false
     private var desktopHost: String? = setup.url?.takeIf { savedBundle?.containsKey(DESKTOP_SITE_KEY) == true }?.let(BrowserUrl::host)
-    private var crashReloads = 0
+    private val processRecovery = PageProcessRecovery()
     private var released = false
     private var systemUserAgent = ""
     private var filterHandler: ScriptHandler? = null
     private var desktopViewportHandler: ScriptHandler? = null
+    private var nightShadeHandler: ScriptHandler? = null
+    private var nightShadeSource: String? = null
+    private var nightShadeUrl: String? = null
     private var desktopRewritesShown = 0
     private var desktopStartShown = false
     private var desktopFinishedWidth: Double? = null
@@ -88,11 +92,16 @@ internal class WebViewPage(
     private var installedBundle: String? = null
     private val progressThrottle = ProgressThrottle()
     private val scrollTracker = ScrollDirectionTracker()
+    private var scrollSource: String? = ROOT_SCROLLER
     private var isNavigatingHistory = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val blobs = PageBlobs({ mainHandler.post(it) })
     private val clearHistoryNavigationRunnable = Runnable {
         isNavigatingHistory = false
-        webView?.let { scrollTracker.snapTo(it.scrollY.toDouble()) }
+        webView?.let {
+            scrollTracker.snapTo(it.scrollY.toDouble())
+            scrollSource = ROOT_SCROLLER
+        }
     }
     private var pendingVisit: VisitKind? = null
     private var lastCommitAt = Long.MIN_VALUE / 2
@@ -104,6 +113,22 @@ internal class WebViewPage(
     private var lastTouchY = 0f
     internal val answeredSignIns = HashSet<String>()
     internal var lastCaptureRoute: CaptureRoute? = null
+    internal var viewVersion = 0L
+        private set
+    private var viewMovedOnce: ((version: Long) -> Unit)? = null
+
+    internal val viewIdentity: Int get() = webView?.let(System::identityHashCode) ?: 0
+
+    internal fun whenViewMoves(moved: (version: Long) -> Unit) {
+        viewMovedOnce = moved
+    }
+
+    private fun viewMoved() {
+        viewVersion += 1
+        val moved = viewMovedOnce ?: return
+        viewMovedOnce = null
+        moved(viewVersion)
+    }
     private var reportsContent = false
     private var nextVisualStateRequest = 1L
 
@@ -120,13 +145,16 @@ internal class WebViewPage(
 
     override fun makeLive() {
         if (webView != null || released) return
+        if (!processRecovery.loadsWhenMadeLive(isShownNow())) return
         val web = engine.createWebView(isPrivate)
         configure(web)
         webView = web
         mutableView.value = web
+        viewMoved()
         val zoom = engine.sitePreferences.pageZoom(mutableState.value.host, isPrivate) ?: 1.0
         web.settings.textZoom = (zoom * 100).roundToInt()
         update { it.copy(isLive = true, pageZoom = zoom, isDesktopSite = desktopSite) }
+        processRecovery.reloadStarted()
         val popup = popup
         this.popup = null
         val saved = savedBundle
@@ -141,7 +169,10 @@ internal class WebViewPage(
                 transport?.webView = web
                 popup.transport.sendToTarget()
             }
-            pending != null -> navigate(web, pending, VisitKind.Typed)
+            pending != null -> {
+                if (saved != null) restore(web, saved, url)
+                navigate(web, pending, VisitKind.Typed)
+            }
             saved != null && restore(web, saved, url) -> {
                 restoringScroll = scrollAtDiscard
                 Log.i(LOG_TAG, "recreate $id from saved state, scroll at discard ${scrollAtDiscard ?: "unknown"}")
@@ -169,24 +200,26 @@ internal class WebViewPage(
     override fun close() = engine.close(id)
 
     override fun load(url: String) {
+        processRecovery.personOpened()
         failedUrl = null
         update { it.copy(failure = null) }
         val web = webView
         if (web == null) {
             pendingUrl = url
             update { it.copy(url = url) }
+            if (isShownNow()) makeLive()
             return
         }
         navigate(web, url, VisitKind.Typed)
     }
 
     override fun reload() {
+        processRecovery.personReloaded()
         failedUrl = null
-        crashReloads = 0
         update { it.copy(failure = null) }
         val web = webView
         if (web == null) {
-            makeLive()
+            revivedForNavigation()
             return
         }
         val current = web.url
@@ -208,13 +241,27 @@ internal class WebViewPage(
 
     override fun goForward(): Boolean = goBy(1)
 
+    internal val awaitsProcessReload: Boolean get() = processRecovery.awaitsReload
+
+    internal val revivesWhenShown: Boolean get() = processRecovery.revivesWhenShown(pendingUrl != null)
+
+    private fun isShownNow(): Boolean = engine.isShown(id)
+
+    private fun revivedForNavigation(): WebView? {
+        processRecovery.reloadStarted()
+        makeLive()
+        return webView
+    }
+
     private fun goBy(step: Int): Boolean {
-        val web = webView ?: return false
+        processRecovery.personReloaded()
+        val web = webView ?: revivedForNavigation() ?: return false
         if (!web.canGoBackOrForward(step)) return false
         failedUrl = null
         isNavigatingHistory = true
         scheduleClearHistoryNavigation(HISTORY_NAVIGATION_GUARD_MILLIS)
         scrollTracker.snapTo(web.scrollY.toDouble())
+        scrollSource = ROOT_SCROLLER
         update { it.copy(failure = null, scrollDirection = ScrollDirection.Up) }
         val list = web.copyBackForwardList()
         list.getItemAtIndex(list.currentIndex + step)?.url?.let { prepareNavigation(web, it) }
@@ -281,8 +328,8 @@ internal class WebViewPage(
         web.loadUrl(current)
     }
 
-    override fun download(url: String) {
-        emitDownload(url, webView?.settings?.userAgentString, null, null, -1)
+    override fun download(url: String, fileName: String?) {
+        emitDownload(url, webView?.settings?.userAgentString, null, null, -1, fileName)
     }
 
     override suspend fun readableContent(): ReadableContent {
@@ -297,25 +344,25 @@ internal class WebViewPage(
         }
     }
 
-    override suspend fun snapshot(maxWidth: Int): Bitmap? = withContext(Dispatchers.Main.immediate) {
+    override suspend fun snapshot(maxWidth: Int, windowCopy: Boolean): Bitmap? = withContext(Dispatchers.Main.immediate) {
         val web = webView ?: return@withContext null
         if (mutableState.value.url == null) return@withContext null
         if (!ErrorPages.capturable(mutableState.value.failure)) return@withContext null
         if (web.parent == null && !web.isAttachedToWindow) {
             return@withContext engine.parked(web) {
                 repeat(PARKED_FRAMES) { awaitPaintedFrame(web) }
-                if (webView === web) drawSnapshot(web, maxWidth) else null
+                if (webView === web) drawSnapshot(web, maxWidth, windowCopy) else null
             }
         }
-        drawSnapshot(web, maxWidth)
+        drawSnapshot(web, maxWidth, windowCopy)
     }
 
-    private suspend fun drawSnapshot(web: WebView, maxWidth: Int): Bitmap? {
+    private suspend fun drawSnapshot(web: WebView, maxWidth: Int, windowCopy: Boolean): Bitmap? {
         if (!PageCapture.isDrawable(web)) return null
-        return captureSnapshot(web, maxWidth)
+        return captureSnapshot(web, maxWidth, windowCopy)
     }
 
-    private suspend fun captureSnapshot(web: WebView, maxWidth: Int): Bitmap? = withContext(Dispatchers.Main.immediate) {
+    private suspend fun captureSnapshot(web: WebView, maxWidth: Int, windowCopy: Boolean): Bitmap? = withContext(Dispatchers.Main.immediate) {
         val scale = min(1f, maxWidth.toFloat() / web.width)
         val width = (web.width * scale).roundToInt().coerceAtLeast(1)
         val height = (web.height * scale).roundToInt().coerceAtLeast(1)
@@ -330,7 +377,7 @@ internal class WebViewPage(
             drawn.recycle()
             if (attempt < DRAW_ATTEMPTS - 1) awaitPaintedFrame(web)
         }
-        if (webView !== web || !PageCapture.windowCopyIsTrustworthy(web)) return@withContext null
+        if (!windowCopy || webView !== web || !PageCapture.windowCopyIsTrustworthy(web)) return@withContext null
         val copied = PageCapture.copyWindow(web, region, width, height) ?: return@withContext null
         if (isSuspect(copied)) {
             copied.recycle()
@@ -361,11 +408,12 @@ internal class WebViewPage(
             }
         }
         lastCaptureRoute = topCapture.route
-        val topColor = ToneSampler.dominant(PageCapture.pixels(topCapture.bitmap))
-        val bottomColor = ToneSampler.dominant(PageCapture.pixels(bottomCapture.bitmap))
+        val topPixels = PageCapture.pixels(topCapture.bitmap)
+        val bottomPixels = PageCapture.pixels(bottomCapture.bitmap)
         topCapture.bitmap.recycle()
         bottomCapture.bitmap.recycle()
-        if (topColor == null && bottomColor == null) null else PageTone(topColor, bottomColor)
+        val tone = PageTone(ToneSampler.dominant(topPixels), ToneSampler.dominant(bottomPixels), ToneSampler.shade(topPixels), ToneSampler.shade(bottomPixels))
+        if (tone == PageTone()) null else tone
     }
 
     private suspend fun sampleBand(web: WebView, region: Rect, preferred: CaptureRoute): Capture? {
@@ -412,6 +460,7 @@ internal class WebViewPage(
     internal fun applySitePreferences() {
         val web = webView ?: return
         val host = mutableState.value.host
+        installNightShade(web, nightShadeUrl ?: web.url)
         applyNightShade(web, engine.sitePreferences.nightShade(host, isPrivate))
         applyZoom(engine.sitePreferences.pageZoom(host, isPrivate) ?: 1.0)
     }
@@ -454,27 +503,50 @@ internal class WebViewPage(
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 lastTouchX = event.x
                 lastTouchY = event.y
+                scrollTracker.touched(event.rawY.toDouble())
                 if (isNavigatingHistory) {
                     isNavigatingHistory = false
                     mainHandler.removeCallbacks(clearHistoryNavigationRunnable)
                     scrollTracker.snapTo(web.scrollY.toDouble())
+                    scrollSource = ROOT_SCROLLER
                 }
             }
+            if (event.actionMasked == MotionEvent.ACTION_MOVE) scrollTracker.dragged(event.rawY.toDouble())
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) scrollTracker.released()
             false
         }
         web.setOnLongClickListener { longPressed(web) }
-        web.setOnScrollChangeListener { _, _, scrollY, _, _ -> scrolled(web, scrollY) }
-        web.addOnLayoutChangeListener { view, left, top, right, bottom, _, _, _, _ -> engine.notePageSize(view, right - left, bottom - top) }
-        if (engine.supportsDocumentStartScripts) {
-            WebViewCompat.addDocumentStartJavaScript(web, PageScripts.mainFrameOnly(engine.scripts.nightShade), setOf("*"))
-            if (engine.supportsMessageListener) WebViewCompat.addDocumentStartJavaScript(web, TouchScrollers.script, setOf("*"))
+        web.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            if (web === webView) viewMoved()
+            scrolled(web, scrollY)
+        }
+        web.addOnLayoutChangeListener { view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (web === webView && (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop)) viewMoved()
+            engine.notePageSize(view, right - left, bottom - top)
+            if (bottom - top != oldBottom - oldTop) scrollTracker.resized(SystemClock.uptimeMillis())
+        }
+        installNightShade(web, mutableState.value.url)
+        if (engine.supportsDocumentStartScripts && engine.supportsMessageListener) {
+            WebViewCompat.addDocumentStartJavaScript(web, TouchScrollers.script, setOf("*"))
+            WebViewCompat.addDocumentStartJavaScript(web, PageBlobs.script, setOf("*"))
         }
         if (engine.supportsMessageListener) {
-            WebViewCompat.addWebMessageListener(web, PageScripts.BRIDGE_NAME, setOf("*")) { _, message, origin, _, reply ->
-                if (message.data == PageScripts.NIGHT_SHADE_MESSAGE) {
-                    reply.postMessage(engine.sitePreferences.nightShade(BrowserUrl.host(origin.toString()), isPrivate).raw)
-                } else {
-                    TouchScrollers.report(web, message.data, android.os.SystemClock.uptimeMillis())
+            WebViewCompat.addWebMessageListener(web, PageScripts.BRIDGE_NAME, setOf("*")) { _, message, origin, isMainFrame, reply ->
+                val data = message.data
+                when {
+                    blobs.heard(data, origin.toString(), isMainFrame, reply) { reply.postMessage(it) } -> Unit
+                    data == PageScripts.NIGHT_SHADE_MESSAGE -> {
+                        val host = BrowserUrl.host(origin.toString())
+                        val sites = engine.sitePreferences
+                        reply.postMessage(PageScripts.nightShadeState(sites.nightShade(host, isPrivate), sites.nightShadeVerdict(host, isPrivate)))
+                    }
+                    data?.startsWith(PageScripts.NIGHT_SHADE_VERDICT_MESSAGE) == true -> {
+                        if (isMainFrame) nightShadeMeasured(web, BrowserUrl.host(origin.toString()), PageScripts.nightShadeVerdict(data))
+                    }
+                    data?.startsWith(TouchScrollers.INNER_SCROLL_PREFIX) == true -> {
+                        if (isMainFrame) TouchScrollers.parseInnerScroll(data)?.let { innerScrolled(web, it) }
+                    }
+                    else -> TouchScrollers.report(web, data, android.os.SystemClock.uptimeMillis())
                 }
             }
         }
@@ -550,6 +622,10 @@ internal class WebViewPage(
         mutableFind.value = null
         filterHandler = null
         desktopViewportHandler = null
+        nightShadeHandler = null
+        nightShadeSource = null
+        nightShadeUrl = null
+        blobs.reset()
         installedStart = null
         installedEnd = null
         installedBundle = null
@@ -562,12 +638,41 @@ internal class WebViewPage(
         isNavigatingHistory = false
         progressThrottle.reset()
         scrollTracker.reset()
+        scrollSource = ROOT_SCROLLER
         update { it.copy(isLive = false, isLoading = false, progress = 0f) }
     }
 
     internal fun prepareNavigation(web: WebView, url: String) {
         filterPageUrl = url
+        installNightShade(web, url)
         installFilterScripts(web, url)
+    }
+
+    @SuppressLint("RequiresFeature")
+    private fun installNightShade(web: WebView, url: String?) {
+        nightShadeUrl = url
+        val host = url?.let(BrowserUrl::host)
+        val sites = engine.sitePreferences
+        val source = PageScripts.nightShadeAtStart(engine.scripts.nightShade, host, sites.nightShade(host, isPrivate), sites.nightShadeVerdict(host, isPrivate))
+        if (source == nightShadeSource) return
+        nightShadeSource = source
+        if (!engine.supportsDocumentStartScripts) return
+        nightShadeHandler?.remove()
+        nightShadeHandler = WebViewCompat.addDocumentStartJavaScript(web, source, setOf("*"))
+    }
+
+    private fun nightShadeMeasured(web: WebView, host: String?, verdict: NightShadeVerdict?) {
+        if (web !== webView || host == null || verdict == null) return
+        val use = engine.sitePreferences.rememberNightShadeVerdict(host, isPrivate, verdict)
+        if (use != null && !isPrivate) engine.onNightShadeVerdict?.invoke(use)
+        if (host == nightShadeUrl?.let(BrowserUrl::host)) installNightShade(web, nightShadeUrl)
+    }
+
+    private fun countNightShadeReuse(host: String?) {
+        if (isPrivate || host == null) return
+        val sites = engine.sitePreferences
+        if (sites.nightShade(host, false) == NightShadeMode.Disabled || sites.nightShadeVerdict(host, false) == null) return
+        engine.onNightShadeVerdict?.invoke(NightShadeVerdictUse.Reused)
     }
 
     @SuppressLint("RequiresFeature")
@@ -590,6 +695,7 @@ internal class WebViewPage(
 
     internal fun pageStarted(web: WebView, url: String) {
         if (web !== webView) return
+        viewMoved()
         filterPageUrl = url
         reportsContent = false
         desktopLoad += 1
@@ -597,15 +703,17 @@ internal class WebViewPage(
         desktopStartShown = false
         desktopFinishedWidth = null
         if (desktopSite) traceDesktop("start ${viewNumbers(web)}")
+        installNightShade(web, url)
         val changed = installFilterScripts(web, url)
         if (!engine.supportsDocumentStartScripts) {
-            web.evaluateJavascript(PageScripts.mainFrameOnly(engine.scripts.nightShade), null)
+            nightShadeSource?.let { web.evaluateJavascript(it, null) }
             if (desktopSite) web.evaluateJavascript(PageScripts.desktopViewport, null)
             installedBundle?.let { web.evaluateJavascript(it, null) }
         } else if (changed) {
             installedBundle?.let { web.evaluateJavascript(it, null) }
         }
         val host = BrowserUrl.host(url)
+        countNightShadeReuse(host)
         val lastDesktopHost = desktopHost
         if (host != null) desktopHost = host
         DesktopSites.onEnter(host, lastDesktopHost, desktopSite, host?.let { engine.sitePreferences.desktopSite(it, isPrivate) })?.let { wanted ->
@@ -618,6 +726,7 @@ internal class WebViewPage(
         } else {
             scrollTracker.reset()
         }
+        scrollSource = ROOT_SCROLLER
         val zoom = engine.sitePreferences.pageZoom(host, isPrivate) ?: 1.0
         web.settings.textZoom = (zoom * 100).roundToInt()
         val keepsFailure = failedUrl != null && BrowserUrl.withoutFragment(failedUrl!!) == BrowserUrl.withoutFragment(url)
@@ -644,7 +753,7 @@ internal class WebViewPage(
 
     internal fun pageFinished(web: WebView, url: String) {
         if (web !== webView) return
-        crashReloads = 0
+        processRecovery.loadFinished(SystemClock.elapsedRealtime())?.let { mutableEvents.tryEmit(PageEvent.ProcessEnded(it)) }
         progressThrottle.reset()
         answeredSignIns.clear()
         if (isNavigatingHistory) {
@@ -672,8 +781,14 @@ internal class WebViewPage(
         }
     }
 
+    internal fun scaleChanged(web: WebView) {
+        if (web === webView) viewMoved()
+    }
+
     internal fun historyUpdated(web: WebView, url: String, isReload: Boolean) {
         if (web !== webView) return
+        processRecovery.pageCommitted(PageHost.key(url))
+        viewMoved()
         val previous = lastCommittedUrl
         lastCommittedUrl = url
         val kind = pendingVisit
@@ -730,6 +845,7 @@ internal class WebViewPage(
 
     internal fun failed(web: WebView, url: String, reason: NetworkFailure) {
         if (web !== webView) return
+        processRecovery.loadFailed()
         failedUrl = url
         update {
             it.copy(
@@ -747,13 +863,24 @@ internal class WebViewPage(
             web.destroy()
             return
         }
+        val shown = isShownNow()
+        val history = runCatching {
+            if (web.copyBackForwardList().size == 0) null else Triple(Bundle().also { saveInto(web, it) }, web.canGoBack(), web.canGoForward())
+        }.getOrNull()
         tearDown(web)
-        if (!didCrash || released) return
-        if (crashReloads == 0) {
-            crashReloads += 1
-            engine.mainHandler.post { makeLive() }
-        } else {
-            update { it.copy(failure = PageLoadFailure.Crashed) }
+        if (released) return
+        savedBundle = history?.first
+        scrollAtDiscard = null
+        update { it.copy(canGoBack = history?.second ?: false, canGoForward = history?.third ?: false) }
+        Log.i(LOG_TAG, "renderer gone for $id, crashed $didCrash, shown $shown")
+        mutableEvents.tryEmit(PageEvent.ProcessEnded(PageProcessOutcome.Gone))
+        when (processRecovery.processEnded(shown, SystemClock.elapsedRealtime())) {
+            PageProcessRecovery.Step.Reload -> engine.mainHandler.post { if (isShownNow()) makeLive() }
+            PageProcessRecovery.Step.ShowFailure -> {
+                update { it.copy(failure = PageLoadFailure.Crashed) }
+                mutableEvents.tryEmit(PageEvent.ProcessEnded(PageProcessOutcome.Failed))
+            }
+            PageProcessRecovery.Step.Wait -> Unit
         }
     }
 
@@ -852,14 +979,24 @@ internal class WebViewPage(
         }
     }
 
-    private fun emitDownload(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?, contentLength: Long) {
-        val linkName = if (mimeType == null && contentDisposition == null) DownloadRules.linkName(url, null, null) { null } else null
-        val fileName = (linkName ?: URLUtil.guessFileName(url, contentDisposition, mimeType))
+    private fun emitDownload(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?, contentLength: Long, knownName: String? = null) {
+        val isBlob = PageMadeDownloads.isBlob(url)
+        val isData = DataUrls.isData(url)
+        val pageMade = isBlob || isData
+        val fallbackName = engine.appContext.getString(R.string.download_fallback_name)
+        val linkName = if (!pageMade && mimeType == null && contentDisposition == null) DownloadRules.linkName(url, null, null) { null } else null
+        val guessedName = (knownName?.takeIf { it.isNotBlank() } ?: if (isData) fallbackName else linkName ?: URLUtil.guessFileName(url, contentDisposition, mimeType))
             .replace('/', '-')
             .replace(':', '-')
             .trim()
             .trim('.')
-            .ifEmpty { engine.appContext.getString(R.string.download_fallback_name) }
+            .ifEmpty { fallbackName }
+        val announcedName = if (pageMade) blobs.announcedName(url) else null
+        val fileName = if (pageMade) {
+            DownloadRules.pageMadeName(announcedName, guessedName, mimeType, fallbackName) { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+        } else {
+            guessedName
+        }
         mutableEvents.tryEmit(
             PageEvent.Download(
                 PageDownload(
@@ -868,7 +1005,8 @@ internal class WebViewPage(
                     mimeType = mimeType?.ifBlank { null },
                     contentLength = contentLength,
                     userAgent = userAgent,
-                    contentDisposition = contentDisposition,
+                    contentDisposition = announcedName?.let(PageMadeDownloads::dispositionFor) ?: contentDisposition,
+                    source = if (isBlob) blobs.sourceFor(url) else null,
                     referer = mutableState.value.url?.takeIf(BrowserUrl::isWeb),
                     isPrivate = isPrivate,
                     privateSession = if (isPrivate) engine.currentPrivateSession() else null,
@@ -914,8 +1052,10 @@ internal class WebViewPage(
     internal fun scrolled(web: WebView, scrollY: Int) {
         if (web !== webView) return
         val atTop = scrollY <= 1
-        @Suppress("DEPRECATION")
-        val contentHeight = web.contentHeight * web.scale.toDouble()
+        if (scrollSource != ROOT_SCROLLER) {
+            scrollSource = ROOT_SCROLLER
+            scrollTracker.moveAnchor(scrollY.toDouble())
+        }
         if (isNavigatingHistory) {
             scrollTracker.snapTo(scrollY.toDouble())
             val current = mutableState.value
@@ -924,10 +1064,26 @@ internal class WebViewPage(
             }
             return
         }
-        val direction = scrollTracker.offer(scrollY.toDouble(), contentHeight, web.height.toDouble())
+        val direction = scrollTracker.offer(scrollY.toDouble(), !web.canScrollVertically(1), SystemClock.uptimeMillis())
         val current = mutableState.value
         if (atTop == current.isScrolledToTop && (direction == null || direction == current.scrollDirection)) return
         update { it.copy(isScrolledToTop = atTop, scrollDirection = direction ?: it.scrollDirection) }
+    }
+
+    internal fun innerScrolled(web: WebView, scroll: TouchScrollers.InnerScroll) {
+        if (web !== webView) return
+        if (isNavigatingHistory) {
+            scrollSource = null
+            return
+        }
+        if (scrollSource != scroll.scroller) {
+            scrollSource = scroll.scroller
+            scrollTracker.moveAnchor(scroll.offset)
+            return
+        }
+        val direction = scrollTracker.offer(scroll.offset, scroll.atEnd, SystemClock.uptimeMillis()) ?: return
+        if (direction == mutableState.value.scrollDirection) return
+        update { it.copy(scrollDirection = direction) }
     }
 
     private fun scheduleClearHistoryNavigation(delayMillis: Long) {
@@ -1024,6 +1180,7 @@ internal class WebViewPage(
 
     private fun applyZoom(zoom: Double) {
         webView?.settings?.textZoom = (zoom * 100).roundToInt()
+        viewMoved()
         if (mutableState.value.pageZoom != zoom) update { it.copy(pageZoom = zoom) }
     }
 
@@ -1042,6 +1199,7 @@ internal class WebViewPage(
     private inline fun update(transform: (PageState) -> PageState) = mutableState.update(transform)
 
     companion object {
+        private const val ROOT_SCROLLER = "root"
         private const val SAVED_STATE_LIMIT = 512 * 1024
         private const val LOG_TAG = "ArdiaPages"
         private const val DESKTOP_SITE_KEY = "ardia.desktopSite"

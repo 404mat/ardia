@@ -1,3 +1,4 @@
+import type { CleanedTitle, CleanedUrl } from "@ardia/core/src/cleanUrl.ts";
 import { requireNativeModule } from "expo-modules-core";
 import { normalizeState } from "./normalize";
 import type {
@@ -5,9 +6,13 @@ import type {
   NightShadeMode,
   PageEngineCapabilities,
   PageEngineEvent,
+  PageMediaCommand,
+  PageMediaSettings,
   PageRequestAnswer,
   PageSetup,
   PageSnapshot,
+  RefusedSnapshot,
+  PageSummaryProvider,
   PageScrollPosition,
   PageState,
   PageToneInsets,
@@ -37,7 +42,7 @@ export type OffscreenCapture = { fileName: string; path: string; title: string |
 
 export type SitePermissionKind = "camera" | "microphone" | "location";
 
-export type PageTranslationState = { language: string | null; languageName: string | null; confirmed: boolean };
+type PageTranslationState = { language: string | null; languageName: string | null; confirmed: boolean };
 
 export type SitePermissionGrant = { origin: string; host: string; permissions: SitePermissionKind[]; grantedAt: number };
 
@@ -67,21 +72,31 @@ type PagesNative = {
   zoomIn(pageId: string): Promise<number>;
   zoomOut(pageId: string): Promise<number>;
   setDesktopSite(pageId: string, enabled: boolean): Promise<void>;
-  download(pageId: string, url: string): Promise<void>;
+  download(pageId: string, url: string, fileName: string | null): Promise<void>;
   readableContent(pageId: string): Promise<ReadableContent | null>;
   print?(pageId: string): Promise<boolean>;
+  sharePage?(pageId: string, url: CleanedUrl, title: CleanedTitle): Promise<string | null>;
+  summarizePage?(pageId: string): Promise<boolean>;
+  dismissPageSummaries?(): Promise<void>;
+  pageSummariesEnabled?(): Promise<boolean>;
+  setPageSummariesEnabled?(enabled: boolean): Promise<boolean>;
+  pageSummaryProvider?(): Promise<string>;
+  setPageSummaryProvider?(provider: PageSummaryProvider): Promise<string>;
   translation?(): Promise<PageTranslationState>;
   translationUrl?(pageUrl: string): Promise<string | null>;
   confirmTranslation?(): Promise<void>;
   presentSystemFind?(pageId: string, text: string | null): Promise<boolean>;
-  snapshot(pageId: string, options: { maxWidth?: number; quality?: number; coveredInsets?: [number, number] }): Promise<PageSnapshot | null>;
+  snapshot(pageId: string, options: { maxWidth?: number; quality?: number; coveredInsets?: [number, number]; windowCopy?: boolean; quiet?: boolean }): Promise<PageSnapshot | RefusedSnapshot | null>;
   loadHtml(pageId: string, html: string, baseUrl: string): Promise<void>;
   scrollPosition(pageId: string): Promise<PageScrollPosition | null>;
   evaluate(pageId: string, script: string): Promise<string | null>;
   discardBackgroundPages(keeping: string | null): Promise<void>;
   livePageIds(): Promise<string[]>;
+  setShownPage(pageId: string | null): Promise<void>;
   deleteSnapshots(pageId: string): Promise<void>;
+  deleteSnapshotsFor?(pageIds: string[]): Promise<void>;
   snapshotIsCurrent?(pageId: string): boolean | null;
+  snapshotsCommitted?(entries: Record<string, string>): void;
   saveState(pageId: string): Promise<string | null>;
   answerRequest(pageId: string, requestId: string, answer: PageRequestAnswer): Promise<boolean>;
   openPopup(pageId: string, popupId: string): Promise<boolean>;
@@ -90,6 +105,8 @@ type PagesNative = {
   endPrivateSession(): Promise<void>;
   nightShade(host?: string | null, isPrivate?: boolean): Promise<NightShade>;
   setNightShade(mode: NightShadeMode | null, host?: string | null, isPrivate?: boolean): Promise<void>;
+  forgetNightShadeVerdicts?(since: number | null): Promise<void>;
+  setPageScheme?(scheme: "light" | "dark" | null): Promise<boolean>;
   opensLinksInApps(host: string): Promise<boolean>;
   setOpensLinksInApps(host: string, opens: boolean | null): Promise<void>;
   siteOpensLinksInApps?(host: string): Promise<boolean | null>;
@@ -98,6 +115,9 @@ type PagesNative = {
   clearWebsiteData(kinds: WebsiteDataKind[]): Promise<void>;
   clearWebsiteDataSince?(kinds: WebsiteDataKind[], since: number): Promise<void>;
   setInspectable(inspectable: boolean): Promise<void>;
+  pictureInPictureSupported?(): boolean;
+  mediaCommand?(pageId: string, command: PageMediaCommand, seconds: number | null): Promise<boolean>;
+  setMediaSettings?(settings: PageMediaSettings): Promise<void>;
 };
 
 let loaded: PagesNative | undefined;
@@ -150,7 +170,7 @@ export const pages = {
   zoomIn: (pageId: string) => native().zoomIn(pageId),
   zoomOut: (pageId: string) => native().zoomOut(pageId),
   setDesktopSite: (pageId: string, enabled: boolean) => native().setDesktopSite(pageId, enabled),
-  download: (pageId: string, url: string) => native().download(pageId, url),
+  download: (pageId: string, url: string, fileName: string | null = null) => native().download(pageId, url, fileName),
   readableContent: (pageId: string) => native().readableContent(pageId),
   listsSitePermissions: (): boolean => typeof native().sitePermissions === "function",
   remembersSitePermissions: (): boolean => native().remembersSitePermissions === true,
@@ -159,24 +179,41 @@ export const pages = {
     native().revokeSitePermission?.(origin, permission ?? null) ?? Promise.resolve(false),
   print: (pageId: string): Promise<boolean> => native().print?.(pageId) ?? Promise.resolve(false),
   canPrint: (): boolean => typeof native().print === "function",
+  sharePage: (pageId: string, url: CleanedUrl, title: CleanedTitle): Promise<string | null> => native().sharePage?.(pageId, url, title) ?? Promise.resolve(null),
+  sharesWithPrint: (): boolean => typeof native().sharePage === "function",
+  summarize: (pageId: string): Promise<boolean> => native().summarizePage?.(pageId) ?? Promise.resolve(false),
+  canSummarize: (): boolean => typeof native().summarizePage === "function",
+  dismissSummaries: (): Promise<void> => native().dismissPageSummaries?.() ?? Promise.resolve(),
+  switchesSummaries: (): boolean => typeof native().setPageSummariesEnabled === "function",
+  summariesEnabled: async (): Promise<boolean> => (await native().pageSummariesEnabled?.()) === true,
+  setSummariesEnabled: async (enabled: boolean): Promise<boolean> => (await native().setPageSummariesEnabled?.(enabled)) === true,
+  choosesSummaryProvider: (): boolean => typeof native().setPageSummaryProvider === "function",
+  summaryProvider: async (): Promise<PageSummaryProvider> => ((await native().pageSummaryProvider?.()) === "chatgpt" ? "chatgpt" : "on_device"),
+  setSummaryProvider: async (provider: PageSummaryProvider): Promise<PageSummaryProvider> => ((await native().setPageSummaryProvider?.(provider)) === "chatgpt" ? "chatgpt" : "on_device"),
   translation: (): Promise<PageTranslationState | null> => native().translation?.() ?? Promise.resolve(null),
   translationUrl: (pageUrl: string): Promise<string | null> => native().translationUrl?.(pageUrl) ?? Promise.resolve(null),
   confirmTranslation: (): Promise<void> => native().confirmTranslation?.() ?? Promise.resolve(),
   hasSystemFind: (): boolean => typeof native().presentSystemFind === "function",
   presentSystemFind: (pageId: string, text?: string): Promise<boolean> => native().presentSystemFind?.(pageId, text ?? null) ?? Promise.resolve(false),
-  snapshot: (pageId: string, options: { maxWidth?: number; quality?: number; coveredInsets?: PageToneInsets } = {}) =>
+  snapshot: (pageId: string, options: { maxWidth?: number; quality?: number; coveredInsets?: PageToneInsets; windowCopy?: boolean; quiet?: boolean } = {}) =>
     native().snapshot(pageId, {
       maxWidth: options.maxWidth,
       quality: options.quality,
       coveredInsets: options.coveredInsets ? [options.coveredInsets.top, options.coveredInsets.bottom] : undefined,
+      windowCopy: options.windowCopy,
+      ...(options.quiet ? { quiet: true } : {}),
     }),
   loadHtml: (pageId: string, html: string, baseUrl: string) => native().loadHtml(pageId, html, baseUrl),
   scrollPosition: (pageId: string) => native().scrollPosition(pageId),
   evaluate: (pageId: string, script: string) => native().evaluate(pageId, script),
   discardBackgroundPages: (keeping?: string | null) => native().discardBackgroundPages(keeping ?? null),
   livePageIds: () => native().livePageIds(),
+  setShownPage: (pageId: string | null) => native().setShownPage(pageId),
   deleteSnapshots: (pageId: string) => native().deleteSnapshots(pageId),
+  deletesSnapshotsTogether: (): boolean => typeof native().deleteSnapshotsFor === "function",
+  deleteSnapshotsFor: (pageIds: string[]) => native().deleteSnapshotsFor!(pageIds),
   snapshotIsCurrent: (pageId: string): boolean | null => native().snapshotIsCurrent?.(pageId) ?? null,
+  snapshotsCommitted: (entries: Record<string, string>): void => native().snapshotsCommitted?.(entries),
   saveState: (pageId: string) => native().saveState(pageId),
   answerRequest: (pageId: string, requestId: string, answer: PageRequestAnswer) => native().answerRequest(pageId, requestId, answer),
   openPopup: (pageId: string, popupId: string) => native().openPopup(pageId, popupId),
@@ -185,6 +222,10 @@ export const pages = {
   endPrivateSession: () => native().endPrivateSession(),
   nightShade: (host?: string | null, isPrivate = false) => native().nightShade(host ?? null, isPrivate),
   setNightShade: (mode: NightShadeMode | null, host?: string | null, isPrivate = false) => native().setNightShade(mode, host ?? null, isPrivate),
+  forgetNightShadeVerdicts: async (since: number | null): Promise<void> => {
+    await native().forgetNightShadeVerdicts?.(since);
+  },
+  setPageScheme: async (scheme: "light" | "dark" | null): Promise<boolean | null> => (await native().setPageScheme?.(scheme)) ?? null,
   opensLinksInApps: (host: string) => native().opensLinksInApps(host),
   setOpensLinksInApps: (host: string, opens: boolean | null) => native().setOpensLinksInApps(host, opens),
   siteOpensLinksInApps: async (host: string): Promise<boolean | null> => (await native().siteOpensLinksInApps?.(host)) ?? null,
@@ -198,6 +239,24 @@ export const pages = {
   },
   clearsWebsiteDataSince: (): boolean => typeof native().clearWebsiteDataSince === "function",
   setInspectable: (inspectable: boolean) => native().setInspectable(inspectable),
+  reportsMedia: (): boolean => {
+    try {
+      return typeof native().mediaCommand === "function";
+    } catch {
+      return false;
+    }
+  },
+  pictureInPictureSupported: (): boolean => {
+    try {
+      return native().pictureInPictureSupported?.() === true;
+    } catch {
+      return false;
+    }
+  },
+  mediaCommand: async (pageId: string, command: PageMediaCommand, seconds?: number): Promise<boolean> => (await native().mediaCommand?.(pageId, command, seconds ?? null)) === true,
+  setMediaSettings: async (settings: PageMediaSettings): Promise<void> => {
+    await native().setMediaSettings?.(settings);
+  },
   addListener: (listener: (event: PageEngineEvent) => void): Subscription =>
     native().addListener("onPageEngineEvent", (event) =>
       listener(event.name === "page.state" ? { ...event, state: normalizeState(event.state, false) } : event),

@@ -12,7 +12,6 @@ struct ProgramPlaces {
 
   let store: String
   let binDir: String
-  let legacy: String?
   var shadowable: [String] = ProgramPlaces.systemDirs
 
   func pluginStore(_ plugin: String) -> String { (store as NSString).appendingPathComponent(plugin) }
@@ -22,8 +21,15 @@ struct ProgramsLinked: Equatable {
   let version: String
   let fresh: Bool
   let linked: [String]
-  let refused: [String: String]
-  let adopted: Bool
+  let refusals: [String: LinkRefusal]
+  var adoption: LegacyAdoption = .none
+  var kept: String? = nil
+
+  var refused: [String: String] { refusals.mapValues(\.reason) }
+  var causes: [String: String] { refusals.mapValues(\.cause.rawValue) }
+
+  var adopted: Bool { adoption == .adopted }
+  var adoptBusy: Bool { adoption == .busy }
 }
 
 enum PluginPrograms {
@@ -34,9 +40,16 @@ enum PluginPrograms {
   static let afterUpdateClaim = ".after-update-claim"
   static let caches = "__pycache__"
   private static let reserved: Set<String> = [leasesName, afterUpdateMarker, afterUpdateClaim]
-  private static let namePattern = try! NSRegularExpression(pattern: "^[a-z0-9][a-z0-9-]{0,39}$")
-  private static let legacyVersionPattern = try! NSRegularExpression(pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+(-[a-z]+\\.[0-9]+)?(\\.partial)?$")
+  private static let namePattern = try! NSRegularExpression(pattern: "\\A[a-z0-9][a-z0-9-]{0,39}\\z")
   private static let versionCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
+
+  static func folded(_ name: String) -> String {
+    name.decomposedStringWithCanonicalMapping.folding(options: .caseInsensitive, locale: nil)
+  }
+
+  static func isReserved(_ name: String) -> Bool {
+    reserved.contains(folded(name))
+  }
 
   static func isName(_ name: String) -> Bool {
     namePattern.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
@@ -51,12 +64,15 @@ enum PluginPrograms {
 
   static func install(
     plugin: String, from folder: OpenedFolder, approved: String, version: String?, programs: [PluginProgram], places: ProgramPlaces,
-    expectedDigest: String? = nil, adopt: Bool = false
+    expectedDigest: String? = nil, adoption: LegacyInstall? = nil
   ) -> Result<ProgramsLinked, FolderRefusal> {
     guard let lock = lock(plugin, places) else { return .failure(FolderRefusal(reason: "its program folder couldn't be locked")) }
     defer { close(lock) }
     guard let pluginStore = realFolder(places.pluginStore(plugin), creating: true) else {
       return .failure(FolderRefusal(reason: "its program folder (\(places.pluginStore(plugin))) isn't a folder you own"))
+    }
+    guard hasPrivateAncestry(pluginStore) else {
+      return .failure(FolderRefusal(reason: "its program folder (\(pluginStore)) is inside a folder other users can change"))
     }
     let base = versionFolderName(version: version, approved: approved)
     var name = base
@@ -78,30 +94,80 @@ enum PluginPrograms {
         fresh = true
       }
     }
+    let legacy = adoption.map { lockLegacy($0, plugin: plugin, places: places) }
+    defer { legacy?.release() }
+    if legacy?.outcome == .busy {
+      return .success(ProgramsLinked(version: name, fresh: fresh, linked: [], refusals: [:], adoption: .busy))
+    }
     let before = linkTarget((pluginStore as NSString).appendingPathComponent(currentName))
+    let replacing = before.map { $0 != name && isRealFolder((pluginStore as NSString).appendingPathComponent($0)) } ?? false
+    let adoptTarget = { (program: PluginProgram) -> String? in
+      adoption?.program == program.name && legacy?.held == true ? adoption.map(legacyLauncherPath) : nil
+    }
+    let deadLegacyLauncher = { (program: PluginProgram) -> String? in
+      adoption?.program == program.name && legacy?.outcome == LegacyAdoption.none ? adoption.map(legacyLauncherPath) : nil
+    }
+    guard let binHeld = binLock(places) else {
+      var refusals: [String: LinkRefusal] = [:]
+      for program in programs { refusals[program.name] = LinkRefusal(reason: "\(places.binDir) couldn't be locked", cause: .busy) }
+      return .success(ProgramsLinked(version: name, fresh: fresh, linked: [], refusals: refusals, kept: replacing ? before : nil))
+    }
+    defer { close(binHeld) }
+    let bin = openBin(places, creating: true)
+    let openedBin = try? bin.get()
+    if replacing {
+      var held: [String: LinkRefusal] = [:]
+      for program in programs {
+        if let problem = linkProblem(program, plugin: plugin, places: places, bin: bin, adoptTarget: adoptTarget(program), deadLegacyLauncher: deadLegacyLauncher(program)) { held[program.name] = problem }
+      }
+      if !held.isEmpty { return .success(ProgramsLinked(version: name, fresh: fresh, linked: [], refusals: held, kept: before)) }
+    }
+    let snapshot = Dictionary(uniqueKeysWithValues: programs.map { ($0.name, openedBin?.targetBytes($0.name)) })
     guard swapLink(in: pluginStore, named: currentName, to: name) else {
       return .failure(FolderRefusal(reason: "its programs couldn't be switched to the new version"))
     }
-    if let before, before != name { _ = swapLink(in: pluginStore, named: previousName, to: before) }
     var linked: [String] = []
-    var refused: [String: String] = [:]
-    if let bin = binLock(places) {
-      defer { close(bin) }
-      for program in programs {
-        if let problem = link(program, plugin: plugin, places: places, adopt: adopt) { refused[program.name] = problem } else { linked.append(program.name) }
-      }
-      unlinkOthers(plugin: plugin, keeping: Set(programs.map(\.name)), places: places)
-    } else {
-      for program in programs { refused[program.name] = "\(places.binDir) couldn't be locked" }
+    var refusals: [String: LinkRefusal] = [:]
+    var outcome: LegacyAdoption = legacy?.outcome == .failed ? .failed : .none
+    for program in programs {
+      if let problem = link(program, plugin: plugin, places: places, bin: bin, adoptTarget: adoptTarget(program), deadLegacyLauncher: deadLegacyLauncher(program)) { refusals[program.name] = problem } else { linked.append(program.name) }
     }
+    let refused = refusals.mapValues(\.reason)
+    if replacing, !refused.isEmpty, let before {
+      var restored = swapLink(in: pluginStore, named: currentName, to: before)
+      for name in linked {
+        guard let openedBin else {
+          restored = false
+          continue
+        }
+        if let target = snapshot[name] ?? nil {
+          if openedBin.targetBytes(name) != target && !openedBin.swap(name, toBytes: target) { restored = false }
+        } else if !openedBin.remove(name) {
+          restored = false
+        }
+      }
+      guard restored else {
+        return .failure(FolderRefusal(reason: "\(refused.values.first ?? "a program was refused"), and the earlier version couldn't be put back on PATH"))
+      }
+      return .success(ProgramsLinked(version: name, fresh: fresh, linked: [], refusals: refusals, kept: before))
+    }
+    if let before, before != name { _ = swapLink(in: pluginStore, named: previousName, to: before) }
+    if let openedBin { unlinkOthers(plugin: plugin, keeping: Set(programs.map(\.name)), places: places, in: openedBin) }
     sweepLocked(plugin: plugin, places: places, keepCurrent: true)
-    let adopted = adopt && !linked.isEmpty && adoptLegacy(plugin: plugin, places: places)
-    return .success(ProgramsLinked(version: name, fresh: fresh, linked: linked, refused: refused, adopted: adopted))
+    if let legacy, let entry = adoption, legacy.held, linked.contains(entry.program) { outcome = adoptLegacyLocked(legacy, plugin: plugin, places: places, entry: entry) }
+    return .success(ProgramsLinked(version: name, fresh: fresh, linked: linked, refusals: refusals, adoption: outcome))
   }
 
-  static func withdraw(plugin: String, programs: [String], places: ProgramPlaces) {
+  static func withdraw(plugin: String, programs: [String], places: ProgramPlaces, keepCopy: Bool = false) {
     guard let lock = lock(plugin, places) else { return }
     defer { close(lock) }
+    if keepCopy {
+      if let bin = binLock(places) {
+        unlinkOthers(plugin: plugin, keeping: [], places: places)
+        close(bin)
+      }
+      return
+    }
     withdrawLocked(plugin: plugin, programs: programs, places: places)
   }
 
@@ -139,6 +205,10 @@ enum PluginPrograms {
 
   static func isCurrent(plugin: String, version: String, places: ProgramPlaces) -> Bool {
     linkTarget((places.pluginStore(plugin) as NSString).appendingPathComponent(currentName)) == version
+  }
+
+  static func shouldRunAfterUpdate(_ linked: ProgramsLinked, plugin: String, places: ProgramPlaces) -> Bool {
+    !linked.adoptBusy && needsAfterUpdate(plugin: plugin, version: linked.version, places: places)
   }
 
   static func needsAfterUpdate(plugin: String, version: String, places: ProgramPlaces) -> Bool {
@@ -198,7 +268,7 @@ enum PluginPrograms {
     if fd >= 0 { close(fd) }
   }
 
-  private static func binLock(_ places: ProgramPlaces) -> Int32? {
+  static func binLock(_ places: ProgramPlaces) -> Int32? {
     guard realFolder(places.store, creating: true) != nil else { return nil }
     let fd = open((places.store as NSString).appendingPathComponent(".bin.lock"), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
     guard fd >= 0 else { return nil }
@@ -209,35 +279,23 @@ enum PluginPrograms {
     return fd
   }
 
-  private static func unlinkOthers(plugin: String, keeping: Set<String>, places: ProgramPlaces) {
-    for (name, target) in linksIntoStore(places) where !keeping.contains(name) && isInside(target, places.pluginStore(plugin)) {
-      unlink((places.binDir as NSString).appendingPathComponent(name))
-    }
-  }
-
-  private static func linksIntoStore(_ places: ProgramPlaces) -> [(String, String)] {
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: places.binDir)) ?? []
-    return names.compactMap { name in
-      guard isName(name), let target = linkTarget((places.binDir as NSString).appendingPathComponent(name)), isInside(target, places.store) else { return nil }
-      return (name, target)
-    }
-  }
-
-  static func withdrawAllBut(_ active: Set<String>, places: ProgramPlaces) {
-    if let bin = binLock(places) {
-      for (name, target) in linksIntoStore(places) {
-        guard let owner = owner(of: target, store: places.store), !active.contains(owner) else { continue }
-        unlink((places.binDir as NSString).appendingPathComponent(name))
+  static func withdrawAllBut(_ active: Set<String>, places: ProgramPlaces, keepingCopies: Set<String> = []) {
+    if let binHeld = binLock(places) {
+      if case .success(let bin) = openBin(places) {
+        for (name, target) in linksIntoStore(places, in: bin) {
+          guard let owner = owner(of: target, store: places.store), !active.contains(owner) else { continue }
+          bin.remove(name)
+        }
       }
-      close(bin)
+      close(binHeld)
     }
     let stores = (try? FileManager.default.contentsOfDirectory(atPath: places.store)) ?? []
     for plugin in stores where isName(plugin) && !active.contains(plugin) && isRealFolder(places.pluginStore(plugin)) {
-      withdraw(plugin: plugin, programs: [], places: places)
+      withdraw(plugin: plugin, programs: [], places: places, keepCopy: keepingCopies.contains(plugin))
     }
   }
 
-  private static func lock(_ plugin: String, _ places: ProgramPlaces) -> Int32? {
+  static func lock(_ plugin: String, _ places: ProgramPlaces) -> Int32? {
     guard isName(plugin), realFolder(places.store, creating: true) != nil else { return nil }
     let fd = open((places.store as NSString).appendingPathComponent(".\(plugin).lock"), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
     guard fd >= 0 else { return nil }
@@ -268,34 +326,6 @@ enum PluginPrograms {
     }
   }
 
-  static func legacyInstalled(_ places: ProgramPlaces) -> Bool {
-    guard let legacy = places.legacy, isRealFolder(legacy), linkTarget((legacy as NSString).appendingPathComponent(currentName)) != nil else { return false }
-    var info = stat()
-    let program = ((legacy as NSString).appendingPathComponent(currentName) as NSString).appendingPathComponent("bin/ardia")
-    return stat(program, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG
-  }
-
-  static func adoptLegacy(plugin: String, places: ProgramPlaces) -> Bool {
-    guard let legacy = places.legacy, isRealFolder(legacy) else { return false }
-    let held = open((legacy as NSString).appendingPathComponent(".lock"), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o644)
-    guard held >= 0 else { return false }
-    defer { close(held) }
-    guard flock(held, LOCK_EX | LOCK_NB) == 0 else { return false }
-    let current = (legacy as NSString).appendingPathComponent(currentName)
-    let managed = (places.pluginStore(plugin) as NSString).appendingPathComponent(currentName)
-    var adopted = false
-    if let target = linkTarget(current), target != managed {
-      adopted = swapLink(in: legacy, named: currentName, to: managed)
-    }
-    guard linkTarget(current) == managed, let entries = try? FileManager.default.contentsOfDirectory(atPath: legacy) else { return adopted }
-    for entry in entries where legacyVersionPattern.firstMatch(in: entry, range: NSRange(entry.startIndex..., in: entry)) != nil {
-      let path = (legacy as NSString).appendingPathComponent(entry)
-      guard isRealFolder(path), !isLeased(path) else { continue }
-      discard(path)
-    }
-    return adopted
-  }
-
   static func isLeased(_ versionFolder: String) -> Bool {
     let leases = (versionFolder as NSString).appendingPathComponent(leasesName)
     guard isRealFolder(leases), let names = try? FileManager.default.contentsOfDirectory(atPath: leases) else { return false }
@@ -314,42 +344,7 @@ enum PluginPrograms {
     return live
   }
 
-  static func link(_ program: PluginProgram, plugin: String, places: ProgramPlaces, adopt: Bool = false) -> String? {
-    guard isName(program.name) else { return "\(program.name) isn't a program name" }
-    guard realFolder(places.binDir, creating: true) != nil else { return "\(places.binDir) isn't a folder you own" }
-    if let hidden = places.shadowable.map({ ($0 as NSString).appendingPathComponent(program.name) }).first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
-      return "\(program.name) would hide \(hidden), so it isn't put on PATH"
-    }
-    let path = (places.binDir as NSString).appendingPathComponent(program.name)
-    let target = ((places.pluginStore(plugin) as NSString).appendingPathComponent(currentName) as NSString).appendingPathComponent(program.path)
-    var info = stat()
-    if lstat(path, &info) == 0 {
-      guard (info.st_mode & S_IFMT) == S_IFLNK, let existing = linkTarget(path) else {
-        return "\(path) is someone else's; remove it to use this one"
-      }
-      if existing == target { return nil }
-      let ours = isInside(existing, places.pluginStore(plugin)) || (adopt && places.legacy.map { isInside(existing, $0) } == true)
-      if !ours {
-        if isInside(existing, places.store), let other = owner(of: existing, store: places.store) {
-          return "\(program.name) comes from the \(other) plugin; turn that one off to use this one"
-        }
-        return "\(path) is someone else's; remove it to use this one"
-      }
-    } else if errno != ENOENT {
-      return "\(path) couldn't be checked"
-    } else {
-      return symlink(target, path) == 0 ? nil : "\(path) couldn't be linked"
-    }
-    let temporary = (places.binDir as NSString).appendingPathComponent(".\(program.name).ardia-\(getpid())-\(UInt32.random(in: 0...UInt32.max))")
-    guard symlink(target, temporary) == 0 else { return "\(path) couldn't be linked" }
-    guard rename(temporary, path) == 0 else {
-      unlink(temporary)
-      return "\(path) couldn't be linked"
-    }
-    return nil
-  }
-
-  private static func owner(of target: String, store: String) -> String? {
+  static func owner(of target: String, store: String) -> String? {
     let rest = String(target.dropFirst(store.count)).split(separator: "/").first.map(String.init)
     return rest.flatMap { isName($0) ? $0 : nil }
   }
@@ -370,13 +365,17 @@ enum PluginPrograms {
       discard(staged)
       return .failure(FolderRefusal(reason: problem))
     }
-    if let expectedDigest, payloadDigest(staged) != expectedDigest {
+    if let expectedDigest, payloadDigest(staged, keepingCaches: true) != expectedDigest {
       discard(staged)
-      return .failure(FolderRefusal(reason: "its files don't match the ones this Ardia was signed with"))
+      return .failure(FolderRefusal(reason: "its files don't match the ones Ardia downloaded and checked"))
     }
     if let problem = checkCopy(staged, folderId: folder.id, approved: approved, programs: programs) {
       discard(staged)
       return .failure(FolderRefusal(reason: problem))
+    }
+    guard seal(staged, keepingRootWritable: true) else {
+      discard(staged)
+      return .failure(FolderRefusal(reason: "its programs couldn't be made read-only"))
     }
     guard mkdir((staged as NSString).appendingPathComponent(leasesName), 0o700) == 0 || errno == EEXIST else {
       discard(staged)
@@ -401,7 +400,7 @@ enum PluginPrograms {
     for name in names.sorted() {
       let shown = relative.isEmpty ? name : "\(relative)/\(name)"
       if name.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) { return "a name in \(relative.isEmpty ? "its folder" : relative) has control characters" }
-      if relative.isEmpty && reserved.contains(name) { return "\(shown) is reserved for Ardia" }
+      if relative.isEmpty && isReserved(name) { return "\(shown) is reserved for Ardia" }
       var info = stat()
       guard fstatat(source, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { return "\(shown) couldn't be read" }
       if name == caches && (info.st_mode & S_IFMT) == S_IFDIR { continue }
@@ -484,11 +483,11 @@ enum PluginPrograms {
     return nil
   }
 
-  static func payloadDigest(_ root: String) -> String? {
+  static func payloadDigest(_ root: String, keepingCaches: Bool = false, skippingReserved: Bool = true) -> String? {
     guard let walker = FileManager.default.enumerator(atPath: root) else { return nil }
     var entries: [String] = []
     while let relative = walker.nextObject() as? String {
-      if reserved.contains(relative) || (relative as NSString).lastPathComponent == caches {
+      if (skippingReserved && reserved.contains(relative)) || (!keepingCaches && (relative as NSString).lastPathComponent == caches) {
         walker.skipDescendants()
         continue
       }
@@ -502,9 +501,8 @@ enum PluginPrograms {
       switch info.st_mode & S_IFMT {
       case S_IFDIR: listing.append(Data("d \(relative)\n".utf8))
       case S_IFREG:
-        guard let data = FileManager.default.contents(atPath: path) else { return nil }
-        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        listing.append(Data("f \(String(info.st_mode & 0o755, radix: 8)) \(digest) \(relative)\n".utf8))
+        guard let digest = OfficialArchive.sha256(file: path) else { return nil }
+        listing.append(Data("f \(info.st_mode & 0o111 != 0 ? "755" : "644") \(digest) \(relative)\n".utf8))
       default: return nil
       }
     }
@@ -516,7 +514,8 @@ enum PluginPrograms {
     defer { opened.close() }
     guard case .text(let text) = PluginFiles.readManifest(in: opened), PluginFiles.approvalHash(text: text, folderId: folderId) == approved else { return false }
     guard checkTree(opened.fd) == nil, programs.allSatisfy({ PluginFiles.localProgram($0.path, in: opened) != nil }) else { return false }
-    return expectedDigest.map { payloadDigest(folder) == $0 } ?? true
+    guard let expectedDigest else { return true }
+    return isSealed(folder, keepingRootWritable: true) && payloadDigest(folder, keepingCaches: true) == expectedDigest
   }
 
   static func linkTarget(_ path: String) -> String? {
@@ -525,7 +524,7 @@ enum PluginPrograms {
     return try? FileManager.default.destinationOfSymbolicLink(atPath: path)
   }
 
-  private static func swapLink(in folder: String, named name: String, to target: String) -> Bool {
+  static func swapLink(in folder: String, named name: String, to target: String) -> Bool {
     let path = (folder as NSString).appendingPathComponent(name)
     var info = stat()
     if lstat(path, &info) == 0 && (info.st_mode & S_IFMT) != S_IFLNK { return false }
@@ -561,9 +560,21 @@ enum PluginPrograms {
     return Int(Date().timeIntervalSince1970) - info.st_mtimespec.tv_sec > seconds
   }
 
+  static func unseal(_ root: String) {
+    var info = stat()
+    guard lstat(root, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == geteuid() else { return }
+    chmod(root, 0o700)
+    guard let walker = FileManager.default.enumerator(atPath: root) else { return }
+    while let relative = walker.nextObject() as? String {
+      let path = (root as NSString).appendingPathComponent(relative)
+      if lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR { chmod(path, 0o700) }
+    }
+  }
+
   static func discard(_ path: String) {
     var info = stat()
     guard lstat(path, &info) == 0 else { return }
+    unseal(path)
     let parent = (path as NSString).deletingLastPathComponent
     let trash = (parent as NSString).appendingPathComponent(".trash-\(getpid())-\(UInt32.random(in: 0...UInt32.max))")
     let doomed = rename(path, trash) == 0 ? trash : path

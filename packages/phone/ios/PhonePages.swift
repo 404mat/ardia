@@ -20,7 +20,7 @@ final class PhonePages {
   var blockingSink: EventSink?
 
   private let container: ModelContainer
-  private var tabIDs: [String: UUID] = [:]
+  private(set) var tabIDs: [String: UUID] = [:]
   private var pageIDs: [UUID: String] = [:]
   private var watchers: [String: PageWatcher] = [:]
   private let visuals = PageVisuals.shared
@@ -28,7 +28,9 @@ final class PhonePages {
   private var desktopTabs: Set<UUID> = []
   private var finds: [String: PageFind] = [:]
   private var blockingGeneration = 0
-  private var shareGeneration = 0
+  var shareGeneration = 0
+  private(set) var media: WebMedia?
+  private var shownPageID: String?
 
   private struct PendingPopup {
     var tabID: UUID?
@@ -60,6 +62,8 @@ final class PhonePages {
     }
     engine = WebEngine(tabs: tabs, blocker: blocker, preferences: BrowsingPreferences(defaults: defaults, sitePermissions: permissions))
     engine.openExternalURL = { url in UIApplication.shared.open(url) }
+    engine.onPageDarkChange = { [weak self] dark in self?.pageSink?(["name": "pages.dark", "dark": dark]) }
+    blocker.onScriptletPage = { [weak self] isPrivate in self?.pageSink?(["name": "pages.scriptlets", "isPrivate": isPrivate]) }
     engine.openUniversalLink = { url in await UIApplication.shared.open(url, options: [.universalLinksOnly: true]) }
     engine.onVisit = { [weak self] tabID, visit in
       guard let self, let pageID = self.pageIDs[tabID] else { return }
@@ -69,16 +73,24 @@ final class PhonePages {
       guard let self, let pageID = self.pageIDs[tabID] else { return }
       self.send(pageID, "page.closeRequested", [:])
     }
+    engine.onPageProcess = { [weak self] tabID, outcome, _ in
+      guard let self, let pageID = self.pageIDs[tabID] else { return }
+      self.media?.pageEnded(pageID)
+      self.send(pageID, "page.processEnded", ["outcome": outcome.rawValue])
+    }
     engine.onPopup = { [weak self] opener, popup in self?.popupOpened(from: opener, popup: popup) }
     engine.onOpenLink = { [weak self] url, opener, inBackground in self?.linkOpened(url, from: opener, inBackground: inBackground) }
     engine.onPrivateBrowsingEnded = { [weak self] in self?.privateBrowsingEnded() }
+    engine.onPageScriptController = { [weak self] controller in self?.media?.attach(to: controller) }
+    media = makeMedia()
     engine.downloads.onStart = { [weak self] start, webView in self?.downloadStarted(start, in: webView) }
     engine.downloads.onProgress = { [weak self] list in
       self?.downloadSink?(["name": "downloads.progress", "downloads": list.map(PagePayloads.download)])
     }
-    engine.downloads.onOutcome = { [weak self] outcome in self?.downloadFinished(outcome) }
+    engine.downloads.onOutcome = { [weak self] outcome, id in self?.downloadFinished(outcome, id: id) }
     watchBlocking(generation: 0)
     watchShareRequests(generation: 0)
+    PageSnapshots.sweepPrivateLeftovers()
     Task {
       await blocker.prepare()
       await blocker.refreshIfDue()
@@ -91,16 +103,20 @@ final class PhonePages {
 
   func discardBackgroundPages(keeping: String?) {
     if let keeping, let tabID = tabIDs[keeping] { engine.tabs.select(tabID) }
-    engine.discardBackgroundTabs()
+    engine.discardBackgroundTabs(keepingShown: false)
     if let keeping { _ = activate(keeping) }
+  }
+
+  func setShownPage(_ pageID: String?) {
+    shownPageID = pageID
+    engine.show(pageID.flatMap { tabIDs[$0] })
   }
 
   func loadHTML(_ pageID: String, html: String, baseURL: String) throws {
     guard let base = URL(string: baseURL), ["http", "https"].contains(base.scheme?.lowercased() ?? "") else {
       throw PagePayloads.badArgs("baseUrl must be an http or https address")
     }
-    guard let page = activate(pageID), let webView = page.webView else { throw PagePayloads.error("ERR_NO_PAGE", "No page is open with id \(pageID)") }
-    webView.loadHTMLString(html, baseURL: base)
+    guard let page = activate(pageID), page.navigate({ $0.loadHTMLString(html, baseURL: base) }) else { throw PagePayloads.error("ERR_NO_PAGE", "No page is open with id \(pageID)") }
   }
 
   func evaluate(_ pageID: String, script: String) async throws -> String? {
@@ -184,6 +200,7 @@ final class PhonePages {
     if let saved { engine.tabs.saveInteractionState(saved, for: tab.id) }
     tabIDs[pageID] = tab.id
     pageIDs[tab.id] = pageID
+    if shownPageID == pageID { engine.show(tab.id) }
     guard let page = engine.webTab(for: tab.id) else {
       forget(pageID)
       throw PagePayloads.error("ERR_NO_PAGE", "The page \(pageID) could not be opened")
@@ -206,6 +223,7 @@ final class PhonePages {
   }
 
   private func forget(_ pageID: String) {
+    media?.forget(pageID)
     watchers.removeValue(forKey: pageID)?.stop()
     visuals.forget(pageID)
     finds[pageID] = nil
@@ -230,8 +248,7 @@ final class PhonePages {
 
   func saveState(_ pageID: String) -> String? {
     guard let tabID = tabIDs[pageID] else { return nil }
-    let live = engine.existingWebTab(tabID)?.webView?.interactionState as? Data
-    return (live ?? engine.tabs.tab(tabID)?.interactionState)?.base64EncodedString()
+    return PageSession.toSave(from: engine.existingWebTab(tabID)?.webView, stored: engine.tabs.tab(tabID)?.interactionState)?.base64EncodedString()
   }
 
   func setDesktopSite(_ pageID: String, _ enabled: Bool) throws {
@@ -262,17 +279,73 @@ final class PhonePages {
     await find.end()
   }
 
-  func snapshot(_ pageID: String, maxWidth: Int?, quality: Int?) async throws -> [String: Any]? {
+  func snapshot(_ pageID: String, maxWidth: Int?, quality: Int?, quiet: Bool = false) async throws -> [String: Any]? {
     let page = try require(pageID)
     guard let webView = page.webView, !webView.bounds.isEmpty else { return nil }
+    guard PageSnapshots.isOnScreen(webView) else { return ["refused": "hidden"] }
+    let ticket = PageSnapshots.nextTicket()
+    let session = PageSnapshots.currentPrivateSession()
     let generation = visuals.generation(pageID)
+    let hostBounds = webView.superview?.bounds ?? webView.bounds
+    let pageFrame = Self.restingFrame(of: webView)
+    let margined = pageFrame.width < hostBounds.width - 0.5
+    let wanted = CGFloat(maxWidth ?? 600)
+    let width = min(margined ? wanted * pageFrame.width / hostBounds.width : wanted, pageFrame.width)
+    let shot: UIImage
+    let route: String
+    if quiet {
+      guard let taken = await Self.quietCopy(of: webView, width: width) else { return nil }
+      guard Self.restingFrame(of: webView) == pageFrame, (webView.superview?.bounds ?? webView.bounds) == hostBounds else { return nil }
+      guard PageSnapshots.isOnScreen(webView) else { return ["refused": "hidden"] }
+      let flat = await PageSnapshots.isFlatAwayFromMain(taken)
+      guard !flat else { return ["refused": "blank"] }
+      shot = taken
+      route = "quiet"
+    } else if let copied = PageSnapshots.screenCopy(of: webView, width: width), !PageSnapshots.isFlat(copied) {
+      shot = copied
+      route = "screenCopy"
+    } else {
+      let configuration = WKSnapshotConfiguration()
+      configuration.afterScreenUpdates = false
+      configuration.snapshotWidth = NSNumber(value: Double(width))
+      guard let taken = try? await webView.takeSnapshot(configuration: configuration) else { return nil }
+      guard Self.restingFrame(of: webView) == pageFrame, (webView.superview?.bounds ?? webView.bounds) == hostBounds else { return nil }
+      guard PageSnapshots.isOnScreen(webView) else { return ["refused": "hidden"] }
+      guard !PageSnapshots.isFlat(taken) else { return ["refused": "blank"] }
+      shot = taken
+      route = "engine"
+    }
+    let image = margined ? Self.withSideMargins(shot, page: pageFrame, screen: hostBounds.size, color: page.underPageBackgroundColor ?? webView.underPageBackgroundColor ?? .black) : shot
+    guard tabIDs[pageID] == page.id, !quiet || visuals.generation(pageID) == generation else { return nil }
+    guard var written = await PageSnapshots.write(pageID, image: image, isPrivate: page.isPrivate, quality: quality ?? 82, ticket: ticket, session: session, priority: quiet ? .utility : .userInitiated) else { return nil }
+    if tabIDs[pageID] == page.id { visuals.captured(pageID, generation: generation) }
+    written["route"] = route
+    return written
+  }
+
+  static func quietCopy(of webView: WKWebView, width: CGFloat) async -> UIImage? {
     let configuration = WKSnapshotConfiguration()
     configuration.afterScreenUpdates = false
-    configuration.snapshotWidth = NSNumber(value: Double(min(CGFloat(maxWidth ?? 600), webView.bounds.width)))
-    guard let image = try? await webView.takeSnapshot(configuration: configuration) else { return nil }
-    guard let written = await PageSnapshots.write(pageID, image: image, isPrivate: page.isPrivate, quality: quality ?? 82) else { return nil }
-    if tabIDs[pageID] == page.id { visuals.captured(pageID, generation: generation) }
-    return written
+    let displayScale = max(webView.traitCollection.displayScale, 1)
+    configuration.snapshotWidth = NSNumber(value: Double(width * PageSnapshots.screenCopyScale / displayScale))
+    return try? await webView.takeSnapshot(configuration: configuration)
+  }
+
+  static func restingFrame(of view: UIView) -> CGRect {
+    CGRect(x: view.center.x - view.bounds.width * view.layer.anchorPoint.x, y: view.center.y - view.bounds.height * view.layer.anchorPoint.y, width: view.bounds.width, height: view.bounds.height)
+  }
+
+  static func withSideMargins(_ shot: UIImage, page: CGRect, screen: CGSize, color: UIColor) -> UIImage {
+    let scale = shot.size.width / page.width
+    let canvas = CGSize(width: screen.width * scale, height: shot.size.height)
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = shot.scale
+    format.opaque = true
+    return UIGraphicsImageRenderer(size: canvas, format: format).image { context in
+      color.setFill()
+      context.fill(CGRect(origin: .zero, size: canvas))
+      shot.draw(in: CGRect(x: page.minX * scale, y: 0, width: shot.size.width, height: shot.size.height))
+    }
   }
 
   func answer(_ pageID: String, requestID: String, answer: PageRequest.Answer?) -> Bool {
@@ -288,6 +361,7 @@ final class PhonePages {
       guard engine.tabs.tab(tabID) != nil, let page = engine.webTab(for: tabID) else { return false }
       tabIDs[pageID] = tabID
       pageIDs[tabID] = pageID
+      if shownPageID == pageID { engine.show(tabID) }
       watch(pageID, page)
       return true
     }
@@ -328,12 +402,12 @@ final class PhonePages {
     ])
   }
 
-  private func downloadFinished(_ outcome: DownloadOutcome) {
+  private func downloadFinished(_ outcome: DownloadOutcome, id: UUID) {
     switch outcome {
     case .finished(let url):
-      downloadSink?(["name": "downloads.finished", "fileName": url.lastPathComponent, "uri": url.absoluteString, "failure": nil])
-    case .failed(let fileName):
-      downloadSink?(["name": "downloads.finished", "fileName": fileName, "uri": nil, "failure": "network"])
+      downloadSink?(["name": "downloads.finished", "id": id.uuidString, "fileName": url.lastPathComponent, "uri": url.absoluteString, "failure": nil])
+    case .failed(let fileName, let reason):
+      downloadSink?(["name": "downloads.finished", "id": id.uuidString, "fileName": fileName, "uri": nil, "failure": reason.rawValue])
     }
   }
 
@@ -428,28 +502,6 @@ final class PhonePages {
       }
     }
     if generation > 0 { blockingSink?(["name": "blocking.state", "state": state]) }
-  }
-
-  private func watchShareRequests(generation: Int) {
-    let request = withObservationTracking {
-      engine.shareRequest
-    } onChange: { [weak self] in
-      Task { @MainActor [weak self] in
-        guard let self, self.shareGeneration == generation else { return }
-        self.shareGeneration += 1
-        self.watchShareRequests(generation: self.shareGeneration)
-      }
-    }
-    guard let request else { return }
-    engine.shareRequest = nil
-    Self.present(UIActivityViewController(activityItems: [request], applicationActivities: nil))
-  }
-
-  static func present(_ controller: UIViewController) {
-    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    guard var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController else { return }
-    while let presented = top.presentedViewController { top = presented }
-    top.present(controller, animated: true)
   }
 }
 
