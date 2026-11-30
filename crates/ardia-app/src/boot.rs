@@ -317,7 +317,10 @@ fn start_ipc(
         return None;
     }
     match crate::ipc::socket::ControlServer::start(config.socket_path(), coordinator) {
-        Ok(server) => Some(server),
+        Ok(server) => {
+            crate::instance::deliver_queued(&config.data_dir, coordinator);
+            Some(server)
+        }
         Err(problem) => {
             log::warn!("the control socket isn't available: {problem}");
             None

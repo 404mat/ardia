@@ -21,6 +21,8 @@ place, and the bundle is signed ad hoc so macOS launches it.
 
 Options:
   --release            Build with the release profile (default: debug)
+  --test-build         Build with the test-build feature, so a scratch copy honours test answers
+                       such as ARDIA_TEST_REFUSAL_ANSWER; never for a copy anyone installs
   --out <dir>          Put Ardia.app in <dir> (default: target/gpui-app)
   --framework <path>   Chromium Framework.framework to bundle (default: $ARDIACORE_FRAMEWORK,
                        then the published prebuilt engine for this tree's engine key)
@@ -64,6 +66,7 @@ fail() {
 }
 
 release=0
+test_build=0
 out=""
 framework="${ARDIACORE_FRAMEWORK:-}"
 engine_commit="${ARDIACORE_ENGINE_COMMIT:-HEAD}"
@@ -77,6 +80,7 @@ dry=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --release) release=1 ;;
+    --test-build) test_build=1 ;;
     --out)
       [[ $# -ge 2 && -n "$2" ]] || fail "--out needs a folder"
       out="$2"
@@ -124,6 +128,9 @@ cargo_flags=(build -p ardia-app)
 if [[ $release -eq 1 ]]; then
   profile="release"
   cargo_flags+=(--release)
+fi
+if [[ $test_build -eq 1 ]]; then
+  cargo_flags+=(--features test-build)
 fi
 binary="$target_dir/$profile/ardia"
 plugin_host="$target_dir/$profile/ardia-plugin-host"

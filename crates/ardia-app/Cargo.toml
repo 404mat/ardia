@@ -75,6 +75,9 @@ objc2-core-media = { version = "0.3.2", default-features = false, features = ["s
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFCGTypes"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKWebViewConfiguration", "WKURLSchemeHandler", "WKURLSchemeTask", "WKUserContentController", "WKUserScript", "WKScriptMessage", "WKScriptMessageHandler", "WKWebsiteDataStore", "WKNavigationDelegate", "WKNavigationAction", "WKFrameInfo", "WKSecurityOrigin", "WKPreferences", "WKNavigation", "WKWebpagePreferences", "WKContentRuleList", "WKContentRuleListStore", "WKUIDelegate", "WKWindowFeatures", "WKBackForwardList", "WKBackForwardListItem", "WKFindConfiguration", "WKFindResult", "WKContentWorld", "WKNavigationResponse", "WKSnapshotConfiguration", "WKWebsiteDataRecord", "WKHTTPCookieStore", "WKPDFConfiguration", "WKScriptMessageHandlerWithReply", "objc2-core-foundation"] }
 
+[features]
+test-build = []
+
 [dev-dependencies]
 tempfile = "3"
 ardia-state = { workspace = true, features = ["test-hooks"] }

@@ -12,6 +12,7 @@ use super::{CycleContext, data_engine};
 pub const EXTENSION: &str = "ext:";
 pub const EXTENSION_APPROVAL: &str = "ext:v:";
 pub const MAX_INTENTS_FILE: u64 = 16_000_000;
+pub const INTENTS_UNREADABLE: &str = "sync_extension_intents_unreadable";
 pub const RETRY_MS: i64 = 3_600_000;
 pub const INTENTS_DOC: &str = "sync-extensions.json";
 const MAX_FINGERPRINTS: usize = 8;
@@ -270,6 +271,7 @@ pub struct IntentStore {
     path: Option<PathBuf>,
     generation: u64,
     profiles: BTreeMap<String, BTreeMap<String, Intent>>,
+    unreadable: Option<String>,
 }
 
 impl IntentStore {
@@ -279,17 +281,25 @@ impl IntentStore {
         }
         self.loaded = true;
         self.path = path;
-        let saved = self
-            .path
-            .as_ref()
-            .and_then(|p| {
-                crate::sync_engine::store::durable::read_capped(p, MAX_INTENTS_FILE)
-                    .ok()
-                    .flatten()
-            })
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .unwrap_or(Value::Null);
+        let read = match &self.path {
+            Some(path) => crate::sync_engine::store::durable::read_capped(path, MAX_INTENTS_FILE),
+            None => Ok(None),
+        };
+        let saved = match read {
+            Ok(None) => Value::Null,
+            Ok(Some(bytes)) if bytes.iter().all(u8::is_ascii_whitespace) => Value::Null,
+            Ok(Some(bytes)) => match serde_json::from_slice::<Value>(&bytes) {
+                Ok(saved) => saved,
+                Err(problem) => {
+                    self.refuse_saves(format!("it isn't a readable document: {problem}"));
+                    return;
+                }
+            },
+            Err(problem) => {
+                self.refuse_saves(problem.to_string());
+                return;
+            }
+        };
         self.generation = saved
             .get("generation")
             .and_then(Value::as_f64)
@@ -318,8 +328,28 @@ impl IntentStore {
         }
     }
 
+    fn refuse_saves(&mut self, problem: String) {
+        log::warn!(
+            "[sync] the extension intents file {} can't be read ({problem}), so it is kept as it is and not written this run",
+            self.path
+                .as_deref()
+                .map_or_else(String::new, |path| path.display().to_string())
+        );
+        ardia_telemetry::counts::add(INTENTS_UNREADABLE, 1);
+        self.unreadable = Some(problem);
+    }
+
     fn save(&self) {
-        let Some(path) = &self.path else { return };
+        self.save_within(MAX_INTENTS_FILE);
+    }
+
+    fn save_within(&self, cap: u64) -> bool {
+        let Some(path) = &self.path else {
+            return false;
+        };
+        if self.unreadable.is_some() {
+            return false;
+        }
         let profiles: Map<String, Value> = self
             .profiles
             .iter()
@@ -337,13 +367,22 @@ impl IntentStore {
             .collect();
         let text =
             js_json(&json!({ "generation": self.generation, "profiles": profiles, "version": 1 }));
+        if text.len() as u64 > cap {
+            log::warn!(
+                "[sync] the extension intents would be {} bytes, over the {cap} a start reads back, so they aren't written",
+                text.len()
+            );
+            return false;
+        }
         let temp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4()));
         if std::fs::write(&temp, text)
             .and_then(|_| std::fs::rename(&temp, path))
             .is_err()
         {
             let _ = std::fs::remove_file(&temp);
+            return false;
         }
+        true
     }
 
     pub fn note(&mut self, profile: &str, id: &str, kind: &str) {
@@ -855,5 +894,48 @@ mod tests {
         run_cycle(&transport, "p:x", &mut sb, "BBBB", adapter(&b, &profile));
         assert_eq!(ib.lock().len(), 1);
         assert_eq!(applied_b.lock().len(), 1);
+    }
+
+    #[test]
+    fn an_intents_file_that_cant_be_read_is_kept_and_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sync-extension-intents.json");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(1 << 40)
+            .unwrap();
+        let mut store = IntentStore::default();
+        store.load(Some(path.clone()));
+        store.note("p1", "abc", "install");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 1 << 40);
+        assert!(store.unreadable.is_some());
+        std::fs::write(&path, b"{not json").unwrap();
+        let mut store = IntentStore::default();
+        store.load(Some(path.clone()));
+        store.note("p1", "abc", "install");
+        assert_eq!(std::fs::read(&path).unwrap(), b"{not json");
+        assert_eq!(store.of("p1").len(), 1, "the intent still counts in memory");
+    }
+
+    #[test]
+    fn an_intents_document_over_its_cap_is_never_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sync-extension-intents.json");
+        let mut store = IntentStore::default();
+        store.load(Some(path.clone()));
+        store.note("p1", "abc", "install");
+        let saved = std::fs::read(&path).unwrap();
+        store.generation += 1;
+        store.profiles.entry("p1".into()).or_default().insert(
+            "def".into(),
+            Intent {
+                kind: "install".into(),
+                g: store.generation,
+            },
+        );
+        assert!(!store.save_within(16));
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert!(store.save_within(MAX_INTENTS_FILE));
+        assert_ne!(std::fs::read(&path).unwrap(), saved);
     }
 }

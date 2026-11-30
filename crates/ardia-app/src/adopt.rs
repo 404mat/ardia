@@ -1039,7 +1039,7 @@ fn now_ms() -> u128 {
         .unwrap_or_default()
 }
 
-fn data_dir_key(data_dir: &Path) -> String {
+pub fn data_dir_key(data_dir: &Path) -> String {
     let resolved = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
     let digest = hex(&Sha256::digest(resolved.as_os_str().as_encoded_bytes()));
     digest[..16].to_owned()
@@ -1400,11 +1400,21 @@ pub fn answer_refusal(
     Answer::Quit
 }
 
+pub const TEST_BUILD: bool = cfg!(any(test, feature = "test-build"));
+
 pub fn test_refusal_answer(
     test_hooks: bool,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Choice> {
-    if !test_hooks {
+    test_refusal_answer_in(TEST_BUILD, test_hooks, env)
+}
+
+pub fn test_refusal_answer_in(
+    test_build: bool,
+    test_hooks: bool,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<Choice> {
+    if !(test_build && test_hooks) {
         return None;
     }
     match env(TEST_REFUSAL_ANSWER_ENV).as_deref() {
@@ -1468,6 +1478,9 @@ pub fn refuse_without_backup(refusal: &Refusal) -> i32 {
         "not starting without a backup of {}: {refusal}",
         refusal.data_dir.display()
     );
+    if let Some(queue) = crate::instance::launch_queue(&refusal.data_dir) {
+        crate::instance::discard_queued(&queue);
+    }
     4
 }
 
@@ -3244,6 +3257,15 @@ mod tests {
         assert_eq!(test_refusal_answer(true, &asked("maybe")), None);
         assert_eq!(test_refusal_answer(false, &asked("continue")), None);
         assert_eq!(test_refusal_answer(true, &|_| None), None);
+        assert_eq!(
+            test_refusal_answer_in(false, true, &asked("continue")),
+            None,
+            "a build without the test-build feature never honours it, whatever its bundle id"
+        );
+        assert!(
+            crate::cli::test_hooks_allowed_for(true, false, Some(crate::cli::DEV_BUNDLE_ID)),
+            "a signed dev copy on a scratch folder has test hooks, so the feature is what keeps it out"
+        );
     }
 
     #[test]
