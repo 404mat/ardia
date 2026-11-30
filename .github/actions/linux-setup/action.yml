@@ -8,19 +8,31 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Ubuntu packages
+    - id: apt
+      name: Ubuntu package cache key
       shell: bash
       env:
         EXTRA_PACKAGES: ${{ inputs.packages }}
       run: |
         set -euo pipefail
-        sudo apt-get update -qq --allow-releaseinfo-change
-        read -ra extra <<<"$EXTRA_PACKAGES"
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-          clang pkg-config patch fakeroot xz-utils unzip curl util-linux openssl \
-          dbus dbus-x11 libnss3-tools gnome-keyring \
-          python3-gi gir1.2-glib-2.0 libglib2.0-dev \
-          "${extra[@]}"
+        . /etc/os-release
+        packages="clang pkg-config patch fakeroot xz-utils unzip curl util-linux openssl dbus dbus-x11 libnss3-tools gnome-keyring python3-gi gir1.2-glib-2.0 libglib2.0-dev $EXTRA_PACKAGES"
+        list=$(tr ' ' '\n' <<<"$packages" | sed '/^$/d' | sort -u | sha256sum | cut -c1-16)
+        { echo "prefix=apt-v1-$ID-$VERSION_ID-$(uname -m)-$GITHUB_JOB-$list-"; echo "week=$(date -u +%G-%V)"; echo "packages=$packages"; } >> "$GITHUB_OUTPUT"
+        echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ~/.cache/ardia-apt
+        key: ${{ steps.apt.outputs.prefix }}${{ steps.apt.outputs.week }}
+        restore-keys: ${{ steps.apt.outputs.prefix }}
+    - name: Ubuntu packages
+      shell: bash
+      env:
+        PACKAGES: ${{ steps.apt.outputs.packages }}
+      run: |
+        set -euo pipefail
+        read -ra packages <<<"$PACKAGES"
+        scripts/linux/apt-install.sh "${packages[@]}"
     - name: Sandbox
       shell: bash
       run: |
