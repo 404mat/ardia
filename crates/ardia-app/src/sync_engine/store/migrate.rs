@@ -36,6 +36,8 @@ const SEQS: &str = "seqs";
 pub const LEGACY_INPUT: &str = "legacyInput";
 pub const LEGACY_STOPPED: &str = "legacyStopped";
 pub const KEYS_HELD: &str = "KEYS-HELD";
+pub const FOLDED: &str = "FOLDED";
+const MAX_FOLDED: u64 = 1024 * 1024;
 pub const LEGACY_KEYS_HELD: &str = "sync_store_legacy_keys_held";
 pub const LEGACY_PARTS_LEFT: &str = "sync_store_legacy_parts_left";
 pub const LEGACY_DISCARDS: &str = "sync_store_legacy_discards";
@@ -137,6 +139,7 @@ pub enum Checkpoint {
 pub struct Migration {
     pub generation: Generation,
     pub checkpoint: Checkpoint,
+    pub folded: bool,
 }
 
 pub enum Plan {
@@ -761,6 +764,7 @@ pub fn plan(
         return Ok(Plan::Migrate(Box::new(Migration {
             generation: disabled_generation(doc, Vec::new(), input.as_ref()),
             checkpoint: Checkpoint::Absent,
+            folded: false,
         })));
     };
     let Some(keys) = key_for(&device) else {
@@ -771,6 +775,7 @@ pub fn plan(
     Ok(Plan::Migrate(Box::new(Migration {
         generation: enabled_generation(doc, scopes, keys, input.as_ref()),
         checkpoint,
+        folded: true,
     })))
 }
 
@@ -778,19 +783,61 @@ fn is_stub(bytes: &[u8]) -> bool {
     parse_legacy_doc(bytes) == LegacyDoc::Stub
 }
 
-fn keep_aside(fs: &dyn Durable, aside: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+fn keep_aside(fs: &dyn Durable, aside: &Path, name: &str, bytes: &[u8]) -> io::Result<String> {
     let name = match fs.read(&aside.join(name))? {
         None => name.to_owned(),
-        Some(earlier) if earlier == bytes => return Ok(()),
+        Some(earlier) if earlier == bytes => return Ok(name.to_owned()),
         Some(_) => format!("{name}.{}", &super::codec::hash_hex(bytes)[..12]),
     };
     if fs.read(&aside.join(&name))?.as_deref() == Some(bytes) {
-        return Ok(());
+        return Ok(name);
     }
     let temp = aside.join(super::durable::tmp_name(&name));
     fs.write_tmp(&temp, bytes)?;
     fs.fsync(&temp)?;
-    fs.rename(&temp, &aside.join(&name))
+    fs.rename(&temp, &aside.join(&name))?;
+    Ok(name)
+}
+
+fn parse_folded(bytes: &[u8]) -> Option<HashSet<String>> {
+    serde_json::from_slice::<Vec<String>>(bytes)
+        .ok()
+        .map(|names| names.into_iter().collect())
+}
+
+fn folded_in(fs: &dyn Durable, copy: &Path) -> Option<HashSet<String>> {
+    fs.read_regular(&copy.join(FOLDED))
+        .ok()
+        .flatten()
+        .filter(|bytes| bytes.len() as u64 <= MAX_FOLDED)
+        .and_then(|bytes| parse_folded(&bytes))
+}
+
+fn unread_in_copy(
+    names: &[String],
+    folded: Option<&HashSet<String>>,
+    holds_data: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut unread: Vec<String> = names
+        .iter()
+        .filter(|name| {
+            sealed_name(name)
+                && !folded.is_some_and(|folded| folded.contains(name.as_str()))
+                && holds_data(name)
+        })
+        .cloned()
+        .collect();
+    unread.sort();
+    unread
+}
+
+fn unread_copy(fs: &dyn Durable, copy: &Path) -> io::Result<Vec<String>> {
+    let names = fs.list(copy)?;
+    Ok(unread_in_copy(
+        &names,
+        folded_in(fs, copy).as_ref(),
+        &|name| may_hold_data(fs, &copy.join(name)),
+    ))
 }
 
 fn stub_in_place(fs: &dyn Durable, data_dir: &Path, doc: &[u8]) -> io::Result<()> {
@@ -969,6 +1016,26 @@ mod kept_at {
         Ok(())
     }
 
+    pub fn read_small(dir: RawFd, name: &str, cap: u64) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let name = c_name(name).ok()?;
+        let fd = unsafe {
+            libc::openat(
+                dir,
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        let file = std::fs::File::from(adopt(fd).ok()?);
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() > cap {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        (&file).take(cap + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= cap).then_some(bytes)
+    }
+
     pub fn sync(dir: &OwnedFd) -> io::Result<()> {
         if unsafe { libc::fsync(dir.as_raw_fd()) } != 0 {
             return Err(io::Error::last_os_error());
@@ -1003,17 +1070,11 @@ fn discard_unread_kept(_: &dyn Durable, data_dir: &Path) -> io::Result<()> {
         };
         let at = copy.as_raw_fd();
         let names = kept_at::names(at)?;
-        let unread = unread_among(
-            &names,
-            &|part| {
-                kept_at::stat(at, part)
-                    .is_some_and(|stat| kept_at::is_file(&stat) && stat.st_size > 0)
-            },
-            &|part| {
-                kept_at::stat(at, part)
-                    .is_none_or(|stat| !kept_at::is_file(&stat) || stat.st_size > 0)
-            },
-        );
+        let folded =
+            kept_at::read_small(at, FOLDED, MAX_FOLDED).and_then(|bytes| parse_folded(&bytes));
+        let unread = unread_in_copy(&names, folded.as_ref(), &|part| {
+            kept_at::stat(at, part).is_none_or(|stat| !kept_at::is_file(&stat) || stat.st_size > 0)
+        });
         for part in &unread {
             kept_at::unlink(at, part)?;
         }
@@ -1050,7 +1111,7 @@ fn is_legacy_copy(name: &str) -> bool {
 }
 
 pub fn holds_unread_parts(fs: &dyn Durable, dir: &Path) -> bool {
-    unread_parts(fs, dir).map_or(true, |unread| !unread.is_empty())
+    unread_copy(fs, dir).map_or(true, |unread| !unread.is_empty())
 }
 
 fn unread_kept_parts(fs: &dyn Durable, data_dir: &Path) -> io::Result<Vec<PathBuf>> {
@@ -1060,7 +1121,7 @@ fn unread_kept_parts(fs: &dyn Durable, data_dir: &Path) -> io::Result<Vec<PathBu
         if is_legacy_copy(&name) {
             let copy = root.join(&name);
             found.extend(
-                unread_parts(fs, &copy)?
+                unread_copy(fs, &copy)?
                     .into_iter()
                     .map(|part| copy.join(part)),
             );
@@ -1082,7 +1143,12 @@ pub fn sealed_legacy_left(fs: &dyn Durable, data_dir: &Path) -> bool {
         || unread_kept_parts(fs, data_dir).map_or(true, |unread| !unread.is_empty())
 }
 
-fn retire_legacy(fs: &dyn Durable, data_dir: &Path, generation: u64) -> io::Result<Retired> {
+fn retire_legacy(
+    fs: &dyn Durable,
+    data_dir: &Path,
+    generation: u64,
+    folded: bool,
+) -> io::Result<Retired> {
     if let Some(over) = oversized_legacy(fs, data_dir) {
         return Ok(Retired::OverBudget(over));
     }
@@ -1091,12 +1157,17 @@ fn retire_legacy(fs: &dyn Durable, data_dir: &Path, generation: u64) -> io::Resu
     let stubbed = doc.as_deref().is_some_and(is_stub);
     let present: HashSet<String> = fs.list(data_dir)?.into_iter().collect();
     let mut root = None;
+    let mut archived = Vec::new();
     let mut keep = |name: &str, bytes: &[u8]| -> io::Result<()> {
         if root.is_none() {
             fs.create_dir(&aside)?;
             root = Some(flush_dir_barrier(fs, &store_root(data_dir))?);
         }
-        keep_aside(fs, &aside, name, bytes)
+        let stored = keep_aside(fs, &aside, name, bytes)?;
+        if sealed_name(&stored) {
+            archived.push(stored);
+        }
+        Ok(())
     };
     if let Some(bytes) = doc.filter(|_| !stubbed) {
         keep(LEGACY_DOC, &bytes)?;
@@ -1133,6 +1204,17 @@ fn retire_legacy(fs: &dyn Durable, data_dir: &Path, generation: u64) -> io::Resu
     }
     let mut kept = Barrier::Strong;
     if let Some(root) = root {
+        let mut manifest = folded_in(fs, &aside).unwrap_or_default();
+        if folded {
+            manifest.extend(archived);
+        }
+        let mut manifest: Vec<String> = manifest.into_iter().collect();
+        manifest.sort();
+        let bytes = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
+        let temp = aside.join(super::durable::tmp_name(FOLDED));
+        fs.write_tmp(&temp, &bytes)?;
+        fs.fsync(&temp)?;
+        fs.rename(&temp, &aside.join(FOLDED))?;
         let copies = flush_dir_barrier(fs, &aside)?;
         if root == Barrier::Weak || copies == Barrier::Weak {
             kept = Barrier::Weak;
@@ -1300,6 +1382,7 @@ pub fn settle(
         }
         failed(consent, OpenError::Damaged(problem))
     })?;
+    let mut folded = false;
     let outcome = match planned {
         Plan::Locked => return Ok(Outcome::Deferred),
         Plan::Current => Outcome::Current,
@@ -1307,7 +1390,9 @@ pub fn settle(
             let Migration {
                 generation,
                 checkpoint,
+                folded: fold_ran,
             } = *migration;
+            folded = fold_ran;
             let input = input_of(generation.doc.extra.get(LEGACY_INPUT));
             let head =
                 commit_migration(store, generation).map_err(|problem| failed(consent, problem))?;
@@ -1327,7 +1412,7 @@ pub fn settle(
             Outcome::Migrated(checkpoint)
         }
     };
-    let retired = retire_legacy(fs, data_dir, store.head().id.generation)
+    let retired = retire_legacy(fs, data_dir, store.head().id.generation, folded)
         .map_err(|problem| failed(consent, OpenError::Io(problem.to_string())))?;
     match retired {
         Retired::OverBudget(over) => left_unmoved(consent, &over),
@@ -1412,7 +1497,7 @@ pub fn stop_unmigrated(
         stopped.as_deref(),
     )
     .is_ok();
-    let unmoved = match retire_legacy(fs, data_dir, head.generation) {
+    let unmoved = match retire_legacy(fs, data_dir, head.generation, false) {
         Ok(Retired::Done) => None,
         Ok(Retired::OverBudget(over)) => {
             left_unmoved(consent, &over);
@@ -1884,6 +1969,9 @@ mod tests {
         let _quiet = quiet();
         let dir = tempfile::tempdir().unwrap();
         fixture("with-device", dir.path());
+        for name in legacy_names(dir.path()) {
+            std::fs::remove_file(dir.path().join(name)).unwrap();
+        }
         let handle = Arc::new(parking_lot::Mutex::new(
             SyncStore::open(dir.path(), Arc::new(RealFs)).unwrap(),
         ));
@@ -3309,7 +3397,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_that_leaves_old_files_in_place_keeps_their_key_until_a_later_launch_moves_them() {
+    fn a_stop_that_leaves_old_files_in_place_keeps_their_key_after_a_later_launch_moves_them() {
         let _quiet = quiet();
         let dir = tempfile::tempdir().unwrap();
         let handle = stopped_with_a_terabyte_state(dir.path());
@@ -3344,8 +3432,11 @@ mod tests {
         assert_eq!(migrate(dir.path()), Outcome::Current);
         assert!(legacy_names(dir.path()).is_empty());
         let store = reopen(dir.path());
-        assert_eq!(forgets(&store), vec!["DEV".to_owned()]);
-        assert!(held_keys(&RealFs, dir.path()).is_empty());
+        assert!(
+            forgets(&store).is_empty(),
+            "the files a stop moved aside were never folded, so their key stays"
+        );
+        assert_eq!(held_keys(&RealFs, dir.path()), vec!["DEV".to_owned()]);
         assert!(!store.head().enabled());
         let aside = legacy_aside(dir.path(), store.head().id.generation);
         assert!(aside.join(LEGACY_STATE).exists());
@@ -3353,7 +3444,11 @@ mod tests {
         drop(store);
         let id = reopen(dir.path()).head().id;
         assert_eq!(migrate(dir.path()), Outcome::Current);
-        assert_eq!(reopen(dir.path()).head().id, id, "the key is let go once");
+        assert_eq!(
+            reopen(dir.path()).head().id,
+            id,
+            "another launch changes nothing"
+        );
     }
 
     #[test]
@@ -3628,6 +3723,9 @@ mod tests {
         let _quiet = quiet();
         let dir = tempfile::tempdir().unwrap();
         fixture("with-device", dir.path());
+        for name in legacy_names(dir.path()) {
+            std::fs::remove_file(dir.path().join(name)).unwrap();
+        }
         let handle = shared(dir.path(), Arc::new(RealFs)).unwrap();
         stop_unmigrated(
             &handle,
@@ -3757,6 +3855,33 @@ mod tests {
             std::fs::read(&theirs).unwrap(),
             b"not ours",
             "a file behind a linked legacy copy was removed"
+        );
+    }
+
+    #[test]
+    fn stopping_a_deferred_migration_keeps_the_key_for_the_changes_it_archived() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        let handle = shared(dir.path(), Arc::new(RealFs)).unwrap();
+        stop_unmigrated(&handle, dir.path(), &RealFs, turned_off(dir.path()), None).unwrap();
+        assert!(
+            legacy_names(dir.path()).is_empty(),
+            "the stop archived the old files without folding them"
+        );
+        assert!(
+            forgets(&handle.lock()).is_empty(),
+            "the key was let go while the archive is the only copy of unpublished changes"
+        );
+        assert_eq!(held_keys(&RealFs, dir.path()), vec!["DEV".to_owned()]);
+        let outside = Chains::default();
+        handle.lock().run_effects(&outside, false);
+        assert!(!forgot(&outside));
+        discard_held_legacy(&handle, dir.path(), &RealFs).unwrap();
+        assert_eq!(
+            forgets(&handle.lock()),
+            vec!["DEV".to_owned()],
+            "an explicit discard is what lets the key go"
         );
     }
 }

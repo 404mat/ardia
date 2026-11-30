@@ -2593,8 +2593,7 @@ mod stalled_migration_tests {
     }
 
     #[test]
-    fn stop_sync_while_an_oversized_legacy_state_stalls_the_migration_keeps_its_key_until_it_moves()
-    {
+    fn stopping_a_stalled_migration_keeps_the_key_for_files_never_folded() {
         let _quiet = crate::telemetry::test_client::quiet_unless_counting();
         let data = tempfile::tempdir().unwrap();
         let from = Path::new(FIXTURES).join("with-device");
@@ -2638,8 +2637,8 @@ mod stalled_migration_tests {
             "a launch that can read it moves it aside"
         );
         assert!(
-            FileKeyStore::new(data.path()).load("DEV").is_none(),
-            "the key is forgotten once nothing in place needs it"
+            FileKeyStore::new(data.path()).load("DEV").is_some(),
+            "the moved files were never folded, so their key stays until they're discarded"
         );
     }
 
@@ -2680,8 +2679,8 @@ mod stalled_migration_tests {
         let back = engine(data.path());
         assert!(!back.enabled());
         assert!(
-            FileKeyStore::new(data.path()).load("DEV").is_none(),
-            "the key goes once its sync data is deleted"
+            FileKeyStore::new(data.path()).load("DEV").is_some(),
+            "its sync data is deleted, but the moved files were never folded, so their key stays"
         );
     }
 }
