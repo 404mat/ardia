@@ -169,11 +169,26 @@ impl Tx<'_> {
             *self.s = next;
             return self.activate(&holder);
         }
+        self.activate_in_place(id);
+    }
+
+    pub(crate) fn activate_in_place(&mut self, id: &TabId) {
+        let Some(tab) = self.s.tabs.get(id).cloned() else {
+            return;
+        };
+        if tab.live.peek {
+            return;
+        }
+        let holder = (!tab.url.is_empty() && !tab.page.has_page())
+            .then(|| crate::pin_share::holder_of(self.s, id).cloned())
+            .flatten();
         let now = self.now;
         if let Some(t) = self.tab_mut_as(id, Topics::TABS, true) {
             t.unseen = false;
             t.last_active_at = now;
-            if t.page.kind == PageKind::Asleep {
+            if let Some(holder) = &holder {
+                crate::pin_share::freeze_onto(t, holder);
+            } else if t.page.kind == PageKind::Asleep {
                 t.page = TabPage {
                     kind: PageKind::Idle,
                     wake: t.page.wake.clone(),
