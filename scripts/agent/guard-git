@@ -286,6 +286,7 @@ AGENT_SCRIPT_MENTIONS = {
     "scripts/agent/locked": re.compile(r"(?:agent|\.)/locked\b"),
 }
 ABSOLUTE_PATH = re.compile(r"(?:^|[\s'\"=:(])(/[^\s'\";&|()<>]+)")
+SCRIPT_PATH = re.compile(r"[^\s'\";&|()<>`=]*(?:gpui-checks\.sh|(?:agent|\.)/(?:run|build-app|locked)\b)")
 VISITED_DIRECTORIES = set()
 
 
@@ -464,7 +465,10 @@ def old_agent_scripts():
         git_commands(command)
     except Exception:
         pass
-    places = set(VISITED_DIRECTORIES) | {cwd} | set(ABSOLUTE_PATH.findall(command))
+    bases = set(VISITED_DIRECTORIES) | {cwd}
+    places = bases | set(ABSOLUTE_PATH.findall(command))
+    for path in SCRIPT_PATH.findall(command):
+        places.update(os.path.dirname(joined(base, path)) for base in bases)
     tops = set()
     for place in places:
         existing = nearest_existing(os.path.normpath(place))

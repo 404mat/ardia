@@ -1231,6 +1231,8 @@ test("running an old copy of an agent script is blocked, however it is started",
   }
   assert.equal(verdict("./gpui-checks.sh fmt", join(old, "scripts")), "blocked");
   assert.equal(verdict(`cd ${old} && scripts/gpui-checks.sh fmt`, tree), "blocked");
+  assert.equal(verdict("../old/scripts/gpui-checks.sh fmt", tree), "blocked");
+  assert.equal(verdict("bash ../old/scripts/gpui-checks.sh fmt", tree), "blocked");
   assert.match(blockMessage(old, "scripts/gpui-checks.sh fmt"), /is an old copy of an agent script.*merge origin\/main/);
 });
 
