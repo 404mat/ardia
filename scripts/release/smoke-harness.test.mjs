@@ -8,11 +8,12 @@ import test from "node:test";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const harness = join(root, ".claude/skills/release/scripts/lib/harness.sh");
+const onMac = process.platform === "darwin";
 
 function stubs(dir, openBody) {
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "open"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(join(dir, "open.args"))}\n${openBody}\n`);
+  writeFileSync(join(bin, "open"), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(join(dir, "open.args"))}\n${openBody}\n`);
   writeFileSync(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
   for (const name of ["open", "pgrep"]) chmodSync(join(bin, name), 0o755);
   return bin;
@@ -53,7 +54,7 @@ test("an open that fails is written down for the report", () => {
   assert.match(readFileSync(result.output, "utf8"), /open -a \/Apps\/Test\.app failed with exit 7/);
 });
 
-test("explain_launch prints the app's own output and the crash reports since the start", () => {
+test("explain_launch prints the app's own output and the crash reports since the start", { skip: !onMac && "needs BSD stat" }, () => {
   const dir = mkdtempSync(join(tmpdir(), "smoke-harness-"));
   const home = join(dir, "home");
   const reports = join(home, "Library/Logs/DiagnosticReports");
