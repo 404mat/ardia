@@ -36,6 +36,7 @@ import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.views.ExpoView
 import java.lang.ref.WeakReference
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.ceil
 
 internal object LookPaint {
@@ -196,9 +197,13 @@ abstract class LookView(context: Context, appContext: AppContext) : ExpoView(con
 
     final override fun onDraw(canvas: Canvas) = drawSafely(canvas)
 
+    internal open val traceName: String get() = javaClass.simpleName
+
     internal fun drawSafely(canvas: Canvas) {
         if (width <= 0 || height <= 0) return
         val saved = canvas.saveCount
+        val traced = LookTrace.enabled()
+        if (traced) android.os.Trace.beginSection(LookTrace.section("ardia draw", traceName))
         try {
             drawLook(canvas)
         } catch (failure: Exception) {
@@ -208,6 +213,8 @@ abstract class LookView(context: Context, appContext: AppContext) : ExpoView(con
             if (drawFailures == 1) {
                 android.util.Log.w("PAGELAB", "PAGELAB look ${javaClass.simpleName} could not draw at ${width}x$height and fell back to a flat colour: ${failure.javaClass.simpleName}: ${failure.message}")
             }
+        } finally {
+            if (traced) android.os.Trace.endSection()
         }
     }
 
@@ -1797,10 +1804,16 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
         node.setPosition(0, 0, width, height)
         node.setUseCompositingLayer(holdsPage, null)
         val recording = node.beginRecording(width, height)
+        val traced = LookTrace.enabled()
+        if (traced) android.os.Trace.beginSection(LookTrace.section("ardia record source", sourceId ?: "unnamed"))
         try {
             super.dispatchDraw(recording)
         } finally {
-            node.endRecording()
+            try {
+                node.endRecording()
+            } finally {
+                if (traced) android.os.Trace.endSection()
+            }
         }
         canvas.drawRenderNode(node)
         if (fresh) LookTrace.flag(recordingCounter, true)
@@ -2087,6 +2100,36 @@ internal class FrostStrip(val key: Key, private val afterNextFrame: (() -> Unit)
     }
 }
 
+internal class SourcePlacement {
+    private val ownToWindow = Matrix()
+    private val sourceToWindow = Matrix()
+    private val windowToSource = Matrix()
+    private val point = FloatArray(2)
+
+    fun originIn(view: View, source: View, into: IntArray): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !view.isAttachedToWindow || !source.isAttachedToWindow) return false
+        ownToWindow.reset()
+        view.transformMatrixToGlobal(ownToWindow)
+        sourceToWindow.reset()
+        source.transformMatrixToGlobal(sourceToWindow)
+        if (!sourceToWindow.invert(windowToSource)) return false
+        point[0] = 0f
+        point[1] = 0f
+        ownToWindow.mapPoints(point)
+        windowToSource.mapPoints(point)
+        if (!(abs(point[0]) <= MOST_PX && abs(point[1]) <= MOST_PX)) return false
+        into[0] = Math.round(point[0])
+        into[1] = Math.round(point[1])
+        return true
+    }
+
+    companion object {
+        const val MOST_PX = 1_000_000f
+
+        fun pack(dx: Int, dy: Int): Long = (dx.toLong() shl 32) or (dy.toLong() and 0xFFFFFFFFL)
+    }
+}
+
 internal object FrostScale {
     const val MAX_LOW_RES_BLUR = 6f
     const val MAX_SCALE = 8f
@@ -2121,6 +2164,8 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
     internal val number = FrostRefresh.nextNumber()
 
     internal val role: String get() = name?.takeIf { it.isNotBlank() } ?: FrostStrip.UNNAMED_ROLE
+
+    override val traceName: String get() = "${variant ?: "frost"} $role"
 
     internal val logLabel: String get() = FrostRefresh.label(name, source, variant, number)
     private var joined: FrostSourceView? = null
@@ -2604,10 +2649,9 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
 
     private fun tintColours(from: FrostSourceView, style: com.ardia.design.FrostedStyle, dark: Boolean): Boolean {
         val backdrop = from.backdrop() ?: return false
-        backdrop.getLocationInWindow(there)
-        getLocationInWindow(here)
-        val left = (here[0] - there[0]).toFloat()
-        val top = (here[1] - there[1]).toFloat()
+        val offset = offsetTo(backdrop)
+        val left = -(offset shr 32).toInt().toFloat()
+        val top = -offset.toInt().toFloat()
         if (!backdrop.sceneColours(left, top, left + width, top + height, sampled)) return false
         val tint = style.tint.resolve(dark).toArgb()
         tinted[0] = FrostTint.shaded(sampled[0], style.saturation, tint, dark)
@@ -2669,12 +2713,13 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
         return lensAt(-(offset shr 32).toInt() - placed.left, -offset.toInt() - placed.top, scale)
     }
 
-    private fun offsetTo(from: View): Long {
+    private val placement = SourcePlacement()
+
+    internal fun offsetTo(from: View): Long {
+        if (placement.originIn(this, from, here)) return SourcePlacement.pack(-here[0], -here[1])
         from.getLocationInWindow(there)
         getLocationInWindow(here)
-        val dx = there[0] - here[0]
-        val dy = there[1] - here[1]
-        return (dx.toLong() shl 32) or (dy.toLong() and 0xFFFFFFFFL)
+        return SourcePlacement.pack(there[0] - here[0], there[1] - here[1])
     }
 
     private fun isInside(from: View): Boolean {
