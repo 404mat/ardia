@@ -679,3 +679,38 @@ fn live_folders_check_params_like_the_old_socket() {
     let (code, _) = rig.error("live.items", json!({ "folder": "nope" }));
     assert!(code == "no_window" || code == "failed", "{code}");
 }
+
+#[test]
+fn spaces_and_tab_groups_answer_like_the_old_socket() {
+    let mut rig = Rig::new();
+    let a = rig.open("https://a.example/");
+    let b = rig.open("https://b.example/");
+    let spaces = rig.result("spaces.list", json!({}));
+    assert_eq!(spaces["total"], 1);
+    let space = &spaces["items"][0];
+    assert_eq!(space["default"], true);
+    assert_eq!(space["active"], true);
+    assert_eq!(space["windowIds"], json!([rig.window().as_str()]));
+    assert_eq!(space["groupCount"], 0);
+    rig.app
+        .dispatch_action(Action::CreateGroup {
+            tabs: vec![a.clone(), b.clone()],
+            name: "G".into(),
+        })
+        .expect("group");
+    let groups = rig.result("tabGroups.list", json!({}));
+    assert_eq!(groups["total"], 1);
+    let group = &groups["items"][0];
+    assert_eq!(group["title"], "G");
+    assert_eq!(group["tabIds"], json!([a.as_str(), b.as_str()]));
+    assert_eq!(group["tabs"][0]["url"], "https://a.example/");
+    assert_eq!(group["windowId"], json!(rig.window().as_str()));
+    assert_eq!(
+        rig.error("tabGroups.list", json!({ "space": "nope" })),
+        err("no_window", "There's no profile nope.")
+    );
+    assert_eq!(
+        rig.result("spaces.list", json!({}))["items"][0]["groupCount"],
+        1
+    );
+}

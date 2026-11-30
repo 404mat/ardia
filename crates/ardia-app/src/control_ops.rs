@@ -26,6 +26,7 @@ pub mod secrets;
 pub mod settings;
 pub mod sites;
 pub mod source_maps;
+pub mod spaces;
 pub mod splits;
 pub mod stacks;
 pub mod sync;
