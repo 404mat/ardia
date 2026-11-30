@@ -461,6 +461,35 @@ fn push(connection: u64, name: &str, data: Value) {
     crate::control_events::send_line(connection, line);
 }
 
+const GONE_SESSION: &str = "no such DevTools session";
+const NO_METHOD: &str = "";
+
+pub fn reconcile(c: &AppCoordinator) {
+    let Some(engine) = c.engine() else {
+        return;
+    };
+    let owned: Vec<(i64, Owned)> = with_sessions(|sessions| {
+        sessions
+            .iter()
+            .map(|(session, owned)| (*session, owned.clone()))
+            .collect()
+    });
+    for (session, owned) in owned {
+        let probe =
+            json!({ "session": session, "owner": owner_of(owned.connection), "method": NO_METHOD });
+        let reply = engine.call_service("ac_cli_devtools_send", &owned.profile, &probe.to_string());
+        c.spawn(async move {
+            if let Err(ardia_engine::EngineError::Service { message, .. }) = reply.await
+                && message == GONE_SESSION
+                && with_sessions(|sessions| sessions.get(&session) == Some(&owned))
+            {
+                ardia_telemetry::counts::count("cli_devtools_sessions_lost");
+                route(&json!({ "session": session, "closed": "lost" }));
+            }
+        });
+    }
+}
+
 pub fn close_for(c: &AppCoordinator, connection: u64) {
     with_sessions(|sessions| sessions.retain(|_, owned| owned.connection != connection));
     super::logpoints::drop_for(connection);

@@ -679,6 +679,28 @@ impl AppCoordinator {
         crate::control_ops::offscreen::note_connections(self, &service.payload);
     }
 
+    pub(crate) fn reconcile_control_socket(&self) {
+        crate::control_ops::devtools::reconcile(self);
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let status = engine.call_service("ac_cli_control", "", "{}");
+        let weak = self.weak();
+        self.spawn(async move {
+            let Ok(payload) = status.await else {
+                return;
+            };
+            if let Some(coordinator) = weak.upgrade() {
+                coordinator.control_server_changed(&ServiceEvent {
+                    topic: "cliControl".into(),
+                    profile: None,
+                    off_the_record: false,
+                    payload,
+                });
+            }
+        });
+    }
+
     fn apply_control_status(&self, apply: impl FnOnce(&mut ProgramControlBook) -> Applied) {
         let before = self.program_control_view();
         let applied = apply(&mut self.bridge.lock().program_control);

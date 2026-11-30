@@ -423,7 +423,7 @@ impl EngineEvent {
     pub fn is_droppable(&self) -> bool {
         use EngineEvent::*;
         if let Service(service) = self {
-            return !service.ends_cli_devtools_session();
+            return !service.must_arrive();
         }
         self.coalesce_key().is_some()
             || matches!(

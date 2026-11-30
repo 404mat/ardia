@@ -96,20 +96,7 @@ impl Running {
 
     fn talk<R: Send + 'static>(&self, script: impl FnOnce(&mut Client) -> R + Send + 'static) -> R {
         let path = self.path.clone();
-        let client = std::thread::spawn(move || {
-            let stream = UnixStream::connect(&path).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(20)))
-                .unwrap();
-            let writer = stream.try_clone().unwrap();
-            let mut client = Client {
-                writer,
-                reader: BufReader::new(stream),
-                id: 0,
-                events: Vec::new(),
-            };
-            script(&mut client)
-        });
+        let client = std::thread::spawn(move || script(&mut Client::connect(&path)));
         let deadline = Instant::now() + Duration::from_secs(30);
         while !client.is_finished() && Instant::now() < deadline {
             pump(&self.app);
@@ -128,6 +115,20 @@ struct Client {
 }
 
 impl Client {
+    fn connect(path: &std::path::Path) -> Client {
+        let stream = UnixStream::connect(path).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let writer = stream.try_clone().unwrap();
+        Client {
+            writer,
+            reader: BufReader::new(stream),
+            id: 0,
+            events: Vec::new(),
+        }
+    }
+
     fn call(&mut self, method: &str, params: Value) -> Value {
         self.id += 1;
         let line = json!({ "id": self.id, "method": method, "params": params }).to_string();
@@ -1203,4 +1204,99 @@ fn a_declined_quit_leaves_the_off_screen_window_and_its_tabs_alone() {
         matches!(call, MockCall::Window(w, ardia_engine::WindowCommand::Close) if w == offscreen)
     });
     assert!(!window_closed, "the off-screen window stays");
+}
+
+#[test]
+fn devtools_ends_and_disconnects_lost_to_an_event_overflow_are_found_at_the_resync() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let r = running();
+    let window = r.main_window();
+    r.open(&window, "https://shown.example");
+    let hidden = open_background(&r, &window, "https://hidden.example");
+    let page = r.app.engine_tab(&hidden).expect("a page");
+    r.engine.set_service_handler("ac_cli_owns_tab", |_, _| {
+        Ok(json!({ "owned": true, "shown": false }))
+    });
+    r.engine.set_service_handler("ac_cli_control", |_, _| {
+        Ok(json!({ "state": "on", "connections": 0 }))
+    });
+    r.engine
+        .set_service_handler("ac_cli_devtools_open", |_, _| {
+            Ok(json!({ "session": 31, "targetId": "TARGET" }))
+        });
+    let ended = Arc::new(AtomicBool::new(false));
+    let gone = ended.clone();
+    r.engine
+        .set_service_handler("ac_cli_devtools_send", move |_, _| {
+            if gone.load(Ordering::SeqCst) {
+                Err(ardia_engine::EngineError::Service {
+                    service: "ac_cli_devtools_send".into(),
+                    message: "no such DevTools session".into(),
+                })
+            } else {
+                Err(ardia_engine::EngineError::Service {
+                    service: "ac_cli_devtools_send".into(),
+                    message: "bad method".into(),
+                })
+            }
+        });
+    let (attached, on_attached) = std::sync::mpsc::channel();
+    let (flooded, on_flooded) = std::sync::mpsc::channel::<()>();
+    let path = r.path.clone();
+    let hidden_id = hidden.to_string();
+    let client = std::thread::spawn(move || {
+        let mut c = Client::connect(&path);
+        let session = c.call("devtools.attach", json!({ "tab": hidden_id }));
+        let offscreen = c.call("offscreen", json!({ "tab": hidden_id }));
+        attached.send((session, offscreen)).unwrap();
+        on_flooded.recv().unwrap();
+        let detached = c.next_event();
+        let listed = c.call("devtools.sessions", json!({}));
+        (detached, listed)
+    });
+    let (session, offscreen) = loop {
+        pump(&r.app);
+        r.app.poll_parked();
+        if let Ok(replies) = on_attached.try_recv() {
+            break replies;
+        }
+        assert!(
+            !client.is_finished(),
+            "the client stopped before it attached"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(session["result"]["session"], 31, "{session}");
+    assert_eq!(offscreen["result"]["ok"], true, "{offscreen}");
+    control_status(&r, 1);
+    ended.store(true, Ordering::SeqCst);
+    r.engine.emit(EngineEvent::Service(ServiceEvent {
+        topic: "cliDevTools".into(),
+        profile: None,
+        off_the_record: false,
+        payload: json!({ "session": 31, "closed": "tab-closed" }),
+    }));
+    queue_control_status(&r, 0);
+    for n in 0..(ardia_engine::DEFAULT_EVENT_CAPACITY as u64 * 4 + 8) {
+        r.engine.emit(EngineEvent::TabWillClose {
+            tab: ardia_engine::EngineTabId::from_raw(1_000_000 + n).expect("tab"),
+        });
+    }
+    flooded.send(()).unwrap();
+    assert!(
+        wait_pumping(&r, || client.is_finished(), Duration::from_secs(20)),
+        "the client hears its session ended"
+    );
+    let (detached, listed) = client.join().unwrap();
+    assert_eq!(detached["event"], "devtools.detached", "{detached}");
+    assert_eq!(detached["data"], json!({ "session": 31, "reason": "lost" }));
+    assert_eq!(listed["result"], json!([]), "{listed}");
+    assert!(
+        wait_pumping(
+            &r,
+            || closes_of(&r.engine, page) > 0,
+            CLOSE_AFTER + Duration::from_millis(2500)
+        ),
+        "the off-screen tab still closes 5 s after the last connection the overflow hid"
+    );
 }

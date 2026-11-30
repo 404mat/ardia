@@ -1957,6 +1957,7 @@ impl AppCoordinator {
         let Some(engine) = self.engine() else {
             return;
         };
+        self.reconcile_control_socket();
         let held: Vec<crate::counted::Counted<EngineEvent>> = engine
             .open_prompts_stamped()
             .into_iter()

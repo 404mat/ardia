@@ -982,6 +982,10 @@ impl ServiceEvent {
     pub fn ends_cli_devtools_session(&self) -> bool {
         self.topic_kind() == ServiceTopic::CliDevTools && self.payload.get("closed").is_some()
     }
+
+    pub fn must_arrive(&self) -> bool {
+        self.ends_cli_devtools_session() || self.topic_kind() == ServiceTopic::CliControl
+    }
 }
 
 pub type ExtensionActionStates = BTreeMap<String, ExtensionActionState>;

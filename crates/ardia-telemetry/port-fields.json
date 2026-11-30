@@ -248,6 +248,7 @@
  ],
  "port_only": {
   "usage_counts.cli_devtools_logpoints_ended": "Logpoints the ardia command set that ended because their tab closed or its inspection session ended",
+  "usage_counts.cli_devtools_sessions_lost": "DevTools sessions of the ardia command whose end Ardia missed while behind on engine events and found when it caught up",
   "usage_counts.cli_offscreen_tabs": "Tabs the ardia command moved off-screen with offscreen",
   "usage_counts.cli_offscreen_tabs_closed": "Off-screen tabs closed 5 s after the last DevTools connection of the ardia command ended",
   "usage_counts.close_tab_key_kept_window": "Close Tab from its shortcut on the last tab, when the window stays open on the new tab bar",
