@@ -192,11 +192,16 @@ pub struct Bridge {
     pub(crate) pending_links:
         HashMap<EngineTabId, crate::counted::Counted<crate::events_pump::PendingLink>>,
     pub(crate) stray_rewrites: HashMap<EngineTabId, crate::new_tab_links::StrayRewrite>,
+    pub(crate) link_notes: HashMap<EngineTabId, crate::link_clicks::LinkNotes>,
+    pub(crate) link_clicks: HashMap<EngineTabId, bool>,
+    pub(crate) link_waits: HashSet<EngineTabId>,
+    pub(crate) link_peeks: HashMap<TabId, std::time::Instant>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
     pub engine_active: HashMap<WindowId, EngineTabId>,
+    pub strip_follow: crate::strip_follow::StripFollow,
     pub window_profiles: HashMap<WindowId, ProfileId>,
     pub applied: HashMap<TabId, Applied>,
     pub icon_themes: HashMap<TabId, IconTheme>,
@@ -268,6 +273,7 @@ pub struct Bridge {
     pub menu_signature: Option<u64>,
     pub replace_notes: HashMap<TabId, ardia_ui::host::ReplaceNote>,
     pub pin_handoffs: crate::pin_handoff::Handoffs,
+    pub tab_pictures: crate::tab_pictures::TabPictures,
     pub webkit: crate::webkit::tabs::WebKitBook,
     pub lifecycle: crate::tab_lifecycle::LifecycleBook,
     pub typed_redirects: crate::typed_redirects::TypedRedirectWatch,
@@ -703,6 +709,7 @@ impl AppCoordinator {
         crate::mouse_shortcuts::install(self.weak());
         crate::scroll_zoom::install(self.weak());
         crate::peek_links::watch_mouse();
+        crate::content_blocker::menu_pick::watch_menu_picks(self.weak());
         self.install_page_swipes();
         let state = self.store.snapshot();
         let has_browser = state.windows.values().any(|w| w.kind.has_tabs());
@@ -3690,6 +3697,18 @@ impl UiHost for AppCoordinator {
 
     fn frozen_picture(&self, window_id: &WindowId) -> Option<Arc<gpui::Image>> {
         self.frozen_picture_in(window_id)
+    }
+
+    fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
+        self.picture_of(tab_id)
+    }
+
+    fn remember_tab_picture(&self, tab_id: &TabId) {
+        self.remember_picture(tab_id);
+    }
+
+    fn switcher_keys_held(&self) -> bool {
+        crate::synthetic_input::enabled() || crate::menu_tracking::switcher_keys_held()
     }
 
     fn video_tour(&self) -> bool {
