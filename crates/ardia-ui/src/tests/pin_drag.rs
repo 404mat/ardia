@@ -306,18 +306,25 @@ fn a_full_tile_row_grows_a_new_row_for_the_dropped_tab(cx: &mut TestAppContext) 
         &mut visual,
         point(before.right() - px(3.), before.bottom() - px(3.)),
     );
-    let moved = visual
+    let kept = visual
         .debug_bounds(selector("tile", &last))
         .expect("the last tile");
     assert!(
-        moved.origin.y > before.bottom(),
-        "the last tile moves down to a new row: {moved:?}"
+        kept.bottom() <= before.bottom() + px(1.),
+        "pointing at the right half of the last tile keeps the gap after it, as the old app's pointed() does, so the last tile stays in its row: {kept:?}"
     );
-    let at = point(moved.right() - px(3.), moved.center().y);
+    let at = point(kept.right() - px(3.), kept.center().y);
     hover(&mut visual, at);
     release(&mut visual, at);
     assert_eq!(pin_of(&browser, &tab), Some(TabPin::TILE));
     assert_eq!(tiles(&browser).last(), Some(&tab));
+    let landed = visual
+        .debug_bounds(selector("tile", &tab))
+        .expect("the dropped tile");
+    assert!(
+        landed.origin.y >= before.bottom(),
+        "the dropped tab opens a new row under the full one: {landed:?}"
+    );
 }
 
 #[gpui::test]

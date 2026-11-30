@@ -1107,10 +1107,10 @@ fn wander(visual: &mut VisualTestContext, on: Point<gpui::Pixels>, for_ms: u64) 
     }
 }
 
-fn wait_still(visual: &mut VisualTestContext, on: Point<gpui::Pixels>, for_ms: u64) {
+fn wait_still(visual: &mut VisualTestContext, on: Point<gpui::Pixels>, for_ms: u64, nudge: f32) {
     std::thread::sleep(Duration::from_millis(for_ms));
     visual.simulate_mouse_move(
-        on + point(px(1.), px(0.)),
+        on + point(px(nudge), px(0.)),
         MouseButton::Left,
         Modifiers::none(),
     );
@@ -1167,12 +1167,14 @@ fn a_hold_kept_still_on_the_row_reaches_split(cx: &mut TestAppContext) {
         &mut visual,
         onto.center(),
         crate::sidebar::drag::SPLIT_HOLD_MS + 40,
+        1.0,
     );
     assert!(groups_now(&browser), "{:?}", spot_now(&browser));
     wait_still(
         &mut visual,
         onto.center(),
         crate::sidebar::drag::SPLIT_STAGE_MS - crate::sidebar::drag::SPLIT_HOLD_MS + 40,
+        2.0,
     );
     assert!(splits_now(&browser), "{:?}", spot_now(&browser));
 }
@@ -1192,8 +1194,8 @@ fn a_split_hold_kept_still_stays_split(cx: &mut TestAppContext) {
         crate::sidebar::drag::SPLIT_STAGE_MS + 60,
     );
     assert!(splits_now(&browser), "{:?}", spot_now(&browser));
-    for _ in 0..6 {
-        wait_still(&mut visual, onto.center(), 250);
+    for step in 0..6 {
+        wait_still(&mut visual, onto.center(), 250, 1.0 + (step % 2) as f32);
         for _ in 0..4 {
             std::thread::sleep(Duration::from_millis(16));
             browser.redraw(cx);
@@ -1239,6 +1241,7 @@ fn leaving_the_row_and_coming_back_starts_the_hold_again(cx: &mut TestAppContext
         &mut visual,
         onto.center(),
         crate::sidebar::drag::SPLIT_HOLD_MS + 40,
+        1.0,
     );
     assert!(
         groups_now(&browser),

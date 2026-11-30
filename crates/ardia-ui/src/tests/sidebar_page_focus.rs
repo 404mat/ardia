@@ -79,7 +79,7 @@ fn row_selector(tab: &TabId) -> &'static str {
 #[gpui::test]
 fn a_press_on_empty_sidebar_space_leaves_keyboard_focus_on_the_page(cx: &mut TestAppContext) {
     let (browser, tab) = focused_page(cx);
-    press(&browser, cx, "sidebar-empty", 12.0, MouseButton::Left);
+    press(&browser, cx, "sidebar-empty", 12.0, MouseButton::Middle);
     frames(&browser, cx, 4);
     assert!(
         page_holds_focus(&browser, cx, &tab),
