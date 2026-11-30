@@ -9,7 +9,7 @@ then the click landing, inside the cross-site iframe too, and a far element scro
 after the page re-renders it, and tabs.screenshot and Page.captureScreenshot of a tab that isn't on screen. Every
 shared hostile input is sent as each new method's params and must be refused. A Debug build needs its Metro as the
 second argument. The run uses a new folder inside the scratch dir and removes only that folder. --only=<text> runs only
-the checks whose name contains <text>.`;
+the checks whose name contains <text>, plus the two whose session and snapshot later checks use.`;
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -248,8 +248,8 @@ const ok = async (method, params) => {
   if (reply.error) throw new Error(`${method}: ${JSON.stringify(reply.error)}`);
   return reply.result;
 };
-const run = async (name, work) => {
-  if (only && !name.includes(only)) return;
+const run = async (name, work, { setup = false } = {}) => {
+  if (only && !setup && !name.includes(only)) return;
   try {
     await work();
   } catch (error) {
@@ -311,7 +311,7 @@ await run("devtools.attach opens a session with no prompt and events come back o
     const inFrame = await ok("devtools.send", { session: attached.session, sessionId: child.data.params.sessionId, method: "Runtime.evaluate", params: { expression: "location.host", returnByValue: true } });
     check("a command runs in the child session", String(inFrame.result?.result?.value).startsWith("127.0.0.1"), inFrame);
   }
-});
+}, { setup: true });
 
 let snap = null;
 await run("tabs.snapshot", async () => {
@@ -330,7 +330,7 @@ await run("tabs.snapshot", async () => {
   check("the covered Save button says what covers it", !!save?.occludedBy && snap.refs.some((r) => r.ref === save.occludedBy && r.blocker), save);
   const again = await ok("tabs.snapshot", { tab: shown });
   check("refs stay the same across snapshots", again.refs.find((r) => r.name === "Save")?.ref === save?.ref);
-});
+}, { setup: true });
 
 await run("tabs.hitTest and tabs.click", async () => {
   const save = snap.refs.find((r) => r.name === "Save");
@@ -479,24 +479,28 @@ await run("sensitive form values never leave the engine", async () => {
 await run("a card field inserted between the layout read and the accessibility read stays hidden", async () => {
   const tab = await openTab("/race");
   const session = await ok("devtools.attach", { tab });
-  await ok("devtools.send", { session: session.session, method: "Runtime.evaluate", params: { expression: "churn()", returnByValue: true } });
-  let leaked = [];
-  let fields = 0;
-  let redacted = 0;
-  for (let i = 0; i < 12; i++) {
-    const shot = await snapshotOf(tab);
-    const text = JSON.stringify(shot);
-    leaked = leaked.concat(text.match(/race-secret-\d+/g) ?? []);
-    const field = shot.refs.filter((r) => r.role === "textbox");
-    fields += field.length;
-    redacted += field.filter((r) => r.redacted).length;
+  const evaluate = (expression) => ok("devtools.send", { session: session.session, method: "Runtime.evaluate", params: { expression, returnByValue: true } });
+  try {
+    await evaluate("churn()");
+    let leaked = [];
+    let fields = 0;
+    let redacted = 0;
+    for (let i = 0; i < 12; i++) {
+      const shot = await snapshotOf(tab);
+      const text = JSON.stringify(shot);
+      leaked = leaked.concat(text.match(/race-secret-\d+/g) ?? []);
+      const field = shot.refs.filter((r) => r.role === "textbox");
+      fields += field.length;
+      redacted += field.filter((r) => r.redacted).length;
+    }
+    const made = await evaluate("window.made");
+    check("the page kept replacing its card field during the reads", made.result.result.value > 50, made.result.result.value);
+    check("no snapshot lists a card number from a field the layout read never saw", leaked.length === 0, leaked.slice(0, 5));
+    check("every card field listed is marked redacted", fields > 0 && redacted === fields, { fields, redacted });
+  } finally {
+    await client.call("devtools.send", { session: session.session, method: "Runtime.evaluate", params: { expression: "window.made = 2000000", returnByValue: true } });
+    await client.call("devtools.detach", { session: session.session });
   }
-  const made = await ok("devtools.send", { session: session.session, method: "Runtime.evaluate", params: { expression: "window.made", returnByValue: true } });
-  await ok("devtools.send", { session: session.session, method: "Runtime.evaluate", params: { expression: "window.made = 2000000", returnByValue: true } });
-  await ok("devtools.detach", { session: session.session });
-  check("the page kept replacing its card field during the reads", made.result.result.value > 50, made.result.result.value);
-  check("no snapshot lists a card number from a field the layout read never saw", leaked.length === 0, leaked.slice(0, 5));
-  check("every card field listed is marked redacted", fields > 0 && redacted === fields, { fields, redacted });
 });
 
 await run("clicks that can't be confirmed are refused", async () => {
