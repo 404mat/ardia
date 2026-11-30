@@ -202,8 +202,9 @@ export class ArdiaApp {
     });
     for (const method of ["Runtime.enable", "Log.enable"]) {
       const budget = probeBudget(deadline, PROBE_SETUP_TIMEOUT);
+      const cutShortByDeadline = deadline !== undefined && budget < PROBE_SETUP_TIMEOUT;
       const failure = budget > 0 ? await session.send(method, {}, { timeout: budget }).then(() => null, (error) => error) : new Error(`no time left for ${method}`);
-      if (failure && deadline !== undefined && !(failure instanceof CdpError) && (session.closed || Date.now() >= deadline)) {
+      if (failure && deadline !== undefined && !(failure instanceof CdpError) && (session.closed || cutShortByDeadline || Date.now() >= deadline)) {
         await session.close().catch(() => {});
         throw failure;
       }
