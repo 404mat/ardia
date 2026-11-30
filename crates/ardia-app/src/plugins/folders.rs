@@ -34,6 +34,7 @@ pub struct PinEntry {
     pub url: Option<String>,
     pub reserved_programs: Vec<String>,
     pub example: Option<String>,
+    pub legacy_install: Option<super::legacy_install::LegacySpec>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,6 +155,20 @@ pub fn parse_pin(text: &str) -> Vec<PinEntry> {
             if name == "cli" {
                 trusted.extend(TRUSTED_HISTORY.iter().map(|s| (*s).to_owned()));
             }
+            let reserved_programs: Vec<String> = plugin
+                .get("reservedPrograms")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|p| is_name(p))
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let legacy_install = plugin
+                .get("legacyInstall")
+                .and_then(|spec| super::legacy_install::parse_spec(spec, &reserved_programs));
             Some(PinEntry {
                 name: name.to_owned(),
                 title: plugin
@@ -182,17 +197,8 @@ pub fn parse_pin(text: &str) -> Vec<PinEntry> {
                 url,
                 file,
                 example: short_text(plugin.get("example"), 200),
-                reserved_programs: plugin
-                    .get("reservedPrograms")
-                    .and_then(Value::as_array)
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(Value::as_str)
-                            .filter(|p| is_name(p))
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                reserved_programs,
+                legacy_install,
             })
         })
         .collect()

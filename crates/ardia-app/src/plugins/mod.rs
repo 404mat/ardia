@@ -3,6 +3,7 @@ pub mod consent;
 pub mod defaults;
 pub mod fetch;
 pub mod folders;
+pub mod legacy_install;
 pub mod manifest;
 pub mod official;
 pub mod official_update;
