@@ -921,6 +921,10 @@ impl BrowserEngine for MacEngine {
             .map(|_| ())
     }
 
+    fn ask_before_terminating(&self) -> EngineResult<()> {
+        platform::ask_before_terminating()
+    }
+
     fn global(&self, command: GlobalCommand) -> EngineResult<()> {
         command.validate()?;
         self.engine_call(&command)?;

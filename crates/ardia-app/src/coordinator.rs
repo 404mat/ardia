@@ -654,7 +654,8 @@ impl AppCoordinator {
             && !self.started.swap(true, Ordering::AcqRel)
         {
             if let Err(problem) = engine.ask_before_terminating() {
-                log::warn!("a quit from the system won't ask first: {problem}");
+                ardia_telemetry::counts::count("quit_asks_not_installed");
+                log::error!("a quit from the system won't ask first: {problem}");
             }
             self.boot_session();
         }

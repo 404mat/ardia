@@ -346,12 +346,70 @@ mod appkit {
         Ok(())
     }
 
+    fn app_delegate(app: &NSApplication) -> *mut objc2::runtime::AnyObject {
+        unsafe { objc2::msg_send![app, delegate] }
+    }
+
+    fn asks_before_terminating(app: &NSApplication) -> bool {
+        let delegate = app_delegate(app);
+        !delegate.is_null()
+            && unsafe {
+                objc2::msg_send![delegate, respondsToSelector: objc2::sel!(applicationShouldTerminate:)]
+            }
+    }
+
+    fn a_hosted_quit_asks_the_host_with_no_app_delegate_and_after_one_is_set(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use objc2::runtime::{AnyClass, ClassBuilder, NSObject};
+        use objc2::{ClassType, msg_send};
+
+        let app = NSApplication::sharedApplication(mtm);
+        ensure(
+            app_delegate(&app).is_null(),
+            "the hosted app starts with no delegate, as Chromium skips its own",
+        )?;
+        platform::ask_before_terminating().map_err(|e| format!("installing: {e}"))?;
+        ensure(
+            asks_before_terminating(&app),
+            "with no delegate, terminate: still asks the host",
+        )?;
+        let class: &AnyClass = AnyClass::get(c"ArdiaLaterAppDelegate").unwrap_or_else(|| {
+            ClassBuilder::new(c"ArdiaLaterAppDelegate", NSObject::class())
+                .expect("a fresh class")
+                .register()
+        });
+        let later: Retained<objc2::runtime::AnyObject> = unsafe { msg_send![class, new] };
+        let _: () = unsafe { msg_send![&*app, setDelegate: &*later] };
+        ensure(
+            asks_before_terminating(&app),
+            "a delegate set after startup asks the host too",
+        )?;
+        let reply: usize = unsafe { msg_send![&*later, applicationShouldTerminate: &*app] };
+        ensure(
+            reply == 2,
+            format!("terminate waits for the host, answered {reply}"),
+        )?;
+        let _: () = unsafe {
+            msg_send![&*app, setDelegate: std::ptr::null_mut::<objc2::runtime::AnyObject>()]
+        };
+        ensure(
+            asks_before_terminating(&app),
+            "clearing the delegate keeps asking the host",
+        )?;
+        Ok(())
+    }
+
     pub fn run() -> i32 {
         let Some(mtm) = MainThreadMarker::new() else {
             eprintln!("appkit checks need the main thread");
             return 1;
         };
-        let checks: [(&str, Check); 8] = [
+        let checks: [(&str, Check); 9] = [
+            (
+                "a hosted quit asks the host with no app delegate and after one is set",
+                a_hosted_quit_asks_the_host_with_no_app_delegate_and_after_one_is_set,
+            ),
             (
                 "menu bar materializes through AppKit",
                 menu_bar_materializes_through_appkit,
