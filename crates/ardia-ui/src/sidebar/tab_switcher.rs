@@ -9,8 +9,8 @@ use ardia_state::tabs::Tab;
 use ardia_state::{Action, BrowserState, Millis, TabId};
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, LayoutId, ModifiersChangedEvent, MouseButton,
-    ParentElement, Pixels, ScrollEvent, SharedString, Styled, Window, div, prelude::*, rgba,
+    InspectorElementId, IntoElement, LayoutId, ModifiersChangedEvent, MouseButton, ParentElement,
+    Pixels, ScrollEvent, SharedString, Styled, Window, div, prelude::*, rgba,
 };
 
 use crate::msg::{Emit, Msg};
