@@ -152,6 +152,7 @@ function SyncOn({ info, onReload }: { info: FolderInfo | null; onReload: () => P
   const pending = useSync((s) => s.pending);
   const error = useSync((s) => s.error);
   const types = useSync((s) => s.types);
+  const passwordsNeedConsent = useSync((s) => s.passwordsNeedConsent);
   const links = useSync((s) => s.profiles);
   const devices = useSync((s) => s.devices);
   const remoteProfiles = useSync((s) => s.remoteProfiles);
@@ -252,7 +253,12 @@ function SyncOn({ info, onReload }: { info: FolderInfo | null; onReload: () => P
           anchor="general.whatSyncs"
           description={null}
           items={[
-            ...DATA_TYPES.map((t) => ({ key: t.id, label: t.title, value: types[t.id], onChange: (on: boolean) => setTypeSynced(t.id, on) })),
+            ...DATA_TYPES.map((t) => ({
+              key: t.id,
+              label: t.title,
+              value: t.id === "passwords" ? types.passwords && !passwordsNeedConsent : types[t.id],
+              onChange: (on: boolean) => void setTypeSynced(t.id, on),
+            })),
             {
               key: "allOpenTabs",
               label: "All open tabs, not just pinned ones",

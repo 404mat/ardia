@@ -1,4 +1,4 @@
-import type { FolderInfo, PhraseResult, SealedLogin, SyncCore, SyncOpenFailure } from "../native.ts";
+import type { FolderInfo, PasswordWrite, PhraseResult, SealedLogin, SyncCore, SyncOpenFailure } from "../native.ts";
 import type { Listing } from "../scopeState.ts";
 import type { ResolvedSharedFolder, SharedFolderIdentity, SharedListing, SharedLocation } from "../sharedFolders.ts";
 
@@ -30,8 +30,12 @@ export type SyncNative = {
   shareRecoveryKit(): Promise<boolean | null>;
   copyRecoveryPhrase(): Promise<boolean | null>;
   revealFolder(path: string): Promise<void>;
-  readPasswords(engineProfile: string): Promise<SealedLogin[] | null>;
-  savePassword(engineProfile: string, origin: string, username: string, sealed: string, replaced: string): Promise<boolean>;
+  passwordSyncConsent(engineProfile: string, scope: string): Promise<boolean>;
+  grantPasswordSync(engineProfile: string, scope: string): Promise<boolean>;
+  revokePasswordSync(engineProfile: string, scope: string): Promise<void>;
+  readPasswords(engineProfile: string, scope: string): Promise<SealedLogin[] | null>;
+  savePassword(engineProfile: string, scope: string, origin: string, username: string, sealed: string, replaced: string, created: number): Promise<PasswordWrite>;
+  deletePassword(engineProfile: string, scope: string, origin: string, username: string, replaced: string, created: number): Promise<PasswordWrite>;
   takeFileCounts?(): { placeholders: number; busy: number; hydrated: number };
 };
 

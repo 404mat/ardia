@@ -73,11 +73,14 @@ class Reply {
 class Call {
  public:
   Call(Profile* profile, std::map<std::string, std::string> strings, std::optional<std::string> password,
-       Outcome* outcome, std::optional<std::string> expected = std::nullopt)
+       Outcome* outcome, std::optional<std::string> expected = std::nullopt, double created = 0,
+       bool malformed_secret = false)
       : profile_(profile),
         strings_(std::move(strings)),
         password_(std::move(password)),
         expected_(std::move(expected)),
+        created_(created),
+        malformed_secret_(malformed_secret),
         reply_(outcome) {}
   Profile* profile() const { return profile_; }
   std::string String(std::string_view key) const {
@@ -85,11 +88,13 @@ class Call {
     return found == strings_.end() ? std::string() : found->second;
   }
   std::optional<Secret> SecretAt(std::string_view key) const {
-    if (key == "expected") {
-      return expected_ ? Secret(*expected_) : Secret();
+    if (malformed_secret_) {
+      return std::nullopt;
     }
-    return key == "password" && password_ ? std::optional<Secret>(Secret(*password_)) : std::nullopt;
+    const std::optional<std::string>& value = key == "expected" ? expected_ : password_;
+    return value ? Secret(*value) : Secret();
   }
+  double Double(std::string_view key, double fallback = 0) const { return key == "created" ? created_ : fallback; }
   Reply TakeReply() { return std::move(reply_); }
 
  private:
@@ -97,6 +102,8 @@ class Call {
   std::map<std::string, std::string> strings_;
   std::optional<std::string> password_;
   std::optional<std::string> expected_;
+  double created_;
+  bool malformed_secret_;
   Reply reply_;
 };
 class ProfileState : public ProfileStateBase {

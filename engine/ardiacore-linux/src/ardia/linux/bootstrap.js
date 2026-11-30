@@ -31,6 +31,7 @@
     ["ArdiaSync.deleteChain", 120000],
     ["ArdiaSync.enterPhrase", 180000],
     ["ArdiaSync.forget", 180000],
+    ["ArdiaSync.grantPasswordSync", 180000],
     ["ArdiaSync.qrCode", 180000],
     ["ArdiaSync.read", 120000],
     ["ArdiaSync.recoveryWords", 180000],

@@ -1,6 +1,6 @@
 import type { ArdiaHost } from "./host";
 import { callHost, hostProfile, invokeHost } from "./host.ts";
-import { releaseHeldLogin, releaseHeldLoginIfGone } from "./hostSync.ts";
+import { releaseHeldLogin, releaseHeldLoginIfGone, type ListedLogin } from "./hostSync.ts";
 
 export const CREDENTIAL_CAPABILITIES = [
   "ArdiaPasswords.status",
@@ -71,6 +71,10 @@ function shape(name: string, reply: string): string {
   return JSON.stringify({ [key]: dated(parsed[key]) });
 }
 
+async function listedLogins(host: ArdiaHost, profile: string): Promise<ListedLogin[]> {
+  return (JSON.parse(shape("passwords.list", await callHost("passwords.list", profile, "{}", host))) as { passwords: ListedLogin[] }).passwords;
+}
+
 async function domainCall(host: ArdiaHost, domain: "passwords" | "autofill", verb: string, profile: string, args: unknown): Promise<string> {
   const name = `${domain}.${verb}`;
   const input = argsOf(args);
@@ -102,7 +106,7 @@ async function domainCall(host: ArdiaHost, domain: "passwords" | "autofill", ver
     try {
       reply = shape(name, await callHost(name, profile, typeof args === "string" ? args : "{}", host));
     } catch (error) {
-      if (await releaseHeldLoginIfGone(host, profile, input.origin, input.username)) return JSON.stringify({ ok: true });
+      if (await releaseHeldLoginIfGone(() => listedLogins(host, profile), profile, input.origin, input.username)) return JSON.stringify({ ok: true });
       throw error;
     }
     await releaseHeldLogin(profile, input.origin, input.username);

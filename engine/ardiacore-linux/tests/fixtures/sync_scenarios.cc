@@ -245,47 +245,102 @@ JsonValue S(std::string text) {
   return JsonValue::String(std::move(text));
 }
 
+const PasswordScope kBinding{"default", "p:scope"};
+
+JsonValue Created(double ms) {
+  return JsonValue::Number(ms);
+}
+
+Outcome Seal(SyncCore& core, LoginRead read) {
+  const std::optional<uint64_t> ticket = core.PasswordTicket(kBinding);
+  return core.SealLogins(std::move(read), kBinding, ticket.value_or(0));
+}
+
+void PasswordConsent(SyncCore& core, const std::string& consent_keys, const std::string& account) {
+  const PasswordScope other_profile{"work", "p:scope"};
+  const PasswordScope other_scope{"default", "p:other"};
+  CHECK(!core.PasswordTicket(kBinding));
+  LoginRead before{true, {}};
+  before.logins.emplace_back("https://bank.example", "alice", Fixture("synced"), 0);
+  CHECK(Seal(core, std::move(before)).value.type == JsonValue::Type::kNull);
+  CHECK(!core.GrantPasswordSync({"", "p:scope"}));
+  CHECK(!core.GrantPasswordSync({"default", ""}));
+  CHECK(!core.GrantPasswordSync({std::string("de\0fault", 8), "p:scope"}));
+  CHECK(core.GrantPasswordSync(kBinding));
+  CHECK(core.GrantPasswordSync(other_scope));
+  const std::optional<uint64_t> ticket = core.PasswordTicket(kBinding);
+  CHECK(ticket && core.HoldsPasswordTicket(kBinding, *ticket));
+  CHECK(!core.PasswordTicket(other_profile));
+  std::unique_ptr<KeyStore> stored = MakeFileKeyStore(consent_keys, PasswordConsentSchema());
+  Bytes persisted;
+  CHECK(stored->Load(account, &persisted) == KeyStatus::kOk && !persisted.empty());
+  core.RevokePasswordSync(other_scope);
+  CHECK(!core.HoldsPasswordTicket(kBinding, *ticket));
+  CHECK(!core.PasswordTicket(other_scope));
+  CHECK(core.PasswordTicket(kBinding));
+  LoginRead revoked{true, {}};
+  revoked.logins.emplace_back("https://bank.example", "alice", Fixture("synced"), 0);
+  CHECK(core.SealLogins(std::move(revoked), kBinding, *ticket).value.type == JsonValue::Type::kNull);
+  CHECK(core.HoldsPasswordTicket(kBinding, *core.PasswordTicket(kBinding)));
+}
+
 void PasswordSaves(SyncCore& core) {
   const std::string origin = "https://bank.example";
   const std::string user = "alice";
   LoginRead read{true, {}};
   read.logins.emplace_back(origin, user, Fixture("synced"), 0);
   read.logins.emplace_back(origin, "bob", Fixture("saved"), 0);
-  auto sealed = core.SealLogins(std::move(read));
+  auto sealed = Seal(core, std::move(read));
   CHECK(sealed.ok && sealed.value.items.size() == 2);
   if (!sealed.ok || sealed.value.items.size() != 2) return;
   const std::string incoming = sealed.value.items[0].Find("sealed")->text;
   const std::string other = sealed.value.items[1].Find("sealed")->text;
   LoginRead saved{true, {}};
   saved.logins.emplace_back(origin, user, Fixture("saved"), 0);
-  auto saved_sealed = core.SealLogins(std::move(saved));
+  auto saved_sealed = Seal(core, std::move(saved));
   CHECK(saved_sealed.ok && saved_sealed.value.items.size() == 1);
   if (!saved_sealed.ok || saved_sealed.value.items.size() != 1) return;
   const std::string replaced = saved_sealed.value.items[0].Find("sealed")->text;
 
-  const auto parse = [&](JsonValue replacing) {
-    return ParsePasswordSave({S("default"), S(origin), S(user), S(incoming), std::move(replacing)});
+  const auto parse = [&](JsonValue replacing, JsonValue created = Created(1700000000123.5)) {
+    return ParsePasswordSave({S("default"), S("p:scope"), S(origin), S(user), S(incoming), std::move(replacing),
+                              std::move(created)});
   };
-  auto adding = parse(JsonValue::Null());
-  CHECK(adding && !adding->replaced);
-  auto legacy_add = parse(JsonValue::Bool(false));
-  CHECK(legacy_add && !legacy_add->replaced);
-  auto empty_add = parse(S(""));
-  CHECK(empty_add && !empty_add->replaced);
-  CHECK(!parse(JsonValue::Bool(true)));
+  auto adding = parse(S(""));
+  CHECK(adding && !adding->replaced && adding->op == PasswordOp::kSave && adding->created_ms == 1700000000123.5);
+  CHECK(!parse(JsonValue::Null()));
+  CHECK(!parse(JsonValue::Bool(false)));
   CHECK(!parse(S(std::string(kMaxSealedPasswordBytes + 1, 'A'))));
   CHECK(!parse(JsonValue::Number(1)));
+  CHECK(!parse(S(""), Created(-1)));
+  CHECK(!parse(S(""), Created(2e15)));
+  CHECK(!parse(S(""), S("0")));
+  CHECK(!ParsePasswordSave({S("default"), S(""), S(origin), S(user), S(incoming), S(""), Created(0)}));
+  CHECK(!ParsePasswordSave({S("default"), S("p:scope"), S(origin), S(user), S(""), S(""), Created(0)}));
 
   auto replacing = parse(S(replaced));
   CHECK(replacing && replacing->replaced == replaced);
   if (!replacing) return;
   auto opened = core.OpenLogin(*replacing);
-  CHECK(opened && opened->login.password == Fixture("synced") && opened->replaced &&
+  CHECK(opened && opened->login && opened->login->password == Fixture("synced") && opened->replaced &&
         opened->replaced->password == Fixture("saved") && opened->replaced->realm == origin &&
-        opened->replaced->username == user);
+        opened->replaced->username == user && opened->created_ms == 1700000000123.5);
 
   auto opened_add = core.OpenLogin(*adding);
-  CHECK(opened_add && opened_add->login.password == Fixture("synced") && !opened_add->replaced);
+  CHECK(opened_add && opened_add->login && opened_add->login->password == Fixture("synced") && !opened_add->replaced);
+
+  auto deleting = ParsePasswordDelete({S("default"), S("p:scope"), S(origin), S(user), S(replaced), Created(5)});
+  CHECK(deleting && deleting->op == PasswordOp::kDelete && deleting->sealed.empty());
+  if (deleting) {
+    auto opened_delete = core.OpenLogin(*deleting);
+    CHECK(opened_delete && !opened_delete->login && opened_delete->replaced &&
+          opened_delete->replaced->password == Fixture("saved"));
+  }
+  CHECK(!ParsePasswordDelete({S("default"), S("p:scope"), S(origin), S(user), S(""), Created(5)}));
+  CHECK(!ParsePasswordDelete({S("default"), S("p:scope"), S(origin), S(user), S(replaced)}));
+
+  auto unconsented = ParsePasswordSave({S("work"), S("p:scope"), S(origin), S(user), S(incoming), S(""), Created(0)});
+  CHECK(unconsented && !core.OpenLogin(*unconsented));
 
   auto wrong_login = parse(S(other));
   CHECK(wrong_login && !core.OpenLogin(*wrong_login));
@@ -297,42 +352,44 @@ void PasswordSaves(SyncCore& core) {
 
 void NewestCopyIsSynced(SyncCore& core) {
   const std::string origin = "https://shop.example";
+  const auto save_of = [&](const Outcome& sealed) {
+    return ParsePasswordSave({S("default"), S("p:scope"), S(origin), S("ann"),
+                              S(sealed.value.items[0].Find("sealed")->text), S(""), Created(0)});
+  };
   for (const bool newest_first : {false, true}) {
     LoginRead read{true, {}};
     read.logins.emplace_back(origin, "ann", Fixture(newest_first ? "edited" : "older"), 0);
     read.logins.back().modified_ms = newest_first ? 20 : 10;
     read.logins.emplace_back(origin, "ann", Fixture(newest_first ? "older" : "edited"), 0);
     read.logins.back().modified_ms = newest_first ? 10 : 20;
-    auto sealed = core.SealLogins(std::move(read));
+    auto sealed = Seal(core, std::move(read));
     CHECK(sealed.ok && sealed.value.items.size() == 1);
     if (!sealed.ok || sealed.value.items.size() != 1) continue;
-    auto save = ParsePasswordSave({S("default"), S(origin), S("ann"), S(sealed.value.items[0].Find("sealed")->text),
-                                   JsonValue::Null()});
+    auto save = save_of(sealed);
     CHECK(save);
     if (!save) continue;
     auto opened = core.OpenLogin(*save);
-    CHECK(opened && opened->login.password == Fixture("edited"));
+    CHECK(opened && opened->login && opened->login->password == Fixture("edited"));
   }
   LoginRead tied{true, {}};
   tied.logins.emplace_back(origin, "ann", Fixture("profile"), 0);
   tied.logins.back().modified_ms = 30;
   tied.logins.emplace_back(origin, "ann", Fixture("account"), 0);
   tied.logins.back().modified_ms = 30;
-  auto sealed = core.SealLogins(std::move(tied));
+  auto sealed = Seal(core, std::move(tied));
   CHECK(sealed.ok && sealed.value.items.size() == 1);
   if (!sealed.ok || sealed.value.items.size() != 1) return;
-  auto save = ParsePasswordSave({S("default"), S(origin), S("ann"), S(sealed.value.items[0].Find("sealed")->text),
-                                 JsonValue::Null()});
+  auto save = save_of(sealed);
   CHECK(save);
   if (!save) return;
   auto opened = core.OpenLogin(*save);
-  CHECK(opened && opened->login.password == Fixture("profile"));
+  CHECK(opened && opened->login && opened->login->password == Fixture("profile"));
   LoginRead oversized{true, {}};
   oversized.logins.emplace_back(origin, "ann", Fixture("older"), 0);
   oversized.logins.back().modified_ms = 10;
   oversized.logins.emplace_back(origin, "ann", std::string(kMaxLoginPasswordBytes + 1, 'p'), 0);
   oversized.logins.back().modified_ms = 20;
-  auto held = core.SealLogins(std::move(oversized));
+  auto held = core.SealLogins(std::move(oversized), kBinding, *core.PasswordTicket(kBinding));
   CHECK(held.ok && held.value.items.size() == 1);
   if (!held.ok || held.value.items.size() != 1) return;
   CHECK(held.value.items[0].Find("passwordless") && held.value.items[0].Find("passwordless")->flag);
@@ -341,7 +398,8 @@ void NewestCopyIsSynced(SyncCore& core) {
 
 void Core(const std::string& scratch) {
   const std::string folder = scratch + "/core-folder";
-  SyncCore core(MakeFileKeyStore(scratch + "/core-keys"), {folder, "Test Device"});
+  SyncCore core(MakeFileKeyStore(scratch + "/core-keys"), {folder, "Test Device"},
+                MakeFileKeyStore(scratch + "/core-consent", PasswordConsentSchema()));
   const auto now = NowSeconds();
   auto info = core.Dispatch("ArdiaSync.folderInfo", {JsonValue::Null()}, now);
   CHECK(info.ok && info.value.Find("path")->text == folder && info.value.Find("defaultPath")->text == folder);
@@ -354,9 +412,11 @@ void Core(const std::string& scratch) {
   CHECK(core.Dispatch("ArdiaSync.openLocal", {S("AAAA")}, now).value.type == JsonValue::Type::kNull);
   CHECK(core.Dispatch("ArdiaSync.recoveryWords", {}, now).code == "locked");
   CHECK(core.Dispatch("ArdiaSync.createPhrase", {S("../bad")}, now).code == "ERR_SYNC_ARGUMENT");
-  CHECK(core.Dispatch("ArdiaSync.readPasswords", {S("default")}, now).code == "ERR_UNKNOWN_CALL");
-  CHECK(core.Dispatch("ArdiaSync.savePassword", {S("default"), S("https://a.example"), S("u"), S("s"), JsonValue::Bool(false)}, now).code ==
-        "ERR_UNKNOWN_CALL");
+  for (const char* method : {"ArdiaSync.readPasswords", "ArdiaSync.savePassword", "ArdiaSync.deletePassword",
+                             "ArdiaSync.passwordSyncConsent", "ArdiaSync.grantPasswordSync",
+                             "ArdiaSync.revokePasswordSync"}) {
+    CHECK(core.Dispatch(method, {S("default"), S("p:scope")}, now).code == "ERR_UNKNOWN_CALL");
+  }
   CHECK(core.Dispatch("ArdiaSync.status", {}, now).value.Find("passwords")->flag);
   CHECK(core.Dispatch("ArdiaSync.core", {}, now).value.text == "rust");
   CHECK(core.Dispatch("ArdiaSync.nope", {}, now).code == "ERR_UNKNOWN_CALL");
@@ -373,6 +433,7 @@ void Core(const std::string& scratch) {
   CHECK(read.ok && read.value.Find("files")->items.size() == 1);
   CHECK(read.value.Find("files")->items[0].Find("payload")->text == "{\"v\":1,\"kind\":\"log\"}");
   CHECK(!core.Dispatch("ArdiaSync.read", {S(folder), S("app"), S("not a list")}, now).ok);
+  PasswordConsent(core, scratch + "/core-consent", device);
   PasswordSaves(core);
   NewestCopyIsSynced(core);
   auto words = core.Dispatch("ArdiaSync.recoveryWords", {}, now);
@@ -473,6 +534,10 @@ void Core(const std::string& scratch) {
   const auto generation = core.generation();
   CHECK(core.Dispatch("ArdiaSync.forget", {S(device)}, now).ok);
   CHECK(!core.unlocked() && core.forgotten_since(generation));
+  CHECK(!core.PasswordTicket(kBinding));
+  Bytes forgotten_consent;
+  CHECK(MakeFileKeyStore(scratch + "/core-consent", PasswordConsentSchema())->Load(device, &forgotten_consent) ==
+        KeyStatus::kNotFound);
   CHECK(core.Dispatch("ArdiaSync.recoveryWords", {}, now).code == "locked");
   CHECK(!core.Dispatch("ArdiaSync.unlock", {S(device)}, now).value.flag);
 }

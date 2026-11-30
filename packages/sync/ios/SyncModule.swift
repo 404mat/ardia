@@ -6,6 +6,8 @@ import LocalAuthentication
 public class SyncModule: Module, SyncNative {
   private let state = KeyState()
   private let owner = DeviceOwnerCheck()
+  private let consentOwner = DeviceOwnerCheck()
+  private let consent = PasswordSyncConsent(store: SyncModule.keyStore)
   private static let work = DispatchQueue(label: "ardia.sync", qos: .utility)
 
   static var queue: DispatchQueue { work }
@@ -49,6 +51,7 @@ public class SyncModule: Module, SyncNative {
     let entropy = RecoveryPhrase.generateEntropy()
     guard Self.keyStore.save(entropy, account: account) else { return false }
     self.state.set(entropy)
+    self.consent.cancelQueued()
     return true
   }
 
@@ -69,12 +72,14 @@ public class SyncModule: Module, SyncNative {
     }
     guard Self.keyStore.save(entropy, account: account) else { return ["error": "keychain"] }
     self.state.set(entropy)
+    self.consent.cancelQueued()
     return ["ok": true]
   }
 
   func unlock(_ account: String) -> Bool {
     guard let entropy = Self.keyStore.load(account: account), entropy.count == 32 else { return false }
     self.state.set(entropy)
+    self.consent.cancelQueued()
     return true
   }
 
@@ -82,6 +87,8 @@ public class SyncModule: Module, SyncNative {
     Self.keyStore.delete(account: account)
     self.state.set(nil)
     self.owner.revoke()
+    self.consentOwner.revoke()
+    self.consent.revokeAll()
   }
 
   func chainStatus(_ folder: String) throws -> String {
@@ -217,36 +224,69 @@ public class SyncModule: Module, SyncNative {
 
   static func revealFolder(_ path: String) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path, isDirectory: true)]) }
 
-  func readPasswords(_ engineProfile: String, _ promise: Promise) {
+  func passwordSyncConsent(_ engineProfile: String, _ scope: String) -> Bool {
+    guard let keys = state.keys else { return false }
+    return consent.ticket(chain: keys.chainTag, profile: engineProfile, scope: scope) != nil
+  }
+
+  func grantPasswordSync(_ engineProfile: String, _ scope: String, _ promise: Promise) {
+    guard let keys = state.keys, let binding = PasswordSyncConsent.binding(chain: keys.chainTag, profile: engineProfile, scope: scope) else {
+      return promise.resolve(false)
+    }
+    if consent.ticket(binding) != nil { return promise.resolve(true) }
+    consentOwner.confirm(reason: "sync your saved passwords") { granted in
+      Self.work.async {
+        guard granted, self.state.keys?.chainTag == keys.chainTag else { return promise.resolve(false) }
+        promise.resolve(self.consent.grant(binding))
+      }
+    }
+  }
+
+  func revokePasswordSync(_ engineProfile: String, _ scope: String) {
+    consent.revoke(profile: engineProfile, scope: scope)
+  }
+
+  func readPasswords(_ engineProfile: String, _ scope: String, _ promise: Promise) {
+    guard let ticket = consentTicket(engineProfile, scope) else {
+      NSLog("[sync] reading passwords: password sync isn't allowed for this profile here; not reading them")
+      return promise.resolve(nil)
+    }
     DispatchQueue.main.async {
+      guard self.consent.holds(ticket) else { return promise.resolve(nil) }
       ArdiaEngineBridge.callForSecretReply("ac_passwords_logins", profile: engineProfile, timeout: Self.loginsTimeout) { reply in
+        guard self.consent.holds(ticket) else {
+          NSLog("[sync] reading passwords: password sync was turned off meanwhile; dropping the read")
+          return promise.resolve(nil)
+        }
         promise.resolve(self.sealedLogins(reply))
       }
     }
   }
 
-  func savePassword(_ engineProfile: String, _ origin: String, _ username: String, _ sealed: String, _ replaced: String, _ promise: Promise) {
-    guard let keys = self.state.keys, let password = try? keys.openPassword(sealed, origin: origin, username: username) else {
+  func savePassword(_ engineProfile: String, _ scope: String, _ origin: String, _ username: String, _ sealed: String, _ replaced: String, _ created: Double, _ promise: Promise) {
+    guard let ticket = consentTicket(engineProfile, scope) else { return promise.resolve(Self.refused("saving")) }
+    guard let keys = state.keys, let password = try? keys.openPassword(sealed, origin: origin, username: username) else {
       NSLog("[sync] a synced password didn't open for its login; not saving it")
-      return promise.resolve(false)
+      return promise.resolve(SyncedPasswordWrite.failed)
     }
-    let save = {
-      ArdiaServices.savePassword(profile: engineProfile, origin: origin, username: username, password: password) { _, error in
-        if let error { NSLog("[sync] saving a synced password: \(error)") }
-        promise.resolve(error == nil)
+    var expected: String?
+    if !replaced.isEmpty {
+      guard let opened = try? keys.openPassword(replaced, origin: origin, username: username) else {
+        NSLog("[sync] the saved password a synced change replaces didn't open for its login; not saving it")
+        return promise.resolve(SyncedPasswordWrite.failed)
       }
+      expected = opened
     }
-    if replaced.isEmpty { return DispatchQueue.main.async(execute: save) }
-    guard let expected = try? keys.openPassword(replaced, origin: origin, username: username) else {
-      NSLog("[sync] the saved password a synced change replaces didn't open for its login; not saving it")
-      return promise.resolve(false)
+    write(ticket, engineProfile, op: expected == nil ? "insert" : "update", origin, username, password: password, expected: expected, created: created, promise)
+  }
+
+  func deletePassword(_ engineProfile: String, _ scope: String, _ origin: String, _ username: String, _ replaced: String, _ created: Double, _ promise: Promise) {
+    guard let ticket = consentTicket(engineProfile, scope) else { return promise.resolve(Self.refused("deleting")) }
+    guard let keys = state.keys, !replaced.isEmpty, let expected = try? keys.openPassword(replaced, origin: origin, username: username) else {
+      NSLog("[sync] the saved password a synced deletion names didn't open for its login; not deleting it")
+      return promise.resolve(SyncedPasswordWrite.failed)
     }
-    DispatchQueue.main.async {
-      ArdiaServices.replacePassword(profile: engineProfile, origin: origin, username: username, password: password, expected: expected) { _, error in
-        if let error { NSLog("[sync] replacing a saved password: \(error)") }
-        promise.resolve(error == nil)
-      }
-    }
+    write(ticket, engineProfile, op: "delete", origin, username, password: nil, expected: expected, created: created, promise)
   }
 
   public func definition() -> ModuleDefinition {
@@ -311,9 +351,17 @@ public class SyncModule: Module, SyncNative {
 
     Self.revealFolderFunction
 
+    passwordSyncConsentFunction
+
+    grantPasswordSyncFunction
+
+    revokePasswordSyncFunction
+
     readPasswordsFunction
 
     savePasswordFunction
+
+    deletePasswordFunction
   }
 
   private func disclose<T>(_ promise: Promise, on queue: DispatchQueue, _ reveal: @escaping () throws -> T?) {
@@ -326,6 +374,27 @@ public class SyncModule: Module, SyncNative {
         } catch {
           promise.reject(error)
         }
+      }
+    }
+  }
+
+  private func consentTicket(_ engineProfile: String, _ scope: String) -> PasswordSyncConsent.Ticket? {
+    guard let keys = state.keys else { return nil }
+    return consent.ticket(chain: keys.chainTag, profile: engineProfile, scope: scope)
+  }
+
+  private static func refused(_ doing: String) -> String {
+    NSLog("[sync] %@ a synced password: password sync isn't allowed for this profile here", doing)
+    return SyncedPasswordWrite.failed
+  }
+
+  private func write(_ ticket: PasswordSyncConsent.Ticket, _ engineProfile: String, op: String, _ origin: String, _ username: String,
+                     password: String?, expected: String?, created: Double, _ promise: Promise) {
+    DispatchQueue.main.async {
+      guard self.consent.holds(ticket) else { return promise.resolve(Self.refused("writing")) }
+      ArdiaServices.writeSyncedPassword(profile: engineProfile, op: op, origin: origin, username: username, password: password,
+                                        expected: expected, created: created) { _, error in
+        promise.resolve(SyncedPasswordWrite.of(error))
       }
     }
   }
@@ -501,99 +570,5 @@ private final class DeviceOwnerCheck {
     context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { granted, _ in
       withExtendedLifetime(context) { done(granted) }
     }
-  }
-}
-
-private enum LegacyPasswords {
-  private static let prefix = "pw:"
-  private static let marker = Data("\"pw:".utf8)
-
-  static func hide(_ json: Data, keys: SyncKeys) -> String? {
-    guard json.range(of: marker) != nil else { return String(decoding: json, as: UTF8.self) }
-    do {
-      return String(decoding: try rewrite(json, keys: keys, hiding: true), as: UTF8.self)
-    } catch {
-      let problem = error as NSError
-      NSLog("[sync] a sync document with legacy passwords couldn't be sealed (%@ %ld); not reading it", problem.domain, problem.code)
-      return nil
-    }
-  }
-
-  static func restore(_ json: Data, keys: SyncKeys) throws -> Data {
-    guard json.range(of: marker) != nil else { return json }
-    return try rewrite(json, keys: keys, hiding: false)
-  }
-
-  private static func rewrite(_ json: Data, keys: SyncKeys, hiding: Bool) throws -> Data {
-    let tree: Any
-    do {
-      tree = try JSONSerialization.jsonObject(with: json, options: [.fragmentsAllowed])
-    } catch {
-      tree = try JSONSerialization.jsonObject(with: withoutLoneSurrogates(json), options: [.fragmentsAllowed])
-    }
-    return try JSONSerialization.data(withJSONObject: try walk(tree, keys: keys, hiding: hiding), options: [.fragmentsAllowed, .withoutEscapingSlashes])
-  }
-
-  private static func withoutLoneSurrogates(_ json: Data) -> Data {
-    let bytes = [UInt8](json)
-    var out = [UInt8]()
-    out.reserveCapacity(bytes.count)
-    func unit(_ i: Int) -> Int? {
-      guard i + 5 < bytes.count, bytes[i] == 0x5C, bytes[i + 1] == 0x75 else { return nil }
-      return Int(String(decoding: bytes[(i + 2)...(i + 5)], as: UTF8.self), radix: 16)
-    }
-    var i = 0
-    while i < bytes.count {
-      guard bytes[i] == 0x5C, i + 1 < bytes.count else {
-        out.append(bytes[i])
-        i += 1
-        continue
-      }
-      if let value = unit(i), (0xD800...0xDFFF).contains(value) {
-        if value <= 0xDBFF, let next = unit(i + 6), (0xDC00...0xDFFF).contains(next) {
-          out.append(contentsOf: bytes[i..<(i + 12)])
-          i += 12
-        } else {
-          out.append(contentsOf: Array(#"\ufffd"#.utf8))
-          i += 6
-        }
-      } else {
-        out.append(contentsOf: bytes[i...(i + 1)])
-        i += 2
-      }
-    }
-    return Data(out)
-  }
-
-  private static func walk(_ node: Any, keys: SyncKeys, hiding: Bool) throws -> Any {
-    if let list = node as? [Any] { return try list.map { try walk($0, keys: keys, hiding: hiding) } }
-    guard var object = node as? [String: Any] else { return node }
-    if let key = object["k"] as? String, key.hasPrefix(prefix), let value = object["v"] {
-      object["v"] = try password(value, keys: keys, hiding: hiding)
-      return object
-    }
-    for (key, value) in object {
-      if !key.hasPrefix(prefix) {
-        object[key] = try walk(value, keys: keys, hiding: hiding)
-      } else if value is String {
-        object[key] = nil
-      } else if var record = value as? [String: Any], let inner = record["v"] {
-        record["v"] = try password(inner, keys: keys, hiding: hiding)
-        object[key] = record
-      }
-    }
-    return object
-  }
-
-  private static func password(_ value: Any, keys: SyncKeys, hiding: Bool) throws -> Any {
-    guard var login = value as? [String: Any], let origin = login["o"] as? String, let username = login["u"] as? String else { return value }
-    if hiding, let plain = login["p"] as? String {
-      login["p"] = nil
-      login["s"] = try keys.sealPassword(plain, origin: origin, username: username)
-    } else if !hiding, let sealed = login["s"] as? String {
-      login["s"] = nil
-      login["p"] = try keys.openPassword(sealed, origin: origin, username: username)
-    }
-    return login
   }
 }

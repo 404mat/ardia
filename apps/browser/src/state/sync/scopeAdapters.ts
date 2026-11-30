@@ -23,7 +23,7 @@ const fromSession = (adapter: Adapter): Adapter => ({ ...adapter, sessionBacked:
 
 export const deviceName = () => SyncNative?.deviceName() ?? `This ${PLATFORM_TERMS.computerTitle}`;
 
-const passwordAdapters = new Map<string, (forced: boolean) => Adapter>();
+const passwordAdapters = new Map<string, (forced: boolean, scope?: string) => Adapter>();
 const extensionAdapters = new Map<string, ExtensionsAdapter>();
 
 export function watchSyncedExtensions(doc: SyncDoc) {
@@ -115,7 +115,7 @@ export function profileAdapters(doc: SyncDoc, profileId: string, retiring: boole
     ...(synced("history") ? [inTodaysNames(historyAdapter(profileId))] : []),
     inTodaysNames(deviceTabsAdapter(profileId, id, deviceName, !synced("tabs"))),
     sentTabsAdapter(id, () => sendLedger(doc, profileScope(doc.profiles[profileId]!.syncId)), (arrived) => deliverSentTabs(doc, profileId, arrived)),
-    ...(synced("passwords") ? [passwords(forcePasswords)] : []),
+    ...(synced("passwords") ? [passwords(forcePasswords, scope)] : []),
     ...(synced("extensions") ? [extensionsOf(profileId)] : []),
   ];
 }

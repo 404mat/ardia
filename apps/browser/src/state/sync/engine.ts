@@ -7,7 +7,7 @@ import { historyExpired } from "./historyAdapter";
 import { settleRetiredDefaultsWithoutSync, settleSettingsFromSavedSync } from "./settingsAdapter";
 import { appAdapters, extensionsOf, forgetScopeAdapters, profileAdapters, typeSynced, watchSyncedExtensions } from "./scopeAdapters";
 import { APP_SCOPE, emptyDoc, emptyUi, typeSyncedFor, type SendTarget, type SyncDoc, type SyncUi } from "./syncDoc";
-import { syncDocEdits } from "./syncDocEdits";
+import { consentedSyncEdits } from "./passwordConsent";
 import { syncFiles } from "./syncFiles";
 import { settleThemeAdoption, themeChosenHere } from "./syncThemes";
 import { editClock, startEditClock } from "./editClock";
@@ -165,7 +165,7 @@ async function cycleOnce(native: NonNullable<typeof SyncNative>, folder: string,
     delete doc.reseedCycleOwed;
     doc.lastSyncedAt = Date.now();
     noteChainHealthy(doc, folder);
-    publishUi({ status: "updated", error: null, pending, dataMissing: false });
+    publishUi({ status: "updated", error: null, pending, dataMissing: false, passwordsNeedConsent: await passwordConsentMissing(native) });
   } catch (error) {
     const code = (error as { code?: unknown } | null)?.code;
     const lost = await folderLossAfter(native, folder, error, !doc.chainOutage);
@@ -350,7 +350,7 @@ async function retire(native: NonNullable<typeof SyncNative>, deleteIn: (string 
 
 const docChanged = () => void (save(), publishUi(), scheduleSync(0));
 
-export const { setTypeSynced, setProfileSynced, setOpenTabsSynced, addRemoteProfile, removeRemoteProfile, removeSyncedDevice } = syncDocEdits(() => doc, docChanged);
+export const { setTypeSynced, setProfileSynced, setOpenTabsSynced, addRemoteProfile, removeRemoteProfile, removeSyncedDevice, passwordConsentMissing } = consentedSyncEdits(() => doc, docChanged, publishUi, () => void (forcePasswordsNext = true));
 
 export const sendTargets = (profileId: string): SendTarget[] => (useSync.getState().status === "locked" ? [] : sendTargetsIn(doc, profileId));
 

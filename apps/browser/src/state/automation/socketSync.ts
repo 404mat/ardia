@@ -52,7 +52,7 @@ async function runNow(_params: Record<string, unknown>, call: SocketCall) {
 async function setType(params: Record<string, unknown>) {
   writable("choosing what syncs");
   const type = params.type as DataType;
-  setTypeSynced(type, params.on as boolean);
+  await setTypeSynced(type, params.on as boolean);
   expect(await settles(() => useSync.getState().types[type] === params.on), `${type} didn't turn ${params.on ? "on" : "off"}.`);
   return summary();
 }

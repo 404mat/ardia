@@ -64,8 +64,9 @@ constexpr int kMaxArgDepth = 3;
 constexpr size_t kMaxArgs = 8;
 constexpr char kLockedMessage[] = "Sync isn't set up on this device.";
 constexpr char16_t kDisclosurePurpose[] = u"show your sync recovery phrase";
+constexpr char16_t kConsentPurpose[] = u"sync your saved passwords";
 constexpr char kKeyDirectory[] = "Ardia Sync Keys";
-constexpr char kSkippedLogin[] = "skipped";
+constexpr char kScopeRequired[] = "A profile and a sync scope are required";
 
 struct UiState {
   sync::AuthorityLease lease;
@@ -111,8 +112,22 @@ sync::CoreOptions MakeOptions() {
   return options;
 }
 
+std::unique_ptr<sync::KeyStore> MakeConsentStore() {
+  const auto& command = *base::CommandLine::ForCurrentProcess();
+  base::FilePath user_data;
+  base::FilePath default_user_data;
+  base::PathService::Get(chrome::DIR_USER_DATA, &user_data);
+  chrome::GetDefaultUserDataDirectory(&default_user_data);
+  if (sync::UseFileKeyStore(ardiacore::BackgroundInstance(), command.HasSwitch(switches::kUserDataDir),
+                            ardia::desktop_paths::Text(user_data), ardia::desktop_paths::Text(default_user_data))) {
+    return sync::MakeFileKeyStore(ardia::desktop_paths::Text(user_data.AppendASCII(kKeyDirectory)),
+                                  sync::PasswordConsentSchema());
+  }
+  return sync::MakeSecretServiceKeyStore(sync::kSecretLibrary, sync::PasswordConsentSchema());
+}
+
 sync::SyncCore& Core() {
-  static sync::SyncCore* core = new sync::SyncCore(MakeKeyStore(), MakeOptions());
+  static sync::SyncCore* core = new sync::SyncCore(MakeKeyStore(), MakeOptions(), MakeConsentStore());
   return *core;
 }
 
@@ -370,37 +385,130 @@ void SaveKit(base::WeakPtr<LinuxShellWebView> shell, base::WeakPtr<Profile> prof
                std::move(split.second));
 }
 
-void ReadPasswords(const std::vector<sync::JsonValue>& args, Done done) {
-  auto profile = sync::ReadPasswordsProfile(args);
-  if (!profile) return Fail(std::move(done), "ERR_SYNC_ARGUMENT", "A profile is required");
-  LinuxCredentialsReadLogins(*profile, base::BindOnce(
-      [](Done done, sync::LoginRead read) {
-        Runner()->PostTaskAndReplyWithResult(
-            FROM_HERE, base::BindOnce([](sync::LoginRead read) { return Core().SealLogins(std::move(read)); },
-                                      std::move(read)),
-            base::BindOnce(&Reply, std::move(done)));
-      },
-      std::move(done)));
+std::string_view WriteName(LinuxSyncedSave saved) {
+  switch (saved) {
+    case LinuxSyncedSave::kSaved:
+      return "saved";
+    case LinuxSyncedSave::kConflict:
+      return "conflict";
+    case LinuxSyncedSave::kSkipped:
+      return "skipped";
+    case LinuxSyncedSave::kFailed:
+      return "failed";
+  }
+  return "failed";
 }
 
-void SavePassword(const std::vector<sync::JsonValue>& args, Done done) {
-  auto parsed = sync::ParsePasswordSave(args);
-  if (!parsed) return Fail(std::move(done), "ERR_SYNC_ARGUMENT", "A profile, login, sealed password and flag are required");
-  if (!parsed->holdable) return std::move(done).Run(true, base::Value(kSkippedLogin));
-  const std::string profile = parsed->profile;
+void PasswordSyncConsent(const std::vector<sync::JsonValue>& args, Done done) {
+  auto binding = sync::ParsePasswordScope(args);
+  if (!binding) return Fail(std::move(done), "ERR_SYNC_ARGUMENT", kScopeRequired);
+  Runner()->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce([](sync::PasswordScope binding) { return Core().PasswordTicket(binding).has_value(); },
+                     std::move(*binding)),
+      base::BindOnce([](Done done, bool allowed) { std::move(done).Run(true, base::Value(allowed)); },
+                     std::move(done)));
+}
+
+void GrantPasswordSync(base::WeakPtr<Profile> profile, const std::vector<sync::JsonValue>& args, Done done) {
+  auto binding = sync::ParsePasswordScope(args);
+  if (!binding) return Fail(std::move(done), "ERR_SYNC_ARGUMENT", kScopeRequired);
+  sync::PasswordScope checked = *binding;
+  Runner()->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce(
+          [](sync::PasswordScope binding) {
+            return std::make_pair(Core().unlocked(), Core().PasswordTicket(binding).has_value());
+          },
+          std::move(checked)),
+      base::BindOnce(
+          [](base::WeakPtr<Profile> profile, sync::PasswordScope binding, Done done, std::pair<bool, bool> state) {
+            if (!state.first) return std::move(done).Run(true, base::Value(false));
+            if (state.second) return std::move(done).Run(true, base::Value(true));
+            if (!profile || profile->IsOffTheRecord()) return std::move(done).Run(true, base::Value(false));
+            ardia::Reauth(profile.get(), device_reauth::DeviceAuthSource::kPasswordManager, kConsentPurpose,
+                          base::TimeDelta(), base::BindOnce(
+                              [](sync::PasswordScope binding, Done done, bool granted) {
+                                if (!granted) return std::move(done).Run(true, base::Value(false));
+                                Runner()->PostTaskAndReplyWithResult(
+                                    FROM_HERE,
+                                    base::BindOnce([](sync::PasswordScope binding) {
+                                      return Core().GrantPasswordSync(binding);
+                                    }, std::move(binding)),
+                                    base::BindOnce([](Done done, bool saved) {
+                                      std::move(done).Run(true, base::Value(saved));
+                                    }, std::move(done)));
+                              },
+                              std::move(binding), std::move(done)));
+          },
+          profile, std::move(*binding), std::move(done)));
+}
+
+void RevokePasswordSync(const std::vector<sync::JsonValue>& args, Done done) {
+  auto binding = sync::ParsePasswordScope(args);
+  if (!binding) return Fail(std::move(done), "ERR_SYNC_ARGUMENT", kScopeRequired);
+  Runner()->PostTaskAndReply(
+      FROM_HERE, base::BindOnce([](sync::PasswordScope binding) { Core().RevokePasswordSync(binding); },
+                                std::move(*binding)),
+      base::BindOnce([](Done done) { std::move(done).Run(true, base::Value()); }, std::move(done)));
+}
+
+void ReadPasswords(const std::vector<sync::JsonValue>& args, Done done) {
+  auto binding = sync::ParsePasswordScope(args);
+  if (!binding) return Fail(std::move(done), "ERR_SYNC_ARGUMENT", kScopeRequired);
+  sync::PasswordScope checked = *binding;
+  Runner()->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce([](sync::PasswordScope binding) { return Core().PasswordTicket(binding); }, std::move(checked)),
+      base::BindOnce(
+          [](sync::PasswordScope binding, Done done, std::optional<uint64_t> ticket) {
+            if (!ticket) return std::move(done).Run(true, base::Value());
+            const std::string profile = binding.profile;
+            LinuxCredentialsReadLogins(profile, base::BindOnce(
+                [](sync::PasswordScope binding, uint64_t ticket, Done done, sync::LoginRead read) {
+                  Runner()->PostTaskAndReplyWithResult(
+                      FROM_HERE,
+                      base::BindOnce(
+                          [](sync::LoginRead read, sync::PasswordScope binding, uint64_t ticket) {
+                            return Core().SealLogins(std::move(read), binding, ticket);
+                          },
+                          std::move(read), std::move(binding), ticket),
+                      base::BindOnce(&Reply, std::move(done)));
+                },
+                std::move(binding), *ticket, std::move(done)));
+          },
+          std::move(*binding), std::move(done)));
+}
+
+void WritePassword(std::optional<sync::PasswordSave> parsed, Done done) {
+  if (!parsed) {
+    return Fail(std::move(done), "ERR_SYNC_ARGUMENT", "A profile, scope, login, sealed password and creation time are required");
+  }
+  if (!parsed->holdable) return std::move(done).Run(true, base::Value(WriteName(LinuxSyncedSave::kSkipped)));
+  sync::PasswordScope binding = parsed->binding;
   Runner()->PostTaskAndReplyWithResult(
       FROM_HERE, base::BindOnce([](sync::PasswordSave save) { return Core().OpenLogin(save); }, std::move(*parsed)),
       base::BindOnce(
-          [](std::string profile, Done done, std::optional<sync::SyncedLogin> login) {
-            if (!login) return std::move(done).Run(true, base::Value(false));
-            LinuxCredentialsSaveLogin(profile, std::move(*login), base::BindOnce(
-                [](Done done, LinuxSyncedSave saved) {
-                  if (saved == LinuxSyncedSave::kSkipped) return std::move(done).Run(true, base::Value(kSkippedLogin));
-                  std::move(done).Run(true, base::Value(saved == LinuxSyncedSave::kSaved));
-                },
-                std::move(done)));
+          [](sync::PasswordScope binding, Done done, std::optional<sync::SyncedLogin> login) {
+            if (!login) return std::move(done).Run(true, base::Value(WriteName(LinuxSyncedSave::kFailed)));
+            const uint64_t ticket = login->ticket;
+            Runner()->PostTaskAndReplyWithResult(
+                FROM_HERE,
+                base::BindOnce([](sync::PasswordScope binding, uint64_t ticket) {
+                  return Core().HoldsPasswordTicket(binding, ticket);
+                }, binding, ticket),
+                base::BindOnce(
+                    [](std::string profile, Done done, sync::SyncedLogin login, bool holds) {
+                      if (!holds) return std::move(done).Run(true, base::Value(WriteName(LinuxSyncedSave::kFailed)));
+                      LinuxCredentialsWriteLogin(profile, std::move(login), base::BindOnce(
+                          [](Done done, LinuxSyncedSave saved) {
+                            std::move(done).Run(true, base::Value(WriteName(saved)));
+                          },
+                          std::move(done)));
+                    },
+                    binding.profile, std::move(done), std::move(*login)));
           },
-          profile, std::move(done)));
+          std::move(binding), std::move(done)));
 }
 
 void SyncStatus(base::WeakPtr<Profile> profile, Done done) {
@@ -413,9 +521,14 @@ void SyncStatus(base::WeakPtr<Profile> profile, Done done) {
       profile, std::move(done)));
 }
 
-void SyncPasswords(const std::string& method, const std::vector<sync::JsonValue>& args, Done done) {
+void SyncPasswords(const std::string& method, const std::vector<sync::JsonValue>& args, base::WeakPtr<Profile> profile,
+                   Done done) {
+  if (method == "ArdiaSync.passwordSyncConsent") return PasswordSyncConsent(args, std::move(done));
+  if (method == "ArdiaSync.grantPasswordSync") return GrantPasswordSync(profile, args, std::move(done));
+  if (method == "ArdiaSync.revokePasswordSync") return RevokePasswordSync(args, std::move(done));
   if (method == "ArdiaSync.readPasswords") return ReadPasswords(args, std::move(done));
-  SavePassword(args, std::move(done));
+  if (method == "ArdiaSync.deletePassword") return WritePassword(sync::ParsePasswordDelete(args), std::move(done));
+  WritePassword(sync::ParsePasswordSave(args), std::move(done));
 }
 
 bool RevokesDisclosure(std::string_view method) {
@@ -470,7 +583,7 @@ void LinuxSyncInvoke(const LinuxSyncCaller& caller, Profile* app_profile, LinuxS
     case sync::Route::kPasswords:
       if (!Ui().lease.Holds(caller.key, NowMs()))
         return Fail(std::move(done), "ERR_SYNC_NOT_AUTHORITY", "Another Ardia window is running sync");
-      SyncPasswords(method, args, std::move(done));
+      SyncPasswords(method, args, weak_profile, std::move(done));
       for (auto& arg : args) sync::WipeJson(arg);
       return;
     case sync::Route::kCore:

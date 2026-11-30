@@ -64,6 +64,12 @@ const sync = async (...names) => {
   for (const n of names) await ev(n, "return acSync.syncNow()");
 };
 
+const allowPasswords = async (name) => {
+  await sync(name);
+  await ev(name, 'return acSync.setTypeSynced("passwords", true)');
+  check(`${name} allows password sync for its profiles`, (await ev(name, "return acSync.useSync.getState().passwordsNeedConsent")) === false);
+};
+
 const EXT = "hkgfoiooedgoejojocmhlaklaeopbecg";
 const engine = (name, call, args = {}) =>
   ev(name, `return ac.engine.call(${JSON.stringify(call)}, ${JSON.stringify(args)}).catch((e) => ({ error: e.message }))`);
@@ -143,6 +149,7 @@ try {
   if (notStarted) throw notStarted.reason;
 
   check("A turns on sync", text(await ev("A", `return acSync.turnOnSync(${JSON.stringify(FOLDER)})`)) === '{"ok":true}');
+  await allowPasswords("A");
   const phrase = (await ev("A", "return acSync.native.recoveryWords()")).join(" ");
   check("the phrase is 24 words", phrase.split(" ").length === 24);
   await ev(
@@ -190,6 +197,7 @@ try {
   await ev("B", savePassword("https://nne2e-shop.example", "nne2e-bob", "ACE2E-B-shop-pass"));
   const typed = words.map((w, i) => `${i + 1}. ${w.toUpperCase()}`).join("\n");
   check("B joins with the right phrase", text(await ev("B", `return acSync.enterRecoveryPhrase(${JSON.stringify(FOLDER)}, ${JSON.stringify(typed)})`)) === '{"ok":true}');
+  await allowPasswords("B");
   for (let i = 0; i < 3; i++) await sync("B", "A");
   let [a, b] = [await state("A"), await state("B")];
   check("A's bookmarks, history, pinned tab and password reach B", text(b).includes("ACE2E Bookmark Alpha") && b.history.some((u) => u.includes("hist1")) && b.pinned.some((u) => u.includes("pin1")) && b.passwords.some((p) => p.includes("ACE2E-hunter2-secret")), text(data(b)));
@@ -360,6 +368,7 @@ try {
   await ev("C", `ac.store.getState().newTab(ac.store.getState().windowOrder[0], { url: "${W}/openc.html?nne2e=tabC" }); return true`);
   await inHistory("C", `${W}/openc.html?nne2e=tabC`);
   check("C joins", text(await ev("C", `return acSync.enterRecoveryPhrase(${JSON.stringify(FOLDER)}, ${JSON.stringify(phrase)})`)) === '{"ok":true}');
+  await allowPasswords("C");
   await sync("C", "C", "A", "B", "C");
   const c = await state("C");
   a = await state("A");

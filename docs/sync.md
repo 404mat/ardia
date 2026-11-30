@@ -561,10 +561,33 @@ Saved passwords are Chrome's (its password manager).
   a folder file is reported as damaged, and a local state or journal file reads as missing while
   `sealLocal` and `write` refuse for the rest of the session, so the files on disk and the
   folder stay as they were and sync shows an error instead of saving a rebuilt state over them.
-- **Writing.** Writes go through Chrome's API (`ArdiaServices.savePassword` from the sync module,
-  `deletePassword` in `@ardia/ardiacore`), so Chrome's in-memory store and autofill see them at
-  once. A changed password is a delete plus an add, done natively only after the sealed value
-  opens: the update API needs the device check.
+- **Consent (#300).** Password sync runs only with native consent for this sync key's chain, the engine profile
+  and the profile's sync scope, separate from the recovery phrase: `ArdiaSync.grantPasswordSync` asks for the device
+  owner (Touch ID or the password on the Mac, polkit on Linux) and keeps the grant in the Keychain item
+  `password-sync-consent` (`FileKeyStore` in a test data dir) or the Linux key store under the
+  `dev.ardia.linux.SyncPasswordConsent` schema; JS can ask whether it's granted (`passwordSyncConsent`) but never
+  write it. `readPasswords` (the sealed export), `savePassword` and `deletePassword` refuse without it. Turning
+  Passwords off or a profile out of sync revokes it (`revokePasswordSync`), Stop Syncing (`forget`) drops every
+  grant, and any of those, or a new key, cancels password work already queued: each call takes a ticket when it
+  starts and checks it again before it reads Chrome's store, seals, or writes. Without consent the adapter reads
+  nothing and defers every incoming change, so nothing is lost; Settings › Sync shows Passwords unchecked until the
+  switch is turned on again, which asks for the grant.
+- **Writing (#4724, the write half of #4707).** Every synced insert, update and delete is one conditional write in
+  Chromium's password store (`chromium-password-store-conditional-write.patch`): `ac_passwords_replace` with
+  `op` `insert`, `update` or `delete` reaches `LoginDatabaseAsyncHelper::ConditionallyWriteLogin`, which in one
+  `sql::Transaction` per store reads the rows for the realm and the exact username, compares them with what the
+  change names (no row for an insert; for an update or a delete every row holds the expected decrypted password, none
+  is blocked or federated, and one was created at the expected time, within a millisecond), writes, and updates
+  Chrome's sync metadata before it commits. A mismatch, an ambiguous login (two rows with different passwords) or a
+  row added meanwhile answers `conflict`, kept apart from `storage_error`; the profile store is written first, then the
+  account store, so a conflict found in the account store after the profile store took the change leaves the
+  profile's copy changed and the next read publishes it. A conflict keeps the edit made here: the adapter counts it,
+  leaves it out of the wait for writes to land, and publishes the local value on the next read. No sync path calls
+  `ac_passwords_add` or `ac_passwords_remove` any more; those stay for the Passwords pane.
+- **Legacy `write()`.** `ArdiaSync.write` still opens the sealed `s` of a `pw:` record back into `p` without asking
+  for password consent: it only carries an old build's already-synced record from the encrypted vault to the
+  encrypted vault, so the folder keeps the old format, and JS only ever holds the sealed form. Gating it would stall
+  the whole profile scope's writes. It never writes to Chrome's password store.
 - **Safety.**
   - A read that finds any row it can't decrypt is skipped (a partial list would read as
     deletions).

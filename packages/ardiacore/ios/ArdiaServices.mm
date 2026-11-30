@@ -165,11 +165,16 @@ NSString *StoreFolder(NSString *profile, NSString *extensionId, id version) {
       completion:^(NSDictionary *result) { Answer(result, reply); }];
 }
 
-+ (void)replacePassword:(NSString *)profile origin:(NSString *)origin username:(NSString *)username password:(NSString *)password
-               expected:(NSString *)expected reply:(ArdiaServiceReply)reply {
-  [self call:@"ac_passwords_replace" profile:profile args:Login(origin, username)
-      secrets:@{@"password" : password ?: @"", @"expected" : expected ?: @""}
-      completion:^(NSDictionary *result) { Answer(result, reply); }];
++ (void)writeSyncedPassword:(NSString *)profile op:(NSString *)op origin:(NSString *)origin username:(NSString *)username
+                   password:(NSString *)password expected:(NSString *)expected created:(double)created
+                      reply:(ArdiaServiceReply)reply {
+  NSMutableDictionary *args = [Login(origin, username) mutableCopy];
+  args[@"op"] = op ?: @"";
+  args[@"created"] = @(created);
+  NSMutableDictionary<NSString *, NSString *> *secrets = [NSMutableDictionary dictionary];
+  if (password) secrets[@"password"] = password;
+  if (expected) secrets[@"expected"] = expected;
+  [self call:@"ac_passwords_replace" profile:profile args:args secrets:secrets completion:^(NSDictionary *result) { Answer(result, reply); }];
 }
 
 + (void)updatePassword:(NSString *)profile origin:(NSString *)origin username:(NSString *)username

@@ -721,22 +721,37 @@ void LinuxCredentialsReadLogins(const std::string& engine_profile,
   ResolveCredentialProfile(engine_profile, false, base::BindOnce(&ReadLoginsFor, std::move(done)));
 }
 
-void LinuxCredentialsSaveLogin(const std::string& engine_profile, linux_sync::SyncedLogin synced,
-                               base::OnceCallback<void(LinuxSyncedSave)> done) {
+void LinuxCredentialsWriteLogin(const std::string& engine_profile, linux_sync::SyncedLogin synced,
+                                base::OnceCallback<void(LinuxSyncedSave)> done) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  const linux_sync::StoredLogin& login = synced.login;
+  const linux_sync::StoredLogin* named = synced.login ? &*synced.login : synced.replaced ? &*synced.replaced : nullptr;
+  if (!named) {
+    return std::move(done).Run(LinuxSyncedSave::kFailed);
+  }
+  const credentials::SyncedLoginOp op = !synced.login     ? credentials::SyncedLoginOp::kDelete
+                                        : synced.replaced ? credentials::SyncedLoginOp::kUpdate
+                                                          : credentials::SyncedLoginOp::kInsert;
+  std::optional<std::string_view> password;
   std::optional<std::string_view> expected;
+  if (synced.login) {
+    password = synced.login->password;
+  }
   if (synced.replaced) {
     expected = synced.replaced->password;
   }
-  credentials::Plan save =
-      credentials::PlanSyncedLogin(engine_profile, login.realm, login.username, login.password, expected);
-  if (!save.ok()) {
+  credentials::Plan write = credentials::PlanSyncedLogin(engine_profile, op, named->realm, named->username, password,
+                                                         expected, synced.created_ms);
+  if (!write.ok()) {
     return std::move(done).Run(LinuxSyncedSave::kSkipped);
   }
-  Run(engine_profile, false, nullptr, std::move(save), false, base::BindOnce(
-      [](base::OnceCallback<void(LinuxSyncedSave)> done, bool ok, base::Value) {
-        std::move(done).Run(ok ? LinuxSyncedSave::kSaved : LinuxSyncedSave::kFailed);
+  Run(engine_profile, false, nullptr, std::move(write), false, base::BindOnce(
+      [](base::OnceCallback<void(LinuxSyncedSave)> done, bool ok, base::Value failure) {
+        if (ok) {
+          return std::move(done).Run(LinuxSyncedSave::kSaved);
+        }
+        const std::string* code = failure.is_dict() ? failure.GetDict().FindString("code") : nullptr;
+        std::move(done).Run(code && *code == "ERR_PASSWORD_CONFLICT" ? LinuxSyncedSave::kConflict
+                                                                     : LinuxSyncedSave::kFailed);
       },
       std::move(done)));
 }

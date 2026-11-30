@@ -4,7 +4,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
+#include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <map>
 #include <set>
@@ -157,31 +160,82 @@ std::optional<std::string> LoginOrigin(std::string_view realm) {
   return std::string(realm);
 }
 
-std::optional<std::string> ReadPasswordsProfile(const std::vector<JsonValue>& args) {
+namespace {
+
+bool HasNul(std::string_view text) {
+  return text.find('\0') != std::string_view::npos;
+}
+
+std::optional<double> CreatedArg(const std::vector<JsonValue>& args, size_t index) {
+  const JsonValue* value = ArgAt(args, index);
+  if (!value || value->type != JsonValue::Type::kNumber) return std::nullopt;
+  char* end = nullptr;
+  const double created = std::strtod(value->text.c_str(), &end);
+  if (end == value->text.c_str() || *end != '\0' || !std::isfinite(created) || created < 0 ||
+      created > kLatestLoginCreatedMs) {
+    return std::nullopt;
+  }
+  return created;
+}
+
+bool Holdable(const std::string& origin, const std::string& username) {
+  return LoginOrigin(origin) == origin && username.size() <= kMaxLoginUsernameBytes;
+}
+
+std::string ConsentSuffix(const PasswordScope& binding) {
+  std::string suffix(1, '\0');
+  suffix.append(binding.profile).push_back('\0');
+  suffix.append(binding.scope);
+  return suffix;
+}
+
+bool WellFormedConsent(std::string_view binding) {
+  return std::count(binding.begin(), binding.end(), '\0') == 2 && binding.front() != '\0' && binding.back() != '\0';
+}
+
+}
+
+std::optional<PasswordScope> ParsePasswordScope(const std::vector<JsonValue>& args) {
   const std::string* profile = StringArg(args, 0, kMaxProfileBytes);
-  if (!profile || profile->empty()) return std::nullopt;
-  return *profile;
+  const std::string* scope = StringArg(args, 1, kMaxScopeBytes);
+  if (!profile || profile->empty() || HasNul(*profile) || !scope || scope->empty() || HasNul(*scope)) {
+    return std::nullopt;
+  }
+  return PasswordScope{*profile, *scope};
 }
 
 std::optional<PasswordSave> ParsePasswordSave(const std::vector<JsonValue>& args) {
-  auto profile = ReadPasswordsProfile(args);
-  const std::string* origin = StringArg(args, 1, kMaxSyncedFieldBytes);
-  const std::string* username = StringArg(args, 2, kMaxSyncedFieldBytes);
-  const std::string* sealed = StringArg(args, 3, kMaxSealedPasswordBytes);
-  const JsonValue* replacing = ArgAt(args, 4);
-  if (!profile || !origin || !username || !sealed || !replacing) {
+  auto binding = ParsePasswordScope(args);
+  const std::string* origin = StringArg(args, 2, kMaxSyncedFieldBytes);
+  const std::string* username = StringArg(args, 3, kMaxSyncedFieldBytes);
+  const std::string* sealed = StringArg(args, 4, kMaxSealedPasswordBytes);
+  const std::string* replacing = StringArg(args, 5, kMaxSealedPasswordBytes);
+  const std::optional<double> created = CreatedArg(args, 6);
+  if (!binding || !origin || !username || !sealed || sealed->empty() || !replacing || !created) {
     return std::nullopt;
   }
   std::optional<std::string> replaced;
-  if (replacing->is_string()) {
-    if (replacing->text.size() > kMaxSealedPasswordBytes) return std::nullopt;
-    if (!replacing->text.empty()) replaced = replacing->text;
-  } else if (replacing->type != JsonValue::Type::kNull &&
-             (replacing->type != JsonValue::Type::kBool || replacing->flag)) {
+  if (!replacing->empty()) replaced = *replacing;
+  return PasswordSave{PasswordOp::kSave,       std::move(*binding), *origin, *username, *sealed, std::move(replaced),
+                      *created,                Holdable(*origin, *username)};
+}
+
+std::optional<PasswordSave> ParsePasswordDelete(const std::vector<JsonValue>& args) {
+  auto binding = ParsePasswordScope(args);
+  const std::string* origin = StringArg(args, 2, kMaxSyncedFieldBytes);
+  const std::string* username = StringArg(args, 3, kMaxSyncedFieldBytes);
+  const std::string* replacing = StringArg(args, 4, kMaxSealedPasswordBytes);
+  const std::optional<double> created = CreatedArg(args, 5);
+  if (!binding || !origin || !username || !replacing || replacing->empty() || !created) {
     return std::nullopt;
   }
-  const bool holdable = LoginOrigin(*origin) == *origin && username->size() <= kMaxLoginUsernameBytes;
-  return PasswordSave{std::move(*profile), *origin, *username, *sealed, std::move(replaced), holdable};
+  return PasswordSave{PasswordOp::kDelete, std::move(*binding), *origin, *username, std::string(), *replacing,
+                      *created,            Holdable(*origin, *username)};
+}
+
+const KeySchema& PasswordConsentSchema() {
+  static const KeySchema schema{kConsentSchema, kConsentLabel, "sync-password-consent-", &IsTag, kMaxConsentBytes};
+  return schema;
 }
 
 std::optional<Route> RouteOf(std::string_view method) {
@@ -250,8 +304,8 @@ bool AuthorityLease::Holds(std::string_view caller, int64_t now_ms) const {
   return !caller.empty() && holder_ == caller && now_ms < expires_ms_;
 }
 
-SyncCore::SyncCore(std::unique_ptr<KeyStore> store, CoreOptions options)
-    : store_(std::move(store)), options_(std::move(options)) {
+SyncCore::SyncCore(std::unique_ptr<KeyStore> store, CoreOptions options, std::unique_ptr<KeyStore> consent_store)
+    : store_(std::move(store)), options_(std::move(options)), consent_store_(std::move(consent_store)) {
   if (options_.device_name.empty()) options_.device_name = HostDeviceName();
 }
 
@@ -266,6 +320,8 @@ void SyncCore::SetEntropy(std::optional<Bytes> entropy, std::string account) {
   key_account_.clear();
   unreadable_ = false;
   ++generation_;
+  ++consent_generation_;
+  consents_.reset();
   if (!entropy) return;
   keys_ = SyncKeys::Make(*entropy);
   if (!keys_) {
@@ -428,7 +484,12 @@ Outcome SyncCore::Unlock(const std::vector<JsonValue>& args) {
 }
 
 Outcome SyncCore::Forget(const std::vector<JsonValue>& args) {
-  if (const std::string* account = AccountArg(args, 0)) store_->Delete(*account);
+  const std::string held_account = key_account_;
+  if (const std::string* account = AccountArg(args, 0)) {
+    store_->Delete(*account);
+    if (consent_store_) consent_store_->Delete(*account);
+  }
+  if (consent_store_ && IsTag(held_account)) consent_store_->Delete(held_account);
   SetEntropy(std::nullopt);
   unreadable_account_.clear();
   unsaved_account_.clear();
@@ -582,8 +643,11 @@ Outcome SyncCore::SaveKit(const std::string& path, std::string_view created) {
   return Outcome::Value(JsonValue::String(path));
 }
 
-Outcome SyncCore::SealLogins(LoginRead read) {
-  if (!keys_ || !read.complete) return Outcome::Value(JsonValue::Null());
+Outcome SyncCore::SealLogins(LoginRead read, const PasswordScope& binding, uint64_t ticket) {
+  if (!keys_ || !read.complete || !HoldsPasswordTicket(binding, ticket)) {
+    for (StoredLogin& login : read.logins) Wipe(login.password);
+    return Outcome::Value(JsonValue::Null());
+  }
   JsonValue logins = JsonValue::Array();
   std::vector<std::optional<std::string>> origins;
   origins.reserve(read.logins.size());
@@ -627,7 +691,8 @@ Outcome SyncCore::SealLogins(LoginRead read) {
 }
 
 std::optional<SyncedLogin> SyncCore::OpenLogin(const PasswordSave& save) {
-  if (!keys_) return std::nullopt;
+  const std::optional<uint64_t> ticket = PasswordTicket(save.binding);
+  if (!keys_ || !ticket) return std::nullopt;
   const auto open = [&](const std::string& sealed) -> std::optional<StoredLogin> {
     std::string password;
     if (keys_->OpenPassword(sealed, save.origin, save.username, &password) != OpenError::kNone ||
@@ -637,14 +702,84 @@ std::optional<SyncedLogin> SyncCore::OpenLogin(const PasswordSave& save) {
     }
     return StoredLogin(save.origin, save.username, std::move(password), 0);
   };
-  std::optional<StoredLogin> login = open(save.sealed);
-  if (!login) return std::nullopt;
-  SyncedLogin synced{std::move(*login), std::nullopt};
+  SyncedLogin synced;
+  synced.created_ms = save.created_ms;
+  synced.ticket = *ticket;
+  if (save.op == PasswordOp::kSave) {
+    synced.login = open(save.sealed);
+    if (!synced.login) return std::nullopt;
+  }
   if (save.replaced) {
     synced.replaced = open(*save.replaced);
     if (!synced.replaced) return std::nullopt;
   }
+  if (save.op == PasswordOp::kDelete && !synced.replaced) return std::nullopt;
   return synced;
+}
+
+std::optional<std::string> SyncCore::ConsentBinding(const PasswordScope& binding) const {
+  if (!keys_ || keys_->chain_tag().empty() || binding.profile.empty() || binding.scope.empty() ||
+      HasNul(binding.profile) || HasNul(binding.scope) || binding.profile.size() > kMaxProfileBytes ||
+      binding.scope.size() > kMaxScopeBytes) {
+    return std::nullopt;
+  }
+  return keys_->chain_tag() + ConsentSuffix(binding);
+}
+
+std::set<std::string>& SyncCore::Consents() {
+  if (consents_) return *consents_;
+  consents_.emplace();
+  if (!consent_store_ || !IsTag(key_account_)) return *consents_;
+  Bytes stored;
+  if (consent_store_->Load(key_account_, &stored) != KeyStatus::kOk) return *consents_;
+  const std::optional<JsonValue> parsed = ParseJson(std::string_view(reinterpret_cast<const char*>(stored.data()), stored.size()));
+  if (!parsed || !parsed->is_array() || parsed->items.size() > kMaxConsentBindings) return *consents_;
+  for (const JsonValue& item : parsed->items) {
+    if (item.is_string() && WellFormedConsent(item.text)) consents_->insert(item.text);
+  }
+  return *consents_;
+}
+
+bool SyncCore::SaveConsents(const std::set<std::string>& consents) {
+  if (!consent_store_ || !IsTag(key_account_)) return true;
+  if (consents.empty()) {
+    const KeyStatus deleted = consent_store_->Delete(key_account_);
+    return deleted == KeyStatus::kOk || deleted == KeyStatus::kNotFound;
+  }
+  JsonValue list = JsonValue::Array();
+  for (const std::string& binding : consents) list.Append(JsonValue::String(binding));
+  const std::string text = WriteJson(list);
+  return consent_store_->Save(key_account_, Bytes(text.begin(), text.end())) == KeyStatus::kOk;
+}
+
+std::optional<uint64_t> SyncCore::PasswordTicket(const PasswordScope& binding) {
+  const std::optional<std::string> consent = ConsentBinding(binding);
+  if (!consent || !Consents().contains(*consent)) return std::nullopt;
+  return consent_generation_;
+}
+
+bool SyncCore::HoldsPasswordTicket(const PasswordScope& binding, uint64_t ticket) {
+  return ticket == consent_generation_ && PasswordTicket(binding).has_value();
+}
+
+bool SyncCore::GrantPasswordSync(const PasswordScope& binding) {
+  const std::optional<std::string> consent = ConsentBinding(binding);
+  if (!consent) return false;
+  std::set<std::string> next = Consents();
+  if (next.contains(*consent)) return true;
+  if (next.size() >= kMaxConsentBindings) return false;
+  next.insert(*consent);
+  if (!SaveConsents(next)) return false;
+  consents_ = std::move(next);
+  return true;
+}
+
+void SyncCore::RevokePasswordSync(const PasswordScope& binding) {
+  ++consent_generation_;
+  const std::string suffix = ConsentSuffix(binding);
+  std::set<std::string> next = Consents();
+  std::erase_if(next, [&](const std::string& consent) { return consent.ends_with(suffix); });
+  consents_ = SaveConsents(next) ? std::move(next) : std::set<std::string>();
 }
 
 ClipboardWrite PhraseClipboard(std::string words) {

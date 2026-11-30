@@ -39,6 +39,14 @@ const sealedLogins = (read = stub.readLogins) => ({
     }
     return passwords.savePassword(profile, origin, username, asSecret("password", password));
   },
+  remove: async (profile, origin, username, replaced) => {
+    const [ro, ru, expected] = JSON.parse(Buffer.from(replaced, "base64").toString());
+    const current = (await stub.readLogins()).find((l) => l.origin.replace(/\/$/, "") === origin && l.username === username);
+    if (ro !== origin || ru !== username) return "failed";
+    if (!current) return "saved";
+    if (current.password !== expected) return "conflict";
+    return (await passwords.deletePassword(profile, origin, username)) ? "saved" : "failed";
+  },
 });
 
 class Folder {

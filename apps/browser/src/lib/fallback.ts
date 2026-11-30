@@ -1,6 +1,6 @@
 import { errorText } from "./errors";
 
-type PasswordAction = "browser import" | "csv import" | "settings edit" | "settings delete" | "sync delete";
+type PasswordAction = "browser import" | "csv import" | "settings edit" | "settings delete" | "sync delete" | "sync password consent";
 
 export const orWarn =
   <T,>(fallback: T, action?: PasswordAction) =>

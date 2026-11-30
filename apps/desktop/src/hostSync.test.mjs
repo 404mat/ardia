@@ -10,6 +10,7 @@ import {
   keyringResumer,
   newSyncDeviceId,
   refreshSyncDocuments,
+  releaseHeldLoginIfGone,
   whileResettingHeldLogins,
   loadSyncCore,
   syncModuleMethod,
@@ -97,20 +98,20 @@ function heldIo(docs = new Map(), { openFails = false } = {}) {
 
 test("saved passwords go only through the typed native path for the window's profile, and only once a held store exists", async () => {
   const sealedList = [{ origin: "https://bank.example", username: "alice", sealed: "AdGh", created: 1700000000000 }];
-  const host = fakeHost((method) => (method === "ArdiaSync.readPasswords" ? sealedList : method === "ArdiaSync.savePassword" ? true : null));
+  const host = fakeHost((method) => (method === "ArdiaSync.readPasswords" ? sealedList : method === "ArdiaSync.savePassword" ? "saved" : null));
   const read = syncModuleMethod(host, "ArdiaSync", "readPasswords");
-  assert.equal(await read(""), null);
+  assert.equal(await read("", "p:scope"), null);
   assert.deepEqual(host.calls, []);
   configureHeldLogins(createHeldLogins(heldIo()));
   try {
-    assert.deepEqual(await read("work"), sealedList);
-    assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", "https://bank.example", "alice", "AdGh", "OldS"), true);
+    assert.deepEqual(await read("work", "p:scope"), sealedList);
+    assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", "p:scope", "https://bank.example", "alice", "AdGh", "OldS", 7), "saved");
   } finally {
     configureHeldLogins(null);
   }
   assert.deepEqual(host.calls, [
-    { method: "ArdiaSync.readPasswords", args: { args: ["work"] } },
-    { method: "ArdiaSync.savePassword", args: { args: ["default", "https://bank.example", "alice", "AdGh", "OldS"] } },
+    { method: "ArdiaSync.readPasswords", args: { args: ["work", "p:scope"] } },
+    { method: "ArdiaSync.savePassword", args: { args: ["default", "p:scope", "https://bank.example", "alice", "AdGh", "OldS", 7] } },
   ]);
   assert.equal(syncModuleMethod(host, "ArdiaPasswords", "write"), undefined);
 });
@@ -119,21 +120,21 @@ test("a change to a held login names the password the engine holds, never the he
   for (const native of [[{ origin: "https://bank.example", username: "alice", sealed: "V1", created: 5 }], []]) {
     const engineHolds = native[0]?.sealed ?? "";
     const host = fakeHost((method, { args }) =>
-      method === "ArdiaSync.readPasswords" ? native : method === "ArdiaSync.savePassword" ? args[4] === engineHolds : null,
+      method === "ArdiaSync.readPasswords" ? native : method === "ArdiaSync.savePassword" ? (args[5] === engineHolds ? "saved" : "conflict") : null,
     );
     const io = heldIo();
     const held = createHeldLogins(io);
     configureHeldLogins(held);
     try {
       assert.equal(await held.hold("", { origin: "https://bank.example", username: "alice", sealed: "LONG", replaced: native[0]?.sealed ?? null }), true);
-      const shown = await syncModuleMethod(host, "ArdiaSync", "readPasswords")("");
+      const shown = await syncModuleMethod(host, "ArdiaSync", "readPasswords")("", "p:scope");
       assert.deepEqual(shown.map((login) => login.sealed), ["LONG"]);
-      assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", "https://bank.example", "alice", "SHORT", "LONG"), true);
+      assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", "p:scope", "https://bank.example", "alice", "SHORT", "LONG", 0), "saved");
     } finally {
       configureHeldLogins(null);
     }
     const saves = host.calls.filter((call) => call.method === "ArdiaSync.savePassword");
-    assert.deepEqual(saves.map((call) => call.args.args[4]), [engineHolds]);
+    assert.deepEqual(saves.map((call) => call.args.args[5]), [engineHolds]);
     assert.equal(io.docs.has(HELD_LOGINS_DOCUMENT), false, "the saved login is no longer held");
   }
 });
@@ -142,20 +143,20 @@ test("a password edited here after sync read the held login is neither replaced 
   const origin = "https://bank.example";
   const native = [{ origin, username: "alice", sealed: "V1", created: 5 }];
   const host = fakeHost((method, { args }) =>
-    method === "ArdiaSync.readPasswords" ? native : method === "ArdiaSync.savePassword" ? args[4] === native[0].sealed : null,
+    method === "ArdiaSync.readPasswords" ? native : method === "ArdiaSync.savePassword" ? (args[5] === native[0].sealed ? "saved" : "conflict") : null,
   );
   const held = createHeldLogins(heldIo());
   configureHeldLogins(held);
   try {
     assert.equal(await held.hold("", { origin, username: "alice", sealed: "LONG", replaced: "V1" }), true);
-    assert.deepEqual((await syncModuleMethod(host, "ArdiaSync", "readPasswords")("")).map((login) => login.sealed), ["LONG"]);
+    assert.deepEqual((await syncModuleMethod(host, "ArdiaSync", "readPasswords")("", "p:scope")).map((login) => login.sealed), ["LONG"]);
     native[0] = { ...native[0], sealed: "EDITED" };
-    assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", origin, "alice", "SHORT", "LONG"), false);
+    assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", "p:scope", origin, "alice", "SHORT", "LONG", 0), "conflict");
   } finally {
     configureHeldLogins(null);
   }
   const saves = host.calls.filter((call) => call.method === "ArdiaSync.savePassword");
-  assert.deepEqual(saves.map((call) => call.args.args[4]), ["V1"], "the change names what the engine held when sync read it");
+  assert.deepEqual(saves.map((call) => call.args.args[5]), ["V1"], "the change names what the engine held when sync read it");
   assert.deepEqual((await held.merge("", native)).map((login) => login.sealed), ["EDITED"]);
 });
 
@@ -171,7 +172,7 @@ test("a login the engine can't take isn't held over a password edited here meanw
   const held = createHeldLogins(heldIo());
   configureHeldLogins(held);
   try {
-    assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", origin, "alice", "LONG", "V1"), false);
+    assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", "p:scope", origin, "alice", "LONG", "V1", 0), "failed");
   } finally {
     configureHeldLogins(null);
   }
@@ -185,7 +186,7 @@ test("a login the engine skips is held and shown in place of the engine's copy w
     const held = createHeldLogins(heldIo());
     configureHeldLogins(held);
     try {
-      assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", origin, "alice", "LONG", native[0]?.sealed ?? ""), true);
+      assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", "p:scope", origin, "alice", "LONG", native[0]?.sealed ?? "", 0), "saved");
     } finally {
       configureHeldLogins(null);
     }
@@ -207,7 +208,7 @@ test("a login deleted here while a held change was saving stays deleted when the
   configureHeldLogins(held);
   try {
     assert.equal(await held.hold("", { origin, username: "alice", sealed: "LONG", replaced: "V1" }), true);
-    assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", origin, "alice", "LONGER", "LONG"), false);
+    assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", "p:scope", origin, "alice", "LONGER", "LONG", 0), "failed");
   } finally {
     configureHeldLogins(null);
   }
@@ -226,7 +227,7 @@ test("a login only sync held, deleted here while its next change was saving, sta
   configureHeldLogins(held);
   try {
     assert.equal(await held.hold("", { origin, username: "alice", sealed: "LONG", replaced: null }), true);
-    assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", origin, "alice", "LONGER", "LONG"), false);
+    assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", "p:scope", origin, "alice", "LONGER", "LONG", 0), "failed");
   } finally {
     configureHeldLogins(null);
   }
@@ -243,7 +244,7 @@ test("a skipped login isn't held while a key reset has the held store suspended"
   });
   configureHeldLogins(held);
   try {
-    assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", origin, "alice", "LONG", ""), false);
+    assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", "p:scope", origin, "alice", "LONG", "", 0), "failed");
     held.resume();
   } finally {
     configureHeldLogins(null);
@@ -265,7 +266,7 @@ test("a skipped save that began before a key reset holds nothing after the reset
   });
   configureHeldLogins(held);
   try {
-    assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", origin, "alice", "LONG", ""), false);
+    assert.equal(await syncModuleMethod(host, "ArdiaSync", "savePassword")("", "p:scope", origin, "alice", "LONG", "", 0), "failed");
   } finally {
     configureHeldLogins(null);
   }
@@ -608,4 +609,68 @@ test("an engine without ArdiaSync.core, or one that fails it, records native onc
   whenSyncCore(consentToken(), recordToggle(recorded));
   assert.deepEqual(recorded.at(-1), { on: true, sync_core: "native" });
   setConsentPeriod(false, null);
+});
+
+test("password-sync consent is asked of the host for the window's profile and the sync scope", async () => {
+  const host = fakeHost((method) => (method === "ArdiaSync.passwordSyncConsent" ? false : method === "ArdiaSync.grantPasswordSync" ? true : null));
+  assert.equal(await syncModuleMethod(host, "ArdiaSync", "passwordSyncConsent")("", "p:scope"), false);
+  assert.equal(await syncModuleMethod(host, "ArdiaSync", "grantPasswordSync")("work", "p:scope"), true);
+  await syncModuleMethod(host, "ArdiaSync", "revokePasswordSync")("", "p:scope");
+  assert.deepEqual(host.calls, [
+    { method: "ArdiaSync.passwordSyncConsent", args: { args: ["default", "p:scope"] } },
+    { method: "ArdiaSync.grantPasswordSync", args: { args: ["work", "p:scope"] } },
+    { method: "ArdiaSync.revokePasswordSync", args: { args: ["default", "p:scope"] } },
+  ]);
+});
+
+test("a sync deletion names the password it removes, a conflict comes back as one, and an unknown reply is a failure", async () => {
+  for (const [reply, expected] of [["saved", "saved"], ["conflict", "conflict"], ["skipped", "failed"], [true, "failed"], [null, "failed"]]) {
+    const host = fakeHost((method) => (method === "ArdiaSync.deletePassword" ? reply : null));
+    configureHeldLogins(createHeldLogins(heldIo()));
+    try {
+      assert.equal(await syncModuleMethod(host, "ArdiaSync", "deletePassword")("", "p:scope", "https://bank.example", "alice", "V1", 5), expected);
+    } finally {
+      configureHeldLogins(null);
+    }
+    assert.deepEqual(host.calls, [{ method: "ArdiaSync.deletePassword", args: { args: ["default", "p:scope", "https://bank.example", "alice", "V1", 5] } }]);
+  }
+  const unknown = fakeHost((method) => (method === "ArdiaSync.savePassword" ? "maybe" : null));
+  assert.equal(await syncModuleMethod(unknown, "ArdiaSync", "savePassword")("", "p:scope", "https://bank.example", "alice", "NEW", "", 0), "failed");
+});
+
+test("deleting a login sync holds deletes the engine's own copy by its password, and lets the held one go", async () => {
+  const origin = "https://bank.example";
+  for (const engineHad of ["V1", null]) {
+    const io = heldIo();
+    const held = createHeldLogins(io);
+    const host = fakeHost((method) => (method === "ArdiaSync.deletePassword" ? "saved" : null));
+    configureHeldLogins(held);
+    try {
+      assert.equal(await held.hold("", { origin, username: "alice", sealed: "LONG", replaced: engineHad }), true);
+      assert.equal(await syncModuleMethod(host, "ArdiaSync", "deletePassword")("", "p:scope", origin, "alice", "LONG", 9), "saved");
+    } finally {
+      configureHeldLogins(null);
+    }
+    assert.deepEqual(
+      host.calls.map((call) => call.args.args),
+      engineHad ? [["default", "p:scope", origin, "alice", "V1", 0]] : [],
+      "the engine is asked to delete only the copy it holds, never the held one it never saw",
+    );
+    assert.equal(io.docs.has(HELD_LOGINS_DOCUMENT), false, "the held login is let go");
+  }
+});
+
+test("a held login is let go after a delete only once the engine's listing no longer has it", async () => {
+  const origin = "https://bank.example";
+  const held = createHeldLogins(heldIo());
+  configureHeldLogins(held);
+  try {
+    assert.equal(await held.hold("", { origin, username: "alice", sealed: "LONG", replaced: null }), true);
+    assert.equal(await releaseHeldLoginIfGone(async () => [{ origin, username: "alice" }], "", origin, "alice"), false);
+    assert.equal(await releaseHeldLoginIfGone(async () => null, "", origin, "alice"), false);
+    assert.equal(await releaseHeldLoginIfGone(async () => { throw new Error("no engine"); }, "", origin, "alice"), false);
+    assert.equal(await releaseHeldLoginIfGone(async () => [{ origin, username: "bob" }], "", origin, "alice"), true);
+  } finally {
+    configureHeldLogins(null);
+  }
 });

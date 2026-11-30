@@ -23,6 +23,8 @@ export type PhraseResult =
 
 export type SealedLogin = { origin: string; username: string; created: number } & ({ sealed: string; passwordless?: undefined } | { passwordless: true; sealed?: undefined });
 
+export type PasswordWrite = "saved" | "conflict" | "failed" | "skipped";
+
 export type SyncCore = "rust" | "native";
 export type SyncOpenFailure = "format" | "authentication" | "too_large" | "other";
 

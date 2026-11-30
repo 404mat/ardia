@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -58,8 +59,12 @@ inline constexpr Method kMethods[] = {
     {"ArdiaSync.copyRecoveryKit", Route::kNothing},
     {"ArdiaSync.shareRecoveryKit", Route::kNothing},
     {"ArdiaSync.revealFolder", Route::kReveal},
+    {"ArdiaSync.passwordSyncConsent", Route::kPasswords},
+    {"ArdiaSync.grantPasswordSync", Route::kPasswords},
+    {"ArdiaSync.revokePasswordSync", Route::kPasswords},
     {"ArdiaSync.readPasswords", Route::kPasswords},
     {"ArdiaSync.savePassword", Route::kPasswords},
+    {"ArdiaSync.deletePassword", Route::kPasswords},
     {"ArdiaSync.claimAuthority", Route::kClaim},
     {"ArdiaSync.releaseAuthority", Route::kRelease},
     {"ArdiaSync.core", Route::kCore},
@@ -80,6 +85,11 @@ inline constexpr size_t kMaxLoginUsernameBytes = 1024;
 inline constexpr size_t kMaxLoginPasswordBytes = 65536;
 inline constexpr size_t kMaxSealedPasswordBytes = 131072;
 inline constexpr size_t kMaxSyncedFieldBytes = 65536;
+inline constexpr size_t kMaxConsentBindings = 4096;
+inline constexpr size_t kMaxConsentBytes = 4u * 1024 * 1024;
+inline constexpr double kLatestLoginCreatedMs = 1e15;
+inline constexpr char kConsentSchema[] = "dev.ardia.linux.SyncPasswordConsent";
+inline constexpr char kConsentLabel[] = "Ardia Sync Password Consent";
 
 std::optional<Route> RouteOf(std::string_view method);
 
@@ -115,23 +125,36 @@ struct LoginRead {
   std::vector<StoredLogin> logins;
 };
 
-struct PasswordSave {
+struct PasswordScope {
   std::string profile;
+  std::string scope;
+};
+
+enum class PasswordOp { kSave, kDelete };
+
+struct PasswordSave {
+  PasswordOp op = PasswordOp::kSave;
+  PasswordScope binding;
   std::string origin;
   std::string username;
   std::string sealed;
   std::optional<std::string> replaced;
+  double created_ms = 0;
   bool holdable = true;
 };
 
 struct SyncedLogin {
-  StoredLogin login;
+  std::optional<StoredLogin> login;
   std::optional<StoredLogin> replaced;
+  double created_ms = 0;
+  uint64_t ticket = 0;
 };
 
 std::optional<std::string> LoginOrigin(std::string_view realm);
-std::optional<std::string> ReadPasswordsProfile(const std::vector<JsonValue>& args);
+std::optional<PasswordScope> ParsePasswordScope(const std::vector<JsonValue>& args);
 std::optional<PasswordSave> ParsePasswordSave(const std::vector<JsonValue>& args);
+std::optional<PasswordSave> ParsePasswordDelete(const std::vector<JsonValue>& args);
+const KeySchema& PasswordConsentSchema();
 
 class AuthorityLease {
  public:
@@ -173,15 +196,19 @@ struct CoreOptions {
 
 class SyncCore {
  public:
-  SyncCore(std::unique_ptr<KeyStore> store, CoreOptions options);
+  SyncCore(std::unique_ptr<KeyStore> store, CoreOptions options, std::unique_ptr<KeyStore> consent_store = nullptr);
   ~SyncCore();
   SyncCore(const SyncCore&) = delete;
   SyncCore& operator=(const SyncCore&) = delete;
 
   Outcome Dispatch(std::string_view method, const std::vector<JsonValue>& args, int64_t now_seconds);
   Outcome SaveKit(const std::string& path, std::string_view created);
-  Outcome SealLogins(LoginRead read);
+  Outcome SealLogins(LoginRead read, const PasswordScope& binding, uint64_t ticket);
   std::optional<SyncedLogin> OpenLogin(const PasswordSave& save);
+  std::optional<uint64_t> PasswordTicket(const PasswordScope& binding);
+  bool HoldsPasswordTicket(const PasswordScope& binding, uint64_t ticket);
+  bool GrantPasswordSync(const PasswordScope& binding);
+  void RevokePasswordSync(const PasswordScope& binding);
 
   bool unlocked() const { return keys_ != nullptr; }
   bool unreadable() const { return unreadable_; }
@@ -208,6 +235,9 @@ class SyncCore {
   Outcome Status();
 
   void SetEntropy(std::optional<Bytes> entropy, std::string account = std::string());
+  std::optional<std::string> ConsentBinding(const PasswordScope& binding) const;
+  std::set<std::string>& Consents();
+  bool SaveConsents(const std::set<std::string>& consents);
   bool HoldsKeyFor(const std::string& account) const;
   void SaveHeldKey(int64_t now_seconds);
 
@@ -222,6 +252,9 @@ class SyncCore {
   std::string unreadable_account_;
   std::string unsaved_account_;
   int64_t next_held_key_save_ = 0;
+  std::unique_ptr<KeyStore> consent_store_;
+  std::optional<std::set<std::string>> consents_;
+  uint64_t consent_generation_ = 1;
 };
 
 inline constexpr char kPasswordManagerHintFormat[] = "x-kde-passwordManagerHint";

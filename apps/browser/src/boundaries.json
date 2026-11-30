@@ -869,10 +869,45 @@
   {
    "id": "sync-adapter:adapters.ts#passwordsAdapter",
    "source": "sync",
-   "guard": "Sealed records; passwordValue decoder; native unsealing",
+   "guard": "Sealed records; passwordValue decoder; native unsealing; nothing is read, written or deleted without the native password-sync consent for this chain, profile and scope (changes wait, deferred); every write names what it replaces and goes through the engine's conditional insert, update or delete, whose conflict keeps the local edit apart from a storage failure",
    "checks": [
-    "apps/browser/src/state/sync/adapters.ts#passwordsAdapter"
+    "apps/browser/src/state/sync/adapters.ts#passwordsAdapter",
+    "apps/browser/src/state/sync/passwordConflicts.test.mjs#without native password-sync consent"
    ]
+  },
+  {
+   "id": "native-sync:password-consent",
+   "source": "native",
+   "guard": "Native password-sync consent is kept in the Keychain (Mac) or the protected key store (Linux), never in a JS pref; it binds the sync key's chain, the engine profile and the sync scope, is granted only after the device owner check, and a revoke, a forget or a key change cancels password work already queued. Profiles and scopes over their byte limits, empty or holding a NUL are refused",
+   "checks": [
+    "packages/sync/ios/Core/PasswordSyncConsent.swift#static func binding",
+    "packages/sync/tests/PasswordSyncConsentTests.swift#testMalformedBindingsAndRecordsAreRefused",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_sync.cc#ParsePasswordScope",
+    "engine/ardiacore-linux/tests/fixtures/sync_scenarios.cc#PasswordConsent"
+   ],
+   "detected": false
+  },
+  {
+   "id": "engine:conditional-password-write",
+   "source": "sync",
+   "guard": "A synced insert, update or delete reaches the password store only as one transaction per store that compares the realm, the exact username, the decrypted password and the creation time inside the transaction; a missing op, a malformed secret, an out-of-range creation time or a non-canonical origin is refused before any store is touched, and a mismatch or an ambiguous login answers conflict, never storage_error",
+   "checks": [
+    "engine/chromium/src/chrome/browser/ardia/ac_passwords_replace.cc#RequestOf",
+    "engine/patches/chromium-password-store-conditional-write.patch#CheckConditionalLoginWrite",
+    "engine/chromium/src/chrome/browser/ardia/tests/passwords_replace/scenarios.cc#BadRequestsAreRefused",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_credentials.cc#PlanSyncedLogin"
+   ],
+   "detected": false
+  },
+  {
+   "id": "desktop-sync:password-writes",
+   "source": "native",
+   "guard": "The desktop host's answer to a synced password write or delete is taken only as saved, conflict, failed or skipped; anything else is a failure, and a held login's delete names only the copy the engine holds",
+   "checks": [
+    "apps/desktop/src/hostSync.ts#passwordWrite",
+    "apps/desktop/src/hostSync.test.mjs#an unknown reply is a failure"
+   ],
+   "detected": false
   },
   {
    "id": "sync-adapter:deviceRemoval.ts#alsoDeleting",

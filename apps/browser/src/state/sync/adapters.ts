@@ -1,6 +1,5 @@
-import { deletePassword } from "../../platform/passwords";
 import { orWarn } from "../../lib/fallback";
-import { assignPositions, folderChildren, SyncNative, type Adapter, type SealedLogin } from "../../platform/sync";
+import { assignPositions, folderChildren, SyncNative, type Adapter, type PasswordWrite, type SealedLogin } from "../../platform/sync";
 import { bookmarkRoots, bookmarkUuidFor, ensureRoots, isBookmarkUuid } from "../bookmarks/bookmarks";
 import { bookmarksWritten } from "../bookmarks/engineSync";
 import { useBrowser, type BrowserState } from "../browser/store";
@@ -15,7 +14,7 @@ import { BOOKMARK, DEVICE, DEVICE_TABS, RECEIVES_TABS, SHARE, bookmarkValue, pas
 import { isAsleep } from "../tabs/pageSession";
 import { withSyncWorkCounts } from "../telemetry/workCounts";
 import { consentToken } from "../telemetry/consentPeriod";
-import { notePasswordAdd, notePasswordReplace } from "../telemetry/syncSafetyCounts";
+import { notePasswordAdd, notePasswordConflict, notePasswordDelete, notePasswordReplace } from "../telemetry/syncSafetyCounts";
 
 const store = () => useBrowser.getState();
 
@@ -208,36 +207,48 @@ export function deviceTabsAdapter(profileId: string, deviceId: string, name: () 
 
 const PASSWORD_READ_INTERVAL = 30_000;
 
-type SealedPasswords = {
-  read: (engineProfile: string) => Promise<SealedLogin[] | null | undefined>;
-  save: (engineProfile: string, origin: string, username: string, sealed: string, replaced: string) => Promise<boolean>;
+type PasswordWriteResult = PasswordWrite | boolean;
+
+export type SealedPasswords = {
+  read: (engineProfile: string, scope: string) => Promise<SealedLogin[] | null | undefined>;
+  save: (engineProfile: string, origin: string, username: string, sealed: string, replaced: string, created: number, scope: string) => Promise<PasswordWriteResult>;
+  remove?: (engineProfile: string, origin: string, username: string, replaced: string, created: number, scope: string) => Promise<PasswordWriteResult>;
+  consented?: (engineProfile: string, scope: string) => Promise<boolean>;
 };
 
 const nativePasswords: SealedPasswords = {
-  read: async (p) => SyncNative?.readPasswords(p),
-  save: async (p, origin, username, sealed, replaced) => !!(await SyncNative?.savePassword(p, origin, username, sealed, replaced)),
+  read: async (p, scope) => SyncNative?.readPasswords(p, scope),
+  save: async (p, origin, username, sealed, replaced, created, scope) => (SyncNative ? SyncNative.savePassword(p, scope, origin, username, sealed, replaced, created) : "failed"),
+  remove: async (p, origin, username, replaced, created, scope) => (SyncNative ? SyncNative.deletePassword(p, scope, origin, username, replaced, created) : "failed"),
+  consented: async (p, scope) => (await SyncNative?.passwordSyncConsent(p, scope)) === true,
 };
 
-export function passwordsAdapter(profileId: string, logins: SealedPasswords = nativePasswords): (forced: boolean) => Adapter {
+type Written = "saved" | "conflict" | "failed";
+
+const written = (result: PasswordWriteResult): Written => (result === true || result === "saved" || result === "skipped" ? "saved" : result === "conflict" ? "conflict" : "failed");
+
+export function passwordsAdapter(profileId: string, logins: SealedPasswords = nativePasswords): (forced: boolean, scope?: string) => Adapter {
   let lastRead = 0;
   let quietUntil = 0;
   let created = new Map<string, number>();
   const profile = () => engineProfile(useBrowser.getState(), profileId);
   const keyOf = (origin: string, username: string) => `pws:${origin}\n${username}`;
   let passwordless = new Set<string>();
-  const read = async () => {
+  const allowed = async (scope: string) => !logins.consented || (await logins.consented(profile(), scope).catch(orWarn(false, "sync password consent")));
+  const read = async (scope: string) => {
     if (!profileOpened(profile())) return null;
-    const list = await logins.read(profile());
+    const list = await logins.read(profile(), scope);
     if (!list) return null;
     passwordless = new Set(list.filter((l) => l.passwordless).map((l) => keyOf(l.origin, l.username)));
     return new Map(list.flatMap((l) => (l.sealed === undefined ? [] : [[keyOf(l.origin, l.username), { o: l.origin, u: l.username, s: l.sealed, c: l.created }] as const])));
   };
-  return (forced) => ({
+  return (forced, scope = "") => ({
     prefix: "pws:",
     extract: async () => {
       const now = Date.now();
       if (now < quietUntil || (now - lastRead < PASSWORD_READ_INTERVAL && !forced)) return null;
-      const local = await read();
+      if (!(await allowed(scope))) return null;
+      const local = await read(scope);
       if (!local) return null;
       lastRead = now;
       created = new Map([...local].map(([k, v]) => [k, v.c]));
@@ -250,9 +261,14 @@ export function passwordsAdapter(profileId: string, logins: SealedPasswords = na
     },
     apply: async (visible, changed, base, records) => {
       const consent = consentToken();
-      const local = await read();
+      if (!(await allowed(scope))) {
+        for (const key of changed) records.defer(key);
+        return true;
+      }
+      const local = await read(scope);
       if (!local) return false;
       let ok = true;
+      const kept = new Set<string>();
       for (const key of changed) {
         if (records.held()) return false;
         if (passwordless.has(key)) {
@@ -263,17 +279,31 @@ export function passwordsAdapter(profileId: string, logins: SealedPasswords = na
         if (visible.has(key) && !v) return false;
         const have = local.get(key);
         const known = passwordValue(base(key));
-        if (have && known?.s !== have.s) continue;
+        if (have && known?.s !== have.s) {
+          kept.add(key);
+          continue;
+        }
         if (v) {
           if (have?.s === v.s) continue;
-          const saved = await logins.save(profile(), v.o, v.u, v.s, have?.s ?? "").catch(orWarn(false));
-          (have ? notePasswordReplace : notePasswordAdd)(consent, saved);
-          if (saved) records.landed(key);
-          ok = saved && ok;
+          const outcome = written(await logins.save(profile(), v.o, v.u, v.s, have?.s ?? "", have?.c ?? 0, scope).catch(orWarn(false)));
+          (have ? notePasswordReplace : notePasswordAdd)(consent, outcome !== "failed");
+          if (outcome === "conflict") {
+            notePasswordConflict(consent);
+            kept.add(key);
+            continue;
+          }
+          if (outcome === "saved") records.landed(key);
+          ok = outcome === "saved" && ok;
         } else if (have) {
-          const deleted = await deletePassword(profile(), have.o, have.u).catch(orWarn(false, "sync delete"));
-          if (deleted) records.landed(key);
-          ok = deleted && ok;
+          const outcome = logins.remove ? written(await logins.remove(profile(), have.o, have.u, have.s, have.c, scope).catch(orWarn(false, "sync delete"))) : "failed";
+          notePasswordDelete(consent, outcome !== "failed");
+          if (outcome === "conflict") {
+            notePasswordConflict(consent);
+            kept.add(key);
+            continue;
+          }
+          if (outcome === "saved") records.landed(key);
+          ok = outcome === "saved" && ok;
         }
       }
       const landed = (now: Map<string, { s: string }>, key: string) => {
@@ -284,8 +314,8 @@ export function passwordsAdapter(profileId: string, logins: SealedPasswords = na
       let settled = false;
       for (let i = 0; i < 20 && !settled; i++) {
         if (records.held()) return false;
-        const now = await read();
-        settled = !!now && [...changed].every((k) => passwordless.has(k) || landed(now, k));
+        const now = await read(scope);
+        settled = !!now && [...changed].every((k) => passwordless.has(k) || kept.has(k) || landed(now, k));
         if (!settled) await new Promise((r) => setTimeout(r, 250));
       }
       if (!settled) quietUntil = Date.now() + 30_000;

@@ -91,6 +91,13 @@ function thisMac() {
   state.logins = {
     read: async () => [...store.values()].map((l) => (state.unavailable ? { origin: l.origin, username: l.username, passwordless: true, created: l.created } : { origin: l.origin, username: l.username, sealed: sealed.get(id(l.origin, l.username)), created: l.created })),
     save: async (_profile, origin, username, seal) => (state.saved.push(seal), state.put(origin, username, seal), true),
+    remove: async (_profile, origin, username, replaced) => {
+      if (!store.has(id(origin, username))) return "saved";
+      if (sealed.get(id(origin, username)) !== replaced) return "conflict";
+      store.delete(id(origin, username));
+      sealed.delete(id(origin, username));
+      return "saved";
+    },
   };
   return state;
 }
@@ -102,6 +109,12 @@ function otherDevice() {
     adapter: passwordsAdapter("default", {
       read: async () => [...logins.values()],
       save: async (_profile, origin, username, seal) => (logins.set(`${origin}\n${username}`, { origin, username, sealed: seal, created: 5 }), true),
+      remove: async (_profile, origin, username, replaced) => {
+        const key = `${origin}\n${username}`;
+        if (logins.has(key) && logins.get(key).sealed !== replaced) return "conflict";
+        logins.delete(key);
+        return "saved";
+      },
     }),
   };
 }

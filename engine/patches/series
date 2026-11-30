@@ -76,6 +76,7 @@ chromium chromium-pref-hash-new-mac-waits-for-safe-storage.patch mac
 chromium chromium-password-bubble-hook.patch
 chromium chromium-password-generation-local.patch
 chromium chromium-password-string-erase.patch
+chromium chromium-password-store-conditional-write.patch
 chromium chromium-os-crypt-decrypt-erase.patch
 chromium chromium-window-docked-devtools.patch
 chromium chromium-window-hosted.patch

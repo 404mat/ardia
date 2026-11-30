@@ -19,10 +19,15 @@ extern const ardia::Sensitive ac_passwords_replace_sensitive;
 
 namespace {
 
+using password_manager::ConditionalLoginWrite;
+using password_manager::ConditionalLoginWriteKind;
+using password_manager::ConditionalLoginWriteResult;
 using password_manager::PasswordForm;
-using password_manager::PasswordStoreConsumer;
 using password_manager::PasswordString;
 using password_manager::StoredCredential;
+
+constexpr int64_t kCreatedUs = 1700000000123456;
+constexpr double kCreatedMs = 1700000000123.456;
 
 struct Row {
   std::string realm;
@@ -32,6 +37,7 @@ struct Row {
   bool federated = false;
   std::u16string username_element;
   std::string url;
+  int64_t created_us = kCreatedUs;
 };
 
 StoredCredential Make(const Row& row) {
@@ -44,32 +50,9 @@ StoredCredential Make(const Row& row) {
   credential.federation_origin.valid = row.federated;
   credential.username_element = row.username_element;
   credential.in_store = PasswordForm::Store::kProfileStore;
+  credential.date_created = base::Time::FromMicroseconds(row.created_us);
   credential.password_issues[1] = 1;
   return credential;
-}
-
-StoredCredential Copy(const StoredCredential& from) {
-  StoredCredential to;
-  to.scheme = from.scheme;
-  to.signon_realm = from.signon_realm;
-  to.url = from.url;
-  to.federation_origin = from.federation_origin;
-  to.username_element = from.username_element;
-  to.password_element = from.password_element;
-  to.username_value = from.username_value;
-  to.password_value = PasswordString(from.password_value.value());
-  to.date_created = from.date_created;
-  to.date_password_modified = from.date_password_modified;
-  to.blocked_by_user = from.blocked_by_user;
-  to.type = from.type;
-  to.in_store = from.in_store;
-  to.password_issues = from.password_issues;
-  return to;
-}
-
-bool SameKey(const StoredCredential& a, const StoredCredential& b) {
-  return a.signon_realm == b.signon_realm && a.url == b.url && a.username_element == b.username_element &&
-         a.username_value == b.username_value && a.password_element == b.password_element;
 }
 
 base::SequencedTaskRunner& Runner() { return *base::SequencedTaskRunner::GetCurrentDefault(); }
@@ -77,68 +60,54 @@ base::SequencedTaskRunner& Runner() { return *base::SequencedTaskRunner::GetCurr
 class FakeStore : public password_manager::PasswordStoreInterface {
  public:
   std::vector<StoredCredential> rows;
-  int reads = 0;
-  int adds = 0;
-  int updates = 0;
+  int writes = 0;
+  int committed = 0;
   bool answers = true;
   bool fails = false;
-  bool drops_writes = false;
+  bool unsupported = false;
+  bool drops_commit = false;
   std::function<void(FakeStore&)> before_write;
 
   void Seed(const std::vector<Row>& seeded) {
     for (const Row& row : seeded) rows.push_back(Make(row));
   }
 
-  void GetAllLogins(base::WeakPtr<PasswordStoreConsumer> consumer) override {
-    ++reads;
+  void ConditionallyWriteLogin(ConditionalLoginWrite write,
+                               base::OnceCallback<void(ConditionalLoginWriteResult)> completion) override {
+    ++writes;
     if (!answers) return;
-    Runner().PostTask(FROM_HERE, base::OnceClosure([this, consumer]() {
-      PasswordStoreConsumer* target = consumer.get();
-      if (!target) return;
-      if (fails) {
-        return target->OnGetPasswordStoreResultsOrErrorFrom(
-            this, base::unexpected<password_manager::PasswordStoreBackendError>{{}});
-      }
-      std::vector<StoredCredential> snapshot;
-      for (const StoredCredential& row : rows) snapshot.push_back(Copy(row));
-      target->OnGetPasswordStoreResultsOrErrorFrom(this, std::move(snapshot));
-    }));
-  }
-
-  void AddLogin(StoredCredential form, base::OnceClosure completion) override {
-    ++adds;
-    Write(OnceWrite([this, form = std::move(form)]() mutable {
-      for (StoredCredential& row : rows) {
-        if (SameKey(row, form)) {
-          row = std::move(form);
-          return;
-        }
-      }
-      rows.push_back(std::move(form));
-    }), std::move(completion));
-  }
-
-  void UpdateLogins(std::vector<StoredCredential> forms, base::OnceClosure completion) override {
-    ++updates;
-    Write(OnceWrite([this, forms = std::move(forms)]() mutable {
-      for (StoredCredential& form : forms) {
-        for (StoredCredential& row : rows) {
-          if (SameKey(row, form)) row = std::move(form);
-        }
-      }
-    }), std::move(completion));
-  }
-
- private:
-  using OnceWrite = base::OnceClosure;
-
-  void Write(OnceWrite write, base::OnceClosure completion) {
     Runner().PostTask(FROM_HERE, base::OnceClosure([this, write = std::move(write),
                                                     completion = std::move(completion)]() mutable {
       if (before_write) std::exchange(before_write, nullptr)(*this);
-      if (!drops_writes) std::move(write).Run();
-      std::move(completion).Run();
+      std::move(completion).Run(Transact(std::move(write)));
     }));
+  }
+
+ private:
+  ConditionalLoginWriteResult Transact(ConditionalLoginWrite write) {
+    if (unsupported) return ConditionalLoginWriteResult::kUnsupported;
+    if (fails) return ConditionalLoginWriteResult::kStorageError;
+    const ConditionalLoginWriteResult result = password_manager::CheckConditionalLoginWrite(write, rows);
+    if (result != ConditionalLoginWriteResult::kWritten) return result;
+    if (drops_commit) return ConditionalLoginWriteResult::kStorageError;
+    ++committed;
+    if (write.kind == ConditionalLoginWriteKind::kInsert) {
+      rows.push_back(std::move(write.added));
+      return result;
+    }
+    for (auto row = rows.begin(); row != rows.end();) {
+      if (!password_manager::HoldsConditionalLogin(*row, write)) {
+        ++row;
+      } else if (write.kind == ConditionalLoginWriteKind::kDelete) {
+        row = rows.erase(row);
+      } else {
+        row->password_value = write.new_password;
+        row->date_password_modified = base::Time::Now();
+        row->password_issues.clear();
+        ++row;
+      }
+    }
+    return result;
   }
 };
 
@@ -158,15 +127,39 @@ struct World {
   }
 };
 
-ardia::Outcome Replace(World& world, const std::string& origin, const std::string& username,
-                       std::optional<std::string> password, std::optional<std::string> expected = std::nullopt,
-                       bool run = true) {
+struct Ask {
+  std::string op;
+  std::string origin = "https://a.test";
+  std::string username = "me";
+  std::optional<std::string> password;
+  std::optional<std::string> expected;
+  double created = 0;
+  bool malformed = false;
+  bool run = true;
+};
+
+ardia::Outcome Write(World& world, const Ask& ask) {
   ardia::Outcome outcome;
-  ardia::Call call(&world.profile, {{"origin", origin}, {"username", username}}, std::move(password), &outcome,
-                   std::move(expected));
+  ardia::Call call(&world.profile, {{"op", ask.op}, {"origin", ask.origin}, {"username", ask.username}},
+                   ask.password, &outcome, ask.expected, ask.created, ask.malformed);
   ac_passwords_replace(call);
-  if (run) Runner().RunAll();
+  if (ask.run) Runner().RunAll();
   return outcome;
+}
+
+ardia::Outcome Insert(World& world, std::string origin, std::string username, std::string password) {
+  return Write(world, {.op = "insert", .origin = std::move(origin), .username = std::move(username),
+                       .password = std::move(password)});
+}
+
+ardia::Outcome Update(World& world, std::string password, std::string expected, double created = 0,
+                      std::string origin = "https://a.test", std::string username = "me") {
+  return Write(world, {.op = "update", .origin = std::move(origin), .username = std::move(username),
+                       .password = std::move(password), .expected = std::move(expected), .created = created});
+}
+
+ardia::Outcome Delete(World& world, std::string expected, double created = 0, std::string origin = "https://a.test") {
+  return Write(world, {.op = "delete", .origin = std::move(origin), .expected = std::move(expected), .created = created});
 }
 
 const StoredCredential* Find(const FakeStore& store, const std::string& realm, const std::u16string& username,
@@ -196,45 +189,35 @@ void Ok(const ardia::Outcome& outcome) {
 }
 
 void Failed(const ardia::Outcome& outcome, const std::string& error) {
-  assert(outcome.replies == 1 && !outcome.ok);
-  if (outcome.error != error) std::fprintf(stderr, "expected %s, got %s\n", error.c_str(), outcome.error.c_str());
-  assert(outcome.error == error);
+  if (outcome.replies != 1 || outcome.ok || outcome.error != error) {
+    std::fprintf(stderr, "expected %s, got %d replies, ok=%d: %s\n", error.c_str(), outcome.replies, outcome.ok,
+                 outcome.error.c_str());
+  }
+  assert(outcome.replies == 1 && !outcome.ok && outcome.error == error);
 }
 
-void GroupedRealmsKeepTheirOwnPasswords() {
-  World world;
-  world.profile_store->Seed({{"https://a.example.com/", u"me", u"shared"}, {"https://b.example.com/", u"me", u"shared"}});
-  Ok(Replace(world, "https://a.example.com", "me", "fresh-a", "shared"));
-  assert(world.profile_store->rows.size() == 2);
-  assert(PasswordOf(*world.profile_store, "https://a.example.com/", u"me") == u"fresh-a");
-  assert(PasswordOf(*world.profile_store, "https://b.example.com/", u"me") == u"shared");
-  const StoredCredential* a = Find(*world.profile_store, "https://a.example.com/", u"me");
-  assert(a->password_issues.empty() && !a->date_password_modified.is_null());
-  assert(!Find(*world.profile_store, "https://b.example.com/", u"me")->password_issues.empty());
-  Ok(Replace(world, "https://b.example.com", "me", "fresh-b", "shared"));
-  assert(world.profile_store->rows.size() == 2);
-  assert(world.profile_store->adds == 0);
-  assert(PasswordOf(*world.profile_store, "https://a.example.com/", u"me") == u"fresh-a");
-  assert(PasswordOf(*world.profile_store, "https://b.example.com/", u"me") == u"fresh-b");
-}
-
-void EveryFormOfTheLoginChanges() {
+void UpdateChangesEveryFormOfTheLogin() {
   World world;
   world.profile_store->Seed({{"https://a.test/", u"me", u"old", false, false, u"", "https://a.test/login"},
                              {"https://a.test/", u"me", u"old", false, false, u"email", "https://a.test/signin"},
-                             {"https://a.test/", u"you", u"other"}});
-  Ok(Replace(world, "https://a.test", "me", "new", "old"));
-  assert(world.profile_store->rows.size() == 3);
+                             {"https://a.test/", u"you", u"other"},
+                             {"https://b.test/", u"me", u"old"}});
+  Ok(Update(world, "new", "old", kCreatedMs));
+  assert(world.profile_store->rows.size() == 4 && world.profile_store->committed == 1);
   assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"new");
   assert(PasswordOf(*world.profile_store, "https://a.test/", u"me", u"email") == u"new");
   assert(PasswordOf(*world.profile_store, "https://a.test/", u"you") == u"other");
+  assert(PasswordOf(*world.profile_store, "https://b.test/", u"me") == u"old");
+  const StoredCredential* changed = Find(*world.profile_store, "https://a.test/", u"me");
+  assert(changed->password_issues.empty() && !changed->date_password_modified.is_null());
+  assert(!Find(*world.profile_store, "https://b.test/", u"me")->password_issues.empty());
 }
 
-void MissingLoginIsAddedToTheProfileStore() {
+void InsertAddsAManualLoginToTheProfileStore() {
   World world;
   world.profile_store->Seed({{"https://b.test/", u"me", u"kept"}});
-  Ok(Replace(world, "https://a.test", "me", "added"));
-  assert(world.profile_store->adds == 1 && world.profile_store->rows.size() == 2);
+  Ok(Insert(world, "https://a.test", "me", "added"));
+  assert(world.profile_store->rows.size() == 2 && world.account_store->writes == 0);
   const StoredCredential* added = Find(*world.profile_store, "https://a.test/", u"me");
   assert(added && added->password_value.value() == u"added");
   assert(added->url == GURL("https://a.test/"));
@@ -242,65 +225,107 @@ void MissingLoginIsAddedToTheProfileStore() {
   assert(added->in_store == PasswordForm::Store::kProfileStore);
   assert(added->scheme == PasswordForm::Scheme::kHtml);
   assert(!added->date_created.is_null() && added->date_created == added->date_password_modified);
-  assert(PasswordOf(*world.profile_store, "https://b.test/", u"me") == u"kept");
 }
 
-void NonAsciiLoginsKeepTheirText() {
+void InsertOverALoginAddedMeanwhileConflicts() {
   World world;
-  world.profile_store->Seed({{"https://a.test/", u"jöse", u"old"}});
-  Ok(Replace(world, "https://a.test", "jöse", "pässwörd 日本 🔑", "old"));
-  assert(world.profile_store->rows.size() == 1);
-  assert(PasswordOf(*world.profile_store, "https://a.test/", u"jöse") == u"pässwörd 日本 🔑");
+  world.profile_store->before_write = [](FakeStore& store) {
+    store.Seed({{"https://a.test/", u"me", u"typed here", false, false, u"", "https://a.test/form"}});
+  };
+  Failed(Insert(world, "https://a.test", "me", "synced"), "conflict");
+  assert(world.profile_store->rows.size() == 1 && world.profile_store->committed == 0);
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"typed here");
 }
 
-void NonCanonicalOriginsAreRefused() {
+void InsertOverABlockedOrFederatedHolderConflicts() {
   World world;
-  for (const char* origin : {"https://A.test", "https://a.test?x=1", "https://a.test/"}) {
-    Failed(Replace(world, origin, "me", "new"), "origin and password required");
-  }
-  assert(world.profile_store->reads == 0);
+  world.profile_store->Seed({{"https://a.test/", u"", u"", true}, {"https://a.test/", u"fed", u"", false, true}});
+  Failed(Insert(world, "https://a.test", "", "pw"), "conflict");
+  Failed(Insert(world, "https://a.test", "fed", "pw"), "conflict");
+  Ok(Insert(world, "https://a.test", "me", "pw"));
+  assert(world.profile_store->rows.size() == 3);
+  assert(Find(*world.profile_store, "https://a.test/", u"")->blocked_by_user);
+  assert(Find(*world.profile_store, "https://a.test/", u"fed")->federation_origin.IsValid());
+}
+
+void UsernamesCompareExactly() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"Me", u"upper"}, {"https://a.test/", u"me ", u"spaced"}});
+  Ok(Insert(world, "https://a.test", "me", "lower"));
+  assert(world.profile_store->rows.size() == 3);
+  Ok(Update(world, "fresh", "upper", 0, "https://a.test", "Me"));
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"Me") == u"fresh");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"lower");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me ") == u"spaced");
+}
+
+void UpdateAfterALocalEditConflictsAndKeepsTheEdit() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.profile_store->before_write = [](FakeStore& store) {
+    store.rows.front().password_value = PasswordString(std::u16string(u"edited here"));
+  };
+  Failed(Update(world, "synced", "old"), "conflict");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"edited here");
+  assert(world.profile_store->committed == 0 && world.account_store->writes == 0);
+}
+
+void UpdateOfALoginDeletedMeanwhileConflictsAndAddsNothing() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.profile_store->before_write = [](FakeStore& store) { store.rows.clear(); };
+  Failed(Update(world, "synced", "old"), "conflict");
+  assert(world.profile_store->rows.empty() && world.account_store->rows.empty());
+}
+
+void UpdateOfAnAmbiguousLoginConflicts() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"one", false, false, u"", "https://a.test/a"},
+                             {"https://a.test/", u"me", u"two", false, false, u"email", "https://a.test/b"}});
+  Failed(Update(world, "synced", "one"), "conflict");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"one");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me", u"email") == u"two");
+  assert(world.profile_store->committed == 0);
+}
+
+void UpdateOfALoginHeldByABlockedEntryConflicts() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"},
+                             {"https://a.test/", u"me", u"old", true, false, u"user", "https://a.test/form"}});
+  Failed(Update(world, "synced", "old"), "conflict");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"old");
+}
+
+void UpdateComparesTheCreationTime() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  Failed(Update(world, "synced", "old", kCreatedMs + 5), "conflict");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"old");
+  Ok(Update(world, "synced", "old", kCreatedMs + 0.4));
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"synced");
+  world.profile_store->before_write = [](FakeStore& store) {
+    store.rows.clear();
+    store.Seed({{"https://a.test/", u"me", u"synced", false, false, u"", "", kCreatedUs + 60000000}});
+  };
+  Failed(Update(world, "again", "synced", kCreatedMs), "conflict");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"synced");
 }
 
 void SamePasswordWritesNothing() {
   World world;
   world.profile_store->Seed({{"https://a.test/", u"me", u"same"}});
-  Ok(Replace(world, "https://a.test", "me", "same", "same"));
-  assert(world.profile_store->adds == 0 && world.profile_store->updates == 0);
+  Ok(Update(world, "same", "same"));
+  assert(world.profile_store->committed == 0);
   assert(!Find(*world.profile_store, "https://a.test/", u"me")->password_issues.empty());
-}
-
-void BlockedAndFederatedEntriesAreLeftAlone() {
-  World world;
-  world.profile_store->Seed({{"https://a.test/", u"", u"", true}, {"https://a.test/", u"fed", u"", false, true}});
-  Ok(Replace(world, "https://a.test", "me", "pw"));
-  assert(world.profile_store->rows.size() == 3);
-  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"pw");
-  Failed(Replace(world, "https://a.test", "", "pw"), "A blocked or federated entry holds this login");
-  Failed(Replace(world, "https://a.test", "fed", "pw"), "A blocked or federated entry holds this login");
-  assert(world.profile_store->rows.size() == 3);
-  assert(Find(*world.profile_store, "https://a.test/", u"")->blocked_by_user);
-  assert(PasswordOf(*world.profile_store, "https://a.test/", u"") == u"");
-  assert(PasswordOf(*world.profile_store, "https://a.test/", u"fed") == u"");
-  assert(Find(*world.profile_store, "https://a.test/", u"fed")->federation_origin.IsValid());
-}
-
-void BlockedEntryWithAnotherKeyDoesNotStopTheAdd() {
-  World world;
-  world.profile_store->Seed({{"https://a.test/", u"", u"", true, false, u"user", "https://a.test/form"}});
-  Ok(Replace(world, "https://a.test", "", "pw"));
-  assert(world.profile_store->rows.size() == 2);
-  assert(Find(*world.profile_store, "https://a.test/", u"", u"user")->blocked_by_user);
-  assert(PasswordOf(*world.profile_store, "https://a.test/", u"") == u"pw");
 }
 
 void AccountOnlyLoginChangesWhereItLives() {
   World world;
   world.account_store->Seed({{"https://a.test/", u"me", u"account"}});
-  Ok(Replace(world, "https://a.test", "me", "synced", "account"));
+  Ok(Update(world, "synced", "account"));
   assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"synced");
-  assert(world.account_store->rows.size() == 1 && world.account_store->updates == 1);
-  assert(!Find(*world.profile_store, "https://a.test/", u"me"));
-  assert(world.profile_store->adds == 0 && world.profile_store->updates == 0);
+  assert(world.account_store->rows.size() == 1 && world.account_store->committed == 1);
+  assert(world.profile_store->rows.empty() && world.profile_store->committed == 0);
 }
 
 void SameLoginInBothStoresChangesInBoth() {
@@ -308,206 +333,163 @@ void SameLoginInBothStoresChangesInBoth() {
   world.profile_store->Seed({{"https://a.test/", u"me", u"shared"}});
   world.account_store->Seed({{"https://a.test/", u"me", u"shared"},
                              {"https://a.test/", u"me", u"shared", false, false, u"email", "https://a.test/in"}});
-  Ok(Replace(world, "https://a.test", "me", "again", "shared"));
+  Ok(Update(world, "again", "shared"));
   assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"again");
   assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"again");
   assert(PasswordOf(*world.account_store, "https://a.test/", u"me", u"email") == u"again");
-  assert(world.profile_store->adds == 0 && world.account_store->adds == 0);
-  assert(world.profile_store->updates == 1 && world.account_store->updates == 1);
 }
 
-void DivergentPasswordsKeepTheOneThatWasNotSynced() {
-  World world;
-  world.profile_store->Seed({{"https://a.test/", u"me", u"profile"}});
-  world.account_store->Seed({{"https://a.test/", u"me", u"account"},
-                             {"https://a.test/", u"me", u"profile", false, false, u"email", "https://a.test/in"}});
-  Ok(Replace(world, "https://a.test", "me", "synced", "profile"));
-  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"synced");
-  assert(PasswordOf(*world.account_store, "https://a.test/", u"me", u"email") == u"synced");
-  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"account");
-  assert(world.account_store->rows.size() == 2 && world.account_store->adds == 0);
-}
-
-void LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone() {
+void ProfileConflictLeavesTheAccountStoreUntouched() {
   World world;
   world.profile_store->Seed({{"https://a.test/", u"me", u"edited"}});
-  world.account_store->Seed({{"https://a.test/", u"me", u"account"}});
-  Failed(Replace(world, "https://a.test", "me", "synced", "profile"), "The login changed while it was being saved");
-  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"edited");
-  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"account");
-  assert(world.profile_store->updates == 0 && world.account_store->updates == 0);
-  assert(world.profile_store->adds == 0 && world.account_store->adds == 0);
+  world.account_store->Seed({{"https://a.test/", u"me", u"old"}});
+  Failed(Update(world, "synced", "old"), "conflict");
+  assert(world.account_store->writes == 0);
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"old");
 }
 
-void CallersWithoutAnExpectedPasswordReplaceEveryCopy() {
+void DeleteRemovesTheLoginFromBothStores() {
   World world;
-  world.profile_store->Seed({{"https://a.test/", u"me", u"profile"}});
-  world.account_store->Seed({{"https://a.test/", u"me", u"account"}});
-  Ok(Replace(world, "https://a.test", "me", "again"));
-  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"again");
-  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"again");
-  assert(world.profile_store->adds == 0 && world.account_store->adds == 0);
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}, {"https://a.test/", u"you", u"theirs"}});
+  world.account_store->Seed({{"https://a.test/", u"me", u"old", false, false, u"email", "https://a.test/in"}});
+  Ok(Delete(world, "old", kCreatedMs));
+  assert(!Find(*world.profile_store, "https://a.test/", u"me"));
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"you") == u"theirs");
+  assert(world.account_store->rows.empty());
 }
 
-void LoginDeletedBeforeTheReplaceIsNotAddedBack() {
+void DeleteAfterALocalEditConflictsAndKeepsTheLogin() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.profile_store->before_write = [](FakeStore& store) {
+    store.rows.front().password_value = PasswordString(std::u16string(u"edited here"));
+  };
+  Failed(Delete(world, "old"), "conflict");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"edited here");
+  Failed(Delete(world, "old"), "conflict");
+  Failed(Delete(world, "edited here", kCreatedMs + 10), "conflict");
+  assert(world.profile_store->rows.size() == 1);
+}
+
+void DeleteOfALoginAlreadyGoneLands() {
   World world;
   world.profile_store->Seed({{"https://b.test/", u"me", u"kept"}});
-  Failed(Replace(world, "https://a.test", "me", "synced", "old"), "The login changed while it was being saved");
-  assert(world.profile_store->adds == 0 && world.profile_store->rows.size() == 1);
-  assert(!Find(*world.profile_store, "https://a.test/", u"me"));
+  Ok(Delete(world, "old"));
+  assert(world.profile_store->rows.size() == 1 && world.profile_store->committed == 0);
 }
 
-void ProfileLoginLeavesTheAccountStoreAlone() {
+void NonAsciiLoginsKeepTheirText() {
   World world;
-  world.profile_store->Seed({{"https://a.test/", u"me", u"profile"}});
-  world.account_store->Seed({{"https://a.test/", u"you", u"theirs"}});
-  Ok(Replace(world, "https://a.test", "me", "fresh", "profile"));
-  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"fresh");
-  assert(PasswordOf(*world.account_store, "https://a.test/", u"you") == u"theirs");
-  assert(world.account_store->adds == 0 && world.account_store->updates == 0);
-}
-
-void AccountStoreThatDropsTheChangeFails() {
-  World world;
-  world.account_store->Seed({{"https://a.test/", u"me", u"account"}});
-  world.account_store->drops_writes = true;
-  Failed(Replace(world, "https://a.test", "me", "new", "account"), "The login changed while it was being saved");
-  assert(!Find(*world.profile_store, "https://a.test/", u"me"));
-  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"account");
+  world.profile_store->Seed({{"https://a.test/", u"jöse", u"old"}});
+  Ok(Update(world, "pässwörd 日本 🔑", "old", 0, "https://a.test", "jöse"));
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"jöse") == u"pässwörd 日本 🔑");
 }
 
 void MissingAccountStoreUsesTheProfileStore() {
   World world;
   world.profile.account_store = nullptr;
   world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
-  Ok(Replace(world, "https://a.test", "me", "new", "old"));
+  Ok(Update(world, "new", "old"));
   assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"new");
-  Ok(Replace(world, "https://b.test", "me", "added"));
-  assert(PasswordOf(*world.profile_store, "https://b.test/", u"me") == u"added");
+  Ok(Insert(world, "https://b.test", "me", "added"));
+  Ok(Delete(world, "added", 0, "https://b.test"));
+  assert(!Find(*world.profile_store, "https://b.test/", u"me"));
 }
 
-void LoginDeletedDuringTheWriteStaysDeleted() {
-  World world;
-  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
-  world.profile_store->before_write = [](FakeStore& store) { store.rows.clear(); };
-  Failed(Replace(world, "https://a.test", "me", "new", "old"), "The login changed while it was being saved");
-  assert(world.profile_store->updates == 1 && world.profile_store->adds == 0);
-  assert(world.profile_store->rows.empty());
-}
-
-void CopyInTheOtherStoreDoesNotStandInForTheOneWritten() {
-  World world;
-  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
-  world.account_store->Seed({{"https://a.test/", u"me", u"remote"}});
-  world.profile_store->before_write = [](FakeStore& store) { store.rows.clear(); };
-  Failed(Replace(world, "https://a.test", "me", "remote", "old"), "The login changed while it was being saved");
-  assert(world.profile_store->rows.empty() && world.profile_store->adds == 0);
-  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"remote");
-}
-
-void ConcurrentChangeIsKept() {
-  World world;
-  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
-  world.profile_store->before_write = [](FakeStore& store) {
-    store.rows.clear();
-    store.Seed({{"https://a.test/", u"me", u"racing", false, false, u"", "https://a.test/other"}});
-  };
-  Failed(Replace(world, "https://a.test", "me", "new", "old"), "The login changed while it was being saved");
-  assert(world.profile_store->rows.size() == 1);
-  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"racing");
-}
-
-void StoreThatNeverTakesTheChangeFails() {
-  World world;
-  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
-  world.profile_store->drops_writes = true;
-  const int delayed = Runner().delayed();
-  Failed(Replace(world, "https://a.test", "me", "new", "old"), "The login changed while it was being saved");
-  assert(Runner().delayed() == delayed);
-  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"old");
-}
-
-void UnreadableAndSilentStoresFail() {
+void StorageFailuresAreNotConflicts() {
   {
     World world;
     world.profile_store->fails = true;
-    Failed(Replace(world, "https://a.test", "me", "new"), "unreadable");
+    Failed(Update(world, "new", "old"), "storage_error");
   }
   {
     World world;
-    world.account_store->fails = true;
     world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
-    Failed(Replace(world, "https://a.test", "me", "new", "old"), "unreadable");
-    assert(world.profile_store->updates == 0);
+    world.profile_store->drops_commit = true;
+    Failed(Update(world, "new", "old"), "storage_error");
+    assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"old");
+  }
+  {
+    World world;
+    world.account_store->unsupported = true;
+    world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+    Failed(Delete(world, "old"), "storage_error");
   }
   {
     World world;
     world.profile_store->answers = false;
-    ardia::Outcome outcome = Replace(world, "https://a.test", "me", "new");
+    ardia::Outcome outcome = Insert(world, "https://a.test", "me", "new");
     assert(outcome.replies == 0);
     assert(base::OneShotTimer::running.size() == 1);
     base::OneShotTimer::FireAll();
     Runner().RunAll();
-    Failed(outcome, "The password store didn't answer");
+    Failed(outcome, "storage_error");
   }
 }
 
 void ProfileTeardownAnswersOnce() {
   World world;
   world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
-  ardia::Outcome outcome = Replace(world, "https://a.test", "me", "new", "old", false);
+  ardia::Outcome outcome = Write(world, {.op = "update", .password = "new", .expected = "old", .run = false});
   assert(outcome.replies == 0);
   for (auto& [key, state] : world.profile.states) state->WillBeDestroyed();
   Failed(outcome, "closed");
   assert(base::OneShotTimer::running.empty());
   Runner().RunAll();
   assert(outcome.replies == 1);
-  assert(world.profile_store->updates == 0);
+  assert(world.profile_store->writes == 1 && world.account_store->writes == 0);
 }
 
 void BadRequestsAreRefused() {
   World world;
-  Failed(Replace(world, "https://a.test", "me", std::nullopt), "bad arguments");
-  Failed(Replace(world, "https://a.test", "me", ""), "origin and password required");
-  Failed(Replace(world, "https://a.test", "me", "pw", ""), "origin and password required");
-  Failed(Replace(world, "", "me", "pw"), "origin and password required");
-  Failed(Replace(world, "https://a.test/", "me", "pw"), "origin and password required");
-  Failed(Replace(world, "https://a.test/path", "me", "pw"), "origin and password required");
-  Failed(Replace(world, "HTTPS://A.test", "me", "pw"), "origin and password required");
+  Failed(Write(world, {.op = "", .password = "pw"}), "bad arguments");
+  Failed(Write(world, {.op = "replace", .password = "pw", .expected = "old"}), "bad arguments");
+  Failed(Write(world, {.op = "update", .password = "pw", .expected = "old", .malformed = true}), "bad arguments");
+  Failed(Write(world, {.op = "update", .password = "pw", .expected = "old", .created = -1}), "bad arguments");
+  Failed(Write(world, {.op = "update", .password = "pw", .expected = "old", .created = 1e16}), "bad arguments");
+  Failed(Write(world, {.op = "insert"}), "origin and password required");
+  Failed(Write(world, {.op = "insert", .password = ""}), "origin and password required");
+  Failed(Write(world, {.op = "insert", .password = "pw", .expected = "old"}), "origin and password required");
+  Failed(Write(world, {.op = "update", .password = "pw"}), "origin and password required");
+  Failed(Write(world, {.op = "update", .password = "pw", .expected = ""}), "origin and password required");
+  Failed(Write(world, {.op = "delete"}), "origin and password required");
+  Failed(Write(world, {.op = "delete", .password = "pw", .expected = "old"}), "origin and password required");
+  for (const char* origin : {"", "https://A.test", "https://a.test?x=1", "https://a.test/", "https://a.test/path",
+                             "HTTPS://A.test"}) {
+    Failed(Write(world, {.op = "insert", .origin = origin, .password = "pw"}), "origin and password required");
+  }
   password_manager::features::kSkipUndecryptablePasswords.enabled = true;
-  Failed(Replace(world, "https://a.test", "me", "pw"), "partial password reads");
+  Failed(Insert(world, "https://a.test", "me", "pw"), "partial password reads");
   password_manager::features::kSkipUndecryptablePasswords.enabled = false;
   world.profile.profile_store = nullptr;
-  Failed(Replace(world, "https://a.test", "me", "pw"), "no password store");
-  assert(world.profile_store->reads == 0);
+  Failed(Insert(world, "https://a.test", "me", "pw"), "no password store");
+  assert(world.profile_store->writes == 0 && world.account_store->writes == 0);
 }
 
 }
 
 int main() {
   assert(ac_passwords_replace_sensitive.max_bytes >= 2 * (4096 + 65536) + 2 * 2048 + 2 * 1024 + 256);
-  GroupedRealmsKeepTheirOwnPasswords();
-  EveryFormOfTheLoginChanges();
-  MissingLoginIsAddedToTheProfileStore();
-  NonAsciiLoginsKeepTheirText();
-  NonCanonicalOriginsAreRefused();
+  UpdateChangesEveryFormOfTheLogin();
+  InsertAddsAManualLoginToTheProfileStore();
+  InsertOverALoginAddedMeanwhileConflicts();
+  InsertOverABlockedOrFederatedHolderConflicts();
+  UsernamesCompareExactly();
+  UpdateAfterALocalEditConflictsAndKeepsTheEdit();
+  UpdateOfALoginDeletedMeanwhileConflictsAndAddsNothing();
+  UpdateOfAnAmbiguousLoginConflicts();
+  UpdateOfALoginHeldByABlockedEntryConflicts();
+  UpdateComparesTheCreationTime();
   SamePasswordWritesNothing();
-  BlockedAndFederatedEntriesAreLeftAlone();
-  BlockedEntryWithAnotherKeyDoesNotStopTheAdd();
   AccountOnlyLoginChangesWhereItLives();
   SameLoginInBothStoresChangesInBoth();
-  DivergentPasswordsKeepTheOneThatWasNotSynced();
-  LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone();
-  CallersWithoutAnExpectedPasswordReplaceEveryCopy();
-  LoginDeletedBeforeTheReplaceIsNotAddedBack();
-  ProfileLoginLeavesTheAccountStoreAlone();
-  AccountStoreThatDropsTheChangeFails();
+  ProfileConflictLeavesTheAccountStoreUntouched();
+  DeleteRemovesTheLoginFromBothStores();
+  DeleteAfterALocalEditConflictsAndKeepsTheLogin();
+  DeleteOfALoginAlreadyGoneLands();
+  NonAsciiLoginsKeepTheirText();
   MissingAccountStoreUsesTheProfileStore();
-  LoginDeletedDuringTheWriteStaysDeleted();
-  CopyInTheOtherStoreDoesNotStandInForTheOneWritten();
-  ConcurrentChangeIsKept();
-  StoreThatNeverTakesTheChangeFails();
-  UnreadableAndSilentStoresFail();
+  StorageFailuresAreNotConflicts();
   ProfileTeardownAnswersOnce();
   BadRequestsAreRefused();
   std::puts("passwords replace scenarios passed");

@@ -4,7 +4,7 @@ export const sync = defineModuleDomain({
   kind: "module",
   package: "packages/sync",
   imports: {
-    "../native.ts": ["FolderInfo", "PhraseResult", "SealedLogin", "SyncCore", "SyncOpenFailure"],
+    "../native.ts": ["FolderInfo", "PasswordWrite", "PhraseResult", "SealedLogin", "SyncCore", "SyncOpenFailure"],
     "../scopeState.ts": ["Listing"],
     "../sharedFolders.ts": ["ResolvedSharedFolder", "SharedFolderIdentity", "SharedListing", "SharedLocation"],
   },
@@ -38,8 +38,12 @@ export const sync = defineModuleDomain({
         shareRecoveryKit: { args: [], result: "boolean | null", async: true, promise: true, queue: "main", instance: "strong", mac: "custom", desktop: "adapted", windows: "custom" },
         copyRecoveryPhrase: { args: [], result: "boolean | null", async: true, promise: true, queue: "main", instance: "strong", deadline: 180000, mac: "custom", desktop: "adapted", windows: "custom" },
         revealFolder: { args: [["path", "string"]], result: "void", async: true, queue: "main", mac: "custom", desktop: "adapted", windows: "custom" },
-        readPasswords: { args: [["engineProfile", "string"]], result: "SealedLogin[] | null", async: true, promise: true, instance: "strong", mac: "custom", desktop: "adapted", windows: "custom" },
-        savePassword: { args: [["engineProfile", "string"], ["origin", "string"], ["username", "string"], ["sealed", "string"], ["replaced", "string"]], result: "boolean", async: true, promise: true, queue: "module", instance: "strong", mac: "custom", desktop: "adapted", windows: "custom" },
+        passwordSyncConsent: { args: [["engineProfile", "string"], ["scope", "string"]], result: "boolean", async: true, queue: "module", instance: "strong", mac: "custom", desktop: "adapted", windows: "custom" },
+        grantPasswordSync: { args: [["engineProfile", "string"], ["scope", "string"]], result: "boolean", async: true, promise: true, queue: "module", instance: "strong", deadline: 180000, mac: "custom", desktop: "adapted", windows: "custom" },
+        revokePasswordSync: { args: [["engineProfile", "string"], ["scope", "string"]], result: "void", async: true, queue: "module", instance: "strong", mac: "custom", desktop: "adapted", windows: "custom" },
+        readPasswords: { args: [["engineProfile", "string"], ["scope", "string"]], result: "SealedLogin[] | null", async: true, promise: true, instance: "strong", mac: "custom", desktop: "adapted", windows: "custom" },
+        savePassword: { args: [["engineProfile", "string"], ["scope", "string"], ["origin", "string"], ["username", "string"], ["sealed", "string"], ["replaced", "string"], ["created", "number"]], result: "PasswordWrite", async: true, promise: true, queue: "module", instance: "strong", mac: "custom", desktop: "adapted", windows: "custom" },
+        deletePassword: { args: [["engineProfile", "string"], ["scope", "string"], ["origin", "string"], ["username", "string"], ["replaced", "string"], ["created", "number"]], result: "PasswordWrite", async: true, promise: true, queue: "module", instance: "strong", mac: "custom", desktop: "adapted", windows: "custom" },
         takeFileCounts: { args: [], result: "{ placeholders: number; busy: number; hydrated: number }", async: false, optional: true, mac: "absent", desktop: "absent", windows: "custom" },
       },
       constants: {

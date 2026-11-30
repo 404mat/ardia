@@ -29,10 +29,10 @@ void LinuxCredentialsInvoke(bool private_window, LinuxShellWebView* shell, const
 
 void LinuxCredentialsReadLogins(const std::string& engine_profile,
                                 base::OnceCallback<void(linux_sync::LoginRead)> done);
-enum class LinuxSyncedSave { kSaved, kSkipped, kFailed };
+enum class LinuxSyncedSave { kSaved, kConflict, kSkipped, kFailed };
 
-void LinuxCredentialsSaveLogin(const std::string& engine_profile, linux_sync::SyncedLogin synced,
-                               base::OnceCallback<void(LinuxSyncedSave)> done);
+void LinuxCredentialsWriteLogin(const std::string& engine_profile, linux_sync::SyncedLogin synced,
+                                base::OnceCallback<void(LinuxSyncedSave)> done);
 bool LinuxCredentialsPasswordsUsable(Profile* profile);
 
 }

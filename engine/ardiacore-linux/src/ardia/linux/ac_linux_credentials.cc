@@ -810,28 +810,39 @@ Plan PlanExport(std::string_view path, char separator) {
                 {Store::kPasswords});
 }
 
-Plan PlanSyncedLogin(std::string_view profile, std::string_view origin, std::string_view username,
-                     std::string_view password, std::optional<std::string_view> expected) {
+Plan PlanSyncedLogin(std::string_view profile, SyncedLoginOp op, std::string_view origin, std::string_view username,
+                     std::optional<std::string_view> password, std::optional<std::string_view> expected,
+                     double created_ms) {
   const std::optional<std::string> normalized = NormalizeOrigin(origin);
-  if (!normalized || *normalized != origin) {
+  if (!normalized || *normalized != origin || !PlainText(profile, kMaxProfileBytes)) {
     return Invalid("ERR_CREDENTIAL_REQUEST", "The origin is not a valid web origin");
   }
-  std::vector<Arg> values;
-  values.push_back(Arg::String(profile));
-  values.push_back(Arg::String(origin));
-  values.push_back(Arg::String(username));
-  values.push_back(Arg::String(password));
-  Plan save = PlanInvoke("ArdiaPasswords.save", values);
-  values.clear();
-  if (!expected || !save.ok()) {
-    return save;
+  if (!PlainText(username, kMaxUsernameBytes)) {
+    return Invalid("ERR_CREDENTIAL_REQUEST", "The username is too long");
   }
-  if (expected->empty() || !PlainText(*expected, kMaxSavedSecretBytes)) {
+  const bool writes = op != SyncedLoginOp::kDelete;
+  const bool compares = op != SyncedLoginOp::kInsert;
+  if (writes != password.has_value() || (writes && (password->empty() || !PlainText(*password, kMaxSecretBytes)))) {
     return Invalid("ERR_CREDENTIAL_REQUEST", "A non-empty password of bounded length is required");
   }
+  if (compares != expected.has_value() || (compares && (expected->empty() || !PlainText(*expected, kMaxSavedSecretBytes)))) {
+    return Invalid("ERR_CREDENTIAL_REQUEST", "A non-empty password of bounded length is required");
+  }
+  if (!std::isfinite(created_ms) || created_ms < 0 || created_ms > kLatestCreatedMs) {
+    return Invalid("ERR_CREDENTIAL_REQUEST", "The login's creation time is out of range");
+  }
   Json json;
+  json.Text("op", op == SyncedLoginOp::kInsert ? "insert" : op == SyncedLoginOp::kUpdate ? "update" : "delete");
   json.Text("origin", std::string(origin)).Text("username", std::string(username));
-  json.Secret("password", password).Secret("expected", *expected);
+  if (compares) {
+    json.Integer("created", std::llround(created_ms));
+  }
+  if (writes) {
+    json.Secret("password", *password);
+  }
+  if (compares) {
+    json.Secret("expected", *expected);
+  }
   return Engine("ac_passwords_replace", json, Reply::kOk, {Store::kPasswords});
 }
 
@@ -856,6 +867,8 @@ Failure ClassifyEngineError(std::string_view message) {
       {"Could not save the password (invalid, or already saved)", "ERR_PASSWORD_REJECTED"},
       {"Could not change the password", "ERR_STORE_WRITE"},
       {"The password store didn't take the change", "ERR_STORE_WRITE"},
+      {"conflict", "ERR_PASSWORD_CONFLICT"},
+      {"storage_error", "ERR_STORE_WRITE"},
       {"Chrome didn't save the change", "ERR_STORE_WRITE"},
       {"invalid number", "ERR_CARD_NUMBER"},
       {"closed", "ERR_ENGINE_CLOSED"},

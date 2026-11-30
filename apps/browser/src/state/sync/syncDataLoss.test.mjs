@@ -50,6 +50,9 @@ globalThis.acTestNativeModules = {
     },
     openLocal: async (sealed) => (sealed.startsWith("sealed:") ? sealed.slice(7) : null),
     readPasswords: async () => null,
+    passwordSyncConsent: async () => true,
+    grantPasswordSync: async () => true,
+    revokePasswordSync: async () => {},
   },
 };
 

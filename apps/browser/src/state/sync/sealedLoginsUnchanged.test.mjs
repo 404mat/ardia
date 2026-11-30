@@ -31,7 +31,17 @@ function engineLogins() {
     put(origin, username, seal, 9);
     return true;
   };
-  return { store, put, saved, logins: { read, save } };
+  const removed = [];
+  const remove = async (profile, origin, username, replaced) => {
+    removed.push([profile, origin, username, replaced]);
+    const key = `${origin}\n${username}`;
+    if (!store.has(key)) return "saved";
+    if (sealed.get(key) !== replaced) return "conflict";
+    store.delete(key);
+    sealed.delete(key);
+    return "saved";
+  };
+  return { store, put, saved, removed, logins: { read, save, remove } };
 }
 
 test("with only sealed logins, as the Mac always sends, the adapter offers, ignores and writes what it did before passwordless logins", async () => {

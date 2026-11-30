@@ -57,6 +57,7 @@ chromium-pref-hash-safe-storage-key-change.patch
 chromium-password-bubble-hook.patch
 chromium-password-generation-local.patch
 chromium-password-string-erase.patch
+chromium-password-store-conditional-write.patch
 chromium-os-crypt-decrypt-erase.patch
 chromium-window-docked-devtools.patch
 chromium-window-hosted.patch

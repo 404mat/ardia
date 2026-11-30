@@ -29,8 +29,12 @@ protocol SyncNative {
   func shareRecoveryKit(_ promise: Promise)
   func copyRecoveryPhrase(_ promise: Promise)
   static func revealFolder(_ path: String)
-  func readPasswords(_ engineProfile: String, _ promise: Promise)
-  func savePassword(_ engineProfile: String, _ origin: String, _ username: String, _ sealed: String, _ replaced: String, _ promise: Promise)
+  func passwordSyncConsent(_ engineProfile: String, _ scope: String) -> Bool
+  func grantPasswordSync(_ engineProfile: String, _ scope: String, _ promise: Promise)
+  func revokePasswordSync(_ engineProfile: String, _ scope: String)
+  func readPasswords(_ engineProfile: String, _ scope: String, _ promise: Promise)
+  func savePassword(_ engineProfile: String, _ scope: String, _ origin: String, _ username: String, _ sealed: String, _ replaced: String, _ created: Double, _ promise: Promise)
+  func deletePassword(_ engineProfile: String, _ scope: String, _ origin: String, _ username: String, _ replaced: String, _ created: Double, _ promise: Promise)
 }
 
 extension SyncNative {
@@ -146,12 +150,28 @@ extension SyncNative where Self: Module {
     AsyncFunction("copyRecoveryPhrase") { (promise: Promise) in self.copyRecoveryPhrase(promise) }.runOnQueue(.main)
   }
 
+  var passwordSyncConsentFunction: AnyDefinition {
+    AsyncFunction("passwordSyncConsent") { (engineProfile: String, scope: String) -> Bool in self.passwordSyncConsent(engineProfile, scope) }.runOnQueue(Self.queue)
+  }
+
+  var grantPasswordSyncFunction: AnyDefinition {
+    AsyncFunction("grantPasswordSync") { (engineProfile: String, scope: String, promise: Promise) in self.grantPasswordSync(engineProfile, scope, promise) }.runOnQueue(Self.queue)
+  }
+
+  var revokePasswordSyncFunction: AnyDefinition {
+    AsyncFunction("revokePasswordSync") { (engineProfile: String, scope: String) in self.revokePasswordSync(engineProfile, scope) }.runOnQueue(Self.queue)
+  }
+
   var readPasswordsFunction: AnyDefinition {
-    AsyncFunction("readPasswords") { (engineProfile: String, promise: Promise) in self.readPasswords(engineProfile, promise) }
+    AsyncFunction("readPasswords") { (engineProfile: String, scope: String, promise: Promise) in self.readPasswords(engineProfile, scope, promise) }
   }
 
   var savePasswordFunction: AnyDefinition {
-    AsyncFunction("savePassword") { (engineProfile: String, origin: String, username: String, sealed: String, replaced: String, promise: Promise) in self.savePassword(engineProfile, origin, username, sealed, replaced, promise) }.runOnQueue(Self.queue)
+    AsyncFunction("savePassword") { (engineProfile: String, scope: String, origin: String, username: String, sealed: String, replaced: String, created: Double, promise: Promise) in self.savePassword(engineProfile, scope, origin, username, sealed, replaced, created, promise) }.runOnQueue(Self.queue)
+  }
+
+  var deletePasswordFunction: AnyDefinition {
+    AsyncFunction("deletePassword") { (engineProfile: String, scope: String, origin: String, username: String, replaced: String, created: Double, promise: Promise) in self.deletePassword(engineProfile, scope, origin, username, replaced, created, promise) }.runOnQueue(Self.queue)
   }
 }
 

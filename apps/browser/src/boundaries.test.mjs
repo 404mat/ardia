@@ -107,7 +107,7 @@ function detectedEntries(read = readFromDisk) {
 
   for (const f of walk("apps/browser/src/state/sync", (n) => n.endsWith(".ts") && notTest(n))) {
     const file = f.slice("apps/browser/src/state/sync/".length);
-    for (const [, name, many] of read(f).matchAll(/^export function (\w+)\((?:(?!^export )[\s\S])*?\): (?:Adapter|ExtensionsAdapter|\(forced: boolean\) => Adapter)(\[\])? \{$/gm))
+    for (const [, name, many] of read(f).matchAll(/^export function (\w+)\((?:(?!^export )[\s\S])*?\): (?:Adapter|ExtensionsAdapter|\(forced: boolean(?:, scope\?: string)?\) => Adapter)(\[\])? \{$/gm))
       add(many ? "sync-adapter-set" : "sync-adapter", `${file}#${name}`);
     for (const name of matches(read(f), /^export const (\w+): Adapter = /gm)) add("sync-adapter", `${file}#${name}`);
   }

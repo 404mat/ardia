@@ -304,10 +304,10 @@ test("the real bootstrap keeps every deadline it had before the schema owned the
   const bootstrap = (await realOutputs()).get(BOOTSTRAP);
   const rows = Object.fromEntries([...bootstrap.matchAll(/^ {4}\["([^"]+)", (\d+)\],$/gm)].map((match) => [match[1], Number(match[2])]));
   assert.deepEqual(
-    { passwordsExport: rows["ArdiaPasswords.export"], cardNumber: rows["ArdiaAutofill.cardNumber"], bangList: rows["ArdiaShell.fetchBangList"], cli: rows["ArdiaCli.install"], calendar: rows["ArdiaCalendar.sources"], removeAllowed: rows["contentBlocker.removeAllowed"], chooseFolder: rows["ArdiaSync.chooseFolder"], live: rows["ArdiaLive.request"] },
-    { passwordsExport: 900000, cardNumber: 180000, bangList: 75000, cli: 330000, calendar: 60000, removeAllowed: 90000, chooseFolder: 900000, live: 180000 },
+    { passwordsExport: rows["ArdiaPasswords.export"], cardNumber: rows["ArdiaAutofill.cardNumber"], bangList: rows["ArdiaShell.fetchBangList"], cli: rows["ArdiaCli.install"], calendar: rows["ArdiaCalendar.sources"], removeAllowed: rows["contentBlocker.removeAllowed"], chooseFolder: rows["ArdiaSync.chooseFolder"], live: rows["ArdiaLive.request"], passwordConsent: rows["ArdiaSync.grantPasswordSync"] },
+    { passwordsExport: 900000, cardNumber: 180000, bangList: 75000, cli: 330000, calendar: 60000, removeAllowed: 90000, chooseFolder: 900000, live: 180000, passwordConsent: 180000 },
   );
-  assert.equal(Object.keys(rows).length, 27);
+  assert.equal(Object.keys(rows).length, 28);
 });
 
 test("an event says whether the desktop host forwards it, never by default, and the Mac and Windows forward it unless they say otherwise", () => {

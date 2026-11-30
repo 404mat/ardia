@@ -1,4 +1,4 @@
-import type { SealedLogin } from "@ardia-real/sync";
+import type { PasswordWrite, SealedLogin } from "@ardia-real/sync";
 import type { ArdiaHost } from "./host";
 import { hostProfile, invokeHost } from "./host.ts";
 
@@ -27,8 +27,12 @@ export const SYNC_CAPABILITIES = [
   "ArdiaSync.copyRecoveryKit",
   "ArdiaSync.shareRecoveryKit",
   "ArdiaSync.revealFolder",
+  "ArdiaSync.passwordSyncConsent",
+  "ArdiaSync.grantPasswordSync",
+  "ArdiaSync.revokePasswordSync",
   "ArdiaSync.readPasswords",
   "ArdiaSync.savePassword",
+  "ArdiaSync.deletePassword",
   "ArdiaSync.claimAuthority",
   "ArdiaSync.releaseAuthority",
   "ArdiaSync.core",
@@ -336,13 +340,24 @@ export async function releaseHeldLogin(profile: string, origin: unknown, usernam
   return !!heldLogins && isText(origin) && isText(username) && (await heldLogins.release(profile, origin, username));
 }
 
-export async function releaseHeldLoginIfGone(host: ArdiaHost, profile: string, origin: unknown, username: unknown): Promise<boolean> {
+export type ListedLogin = { origin: string; username: string };
+
+export async function releaseHeldLoginIfGone(
+  listed: () => Promise<ListedLogin[] | null>,
+  profile: string,
+  origin: unknown,
+  username: unknown,
+): Promise<boolean> {
   const store = heldLogins;
   if (!store || !isText(origin) || !isText(username) || !(await store.holds(profile, origin, username))) return false;
-  const native = (await invoke(host, "readPasswords")(hostProfile(profile, host))) as SealedLogin[] | null;
+  const native = await listed().catch(() => null);
   if (!native || native.some((login) => login.origin === origin && login.username === username)) return false;
   return store.release(profile, origin, username);
 }
+
+const PASSWORD_WRITES: ReadonlySet<string> = new Set(["saved", "conflict", "failed", "skipped"]);
+
+const passwordWrite = (result: unknown): PasswordWrite => (typeof result === "string" && PASSWORD_WRITES.has(result) ? (result as PasswordWrite) : "failed");
 
 export class HeldLoginsResetError extends Error {
   constructor() {
@@ -478,31 +493,46 @@ export function syncModuleMethod(host: ArdiaHost, name: string, method: string):
   if (method === "createChainInNewFolder") return createChainInNewFolder(host);
   if (method === "newDeviceId") return () => newSyncDeviceId();
   if (method === "deviceName") return syncDeviceName;
+  if (method === "passwordSyncConsent" || method === "grantPasswordSync" || method === "revokePasswordSync") {
+    return (profile: string, scope: string) => invoke(host, method)(hostProfile(profile, host), scope);
+  }
   if (method === "readPasswords") {
-    return async (profile: string) => {
+    return async (profile: string, scope: string) => {
       const store = heldLogins;
       if (!store) return null;
-      const list = (await invoke(host, method)(hostProfile(profile, host))) as SealedLogin[] | null;
+      const list = (await invoke(host, method)(hostProfile(profile, host), scope)) as SealedLogin[] | null;
       return store.merge(profile, list);
     };
   }
   if (method === "savePassword") {
-    return async (profile: string, origin: string, username: string, sealed: string, replaced: string) => {
+    return async (profile: string, scope: string, origin: string, username: string, sealed: string, replaced: string, created: number): Promise<PasswordWrite> => {
       const store = heldLogins;
       const owner = hostProfile(profile, host);
       const resets = store?.resets() ?? 0;
       const heldNow = store ? await store.heldFor(profile, origin, username) : null;
       const engineHad = heldNow?.sealed === replaced ? heldNow.replaced : replaced || null;
-      const saved = await invoke(host, method)(owner, origin, username, sealed, engineHad ?? "");
-      if (saved !== "skipped") {
-        if (saved === true) await store?.release(profile, origin, username);
-        return saved === true;
+      const written = passwordWrite(await invoke(host, method)(owner, scope, origin, username, sealed, engineHad ?? "", heldNow?.sealed === replaced ? 0 : created));
+      if (written !== "skipped") {
+        if (written === "saved") await store?.release(profile, origin, username);
+        return written;
       }
-      if (!store) return false;
-      return store.holdIf(profile, { origin, username, sealed, replaced: engineHad }, { held: heldNow, resets }, async () => {
-        const local = (await invoke(host, "readPasswords")(owner)) as SealedLogin[] | null;
+      if (!store) return "failed";
+      const kept = await store.holdIf(profile, { origin, username, sealed, replaced: engineHad }, { held: heldNow, resets }, async () => {
+        const local = (await invoke(host, "readPasswords")(owner, scope)) as SealedLogin[] | null;
         return !!local && (local.find((login) => login.origin === origin && login.username === username)?.sealed ?? null) === engineHad;
       });
+      return kept ? "saved" : "failed";
+    };
+  }
+  if (method === "deletePassword") {
+    return async (profile: string, scope: string, origin: string, username: string, replaced: string, created: number): Promise<PasswordWrite> => {
+      const store = heldLogins;
+      const owner = hostProfile(profile, host);
+      const heldNow = store ? await store.heldFor(profile, origin, username) : null;
+      const engineHad = heldNow?.sealed === replaced ? heldNow.replaced : replaced || null;
+      const written = engineHad ? passwordWrite(await invoke(host, method)(owner, scope, origin, username, engineHad, heldNow ? 0 : created)) : "saved";
+      if (written === "saved" && heldNow) await store?.release(profile, origin, username);
+      return written === "skipped" ? "failed" : written;
     };
   }
   if (SYNC_METHODS.has(`ArdiaSync.${method}`)) return invoke(host, method);

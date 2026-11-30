@@ -121,6 +121,7 @@ export type SyncUi = {
   devices: SyncedDevice[];
   remoteTabs: Record<string, RemoteTabs[]>;
   remoteProfiles: RemoteProfile[];
+  passwordsNeedConsent: boolean;
 };
 
 export const emptyUi = (status: SyncStatus): SyncUi => ({
@@ -139,4 +140,5 @@ export const emptyUi = (status: SyncStatus): SyncUi => ({
   devices: [],
   remoteTabs: {},
   remoteProfiles: [],
+  passwordsNeedConsent: false,
 });

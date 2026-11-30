@@ -154,8 +154,13 @@ Plan PlanInvoke(std::string_view method, const std::vector<Arg>& values);
 Plan PlanWindowInvoke(bool private_window, std::string_view method, const std::vector<Arg>& values);
 Plan PlanExport(std::string_view path, char separator = '/');
 
-Plan PlanSyncedLogin(std::string_view profile, std::string_view origin, std::string_view username,
-                     std::string_view password, std::optional<std::string_view> expected);
+enum class SyncedLoginOp { kInsert, kUpdate, kDelete };
+
+inline constexpr double kLatestCreatedMs = 1e15;
+
+Plan PlanSyncedLogin(std::string_view profile, SyncedLoginOp op, std::string_view origin, std::string_view username,
+                     std::optional<std::string_view> password, std::optional<std::string_view> expected,
+                     double created_ms);
 bool PasswordsSyncUsable(bool skip_undecryptable, bool service, StoreError error);
 
 std::optional<std::string> NormalizeOrigin(std::string_view origin);

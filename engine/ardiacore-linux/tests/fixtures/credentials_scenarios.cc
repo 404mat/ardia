@@ -220,25 +220,45 @@ void Origins() {
 
 void SyncedLogins() {
   const std::string old_password = FixtureSecret("old \"saved\" \\ ");
-  const std::string hex = std::string(R"({"origin":"https://example.com","username":"me","passwordHex":")") + Hex(kPassword) + "\"}";
-  const std::string replace = std::string(R"({"origin":"https://example.com","username":"me","passwordHex":")") +
-                              Hex(kPassword) + R"(","expectedHex":")" + Hex(old_password) + "\"}";
-  ExpectEngine(PlanSyncedLogin("", "https://example.com", "me", kPassword, old_password), "ac_passwords_replace", replace,
-               Reply::kOk, {Store::kPasswords});
-  ExpectEngine(PlanSyncedLogin("", "https://example.com", "me", kPassword, std::nullopt), "ac_passwords_add", hex, Reply::kOk,
-               {Store::kPasswords});
+  const std::string login = R"("origin":"https://example.com","username":"me")";
+  const std::string insert = std::string(R"({"op":"insert",)") + login + R"(,"passwordHex":")" + Hex(kPassword) + "\"}";
+  const std::string update = std::string(R"({"op":"update",)") + login + R"(,"created":1700000000124,"passwordHex":")" +
+                             Hex(kPassword) + R"(","expectedHex":")" + Hex(old_password) + "\"}";
+  const std::string remove = std::string(R"({"op":"delete",)") + login + R"(,"created":0,"expectedHex":")" +
+                             Hex(old_password) + "\"}";
+  ExpectEngine(PlanSyncedLogin("", SyncedLoginOp::kUpdate, "https://example.com", "me", kPassword, old_password,
+                               1700000000123.6),
+               "ac_passwords_replace", update, Reply::kOk, {Store::kPasswords});
+  ExpectEngine(PlanSyncedLogin("", SyncedLoginOp::kInsert, "https://example.com", "me", kPassword, std::nullopt, 0),
+               "ac_passwords_replace", insert, Reply::kOk, {Store::kPasswords});
+  ExpectEngine(PlanSyncedLogin("", SyncedLoginOp::kDelete, "https://example.com", "me", std::nullopt, old_password, 0),
+               "ac_passwords_replace", remove, Reply::kOk, {Store::kPasswords});
   const std::string long_saved(kMaxSavedSecretBytes, 'p');
-  const std::string long_replace = std::string(R"({"origin":"https://example.com","username":"me","passwordHex":")") +
-                                   Hex(kPassword) + R"(","expectedHex":")" + Hex(long_saved) + "\"}";
-  ExpectEngine(PlanSyncedLogin("", "https://example.com", "me", kPassword, long_saved), "ac_passwords_replace",
-               long_replace, Reply::kOk, {Store::kPasswords});
-  ExpectInvalid(PlanSyncedLogin("", "HTTPS://Example.com", "me", kPassword, old_password), "ERR_CREDENTIAL_REQUEST");
-  ExpectInvalid(PlanSyncedLogin("", "https://example.com", "me", "", old_password), "ERR_CREDENTIAL_REQUEST");
-  ExpectInvalid(PlanSyncedLogin("", "https://example.com", "me", kPassword, std::string_view()), "ERR_CREDENTIAL_REQUEST");
-  ExpectInvalid(PlanSyncedLogin("", "https://example.com", "me", kPassword, std::string(kMaxSavedSecretBytes + 1, 'p')),
+  const std::string long_update = std::string(R"({"op":"update",)") + login + R"(,"created":0,"passwordHex":")" +
+                                  Hex(kPassword) + R"(","expectedHex":")" + Hex(long_saved) + "\"}";
+  ExpectEngine(PlanSyncedLogin("", SyncedLoginOp::kUpdate, "https://example.com", "me", kPassword, long_saved, 0),
+               "ac_passwords_replace", long_update, Reply::kOk, {Store::kPasswords});
+  const auto invalid = [](SyncedLoginOp op, std::string_view origin, std::optional<std::string_view> password,
+                          std::optional<std::string_view> expected, double created = 0) {
+    ExpectInvalid(PlanSyncedLogin("", op, origin, "me", password, expected, created), "ERR_CREDENTIAL_REQUEST");
+  };
+  invalid(SyncedLoginOp::kUpdate, "HTTPS://Example.com", kPassword, old_password);
+  invalid(SyncedLoginOp::kUpdate, "https://example.com", "", old_password);
+  invalid(SyncedLoginOp::kUpdate, "https://example.com", kPassword, std::string_view());
+  invalid(SyncedLoginOp::kUpdate, "https://example.com", kPassword, std::nullopt);
+  invalid(SyncedLoginOp::kUpdate, "https://example.com", kPassword, std::string(kMaxSavedSecretBytes + 1, 'p'));
+  invalid(SyncedLoginOp::kUpdate, "https://example.com", std::string(kMaxSecretBytes + 1, 'p'), old_password);
+  invalid(SyncedLoginOp::kUpdate, "https://example.com", kPassword, old_password, -1);
+  invalid(SyncedLoginOp::kUpdate, "https://example.com", kPassword, old_password, 2e15);
+  invalid(SyncedLoginOp::kInsert, "https://example.com", kPassword, old_password);
+  invalid(SyncedLoginOp::kInsert, "https://example.com", std::nullopt, std::nullopt);
+  invalid(SyncedLoginOp::kDelete, "https://example.com", kPassword, old_password);
+  invalid(SyncedLoginOp::kDelete, "https://example.com", std::nullopt, std::nullopt);
+  ExpectInvalid(PlanSyncedLogin("", SyncedLoginOp::kInsert, "https://example.com", std::string(kMaxUsernameBytes + 1, 'u'),
+                                kPassword, std::nullopt, 0),
                 "ERR_CREDENTIAL_REQUEST");
-  ExpectInvalid(PlanSyncedLogin("", "https://example.com", "me", std::string(kMaxSecretBytes + 1, 'p'), old_password),
-                "ERR_CREDENTIAL_REQUEST");
+  assert(ClassifyEngineError("conflict").code == std::string("ERR_PASSWORD_CONFLICT"));
+  assert(ClassifyEngineError("storage_error").code == std::string("ERR_STORE_WRITE"));
 }
 
 }
