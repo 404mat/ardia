@@ -482,6 +482,36 @@ class HostLoad(unittest.TestCase):
         found = hillclimb.wait_for_calm(lambda: next(samples), 1.0, 120, clock=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
         self.assertEqual(found["load1"], 3.0)
 
+    def run_wait(self, samples, timeout_s):
+        now = [0.0]
+        taken = []
+
+        def sample():
+            taken.append(now[0])
+            return dict(next(samples))
+        try:
+            return hillclimb.wait_for_calm(sample, 1.0, timeout_s, clock=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)), taken, now[0]
+        except SystemExit as stop:
+            return stop, taken, now[0]
+
+    def test_a_busy_sample_resets_the_count_so_two_calm_samples_must_follow_it(self):
+        calm = {"host": "shiv", "cores": 12, "load1": 3.0, "swap_used_mb": 100.0, "memory_free_percent": 60}
+        found, taken, _ = self.run_wait(iter([dict(calm, load1=20.0), calm, calm, calm]), 120)
+        self.assertEqual(found["load1"], 3.0)
+        self.assertEqual(len(taken), 3)
+
+    def test_a_host_that_gives_no_readings_is_never_calm(self):
+        empty = {"host": None, "cores": None, "load1": None, "swap_used_mb": None, "memory_free_percent": None}
+        stop, _, _ = self.run_wait(iter([empty] * 50), 60)
+        self.assertIsInstance(stop, SystemExit)
+        self.assertIn("no reading", str(stop))
+
+    def test_a_wait_too_short_for_two_samples_refuses_rather_than_running_late(self):
+        calm = {"host": "shiv", "cores": 12, "load1": 3.0, "swap_used_mb": 100.0, "memory_free_percent": 60}
+        stop, taken, ended = self.run_wait(iter([calm] * 5), 5)
+        self.assertIsInstance(stop, SystemExit)
+        self.assertLessEqual(ended, 5)
+
     def test_summary_names_the_host_and_marks_timings_taken_under_load(self):
         raw = {"scenarios": {"tab-switch": [{"part": "main", "host": {"under_load": True, "why": "load 13.5 on 12 cores"}}]},
                "host": {"host": "shiv", "model": "Mac18,5", "cores": 12}, "device": {"simulator": "PerfHillclimb (UDID) (Booted)", "udid": "UDID", "host": "mini"}}

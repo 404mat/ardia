@@ -2303,33 +2303,43 @@ def host_verdict(before, after, load_factor):
     return {"under_load": bool(why), "why": "; ".join(why) or None, "before": before, "after": after}
 
 
-def calm_problems(previous, sample, load_factor):
+def sample_problems(sample, load_factor):
+    missing = [name for name, key in (("cores", "cores"), ("load", "load1"), ("memory free", "memory_free_percent"), ("swap", "swap_used_mb")) if sample.get(key) is None]
+    if missing:
+        return [f"no reading for {', '.join(missing)} from {sample.get('host') or 'the capture host'}"]
     problems = []
-    cores = sample.get("cores")
-    if cores and (sample.get("load1") or 0) > cores * load_factor:
-        problems.append(f"load {sample['load1']:g} on {cores} cores")
-    if sample.get("memory_free_percent") is not None and sample["memory_free_percent"] < CALM_MEMORY_FREE_PERCENT:
+    if sample["load1"] > sample["cores"] * load_factor:
+        problems.append(f"load {sample['load1']:g} on {sample['cores']} cores")
+    if sample["memory_free_percent"] < CALM_MEMORY_FREE_PERCENT:
         problems.append(f"{sample['memory_free_percent']}% memory free")
-    if previous is None:
-        problems.append("one sample can't show whether swap is growing")
-    elif previous.get("swap_used_mb") is not None and sample.get("swap_used_mb") is not None and sample["swap_used_mb"] - previous["swap_used_mb"] > CALM_SWAP_GROWTH_MB:
-        problems.append(f"swap grew {sample['swap_used_mb'] - previous['swap_used_mb']:.0f} MB in {CALM_SAMPLE_GAP_S} s")
     return problems
 
 
 def wait_for_calm(sample, load_factor, timeout_s, clock=time.monotonic, sleep=time.sleep):
     deadline = clock() + timeout_s
-    previous = None
+    qualifying = None
+    problems = []
     while True:
         current = sample()
-        problems = calm_problems(previous, current, load_factor)
-        if not problems:
+        if clock() > deadline:
+            problems = problems or ["the wait ran out while the host was being read"]
+            break
+        own = sample_problems(current, load_factor)
+        if own:
+            qualifying, problems = None, own
+        elif qualifying is None:
+            qualifying, problems = current, ["one calm sample can't show whether swap is growing"]
+        elif current["swap_used_mb"] - qualifying["swap_used_mb"] > CALM_SWAP_GROWTH_MB:
+            problems = [f"swap grew {current['swap_used_mb'] - qualifying['swap_used_mb']:.0f} MB in {CALM_SAMPLE_GAP_S} s"]
+            qualifying = current
+        else:
             return current
-        if clock() + CALM_SAMPLE_GAP_S > deadline and previous is not None:
-            raise SystemExit(f"{current.get('host') or 'the capture host'} isn't calm after {timeout_s:g} s ({'; '.join(problems)}), so its timings wouldn't be comparable; "
-                             "wait for it to settle, move to a quieter host, or run without --require-calm and let summary.md mark the scenarios")
-        previous = current
+        if clock() + CALM_SAMPLE_GAP_S > deadline:
+            break
         sleep(CALM_SAMPLE_GAP_S)
+    raise SystemExit(f"{current.get('host') or 'the capture host'} isn't calm within {timeout_s:g} s ({'; '.join(problems)}), so its timings wouldn't be comparable; "
+                     f"calm takes two calm samples {CALM_SAMPLE_GAP_S} s apart, so --calm-wait needs at least {CALM_SAMPLE_GAP_S}. Wait for the host to settle, "
+                     "move to a quieter host, or run without --require-calm and let summary.md mark the scenarios")
 
 
 def memory_point(moment, measure):

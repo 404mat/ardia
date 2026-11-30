@@ -84,7 +84,9 @@ The capture host (the Mac running the simulator, or corex on Android's adb side)
 scenario: load average, swap used and memory free. A scenario's timings are marked "host under load" in summary.md
 when the 1-minute load is over --calm-load (default 1) times the host's cores, or swap grows more than 128 MB during
 it. --require-calm waits up to --calm-wait seconds (default 180) before each scenario for two samples 10 s apart
-showing load under that line, at least 20% memory free and swap growing under 64 MB, then refuses to go on. corex
+showing load under that line, at least 20% memory free and swap growing under 64 MB (a busy or unread sample starts
+the count again, so --calm-wait under 10 s always refuses), then refuses to go on. The agentos windows
+(`android-window`: typing and pinch) don't sample the host, so their notes carry no host mark either way. corex
 usually runs at 17 to 24 load on 16 cores from other work, so an Android run there needs --calm-load raised or will
 carry the mark. A physical iPhone's
 memory is agent-device's sample of the Ardia process alone, without WebKit's processes. rater-brief.md is the brief every rater gets, unchanged
