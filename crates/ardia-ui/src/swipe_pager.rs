@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+pub const TRACKING_SCALE: f32 = 0.5;
 pub const RUBBER_LIMIT: f32 = 255.0;
 pub const RUBBER_COEFFICIENT: f32 = 0.15;
 pub const RELEASE_VELOCITY: f32 = 5.0;

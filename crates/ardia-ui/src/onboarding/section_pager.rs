@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use crate::swipe_pager::{Phase, Release, SwipePager, Track, WheelBurst, release_target};
 
-pub const TRACKING_SCALE: f32 = 1.0;
+pub const TRACKING_SCALE: f32 = crate::swipe_pager::TRACKING_SCALE;
 pub const LINE: f32 = 40.0;
 pub const EDGE_REST: Duration = Duration::from_millis(300);
 pub const AT_EDGE: f32 = 0.5;
@@ -338,6 +338,7 @@ mod tests {
     use super::*;
 
     const ROOM: f32 = 600.0;
+    const RATE: f32 = crate::sidebar::pager::TRACKING_SCALE;
 
     fn stops() -> Stops {
         Stops::of(ROOM, 32.0, 64.0, 300.0, Some(300.0), Some(300.0))
@@ -394,12 +395,16 @@ mod tests {
     }
 
     #[test]
-    fn the_section_follows_the_fingers_one_to_one_before_the_threshold() {
+    fn the_section_follows_the_fingers_at_the_profile_swipes_rate() {
+        assert_eq!(TRACKING_SCALE, crate::sidebar::pager::TRACKING_SCALE);
         let s = stops();
         let mut pager = rest_at(s);
         let now = Instant::now();
         let (_, seen) = drive(&mut pager, s, now, &[-10.0, -10.0, -10.0]);
-        assert_eq!(seen, vec![s.lo + 10.0, s.lo + 20.0, s.lo + 30.0]);
+        let expected = [1.0, 2.0, 3.0].map(|k| s.lo + 10.0 * RATE * k);
+        for (seen, expected) in seen.iter().zip(expected) {
+            assert!((seen - expected).abs() < 1e-3, "{seen} vs {expected}");
+        }
     }
 
     #[test]
@@ -409,8 +414,11 @@ mod tests {
         let now = Instant::now();
         let (_, seen) = drive(&mut pager, s, now, &[-10.0; 6]);
         let jumps: Vec<f32> = seen.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
-        assert!(jumps.iter().all(|jump| *jump <= 10.0 + 1e-3), "{jumps:?}");
-        assert!((seen[5] - (s.lo + 60.0)).abs() < 1e-3);
+        assert!(
+            jumps.iter().all(|jump| *jump <= 10.0 * RATE + 1e-3),
+            "{jumps:?}"
+        );
+        assert!((seen[5] - (s.lo + 60.0 * RATE)).abs() < 1e-3);
     }
 
     #[test]
@@ -442,12 +450,12 @@ mod tests {
     fn a_drag_that_stops_before_lifting_takes_the_nearest_section() {
         let s = stops();
         let now = Instant::now();
-        let mut deltas = vec![-20.0; 12];
+        let mut deltas = vec![-20.0 / RATE; 12];
         deltas.extend([0.0; 14]);
         let mut pager = rest_at(s);
         let (turn, _) = drive(&mut pager, s, now, &deltas);
         assert_eq!(turn, Some(Turn::Forward));
-        let mut deltas = vec![-10.0; 12];
+        let mut deltas = vec![-10.0 / RATE; 12];
         deltas.extend([0.0; 14]);
         let mut pager = rest_at(s);
         let (turn, _) = drive(&mut pager, s, now, &deltas);
@@ -482,7 +490,7 @@ mod tests {
         assert!(held > s.lo && held < s.forward.unwrap(), "{held}");
         assert_eq!(pager.position(caught_at + ms(300)), held);
         let (turn, seen) = drive(&mut pager, s, caught_at, &[4.0, 8.0, 16.0]);
-        assert!((seen[0] - (held - 4.0)).abs() < 1e-3);
+        assert!((seen[0] - (held - 4.0 * RATE)).abs() < 1e-3);
         assert_eq!(turn, None);
         assert_eq!(pager.heading(), Some(s.lo));
     }
@@ -521,7 +529,7 @@ mod tests {
         assert_eq!(turn, None);
         assert!(pager.coasting());
         pager.momentum(-12.0, false, t, now + ms(60));
-        assert!((pager.position(now + ms(60)) - 142.0).abs() < 1e-3);
+        assert!((pager.position(now + ms(60)) - (100.0 + 42.0 * RATE)).abs() < 1e-3);
         pager.momentum(-500.0, false, t, now + ms(70));
         assert_eq!(pager.position(now + ms(70)), t.hi);
     }

@@ -12,7 +12,7 @@ pub use crate::swipe_pager::{
 };
 use crate::swipe_pager::{REST, SwipePager, Track, WheelBurst};
 
-pub const TRACKING_SCALE: f32 = 0.5;
+pub const TRACKING_SCALE: f32 = crate::swipe_pager::TRACKING_SCALE;
 pub const WHEEL_THRESHOLD: f32 = 1.0;
 pub const PAGER_VERTICAL_INTENT: f32 = crate::swipe_pager::CROSS_INTENT;
 

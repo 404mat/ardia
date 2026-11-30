@@ -12,6 +12,7 @@ use crate::onboarding::{OnboardingWindowView, Step};
 use crate::{UiHost, bind_global_keybindings, open_onboarding_window};
 
 const GAP: f32 = crate::onboarding::parts::SECTION_GAP;
+const PROFILE_RATE: f32 = crate::sidebar::pager::TRACKING_SCALE;
 
 struct Onboarding {
     handle: WindowHandle<OnboardingWindowView>,
@@ -123,7 +124,9 @@ impl Onboarding {
 }
 
 #[gpui::test]
-fn a_swipe_moves_the_section_one_to_one_without_jumping_to_the_next(cx: &mut TestAppContext) {
+fn a_swipe_moves_the_section_at_the_profile_swipes_rate_without_jumping_to_the_next(
+    cx: &mut TestAppContext,
+) {
     let mut onboarding = Onboarding::on_layout(cx);
     let index = onboarding.index();
     let rest = onboarding.top("onboarding-active");
@@ -138,8 +141,8 @@ fn a_swipe_moves_the_section_one_to_one_without_jumping_to_the_next(cx: &mut Tes
     let moved: Vec<f32> = tops.iter().map(|top| rest - top).collect();
     for (k, by) in moved.iter().enumerate() {
         assert!(
-            (by - 10.0 * (k + 1) as f32).abs() < 0.6,
-            "the section follows the fingers one to one: {moved:?}"
+            (by - 10.0 * PROFILE_RATE * (k + 1) as f32).abs() < 0.6,
+            "the section follows the fingers like the profile swipe: {moved:?}"
         );
     }
 }
@@ -249,11 +252,12 @@ fn a_section_taller_than_a_small_window_scrolls_inside_before_it_turns(cx: &mut 
     let index = onboarding.index();
     let rest = onboarding.top("onboarding-active");
     onboarding.swipe(&[-20.0; 5]);
-    assert!((rest - onboarding.top("onboarding-active") - 100.0).abs() < 0.6);
+    let inside = 100.0 * PROFILE_RATE;
+    assert!((rest - onboarding.top("onboarding-active") - inside).abs() < 0.6);
     onboarding.scroll(0.0, 0.0, ScrollPhase::Ended);
     onboarding.settle();
     assert_eq!(onboarding.index(), index, "scrolling inside never turns");
-    assert!((rest - onboarding.top("onboarding-active") - 100.0).abs() < 0.6);
+    assert!((rest - onboarding.top("onboarding-active") - inside).abs() < 0.6);
 }
 
 #[gpui::test]
@@ -276,5 +280,5 @@ fn a_swipe_over_a_dimmed_neighbour_still_moves_the_sections(cx: &mut TestAppCont
         });
         onboarding.visual.run_until_parked();
     }
-    assert!((rest - onboarding.top("onboarding-active") - 20.0).abs() < 0.6);
+    assert!((rest - onboarding.top("onboarding-active") - 20.0 * PROFILE_RATE).abs() < 0.6);
 }
