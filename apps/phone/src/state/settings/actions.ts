@@ -80,7 +80,11 @@ export const setDynamicColors = (on: boolean) => setPreference("dynamicColors", 
 
 export function retireMaterialYou() {
   if (!currentPreferences().materialYou) return;
-  setPreference("materialYou", false);
+  try {
+    setPreference("materialYou", false);
+  } catch {
+    showPreference("materialYou", false);
+  }
   countUsage("material_you_turned_off");
 }
 export const setInterfaceStyle = (choice: InterfaceStyleChoice) => setPreference("interfaceStyle", choice);
