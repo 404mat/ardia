@@ -56,6 +56,11 @@ SCENARIOS = [
 ]
 SCENARIO_NAMES = [name for name, _ in SCENARIOS]
 
+ANDROID_SCROLL_STEPS = [(i * 1100, "swipe", 540, 1900, 540, 500, 110) for i in range(6)] + [(6600 + i * 1100, "swipe", 540, 600, 540, 2000, 110) for i in range(3)]
+CHROME_PACKAGE = "com.android.chrome"
+CHROME_ACTIVITY = "com.google.android.apps.chrome.Main"
+SAFARI_BUNDLE = "com.apple.mobilesafari"
+REFERENCE_IDLE_S = 10.0
 ANDROID_LAYOUT = {
     "tabs": (132, 2275),
     "new_tab": (948, 2275),
@@ -977,6 +982,58 @@ class Android:
         self.launch(url)
         hold(4.0)
 
+    def process_ticks(self, pids):
+        found = {}
+        if not pids:
+            return found
+        text = self.shell("for p in " + " ".join(map(str, pids)) + "; do cat /proc/$p/stat 2>/dev/null; echo; done")
+        for line in text.splitlines():
+            fields = line.split()
+            if len(fields) > 14 and fields[0].isdigit():
+                found[int(fields[0])] = int(fields[13]) + int(fields[14])
+        return found
+
+    def reference_capture(self):
+        if CHROME_PACKAGE not in self.shell(f"pm list packages {CHROME_PACKAGE}"):
+            return {"browser": "Chrome", "skipped": "Chrome isn't installed on this phone"}
+        version = re.search(r"versionName=(\S+)", self.shell(f"dumpsys package {CHROME_PACKAGE} | grep -m1 versionName"))
+        name = f"Chrome {version.group(1)}" if version else "Chrome"
+        self.lock_portrait()
+        self.shell(f"am force-stop {CHROME_PACKAGE}")
+        self.shell(f"am start -W -n {CHROME_PACKAGE}/{CHROME_ACTIVITY} -a android.intent.action.VIEW -d {LONG_PAGE}", timeout=60)
+        hold(6.0)
+        focus = self.shell("dumpsys window | grep -m1 mCurrentFocus").strip()
+        if "FirstRun" in focus or CHROME_PACKAGE not in focus:
+            self.shell(f"am force-stop {CHROME_PACKAGE}")
+            return {"browser": name, "skipped": f"Chrome didn't come up on the page ({focus[:160]}); dismiss its first-run screens once with agentos and run again"}
+        folder = self.out / "reference"
+        folder.mkdir(parents=True, exist_ok=True)
+
+        def measured(window):
+            processes = chrome_processes(self.shell("ps -A -o PID,NAME"))
+            before = self.process_ticks(processes["all"])
+            started = time.time()
+            window()
+            elapsed = time.time() - started
+            after = self.process_ticks(processes["all"])
+            return {"seconds": round(elapsed, 1), "cpu_percent_browser": cpu_share(before, after, elapsed, processes["browser"], 100),
+                    "cpu_percent_all": cpu_share(before, after, elapsed, processes["all"], 100), "processes": len(processes["all"])}
+        idle = measured(lambda: hold(REFERENCE_IDLE_S))
+        self.shell(f"dumpsys gfxinfo {CHROME_PACKAGE} reset")
+        scroll = measured(lambda: (self.touch(ANDROID_SCROLL_STEPS, folder), hold(3.5)))
+        scroll["janky_percent"] = parse_gfxinfo(self.shell(f"dumpsys gfxinfo {CHROME_PACKAGE}", timeout=60)).get("janky_percent")
+        processes = chrome_processes(self.shell("ps -A -o PID,NAME"))
+        sizes = {}
+        for pid in processes["all"]:
+            text = self.shell(f"dumpsys meminfo {pid}", timeout=60)
+            found = re.search(r"TOTAL PSS:\s*(\d+)", text) or re.search(r"^\s*TOTAL\s+(\d+)", text, re.M)
+            if found:
+                sizes[pid] = int(found.group(1)) / 1024
+        self.shell(f"am force-stop {CHROME_PACKAGE}")
+        return {"browser": name, "page": "fixtures/long.html", "idle": idle, "scroll": scroll,
+                "memory": {"measure": "PSS from dumpsys meminfo", "browser_mb": round(sum(sizes.get(pid, 0) for pid in processes["browser"]), 1),
+                           "total_mb": round(sum(sizes.values()), 1), "processes": len(sizes)}}
+
     def window_log(self, name, part):
         path = self.out / name / f"{part.get('part')}-logcat.txt"
         return path.read_text(errors="replace") if path.exists() else ""
@@ -1065,9 +1122,7 @@ class Android:
             return [self.window(name, "main", lambda folder: self.touch(steps, folder))]
         if name == "page-scroll":
             self.ready_on_page()
-            steps = [(i * 1100, "swipe", 540, 1900, 540, 500, 110) for i in range(6)]
-            steps += [(6600 + i * 1100, "swipe", 540, 600, 540, 2000, 110) for i in range(3)]
-            return [self.window(name, "main", lambda folder: self.touch(steps, folder), settle=3.5)]
+            return [self.window(name, "main", lambda folder: self.touch(ANDROID_SCROLL_STEPS, folder), settle=3.5)]
         if name == "url-bar-collapse-expand":
             self.ready_on_page()
             steps = []
@@ -1365,6 +1420,65 @@ class IPhone:
         self.launch(url)
         hold(3.0)
         self.dismiss_system_tips()
+
+    def simulator_rows(self):
+        listing = self.mac(f"ps -A -o pid=,ppid=,comm=; echo LAUNCHD $(pgrep -f 'launchd_sim .*{self.udid}' | head -1)").stdout
+        launchd = re.search(r"LAUNCHD (\d+)", listing)
+        rows = []
+        for line in listing.splitlines():
+            parts = line.split(None, 2)
+            if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+                rows.append((int(parts[0]), int(parts[1]), parts[2]))
+        return rows, int(launchd.group(1)) if launchd else None
+
+    def cpu_times(self, pids):
+        if not pids:
+            return {}
+        text = self.mac(f"ps -o pid=,time= -p {','.join(map(str, pids))}").stdout
+        found = {}
+        for line in text.splitlines():
+            parts = line.split()
+            match = re.match(r"(?:(\d+):)?(\d+):([0-9.]+)", parts[1]) if len(parts) == 2 and parts[0].isdigit() else None
+            if match:
+                found[int(parts[0])] = int(match.group(1) or 0) * 3600 + int(match.group(2)) * 60 + float(match.group(3))
+        return found
+
+    def reference_capture(self):
+        self.mac(f"{SIMCTL} terminate {self.udid} {IOS_BUNDLE} || true")
+        self.ad("open", SAFARI_BUNDLE, LONG_PAGE, timeout=120)
+        hold(6.0)
+        rows, launchd = self.simulator_rows()
+        processes = safari_processes(rows, launchd) if launchd else {"browser": [], "all": [], "other_app": []}
+        if not processes["browser"]:
+            return {"browser": "Safari", "skipped": "Safari's process wasn't found in this simulator after opening the page"}
+
+        def measured(window):
+            before = self.cpu_times(processes["all"])
+            started = time.time()
+            window()
+            elapsed = time.time() - started
+            after = self.cpu_times(processes["all"])
+            return {"seconds": round(elapsed, 1), "cpu_percent_browser": cpu_share(before, after, elapsed, processes["browser"], 1),
+                    "cpu_percent_all": cpu_share(before, after, elapsed, processes["all"], 1), "processes": len(processes["all"])}
+
+        def flings():
+            for _ in range(6):
+                self.ad("gesture", "fling", "up", 201, 600, 450)
+                hold(0.9)
+            for _ in range(3):
+                self.ad("gesture", "fling", "down", 201, 300, 450)
+                hold(0.9)
+            hold(3.5)
+        idle = measured(lambda: hold(REFERENCE_IDLE_S))
+        scroll = measured(flings)
+        footprints = parse_footprints(self.mac(f"footprint {' '.join(map(str, processes['all']))} 2>&1").stdout)
+        result = {"browser": "Safari (the simulator's)", "page": "fixtures/long.html", "idle": idle, "scroll": scroll,
+                  "memory": {"measure": "phys_footprint from footprint on the Mac", "browser_mb": round(sum(footprints.get(pid, 0) for pid in processes["browser"]), 1),
+                             "total_mb": round(sum(footprints.values()), 1) if len(footprints) == len(processes["all"]) else None, "processes": len(processes["all"])}}
+        if processes["other_app"]:
+            result["note"] = f"{len(processes['other_app'])} other app process(es) were running in the simulator; their WebKit processes may be counted under all processes"
+        self.mac(f"{SIMCTL} terminate {self.udid} {SAFARI_BUNDLE} || true")
+        return result
 
     def window_log(self, name, part):
         path = self.out / name / f"{part.get('part')}-log.txt"
@@ -2189,6 +2303,8 @@ def markdown(platform, label, raw):
         for part in raw["scenarios"].get(name, []):
             for interaction, values in (part.get("app_frame_probe") or {}).items():
                 lines.append(f"| {name} | {part.get('part')} | {interaction} | {values['count']} | {values['ui_samples']} | {cell(values['ui_p50_ms_median'])} | {cell(values['ui_p90_ms_median'])} / {cell(values['ui_p90_ms_worst'])} | {cell(values['ui_max_ms_worst'])} | {cell(values['ui_slow_frames_total'])} | {values['js_p90_ms_median']} | {values['renders_median']} |")
+    if raw.get("reference"):
+        lines += reference_markdown(raw["reference"])
     memory = raw.get("memory")
     if isinstance(memory, dict) and "total_mb" in memory:
         each = ", ".join(f"{m['name']} {m['footprint_mb']} (RSS {m['rss_mb']})" if "footprint_mb" in m else f"{m['name']} {m.get('pss_mb', m.get('rss_mb'))}" for m in memory["processes"])
@@ -2381,6 +2497,69 @@ def wait_for_calm(sample, load_factor, timeout_s, clock=time.monotonic, sleep=ti
                      "move to a quieter host, or run without --require-calm and let summary.md mark the scenarios")
 
 
+def chrome_processes(listing):
+    browser, every = [], []
+    for line in listing.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 2 or not parts[0].isdigit():
+            continue
+        if parts[1] == CHROME_PACKAGE or parts[1].startswith(CHROME_PACKAGE + ":"):
+            every.append(int(parts[0]))
+            if parts[1] == CHROME_PACKAGE:
+                browser.append(int(parts[0]))
+    return {"browser": browser, "all": every}
+
+
+def safari_processes(rows, launchd):
+    children = {}
+    for pid, ppid, command in rows:
+        children.setdefault(ppid, []).append((pid, command))
+    browser, every, other_app = [], [], []
+    stack = [launchd]
+    while stack:
+        parent = stack.pop()
+        for pid, command in children.get(parent, []):
+            stack.append(pid)
+            if command.endswith("MobileSafari.app/MobileSafari"):
+                browser.append(pid)
+                every.append(pid)
+            elif "com.apple.WebKit." in command:
+                every.append(pid)
+            elif "/data/Containers/Bundle/Application/" in command:
+                other_app.append(pid)
+    order = {pid: index for index, (pid, _, _) in enumerate(rows)}
+    return {"browser": sorted(browser, key=order.get), "all": sorted(every, key=order.get), "other_app": sorted(other_app, key=order.get)}
+
+
+def cpu_share(before, after, elapsed, pids, per_second):
+    common = [pid for pid in pids if pid in before and pid in after]
+    if not common or elapsed <= 0:
+        return None
+    return round(100 * sum(after[pid] - before[pid] for pid in common) / per_second / elapsed, 1)
+
+
+def reference_markdown(reference):
+    lines = ["", f"## Reference: {reference.get('browser')}, the platform's own browser (not Ardia)", ""]
+    if reference.get("skipped"):
+        return lines + [f"not measured: {reference['skipped']}"]
+    lines += ["The platform's stock browser on the same page (fixtures/long.html), with the idle-baseline wait and the page-scroll flings, for scale. "
+              "These are not Ardia's numbers. CPU is % of one core, for the browser process alone (the scope Ardia's app CPU has) and for all of its processes "
+              "(renderers and GPU included).", "",
+              "| window | s | browser process CPU % | all processes CPU % | janky % |", "|---|---|---|---|---|"]
+    for window in ("idle", "scroll"):
+        figures = reference.get(window) or {}
+        lines.append(f"| {window} | {cell(figures.get('seconds'))} | {cell(figures.get('cpu_percent_browser'))} | {cell(figures.get('cpu_percent_all'))} | {cell(figures.get('janky_percent'))} |")
+    memory = reference.get("memory") or {}
+    lines += ["", f"Memory after the scroll: {cell(memory.get('total_mb'))} MB for all of its processes, {cell(memory.get('browser_mb'))} MB for the browser process ({memory.get('measure')})."]
+    if reference.get("host"):
+        lines.append(f"Host: {host_mark_text(reference['host'])}.")
+    return lines
+
+
+def host_mark_text(host):
+    return f"LOADED: {host.get('why')}" if host.get("under_load") else "calm"
+
+
 def memory_point(moment, measure):
     try:
         taken = measure()
@@ -2482,6 +2661,25 @@ def android_apk(args):
     return APK_DIR / f"{name}.apk"
 
 
+def reference(args):
+    driver = Android(args.label, args.serial) if args.platform == "android" else IPhone(args.label)
+    out = driver.out
+    raw_path = out / "raw.json"
+    raw = json.loads(raw_path.read_text()) if raw_path.exists() else {"scenarios": {}}
+    server = FixtureServer() if args.platform == "android" else None
+    try:
+        driver.prepare_device()
+        before = wait_for_calm(driver.host_sample, args.calm_load, args.calm_wait) if args.require_calm else driver.host_sample()
+        found = driver.reference_capture()
+        found["host"] = host_verdict(before, driver.host_sample(), args.calm_load)
+    finally:
+        if server:
+            server.close()
+    raw["reference"] = found
+    save_raw(out, raw)
+    build_bundle(args.platform, args.label)
+
+
 def android_window(args):
     if not 0 < args.seconds <= 150:
         raise SystemExit("a window runs at most 150 s, so screenrecord's 170 s limit covers all of it")
@@ -2537,6 +2735,13 @@ def main():
     bundle.add_argument("platform", choices=["android", "ios"])
     bundle.add_argument("label")
     sub.add_parser("scenarios")
+    native = sub.add_parser("reference", help="the platform's own browser (Chrome on Android, Safari on the simulator) on the same page and inputs, added to a bundle as a labelled reference")
+    native.add_argument("platform", choices=["android", "ios"])
+    native.add_argument("label")
+    native.add_argument("--serial", default=ANDROID_SERIAL)
+    native.add_argument("--require-calm", action="store_true")
+    native.add_argument("--calm-wait", type=float, default=180)
+    native.add_argument("--calm-load", type=float, default=1.0)
     args = parser.parse_args()
     if args.command == "scenarios":
         for name, text in SCENARIOS:
@@ -2547,6 +2752,8 @@ def main():
         android_window(args)
     elif args.command == "ios":
         capture("ios", IPhoneDevice(args.label, args.device) if args.device else IPhone(args.label), args, args.app)
+    elif args.command == "reference":
+        reference(args)
     elif args.command == "bundle":
         build_bundle(args.platform, args.label)
 

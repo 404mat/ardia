@@ -699,5 +699,44 @@ class WindowRefusals(unittest.TestCase):
         self.assertNotIn("touch_paths", part)
 
 
+class NativeReference(unittest.TestCase):
+    def test_chromes_browser_process_and_its_helpers_are_told_apart(self):
+        listing = """  PID NAME
+25689 com.android.chrome
+25711 com.android.chrome:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0
+25702 com.android.chrome:privileged_process0
+19876 com.ardia.browser.android.dev
+20001 com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0
+"""
+        found = hillclimb.chrome_processes(listing)
+        self.assertEqual(found, {"browser": [25689], "all": [25689, 25711, 25702]})
+
+    def test_safaris_process_and_the_simulators_webkit_are_picked_from_its_tree(self):
+        rows = [(100, 1, "/sbin/launchd_sim"),
+                (200, 100, "/Library/Developer/CoreSimulator/Volumes/iOS/Applications/MobileSafari.app/MobileSafari"),
+                (201, 100, "/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.WebContent.xpc/com.apple.WebKit.WebContent"),
+                (202, 100, "/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.Networking.xpc/com.apple.WebKit.Networking"),
+                (300, 100, "/Users/x/Library/Developer/CoreSimulator/Devices/S/data/Containers/Bundle/Application/A/Ardia.app/Ardia"),
+                (400, 1, "/Applications/Safari.app/Contents/MacOS/Safari")]
+        found = hillclimb.safari_processes(rows, 100)
+        self.assertEqual(found, {"browser": [200], "all": [200, 201, 202], "other_app": [300]})
+
+    def test_the_reference_section_is_labelled_and_kept_apart_from_ardias_numbers(self):
+        raw = {"scenarios": {}, "reference": {"browser": "Chrome 158.0.8127.42", "page": "fixtures/long.html",
+                                             "idle": {"cpu_percent_browser": 1.2, "cpu_percent_all": 3.4, "seconds": 10.0},
+                                             "scroll": {"cpu_percent_browser": 40.1, "cpu_percent_all": 95.0, "seconds": 13.5, "janky_percent": 2.0},
+                                             "memory": {"measure": "PSS from dumpsys meminfo", "browser_mb": 210.0, "total_mb": 480.5}}}
+        text = hillclimb.markdown("android", "label", raw)
+        self.assertIn("## Reference: Chrome 158.0.8127.42, the platform's own browser (not Ardia)", text)
+        self.assertIn("| idle | 10.0 | 1.2 | 3.4 |", text)
+        self.assertIn("| scroll | 13.5 | 40.1 | 95.0 |", text)
+        self.assertIn("480.5", text)
+
+    def test_a_browser_stuck_on_a_first_run_screen_isnt_measured(self):
+        raw = {"scenarios": {}, "reference": {"browser": "Chrome", "skipped": "Chrome showed its first-run screen (FirstRunActivity)"}}
+        text = hillclimb.markdown("android", "label", raw)
+        self.assertIn("not measured: Chrome showed its first-run screen", text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

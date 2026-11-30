@@ -87,6 +87,8 @@ How to read the numbers:
   (on the iPhone simulator the test runner and the app's extensions are listed apart and not counted; on a physical
   iPhone it is the Ardia process alone, without its WebKit processes, so its totals aren't comparable with the
   simulator's), at the end of the run and after each scenario, with the app's process id so a relaunch is visible.
+- **Reference**: `summary.md`'s Reference section, when present, is the platform's own browser (Chrome on Android,
+  Safari on the iPhone simulator) on the same page with the same inputs; it is not Ardia's numbers.
 
 ## Score three things, 1 to 10 each
 

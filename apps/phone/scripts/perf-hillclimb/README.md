@@ -4,6 +4,7 @@ perf-hillclimb: the measuring stick for the phone app's motion, speed and resour
   apps/phone/scripts/perf-hillclimb/hillclimb android-window <label> <scenario> <part> <seconds> [--fresh]
   apps/phone/scripts/perf-hillclimb/hillclimb ios <label> [--commit SHA] [--app PATH-ON-MAC] [--only a,b] [--device UDID]
                                                   [--require-calm] [--calm-wait SECS] [--calm-load FACTOR]
+  apps/phone/scripts/perf-hillclimb/hillclimb reference <android|ios> <label> [--require-calm] [--calm-wait SECS] [--calm-load FACTOR]
   apps/phone/scripts/perf-hillclimb/hillclimb bundle <android|ios> <label>
   apps/phone/scripts/perf-hillclimb/hillclimb scenarios
 
@@ -91,7 +92,13 @@ the count again, so --calm-wait under 10 s always refuses), then refuses to go o
 (`android-window`: typing and pinch) don't sample the host, so their notes carry no host mark either way. corex
 usually runs at 17 to 24 load on 16 cores from other work, so an Android run there needs --calm-load raised or will
 carry the mark. A physical iPhone's
-memory is agent-device's sample of the Ardia process alone, without WebKit's processes. rater-brief.md is the brief every rater gets, unchanged
+memory is agent-device's sample of the Ardia process alone, without WebKit's processes. `reference` adds the platform's own browser to a
+bundle as a labelled Reference section: Chrome on the phone (Ardia is left alone; Chrome is force-stopped before and
+after, and a Chrome that shows its first-run screens instead of the page is refused rather than measured, so dismiss
+them once by hand) or Safari on the same simulator (Ardia is terminated first). It opens fixtures/long.html, waits the
+idle-baseline's 10 s, then gives page-scroll's flings, and records CPU over each window (the browser process alone,
+and all of its processes with renderers and GPU), Chrome's gfxinfo janky %, and memory after the scroll (PSS per
+process on Android, phys_footprint on the simulator). It holds the same F4 lease and f4-adb route as a capture. rater-brief.md is the brief every rater gets, unchanged
 every round, with only the bundle path added. The harness changes no app code and finds nothing by text that a
 redesign moves, apart from the coordinates listed under "When the layout moves".
 
