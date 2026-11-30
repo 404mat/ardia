@@ -796,7 +796,7 @@ fn a_download_the_engine_reports_by_profile_folder_shows_in_the_window() {
         unreached(false, &elsewhere, &moved),
         Some("downloads_started_in_no_window")
     );
-    let mut dropped = running.clone();
+    let mut dropped = running;
     dropped.id = ardia_state::ids::DownloadId::new("never-listed");
     dropped.off_the_record = Some(true);
     assert_eq!(
