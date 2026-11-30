@@ -34,9 +34,6 @@ pub const STILL_TO_PORT: &[&str] = &[
     "files.armUpload",
     "files.arms",
     "files.disarm",
-    "littleArdia.close",
-    "littleArdia.open",
-    "littleArdia.toMain",
     "offscreen",
     "passwords.prompts",
     "passwords.respond",
@@ -52,17 +49,6 @@ pub const STILL_TO_PORT: &[&str] = &[
     "tabs.screenshot",
     "tabs.snapshot",
     "tabs.waitSettled",
-    "windows.close",
-    "windows.create",
-    "windows.focus",
-    "windows.geometry",
-    "windows.get",
-    "windows.merge",
-    "windows.setFrame",
-    "windows.setFullScreen",
-    "windows.setLayout",
-    "windows.setMaximized",
-    "windows.switchProfile",
 ];
 
 fn old_sources() -> PathBuf {

@@ -21,6 +21,7 @@ pub mod splits;
 pub mod sync;
 pub mod table;
 pub mod targets;
+pub mod windows;
 
 use serde_json::{Map, Value, json};
 
