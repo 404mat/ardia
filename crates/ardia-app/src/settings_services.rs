@@ -1102,7 +1102,7 @@ mod tests {
         let now = 1_790_326_800_000;
         let day = crate::report_local::utc_day(now);
         std::fs::write(
-            local.join(format!("app-{day}.jsonl")),
+            local.join(format!("{day}.jsonl")),
             format!("{{\"at\":{now},\"event\":\"app_launched\"}}\n"),
         )
         .expect("line");

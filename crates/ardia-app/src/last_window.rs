@@ -86,6 +86,16 @@ mod tests {
         );
         app.open_last_window_or_new(LastWindowSource::Launch);
         let window = app.store().snapshot().window_order[0].clone();
+        let tab = app
+            .store()
+            .snapshot()
+            .active_tab(window.as_str())
+            .map(|tab| tab.id.clone())
+            .expect("a tab");
+        app.dispatch_quietly(Action::Navigate {
+            tab,
+            input: "https://kept.example/".into(),
+        });
         assert_eq!(
             restore_properties(&app.store().snapshot(), now, LastWindowSource::Dock),
             None,
