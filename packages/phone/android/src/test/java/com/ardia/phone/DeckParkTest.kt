@@ -130,6 +130,18 @@ class DeckParkTest {
     }
 
     @Test
+    fun `a memory trim drops a parked deck's scenes as it does a hidden one's`() {
+        val scene = scene()
+        repeat(4) { tick(scene.deck) }
+        assertTrue(scene.deck.holdsScene)
+        scene.holder.translationX = 5000f
+        tick(scene.deck)
+        assertTrue(scene.deck.parkedOffScreen)
+        LookMemory.trim()
+        assertFalse("a parked deck keeps no scene through a trim", scene.deck.holdsScene)
+    }
+
+    @Test
     fun `the lab's count of moving decks leaves a parked deck out`() {
         val scene = scene()
         val moving = LookMemory.counts().animating

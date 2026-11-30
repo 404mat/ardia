@@ -840,6 +840,8 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     private var blendInFlight = false
 
     internal val blendPending: Boolean get() = blendInFlight
+
+    internal val holdsScene: Boolean get() = scene != null || keyFrom != null || keyTo != null
     private var fadeLook: ProfileLook? = null
     private var fadeDark = false
     private val keyBuffers = ArrayList<Bitmap>(5)
@@ -2737,7 +2739,7 @@ internal object LookMemory {
     fun trim(): String {
         val hidden = FrostSources.frosts().filter { !it.isShown && it.holdsLayer }
         hidden.forEach { it.forgetLayer() }
-        DeckBackdrops.all().filter { !it.isShown }.forEach { it.forgetPaint() }
+        DeckBackdrops.all().filter { !it.isShown || it.parkedOffScreen }.forEach { it.forgetPaint() }
         LookPaint.forgetCaches()
         return "look trimmed: dropped ${hidden.size} hidden frost layer(s) and the look's paint caches"
     }
