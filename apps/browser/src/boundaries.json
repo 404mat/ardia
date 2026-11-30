@@ -3005,11 +3005,12 @@
   {
    "id": "rust-external-drop:ardia-ui/src/window/browser_window.rs",
    "source": "other-app",
-   "guard": "Files dropped on a regular window: crx_paths installs only when every dropped path is an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window, and the engine's CrxInstaller always shows its install prompt",
+   "guard": "Files dropped on a regular window: crx_paths installs only when every dropped path is an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window; stage_dropped_crx then opens each file once, checks that descriptor is a regular file of at most 1 GiB and copies from it into a new 0700 folder under DroppedExtensions, and only that staged copy reaches the engine's CrxInstaller, which always shows its install prompt",
    "checks": [
     "crates/ardia-ui/src/host_data.rs#pub fn crx_paths",
     "crates/ardia-app/src/extensions.rs#pub(crate) fn install_dropped_crx",
-    "crates/ardia-ui/src/tests/media.rs#a_drop_installs_nothing_unless_every_file_is_a_crx_on_disk"
+    "crates/ardia-ui/src/tests/media.rs#a_drop_installs_nothing_unless_every_file_is_a_crx_on_disk",
+    "crates/ardia-app/src/extensions.rs#pub fn stage_dropped_crx"
    ],
    "count": 1
   },
@@ -3255,12 +3256,13 @@
   {
    "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/tabs.rs#DeviceTabsAdapter",
    "source": "sync",
-   "guard": "Port of sync-adapter:adapters.ts#deviceTabsAdapter: device tab lists decoded; a recent-device tab opens only through sendable_url (http or https, a parsed host, no leading space or BOM), in SyncAction::OpenRemoteTab",
+   "guard": "Port of sync-adapter:adapters.ts#deviceTabsAdapter: device tab lists decoded; a recent-device tab opens only through sendable_url (http or https, a parsed host, no leading space or BOM), in SyncAction::OpenRemoteTab; the Recent Tabs menu sends only the device and index (syncOpenTab:) and the tab opens from the engine's own copy of the list",
    "checks": [
     "crates/ardia-app/src/sync_engine/adapters/tabs.rs#impl Adapter for DeviceTabsAdapter",
     "crates/ardia-app/src/sync_engine/adapters/tabs.rs#pub fn sendable_url",
     "crates/ardia-app/src/sync_engine/actions.rs#sendable_url",
-    "crates/ardia-app/src/sync_engine/tests.rs#a_sent_tab_or_a_recent_device_tab_opens_only_an_http_or_https_page"
+    "crates/ardia-app/src/sync_engine/tests.rs#a_sent_tab_or_a_recent_device_tab_opens_only_an_http_or_https_page",
+    "crates/ardia-ui/src/tests/host_data.rs#a_recent_device_tab_opens_through_the_checked_sync_action"
    ]
   },
   {
@@ -3630,6 +3632,15 @@
     "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
    ],
    "count": 7
+  },
+  {
+   "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/mod.rs#InTodaysNames",
+   "source": "sync",
+   "guard": "Wraps another adapter (the device tabs adapter): from_legacy renames the old app's key names and rewrites its old internal URL names to today's in every record before the wrapped adapter's own decoder runs; it adds no decoding of its own",
+   "checks": [
+    "crates/ardia-app/src/sync_engine/adapters/mod.rs#impl<A: Adapter> Adapter for InTodaysNames<A>",
+    "crates/ardia-app/src/sync_engine/adapters/mod.rs#pub fn from_legacy("
+   ]
   }
  ]
 }
