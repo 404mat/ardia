@@ -373,6 +373,7 @@ fn a_missing_chain_keeps_the_setup_and_carries_on_once_it_is_back() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_write_into_a_missing_chain_fails_and_never_makes_it_again() {
     let folder = tempfile::tempdir().unwrap();
     let keys = Arc::new(SyncKeys::new(&[7u8; 32]));
@@ -546,6 +547,7 @@ fn creating_in_a_new_folder_refuses_what_is_there_and_leaves_nothing_behind() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_folder_swapped_while_creating_never_gets_the_chain() {
     use super::vault::{IN_PLACE_STEP, RENAME_UNSUPPORTED};
     let root = tempfile::tempdir().unwrap();
@@ -576,6 +578,7 @@ fn a_folder_swapped_while_creating_never_gets_the_chain() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_write_never_makes_a_vanished_folder_again() {
     use super::vault::BEFORE_PLACE;
     use ardia_state::sync_engine::{Transport, TransportError};

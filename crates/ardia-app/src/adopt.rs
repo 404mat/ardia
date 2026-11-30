@@ -180,19 +180,6 @@ fn reason_of(problem: &std::io::Error) -> Option<Reason> {
         .map(|inner| inner.0.clone())
 }
 
-#[cfg(windows)]
-fn sync_folder(fs: &dyn Durable, dir: &Path) -> std::io::Result<()> {
-    match fs.fsync_dir(dir) {
-        Err(problem) if crate::sync_engine::store::durable::unsupported(&problem) => Ok(()),
-        other => other,
-    }
-}
-
-#[cfg(not(windows))]
-fn sync_folder(fs: &dyn Durable, dir: &Path) -> std::io::Result<()> {
-    fs.fsync_dir(dir)
-}
-
 fn storage_problem(problem: &std::io::Error) -> bool {
     matches!(
         problem.kind(),
@@ -802,7 +789,7 @@ fn copy_into(
         fs.fsync(&to)?;
     }
     for folder in folders.iter().rev() {
-        sync_folder(fs, folder)?;
+        fs.fsync_dir(folder)?;
     }
     let listed = source_listing(partial, sources, limits)?;
     let entries: Vec<serde_json::Value> = listed
@@ -826,7 +813,7 @@ fn copy_into(
         file.write_all(&manifest)?;
     }
     fs.fsync(&partial.join(MANIFEST_FILE))?;
-    sync_folder(fs, partial)?;
+    fs.fsync_dir(partial)?;
     Ok((listed, manifest_sha))
 }
 
@@ -998,13 +985,13 @@ impl Made {
             } else {
                 note(
                     format!("syncing {}", backups.display()),
-                    sync_folder(fs, backups),
+                    fs.fsync_dir(backups),
                 );
             }
         }
         note(
             format!("syncing {}", data_dir.display()),
-            sync_folder(fs, data_dir),
+            fs.fsync_dir(data_dir),
         );
         if problems.is_empty() {
             Ok(())
@@ -1043,7 +1030,7 @@ fn write_marker(
     std::fs::rename(&staging, &kept)?;
     made.staging = None;
     made.marker = Some(kept);
-    sync_folder(fs, data_dir)
+    fs.fsync_dir(data_dir)
 }
 
 fn now_ms() -> u128 {
@@ -1150,7 +1137,7 @@ impl Adoption {
             if !reused {
                 made.copies = vec![kept.clone()];
             }
-            sync_folder(fs, &backups)?;
+            fs.fsync_dir(&backups)?;
         }
         clear_partials(&backups).map_err(std::io::Error::other)?;
         write_marker(
