@@ -30,6 +30,7 @@ pub enum Reveal {
 
 #[derive(Default)]
 struct StripScroll {
+    viewport: Option<(f32, f32)>,
     pointer: Option<(f32, f32)>,
     scrolled: f32,
     pressed: bool,
@@ -60,6 +61,14 @@ pub(crate) fn kept_for(window: &WindowId) -> Vec<(&'static str, usize)> {
             usize::from(s.borrow().contains_key(window)),
         )]
     })
+}
+
+pub fn note_viewport(window: &WindowId, viewport: (f32, f32)) {
+    with(window, |s| s.viewport = Some(viewport));
+}
+
+pub fn viewport(window: &WindowId) -> Option<(f32, f32)> {
+    SCROLLS.with(|s| s.borrow().get(window).and_then(|s| s.viewport))
 }
 
 pub fn drag_moved(window: &WindowId, pointer: (f32, f32)) {

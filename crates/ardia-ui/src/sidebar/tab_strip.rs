@@ -1043,7 +1043,6 @@ impl StripCtx<'_> {
 fn edge_scroll(
     c: &Chrome,
     frame: &StripFrame,
-    page_width: f32,
     scroll: &ScrollHandle,
     max_scroll: f32,
 ) -> (f32, bool) {
@@ -1061,10 +1060,9 @@ fn edge_scroll(
     if y > strip_bottom + crate::sidebar::strip_scroll::LIFT_SLOP {
         return (scrolled, false);
     }
-    let viewport = (
-        frame.origin + frame.left,
-        frame.origin + frame.left + page_width,
-    );
+    let Some(viewport) = crate::sidebar::strip_scroll::viewport(&c.window.id) else {
+        return (scrolled, false);
+    };
     let speed = crate::sidebar::strip_scroll::auto_scroll_speed(x, viewport, scrolled, max_scroll);
     if speed == 0.0 {
         return (scrolled, false);
@@ -2386,7 +2384,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         .unwrap_or(0);
     let (scroll, revealed) = scroll_of(&c.window.id);
     let max_scroll = -crate::scale::points(scroll.max_offset().x);
-    let (scrolled, auto_scrolling) = edge_scroll(c, frame, page_width, &scroll, max_scroll);
+    let (scrolled, auto_scrolling) = edge_scroll(c, frame, &scroll, max_scroll);
     let home = crate::sidebar::strip_modes::with(&c.window.id, |s| {
         s.steer(
             c.state,
@@ -2525,6 +2523,13 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
     } else {
         0.0
     };
+    crate::sidebar::strip_scroll::note_viewport(
+        &c.window.id,
+        (
+            frame.origin + left - flare + clip_shown,
+            frame.origin + left + page_width + flare - items_right,
+        ),
+    );
     let spans: Vec<crate::sidebar::strip_modes::SlotSpan> = layout
         .slots
         .iter()
