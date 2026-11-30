@@ -18,7 +18,7 @@ mod mac {
 
     thread_local! {
         static SHELVES: RefCell<HashMap<usize, Retained<AnyObject>>> = RefCell::new(HashMap::new());
-        static PARKED: RefCell<HashMap<EngineTabId, (usize, usize)>> = RefCell::new(HashMap::new());
+        static PARKED: RefCell<HashMap<EngineTabId, (usize, Retained<AnyObject>)>> = RefCell::new(HashMap::new());
     }
 
     fn shelf_in(host: *mut c_void) -> Option<Retained<AnyObject>> {
@@ -44,12 +44,11 @@ mod mac {
     }
 
     pub fn park(host: *mut c_void, tab: EngineTabId, page: *mut c_void, shown_first: bool) {
-        let page = page.cast::<AnyObject>();
-        if page.is_null() {
+        let Some(page) = (unsafe { Retained::retain(page.cast::<AnyObject>()) }) else {
             return;
-        }
+        };
         let homeless = unsafe {
-            let superview: *mut AnyObject = msg_send![page, superview];
+            let superview: *mut AnyObject = msg_send![&*page, superview];
             superview.is_null()
         };
         if !homeless {
@@ -60,22 +59,18 @@ mod mac {
         };
         unsafe {
             let bounds: NSRect = msg_send![&*shelf, bounds];
-            let _: () = msg_send![page, setFrame: bounds];
-            let _: () = msg_send![page, setAutoresizingMask: FILLS_SUPERVIEW];
+            let _: () = msg_send![&*page, setFrame: bounds];
+            let _: () = msg_send![&*page, setAutoresizingMask: FILLS_SUPERVIEW];
             if shown_first {
-                let _: () = msg_send![host.cast::<AnyObject>(), addSubview: page];
+                let _: () = msg_send![host.cast::<AnyObject>(), addSubview: &*page];
             }
-            let _: () = msg_send![&*shelf, addSubview: page];
+            let _: () = msg_send![&*shelf, addSubview: &*page];
         }
-        PARKED.with(|parked| {
-            parked
-                .borrow_mut()
-                .insert(tab, (host as usize, page as usize))
-        });
+        PARKED.with(|parked| parked.borrow_mut().insert(tab, (host as usize, page)));
     }
 
     pub fn release_closed(still_bound: impl Fn(EngineTabId) -> bool) {
-        let gone: Vec<(usize, usize)> = PARKED.with(|parked| {
+        let gone: Vec<(usize, Retained<AnyObject>)> = PARKED.with(|parked| {
             let mut parked = parked.borrow_mut();
             let closed: Vec<EngineTabId> = parked
                 .keys()
@@ -91,11 +86,10 @@ mod mac {
             let Some(shelf) = SHELVES.with(|shelves| shelves.borrow().get(&host).cloned()) else {
                 continue;
             };
-            let page = page as *mut AnyObject;
             unsafe {
-                let superview: *mut AnyObject = msg_send![page, superview];
+                let superview: *mut AnyObject = msg_send![&*page, superview];
                 if std::ptr::eq(superview, &*shelf) {
-                    let _: () = msg_send![page, removeFromSuperview];
+                    let _: () = msg_send![&*page, removeFromSuperview];
                 }
             }
         }
