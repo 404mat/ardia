@@ -62,12 +62,18 @@ inline constexpr char kWindowsCaptionScript[] = R"ardia_caption((() => {
     last = json;
     const request = ++requests;
     host.invoke("ArdiaShell.setMaximizeButton", { rect }).catch(() => {
-      if (request !== requests) return;
-      last = "";
-      schedule();
+      if (request === requests) last = "";
     });
   };
-  const moving = () => typeof document.getAnimations === "function" && document.getAnimations().some((animation) => animation.playState === "running");
+  const moving = () => {
+    if (typeof document.getAnimations !== "function") return false;
+    const candidates = [...document.querySelectorAll(selector)];
+    if (!candidates.length) return false;
+    return document.getAnimations().some((animation) => {
+      const target = animation.playState === "running" ? animation.effect?.target : null;
+      return !!target && candidates.some((button) => target === button || target.contains(button));
+    });
+  };
   const sample = () => {
     report();
     if (moving()) requestAnimationFrame(sample);
@@ -75,7 +81,7 @@ inline constexpr char kWindowsCaptionScript[] = R"ardia_caption((() => {
   };
   const follow = () => {
     schedule();
-    if (sampling || typeof requestAnimationFrame !== "function") return;
+    if (sampling || typeof requestAnimationFrame !== "function" || !moving()) return;
     sampling = true;
     requestAnimationFrame(sample);
   };
