@@ -216,6 +216,30 @@ const { Animated, animations } = await import("react-native");
 const { mount } = await import("../../test-hooks.mjs");
 const { usePeek } = await import("./usePeek.ts");
 
+test("page-frame previews retain the last committed traffic-light and peek positions", async () => {
+  const { slidingCenter, useStableDuringFramePreview } = await import("./useDockLights.ts");
+  const view = mount(
+    ({ previewing, lights, peekAt }) => ({
+      lights: useStableDuringFramePreview(previewing, lights),
+      peekAt: useStableDuringFramePreview(previewing, peekAt),
+    }),
+    { props: { previewing: false, lights: [25, 30], peekAt: { left: 9, top: 9 } } },
+  );
+  try {
+    view.discard({ previewing: false, lights: [32, 34], peekAt: { left: 12, top: 12 } });
+    const preview = view.rerender({ previewing: true, lights: [32, 34], peekAt: { left: 12, top: 12 } });
+    assert.deepEqual(preview.lights, [25, 30]);
+    assert.deepEqual(preview.peekAt, { left: 9, top: 9 });
+    for (const lights of [dm.LIGHTS_CENTER, dm.ARC_LIGHTS_CENTER]) {
+      const o = { width: 227.5, moving: false, peeking: true, fullscreen: false, lights, right: false, peekAt: preview.peekAt };
+      assert.deepEqual(slidingCenter(o, 0, 1), slidingCenter({ ...o, peekAt: { left: 9, top: 9 } }, 0, 1));
+      assert.notDeepEqual(slidingCenter(o, 0, 1), slidingCenter({ ...o, peekAt: { left: 12, top: 12 } }, 0, 1));
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
 function revealStartedBy(arc) {
   const started = [];
   const { timing, spring } = Animated;
