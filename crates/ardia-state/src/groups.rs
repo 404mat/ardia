@@ -344,11 +344,59 @@ pub fn descendants(groups: &Groups, id: &str) -> Vec<GroupId> {
 }
 
 pub fn innermost_group_of(groups: &Groups, tab: &str) -> Option<GroupId> {
-    groups
-        .values()
-        .filter(|g| g.tab_ids.iter().any(|t| t == tab))
-        .max_by_key(|g| depth(groups, g.id.as_str()))
-        .map(|g| g.id.clone())
+    innermost_index(groups).get(tab).cloned()
+}
+
+type InnermostIndex = Arc<HashMap<TabId, GroupId>>;
+
+thread_local! {
+    static INNERMOST: std::cell::RefCell<Option<(Vec<usize>, InnermostIndex)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn group_identity(groups: &Groups) -> Vec<usize> {
+    groups.values().map(|g| Arc::as_ptr(g) as usize).collect()
+}
+
+pub fn innermost_index(groups: &Groups) -> InnermostIndex {
+    let identity = group_identity(groups);
+    INNERMOST.with(|cell| {
+        if let Some((seen, index)) = cell.borrow().as_ref()
+            && *seen == identity
+        {
+            return Arc::clone(index);
+        }
+        let index = Arc::new(build_innermost_index(groups));
+        *cell.borrow_mut() = Some((identity, Arc::clone(&index)));
+        index
+    })
+}
+
+static INNERMOST_BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn innermost_index_builds() -> u64 {
+    INNERMOST_BUILDS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn build_innermost_index(groups: &Groups) -> HashMap<TabId, GroupId> {
+    INNERMOST_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut best: HashMap<TabId, (usize, GroupId)> = HashMap::new();
+    for group in groups.values() {
+        let at = depth(groups, group.id.as_str());
+        for tab in &group.tab_ids {
+            match best.get_mut(tab) {
+                Some((deepest, id)) if at >= *deepest => {
+                    *deepest = at;
+                    *id = group.id.clone();
+                }
+                Some(_) => {}
+                None => {
+                    best.insert(tab.clone(), (at, group.id.clone()));
+                }
+            }
+        }
+    }
+    best.into_iter().map(|(tab, (_, id))| (tab, id)).collect()
 }
 
 pub fn pinned_group_members(groups: &Groups) -> HashSet<TabId> {
@@ -657,6 +705,45 @@ mod tests {
 
     fn ids(list: &[&str]) -> Vec<TabId> {
         list.iter().map(|t| TabId::new(*t)).collect()
+    }
+
+    fn innermost_by_scan(groups: &Groups, tab: &str) -> Option<GroupId> {
+        groups
+            .values()
+            .filter(|g| g.tab_ids.iter().any(|t| t == tab))
+            .max_by_key(|g| depth(groups, g.id.as_str()))
+            .map(|g| g.id.clone())
+    }
+
+    #[test]
+    fn the_innermost_index_answers_as_the_scan_did_and_follows_changes() {
+        let mut groups: Groups = [
+            group("outer", None, &["1", "2", "3"]),
+            group("inner", Some("outer"), &["2", "3"]),
+            group("deep", Some("inner"), &["3"]),
+            group("twin", Some("outer"), &["3", "4"]),
+            group("loop-a", Some("loop-b"), &["5"]),
+            group("loop-b", Some("loop-a"), &["5"]),
+        ]
+        .into_iter()
+        .collect();
+        for tab in ["1", "2", "3", "4", "5", "6"] {
+            assert_eq!(
+                innermost_group_of(&groups, tab),
+                innermost_by_scan(&groups, tab),
+                "{tab}"
+            );
+        }
+        let (id, moved) = group("deep", Some("inner"), &["2"]);
+        groups.insert(id, moved);
+        for tab in ["2", "3"] {
+            assert_eq!(
+                innermost_group_of(&groups, tab),
+                innermost_by_scan(&groups, tab),
+                "{tab}"
+            );
+        }
+        assert_eq!(innermost_group_of(&groups, "2"), Some(GroupId::new("deep")));
     }
 
     #[test]
