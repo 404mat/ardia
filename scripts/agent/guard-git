@@ -746,6 +746,91 @@ def copy_verdict(copy):
     return verdict
 
 
+CONVENTIONS = {
+    "checker": "apps/browser/src/conventions.test.mjs",
+    "reads": ("apps/browser/src/conventions.test.mjs", "apps/browser/scripts/conventions"),
+    "package": "apps/browser",
+    "modules": (),
+}
+CONVENTIONS_FULL_SCAN = ("apps/browser/src/conventions.test.mjs", "apps/browser/src/conventions-baseline.json", "apps/browser/scripts/conventions/", "packages/ardiacore/src/engine/generated/manifest.json")
+CONVENTIONS_CHECKER_FILES = ("apps/browser/src/conventions.test.mjs", "apps/browser/scripts/conventions/")
+CONVENTIONS_TIMEOUT_SECONDS = 120
+CONVENTIONS_MAX_SCOPED_PATHS = 2000
+
+
+def conventions_findings(output):
+    findings = []
+    rule = None
+    for line in output.split("\n")[output.split("\n").index("Against the baseline:") + 1 :] if "Against the baseline:" in output else []:
+        header = re.match(r"^([a-z-]+) \(\d+\)$", line)
+        if header:
+            rule = header.group(1)
+            continue
+        entry = re.match(r"^  (new|fixed) +(.+?): (.+)$", line)
+        if entry and rule:
+            findings.append((rule, entry.group(1), entry.group(2), entry.group(3)))
+    return findings
+
+
+def guard_checkout():
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+
+def scoped_checker(path):
+    try:
+        with open(path) as checker:
+            return '"--only"' in checker.read()
+    except OSError:
+        return False
+
+
+def touches(paths, entries):
+    return any(path == entry or (entry.endswith("/") and path.startswith(entry)) for path in paths for entry in entries)
+
+
+def conventions_verdict(top, commit, pushed):
+    paths = changed_paths(pushed)
+    full = len(paths) > CONVENTIONS_MAX_SCOPED_PATHS or touches(paths, CONVENTIONS_FULL_SCAN)
+    scratch = None
+    try:
+        tree = guard_checkout()
+        if touches(paths, CONVENTIONS_CHECKER_FILES):
+            if matches_commit(top, commit, CONVENTIONS["reads"]):
+                tree = top
+            else:
+                scratch = tempfile.mkdtemp(prefix="guard-git-conventions-")
+                materialize(top, commit, CONVENTIONS, scratch)
+                tree = scratch
+            if not scoped_checker(os.path.join(tree, CONVENTIONS["checker"])):
+                tree = guard_checkout()
+        checker = os.path.join(tree, CONVENTIONS["checker"])
+        if not scoped_checker(checker):
+            return None
+        command = ["node", checker, "--report", "--commit", commit, "--repo", top] + ([] if full else ["--only", *paths])
+        checked = subprocess.run(command, cwd=top, capture_output=True, text=True, timeout=CONVENTIONS_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return f"Blocked: the conventions check (`node {CONVENTIONS['checker']} --report`) did not finish in {CONVENTIONS_TIMEOUT_SECONDS} s on the pushed commit {commit[:10]}. Run `node {CONVENTIONS['checker']}` in {top} to see why, then push again."
+    except Exception as error:
+        return f"Blocked: the conventions check could not run on the pushed commit {commit[:10]} ({error}). Run `node {CONVENTIONS['checker']}` in {top}, then push again."
+    finally:
+        if scratch:
+            shutil.rmtree(scratch, ignore_errors=True)
+    if checked.returncode == 0:
+        return None
+    findings = conventions_findings(checked.stdout)
+    if not findings:
+        return f"Blocked: the conventions check failed on the pushed commit {commit[:10]} ({last_line(checked.stderr + chr(10) + checked.stdout)}). Run `node {CONVENTIONS['checker']}` in {top}, fix what it reports, commit, then push again."
+    rule, kind, path, detail = findings[0]
+    detail = re.sub(r" \(baseline (\d+)\)", r", baseline \1", detail)
+    more = f"; and {len(findings) - 1} more" if len(findings) > 1 else ""
+    if kind == "fixed":
+        what = f"{path} now has fewer {rule} violations than conventions-baseline.json lists ({detail.split(',')[0]}){more}. Lower its entry with `node {CONVENTIONS['checker']} --write-baseline`"
+    else:
+        shown = f" (`node {CONVENTIONS['checker']} --show {path}` lists them)" if rule == "comments" else ""
+        what = f"a new {rule} violation in {path} ({detail}){more}{shown}. Fix it (docs/conventions.md, `{rule}`)"
+    return f"Blocked: the pushed commit {commit[:10]} breaks the house conventions: {what}, commit, then push again. `node {CONVENTIONS['checker']} --report` prints every finding."
+
+
 def push_checks(top):
     checks = []
     if os.path.isfile(os.path.join(top, "scripts", "gpui-checks.sh")):
@@ -755,6 +840,8 @@ def push_checks(top):
         generator = copy["generator"]
         present = lambda commit, generator=generator: git_in(top, "cat-file", "-e", f"{commit}:{generator}").returncode == 0
         checks.append((list(copy["inputs"]), present, copy_verdict(copy)))
+    baseline = "apps/browser/src/conventions-baseline.json"
+    checks.append(([], lambda commit: git_in(top, "cat-file", "-e", f"{commit}:{baseline}").returncode == 0, conventions_verdict))
     return checks
 
 

@@ -58,7 +58,16 @@ const ENGINE_ENV_READS = {
 const APP_SRC = "apps/browser/src/";
 const BASELINE_PATH = `${APP_SRC}conventions-baseline.json`;
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
-for (const entry of Object.values(JSON.parse(readFileSync(ROOT + "packages/ardiacore/src/engine/generated/manifest.json", "utf8")).modules ?? {})) {
+const flagValue = (flag) => {
+  const at = process.argv.indexOf(flag);
+  return at >= 0 && at + 1 < process.argv.length ? process.argv[at + 1] : null;
+};
+const REPO = flagValue("--repo") ?? ROOT;
+const FROM_COMMIT = flagValue("--commit");
+const ONLY = process.argv.includes("--only") ? new Set(process.argv.slice(process.argv.indexOf("--only") + 1)) : null;
+const MANIFEST_PATH = "packages/ardiacore/src/engine/generated/manifest.json";
+const repoFile = (path) => (FROM_COMMIT ? git(["show", `${FROM_COMMIT}:${path}`]).toString() : readFileSync(ROOT + path, "utf8"));
+for (const entry of Object.values(JSON.parse(repoFile(MANIFEST_PATH)).modules ?? {})) {
   for (const path of [entry.types, entry.swift]) if (typeof path === "string") GENERATED.add(path);
 }
 
@@ -640,7 +649,7 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
 }
 
 function git(args, input) {
-  const result = spawnSync("git", args, { cwd: ROOT, input, maxBuffer: 1 << 30 });
+  const result = spawnSync("git", args, { cwd: REPO, input, maxBuffer: 1 << 30 });
   if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
   return result.stdout;
 }
@@ -674,8 +683,9 @@ function workingTreeFiles() {
     .map((path) => [path, readFileSync(ROOT + path, "utf8")]);
 }
 
-function committedFiles(fromHead) {
-  const listing = fromHead ? ["ls-tree", "-r", "-z", "HEAD"] : ["ls-files", "-s", "-z"];
+function committedFiles(rev, keep = () => true) {
+  const fromHead = rev !== null;
+  const listing = fromHead ? ["ls-tree", "-r", "-z", rev] : ["ls-files", "-s", "-z"];
   const entries = git(listing)
     .toString()
     .split("\0")
@@ -687,7 +697,7 @@ function committedFiles(fromHead) {
     })
     .filter(([, , mode]) => mode !== "120000")
   const wanted = new Set(scannedPaths(entries.map(([path]) => path)));
-  const picked = entries.filter(([path]) => wanted.has(path));
+  const picked = entries.filter(([path]) => wanted.has(path) && keep(path));
   const batch = git(["cat-file", "--batch"], picked.map(([, sha]) => sha).join("\n") + "\n");
   const files = [];
   let at = 0;
@@ -700,13 +710,13 @@ function committedFiles(fromHead) {
   return files;
 }
 
-function findViolations(files, markers = null) {
+function findViolations(files, markers = null, only = null) {
   const found = Object.fromEntries(RULES.map((rule) => [rule, {}]));
   const add = (rule, path, n) => {
     if (n > 0) found[rule][path] = (found[rule][path] ?? 0) + n;
   };
   const helpPrinters = helpPrintersOf(files);
-  for (const [path, src] of files) checkFile(path, src, add, markers, helpPrinters);
+  for (const [path, src] of files) if (!only || only.has(path)) checkFile(path, src, add, markers, helpPrinters);
   return found;
 }
 
@@ -742,11 +752,11 @@ const sorted = (found) =>
   Object.fromEntries(RULES.map((rule) => [rule, Object.fromEntries(Object.entries(found[rule] ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)))]));
 const total = (entries = {}) => Object.values(entries).reduce((sum, n) => sum + n, 0);
 
-function compare(baseline, found) {
+function compare(baseline, found, only = null) {
   const problems = [];
   for (const rule of RULES) {
     const lines = [];
-    const paths = new Set([...Object.keys(baseline[rule] ?? {}), ...Object.keys(found[rule])]);
+    const paths = new Set([...Object.keys(baseline[rule] ?? {}), ...Object.keys(found[rule])].filter((path) => !only || only.has(path)));
     for (const path of [...paths].sort()) {
       const was = baseline[rule]?.[path] ?? 0;
       const now = found[rule][path] ?? 0;
@@ -770,7 +780,7 @@ function report(found) {
 }
 
 function writeBaseline(fromHead, force) {
-  const found = sorted(findViolations(committedFiles(fromHead)));
+  const found = sorted(findViolations(committedFiles(fromHead ? "HEAD" : null)));
   let previous = null;
   try {
     previous = JSON.parse(git(["show", `HEAD:${BASELINE_PATH}`]).toString());
@@ -819,9 +829,11 @@ if (process.argv.includes("--expired")) {
     }
   }
 } else if (process.argv.includes("--report")) {
-  const found = sorted(findViolations(fromHead ? committedFiles(true) : workingTreeFiles()));
+  const rev = FROM_COMMIT ?? (fromHead ? "HEAD" : null);
+  const files = rev ? committedFiles(rev, (path) => !ONLY || ONLY.has(path) || /\.sh$/.test(path)) : workingTreeFiles();
+  const found = sorted(findViolations(files, null, ONLY));
   report(found);
-  const problems = compare(JSON.parse(readFileSync(ROOT + BASELINE_PATH, "utf8")), found);
+  const problems = compare(JSON.parse(repoFile(BASELINE_PATH)), found, ONLY);
   console.log(problems.length ? `\nAgainst the baseline:\n${problems.join("\n")}` : "\nMatches the baseline.");
   process.exitCode = problems.length ? 1 : 0;
 } else {
