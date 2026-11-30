@@ -871,6 +871,15 @@ fn op_window(
 
 const GROUP_URL_FIELDS: [&str; 6] = ["tabs", "name", "color", "icon", "collapsed", "pinned"];
 
+pub fn group_create_checked(
+    state: &BrowserState,
+    args: &Map<String, Value>,
+    opening: usize,
+    window: &WindowId,
+) -> Result<(), Problem> {
+    group_args_checked(state, args, opening, window)
+}
+
 fn group_args_checked(
     state: &BrowserState,
     args: &Map<String, Value>,

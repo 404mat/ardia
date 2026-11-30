@@ -2242,6 +2242,14 @@ impl PluginService {
                     urls,
                     mut args,
                 } => {
+                    let Some(before) = self.env.state() else {
+                        return failure("failed", "Ardia isn't ready.");
+                    };
+                    if let Err((code, message)) =
+                        workspace::group_create_checked(&before, &args, urls.len(), &window)
+                    {
+                        return failure(code, message);
+                    }
                     let mut tabs: Vec<Value> = args
                         .remove("tabs")
                         .and_then(|t| t.as_array().cloned())
@@ -2261,13 +2269,24 @@ impl PluginService {
                     let Some(state) = self.env.state() else {
                         return failure("failed", "Ardia isn't ready.");
                     };
-                    match workspace::group_create_actions(&state, args) {
-                        Ok(actions) => {
-                            if let Err(message) = self.dispatch_all(actions) {
-                                return failure("failed", message);
-                            }
+                    let grouped =
+                        workspace::group_create_actions(&state, args).and_then(|actions| {
+                            self.dispatch_all(actions)
+                                .map_err(|message| ("failed", message))
+                        });
+                    if let Err((code, message)) = grouped {
+                        let close: Vec<ardia_state::TabId> = opened
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(ardia_state::TabId::new)
+                            .collect();
+                        if !close.is_empty() {
+                            let _ = self.env.dispatch(ardia_state::Action::CloseTabs {
+                                tabs: close,
+                                last_closes_window: false,
+                            });
                         }
-                        Err((code, message)) => return failure(code, message),
+                        return failure(code, message);
                     }
                     results.push(json!({ "tabs": opened }));
                 }
