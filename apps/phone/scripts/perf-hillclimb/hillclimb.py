@@ -699,6 +699,9 @@ class Android:
     def identity(self):
         return f"Android phone {self.serial}"
 
+    def host_sample(self):
+        return linux_host_sample()
+
     def adb(self, *args, timeout=60, check=False):
         return run(["adb", "-s", self.serial, *args], timeout=timeout, check=check)
 
@@ -1202,11 +1205,24 @@ class IPhone:
                     members.append({**entry, "role": "WebKit"})
                 elif "/data/Containers/Bundle/Application/" in command:
                     excluded.append({**entry, "why": "test runner" if "Runner" in command or "xctest" in command.lower() else "app extension (widget)" if ".appex/" in command else "other bundle"})
-        return {"unit": "MB", "measure": "resident size (ps rss) on the Mac",
-                "scope": "the Ardia app process and the simulator's WebKit processes (WebContent, Networking, GPU), which serve only Ardia here; agent-device's runner, test runners and the app's extensions (widgets) are listed under excluded and not counted",
-                "total_mb": round(sum(member["rss_mb"] for member in members), 1),
-                "app_mb": round(sum(member["rss_mb"] for member in members if member["role"] == "app"), 1),
-                "app_pid": next((member["pid"] for member in members if member["role"] == "app"), None), "processes": members, "excluded": excluded}
+        members.sort(key=lambda member: (member["role"] != "app", member["name"], member["pid"]))
+        footprints = parse_footprints(self.mac(f"footprint {' '.join(str(member['pid']) for member in members)} 2>&1").stdout) if members else {}
+        for member in members:
+            member["footprint_mb"] = footprints.get(member["pid"])
+        missing = [member["name"] for member in members if member["footprint_mb"] is None]
+        result = {"unit": "MB", "measure": "phys_footprint from footprint on the Mac (what iOS's memory limit counts, compressed and swapped pages included, so the Mac's own memory pressure doesn't move it); rss_total_mb is ps RSS, kept as a secondary figure that falls when the Mac compresses or swaps",
+                  "scope": "the Ardia app process and the simulator's WebKit processes (WebContent, Networking, GPU), which serve only Ardia here; agent-device's runner, test runners and the app's extensions (widgets) are listed under excluded and not counted",
+                  "total_mb": round(sum(member["footprint_mb"] for member in members), 1) if members and not missing else None,
+                  "app_mb": next((member["footprint_mb"] for member in members if member["role"] == "app"), None),
+                  "rss_total_mb": round(sum(member["rss_mb"] for member in members), 1),
+                  "app_pid": next((member["pid"] for member in members if member["role"] == "app"), None), "processes": members, "excluded": excluded}
+        if missing:
+            result["error"] = f"footprint gave no figure for {', '.join(missing)}, so the total is unmeasured"
+        return result
+
+    def host_sample(self):
+        text = self.mac("sysctl -n vm.loadavg hw.ncpu; sysctl vm.swapusage; memory_pressure | tail -1; hostname -s; sysctl -n hw.model", timeout=60).stdout
+        return {**parse_host_mac(text), "at": round(time.time(), 1)}
 
     def start_logs(self, path):
         command = f"{SIMCTL} spawn {self.udid} log stream --style compact --level info --predicate 'eventMessage CONTAINS \"PAGELAB\" OR eventMessage CONTAINS \"ARDIA build\"'"
@@ -2073,6 +2089,13 @@ def markdown(platform, label, raw):
     for key in ("commit", "build", "device", "captured_at", "harness_commit"):
         if raw.get(key):
             lines.append(f"- **{key}:** {raw[key] if not isinstance(raw[key], dict) else json.dumps(raw[key])}")
+    host = raw.get("host") or {}
+    if host.get("host"):
+        details = ", ".join(filter(None, [host.get("model"), f"{host['cores']} cores" if host.get("cores") else None]))
+        lines.append(f"- **capture host:** {host['host']} ({details}){'; ' + raw['host_rule'] if raw.get('host_rule') else ''}")
+    loaded = [f"{name}/{part.get('part')}" for name, parts in raw["scenarios"].items() for part in parts if (part.get("host") or {}).get("under_load")]
+    if loaded:
+        lines.append(f"- **timings taken with the host under load:** {', '.join(loaded)} (each one's note says why)")
     physical = platform == "ios" and isinstance(raw.get("device"), dict) and raw["device"].get("physical_iphone")
     if physical:
         lines += ["", "**A physical iPhone.** Frame health per window is the device's own (`device_frame_health`, from agent-device's perf frames). The device has no status bar override, so each recording is placed on the Mac's clock by agent-device's recording start and counts as aligned only when every tap and gesture agent-device stamped is followed by a changed frame within 1 s (the Alignment table). CPU and the app's PAGELAB log aren't read on the device, so the probe tables and state checks are empty there."]
@@ -2092,6 +2115,8 @@ def markdown(platform, label, raw):
             start = (part.get("am_start") or {}).get("TotalTime") or part.get("open_command_ms")
             analysis_error = analysis.get("error") or analysis.get("input_timing")
             invalid = f"INVALID: {part['invalid']}" if part.get("invalid") else None
+            if (part.get("host") or {}).get("under_load"):
+                invalid = "; ".join(filter(None, [invalid, f"host under load: {part['host']['why']}"]))
             note = "; ".join(filter(None, [invalid, analysis.get("gestures_unplaced"), part.get("skipped") or part.get("error") or analysis_error or part.get("note")]))
             lines.append("| " + " | ".join([name, part.get("part", ""), cell(digest.get("inputs")),
                                            f"{cell(digest.get('response_ms_p50'))} / {cell(digest.get('response_ms_max'))}",
@@ -2143,16 +2168,23 @@ def markdown(platform, label, raw):
                 lines.append(f"| {name} | {part.get('part')} | {interaction} | {values['count']} | {values['ui_samples']} | {cell(values['ui_p50_ms_median'])} | {cell(values['ui_p90_ms_median'])} / {cell(values['ui_p90_ms_worst'])} | {cell(values['ui_max_ms_worst'])} | {cell(values['ui_slow_frames_total'])} | {values['js_p90_ms_median']} | {values['renders_median']} |")
     memory = raw.get("memory")
     if isinstance(memory, dict) and "total_mb" in memory:
-        lines += ["", "## Memory", "", f"At the end of the run: **{memory['total_mb']} {memory['unit']}** ({memory['measure']}; {memory['scope']}): " + ", ".join(f"{m['name']} {m.get('pss_mb', m.get('rss_mb'))}" for m in memory["processes"])]
+        each = ", ".join(f"{m['name']} {m['footprint_mb']} (RSS {m['rss_mb']})" if "footprint_mb" in m else f"{m['name']} {m.get('pss_mb', m.get('rss_mb'))}" for m in memory["processes"])
+        rss = f" RSS for the same processes: {memory['rss_total_mb']} MB." if memory.get("rss_total_mb") is not None else ""
+        lines += ["", "## Memory", "", f"At the end of the run: **{memory['total_mb']} {memory['unit']}** ({memory['measure']}; {memory['scope']}): {each}.{rss}"]
+        if memory.get("error"):
+            lines.append(f"Unmeasured: {memory['error']}")
         if memory.get("excluded"):
             lines.append("Not counted: " + ", ".join(f"{m['name']} {m['rss_mb']} ({m['why']})" for m in memory["excluded"]))
     elif memory:
         lines += ["", f"Memory at the end of the run: {json.dumps(memory)}"]
     series = raw.get("memory_series") or []
     if series:
-        lines += ["", "Through the run (the same measure, after each scenario; a new app pid means the scenario relaunched the app):", "", "| when | total MB | app process MB | app pid |", "|---|---|---|---|"]
+        with_rss = any("rss_total_mb" in point for point in series)
+        lines += ["", "Through the run (the same measure, after each scenario; a new app pid means the scenario relaunched the app):", "",
+                  "| when | total MB | app process MB | app pid |" + (" RSS total MB (secondary) |" if with_rss else ""), "|---|---|---|---|" + ("---|" if with_rss else "")]
         for point in series:
-            lines.append(f"| {point['at']} | {cell(point.get('total_mb'))} | {cell(point.get('app_mb'))} | {cell(point.get('app_pid'))} |" if not point.get("error") else f"| {point['at']} | unmeasured: {str(point['error']).replace('|', '/')} | | |")
+            rss_cell = f" {cell(point.get('rss_total_mb'))} |" if with_rss else ""
+            lines.append(f"| {point['at']} | {cell(point.get('total_mb'))} | {cell(point.get('app_mb'))} | {cell(point.get('app_pid'))} |{rss_cell}" if not point.get("error") else f"| {point['at']} | unmeasured: {str(point['error']).replace('|', '/')} | | |" + (" |" if with_rss else ""))
     lines += ["", f"Recordings are `<scenario>/<part>.mp4`; frames are `frames/<scenario>/<part>/NNNNN.jpg` at {FRAME_RATE[platform]} fps on each recording's timeline (frame n at (n - 1) / {FRAME_RATE[platform]} s), the same timeline as every input's `at s`. Raw dumps sit beside each recording.", ""]
     return "\n".join(lines)
 
@@ -2216,12 +2248,108 @@ def legacy_identity(platform_name, device):
     return None
 
 
+FOOTPRINT_UNITS = {"B": 1 / 1048576, "KB": 1 / 1024, "MB": 1.0, "GB": 1024.0}
+HOST_SWAP_GROWTH_MB = 128
+CALM_SWAP_GROWTH_MB = 64
+CALM_MEMORY_FREE_PERCENT = 20
+CALM_SAMPLE_GAP_S = 10
+
+
+def parse_footprints(text):
+    found = {}
+    for match in re.finditer(r"\[(\d+)\]: \S+\s+Footprint: ([0-9.]+) (B|KB|MB|GB)\b", text):
+        found[int(match.group(1))] = round(float(match.group(2)) * FOOTPRINT_UNITS[match.group(3)], 1)
+    return found
+
+
+def parse_host_mac(text):
+    lines = text.strip().splitlines()
+    load = re.search(r"\{\s*([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)", text)
+    swap = re.search(r"used = ([0-9.]+)M", text)
+    free = re.search(r"memory free percentage: (\d+)%", text)
+    return {"host": lines[4].strip() if len(lines) > 4 else None, "model": lines[5].strip() if len(lines) > 5 else None,
+            "cores": int(lines[1]) if len(lines) > 1 and lines[1].strip().isdigit() else None,
+            "load1": float(load.group(1)) if load else None, "load5": float(load.group(2)) if load else None,
+            "swap_used_mb": float(swap.group(1)) if swap else None, "memory_free_percent": int(free.group(1)) if free else None}
+
+
+def parse_host_linux(text):
+    lines = text.strip().splitlines()
+    fields = dict(re.findall(r"^(\w+):\s+(\d+) kB", text, re.M))
+    load = lines[0].split() if lines else []
+    total, available = int(fields.get("MemTotal", 0)), int(fields.get("MemAvailable", 0))
+    return {"host": lines[-1].strip() if lines else None, "model": None,
+            "cores": int(lines[1]) if len(lines) > 1 and lines[1].strip().isdigit() else None,
+            "load1": float(load[0]) if load else None, "load5": float(load[1]) if len(load) > 1 else None,
+            "swap_used_mb": round((int(fields.get("SwapTotal", 0)) - int(fields.get("SwapFree", 0))) / 1024, 1) if "SwapTotal" in fields else None,
+            "memory_free_percent": round(100 * available / total) if total else None}
+
+
+def linux_host_sample():
+    text = run(["bash", "-c", "cat /proc/loadavg; nproc; grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo; hostname"], timeout=30).stdout
+    return {**parse_host_linux(text), "at": round(time.time(), 1)}
+
+
+def host_verdict(before, after, load_factor):
+    why = []
+    cores = (before or {}).get("cores") or (after or {}).get("cores")
+    peak = max((sample.get("load1") or 0) for sample in (before or {}, after or {}))
+    if cores and peak > cores * load_factor:
+        why.append(f"load {peak:g} on {cores} cores")
+    if before and after and before.get("swap_used_mb") is not None and after.get("swap_used_mb") is not None:
+        grown = after["swap_used_mb"] - before["swap_used_mb"]
+        if grown > HOST_SWAP_GROWTH_MB:
+            why.append(f"swap grew {grown:.0f} MB during it")
+    return {"under_load": bool(why), "why": "; ".join(why) or None, "before": before, "after": after}
+
+
+def sample_problems(sample, load_factor):
+    missing = [name for name, key in (("cores", "cores"), ("load", "load1"), ("memory free", "memory_free_percent"), ("swap", "swap_used_mb")) if sample.get(key) is None]
+    if missing:
+        return [f"no reading for {', '.join(missing)} from {sample.get('host') or 'the capture host'}"]
+    problems = []
+    if sample["load1"] > sample["cores"] * load_factor:
+        problems.append(f"load {sample['load1']:g} on {sample['cores']} cores")
+    if sample["memory_free_percent"] < CALM_MEMORY_FREE_PERCENT:
+        problems.append(f"{sample['memory_free_percent']}% memory free")
+    return problems
+
+
+def wait_for_calm(sample, load_factor, timeout_s, clock=time.monotonic, sleep=time.sleep):
+    deadline = clock() + timeout_s
+    qualifying = None
+    problems = []
+    while True:
+        current = sample()
+        if clock() > deadline:
+            problems = problems or ["the wait ran out while the host was being read"]
+            break
+        own = sample_problems(current, load_factor)
+        if own:
+            qualifying, problems = None, own
+        elif qualifying is None:
+            qualifying, problems = current, ["one calm sample can't show whether swap is growing"]
+        elif current["swap_used_mb"] - qualifying["swap_used_mb"] > CALM_SWAP_GROWTH_MB:
+            problems = [f"swap grew {current['swap_used_mb'] - qualifying['swap_used_mb']:.0f} MB in {CALM_SAMPLE_GAP_S} s"]
+            qualifying = current
+        else:
+            return current
+        if clock() + CALM_SAMPLE_GAP_S > deadline:
+            break
+        sleep(CALM_SAMPLE_GAP_S)
+    raise SystemExit(f"{current.get('host') or 'the capture host'} isn't calm within {timeout_s:g} s ({'; '.join(problems)}), so its timings wouldn't be comparable; "
+                     f"calm takes two calm samples {CALM_SAMPLE_GAP_S} s apart, so --calm-wait needs at least {CALM_SAMPLE_GAP_S}. Wait for the host to settle, "
+                     "move to a quieter host, or run without --require-calm and let summary.md mark the scenarios")
+
+
 def memory_point(moment, measure):
     try:
         taken = measure()
     except Exception as problem:
         return {"at": moment, "error": f"{type(problem).__name__}: {problem}"[:300]}
     point = {"at": moment, "taken": time.strftime("%H:%M:%S"), "total_mb": taken.get("total_mb"), "app_mb": taken.get("app_mb"), "app_pid": taken.get("app_pid")}
+    if taken.get("rss_total_mb") is not None:
+        point["rss_total_mb"] = taken["rss_total_mb"]
     if taken.get("error"):
         point["error"] = taken["error"]
     return point
@@ -2253,12 +2381,20 @@ def capture(platform_name, driver, args, install_target):
         raw["captured_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         raw["harness_commit"] = git_commit()
         measure = driver.memory_tree if platform_name == "android" else driver.memory
+        load_factor = getattr(args, "calm_load", 1.0) or 1.0
+        raw["host"] = driver.host_sample()
+        raw["host_rule"] = (f"a scenario's timings are marked under load when the capture host's 1-minute load is over {load_factor:g} x its cores before or after it, "
+                            f"or its swap grows more than {HOST_SWAP_GROWTH_MB} MB during it")
         series = raw.setdefault("memory_series", [])
         driver.warm_up()
         if not args.only or not series:
             series[:] = [memory_point("start: after the warm-up, the app resting on the long page", measure)]
         for name in scenario_list(args.only):
             log(f"{platform_name}: {name}")
+            if getattr(args, "require_calm", False):
+                before = wait_for_calm(driver.host_sample, load_factor, getattr(args, "calm_wait", 180))
+            else:
+                before = driver.host_sample()
             try:
                 raw["scenarios"][name] = [{**part, "commit": commit, "build": build} for part in driver.scenario(name)]
                 for part in raw["scenarios"][name]:
@@ -2268,6 +2404,9 @@ def capture(platform_name, driver, args, install_target):
             except Exception as problem:
                 raw["scenarios"][name] = [{"part": "main", "error": f"{type(problem).__name__}: {problem}"[:800]}]
                 log(f"{name} failed: {problem}")
+            verdict = host_verdict(before, driver.host_sample(), load_factor)
+            for part in raw["scenarios"].get(name, []):
+                part["host"] = verdict
             series.append(memory_point(f"after {name}", measure))
             save_raw(out, raw)
         try:
@@ -2348,6 +2487,10 @@ def main():
     ios.add_argument("--app")
     ios.add_argument("--only")
     ios.add_argument("--device", help="a physical iPhone's UDID (agent-device bound to it in AGENT_DEVICE); the simulator stays the default")
+    for command in (android, ios):
+        command.add_argument("--require-calm", action="store_true", help="wait up to --calm-wait seconds before each scenario for the capture host to be calm, then refuse to go on")
+        command.add_argument("--calm-wait", type=float, default=180)
+        command.add_argument("--calm-load", type=float, default=1.0, help="how many times the host's core count its 1-minute load may reach")
     bundle = sub.add_parser("bundle")
     bundle.add_argument("platform", choices=["android", "ios"])
     bundle.add_argument("label")
