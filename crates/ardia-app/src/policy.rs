@@ -123,6 +123,12 @@ impl HostPolicy for AppPolicy {
             })
     }
 
+    fn holds_terminate(&self) -> bool {
+        self.coordinator
+            .upgrade()
+            .is_some_and(|coordinator| coordinator.holds_system_quit())
+    }
+
     fn run_context_menu(
         &self,
         tab: EngineTabId,

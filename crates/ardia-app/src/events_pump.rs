@@ -783,6 +783,9 @@ impl AppCoordinator {
             EngineEvent::MenuCommand { command, .. } if command == "terminateRequested" => {
                 self.terminate_requested();
             }
+            EngineEvent::MenuCommand { command, .. } if command == "terminateUnanswered" => {
+                ardia_telemetry::counts::count("system_quits_unanswered");
+            }
             EngineEvent::MenuCommand { command, .. } if command == "closedForeignWindow" => {
                 ardia_telemetry::counts::count("menu_close_closed_key_window");
             }

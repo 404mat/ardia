@@ -367,9 +367,40 @@ void Emit(NSDictionary *event) {
   }
 }
 
+bool Decide(NSDictionary *question, bool fallback) {
+  if (!Hosted() || !gHost.decide) return fallback;
+  NSString *json = JSONText(question);
+  if (!json) return fallback;
+  const int32_t answer = gHost.decide(gHost.context, json.UTF8String);
+  return answer < 0 ? fallback : answer != 0;
+}
+
+uint64_t gTerminateAsked = 0;
+uint64_t gTerminateAsks = 0;
+double gTerminateCheckSeconds = 30;
+
+void AnswerTerminate(bool quit) {
+  gTerminateAsked = 0;
+  [NSApp replyToApplicationShouldTerminate:quit];
+}
+
+void CheckTerminateHeld(uint64_t asked) {
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(gTerminateCheckSeconds * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   if (gTerminateAsked != asked) return;
+                   if (Decide(@{@"question" : @"holdsTerminate"}, false)) return CheckTerminateHeld(asked);
+                   NSLog(@"[ardia-engine] nothing is answering the system quit, so it is cancelled");
+                   AnswerTerminate(false);
+                   Emit(@{@"event" : @"menuCommand", @"command" : @"terminateUnanswered"});
+                 });
+}
+
 NSApplicationTerminateReply AskHostBeforeTerminating(id, SEL, NSApplication *) {
   if (!Hosted() || !gHost.event) return NSTerminateNow;
+  const uint64_t asked = ++gTerminateAsks;
+  gTerminateAsked = asked;
   Emit(@{@"event" : @"menuCommand", @"command" : @"terminateRequested"});
+  CheckTerminateHeld(asked);
   return NSTerminateLater;
 }
 
@@ -410,13 +441,6 @@ bool AskBeforeTerminating() {
   return AsksHostBeforeTerminating(NSApp.delegate);
 }
 
-bool Decide(NSDictionary *question, bool fallback) {
-  if (!Hosted() || !gHost.decide) return fallback;
-  NSString *json = JSONText(question);
-  if (!json) return fallback;
-  const int32_t answer = gHost.decide(gHost.context, json.UTF8String);
-  return answer < 0 ? fallback : answer != 0;
-}
 
 id Answer(NSDictionary *question) {
   if (!Hosted() || !gHost.answer) return nil;
@@ -1873,7 +1897,7 @@ NSDictionary<NSString *, EngineOp> *EngineOps() {
         return nil;
       },
       @"answerTerminate" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
-        [NSApp replyToApplicationShouldTerminate:Flag(a, @"quit")];
+        AnswerTerminate(Flag(a, @"quit"));
         return nil;
       },
       @"resolveCloseWithDownloads" : ^id(ArdiaCoreEngine *, NSDictionary *a) {
@@ -3274,6 +3298,13 @@ extern "C" ArdiaBridgeStatus ardia_bridge_ask_before_terminating(void) {
     if (!NSApp) return ARDIA_BRIDGE_NOT_STARTED;
     return AskBeforeTerminating() ? ARDIA_BRIDGE_OK : ARDIA_BRIDGE_FAILED;
   });
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_set_terminate_check_seconds(double seconds) {
+  if (!NSThread.isMainThread) return ARDIA_BRIDGE_WRONG_THREAD;
+  if (!(seconds > 0 && seconds <= 3600)) return ARDIA_BRIDGE_BAD_ARGUMENT;
+  gTerminateCheckSeconds = seconds;
+  return ARDIA_BRIDGE_OK;
 }
 
 extern "C" ArdiaBridgeStatus ardia_bridge_menu_build_describe(const char *json, char **out_json) {

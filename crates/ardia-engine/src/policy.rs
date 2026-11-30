@@ -128,6 +128,10 @@ pub trait HostPolicy: Send + Sync {
         let _ = (window, ask);
         ArmedPanel::NotArmed
     }
+
+    fn holds_terminate(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Default)]

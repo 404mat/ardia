@@ -136,6 +136,7 @@ fn answer_question(shared: &MacShared, question: &Value) -> Option<bool> {
         "extensionActionShortcut" => {
             shared.bus.has_subscribers() && policy.takes_extension_shortcut(tab, &payload)
         }
+        "holdsTerminate" => policy.holds_terminate(),
         "validateMenuItem" => policy.menu_item_enabled(
             question.get("command")?.as_str()?,
             question.get("arg").and_then(Value::as_str),

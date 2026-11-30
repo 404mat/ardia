@@ -74,6 +74,7 @@ impl Default for CoordinatorConfig {
 pub(crate) struct QuitAttempt {
     pub from_system: bool,
     pub downloads_confirmed: bool,
+    pub terminate_answered: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1779,6 +1780,7 @@ impl AppCoordinator {
                 *attempt = Some(QuitAttempt {
                     from_system,
                     downloads_confirmed: false,
+                    terminate_answered: false,
                 });
                 true
             }
@@ -1814,11 +1816,22 @@ impl AppCoordinator {
     }
 
     pub(crate) fn answer_terminate(&self, quit: bool) {
+        if let Some(attempt) = self.quit_attempt.lock().as_mut() {
+            attempt.terminate_answered = true;
+        }
         if let Some(engine) = self.engine()
             && let Err(problem) = engine.answer_terminate(quit)
         {
-            log::warn!("the system quit couldn't be answered: {problem}");
+            ardia_telemetry::counts::count("system_quit_answers_failed");
+            log::error!("the system quit couldn't be answered: {problem}");
         }
+    }
+
+    pub(crate) fn holds_system_quit(&self) -> bool {
+        self.quit_attempt
+            .lock()
+            .as_ref()
+            .is_some_and(|attempt| attempt.from_system && !attempt.terminate_answered)
     }
 
     pub(crate) fn end_quit_attempt(&self) {
@@ -1848,6 +1861,7 @@ impl AppCoordinator {
             .get_or_insert(QuitAttempt {
                 from_system: false,
                 downloads_confirmed: false,
+                terminate_answered: false,
             })
             .downloads_confirmed = true;
         self.finish_quit();
@@ -4190,6 +4204,67 @@ mod tests {
         app.take_effects();
         app.request_quit_from_user();
         assert_eq!(download_questions(&app), [(1, true)]);
+    }
+
+    fn system_quit() -> ardia_engine::EngineEvent {
+        ardia_engine::EngineEvent::MenuCommand {
+            command: "terminateRequested".into(),
+            arg: None,
+        }
+    }
+
+    fn holds_terminate(app: &Arc<AppCoordinator>) -> bool {
+        use ardia_engine::HostPolicy;
+        crate::policy::AppPolicy::new(Arc::downgrade(app), Vec::new()).holds_terminate()
+    }
+
+    #[test]
+    fn a_system_quit_lost_to_an_event_overflow_is_asked_after_the_resync() {
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit());
+        for n in 0..(ardia_engine::DEFAULT_EVENT_CAPACITY as u64 * 4 + 8) {
+            mock.emit(ardia_engine::EngineEvent::TabWillClose {
+                tab: ardia_engine::EngineTabId::from_raw(1_000_000 + n).expect("tab"),
+            });
+        }
+        app.pump();
+        assert_eq!(
+            download_questions(&app),
+            [(1, true)],
+            "the dropped system quit comes back with the resync and asks"
+        );
+        assert!(holds_terminate(&app), "the host holds the system quit");
+        app.quit_with_downloads_declined();
+        assert_eq!(terminate_answers(&mock), [false]);
+        assert!(mock.events().open_prompts().is_empty());
+    }
+
+    #[test]
+    fn a_system_quit_the_engine_refused_to_hear_answered_is_left_to_cancel() {
+        let (app, mock) = quitting_app();
+        assert!(!holds_terminate(&app), "nothing is held before a quit");
+        mock.emit(system_quit());
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        assert!(
+            holds_terminate(&app),
+            "while the question is up the bridge keeps waiting"
+        );
+        mock.refuse_terminate_answers(true);
+        app.quit_with_downloads_confirmed();
+        assert!(
+            !holds_terminate(&app),
+            "an answer that didn't get through leaves the bridge to cancel the quit"
+        );
+        mock.refuse_terminate_answers(false);
+        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
+        app.pump();
+        mock.emit(system_quit());
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)], "the next quit asks");
+        assert!(holds_terminate(&app));
+        app.quit_with_downloads_declined();
+        assert!(!holds_terminate(&app), "a declined quit isn't held");
     }
 
     fn terminate_answers(mock: &ardia_engine::MockBrowserEngine) -> Vec<bool> {

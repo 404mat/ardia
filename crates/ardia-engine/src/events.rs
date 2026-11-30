@@ -449,6 +449,7 @@ impl EngineEvent {
             CastDialog { dialog, .. } if dialog.open => PromptKey::CastDialog(dialog.id),
             ConfirmCloseWithDownloads { request, .. } => PromptKey::CloseWithDownloads(*request),
             TabOffered { offer } => PromptKey::TabOffer(named(&offer.id)?),
+            MenuCommand { command, .. } if command == "terminateRequested" => PromptKey::Terminate,
             _ => return None,
         })
     }
@@ -524,7 +525,7 @@ impl EngineEvent {
                 | TabOffered { .. }
                 | TabWillClose { .. }
                 | WindowClosed { .. }
-        )
+        ) || matches!(self, MenuCommand { command, .. } if command == "terminateRequested")
     }
 
     fn merge_into(self, older: EngineEvent) -> EngineEvent {
@@ -577,11 +578,12 @@ pub enum PromptKey {
     CastDialog(i32),
     CloseWithDownloads(u64),
     TabOffer(String),
+    Terminate,
 }
 
 impl PromptKey {
     fn evictable(&self) -> bool {
-        !matches!(self, Self::CloseWithDownloads(_))
+        !matches!(self, Self::CloseWithDownloads(_) | Self::Terminate)
     }
 }
 
@@ -1847,6 +1849,31 @@ mod tests {
         );
         assert!(bus.open_prompts().is_empty());
         assert_eq!(bus.settle_prompt(&PromptKey::CloseWithDownloads(7)), None);
+    }
+
+    #[test]
+    fn a_system_quit_dropped_by_an_overflow_stays_open_until_answered() {
+        use crate::BrowserEngine;
+        let engine = crate::MockBrowserEngine::with_bus(EventBus::with_capacity(2));
+        let stalled = engine.events().subscribe();
+        let asked = EngineEvent::MenuCommand {
+            command: "terminateRequested".into(),
+            arg: None,
+        };
+        engine.emit(asked.clone());
+        for n in 0..40u64 {
+            engine.emit(EngineEvent::TabWillClose { tab: tab(100 + n) });
+            engine.emit(EngineEvent::WindowClosed {
+                window: window(n + 1),
+            });
+        }
+        assert!(matches!(
+            stalled.drain()[0],
+            EngineEvent::EventsDropped { resync: true, .. }
+        ));
+        assert_eq!(engine.events().open_prompts(), vec![asked]);
+        engine.answer_terminate(false).expect("answered");
+        assert!(engine.events().open_prompts().is_empty());
     }
 
     #[test]
