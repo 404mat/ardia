@@ -55,6 +55,9 @@ mod windows_host {
         std::thread::spawn(an_attached_application_runs_embedded)
             .join()
             .expect("the embedded application check");
+        std::thread::spawn(an_open_dialog_closes_before_its_window_is_destroyed)
+            .join()
+            .expect("the dialog shutdown check");
 
         let quit_requested = Rc::new(Cell::new(false));
         let platform: Rc<dyn Platform> = Rc::new(
@@ -93,6 +96,68 @@ mod windows_host {
         );
         drop(next);
         unsafe { DestroyWindow(page).ok() };
+    }
+
+    fn dialog_owned_by(owner: HWND) -> Option<HWND> {
+        struct Search {
+            owner: HWND,
+            found: Option<HWND>,
+        }
+        unsafe extern "system" fn visit(hwnd: HWND, search: LPARAM) -> BOOL {
+            let search = unsafe { &mut *(search.0 as *mut Search) };
+            let mut class_name = [0u16; 32];
+            let length = unsafe { GetClassNameW(hwnd, &mut class_name) } as usize;
+            let dialog_class = w!("#32770");
+            let is_dialog = class_name.get(..length) == Some(unsafe { dialog_class.as_wide() });
+            if is_dialog && unsafe { GetWindow(hwnd, GW_OWNER) }.ok() == Some(search.owner) {
+                search.found = Some(hwnd);
+                return false.into();
+            }
+            true.into()
+        }
+        let mut search = Search { owner, found: None };
+        unsafe {
+            EnumWindows(Some(visit), LPARAM(&mut search as *mut Search as isize)).ok();
+        }
+        search.found
+    }
+
+    fn an_open_dialog_closes_before_its_window_is_destroyed() {
+        let platform: Rc<dyn Platform> =
+            Rc::new(WindowsPlatform::new_attached(|| {}).expect("an attached Windows platform"));
+        platform.run(Box::new(|| {}));
+        let (window, hwnd) = open_window(&platform, 3);
+        pump_until(
+            || unsafe { IsWindowVisible(hwnd) }.as_bool(),
+            "the GPUI window to show",
+        );
+        let answer = window.prompt(
+            gpui::PromptLevel::Info,
+            "attached shutdown",
+            None,
+            &[gpui::PromptButton::ok("OK")],
+        );
+        assert!(answer.is_some(), "Windows shows native prompts");
+        let mut dialog = None;
+        pump_until(
+            || {
+                dialog = dialog_owned_by(hwnd);
+                dialog.is_some()
+            },
+            "the prompt to open on its dialog thread",
+        );
+        let dialog = dialog.unwrap();
+        drop(platform);
+        assert!(
+            !unsafe { IsWindow(Some(dialog)) }.as_bool(),
+            "an open dialog is closed before the platform tears its owner down"
+        );
+        assert!(
+            !unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+            "and its owner is destroyed after it"
+        );
+        drop(window);
+        drop(answer);
     }
 
     fn an_attached_application_runs_embedded() {

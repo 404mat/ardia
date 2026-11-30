@@ -48,6 +48,10 @@ impl DialogOwner {
         self.closed.store(true, Ordering::Release);
     }
 
+    pub(crate) fn is_idle(&self) -> bool {
+        self.serialization.try_lock().is_some()
+    }
+
     pub(crate) async fn when_idle(&self) {
         // After close(), queued requests cannot start a native dialog. Only the
         // active dialog can still use the HWND, and it holds this lock until exit.

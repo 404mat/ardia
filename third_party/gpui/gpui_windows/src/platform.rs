@@ -1632,15 +1632,64 @@ impl WindowsPlatform {
             .iter()
             .map(|window| window.as_raw())
             .collect::<Vec<_>>();
-        for hwnd in windows {
-            if let Some(window) = window_from_hwnd(hwnd) {
-                window.native_views.detach_all(hwnd);
-            }
+        let windows = windows
+            .into_iter()
+            .map(|hwnd| {
+                let window = window_from_hwnd(hwnd);
+                if let Some(window) = window.as_ref() {
+                    window.dialog_owner.close();
+                    window.native_views.detach_all(hwnd);
+                }
+                (hwnd, window)
+            })
+            .collect::<Vec<_>>();
+        wait_for_dialogs_to_close(windows.iter().filter_map(|(_, window)| window.as_ref()));
+        for (hwnd, window) in windows {
+            let dialog_still_open = window
+                .as_ref()
+                .is_some_and(|window| !window.dialog_owner.is_idle());
             unsafe {
-                if IsWindow(Some(hwnd)).as_bool() {
+                if !IsWindow(Some(hwnd)).as_bool() {
+                    continue;
+                }
+                if dialog_still_open {
+                    log::error!(
+                        "a native dialog outlived its attached GPUI window's shutdown wait, so the window is hidden instead of destroyed"
+                    );
+                    ShowWindow(hwnd, SW_HIDE).ok().ok();
+                } else {
+                    RevokeDragDrop(hwnd).ok();
                     DestroyWindow(hwnd).log_err();
                 }
             }
+        }
+    }
+}
+
+const ATTACHED_DIALOG_SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn wait_for_dialogs_to_close<'a>(
+    windows: impl Iterator<Item = &'a Rc<WindowsWindowInner>> + Clone,
+) {
+    let busy = || windows.clone().any(|window| !window.dialog_owner.is_idle());
+    if !busy() {
+        return;
+    }
+    let deadline = std::time::Instant::now() + ATTACHED_DIALOG_SHUTDOWN_WAIT;
+    let mut msg = MSG::default();
+    while busy() && std::time::Instant::now() < deadline {
+        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if msg.message == WM_QUIT {
+                unsafe { PostQuitMessage(msg.wParam.0 as i32) };
+                return;
+            }
+            unsafe {
+                _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        unsafe {
+            MsgWaitForMultipleObjects(None, false, 10, QS_ALLINPUT);
         }
     }
 }
