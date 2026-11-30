@@ -10,6 +10,7 @@ test("a new layout can place traffic lights before the old layout's clear runs",
 
   await setTrafficLightsCenter(id, [25, 30]);
   const clear = setTrafficLightsCenter(id, null);
+  assert.deepEqual(windows.open.get(id)?.trafficLightsCenter, [25, 30]);
   await setTrafficLightsCenter(id, [25, 20]);
   await clear;
   assert.deepEqual(windows.open.get(id)?.trafficLightsCenter, [25, 20]);
