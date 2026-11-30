@@ -275,6 +275,7 @@ if [[ $name == cargo ]]; then
   marks=$(mktemp -d "${TMPDIR:-/tmp}/locked-cargo.XXXXXX") || exit 1
   trap 'rm -rf "$marks"' EXIT
   start=$(now)
+  deadline=$((start + wait))
   said=""
   lane=build
   ((check == 1)) && lane=check
@@ -291,17 +292,16 @@ if [[ $name == cargo ]]; then
       fi
       [[ $status -ne 75 ]] && exit $status
     done
-    if (($(now) - start >= wait)); then
-      echo "locked: every $lane cargo slot on this Mac is still busy after ${wait}s:" >&2
-      listing >&2
-      exit 75
-    fi
+    (($(now) >= deadline)) && break
     if [[ -z "$said" ]]; then
       echo "locked: every $lane cargo slot is busy; waiting up to ${wait}s (scripts/agent/run sends it to CI instead)" >&2
       said=1
     fi
     sleep 2
   done
+  echo "locked: every $lane cargo slot on this Mac is still busy after ${wait}s:" >&2
+  listing >&2
+  exit 75
 fi
 
 if [[ -n "${AC_LOCKED_INNER:-}" && "$(ps -o comm= -p "$PPID" 2>/dev/null)" != *"$locker" ]]; then
