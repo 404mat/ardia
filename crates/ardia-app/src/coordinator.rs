@@ -235,6 +235,7 @@ pub struct Bridge {
     pub gpui_requested: HashSet<WindowId>,
     pub cast_routes: Vec<CastRoute>,
     pub extension_lists: HashMap<ProfileId, Vec<(ExtensionItem, bool)>>,
+    pub password_app_asks: crate::password_app_pairing::Asks,
     pub extension_loading: HashSet<ProfileId>,
     pub extension_watched: HashSet<ProfileId>,
     pub action_states: HashMap<TabId, ardia_engine::ExtensionActionStates>,
@@ -2701,6 +2702,7 @@ impl UiHost for AppCoordinator {
 
     fn toast_command(&self, command: &str) -> bool {
         crate::config_problems::toast_command(command)
+            || self.password_app_toast_command(command)
             || self.busy_toast_command(command)
             || self.quote_link_command(command)
     }
@@ -3630,6 +3632,10 @@ impl UiHost for AppCoordinator {
         self.frozen_picture_in(window_id)
     }
 
+    fn video_tour(&self) -> bool {
+        crate::app_commands::video_tour_url().is_some()
+    }
+
     fn navigation_steps(
         &self,
         tab_id: &TabId,
@@ -3677,6 +3683,7 @@ impl UiHost for AppCoordinator {
 
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle) {
         crate::telemetry_events::mark_first_window();
+        self.post(|c| c.release_approval_notices());
         {
             let mut bridge = self.bridge.lock();
             bridge.gpui_requested.remove(&window_id);
