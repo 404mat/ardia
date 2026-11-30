@@ -67,6 +67,7 @@ mod platform {
     const NO_DEFER: u32 = 0x02;
     const WATCH_ROOT: u32 = 0x04;
     const FILE_EVENTS: u32 = 0x10;
+    const HISTORY_DONE: u32 = 0x10;
     const LATENCY: f64 = 0.2;
 
     #[link(name = "CoreServices", kind = "framework")]
@@ -86,6 +87,7 @@ mod platform {
         fn FSEventStreamInvalidate(stream: Stream);
         fn FSEventStreamRelease(stream: Stream);
         fn FSEventStreamGetLatestEventId(stream: Stream) -> u64;
+        fn FSEventsGetCurrentEventId() -> u64;
     }
 
     unsafe extern "C" {
@@ -147,7 +149,7 @@ mod platform {
         info: *mut c_void,
         count: usize,
         paths: *mut c_void,
-        _flags: *const u32,
+        flags: *const u32,
         _ids: *const u64,
     ) {
         if info.is_null() || paths.is_null() {
@@ -158,7 +160,8 @@ mod platform {
         let changed: Vec<String> = (0..count)
             .filter_map(|i| {
                 let path = unsafe { *paths.add(i) };
-                (!path.is_null()).then(|| {
+                let sentinel = !flags.is_null() && unsafe { *flags.add(i) } & HISTORY_DONE != 0;
+                (!path.is_null() && !sentinel).then(|| {
                     unsafe { CStr::from_ptr(path) }
                         .to_string_lossy()
                         .into_owned()
@@ -188,10 +191,13 @@ mod platform {
         state.stream = 0;
     }
 
-    fn restart(inner: &Inner, state: &mut State) {
+    fn restart(inner: &Inner, state: &mut State, asked_at: u64) {
         stop_stream(state);
         if state.roots.is_empty() {
             return;
+        }
+        if state.last_event == SINCE_NOW {
+            state.last_event = asked_at;
         }
         let names: Vec<_> = state
             .roots
@@ -269,6 +275,7 @@ mod platform {
         }
 
         pub fn watch(&self, paths: Vec<String>) {
+            let asked_at = unsafe { FSEventsGetCurrentEventId() };
             self.post(false, move |inner| {
                 let next: Vec<Root> = paths
                     .into_iter()
@@ -285,7 +292,7 @@ mod platform {
                 let missing = state.stream == 0 && !next.is_empty();
                 state.roots = next;
                 if !same || missing {
-                    restart(inner, &mut state);
+                    restart(inner, &mut state, asked_at);
                 }
             });
         }
@@ -404,7 +411,6 @@ mod tests {
         let watched = folder.to_str().unwrap().to_owned();
         watcher.watch(vec![watched.clone()]);
         assert!(watcher.watching());
-        std::thread::sleep(Duration::from_millis(300));
         std::fs::write(folder.join("a.webloc"), "x").unwrap();
         let got = rx.recv_timeout(Duration::from_secs(10)).expect("no event");
         assert_eq!(got, vec![watched.clone()]);
