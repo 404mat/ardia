@@ -11,6 +11,8 @@ fetched back from any earlier run on the branch.
   artifact_store.py fetch --name N --dest DIR [--branch main]
                                       the newest unexpired artifact called N from a run on the branch
 
+Only artifacts from trusted runs count: Engine seed or Engine CI runs of this repository (not a fork) on main, started by
+a push, a dispatch or the schedule, never by a pull request. Anything a pull request uploads, under any name, is ignored.
 GH_TOKEN (actions: read) and GITHUB_REPOSITORY come from the job. Downloads follow GitHub's redirect without the token.
 """
 
@@ -29,6 +31,10 @@ import zipfile
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 REPO = os.environ.get("GITHUB_REPOSITORY", "ardia-browser/ardia")
 WORKFLOWS = ["engine-seed.yml", "engine-ci.yml"]
+TRUSTED_EVENTS = {"push", "workflow_dispatch", "schedule"}
+TRUSTED_PATHS = {f".github/workflows/{w}" for w in WORKFLOWS}
+MAX_PAGES = 20
+_runs = {}
 PART_DIRS = {"overlay": "overlay", "out": "out", "listing": "listing"}
 
 
@@ -60,14 +66,26 @@ def api(path):
                 raise
 
 
-def on_branch(artifact, branch):
+def trusted(run, branch):
+    head = (run.get("head_repository") or {}).get("id")
+    return (run.get("event") in TRUSTED_EVENTS and run.get("head_branch") == branch and head is not None
+            and head == (run.get("repository") or {}).get("id") and run.get("path", "").split("@")[0] in TRUSTED_PATHS)
+
+
+def trusted_run(run_id, branch):
+    if run_id not in _runs:
+        _runs[run_id] = api(f"/repos/{REPO}/actions/runs/{run_id}")
+    return trusted(_runs[run_id], branch)
+
+
+def usable(artifact, branch):
     run = artifact.get("workflow_run") or {}
-    return not artifact.get("expired") and (branch is None or run.get("head_branch") == branch)
+    return not artifact.get("expired") and run.get("id") is not None and trusted_run(run["id"], branch)
 
 
 def named(name, branch):
     query = urllib.parse.urlencode({"name": name, "per_page": 100})
-    found = [a for a in api(f"/repos/{REPO}/actions/artifacts?{query}").get("artifacts", []) if on_branch(a, branch)]
+    found = [a for a in api(f"/repos/{REPO}/actions/artifacts?{query}").get("artifacts", []) if usable(a, branch)]
     return max(found, key=lambda a: a["created_at"]) if found else None
 
 
@@ -105,25 +123,37 @@ def fetch(name, dest, branch):
     download(artifact, dest)
 
 
-def fetch_index(prefix, kind, dest, run, branch):
-    stem = f"{prefix}-{kind}-"
+def trusted_runs(branch):
     runs = []
-    if run:
-        runs = [int(run)]
-    else:
-        for workflow in WORKFLOWS:
-            query = urllib.parse.urlencode({"branch": branch, "per_page": 40} if branch else {"per_page": 40})
+    for workflow in WORKFLOWS:
+        for page in range(1, MAX_PAGES + 1):
+            query = urllib.parse.urlencode({"branch": branch, "per_page": 100, "page": page})
             try:
                 listed = api(f"/repos/{REPO}/actions/workflows/{workflow}/runs?{query}").get("workflow_runs", [])
             except urllib.error.HTTPError as error:
                 if error.code == 404:
-                    continue
+                    break
                 raise
-            runs += [(r["created_at"], r["id"]) for r in listed]
-        runs = [i for _, i in sorted(runs, reverse=True)]
+            for run in listed:
+                _runs[run["id"]] = run
+                if trusted(run, branch):
+                    runs.append((run["created_at"], run["id"]))
+            if len(listed) < 100:
+                break
+    return [i for _, i in sorted(runs, reverse=True)]
+
+
+def fetch_index(prefix, kind, dest, run, branch):
+    stem = f"{prefix}-{kind}-"
+    if run:
+        if not trusted_run(int(run), branch):
+            sys.exit(f"artifact_store: run {run} isn't a trusted run on {branch}")
+        runs = [int(run)]
+    else:
+        runs = trusted_runs(branch)
     for run_id in runs:
         artifacts = api(f"/repos/{REPO}/actions/runs/{run_id}/artifacts?per_page=100").get("artifacts", [])
-        matches = [a for a in artifacts if a["name"].startswith(stem) and on_branch(a, branch)]
+        matches = [a for a in artifacts if a["name"].startswith(stem) and not a.get("expired")]
         if matches:
             best = max(matches, key=lambda a: a["created_at"])
             download(best, dest)
@@ -150,9 +180,9 @@ def main():
     p.add_argument("--run", default="")
     p.add_argument("--index")
     p.add_argument("--parts")
-    p.add_argument("--branch", default="main")
+    p.add_argument("--branch", default="main", choices=["main"])
     a = p.parse_args()
-    branch = a.branch or None
+    branch = a.branch
     if a.command == "fetch":
         fetch(a.name, a.dest, branch)
     elif a.command == "fetch-index":
