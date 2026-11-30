@@ -626,10 +626,9 @@ test("the space switcher sits on a glass capsule as tall as More, and dims on th
   unmount(root);
 });
 
-test("on iPhone the Search Tabs placeholder is the system's placeholder tone (label at 30%) as main's TextField draws it; Android keeps its secondary tone", () => {
+test("the Search Tabs placeholder is the system's placeholder tone (label at 30%) on both phones, as main's TextField draws it", () => {
   const root = deck();
   const placeholder = searchField(root).props.placeholderTextColor;
-  if (Platform.OS === "ios") expect(placeholder).toBe("rgba(60,60,67,0.3)");
-  else expect(placeholder).not.toBe("rgba(60,60,67,0.3)");
+  expect(placeholder).toBe("rgba(60,60,67,0.3)");
   unmount(root);
 });

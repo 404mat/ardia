@@ -2636,6 +2636,30 @@ open through the pulled card in the redesign; and the host pill stays mounted wi
 which the bar's fold needs. No new telemetry: `deck_pulls_hitched` keeps watching the swipe into the deck, and
 `card_opens_waited` the card opens.
 
+### One design on both phones (the owner, 2026-11-30, #4985)
+
+"I want the UI of Android to be fully similar to iPhone ... use Material icons and all but other things should be
+same." Android now runs the iPhone's design everywhere; only the icons (Material Symbols in place of SF Symbols) and
+Android's own system behaviour (Back, edge-to-edge insets, the share sheet, a row tap flipping a switch, the start bar
+staying under the rising tray) differ.
+
+- The Material You switch and Dynamic Colors are gone from Settings › Appearance, and Tabs no longer locks Grid
+  behind it. A phone that had it on is moved back once at launch (`retireMaterialYou`, counted on
+  `material_you_turned_off`). Dynamic Colors only fed the Material scheme, so it went with the switch. The Material
+  layout code below is no longer reachable from the app; its render tests still pin it until it is deleted.
+- Drawn menus on Android take the iPhone's native context-menu look (`iPhoneMenuLook`: 250 wide, 30.5 radius, 17 pt
+  labels, leading checks, glass, 9 pt divider bands with a rule inset 24), where they were Material's 16 radius solid
+  menu. Confirmations are the iPhone's centred card, not a Material AlertDialog.
+- Sheets have the iPhone's 36 × 5 grabber and 10 pt top gap; full sheets (Settings) start at the safe area with the
+  display's bottom corners; the floating bar casts the iPhone's shadow; dark chrome is `#2C2C2E`; the hero button is
+  63⅓ pt.
+- `iPhoneOr` now forks only real platform behaviour: the card open path, the deck's screen corner read from the
+  device and the start bar under the tray. Onboarding (28 pt titles, plain 56 pt rows and tips without icon tiles),
+  a failed page's filled Try Again, the Incognito card header, the deck's card titles and Search Tabs placeholder take
+  the iPhone's values on both.
+- Still different, by surface: Settings is SwiftUI on iPhone and hand-built on Android, whose bar buttons are plain
+  text and a chevron where iPhone has glass capsules; the page menu is SwiftUI on iPhone; text is Roboto on Android.
+
 ### Material You, a switch in Android Settings (the owner, 2026-11-20)
 
 The Material You switch turns the whole Android app, Settings included, to the Material You design and back
@@ -4263,6 +4287,10 @@ scripts/agent/locked xcodebuild -- xcodebuild -workspace apps/phone/ios/Ardia.xc
   DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= build                                   JS bundled in
 agent-device install com.ardia.browser.ios <dir>/Build/Products/Release-iphonesimulator/Ardia.app
 ```
+
+To install it on a simulator from another machine, copy the bundle with `COPYFILE_DISABLE=1 tar --no-xattrs -czf - Ardia.app`
+on the Mac: a plain `tar` adds AppleDouble `._` files that break the bundle's signature, and the install fails with only
+"Simulator device failed to install the application".
 
 The ad hoc identity signs locally for the simulator with each target's entitlements (the app group, so the app and
 its extensions share the SwiftUI app's container) and needs no account or profile. The Podfile adds
