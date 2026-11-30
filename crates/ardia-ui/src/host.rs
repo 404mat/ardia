@@ -37,6 +37,9 @@ pub struct OpenWindowTarget {
 pub trait UiHost: Send + Sync + 'static {
     fn store(&self) -> &Arc<BrowserStore>;
     fn dispatch(&self, action: Action);
+    fn sleep_tabs_from_menu(&self, tabs: Vec<TabId>) {
+        self.dispatch(Action::SleepTabs { tabs });
+    }
     fn navigate(&self, window_id: WindowId, tab_id: TabId, input: String);
     fn note_typed_navigation(&self, _tab_id: &TabId, _url: &str) {}
     fn note_bar_load(&self, _tab_id: &TabId) {}

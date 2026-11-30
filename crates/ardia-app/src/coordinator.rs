@@ -2307,6 +2307,15 @@ impl UiHost for AppCoordinator {
         self.note_load_focus(tab, crate::load_focus::LoadFrom::Bar);
     }
 
+    fn sleep_tabs_from_menu(&self, tabs: Vec<TabId>) {
+        self.bridge.lock().lifecycle.note_menu_sleeps(
+            &tabs,
+            ardia_state::store::now_ms(),
+            crate::counted::token(),
+        );
+        self.dispatch(Action::SleepTabs { tabs });
+    }
+
     fn navigate(&self, _window: WindowId, tab: TabId, input: String) {
         ardia_telemetry::journeys::begin_navigate(tab.as_str(), ardia_telemetry::ids::now_ms());
         self.bridge.lock().new_tab_shown.remove(&tab);
