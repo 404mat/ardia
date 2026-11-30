@@ -527,7 +527,24 @@ mod mac {
                             page.emit(WebKitEvent::Menu(command));
                         }
                     });
-                crate::webkit::context_menu::mac::present(web, menu, element, handler, emit);
+                let tab = self.ivars().tab.borrow().clone();
+                let tab_can_go_back = tab
+                    .zip(crate::webkit::notifications::coordinator())
+                    .and_then(|(tab, c)| {
+                        c.store()
+                            .snapshot()
+                            .tab(tab.as_str())
+                            .map(|t| t.live.can_go_back)
+                    })
+                    .unwrap_or(false);
+                crate::webkit::context_menu::mac::present(
+                    web,
+                    menu,
+                    element,
+                    handler,
+                    emit,
+                    tab_can_go_back,
+                );
             }
 
             #[unsafe(method(_webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:completionHandler:))]

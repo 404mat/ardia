@@ -9,16 +9,16 @@ const LABEL_LIMIT: usize = 50;
 const LABEL_SOFT_CUT: usize = 25;
 
 static TEST_DUMP: Mutex<Option<PathBuf>> = Mutex::new(None);
-static SEARCH_ENGINE: Mutex<String> = Mutex::new(String::new());
+static SEARCH_ENGINE: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 
-pub fn set_search_engine(name: &str) {
+pub fn set_search_engine(id: &str, name: &str) {
     let mut held = SEARCH_ENGINE.lock();
-    if *held != name {
-        name.clone_into(&mut held);
+    if held.0 != id || held.1 != name {
+        *held = (id.to_owned(), name.to_owned());
     }
 }
 
-pub fn search_engine() -> String {
+pub fn search_engine() -> (String, String) {
     SEARCH_ENGINE.lock().clone()
 }
 
@@ -92,9 +92,16 @@ impl ShareKind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuCommand {
-    Open { url: String, place: LinkPlace },
+    Open {
+        url: String,
+        place: LinkPlace,
+    },
     Share(Value),
-    Search { text: String, background: bool },
+    Search {
+        text: String,
+        engine: String,
+        background: bool,
+    },
     Back,
     Forward,
     Reload,
@@ -112,7 +119,7 @@ pub enum PageAction {
 pub enum Act {
     Command(MenuCommand),
     Page(PageAction),
-    Search(String),
+    Search { text: String, engine: String },
     CopyAddress(String),
     Nothing,
 }
@@ -173,6 +180,7 @@ pub struct Target {
     pub can_redo: bool,
     pub pasteable: bool,
     pub search_engine: String,
+    pub search_engine_id: String,
     pub native: Vec<String>,
 }
 
@@ -290,14 +298,14 @@ fn item(title: impl Into<String>, act: Act) -> Entry {
     }
 }
 
-fn open(title: &str, url: &Option<String>, place: LinkPlace) -> Entry {
-    item(
-        title,
-        Act::Command(MenuCommand::Open {
-            url: url.clone().unwrap_or_default(),
-            place,
-        }),
-    )
+fn open(title: &str, url: &Option<String>, place: LinkPlace, page: Option<&str>) -> Entry {
+    let url = url.clone().unwrap_or_default();
+    Entry::Item {
+        title: title.into(),
+        enabled: opens_from_page(&url, page),
+        act: Act::Command(MenuCommand::Open { url, place }),
+        checked: None,
+    }
 }
 
 fn copy_address(title: &str, url: &Option<String>) -> Entry {
@@ -358,14 +366,26 @@ impl Builder<'_> {
     }
 
     fn link_items(&mut self) {
+        let page = self.target.page.clone();
+        let page = page.as_deref();
         let link = &self.target.link;
-        self.push(open("Open Link in New Tab", link, LinkPlace::Background));
-        self.push(open("Open Link in Split View", link, LinkPlace::Split));
+        self.push(open(
+            "Open Link in New Tab",
+            link,
+            LinkPlace::Background,
+            page,
+        ));
+        self.push(open(
+            "Open Link in Split View",
+            link,
+            LinkPlace::Split,
+            page,
+        ));
         self.push(Entry::Submenu {
             title: "Open Link in",
             children: vec![
-                open("New Window", link, LinkPlace::Window),
-                open("Incognito Window", link, LinkPlace::Incognito),
+                open("New Window", link, LinkPlace::Window, page),
+                open("Incognito Window", link, LinkPlace::Incognito, page),
             ],
         });
         self.separate();
@@ -376,8 +396,15 @@ impl Builder<'_> {
     }
 
     fn image_items(&mut self) {
+        let page = self.target.page.clone();
+        let page = page.as_deref();
         let image = &self.target.image;
-        self.push(open("Open Image in New Tab", image, LinkPlace::Background));
+        self.push(open(
+            "Open Image in New Tab",
+            image,
+            LinkPlace::Background,
+            page,
+        ));
         let save = self.take("DownloadImage", Some("Save Image As…"));
         self.add(save);
         let copy = self.take("CopyImage", Some("Copy Image"));
@@ -387,6 +414,8 @@ impl Builder<'_> {
     }
 
     fn media_items(&mut self, kind: MediaKind) {
+        let page = self.target.page.clone();
+        let page = page.as_deref();
         let media = &self.target.media;
         let video = kind == MediaKind::Video;
         let noun = if video { "Video" } else { "Audio" };
@@ -407,6 +436,7 @@ impl Builder<'_> {
             &format!("Open {noun} in New Tab"),
             media,
             LinkPlace::Background,
+            page,
         ));
         let save = self.take(
             "DownloadMedia",
@@ -463,7 +493,13 @@ impl Builder<'_> {
             "Search {engine} for \u{201c}{}\u{201d}",
             selection_label(&self.target.selection)
         );
-        self.push(item(title, Act::Search(self.target.selection.clone())));
+        self.push(item(
+            title,
+            Act::Search {
+                text: self.target.selection.clone(),
+                engine: self.target.search_engine_id.clone(),
+            },
+        ));
         self.push(item("Print…", Act::Page(PageAction::Print)));
         self.share(ShareKind::Text);
     }
@@ -602,7 +638,7 @@ pub fn titles(entries: &[Entry]) -> String {
 
 pub const SELECTION_SCRIPT: &str = "(() => { const a = document.activeElement; if (a && (a.localName === 'input' || a.localName === 'textarea')) { try { return a.value.substring(a.selectionStart, a.selectionEnd); } catch (e) { return ''; } } return String(getSelection()); })()";
 
-pub const FIND_MEDIA: &str = "const at = document.elementFromPoint(x, y)?.closest(\"video, audio\"); const all = Array.from(document.querySelectorAll(\"video, audio\")); const named = (m) => !!src && (m.currentSrc === src || m.src === src); const m = (at && (!src || named(at)) ? at : null) || all.find(named) || (all.length === 1 ? all[0] : null); if (!m) return null; ";
+pub const FIND_MEDIA: &str = "const at = document.elementFromPoint(x, y)?.closest(\"video, audio\"); const all = Array.from(document.querySelectorAll(\"video, audio\")); const named = (m) => !!src && (m.currentSrc === src || m.src === src); const m = (at && (!src || named(at)) ? at : null) || all.find(named) || (!src && all.length === 1 ? all[0] : null); if (!m) return null; ";
 
 pub const MEDIA_FLAGS: &str = "return [m.loop, m.controls];";
 pub const TOGGLE_LOOP: &str = "m.loop = !m.loop; return m.loop;";
@@ -679,12 +715,18 @@ impl crate::coordinator::AppCoordinator {
                     frame: None,
                 },
             },
-            MenuCommand::Search { text, background } => {
-                let url = self
-                    .store()
-                    .snapshot()
-                    .default_search_engine()
-                    .search_url(&text);
+            MenuCommand::Search {
+                text,
+                engine,
+                background,
+            } => {
+                let state = self.store().snapshot();
+                let named = if engine.is_empty() {
+                    state.default_search_engine()
+                } else {
+                    ardia_state::omnibox::engines::engine_by_id(&state.search_engines(), &engine)
+                };
+                let url = named.search_url(&text);
                 match new_tab(url) {
                     Action::NewTab { window, tab: made } => Action::NewTab {
                         window,
@@ -986,9 +1028,10 @@ pub(crate) mod mac {
                 }
                 (ctx.emit)(command.clone());
             }),
-            Act::Search(text) => Box::new(move || {
+            Act::Search { text, engine } => Box::new(move || {
                 (ctx.emit)(MenuCommand::Search {
                     text: text.clone(),
+                    engine: engine.clone(),
                     background: command_held(),
                 });
             }),
@@ -1167,6 +1210,24 @@ pub(crate) mod mac {
         reply.give(Some(menu));
     }
 
+    fn is_kind(object: &AnyObject, class: &objc2::runtime::AnyClass) -> bool {
+        unsafe { msg_send![object, isKindOfClass: class] }
+    }
+
+    pub(super) fn media_flags(value: Option<&AnyObject>) -> Option<(bool, bool)> {
+        let list = value.filter(|v| is_kind(v, class!(NSArray)))?;
+        let count: usize = unsafe { msg_send![list, count] };
+        if count != 2 {
+            return None;
+        }
+        let flag = |at: usize| -> Option<bool> {
+            let item: Option<Retained<AnyObject>> = unsafe { msg_send![list, objectAtIndex: at] };
+            let item = item.filter(|n| is_kind(n, class!(NSNumber)))?;
+            Some(unsafe { msg_send![&*item, boolValue] })
+        };
+        Some((flag(0)?, flag(1)?))
+    }
+
     fn read_media(ctx: Rc<Ctx>, proposed: Retained<NSMenu>, target: Target, reply: Reply) {
         if target.media_kind.is_none() {
             return finish(&ctx, &proposed, &target, reply);
@@ -1177,19 +1238,7 @@ pub(crate) mod mac {
             let Some((mut target, reply)) = slot.borrow_mut().take() else {
                 return;
             };
-            let flags: Vec<bool> = value
-                .map(|list| {
-                    let count: usize = unsafe { msg_send![&*list, count] };
-                    (0..count)
-                        .filter_map(|at| {
-                            let item: Option<Retained<AnyObject>> =
-                                unsafe { msg_send![&*list, objectAtIndex: at] };
-                            item.map(|n| unsafe { msg_send![&*n, boolValue] })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            if let [loops, controls] = flags[..] {
+            if let Some((loops, controls)) = media_flags(value.as_deref()) {
                 target.media_loops = Some(loops);
                 target.media_shows_controls = Some(controls);
             }
@@ -1228,10 +1277,12 @@ pub(crate) mod mac {
     }
 
     fn target_of(web: &WKWebView, proposed: &NSMenu, element: &AnyObject) -> (Target, (f64, f64)) {
+        let (engine_id, engine_name) = search_engine();
         let hit = value(element, c"hitTestResult");
         let hit = hit.as_deref();
         let mut target = Target {
-            search_engine: search_engine(),
+            search_engine: engine_name,
+            search_engine_id: engine_id,
             native: proposed
                 .itemArray()
                 .iter()
@@ -1304,6 +1355,7 @@ pub(crate) mod mac {
         element: &AnyObject,
         handler: &block2::DynBlock<dyn Fn(*mut AnyObject)>,
         emit: Emit,
+        tab_can_go_back: bool,
     ) {
         let handler = handler.copy();
         let reply: Reply = Answer::new(
@@ -1318,7 +1370,8 @@ pub(crate) mod mac {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        let (target, media_point) = target_of(web, proposed, element);
+        let (mut target, media_point) = target_of(web, proposed, element);
+        target.can_go_back |= tab_can_go_back;
         let frame = value(element, c"hitTestResult")
             .and_then(|hit| value(&hit, c"frameInfo"))
             .and_then(|frame| frame.downcast::<WKFrameInfo>().ok());
@@ -1601,24 +1654,26 @@ mod tests {
         assert_eq!(web.shares(), vec![ShareKind::Image]);
     }
 
-    #[test]
-    fn split_view_opens_beside_the_pane_that_was_right_clicked() {
+    fn menu_app(
+        label: &str,
+    ) -> (
+        std::sync::Arc<crate::coordinator::AppCoordinator>,
+        ardia_state::WindowId,
+    ) {
         use std::sync::Arc;
 
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
-        use ardia_state::actions::{Action, NewTab};
+        use ardia_state::actions::Action;
         use ardia_state::ids::IdGen;
         use ardia_state::persistence::session::{LoadOptions, SessionData};
-        use ardia_state::splits::SplitSide;
+        use ardia_state::windows::WindowKind;
 
-        let _scope = crate::control_scope::ControlScope::isolated();
-        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
         let store = Arc::new(ardia_state::BrowserStore::in_memory(
             ardia_state::BrowserState::from_session(
                 SessionData::fresh(LoadOptions::default()),
                 1_795_000_000_000,
             ),
-            IdGen::with_launch("bb8-split"),
+            IdGen::with_launch(label),
         ));
         let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
         let app = crate::coordinator::AppCoordinator::new(
@@ -1626,8 +1681,31 @@ mod tests {
             engine,
             crate::coordinator::CoordinatorConfig::default(),
         );
-        let state = app.store().snapshot();
-        let window = state.window_order[0].clone();
+        app.dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://start.example/".into()),
+            frame: None,
+        })
+        .expect("a window");
+        let window = app
+            .store()
+            .snapshot()
+            .window_order
+            .first()
+            .cloned()
+            .expect("the window is listed");
+        (app, window)
+    }
+
+    #[test]
+    fn split_view_opens_beside_the_pane_that_was_right_clicked() {
+        use ardia_state::actions::{Action, NewTab};
+        use ardia_state::splits::SplitSide;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let (app, window) = menu_app("bb8-split");
         let left = app
             .dispatch_action(Action::NewTab {
                 window: window.clone(),
@@ -1684,5 +1762,105 @@ mod tests {
             ],
             "the link opens right beside the pane whose page was right-clicked"
         );
+    }
+
+    #[test]
+    fn links_the_menu_cannot_open_get_disabled_open_items() {
+        let target = Target {
+            link: Some("mailto:someone@example.com".into()),
+            ..page()
+        };
+        let menu = build(&target);
+        let enabled = |title: &str| {
+            fn find<'a>(entries: &'a [Entry], title: &str) -> Option<&'a Entry> {
+                entries.iter().find_map(|e| match e {
+                    Entry::Submenu { children, .. } => find(children, title),
+                    e if e.title() == title => Some(e),
+                    _ => None,
+                })
+            }
+            match find(&menu, title) {
+                Some(Entry::Item { enabled, .. }) => *enabled,
+                other => panic!("{title}: {other:?}"),
+            }
+        };
+        for title in [
+            "Open Link in New Tab",
+            "Open Link in Split View",
+            "New Window",
+            "Incognito Window",
+        ] {
+            assert!(!enabled(title), "{title} can't open a mailto: link");
+        }
+        assert!(enabled("Copy Link Address"));
+    }
+
+    #[test]
+    fn a_known_media_source_never_falls_back_to_another_video() {
+        assert!(FIND_MEDIA.contains("(!src && all.length === 1 ? all[0] : null)"));
+        let script = media_script((1.0, 2.0), "https://a.com/v.mp4", TOGGLE_LOOP);
+        assert!(script.starts_with("const x = 1, y = 2, src = \"https://a.com/v.mp4\";"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn media_flags_read_only_a_two_boolean_list() {
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2_foundation::{NSArray, NSNumber, NSString};
+
+        let flags = |object: Option<&AnyObject>| super::mac::media_flags(object);
+        let null: Retained<AnyObject> = unsafe { objc2::msg_send![objc2::class!(NSNull), null] };
+        assert_eq!(flags(Some(&null)), None, "a vanished video answers NSNull");
+        assert_eq!(flags(None), None);
+        let text = NSString::from_str("x");
+        assert_eq!(flags(Some(&text)), None);
+        let pair =
+            NSArray::from_retained_slice(&[NSNumber::new_bool(true), NSNumber::new_bool(false)]);
+        assert_eq!(flags(Some(&pair)), Some((true, false)));
+        let one = NSArray::from_retained_slice(&[NSNumber::new_bool(true)]);
+        assert_eq!(flags(Some(&one)), None);
+        let strings =
+            NSArray::from_retained_slice(&[NSString::from_str("a"), NSString::from_str("b")]);
+        assert_eq!(flags(Some(&strings)), None);
+    }
+
+    #[test]
+    fn search_uses_the_engine_its_menu_item_named() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let (app, window) = menu_app("bb8-search");
+        let state = app.store().snapshot();
+        let default = state.default_search_engine();
+        let other = state
+            .search_engines()
+            .into_iter()
+            .find(|e| e.id != default.id)
+            .expect("a second built-in engine");
+        let listed = state
+            .active_tab(window.as_str())
+            .expect("a tab")
+            .as_ref()
+            .clone();
+        app.on_webkit_menu(
+            &listed,
+            MenuCommand::Search {
+                text: "rust".into(),
+                engine: other.id.clone(),
+                background: false,
+            },
+        );
+        let state = app.store().snapshot();
+        let opened: Vec<String> = state.windows[&window]
+            .tab_ids
+            .iter()
+            .filter_map(|id| state.tab(id.as_str()).map(|t| t.url.clone()))
+            .collect();
+        assert!(
+            opened.contains(&other.search_url("rust")),
+            "{opened:?} has {}",
+            other.search_url("rust")
+        );
+        assert!(!opened.contains(&default.search_url("rust")));
     }
 }
