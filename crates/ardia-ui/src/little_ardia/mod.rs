@@ -348,6 +348,7 @@ impl LittleArdiaWindowView {
         if window
             .focused(cx)
             .is_some_and(|focused| focused != self.focus)
+            && !self.rename.focus_handle(cx).is_focused(window)
         {
             window.prevent_default();
         }
