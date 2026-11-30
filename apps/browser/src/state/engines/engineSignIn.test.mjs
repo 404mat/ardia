@@ -624,19 +624,21 @@ test("carries for one profile run one at a time, so carries in both directions c
   assert.equal(webKit.cookies.find((c) => c.name === "sid").value, page.jar.cookies.find((c) => c.name === "sid").value);
 });
 
-test("data WebKit purged while the site wasn't open in WebKit stays in Chromium and goes back to WebKit; a sign-out in a WebKit tab reaches Chromium", async () => {
+test("data WebKit purged while its site isn't shown in WebKit stays in Chromium and goes back to WebKit, a sign-in hop's included; a sign-out shown in WebKit reaches Chromium", async () => {
   const { tabId } = setup();
-  const page = chromiumPage({ cookies: [signedIn], storage: { [ORIGIN]: [["token", "t1"]] } });
+  const page = chromiumPage({ cookies: [signedIn, sso], storage: { [ORIGIN]: [["token", "t1"]] } });
   webviews.set(tabId, page);
+  book()[""] = { sites: { "app.test": { at: {}, carried: {}, origins: [ORIGIN], hops: ["google.com"] } }, cookies: {}, storage: {} };
   await carrySignIn(tabId, `${ORIGIN}/home`, "webkit", null);
   book()[""].sites["app.test"].at.webkit = Date.now() - 60 * 60_000;
+  const inChromium = () => page.jar.cookies.map((c) => c.name).sort();
   webKit.cookies = [];
   webKit.storage[ORIGIN] = [];
   await carrySite("", "app.test", "chromium", { origin: ORIGIN, consent: null });
-  assert.deepEqual(page.jar.cookies.map((c) => c.name), ["sid"]);
+  assert.deepEqual(inChromium(), ["SSID", "sid"]);
   assert.deepEqual(page.jar.storage[ORIGIN], [["token", "t1"]]);
   await carrySite("", "app.test", "webkit", { origin: ORIGIN, consent: null });
-  assert.deepEqual(webKit.cookies.map((c) => c.name), ["sid"]);
+  assert.deepEqual(webKit.cookies.map((c) => c.name).sort(), ["SSID", "sid"]);
   assert.deepEqual(webKit.storage[ORIGIN], [["token", "t1"]]);
   S().createWindow({ url: "https://other.test/" });
   const other = Object.values(S().tabs).find((t) => t.url === "https://other.test/").id;
@@ -644,9 +646,15 @@ test("data WebKit purged while the site wasn't open in WebKit stays in Chromium 
   webviews.set(other, page);
   S().updateTab(tabId, { engine: "webkit" });
   noteWebKitShown(tabId, `${ORIGIN}/home`);
+  webKit.cookies = webKit.cookies.filter((c) => c.name !== "SSID");
+  await carrySignIn(tabId, `${ORIGIN}/home`, "chromium", null);
+  assert.deepEqual(inChromium(), ["SSID", "sid"]);
   webKit.cookies = [];
   await carrySignIn(tabId, `${ORIGIN}/home`, "chromium", null);
-  assert.deepEqual(page.jar.cookies, []);
+  assert.deepEqual(inChromium(), ["SSID"]);
+  noteWebKitShown(tabId, "https://accounts.google.com/Logout");
+  await carrySite("", "app.test", "chromium", { origin: ORIGIN, consent: null });
+  assert.deepEqual(inChromium(), []);
 });
 
 test("without the public suffix list a carry stays on the exact host, and with it sibling hosts of a private suffix stay apart", async () => {
