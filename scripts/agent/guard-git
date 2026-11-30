@@ -424,11 +424,20 @@ def gated_tail(tail):
 
 
 def ungated_take(text):
-    plain = re.sub(r"\\\n", " ", text).replace('"', "").replace("'", "")
+    joined_lines = re.sub(r"\\\n", " ", text)
+    without_redirections = re.sub(
+        r"(?<![\w$])\d*(?:&>>?|>>?&?|<)[ \t]*(?:\"[^\"]*\"|'[^']*'|[^\s;&|()]+)", " ", joined_lines
+    )
+    plain = without_redirections.replace('"', "").replace("'", "")
     for match in LOCK_TAKE.finditer(plain):
         if "--take" not in match.group(2).split():
             continue
-        tail = REDIRECTIONS.sub("", plain[match.end():].lstrip(" \t"))
+        tail = plain[match.end():].lstrip(" \t")
+        inverted = re.search(r"(?:^|[\s;&|(])!$", plain[: match.start() + 1].rstrip(" \t(")) is not None
+        if inverted:
+            if re.fullmatch(r"[\s;)`]*", tail):
+                continue
+            return match.group(1), "!"
         closing = re.match(r"[ \t]*[)`]", tail)
         if closing:
             after = tail[closing.end():]
