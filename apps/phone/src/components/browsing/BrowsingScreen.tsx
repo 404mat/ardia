@@ -15,7 +15,7 @@ import { armDeckPull, beginDeckPull, deckCutOwns, deckPull, disarmDeckPull, page
 import { refreshHiddenDeck } from "../../state/browse/deckHold";
 import { closePageMenu, editPageQuery, openDockedSiteSettings, openPageMenu } from "../../state/page/actions";
 import { useDrawnMenuOpen, useFindOpen, useMenuDocked, usePressOpen, useReaderTabId } from "../../state/page/hooks";
-import { ARRIVAL_COVER_ID, arriveAtNeighbour, holdBarAction, type BarAction, takeCommittedBarAction, captureCurrentCover, deckPullBegan, deckPullReleased, deckPullSettled, newTab, pageLaidOut, showDeck, swipeOrder, swipeToNeighbour, switchToNeighbour, useBrowse } from "../../state/browse/store";
+import { ARRIVAL_COVER_ID, arriveAtNeighbour, holdBarAction, type BarAction, takeCommittedBarAction, captureCurrentCover, deckPullBegan, deckPullReleased, deckPullSettled, newTab, pageLaidOut, pageLayoutLeft, showDeck, swipeOrder, swipeToNeighbour, switchToNeighbour, useBrowse } from "../../state/browse/store";
 import { useSearchFromDockedMenu, useSearchOpen } from "../../state/search/hooks";
 import { shownPageTone, usePages } from "../../state/pages/store";
 import { reportBarPill } from "../../state/search/stageBar";
@@ -435,8 +435,16 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
     siteSettingsSheet,
   } : null);
 
+  const screenLaidOut = useRef(false);
+  useLayoutEffect(() => {
+    if (screenLaidOut.current) pageLaidOut(tab.id);
+    return () => pageLayoutLeft(tab.id);
+  }, [tab.id]);
   return (
-    <View style={[StyleSheet.absoluteFill, pulls ? null : { backgroundColor: pageTheme.canvas }]} onLayout={() => pageLaidOut(tab.id)}>
+    <View style={[StyleSheet.absoluteFill, pulls ? null : { backgroundColor: pageTheme.canvas }]} onLayout={() => {
+      screenLaidOut.current = true;
+      pageLaidOut(tab.id);
+    }}>
       <Shade shaded={menuOpen || dockedSearch || readerId === tab.id || pressing || tabsMenu}>
         <Animated.View testID="pageBody" style={[StyleSheet.absoluteFill, bodyStyle]} animatedProps={bodyProps} pointerEvents="box-none" collapsable={false}>
         <HeldFrostSource testID="pageFrostSource" name={PAGE_FROST} animatedProps={barKept ? sourceHold.held : undefined} style={StyleSheet.absoluteFill} pointerEvents="box-none" collapsable={false}>

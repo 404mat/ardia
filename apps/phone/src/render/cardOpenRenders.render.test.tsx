@@ -27,17 +27,20 @@ afterEach(() => {
 
 const LAYOUT_KEYS = ["width", "height", "top", "left", "right", "bottom", "margin", "padding", "flex"];
 
-test("a card grows with no page mounted, then the page and its cover mount once each when the spring lands and render no more through the hand-over; the growing card animates no layout", () => {
+test("a card grows with the page under the deck left alone, then the kept page renders at most twice and its cover mounts once when the spring lands, and neither renders again through the hand-over; the growing card animates no layout", () => {
   const root = renderSurface(<Surfaces />);
   renders = [];
   act(() => sendDeckCommand({ kind: "openFocused" }));
   const seen = new Map<string, Set<string>>();
   let landed = false;
+  let openingScreens = -1;
   for (let frame = 0; frame < 90 && useBrowse.getState().surface === "deck"; frame++) {
     act(() => jest.advanceTimersByTime(16));
     if (!landed && useBrowse.getState().opening === null) expect(renders.filter((name) => name === "BrowsingScreen" || name === "PageCover")).toEqual([]);
     if (!landed && useBrowse.getState().opening !== null) {
-      expect({ screen: renders.filter((name) => name === "BrowsingScreen").length, cover: renders.filter((name) => name === "PageCover").length }).toEqual({ screen: 1, cover: 1 });
+      openingScreens = renders.filter((name) => name === "BrowsingScreen").length;
+      expect(openingScreens).toBeLessThanOrEqual(2);
+      expect(renders.filter((name) => name === "PageCover")).toHaveLength(1);
       landed = landOpeningPage(root);
     }
     root.root
@@ -53,7 +56,7 @@ test("a card grows with no page mounted, then the page and its cover mount once 
   expect(landed).toBe(true);
   expect(useBrowse.getState().surface).toBe("browsing");
   act(() => jest.advanceTimersByTime(1000));
-  expect(renders.filter((name) => name === "BrowsingScreen")).toHaveLength(1);
+  expect(renders.filter((name) => name === "BrowsingScreen")).toHaveLength(openingScreens);
   expect(renders.filter((name) => name === "PageCover")).toHaveLength(1);
   const changing = [...seen.entries()].filter(([, values]) => values.size > 1).map(([key]) => key.split(":")[1]!);
   expect(changing).toEqual(expect.arrayContaining(["transform"]));

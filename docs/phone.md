@@ -1189,9 +1189,15 @@ The owner's reference is Safari's swipe up on its bottom bar (#2607; the measure
   landing's first spring, cancelled by the second, do nothing when it ends. Reanimated treats a spring to the same
   value as the same animation and keeps its constants, so the hurry aims a millionth past the card. Scrolling
   while the deck lands isn't taken: the scroll gesture lives in the deck, under the page, and handing a live pan
-  across the switch was left for later. The page is unmounted in that same commit: keeping the shrunken live page over its card while the deck was
-  the surface was tried and dropped, because the React commit that switched the surface reset the page's animated
-  pose for one frame on both phones, a full-page flash. A card keeps the last picture that has loaded under any newer
+  across the switch was left for later. The page is not unmounted in that commit: the page in front stays mounted and hosted
+  under the deck, parked off screen (`PageLayer`'s `unseen` move, which leaves its pinned insets alone), so opening
+  that card again shows the same page view with no re-host (#5374). Only that one page is kept; another tab's page
+  is still made when its card opens. Keeping the shrunken live page *visible* over its card while the deck was the
+  surface was tried and dropped, because the React commit that switched the surface reset the page's animated pose
+  for one frame on both phones, a full-page flash; parking it off screen in the same commit has no such frame. On
+  the iPhone simulator this took the card open's worst UI frame from 66.5 to 44.8 ms (61 to 16.7 ms after a bar
+  swipe), its React renders from about 20 to 10 and its re-hosts from 5 to 0 per run, at no memory cost (1929 MB
+  against 1906 to 1912 MB over alternating runs). A card keeps the last picture that has loaded under any newer
   one until a newer one has loaded too (`TabFace`), so a new capture landing in the deck never shows the card's
   colour or its face in between, and a picture that has never loaded in this run shows the tab's face, never the bare
   colour. A card whose picture hasn't painted when the deck takes over is counted as `deck_pictures_late`; a tab
@@ -1240,8 +1246,9 @@ The owner's reference is Safari's swipe up on its bottom bar (#2607; the measure
   it (at most 400 ms).
 - **Opening a card is the reverse.** The deck's own card grows from its place on the same
   values (`growDeckPull`, response 0.15 s, like the landing), the other cards tuck in behind it, the header's glyphs fade out, and
-  the live page is mounted only once the card has landed (mounting it mid-growth stalled the growth for over 100 ms)
-  and takes the card's place as soon as it is laid out and, on iPhone, its native page view has reported its web
+  the live page (already mounted and parked when it is the page the deck was opened from, otherwise mounted only once
+  the card has landed, since mounting it mid-growth stalled the growth for over 100 ms) is shown and takes the card's
+  place as soon as it is laid out and, on iPhone, its native page view has reported its web
   view hosted (`reportsHosted`). The reveal used to run on layout alone, which React Native's new architecture delivers before
   the main thread mounts the page's views, so in about one open in ten the deck showed through an empty page layer
   for 2 to 3 frames (#4546); Android doesn't report hosting and still hands over on layout. Neither waits for the

@@ -53,7 +53,8 @@ test("when the page can't be pulled into the deck, the deck shrinks on the next 
   const root = renderSurface(<Surfaces />);
   await openDeck(root);
   expect(opacity(cards(root))).toBe(1);
-  expect(page(root)).toHaveLength(0);
+  expect(page(root)).toHaveLength(1);
+  expect(StyleSheet.flatten(root.root.findAll((node) => node.props.testID === "pageLayer" && typeof node.type === "string")[0]!.props.style).transform).toEqual([{ translateX: 100_000 }]);
   expect(picture(root).props.fadeDuration).toBe(0);
   const counted = jest.spyOn(telemetry, "countUsage");
   act(() => picture(root).props.onLoad({ nativeEvent: { source: { width: 600, height: 1300 } } }));

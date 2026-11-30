@@ -205,7 +205,8 @@ test("let go past the commit point, the page lands in its own card and only then
   expect(surface()).toBe("deck");
   frame();
   frame();
-  expect(pagesShown(root)).toHaveLength(0);
+  expect(pagesShown(root)).toHaveLength(1);
+  expect(StyleSheet.flatten(host(root, "pageLayer")!.props.style).transform).toEqual([{ translateX: AWAY }]);
   expect(deckPull.stage.value).toBe(PULL_STAGE.idle);
   const deck = host(root, "tabDeck")!;
   expect(moved(deck).translateX).toBe(0);
@@ -433,7 +434,8 @@ onIos("on iPhone the handover never waits for the fresh picture of the page: the
   framesUntil(() => surface() === "deck", 2);
   expect(surface()).toBe("deck");
   frame();
-  expect(pagesShown(root)).toHaveLength(0);
+  expect(pagesShown(root)).toHaveLength(1);
+  expect(StyleSheet.flatten(root.root.findAll((node) => node.props.testID === "pageLayer" && typeof node.type === "string")[0]!.props.style).transform).toEqual([{ translateX: 100_000 }]);
   const card = () => hosts(root, "deckCard").find((node) => node.findAll((inner) => inner.props.source?.uri === FRESH && typeof inner.type === "string").length > 0)!;
   expect(card()).toBeDefined();
   const sources = () => [...new Set(card().findAll((node) => typeof node.props.onLoad === "function" && typeof node.type !== "string").map((node) => node.props.source?.uri))];
@@ -653,7 +655,8 @@ async function deckTakesOver(root: Root) {
   framesUntil(() => surface() === "deck", 3);
   expect(surface()).toBe("deck");
   frame();
-  expect(pagesShown(root)).toHaveLength(0);
+  expect(pagesShown(root)).toHaveLength(1);
+  expect(StyleSheet.flatten(root.root.findAll((node) => node.props.testID === "pageLayer" && typeof node.type === "string")[0]!.props.style).transform).toEqual([{ translateX: 100_000 }]);
   expect(covered(root)).toHaveLength(0);
   await promisesSettled();
   frame();
@@ -1119,4 +1122,28 @@ test("a pull whose frames stalled is counted once it settles, and not in Incogni
   act(() => browse.deckPullSettled(id, false, 200, "", 0, currentPhoneGeneration()));
   expect(counted).not.toHaveBeenCalledWith("deck_pulls_hitched");
   expect(root).toBeDefined();
+});
+
+test("a deck cycle keeps the page hosted: the landing parks it off screen under the deck, and opening its card shows that same page again with no unmount, no re-host and no wait for a layout", () => {
+  const root = app();
+  landOpeningPage(root);
+  const id = currentTabs().selectedId!;
+  const page = pagesShown(root)[0];
+  const hosted = jest.spyOn(browse, "notePageHosted");
+  const forgot = jest.spyOn(browse, "forgetNativeHosting");
+  const button = root.root.findAll((node) => node.props.accessibilityLabel === "Tabs" && typeof node.props.onPress === "function")[0]!;
+  act(() => void button.props.onPress());
+  framesUntil(() => surface() === "deck", 240);
+  frame();
+  frame();
+  expect(pagesShown(root)).toEqual([page]);
+  expect(StyleSheet.flatten(host(root, "pageLayer")!.props.style).transform).toEqual([{ translateX: AWAY }]);
+  act(() => sendDeckCommand({ kind: "open", tabId: id, tappedAt: Date.now() }));
+  framesUntil(() => surface() === "browsing" && browse.useBrowse.getState().opening === null, 240);
+  expect(surface()).toBe("browsing");
+  expect(pagesShown(root)).toEqual([page]);
+  expect(StyleSheet.flatten(host(root, "pageLayer")!.props.style).transform).toBeUndefined();
+  expect(hosted).not.toHaveBeenCalled();
+  expect(forgot).not.toHaveBeenCalled();
+  expect(counted).not.toHaveBeenCalledWith("card_opens_waited");
 });
