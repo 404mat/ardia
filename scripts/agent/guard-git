@@ -1251,8 +1251,23 @@ def ci_polling_hint(text):
     )
 
 
+UNSLOTTED_CARGO = re.compile(r"(?:^|[;&|(`\n]|\bthen\b|\bdo\b)\s*(?:\w+=\S*\s+)*cargo\s+(?:\+\S+\s+)?(?:build|check|test|clippy|run|nextest|bench|doc)\b")
+SLOTTED = re.compile(r"scripts/agent/(?:run|locked\s+cargo)\b|gpui-checks\.sh|build-gpui-macos\.sh")
+
+
+def unslotted_cargo_hint(text):
+    if not UNSLOTTED_CARGO.search(text) or SLOTTED.search(text):
+        return None
+    return (
+        "This runs cargo outside this Mac's cargo slots, so it takes every core (cargo's default -j) beside the slotted "
+        "builds: on 2026-11-30 five such cargo runs held 34 of mbp1's 37 rustc processes at load 70 on 18 cores, on the "
+        "owner's working Mac. Run it as `scripts/agent/run -- cargo …` (`--check` for clippy and tests before a push): it "
+        "takes a free slot with its share of the cores, or sends the work to CI."
+    )
+
+
 def allow_with_hint():
-    hint = ci_polling_hint(command)
+    hint = " ".join(found for found in (ci_polling_hint(command), unslotted_cargo_hint(command)) if found)
     if hint:
         print(json.dumps({"systemMessage": hint, "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": hint}}))
     sys.exit(0)

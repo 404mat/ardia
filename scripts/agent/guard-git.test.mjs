@@ -702,6 +702,31 @@ test("polling GitHub's CI status in a loop is allowed with a pointer to scripts/
   }
 });
 
+test("cargo run outside the cargo slots is allowed with a pointer to scripts/agent/run", () => {
+  for (const command of [
+    "cargo test -p ardia-app --lib",
+    "cd /tmp/x && CARGO_TARGET_DIR=/tmp/t cargo check --target x86_64-unknown-linux-gnu -p gpui_platform",
+    "cargo clippy --all-targets -- -D warnings",
+    "for c in a b; do cargo build -p $c; done",
+  ]) {
+    const { status, hint } = guardOutput(command);
+    assert.equal(status, 0, command);
+    assert.match(hint, /scripts\/agent\/run -- cargo/, command);
+  }
+  for (const command of [
+    "scripts/agent/run -- cargo test -p ardia-app",
+    "scripts/agent/run --check -- cargo clippy --all-targets",
+    "scripts/agent/locked cargo -- cargo build -p ardia-app",
+    "cargo fmt --all",
+    "cargo --version",
+    "rg 'cargo test' docs",
+  ]) {
+    const { status, hint } = guardOutput(command);
+    assert.equal(status, 0, command);
+    assert.equal(hint, "", command);
+  }
+});
+
 test("a CI record that GitHub can't confirm doesn't count", () => {
   const fixture = rustFixture();
   commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn unconfirmed() {}\n");

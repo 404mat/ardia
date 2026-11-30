@@ -228,3 +228,18 @@ test("cargo slots: a check falls back to a free build slot when the check slot i
   assert.equal(second.stdout.trim(), "cargo-build-1");
   assert.equal(await held.release(), 0);
 });
+
+test("cargo slots: the owner's working Mac gets half the jobs", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { root, env } = lockRoot(t);
+  const base = cargoEnv(env);
+  const cores = Number(spawnSync("bash", ["-c", "sysctl -n hw.ncpu 2>/dev/null || nproc"], { encoding: "utf8" }).stdout.trim());
+  const show = 'echo "$CARGO_BUILD_JOBS"';
+  const plain = spawnSync(locked, ["cargo", "--wait", "5", "--", "bash", "-c", show], { env: { ...base, AC_OWNER_MAC_MARKER: join(root, "absent") }, encoding: "utf8", timeout: 20_000 });
+  assert.equal(plain.stdout.trim(), String(Math.max(1, Math.floor(cores / 2))), plain.stderr);
+  const marker = join(root, "owner-mac");
+  closeSync(openSync(marker, "w"));
+  const owner = spawnSync(locked, ["cargo", "--wait", "5", "--", "bash", "-c", show], { env: { ...base, AC_OWNER_MAC_MARKER: marker }, encoding: "utf8", timeout: 20_000 });
+  assert.equal(owner.stdout.trim(), String(Math.max(1, Math.floor(Math.floor((cores + 1) / 2) / 2))), owner.stderr);
+  const who = spawnSync(locked, ["cargo", "--who"], { env: { ...base, AC_OWNER_MAC_MARKER: marker }, encoding: "utf8", timeout: 20_000 });
+  assert.match(who.stdout, /the owner's working Mac: slots use half of them/);
+});
