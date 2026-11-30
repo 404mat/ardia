@@ -84,7 +84,7 @@ export function MiniPlayer() {
         </View>
       </Animated.View>
       {besideReady ? (
-        <Animated.View testID="miniPlayerBesidePlace" pointerEvents={shows && beside ? "box-none" : "none"} accessibilityElementsHidden={!(shows && beside)} importantForAccessibility={shows && beside ? "auto" : "no-hide-descendants"} style={[styles.besidePlace, { left: miniPlayerBesideLeft(width, pillWidth), bottom: miniPlayerBesideBottom(insets.bottom) }, besideStyle]}>
+        <Animated.View testID="miniPlayerBesidePlace" pointerEvents={shows && beside ? "box-none" : "none"} collapsable={false} accessibilityElementsHidden={!(shows && beside)} importantForAccessibility={shows && beside ? "auto" : "no-hide-descendants"} style={[styles.besidePlace, { left: miniPlayerBesideLeft(width, pillWidth), bottom: miniPlayerBesideBottom(insets.bottom) }, besideStyle]}>
           <GlassSource name={frost}>
             <MiniPlayerBeside media={showing} shows={shows} />
           </GlassSource>
