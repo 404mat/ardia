@@ -110,6 +110,7 @@ fn add_tab(mac: &Mac, url: &str) -> ardia_state::TabId {
 }
 
 #[test]
+#[cfg(unix)]
 fn two_macs_pair_through_a_temporary_folder_and_send_a_tab() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().to_string_lossy().into_owned();
@@ -319,6 +320,7 @@ fn chain_of(mac: &Mac, folder: &Path) -> PathBuf {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_missing_chain_keeps_the_setup_and_carries_on_once_it_is_back() {
     let started = crate::telemetry::test_client::start(true);
     counted("sync_chain_missing_cycles");
@@ -655,6 +657,7 @@ fn a_cycle_counts_under_the_consent_it_started_with() {
 }
 
 #[test]
+#[cfg(unix)]
 fn quitting_during_stop_still_retires_this_mac() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -720,6 +723,7 @@ impl super::vault::Ubiquity for HeldFiles {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_joining_mac_waits_for_files_still_downloading() {
     let started = crate::telemetry::test_client::start(true);
     counted("sync_join_waits");
@@ -944,6 +948,7 @@ fn a_pin_edit_never_waits_on_the_doc_while_it_holds_the_edit_clock() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_scheduled_cycle_during_retirement_never_republishes_the_device() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().to_string_lossy().into_owned();
@@ -1195,6 +1200,7 @@ fn paired(folder: &Path) -> (Mac, Mac) {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_sent_tab_or_a_recent_device_tab_opens_only_an_http_or_https_page() {
     use ardia_ui::sync_api::{SyncAction, SyncAnswer};
 
@@ -1321,6 +1327,7 @@ fn close_tab_with(mac: &Mac, url: &str) {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_recent_device_tab_click_after_the_list_changed_never_opens_another_tab() {
     use ardia_ui::sync_api::{SyncAction, SyncAnswer};
 
@@ -1411,6 +1418,7 @@ fn a_recent_device_tab_click_after_the_list_changed_never_opens_another_tab() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_recent_device_tab_never_opens_in_another_profiles_window() {
     use ardia_ui::sync_api::{SyncAction, SyncAnswer};
 
@@ -1511,6 +1519,7 @@ fn tab_urls(mac: &Mac) -> Vec<(String, ProfileId)> {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_recent_device_tab_opens_nothing_once_its_window_shows_another_profile() {
     use ardia_ui::sync_api::{SyncAction, SyncAnswer};
 
@@ -1570,6 +1579,7 @@ fn a_recent_device_tab_opens_nothing_once_its_window_shows_another_profile() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_recent_device_tab_opens_nothing_when_its_window_switches_profile_before_it_opens() {
     use ardia_ui::sync_api::{SyncAction, SyncAnswer};
 

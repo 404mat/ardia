@@ -3337,6 +3337,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_backups_folder_that_cant_be_looked_up_is_reported() {
         let dir = tempfile::tempdir().unwrap();
         let not_a_folder = dir.path().join("profile");

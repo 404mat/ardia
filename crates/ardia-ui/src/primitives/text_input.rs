@@ -4621,6 +4621,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(target_os = "macos")]
     fn option_backspace_and_option_arrows_walk_url_words(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("https://example.com/path");
@@ -4638,6 +4639,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(target_os = "macos")]
     fn undo_puts_the_caret_after_the_text_it_restores(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("aaaa");
@@ -4654,6 +4656,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(target_os = "macos")]
     fn control_backspace_takes_off_one_accent(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("cafe\u{0301}");
@@ -4714,6 +4717,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(target_os = "macos")]
     fn line_deletes_with_a_selection_delete_only_the_selection(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("hello brave world");
@@ -4734,6 +4738,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(target_os = "macos")]
     fn undoing_a_decomposing_delete_puts_the_caret_after_the_character(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("caf\u{e9}");
@@ -4752,6 +4757,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(target_os = "macos")]
     fn smart_cut_undo_puts_the_caret_after_what_it_removed(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("one two three");
@@ -4882,6 +4888,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(target_os = "macos")]
     fn undoing_a_word_delete_puts_the_caret_after_the_word(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("hello brave world");
@@ -4896,6 +4903,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(target_os = "macos")]
     fn single_line_fields_move_to_their_ends_on_vertical_keys(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("hello brave world");

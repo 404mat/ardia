@@ -1762,6 +1762,7 @@ fn find_follows_the_active_tab_and_clears_cleanly(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_rename_field_takes_option_backspace_and_line_deletes(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let tab = browser.active();

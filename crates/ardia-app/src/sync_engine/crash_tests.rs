@@ -1606,6 +1606,7 @@ fn a_cycle_that_outlived_its_setup_writes_nothing_into_the_new_one() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_rejected_re_add_keeps_the_choices_still_waiting_to_be_saved() {
     let _quiet = crate::telemetry::test_client::quiet_unless_counting();
     let folder = tempfile::tempdir().unwrap();
