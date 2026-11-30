@@ -997,11 +997,15 @@ fn mark_before_durable(
     })
 }
 
-fn merge_record(state: &mut ScopeState, key: &str, record: SyncRecord, clock: &mut Clock) -> bool {
+fn merge_remote(state: &mut ScopeState, key: &str, record: SyncRecord, clock: &mut Clock) -> bool {
     if !clock.accepts(&record.h) {
         state.runtime.stamps_refused += 1;
         return false;
     }
+    merge_record(state, key, record, clock)
+}
+
+fn merge_record(state: &mut ScopeState, key: &str, record: SyncRecord, clock: &mut Clock) -> bool {
     clock.observe(&record.h);
     if state
         .records
@@ -1030,7 +1034,7 @@ fn ingest_log(
             v: op.v.clone(),
             o: (file.device.clone(), file.seq),
         };
-        if merge_record(state, &op.k, record, clock) {
+        if merge_remote(state, &op.k, record, clock) {
             changed.insert(op.k.clone());
         }
     }
@@ -1051,7 +1055,7 @@ pub fn ingest_snapshot(
         if !state.records.contains_key(key) && is_applied(state, (&record.o.0, record.o.1)) {
             continue;
         }
-        if merge_record(state, key, record.clone(), clock) {
+        if merge_remote(state, key, record.clone(), clock) {
             changed.insert(key.clone());
         }
     }
