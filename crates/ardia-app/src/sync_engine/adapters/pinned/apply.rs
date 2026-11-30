@@ -311,11 +311,18 @@ pub fn apply_pinned(
     cx.host
         .update_state(
             |orig| match pinned_state(orig, profile, visible, changed, records) {
-                Some(next) if next.changed => (Some(next.state), true),
-                Some(_) => (None, true),
-                None => (None, false),
+                Some(next) => {
+                    let folds =
+                        super::folds_of(&next.state, profile, true, PIN_NEST_GROUP, visible);
+                    (next.changed.then_some(next.state), (true, folds))
+                }
+                None => (None, (false, Vec::new())),
             },
         )
+        .map(|(applied, folds)| {
+            super::note_folds(cx, profile, folds);
+            applied
+        })
         .unwrap_or(false)
 }
 
