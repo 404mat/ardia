@@ -64,7 +64,7 @@ if [[ -n "$artifact" && ( "$artifact" == /* || "$artifact" == *..* ) ]]; then
   usage
 fi
 
-on_battery() { command -v pmset >/dev/null 2>&1 && pmset -g batt 2>/dev/null | head -1 | grep -q "Battery Power"; }
+on_battery() { command -v pmset >/dev/null 2>&1 && pmset -g batt 2>/dev/null | awk 'NR == 1 && /Battery Power/ { found = 1 } END { exit !found }'; }
 free_gb() { df -Pk "${CARGO_TARGET_DIR:-$PWD}" 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }'; }
 
 blocked=""
@@ -160,11 +160,11 @@ delete_branch() { git push -q --no-verify origin --delete "$branch" >/dev/null 2
 dispatch=$(gh api -X POST "repos/{owner}/{repo}/actions/workflows/agent-check.yml/dispatches" \
   -f ref=main -f "inputs[sha]=$commit" -f "inputs[nonce]=$nonce" -f "inputs[command]=$command_line" \
   -f "inputs[artifact]=$artifact" -f "inputs[runner]=$runner" -F return_run_details=true 2>&1)
-run_id=$(printf '%s' "$dispatch" | sed -n 's/.*"workflow_run_id":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)
+run_id=$(printf '%s' "$dispatch" | sed -n 's/.*"workflow_run_id":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | awk 'NR == 1')
 if [[ -z "$run_id" ]]; then
   for _ in $(seq 1 20); do
     run_id=$(gh api "repos/{owner}/{repo}/actions/workflows/agent-check.yml/runs?event=workflow_dispatch&per_page=30" \
-      --jq ".workflow_runs[] | select(.display_title | contains(\"$nonce\")) | .id" 2>/dev/null | head -1)
+      --jq ".workflow_runs[] | select(.display_title | contains(\"$nonce\")) | .id" 2>/dev/null | awk 'NR == 1')
     [[ -n "$run_id" ]] && break
     sleep 3
   done
@@ -208,7 +208,7 @@ fi
 if [[ -n "$artifact" ]]; then
   fetched=$(mktemp -d "${TMPDIR:-/tmp}/agent-run-artifact.XXXXXX") || exit 1
   if gh run download "$run_id" -n "agent-check-$nonce" -D "$fetched" >/dev/null 2>&1 && [[ -f "$fetched/artifact.tgz" ]]; then
-    if tar -tzf "$fetched/artifact.tgz" | head -1 | grep -q '^\./'; then
+    if tar -tzf "$fetched/artifact.tgz" | awk 'NR == 1 && /^\.\// { found = 1 } END { exit !found }'; then
       mkdir -p "$top/$artifact" && tar -xzf "$fetched/artifact.tgz" -C "$top/$artifact"
     else
       mkdir -p "$(dirname "$top/$artifact")" && tar -xzf "$fetched/artifact.tgz" -C "$(dirname "$top/$artifact")"
@@ -222,7 +222,9 @@ fi
 
 if [[ "$(basename "$1")" == gpui-checks.sh ]]; then
   steps=" $* "
-  if [[ "$steps" == *" fmt "* && "$steps" == *" clippy "* ]] || ! printf '%s\n' "$@" | grep -Eqx 'fmt|clippy|test|schema|bundle'; then
+  named=0
+  for arg in "$@"; do case "$arg" in fmt | clippy | test | schema | bundle) named=1 ;; esac; done
+  if [[ "$steps" == *" fmt "* && "$steps" == *" clippy "* ]] || [[ $named == 0 ]]; then
     echo "run $run_id" >>"$(git rev-parse --path-format=absolute --git-dir)/gpui-checks-ci"
     say "recorded CI run $run_id for the push guard"
   fi

@@ -78,7 +78,11 @@ if [ -z "${GPUI_CHECKS_HERE:-}${CI:-}" ] && [ "$(uname -s)" = Darwin ] && [ -x "
       lane=(--check)
       case " $* " in
         *" bundle "* | *" --record "*) ;;
-        *) printf '%s\n' "$@" | grep -Eqx 'fmt|clippy|test|schema' || lane=() ;;
+        *)
+          named=0
+          for arg in "$@"; do case "$arg" in fmt | clippy | test | schema) named=1 ;; esac; done
+          [ "$named" = 1 ] || lane=()
+          ;;
       esac
       case " $* " in *" bundle "*) lane=() ;; esac
       where=()
