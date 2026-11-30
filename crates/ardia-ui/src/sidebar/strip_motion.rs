@@ -92,6 +92,7 @@ impl Toggle {
 pub struct Held {
     pub widths: TabWidths,
     pub end: f32,
+    pub tail_edge: Option<f32>,
 }
 
 #[derive(Default)]
@@ -109,6 +110,8 @@ pub struct StripMotion {
     pub groups: HashMap<String, (bool, Toggle, Toggle)>,
     pub held: Option<Held>,
     pub last_widths: Option<Held>,
+    pub last_tail: Option<TabId>,
+    pub held_close: bool,
     pub hovered: bool,
     pub count: usize,
     pub page_width: f32,
@@ -427,13 +430,22 @@ impl StripMotion {
         (entry.1.value(now), entry.2.value(now))
     }
 
-    pub fn hold(&mut self, count: usize) -> Option<Held> {
+    pub fn hold(&mut self, count: usize, present: impl Fn(&TabId) -> bool) -> Option<Held> {
         let closed_while_in = self.hovered && count < self.count;
-        if closed_while_in && self.held.is_some() {
+        self.held_close = closed_while_in && self.held.is_some();
+        if self.held_close {
             ardia_telemetry::counts::count("tab_strip_held_closes");
         }
         if closed_while_in && self.held.is_none() {
             self.held = self.last_widths;
+        }
+        if closed_while_in && let (Some(held), Some(last)) = (self.held.as_mut(), self.last_widths)
+        {
+            held.tail_edge = self
+                .last_tail
+                .as_ref()
+                .filter(|tail| !present(tail))
+                .map(|_| last.end);
         }
         if count > self.count {
             self.held = None;
@@ -442,8 +454,13 @@ impl StripMotion {
         self.held
     }
 
-    pub fn remember(&mut self, widths: TabWidths, end: f32) {
-        self.last_widths = Some(Held { widths, end });
+    pub fn remember(&mut self, widths: TabWidths, end: f32, tail: Option<TabId>) {
+        self.last_widths = Some(Held {
+            widths,
+            end,
+            tail_edge: None,
+        });
+        self.last_tail = tail;
     }
 }
 
@@ -725,6 +742,35 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_last_tab_while_in_holds_the_old_end_as_the_tail_edge() {
+        let mut m = StripMotion::default();
+        let w = TabWidths {
+            chip: 100.0,
+            titled: 100.0,
+            selected: 173.0,
+        };
+        let d = TabId::new("d");
+        m.hold(4, |_| true);
+        m.remember(w, 600.0, Some(d.clone()));
+        m.hovered = true;
+        let held = m.hold(3, |t| *t != d).expect("held");
+        assert_eq!(
+            held.tail_edge,
+            Some(600.0),
+            "the closed last tab's right edge"
+        );
+        assert!(
+            !m.held_close,
+            "the first close of a run is not a held close"
+        );
+        m.remember(w, 600.0, Some(TabId::new("c")));
+        let held = m.hold(2, |t| t.as_str() == "c").expect("still held");
+        assert_eq!(held.tail_edge, None, "a middle tab closed, the tail stayed");
+        assert!(m.held_close);
+        assert_eq!(m.hold(3, |_| true), None, "an open lets go");
+    }
+
+    #[test]
     fn widths_hold_after_a_close_while_the_pointer_is_in() {
         let mut m = StripMotion::default();
         let w = TabWidths {
@@ -732,19 +778,20 @@ mod tests {
             titled: 100.0,
             selected: 173.0,
         };
-        assert_eq!(m.hold(5), None);
-        m.remember(w, 600.0);
+        assert_eq!(m.hold(5, |_| true), None);
+        m.remember(w, 600.0, None);
         m.hovered = true;
         assert_eq!(
-            m.hold(4),
+            m.hold(4, |_| true),
             Some(Held {
                 widths: w,
-                end: 600.0
+                end: 600.0,
+                tail_edge: None,
             })
         );
         m.hovered = false;
         m.held = None;
-        assert_eq!(m.hold(4), None);
+        assert_eq!(m.hold(4, |_| true), None);
     }
 
     #[test]
@@ -781,14 +828,15 @@ mod tests {
                 selected: 177.0,
             },
             531.0,
+            None,
         );
-        assert!(m.hold(3).is_none());
+        assert!(m.hold(3, |_| true).is_none());
         assert!(
-            m.hold(2).is_some(),
+            m.hold(2, |_| true).is_some(),
             "the first close in the strip holds the widths"
         );
-        assert!(m.hold(1).is_some());
-        assert!(m.hold(2).is_none(), "an open lets the widths go");
+        assert!(m.hold(1, |_| true).is_some());
+        assert!(m.hold(2, |_| true).is_none(), "an open lets the widths go");
         let counts = ardia_telemetry::counts::take(sharing.on.as_ref());
         let field = |name: &str| {
             counts

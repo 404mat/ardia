@@ -357,6 +357,7 @@ fn press_handlers_in(
     let press_tab = tab.id.clone();
     let press_switches = !c.is_active(&tab.id);
     let pick_window = c.window.id.clone();
+    let held_window = c.window.id.clone();
     let card_other_profile = tab.profile_id != c.window.profile_id;
     let close_key = chip_hover_key(c.window.id.as_str());
     let close_item = tab.id.clone();
@@ -398,6 +399,7 @@ fn press_handlers_in(
     })
     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
         cx.stop_propagation();
+        crate::sidebar::strip_scroll::pressed(&held_window, true);
         crate::sidebar::strip_hover::chip_pressed(&press_window, &press_tab, window, cx);
         if press_switches && !event.modifiers.platform && !event.modifiers.shift {
             note_switch_press(&press_window, &press_tab, event.position);
@@ -1018,11 +1020,17 @@ struct StripCtx<'a> {
     active: TabId,
     widths: TabWidths,
     needs: &'a dyn Fn(&TabId) -> bool,
+    stretch: Option<(TabId, f32)>,
 }
 
 impl StripCtx<'_> {
     fn width_of(&self, tab: &TabId) -> f32 {
-        if *tab == self.active {
+        let by = self
+            .stretch
+            .as_ref()
+            .filter(|(stretched, _)| stretched == tab)
+            .map_or(0.0, |(_, by)| *by);
+        by + if *tab == self.active {
             self.widths.selected
         } else if (self.needs)(tab) {
             self.widths.titled
@@ -1030,6 +1038,65 @@ impl StripCtx<'_> {
             self.widths.chip
         }
     }
+}
+
+fn edge_scroll(
+    c: &Chrome,
+    frame: &StripFrame,
+    page_width: f32,
+    scroll: &ScrollHandle,
+    max_scroll: f32,
+) -> (f32, bool) {
+    let scrolled = -crate::scale::points(scroll.offset().x);
+    let strip_bottom = if frame.floating {
+        PEEK_TOP + PEEK_HEIGHT
+    } else {
+        STRIP_HEIGHT
+    };
+    let Some((x, y)) = crate::sidebar::strip_scroll::drag_pointer(&c.window.id)
+        .filter(|_| crate::content::split_view::strip_drag(c.window.id.as_str()).is_some())
+    else {
+        return (scrolled, false);
+    };
+    if y > strip_bottom + crate::sidebar::strip_scroll::LIFT_SLOP {
+        return (scrolled, false);
+    }
+    let viewport = (
+        frame.origin + frame.left,
+        frame.origin + frame.left + page_width,
+    );
+    let speed = crate::sidebar::strip_scroll::auto_scroll_speed(x, viewport, scrolled, max_scroll);
+    if speed == 0.0 {
+        return (scrolled, false);
+    }
+    let next = (scrolled + speed).clamp(0.0, max_scroll.max(0.0));
+    scroll.set_offset(point(px(-next), px(0.)));
+    crate::sidebar::strip_scroll::auto_scrolled(&c.window.id, next - scrolled);
+    (next, true)
+}
+
+fn released(window: &WindowId, w: &mut gpui::Window) {
+    crate::sidebar::strip_scroll::pressed(window, false);
+    crate::sidebar::strip_scroll::drag_ended(window);
+    w.refresh();
+}
+
+fn stretch_to_tail(entries: &[Entry], layout: &mut StripLayout, edge: f32) -> Option<(TabId, f32)> {
+    let Some(Entry::Member(Member::Tab(tail))) =
+        entries.iter().rfind(|e| !matches!(e, Entry::Dock(_)))
+    else {
+        return None;
+    };
+    let by = edge - layout.tabs_end;
+    let last = layout.slots.last_mut()?;
+    if !last.tabs.contains(tail) || by <= 0.0 {
+        return None;
+    }
+    Some({
+        last.width += by;
+        layout.tabs_end += by;
+        (tail.clone(), by)
+    })
 }
 
 fn member(c: &Chrome, m: &Member, ctx: &StripCtx) -> Option<AnyElement> {
@@ -2249,13 +2316,20 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         .sum();
     let (was_count, was_width, seeded) =
         crate::sidebar::strip_motion::with(&c.window.id, |m| (m.count, m.page_width, m.seeded));
-    let held = crate::sidebar::strip_motion::with(&c.window.id, |m| m.hold(count));
+    let held = crate::sidebar::strip_motion::with(&c.window.id, |m| {
+        m.hold(count, |t| {
+            strip_ids.contains(t)
+                || entries
+                    .iter()
+                    .any(|e| matches!(e, Entry::Dock(ids) if ids.contains(t)))
+        })
+    });
     let fit = if even {
         crate::sidebar::strip_modes::EVEN_FIT
     } else {
         strip_fit(&entries, &active, page_width, &measures)
     };
-    let layout = layout_strip(
+    let mut layout = layout_strip(
         &entries,
         &active,
         page_width,
@@ -2263,6 +2337,12 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         fit,
         held.map(|h| h.widths),
     );
+    let stretch = held
+        .and_then(|h| h.tail_edge)
+        .and_then(|edge| stretch_to_tail(&entries, &mut layout, edge));
+    if stretch.is_some() && crate::sidebar::strip_motion::with(&c.window.id, |m| m.held_close) {
+        ardia_telemetry::counts::count("tab_strip_held_close_stretches");
+    }
     let pinned = new_tab_pinned(
         layout.widths.chip,
         layout.tabs_end,
@@ -2295,6 +2375,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         active: active.clone(),
         widths: layout.widths,
         needs: &needs,
+        stretch,
     };
     let dock = entries
         .iter()
@@ -2304,8 +2385,8 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         })
         .unwrap_or(0);
     let (scroll, revealed) = scroll_of(&c.window.id);
-    let scrolled = -crate::scale::points(scroll.offset().x);
     let max_scroll = -crate::scale::points(scroll.max_offset().x);
+    let (scrolled, auto_scrolling) = edge_scroll(c, frame, page_width, &scroll, max_scroll);
     let home = crate::sidebar::strip_modes::with(&c.window.id, |s| {
         s.steer(
             c.state,
@@ -2327,13 +2408,18 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                 entry.1 = Some(active.clone());
             }
         });
-    } else if revealed.as_ref() != Some(&active) {
+    } else if revealed.as_ref() != Some(&active)
+        && let step @ (crate::sidebar::strip_scroll::Reveal::Now
+        | crate::sidebar::strip_scroll::Reveal::Skip) =
+            crate::sidebar::strip_scroll::reveal(&c.window.id, &active, now)
+    {
         let span = layout
             .slots
             .iter()
             .find(|s| s.tabs.contains(&active))
             .map(|s| (dock_span(dock) + s.left, s.width));
-        if let Some((x, w)) = span
+        if step == crate::sidebar::strip_scroll::Reveal::Now
+            && let Some((x, w)) = span
             && let Some(to) = reveal_offset(x, w, scrolled, page_width, EDGE_FADE + GAP)
         {
             crate::sidebar::strip_modes::cancel_snap(&c.window.id);
@@ -2413,7 +2499,11 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                 now,
                 still,
             );
-            m.remember(layout.widths, end);
+            m.remember(
+                layout.widths,
+                end,
+                layout.slots.last().and_then(|s| s.tabs.first().cloned()),
+            );
             let offsets: HashMap<String, f32> = m
                 .slides
                 .keys()
@@ -2693,6 +2783,11 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                         &snap_window,
                         std::time::Instant::now(),
                     );
+                    crate::sidebar::strip_scroll::user_scrolled(
+                        &snap_window,
+                        std::time::Instant::now(),
+                    );
+                    crate::sidebar::strip_scroll::arm_quiet_refresh(&snap_window, window, cx);
                 }
                 if strip_scrolls_toward(&strip, dx) {
                     return;
@@ -2752,9 +2847,26 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                 crate::scale::points(b.origin.y + event.event.position.y),
             );
             let tab = event.drag(cx).tab.clone();
+            let was = crate::sidebar::strip_scroll::drag_pointer(&move_window);
+            let now = crate::scale::logical_point(event.event.position);
+            crate::sidebar::strip_scroll::drag_moved(&move_window, now);
             if crate::sidebar::strip_drag::moved(&move_window, &tab, at) {
                 cx.refresh_windows();
+            } else if was != Some(now) {
+                w.refresh();
             }
+        })
+        .capture_any_mouse_up({
+            let window = c.window.id.clone();
+            move |event, w, _| {
+                if event.button == MouseButton::Left {
+                    released(&window, w);
+                }
+            }
+        })
+        .on_mouse_up_out(MouseButton::Left, {
+            let window = c.window.id.clone();
+            move |_, w, _| released(&window, w)
         })
         .on_mouse_up(MouseButton::Left, move |_, w, cx| {
             land(&end_window, &end_emit, w, cx)
@@ -2772,7 +2884,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         .child(measure_probe(probes))
         .child(bounds_probe(c.window.id.clone()))
         .child(crate::sidebar::strip_motion::frame_driver(
-            running || dragging_in.is_some() || (glow > 0.0 && glow < 1.0),
+            running || auto_scrolling || dragging_in.is_some() || (glow > 0.0 && glow < 1.0),
         ))
         .child(
             div()

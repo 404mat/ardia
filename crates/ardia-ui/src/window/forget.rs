@@ -61,6 +61,7 @@ pub fn forget_window(window: &WindowId, cx: &mut App) {
     crate::sidebar::row_look::forget_window(key);
     crate::sidebar::dock_drag::forget_window(key);
     crate::sidebar::strip_drag::forget_window(window);
+    crate::sidebar::strip_scroll::forget(window);
     crate::sidebar::folders::forget_window(window);
     crate::plugins::toolbar_items::forget_shown_anchors(window);
     crate::plugins::overlays::forget_window(window);
@@ -116,6 +117,7 @@ pub(crate) fn kept_for(window: &WindowId, cx: &App) -> Vec<(&'static str, usize)
         crate::sidebar::row_look::kept_for(key),
         crate::sidebar::dock_drag::kept_for(key),
         crate::sidebar::strip_drag::kept_for(window),
+        crate::sidebar::strip_scroll::kept_for(window),
         crate::sidebar::folders::kept_for(window),
         crate::plugins::toolbar_items::kept_for(window),
         crate::plugins::overlays::kept_for(window),

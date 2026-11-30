@@ -36,6 +36,7 @@ pub mod strip_hover;
 pub mod strip_layout;
 pub mod strip_modes;
 pub mod strip_motion;
+pub mod strip_scroll;
 pub mod tab_row;
 pub mod tab_strip;
 pub mod tab_switcher;
