@@ -13,7 +13,9 @@ mod macos {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
-    use ardia_app::plugins::page_view::{PageSource, SchemeHandler, scheme_handler};
+    use ardia_app::plugins::page_view::{
+        MAX_QUEUED_PAGE_FILES, PageSource, SchemeHandler, scheme_handler,
+    };
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
     use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
@@ -103,12 +105,17 @@ mod macos {
     }
 
     impl Fixture {
-        fn get(&self, path: &str) -> (Option<isize>, Vec<u8>) {
+        fn start(&self, path: &str) -> Retained<RecordingTask> {
             let task = task(self.mtm, &format!("ardia-plugin://notes/{path}"));
             let as_task = ProtocolObject::<dyn WKURLSchemeTask>::from_ref(&*task);
             let _: () = unsafe {
                 msg_send![&*self.handler, webView: &*self.web, startURLSchemeTask: as_task]
             };
+            task
+        }
+
+        fn get(&self, path: &str) -> (Option<isize>, Vec<u8>) {
+            let task = self.start(path);
             let deadline = Instant::now() + Duration::from_secs(10);
             while !task.ivars().seen.borrow().finished && Instant::now() < deadline {
                 pump(Duration::from_millis(5));
@@ -119,11 +126,8 @@ mod macos {
         }
 
         fn stopped_before_the_answer(&self, path: &str) -> bool {
-            let task = task(self.mtm, &format!("ardia-plugin://notes/{path}"));
+            let task = self.start(path);
             let as_task = ProtocolObject::<dyn WKURLSchemeTask>::from_ref(&*task);
-            let _: () = unsafe {
-                msg_send![&*self.handler, webView: &*self.web, startURLSchemeTask: as_task]
-            };
             let _: () = unsafe {
                 msg_send![&*self.handler, webView: &*self.web, stopURLSchemeTask: as_task]
             };
@@ -194,6 +198,34 @@ mod macos {
         assert!(
             fixture.stopped_before_the_answer("index.html"),
             "a stopped task gets no answer"
+        );
+
+        let waiting: Vec<Retained<RecordingTask>> = (0..MAX_QUEUED_PAGE_FILES)
+            .map(|_| fixture.start("index.html"))
+            .collect();
+        std::thread::sleep(Duration::from_millis(1500));
+        let over = fixture.start("index.html");
+        assert_eq!(
+            over.ivars().seen.borrow().status,
+            Some(503),
+            "a page file past the in-flight bound is refused while finished bodies wait for the main thread"
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while waiting.iter().any(|t| !t.ivars().seen.borrow().finished) && Instant::now() < deadline
+        {
+            pump(Duration::from_millis(5));
+        }
+        for task in &waiting {
+            let seen = task.ivars().seen.borrow();
+            assert_eq!(
+                (seen.status, seen.body.as_slice()),
+                (Some(200), b"<p>hi</p>".as_slice())
+            );
+        }
+        assert_eq!(
+            fixture.get("index.html").0,
+            Some(200),
+            "the bound frees once the waiting answers are delivered"
         );
 
         let manifest = std::fs::read(folder.join("plugin.json")).unwrap();

@@ -87,8 +87,20 @@ pub const MAX_QUEUED_PAGE_FILES: usize = 64;
 
 type FileJob = Box<dyn FnOnce() + Send>;
 
+pub type PageFileJob = Box<dyn FnOnce(InFlight) + Send>;
+
+pub struct InFlight(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 pub struct FileReader {
     send: std::sync::Mutex<std::sync::mpsc::SyncSender<crate::counted::Counted<FileJob>>>,
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
+    limit: usize,
 }
 
 impl FileReader {
@@ -103,10 +115,35 @@ impl FileReader {
         .ok()
         .map(|()| FileReader {
             send: std::sync::Mutex::new(send),
+            in_flight: Arc::default(),
+            limit: capacity,
         })
     }
 
-    pub fn submit(&self, job: FileJob) -> bool {
+    fn permit(&self) -> Option<InFlight> {
+        use std::sync::atomic::Ordering;
+        let mut held = self.in_flight.load(Ordering::Acquire);
+        loop {
+            if held >= self.limit {
+                return None;
+            }
+            match self.in_flight.compare_exchange_weak(
+                held,
+                held + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(InFlight(Arc::clone(&self.in_flight))),
+                Err(now) => held = now,
+            }
+        }
+    }
+
+    pub fn submit(&self, job: PageFileJob) -> bool {
+        let Some(permit) = self.permit() else {
+            return false;
+        };
+        let job: FileJob = Box::new(move || job(permit));
         self.send
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -249,7 +286,7 @@ mod mac {
 
     type Job = Box<dyn FnOnce() + Send>;
 
-    fn off_main(job: Job) -> bool {
+    fn off_main(job: PageFileJob) -> bool {
         static READER: std::sync::OnceLock<Option<FileReader>> = std::sync::OnceLock::new();
         READER
             .get_or_init(|| FileReader::start("ardia-plugin-page-files", MAX_QUEUED_PAGE_FILES))
@@ -335,7 +372,7 @@ mod mac {
             let policy = ivars.policy.clone();
             let answer_policy = policy.clone();
             let consent = ardia_telemetry::counts::consent_in_scope();
-            let queued = off_main(Box::new(move || {
+            let queued = off_main(Box::new(move |permit| {
                 let stopped = || cancelled.load(std::sync::atomic::Ordering::Acquire);
                 if stopped() {
                     return;
@@ -351,7 +388,10 @@ mod mac {
                 if stopped() {
                     return;
                 }
-                on_main(Box::new(move || finish(id, served, path, answer_policy)));
+                on_main(Box::new(move || {
+                    finish(id, served, path, answer_policy);
+                    drop(permit);
+                }));
             }));
             if !queued {
                 finish(id, Served::Busy, None, policy);
@@ -888,19 +928,22 @@ mod tests {
 
     #[test]
     fn the_page_file_reader_refuses_work_past_its_bound() {
-        let reader = FileReader::start("ardia-test-page-files", 1).unwrap();
+        let reader = FileReader::start("ardia-test-page-files", 2).unwrap();
         let (release, held) = std::sync::mpsc::channel::<()>();
         let (started, began) = std::sync::mpsc::channel::<()>();
-        assert!(reader.submit(Box::new(move || {
+        assert!(reader.submit(Box::new(move |_permit| {
             let _ = started.send(());
             let _ = held.recv();
         })));
         began
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("the worker took the first job");
-        assert!(reader.submit(Box::new(|| {})), "one job waits in the queue");
         assert!(
-            !reader.submit(Box::new(|| {})),
+            reader.submit(Box::new(|_permit| {})),
+            "one job waits in the queue"
+        );
+        assert!(
+            !reader.submit(Box::new(|_permit| {})),
             "a full queue refuses the next"
         );
         release.send(()).unwrap();
@@ -909,7 +952,7 @@ mod tests {
         let mut sent = false;
         while !sent && std::time::Instant::now() < deadline {
             let done = done.clone();
-            sent = reader.submit(Box::new(move || {
+            sent = reader.submit(Box::new(move |_permit| {
                 let _ = done.send(());
             }));
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -918,6 +961,27 @@ mod tests {
         finished
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("the drained queue runs new work");
+    }
+
+    #[test]
+    fn a_finished_page_file_holds_its_place_until_its_answer_is_delivered() {
+        let reader = FileReader::start("ardia-test-page-answers", 1).unwrap();
+        let (deliver, delivered) = std::sync::mpsc::channel::<InFlight>();
+        assert!(reader.submit(Box::new(move |permit| {
+            let _ = deliver.send(permit);
+        })));
+        let waiting = delivered
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the worker finished the read");
+        assert!(
+            !reader.submit(Box::new(|_permit| {})),
+            "a body waiting for the main thread still counts against the bound"
+        );
+        drop(waiting);
+        assert!(
+            reader.submit(Box::new(|_permit| {})),
+            "delivering the answer frees its place"
+        );
     }
 
     #[test]
