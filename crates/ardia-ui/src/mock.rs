@@ -267,6 +267,7 @@ struct Recorded {
     official_failure: Option<String>,
     site_pages: HashMap<TabId, crate::site::SitePage>,
     site_panels: HashMap<TabId, crate::site::SitePanel>,
+    navigation_steps: HashMap<TabId, Vec<crate::window::page_overlays::NavigationStep>>,
     selections: HashMap<TabId, crate::site::model::PageSelection>,
     live_selections: HashMap<TabId, String>,
     hook_providers: Vec<ardia_state::omnibox::providers::PluginProvider>,
@@ -398,6 +399,14 @@ impl MockUiHost {
 
     pub fn set_site_panel(&self, tab: TabId, panel: crate::site::SitePanel) {
         self.recorded.lock().site_panels.insert(tab, panel);
+    }
+
+    pub fn set_navigation_steps(
+        &self,
+        tab: TabId,
+        steps: Vec<crate::window::page_overlays::NavigationStep>,
+    ) {
+        self.recorded.lock().navigation_steps.insert(tab, steps);
     }
 
     pub fn set_page_selection(
@@ -1851,6 +1860,18 @@ impl UiHost for MockUiHost {
 
     fn offers_engine_choice(&self) -> bool {
         self.recorded.lock().webkit
+    }
+
+    fn navigation_steps(
+        &self,
+        tab_id: &TabId,
+    ) -> Vec<crate::window::page_overlays::NavigationStep> {
+        self.recorded
+            .lock()
+            .navigation_steps
+            .get(tab_id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn site_page(&self, tab_id: &TabId) -> Option<crate::site::SitePage> {

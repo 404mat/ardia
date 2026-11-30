@@ -18,16 +18,17 @@ use crate::window::layout::Rect;
 
 pub const HIDDEN_ELEMENTS_POPOVER: &str = "hiddenElements";
 
-pub fn page_anchor(c: &Chrome, sidebar_toggle: bool) -> PageAnchor {
+pub fn page_anchor(c: &Chrome, page: Rect, sidebar_toggle: bool) -> PageAnchor {
     let has_toolbar = c.layout.toolbar > 0.0 && !c.layout.sidebar_shows_address();
-    let page = c.layout.page();
+    let card_page = c.layout.page();
     PageAnchor {
         url_left: has_toolbar.then(|| {
             c.layout.card.x + crate::content::toolbar::breadcrumb_x(sidebar_toggle)
                 - crate::content::toolbar::FIELD_TEXT_LEFT
-                - page.x
+                - card_page.x
         }),
         sidebar_right: c.layout.trailing,
+        beside_peek: c.layout.beside_peek(page),
     }
 }
 
@@ -47,7 +48,7 @@ pub fn page_layer(
 ) -> Option<AnyElement> {
     let place = PromptPlace {
         page,
-        anchor: page_anchor(c, sidebar_toggle),
+        anchor: page_anchor(c, page, sidebar_toggle),
         new_tab_shown,
     };
     let panel_open = c.window.chrome.popover.as_ref().is_some_and(|popover| {
@@ -80,11 +81,11 @@ pub fn popover_layer(
     tab: &Tab,
     popover: &Popover,
     sidebar_toggle: bool,
-    exit: f32,
+    leaving: Option<f32>,
 ) -> Option<AnyElement> {
     let place = PromptPlace {
         page,
-        anchor: page_anchor(c, sidebar_toggle),
+        anchor: page_anchor(c, page, sidebar_toggle),
         new_tab_shown: false,
     };
     let at = |width: f32| site_button_place(&place, width);
@@ -105,7 +106,7 @@ pub fn popover_layer(
     };
     let element = match popover {
         Popover::SiteControls => {
-            if ui.note_panel_open(&tab.id) {
+            if leaving.is_none() && ui.note_panel_open(&tab.id) {
                 c.host.refresh_site_panel(tab.id.clone());
             }
             let data = c.host.site_panel(&tab.id);
@@ -117,7 +118,7 @@ pub fn popover_layer(
             blocked_popups_prompt(c, &place, &tab.id, &data.popups)?
         }
         Popover::Custom(name) if name == HIDDEN_ELEMENTS_POPOVER => {
-            if ui.note_panel_open(&tab.id) {
+            if leaving.is_none() && ui.note_panel_open(&tab.id) {
                 c.host.refresh_site_panel(tab.id.clone());
             }
             let data = c.host.site_panel(&tab.id);
@@ -126,7 +127,7 @@ pub fn popover_layer(
         _ => return None,
     };
     let element = match corner {
-        Some(corner) => closing_pose(c, element, corner, exit),
+        Some(corner) => closing_pose(c, element, corner, leaving.unwrap_or(1.0)),
         None => element,
     };
     Some(deferred(element).with_priority(2).into_any_element())

@@ -185,7 +185,8 @@ impl BrowserWindowView {
                 || matches!(popover, Some(Popover::Downloads)),
             popover: field_in_sidebar
                 && popover.is_some_and(|p| !matches!(p, Popover::Downloads | Popover::History)),
-            history_menu: field_in_sidebar && matches!(popover, Some(Popover::History)),
+            history_menu: field_in_sidebar
+                && (matches!(popover, Some(Popover::History)) || self.overlays.history_open()),
         }
     }
 

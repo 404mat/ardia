@@ -31,7 +31,7 @@ use crate::site::parts::{
     panel_separator, section_label, setting_row, site_tokens, tile_grid, tile_row, well,
 };
 use crate::site::prompts::PromptPlace;
-use crate::site::{Expanded, PageSurface, SiteMsg, SiteUi, page_surface_left};
+use crate::site::{Expanded, SiteMsg, SiteUi};
 use crate::window::chrome::Chrome;
 
 pub struct ConnectionLook {
@@ -1115,8 +1115,7 @@ fn origin_of(place: &PanelPlace) -> OriginX {
 
 pub fn site_button_place(place: &PromptPlace, width: f32) -> PanelPlace {
     PanelPlace {
-        left: place.page.x
-            + page_surface_left(place.anchor, PageSurface::SiteButton, place.page.w, width),
+        left: place.site_button_left(width),
         top: place.page.y + panel::POPOVER_MARGIN,
         from_right: place.anchor.url_left.is_some() || place.anchor.sidebar_right,
     }

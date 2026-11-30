@@ -351,9 +351,7 @@ pub fn under_button(button_center: f32) -> f32 {
     (button_center - favicon_x - 2.0).max(panel::POPOVER_MARGIN)
 }
 
-pub fn fit_left(want: f32, room: f32, width: f32) -> f32 {
-    want.min(room - width - space::M).max(space::M)
-}
+pub use crate::window::layout::fit_left;
 
 pub const MAX_DROPPED_TABS: usize = 50;
 
@@ -1188,27 +1186,35 @@ impl PaneOverlays {
         &self,
         c: &Chrome,
         page: Rect,
+        pane: Rect,
         back: f32,
         forward: f32,
     ) -> Option<AnyElement> {
         let menu = self.history.as_ref()?;
-        let want = if c.layout.toolbar > 0.0 {
-            under_button(match menu.direction {
-                HistoryDirection::Back => back,
-                HistoryDirection::Forward => forward,
-            })
-        } else if c.layout.trailing {
-            f32::INFINITY
-        } else {
-            f32::NEG_INFINITY
+        let (left, top) = match c.layout.beside_peek(pane) {
+            Some(span) => (span.left(HISTORY_MENU_WIDTH), pane.y),
+            None if c.layout.toolbar > 0.0 => (
+                page.x
+                    + fit_left(
+                        under_button(match menu.direction {
+                            HistoryDirection::Back => back,
+                            HistoryDirection::Forward => forward,
+                        }),
+                        page.w,
+                        HISTORY_MENU_WIDTH,
+                    ),
+                page.y,
+            ),
+            None => {
+                let want = if c.layout.trailing {
+                    f32::INFINITY
+                } else {
+                    f32::NEG_INFINITY
+                };
+                (pane.x + fit_left(want, pane.w, HISTORY_MENU_WIDTH), pane.y)
+            }
         };
-        let left = fit_left(want, page.w, HISTORY_MENU_WIDTH);
-        Some(history_popover(
-            c,
-            menu,
-            page.x + left,
-            page.y + panel::POPOVER_MARGIN,
-        ))
+        Some(history_popover(c, menu, left, top + panel::POPOVER_MARGIN))
     }
 }
 

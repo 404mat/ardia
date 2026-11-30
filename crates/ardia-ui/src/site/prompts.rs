@@ -35,10 +35,23 @@ pub struct PromptPlace {
 
 impl PromptPlace {
     fn at(&self, surface: PageSurface, width: f32) -> (f32, f32) {
-        (
-            self.page.x + page_surface_left(self.anchor, surface, self.page.w, width),
-            self.page.y + panel::POPOVER_MARGIN,
-        )
+        let left = match surface {
+            PageSurface::SiteButton => self.site_button_left(width),
+            PageSurface::Prompt => {
+                self.page.x + page_surface_left(self.anchor, surface, self.page.w, width)
+            }
+        };
+        (left, self.page.y + panel::POPOVER_MARGIN)
+    }
+
+    pub fn site_button_left(&self, width: f32) -> f32 {
+        match self.anchor.beside_peek {
+            Some(span) => span.left(width),
+            None => {
+                self.page.x
+                    + page_surface_left(self.anchor, PageSurface::SiteButton, self.page.w, width)
+            }
+        }
     }
 
     fn right(&self, width: f32) -> (f32, f32) {

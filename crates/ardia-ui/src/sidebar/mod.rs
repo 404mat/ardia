@@ -496,6 +496,7 @@ fn field_page(c: &Chrome) -> Vec<AnyElement> {
     if shown.leading {
         out.push(
             div()
+                .debug_selector(|| "field-site".into())
                 .ml(px(FIELD_CONTROL_INSET))
                 .child(field_control(
                     c,

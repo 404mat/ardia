@@ -47,13 +47,12 @@ pub enum SiteMsg {
 pub struct PageAnchor {
     pub url_left: Option<f32>,
     pub sidebar_right: bool,
+    pub beside_peek: Option<crate::window::layout::PaneSpan>,
 }
 
-pub const PAGE_MARGIN: f32 = ardia_theme::tokens::space::M;
+pub const PAGE_MARGIN: f32 = crate::window::layout::PANEL_MARGIN;
 
-pub fn fit_left(want: f32, room: f32, width: f32) -> f32 {
-    want.min(room - width - PAGE_MARGIN).max(PAGE_MARGIN)
-}
+pub use crate::window::layout::fit_left;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageSurface {
@@ -444,6 +443,7 @@ mod tests {
         let anchor = PageAnchor {
             url_left: Some(120.0),
             sidebar_right: false,
+            beside_peek: None,
         };
         assert_eq!(
             page_surface_left(anchor, PageSurface::Prompt, 900.0, 300.0),
@@ -461,6 +461,7 @@ mod tests {
         let right = PageAnchor {
             url_left: None,
             sidebar_right: true,
+            beside_peek: None,
         };
         assert_eq!(
             page_surface_left(right, PageSurface::Prompt, 900.0, 300.0),

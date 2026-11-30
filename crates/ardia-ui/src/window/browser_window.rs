@@ -1964,6 +1964,13 @@ impl BrowserWindowView {
         }
         self.site_popover_toggled(&popover);
         let next = (promotes_bubble || current.as_ref() != Some(&popover)).then_some(popover);
+        if next == Some(Popover::SiteControls)
+            && self
+                .layout
+                .is_some_and(|layout| layout.beside_peek(layout.page()).is_some())
+        {
+            ardia_telemetry::counts::count("site_controls_opens_beside_peek");
+        }
         self.ui.menu = None;
         self.dispatch(
             Action::SetPopover {
@@ -3248,7 +3255,20 @@ impl BrowserWindowView {
         }
     }
 
+    pub(crate) fn pane_content(&self, page: Rect, tab: &TabId) -> Rect {
+        let pane = self.active_pane(page, tab);
+        let bar = crate::content::toolbar::lower_pane_bar(
+            &self.state,
+            self.layout.map_or(0.0, |layout| layout.toolbar),
+            pane.y - page.y,
+        );
+        Rect::new(pane.x, pane.y + bar, pane.w, (pane.h - bar).max(0.0))
+    }
+
     pub(crate) fn active_pane(&self, page: Rect, tab: &TabId) -> Rect {
+        if self.full_screen_page().is_some_and(|full| full.id == *tab) {
+            return page;
+        }
         match self.state.split_of(tab.as_str()) {
             Some(split) => pane_rects(
                 split,
@@ -3648,6 +3668,10 @@ impl BrowserWindowView {
             && popover.as_ref().is_some_and(|popover| {
                 crate::site::render::closes_on_outside_press(popover, self.site.zoom_bubble)
             });
+        let history_pane = self
+            .overlays
+            .history()
+            .map_or(page, |menu| self.pane_content(page, &menu.tab));
         let history_buttons = {
             let centers = crate::content::toolbar::icon_centers(sidebar_toggle);
             [centers[1], centers[2]]
@@ -3836,7 +3860,7 @@ impl BrowserWindowView {
                     crate::site::render::page_layer(
                         &chrome,
                         &self.site,
-                        page,
+                        self.pane_content(page, &tab.id),
                         tab,
                         sidebar_toggle,
                         is_new_tab_page(Some(tab)),
@@ -3895,11 +3919,11 @@ impl BrowserWindowView {
                     crate::site::render::popover_layer(
                         &chrome,
                         &self.site,
-                        page,
+                        self.pane_content(page, &tab.id),
                         tab,
                         &popover,
                         sidebar_toggle,
-                        exit,
+                        Some(exit),
                     )
                 }))
             })
@@ -3912,11 +3936,11 @@ impl BrowserWindowView {
                     crate::site::render::popover_layer(
                         &chrome,
                         &self.site,
-                        page,
+                        self.pane_content(page, &tab.id),
                         tab,
                         &popover,
                         sidebar_toggle,
-                        1.0,
+                        None,
                     )
                 })),
                 Popover::Cast => match active.as_ref().and_then(|tab| {
@@ -3975,8 +3999,13 @@ impl BrowserWindowView {
                 )
             })
             .when_some(
-                self.overlays
-                    .render_history(&chrome, page, history_buttons[0], history_buttons[1]),
+                self.overlays.render_history(
+                    &chrome,
+                    page,
+                    history_pane,
+                    history_buttons[0],
+                    history_buttons[1],
+                ),
                 |this, menu| this.child(deferred(menu).with_priority(2)),
             )
             .when_some(panel_layer, |this, layer| {

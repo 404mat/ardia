@@ -6,6 +6,7 @@ pub const ARC_FIELD_GAP: f32 = 6.0;
 pub const PEEK_OVERRUN: f32 = 12.0;
 pub const RESIZE_HANDLE: f32 = 8.0;
 pub const WINDOW_CORNER_RADIUS: f32 = 17.5;
+pub const PANEL_MARGIN: f32 = ardia_theme::tokens::space::M;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -69,9 +70,59 @@ pub struct ChromeLayout {
     pub peek: Option<Rect>,
     pub edge_band: f32,
     pub resize: Option<Rect>,
+    pub page_full_screen: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneSpan {
+    pub origin: f32,
+    pub want: f32,
+    pub room: f32,
+}
+
+pub fn fit_left(want: f32, room: f32, width: f32) -> f32 {
+    want.min(room - width - PANEL_MARGIN).max(PANEL_MARGIN)
+}
+
+impl PaneSpan {
+    pub fn left(&self, width: f32) -> f32 {
+        self.origin + fit_left(self.want, self.room, width)
+    }
 }
 
 impl ChromeLayout {
+    pub fn resting_peek(&self) -> Option<Rect> {
+        let peek = self.peek?;
+        let x = if self.trailing {
+            self.width - self.frame.peek.left - peek.w
+        } else {
+            self.frame.peek.left
+        };
+        Some(Rect::new(x, peek.y, peek.w, peek.h))
+    }
+
+    pub fn beside_peek(&self, pane: Rect) -> Option<PaneSpan> {
+        if !self.sidebar_shows_address() || self.page_full_screen {
+            return None;
+        }
+        let peek = self.resting_peek()?;
+        let card = self.card;
+        let pane_left = pane.x - card.x;
+        Some(if self.trailing {
+            PaneSpan {
+                origin: card.x,
+                want: f32::INFINITY,
+                room: card.w.min(pane_left + pane.w).min(peek.x - card.x),
+            }
+        } else {
+            PaneSpan {
+                origin: card.x,
+                want: pane_left.max(peek.right() - card.x) + PANEL_MARGIN,
+                room: card.w,
+            }
+        })
+    }
+
     pub fn page(&self) -> Rect {
         Rect::new(
             self.card.x,
@@ -82,14 +133,10 @@ impl ChromeLayout {
     }
 
     pub fn peek_shown(&self) -> f32 {
-        let Some(peek) = self.peek else {
+        let (Some(peek), Some(rest)) = (self.peek, self.resting_peek()) else {
             return 0.0;
         };
-        let rest = if self.trailing {
-            self.width - self.frame.peek.left - peek.w
-        } else {
-            self.frame.peek.left
-        };
+        let rest = rest.x;
         let travel = peek.w + PEEK_OVERRUN;
         if travel <= 0.0 {
             return 1.0;
@@ -122,6 +169,7 @@ pub fn chrome_layout(input: LayoutInput) -> ChromeLayout {
     out.sidebar = None;
     out.resize = None;
     out.lights = None;
+    out.page_full_screen = true;
     out
 }
 
@@ -177,6 +225,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
             peek: None,
             edge_band: frame.edge_watch_band(),
             resize: None,
+            page_full_screen: false,
         };
     }
     let dock = ease(input.dock);
@@ -253,6 +302,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         peek: peek_rect,
         edge_band: frame.edge_watch_band(),
         resize,
+        page_full_screen: false,
     }
 }
 
@@ -467,6 +517,57 @@ mod tests {
         let mut full = input(EffectiveLayout::Sidebar, 9.0);
         full.full_screen = true;
         assert_eq!(chrome_layout(full).lights, None);
+    }
+
+    #[test]
+    fn page_popovers_sit_beside_the_resting_peek_only_with_the_field_in_it() {
+        const W: f32 = 288.0;
+        let mut arc = input(EffectiveLayout::ArcSidebar, 8.0);
+        arc.dock = 0.0;
+        arc.peek = 1.0;
+        let layout = chrome_layout(arc);
+        let peek = layout.peek.expect("a peek");
+        assert_eq!(layout.resting_peek(), Some(peek));
+        let page = layout.page();
+        let span = layout.beside_peek(page).expect("beside the peek");
+        assert_eq!(span.left(W), peek.right() + PANEL_MARGIN);
+        let right_pane = Rect::new(page.x + 700.0, page.y, page.w - 700.0, page.h);
+        let in_right = layout.beside_peek(right_pane).expect("beside the peek");
+        assert_eq!(in_right.left(W), right_pane.x + PANEL_MARGIN);
+        arc.peek = 0.5;
+        let sliding = chrome_layout(arc);
+        assert!(sliding.peek.expect("a peek").right() < peek.right());
+        assert_eq!(sliding.beside_peek(page), Some(span));
+        assert!((sliding.peek_shown() - 0.5).abs() < 1e-4);
+        arc.trailing = true;
+        arc.peek = 1.0;
+        let right = chrome_layout(arc);
+        let peek = right.peek.expect("a peek");
+        let span = right.beside_peek(right.page()).expect("beside the peek");
+        assert_eq!(span.left(W), peek.x - W - PANEL_MARGIN);
+        let straddling = Rect::new(peek.x - 247.0, page.y, 600.0, page.h);
+        let span = right.beside_peek(straddling).expect("beside the peek");
+        assert_eq!(
+            span.left(W),
+            peek.x - W - PANEL_MARGIN,
+            "the old app clamps to the card, not to the pane, so the panel never runs under the peek"
+        );
+        assert!(span.left(W) < straddling.x);
+        let left_pane = Rect::new(page.x, page.y, 500.0, page.h);
+        let span = right.beside_peek(left_pane).expect("beside the peek");
+        assert_eq!(span.left(W), left_pane.right() - W - PANEL_MARGIN);
+        let docked = chrome_layout(input(EffectiveLayout::ArcSidebar, 8.0));
+        assert_eq!(docked.beside_peek(docked.page()), None);
+        let mut toolbar = input(EffectiveLayout::Sidebar, 8.0);
+        toolbar.dock = 0.0;
+        toolbar.peek = 1.0;
+        let toolbar = chrome_layout(toolbar);
+        assert!(toolbar.peek.is_some());
+        assert_eq!(toolbar.beside_peek(toolbar.page()), None);
+        arc.page_full_screen = true;
+        let full = chrome_layout(arc);
+        assert!(full.peek.is_some() && full.page_full_screen);
+        assert_eq!(full.beside_peek(full.page()), None);
     }
 
     #[test]
