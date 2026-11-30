@@ -110,10 +110,34 @@ pub fn note_fcp(tab: &str, at: i64) {
     note_tab(tab, at, |m| &mut m.fcp);
 }
 
-pub fn fcp_of(message_json: &str) -> Option<i64> {
+fn epoch_field(message_json: &str, field: &str) -> Option<i64> {
     let data: Value = serde_json::from_str(message_json).ok()?;
-    let fcp = data.get("fcp")?.as_f64()?;
-    (fcp.is_finite() && fcp > 0.0).then(|| fcp.round() as i64)
+    let at = data.get(field)?.as_f64()?;
+    (at.is_finite() && at > 0.0).then(|| at.round() as i64)
+}
+
+pub fn switch_starts(state: &BrowserState, tab: &ardia_state::TabId) -> bool {
+    let Some(listed) = state.tab(tab.as_str()) else {
+        return false;
+    };
+    state
+        .active_tab(listed.window_id.as_str())
+        .is_some_and(|active| active.id != *tab)
+}
+
+pub fn note_switch_asked(state: &BrowserState, tab: &ardia_state::TabId) {
+    if switch_starts(state, tab) {
+        let now = now_ms();
+        ardia_telemetry::journeys::begin_switch(tab.as_str(), now, now);
+    }
+}
+
+pub fn fcp_of(message_json: &str) -> Option<i64> {
+    epoch_field(message_json, "fcp")
+}
+
+pub fn shown_of(message_json: &str) -> Option<i64> {
+    epoch_field(message_json, "shown")
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -349,12 +373,64 @@ mod tests {
     }
 
     #[test]
+    fn only_activating_another_tab_starts_a_switch() {
+        use ardia_state::persistence::session::{LoadOptions, SessionData};
+        use ardia_state::{Action, BrowserStore, NewTab};
+        let store = BrowserStore::in_memory(
+            BrowserState::from_session(
+                SessionData::fresh(LoadOptions::default()),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("w129-switch"),
+        );
+        let window = store
+            .dispatch(Action::OpenLastWindowOrNew)
+            .ok()
+            .and_then(|o| o.window)
+            .expect("a window");
+        let first = store
+            .snapshot()
+            .active_tab(window.as_str())
+            .expect("a tab")
+            .id
+            .clone();
+        let second = store
+            .dispatch(Action::NewTab {
+                window: window.clone(),
+                tab: NewTab {
+                    url: Some("https://b.example/".into()),
+                    ..NewTab::default()
+                },
+            })
+            .ok()
+            .and_then(|o| o.tab)
+            .expect("a second tab");
+        let state = store.snapshot();
+        let active = state
+            .active_tab(window.as_str())
+            .expect("active")
+            .id
+            .clone();
+        let other = if active == first { second } else { first };
+        assert!(switch_starts(&state, &other));
+        assert!(!switch_starts(&state, &active));
+        assert!(!switch_starts(
+            &state,
+            &ardia_state::TabId::from("gone".to_owned())
+        ));
+    }
+
+    #[test]
     fn a_page_reports_first_contentful_paint_as_epoch_ms() {
         assert_eq!(
             fcp_of(r#"{"fcp": 1795000000123.4}"#),
             Some(1_795_000_000_123)
         );
         assert_eq!(fcp_of(r#"{"shown": 5}"#), None);
+        assert_eq!(
+            shown_of(r#"{"shown": 1795000000500}"#),
+            Some(1_795_000_000_500)
+        );
         assert_eq!(fcp_of("nope"), None);
     }
 }

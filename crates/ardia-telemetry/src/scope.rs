@@ -19,6 +19,7 @@ pub struct Scope {
     id: u64,
     pub(crate) period: RwLock<Option<Consent>>,
     pub(crate) client: RwLock<Option<Arc<Client>>>,
+    pub(crate) journeys: Mutex<Option<crate::journeys::Book>>,
 }
 
 impl Scope {
@@ -27,6 +28,7 @@ impl Scope {
             id,
             period: RwLock::new(None),
             client: RwLock::new(None),
+            journeys: Mutex::new(None),
         }
     }
 

@@ -98,6 +98,7 @@ pub fn open_browser_window(
     let handle = cx.open_window(options, move |window, cx| {
         profiled::watch_window(ardia_profile::FrameSlot::Main, window, cx);
         launch_frames::watch_first_window(window);
+        launch_frames::watch_journey_frames(window);
         cx.new(|cx| BrowserWindowView::new(view_host, id, window, cx))
     })?;
     window::WindowRegistry::insert(target.window_id.clone(), handle, cx);

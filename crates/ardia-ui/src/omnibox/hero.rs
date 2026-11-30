@@ -103,6 +103,9 @@ impl BrowserWindowView {
         let style = field_style(&self.look, Variant::Hero);
         let state = std::sync::Arc::clone(&self.state);
         self.panel.open_hero(&state, &tab, style, window, cx);
+        let opened = ardia_telemetry::ids::now_ms();
+        ardia_telemetry::journeys::bar_committed(tab.as_str(), opened);
+        ardia_telemetry::journeys::bar_focused(tab.as_str(), opened);
         if let Some(plugins) = self.host.plugins() {
             self.panel
                 .add_actions(crate::plugins::bar_actions::bar_actions(
@@ -131,8 +134,23 @@ impl BrowserWindowView {
                     &state,
                     &self.window_id,
                 );
+                let hero = self.panel.hero_tab.clone().filter(|_| self.panel.is_hero());
+                if let Some(tab) = &hero {
+                    ardia_telemetry::journeys::keystroke(
+                        tab.as_str(),
+                        ardia_telemetry::ids::now_ms(),
+                    );
+                }
                 self.panel
                     .refresh(&state, &self.window_id, *deleting, Self::now(), cx);
+                if let Some(tab) = &hero
+                    && !self.panel.result.items.is_empty()
+                {
+                    ardia_telemetry::journeys::suggestions(
+                        tab.as_str(),
+                        ardia_telemetry::ids::now_ms(),
+                    );
+                }
                 self.request_remote(window, cx);
                 self.request_providers(window, cx);
                 Outcome::Stay

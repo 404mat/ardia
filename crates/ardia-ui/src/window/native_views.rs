@@ -139,6 +139,9 @@ impl NativeViews {
             .try_global::<NativeOwners>()
             .and_then(|owners| owners.views.get(&pointer))
             .map(|owned| (owned.window, owned.view.clone()));
+        if !devtools {
+            ardia_telemetry::journeys::view_shown(tab.as_str(), ardia_telemetry::ids::now_ms());
+        }
         match existing {
             Some((owner, view)) if owner == me => {
                 self.slots.insert(slot, pointer);

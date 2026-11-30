@@ -105,14 +105,16 @@ pub fn submit_histogram_for(consent: Option<&Consent>, name: &'static str, histo
 }
 
 pub fn count(what: &'static str) {
+    count_for(consent::consent_now().as_ref(), what);
+}
+
+pub fn count_for(consent: Option<&Consent>, what: &'static str) {
     if !valid_metric(what) {
         return;
     }
-    JOURNEYS
-        .lock()
-        .count(consent::consent_now().as_ref(), |journeys| {
-            *journeys.counts.entry(what).or_default() += 1;
-        });
+    JOURNEYS.lock().count(consent, |journeys| {
+        *journeys.counts.entry(what).or_default() += 1;
+    });
 }
 
 pub fn percentile(sorted: &[u32], p: f64) -> u32 {

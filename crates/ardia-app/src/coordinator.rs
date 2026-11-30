@@ -2067,13 +2067,29 @@ impl UiHost for AppCoordinator {
         if let Action::SetPopover { window, popover } = &action {
             self.note_popover_change(window, popover.as_ref());
         }
+        if let Action::ActivateTab { tab } = &action {
+            crate::launch_journey::note_switch_asked(&self.store.snapshot(), tab);
+        }
+        let asked_at = ardia_telemetry::ids::now_ms();
+        let blank_tab = matches!(&action, Action::NewTab { tab, .. } if tab.url.is_none());
         let name = action_name(&action);
-        if let Err(problem) = self.dispatch_action(action) {
-            log::debug!("{name} changed nothing: {problem}");
+        match self.dispatch_action(action) {
+            Ok(outcome) if blank_tab => {
+                if let Some(tab) = outcome.tab {
+                    ardia_telemetry::journeys::begin_new_tab(
+                        tab.as_str(),
+                        asked_at,
+                        ardia_telemetry::ids::now_ms(),
+                    );
+                }
+            }
+            Ok(_) => {}
+            Err(problem) => log::debug!("{name} changed nothing: {problem}"),
         }
     }
 
     fn navigate(&self, _window: WindowId, tab: TabId, input: String) {
+        ardia_telemetry::journeys::begin_navigate(tab.as_str(), ardia_telemetry::ids::now_ms());
         self.bridge.lock().new_tab_shown.remove(&tab);
         self.dispatch(Action::Navigate { tab, input });
     }

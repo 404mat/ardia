@@ -38,6 +38,12 @@ pub fn answered_in_time(waited: Duration, since_content: Duration) -> bool {
     waited < USABLE_GAP || since_content > USABLE_GIVE_UP
 }
 
+pub fn watch_journey_frames(window: &Window) {
+    window
+        .on_frame_presented(|_, _, _| ardia_telemetry::journeys::frame_presented(now_ms()))
+        .detach();
+}
+
 pub fn watch_first_window(window: &Window) {
     if WATCHING.swap(true, Ordering::AcqRel) {
         return;

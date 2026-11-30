@@ -6,6 +6,7 @@ pub mod counts;
 pub mod crash;
 pub mod daily;
 pub mod ids;
+pub mod journeys;
 pub mod local;
 pub mod native_crash;
 pub mod perf;
@@ -31,6 +32,7 @@ pub use context::AppInfo;
 pub use perf::Histogram;
 
 pub const HOUR: Duration = Duration::from_secs(60 * 60);
+pub const JOURNEY_TICK: Duration = Duration::from_secs(1);
 pub const TEST_ENDPOINT_ENV: &str = "ARDIA_TEST_TELEMETRY_ENDPOINT";
 
 pub const LOCAL_STORE_EVENT: &str = "telemetry_local_store";
@@ -123,6 +125,9 @@ fn launch_events_later(
 
 pub fn schedule_hourly(client: &Client, first: Duration) {
     client.every(first, Some(HOUR), || emit_usage(consent_now().as_ref()));
+    client.every(JOURNEY_TICK, Some(JOURNEY_TICK), || {
+        journeys::settle(ids::now_ms())
+    });
     client.every_with_local_reading(first, Some(HOUR), |reading, queue_bytes, consent| {
         if let Some(client) = crate::client() {
             local_store_report(&client, &reading, queue_bytes, consent.as_ref());
@@ -227,6 +232,7 @@ pub fn emit_usage(consent: Option<&Consent>) {
         );
         client.capture("usage_counts", &usage, consent, CaptureOptions::default());
     }
+    journeys::settle(ids::now_ms());
     let journeys = perf::take(consent);
     if !journeys.is_empty() && still_valid(consent) {
         client.capture(

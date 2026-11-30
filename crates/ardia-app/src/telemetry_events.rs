@@ -1251,11 +1251,23 @@ impl AppCoordinator {
                 }
             }
             crate::launch_journey::PERF_MESSAGE => {
-                if let (Some(id), Some(fcp)) = (
-                    self.state_tab(tab),
-                    crate::launch_journey::fcp_of(&message.json),
-                ) {
+                let Some(id) = self.state_tab(tab) else {
+                    return;
+                };
+                if let Some(fcp) = crate::launch_journey::fcp_of(&message.json) {
                     crate::launch_journey::note_fcp(id.as_str(), fcp);
+                    ardia_telemetry::journeys::mark(
+                        id.as_str(),
+                        ardia_telemetry::journeys::FCP,
+                        fcp,
+                    );
+                }
+                if let Some(shown) = crate::launch_journey::shown_of(&message.json) {
+                    ardia_telemetry::journeys::mark(
+                        id.as_str(),
+                        ardia_telemetry::journeys::SHOWN,
+                        shown,
+                    );
                 }
             }
             _ => {}
@@ -1326,21 +1338,29 @@ impl AppCoordinator {
                     open.remove(&tab.to_string());
                 }
             }
-            EngineEvent::LoadingChanged { tab, loading: true }
-                if crate::launch_journey::watching_pages() =>
-            {
+            EngineEvent::LoadingChanged { tab, loading: true } => {
                 if let Some(id) = self.state_tab(*tab) {
-                    crate::launch_journey::note_request(id.as_str(), now_ms());
+                    let at = now_ms();
+                    crate::launch_journey::note_request(id.as_str(), at);
+                    ardia_telemetry::journeys::mark(
+                        id.as_str(),
+                        ardia_telemetry::journeys::REQUEST,
+                        at,
+                    );
                 }
             }
-            EngineEvent::DocumentCommitted { tab } if crate::launch_journey::watching_pages() => {
+            EngineEvent::DocumentCommitted { tab } => {
                 if let Some(id) = self.state_tab(*tab) {
-                    crate::launch_journey::note_commit(id.as_str(), now_ms());
+                    let at = now_ms();
+                    crate::launch_journey::note_commit(id.as_str(), at);
+                    ardia_telemetry::journeys::mark(
+                        id.as_str(),
+                        ardia_telemetry::journeys::COMMIT,
+                        at,
+                    );
                 }
             }
-            EngineEvent::PageMessage { tab, message }
-                if message.main_frame && crate::launch_journey::watching_pages() =>
-            {
+            EngineEvent::PageMessage { tab, message } if message.main_frame => {
                 self.note_launch_page_message(*tab, message);
             }
             _ => {}
