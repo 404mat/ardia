@@ -147,6 +147,7 @@ class DeckParkTest {
         scene.holder.translationX = 5000f
         val framesBefore = scene.deck.frames
         val parkedBefore = LookActivity.parkedDraws
+        LookPaint.forgetCaches()
         renders.clear()
         onHardware(scene.deck)
         assertEquals("an off-screen draw paints no frame", framesBefore, scene.deck.frames)
@@ -161,6 +162,23 @@ class DeckParkTest {
         assertTrue(scene.deck.isDirty)
         onHardware(scene.deck)
         assertEquals("on screen it paints again", framesBefore + 1, scene.deck.frames)
+    }
+
+    @Test
+    fun `after the hidden app's release a parked deck's first draw paints nothing and warms the released mesh`() {
+        val scene = scene()
+        repeat(2) { tick(scene.deck) }
+        scene.holder.translationX = 5000f
+        tick(scene.deck)
+        LookMemory.releaseAll()
+        renders.clear()
+        val framesBefore = scene.deck.frames
+        onHardware(scene.deck)
+        assertEquals("the resume's first draw rebuilds no paint for a deck off screen", framesBefore, scene.deck.frames)
+        assertEquals("the mesh that the release dropped is warmed off the main thread", 1, renders.size)
+        renders.removeAt(0).run()
+        onHardware(scene.deck)
+        assertTrue("a warmed mesh isn't warmed again", renders.isEmpty())
     }
 
     @Test

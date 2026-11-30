@@ -96,9 +96,13 @@ internal object LookPaint {
         ThemeTextures.forgetCaches()
     }
 
-    fun mesh(look: ProfileLook, dark: Boolean): Bitmap = synchronized(meshes) {
-        meshes.getOrPut(look to dark) { Bitmap.createBitmap(DeckMesh.pixels(look, dark), DeckMesh.WIDTH, DeckMesh.HEIGHT, Bitmap.Config.ARGB_8888) }
+    fun mesh(look: ProfileLook, dark: Boolean): Bitmap {
+        synchronized(meshes) { meshes[look to dark] }?.let { return it }
+        val made = Bitmap.createBitmap(DeckMesh.pixels(look, dark), DeckMesh.WIDTH, DeckMesh.HEIGHT, Bitmap.Config.ARGB_8888)
+        return synchronized(meshes) { meshes.getOrPut(look to dark) { made } }
     }
+
+    fun hasMesh(look: ProfileLook, dark: Boolean): Boolean = synchronized(meshes) { meshes.containsKey(look to dark) }
 
     fun themeMesh(art: ThemeArt, width: Int, height: Int): Bitmap = synchronized(themeMeshes) {
         themeMeshes.getOrPut(ThemeMeshKey(art.look, art.dark, width, height)) {
@@ -636,15 +640,16 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
         stopMotion()
     }
 
-    private var meshWarming = false
+    private var meshWarming: Pair<ProfileLook, Boolean>? = null
 
     private fun warmMeshOffMain(look: ProfileLook, dark: Boolean) {
-        if (meshWarming || themeLook != null || lookIsOff) return
-        meshWarming = true
+        val key = look to dark
+        if (meshWarming == key || themeLook != null || lookIsOff || LookPaint.hasMesh(look, dark)) return
+        meshWarming = key
         val work = SceneWork.current
         work.render(NamedRunnable("deck mesh warm-up") {
             runCatching { LookPaint.mesh(look, dark) }
-            work.toMain(NamedRunnable("deck mesh warmed") { meshWarming = false })
+            work.toMain(NamedRunnable("deck mesh warmed") { if (meshWarming == key) meshWarming = null })
         })
     }
 
