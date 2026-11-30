@@ -9,11 +9,11 @@ use ardia_state::tabs::Tab;
 use ardia_state::{Action, BrowserState, Millis, TabId};
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, KeyDownEvent, LayoutId, ModifiersChangedEvent, MouseButton,
-    ParentElement, Pixels, SharedString, Styled, Window, div, prelude::*, rgba,
+    InspectorElementId, IntoElement, LayoutId, MouseButton, ParentElement, Pixels, SharedString,
+    Styled, Window, div, prelude::*, rgba,
 };
 
-use crate::msg::{Emit, Msg};
+use crate::msg::Msg;
 use crate::primitives::controls::shadow;
 use crate::primitives::icons::{Icon, icon};
 use crate::window::chrome::Chrome;
@@ -402,8 +402,17 @@ pub fn is_open(window: &str) -> bool {
     SWITCHERS.with(|s| s.borrow().contains_key(window))
 }
 
-pub const STEP_FORWARD_ID: &str = "tabSwitcher:forward";
-pub const STEP_BACKWARD_ID: &str = "tabSwitcher:backward";
+pub fn panel_showing(window: &str) -> bool {
+    SWITCHERS.with(|s| {
+        s.borrow()
+            .get(window)
+            .is_some_and(|open| open.visible(Instant::now()))
+    })
+}
+
+pub fn takes_key(key: &str) -> bool {
+    matches!(key, "escape" | "enter" | "left" | "right" | "up" | "down")
+}
 
 pub enum Step {
     Activate(TabId),
@@ -561,8 +570,6 @@ fn sync_tabs(state: &BrowserState, window: &str) {
 }
 
 struct Watcher {
-    window: String,
-    emit: Emit,
     animate: bool,
 }
 
@@ -613,37 +620,9 @@ impl Element for Watcher {
         _bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         _prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
+        _window: &mut Window,
         _cx: &mut App,
     ) {
-        let key = self.window.clone();
-        let emit = self.emit.clone();
-        window.on_modifiers_changed(move |event: &ModifiersChangedEvent, window, cx| {
-            let held = event.modifiers.control || event.modifiers.platform;
-            if held || !is_open(&key) {
-                return;
-            }
-            emit.send(Msg::command(COMMIT_ID), window, cx);
-        });
-        let key = self.window.clone();
-        let emit = self.emit.clone();
-        window.on_key_event(move |event: &KeyDownEvent, phase, window, cx| {
-            if phase != gpui::DispatchPhase::Capture || !is_open(&key) {
-                return;
-            }
-            match event.keystroke.key.as_str() {
-                "escape" => {
-                    cancel(&key);
-                    cx.stop_propagation();
-                    window.refresh();
-                }
-                "enter" => {
-                    cx.stop_propagation();
-                    emit.send(Msg::command(COMMIT_ID), window, cx);
-                }
-                _ => {}
-            }
-        });
     }
 }
 
@@ -875,8 +854,6 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
     let open = SWITCHERS.with(|s| s.borrow().get(&key).cloned())?;
     let visible = open.visible(now);
     let watcher = Watcher {
-        window: key.clone(),
-        emit: c.emit.clone(),
         animate: !visible && open.view != TabSwitcherView::None,
     };
     if !visible {

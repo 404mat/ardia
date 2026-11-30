@@ -87,6 +87,7 @@ mod tab_hold;
 mod tab_number_keys;
 mod tab_strip_close;
 mod tab_switcher_keys;
+mod tab_switcher_page_focus;
 mod theme_layout;
 mod tick_scope;
 mod tile_glyph;

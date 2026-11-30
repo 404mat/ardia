@@ -102,3 +102,138 @@ fn releasing_control_takes_the_pick_wherever_the_keyboard_is(cx: &mut TestAppCon
     );
     assert_ne!(browser.active(), before, "the picked tab is shown");
 }
+
+#[gpui::test]
+fn with_control_held_escape_cancels_and_return_or_the_arrows_act(cx: &mut TestAppContext) {
+    let browser = browser_with_tabs(cx);
+    let before = browser.active();
+    open(&browser, cx);
+    browser.keys(cx, "ctrl-escape");
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "tab-switcher").is_none(),
+        "⌃Esc cancels while ⌃ is held"
+    );
+    assert_eq!(browser.active(), before, "⌃Esc doesn't switch");
+
+    open(&browser, cx);
+    browser.keys(cx, "ctrl-enter");
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "tab-switcher").is_none(),
+        "⌃Return takes the pick"
+    );
+    let first_pick = browser.active();
+    assert_ne!(first_pick, before);
+
+    let browser = browser_with_tabs(cx);
+    open(&browser, cx);
+    browser.keys(cx, "ctrl-right");
+    browser.keys(cx, "ctrl-enter");
+    let moved = browser.active();
+    let browser = browser_with_tabs(cx);
+    open(&browser, cx);
+    browser.keys(cx, "ctrl-tab");
+    browser.keys(cx, "ctrl-enter");
+    assert_eq!(browser.active(), moved, "⌃→ moves the pick like ⌃Tab again");
+}
+
+fn bar_field_focused(browser: &Browser, cx: &mut TestAppContext) -> bool {
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            gpui::Focusable::focus_handle(&view.panel.input, cx).is_focused(window)
+        })
+        .expect("open")
+}
+
+#[gpui::test]
+fn from_a_focused_field_control_return_commits_and_control_escape_gives_the_field_back(
+    cx: &mut TestAppContext,
+) {
+    let browser = browser_with_tabs(cx);
+    let before = browser.active();
+    browser.keys(cx, "cmd-l");
+    browser.typed(cx, "abc");
+    assert!(
+        bar_field_focused(&browser, cx),
+        "the command bar has the keyboard"
+    );
+    open(&browser, cx);
+    browser.keys(cx, "ctrl-escape");
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "tab-switcher").is_none(), "⌃Esc cancels");
+    assert_eq!(browser.active(), before, "⌃Esc doesn't switch");
+    assert!(
+        bar_field_focused(&browser, cx),
+        "the field that had the keyboard gets it back"
+    );
+
+    open(&browser, cx);
+    browser.keys(cx, "ctrl-enter");
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "tab-switcher").is_none(),
+        "⌃Return takes the pick"
+    );
+    assert_ne!(browser.active(), before, "the picked tab is shown");
+    let navigated = browser
+        .state()
+        .tabs
+        .values()
+        .any(|tab| tab.url.contains("abc"));
+    assert!(
+        !navigated,
+        "⌃Return goes to the switcher, not the field's submit"
+    );
+}
+
+#[gpui::test]
+fn a_browser_shortcut_on_control_return_doesnt_beat_the_open_switcher(cx: &mut TestAppContext) {
+    let browser = browser_with_tabs(cx);
+    cx.update(|cx| {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "ctrl-enter",
+            crate::keybindings::Dismiss,
+            Some(crate::keybindings::BROWSER_CONTEXT),
+        )])
+    });
+    let before = browser.active();
+    open(&browser, cx);
+    browser.keys(cx, "ctrl-enter");
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "tab-switcher").is_none(),
+        "⌃Return closes it"
+    );
+    assert_ne!(
+        browser.active(),
+        before,
+        "⌃Return takes the pick instead of running the shortcut bound to it"
+    );
+}
+
+#[gpui::test]
+fn a_click_before_the_panel_shows_cancels_the_switch(cx: &mut TestAppContext) {
+    let browser = browser_with_tabs(cx);
+    let before = browser.active();
+    browser.keys(cx, "ctrl-tab");
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "tab-switcher").is_none(),
+        "the panel waits before it shows"
+    );
+    let page = browser.bounds(cx, "page").expect("the page");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_click(page.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_modifiers_change(gpui::Modifiers::none());
+    visual.run_until_parked();
+    browser.redraw(cx);
+    assert_eq!(
+        browser.active(),
+        before,
+        "a click before the panel shows cancels, so releasing ⌃ doesn't switch"
+    );
+}
