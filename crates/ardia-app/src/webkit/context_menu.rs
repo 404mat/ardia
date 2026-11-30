@@ -236,7 +236,7 @@ impl Target {
         if link {
             found.push(ShareKind::Link);
         }
-        if self.image.is_some() {
+        if is_web(self.image.as_deref()) {
             found.push(ShareKind::Image);
         }
         let media = is_web(self.media.as_deref());
@@ -483,7 +483,12 @@ impl Builder<'_> {
         self.push(responder("Undo", c"undo:", self.target.can_undo));
         self.push(responder("Redo", c"redo:", self.target.can_redo));
         self.separate();
-        let selected = !self.target.selection.is_empty();
+        let selected = !self.target.selection.is_empty()
+            || self
+                .target
+                .native
+                .iter()
+                .any(|id| id == "Cut" || id == "Copy");
         let pasteable = self.target.pasteable;
         self.push(responder("Cut", c"cut:", selected));
         self.push(responder("Copy", c"copy:", selected));
@@ -646,11 +651,21 @@ impl crate::coordinator::AppCoordinator {
         let action = match command {
             MenuCommand::Open { url, place } => match place {
                 LinkPlace::Background => new_tab(url),
-                LinkPlace::Split => Action::OpenSplitPane {
-                    window: window.clone(),
-                    side: ardia_state::splits::SplitSide::Right,
-                    url: Some(url),
-                },
+                LinkPlace::Split => {
+                    let shown = self
+                        .store()
+                        .snapshot()
+                        .active_tab(window.as_str())
+                        .is_some_and(|active| active.id == tab);
+                    if !shown {
+                        self.dispatch_quietly(Action::ActivateTab { tab: tab.clone() });
+                    }
+                    Action::OpenSplitPane {
+                        window: window.clone(),
+                        side: ardia_state::splits::SplitSide::Right,
+                        url: Some(url),
+                    }
+                }
                 LinkPlace::Window if !listed.is_incognito() => Action::OpenWindow {
                     kind: WindowKind::Main,
                     profile: Some(listed.profile_id.clone()),
@@ -1543,5 +1558,131 @@ mod tests {
         assert!(label.chars().count() <= LABEL_LIMIT + 1);
         let word = "x".repeat(80);
         assert_eq!(selection_label(&word).chars().count(), LABEL_LIMIT + 1);
+    }
+
+    #[test]
+    fn a_field_whose_selection_the_page_cannot_read_keeps_cut_and_copy() {
+        let target = Target {
+            editable: true,
+            selection: String::new(),
+            native: vec!["Cut".into(), "Copy".into(), "Paste".into()],
+            ..page()
+        };
+        let menu = build(&target);
+        assert!(menu.contains(&responder("Cut", c"cut:", true)));
+        assert!(menu.contains(&responder("Copy", c"copy:", true)));
+        let nothing = Target {
+            native: vec!["Paste".into()],
+            ..target
+        };
+        let menu = build(&nothing);
+        assert!(menu.contains(&responder("Cut", c"cut:", false)));
+        assert!(menu.contains(&responder("Copy", c"copy:", false)));
+    }
+
+    #[test]
+    fn only_web_images_offer_share() {
+        for image in [
+            "data:image/png;base64,AAAA",
+            "blob:https://a.com/1",
+            "file:///tmp/a.png",
+        ] {
+            let target = Target {
+                image: Some(image.into()),
+                ..page()
+            };
+            assert!(target.shares().is_empty(), "{image}");
+            assert!(!titles(&build(&target)).contains("Share"), "{image}");
+        }
+        let web = Target {
+            image: Some("https://a.com/a.png".into()),
+            ..page()
+        };
+        assert_eq!(web.shares(), vec![ShareKind::Image]);
+    }
+
+    #[test]
+    fn split_view_opens_beside_the_pane_that_was_right_clicked() {
+        use std::sync::Arc;
+
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::actions::{Action, NewTab};
+        use ardia_state::ids::IdGen;
+        use ardia_state::persistence::session::{LoadOptions, SessionData};
+        use ardia_state::splits::SplitSide;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                SessionData::fresh(LoadOptions::default()),
+                1_795_000_000_000,
+            ),
+            IdGen::with_launch("bb8-split"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = crate::coordinator::AppCoordinator::new(
+            store,
+            engine,
+            crate::coordinator::CoordinatorConfig::default(),
+        );
+        let state = app.store().snapshot();
+        let window = state.window_order[0].clone();
+        let left = app
+            .dispatch_action(Action::NewTab {
+                window: window.clone(),
+                tab: NewTab {
+                    url: Some("https://left.example/".into()),
+                    ..NewTab::default()
+                },
+            })
+            .expect("tab")
+            .tab
+            .expect("made");
+        app.dispatch_action(Action::ActivateTab { tab: left.clone() })
+            .expect("shown");
+        app.dispatch_action(Action::OpenSplitPane {
+            window: window.clone(),
+            side: SplitSide::Right,
+            url: Some("https://right.example/".into()),
+        })
+        .expect("split");
+        let state = app.store().snapshot();
+        let right = state
+            .active_tab(window.as_str())
+            .expect("right pane")
+            .id
+            .clone();
+        assert_ne!(right, left, "the new right pane is the one shown");
+
+        let listed = state.tab(left.as_str()).expect("left").as_ref().clone();
+        app.on_webkit_menu(
+            &listed,
+            MenuCommand::Open {
+                url: "https://linked.example/".into(),
+                place: LinkPlace::Split,
+            },
+        );
+        let state = app.store().snapshot();
+        let split = state.split_of(left.as_str()).expect("still split");
+        let order: Vec<String> = split
+            .tab_ids()
+            .iter()
+            .map(|id| {
+                state
+                    .tab(id.as_str())
+                    .map(|t| t.url.clone())
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "https://left.example/",
+                "https://linked.example/",
+                "https://right.example/"
+            ],
+            "the link opens right beside the pane whose page was right-clicked"
+        );
     }
 }
