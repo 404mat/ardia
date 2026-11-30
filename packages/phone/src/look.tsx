@@ -82,6 +82,8 @@ export type LookCounts = {
   strips?: number;
   retints?: number;
   restingLayerHolds?: number;
+  deckParks?: number;
+  parkedDraws?: number;
   restingLayered?: number;
 };
 
