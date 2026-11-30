@@ -11,6 +11,11 @@ final class WaitingSaves {
     queued = []
     due.forEach { $0() }
   }
+
+  func runFirst() {
+    guard !queued.isEmpty else { return }
+    queued.removeFirst()()
+  }
 }
 
 @MainActor
@@ -86,6 +91,40 @@ final class WaitingSaves {
     #expect(made.changes.count == before + 1)
     #expect(!made.store.hasWaitingSave)
     made.store.saveWaitingChanges()
+    #expect(made.changes.count == before + 1)
+  }
+
+  @Test func anOlderWaitingSaveDoesNotSaveANewerSelectionEarly() throws {
+    let made = try makeStore()
+    defer { made.defaults.removePersistentDomain(forName: made.suite) }
+    let first = made.store.open(.url(URL(string: "https://example.com/a")!))
+    let second = made.store.open(.url(URL(string: "https://example.com/b")!))
+    made.saves.run()
+    made.store.select(first.id)
+    made.store.saveInteractionState(Data([1]), for: first.id)
+    made.store.select(second.id)
+    let before = made.changes.count
+    #expect(made.saves.queued.count == 2)
+    made.saves.runFirst()
+    #expect(made.store.hasWaitingSave)
+    #expect(made.changes.count == before)
+    made.saves.runFirst()
+    #expect(!made.store.hasWaitingSave)
+    #expect(made.changes.count == before + 1)
+  }
+
+  @Test func aDirectSaveTakesTheWaitingSelectionAndReportsItOnce() throws {
+    let made = try makeStore()
+    defer { made.defaults.removePersistentDomain(forName: made.suite) }
+    let first = made.store.open(.url(URL(string: "https://example.com/a")!))
+    _ = made.store.open(.url(URL(string: "https://example.com/b")!))
+    made.saves.run()
+    made.store.select(first.id)
+    let before = made.changes.count
+    made.store.removeVisitsInCurrentSpace(urls: [])
+    #expect(!made.store.hasWaitingSave)
+    #expect(made.changes.count == before + 1)
+    made.saves.run()
     #expect(made.changes.count == before + 1)
   }
 }

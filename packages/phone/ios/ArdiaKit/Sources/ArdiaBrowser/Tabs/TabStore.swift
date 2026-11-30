@@ -69,6 +69,7 @@ public final class TabStore: LocalBrowsingSource {
   @ObservationIgnored private var scheduleTask: Task<Void, Never>?
   @ObservationIgnored private let saveLater: @MainActor (@escaping @MainActor () -> Void) -> Void
   @ObservationIgnored private var saveWaiting = false
+  @ObservationIgnored private var waitingGeneration = 0
 
   public private(set) var canReopenClosed = false
 
@@ -197,7 +198,20 @@ public final class TabStore: LocalBrowsingSource {
   private func persistSoon() {
     guard !saveWaiting else { return }
     saveWaiting = true
-    saveLater { [weak self] in self?.saveWaitingChanges() }
+    waitingGeneration &+= 1
+    let generation = waitingGeneration
+    saveLater { [weak self] in self?.waitingSaveDue(generation) }
+  }
+
+  private func waitingSaveDue(_ generation: Int) {
+    guard generation == waitingGeneration else { return }
+    saveWaitingChanges()
+  }
+
+  private func savedWithWaitingSelection() {
+    guard saveWaiting else { return }
+    saveWaiting = false
+    onLocalChange?()
   }
 
   public func close(_ id: UUID) {
@@ -523,7 +537,7 @@ public final class TabStore: LocalBrowsingSource {
     let visits = (try? context.fetch(FetchDescriptor<Visit>(predicate: #Predicate { list.contains($0.url) }))) ?? []
     for visit in visits where spaces.contains(visit.profileSyncId) { context.delete(visit) }
     historyRevision &+= 1
-    try? context.save()
+    if (try? context.save()) != nil { savedWithWaitingSelection() }
   }
 
   public func removeVisits(urls: Set<String>, profileSyncId: String?) {
@@ -535,7 +549,7 @@ public final class TabStore: LocalBrowsingSource {
       try? context.delete(model: Visit.self, where: #Predicate { list.contains($0.url) && $0.profileSyncId == nil })
     }
     historyRevision &+= 1
-    try? context.save()
+    if (try? context.save()) != nil { savedWithWaitingSelection() }
   }
 
   @discardableResult
@@ -550,6 +564,7 @@ public final class TabStore: LocalBrowsingSource {
     if !opened.isEmpty { lastReceived = opened }
     do {
       try context.save()
+      savedWithWaitingSelection()
       return true
     } catch {
       return false
@@ -595,8 +610,8 @@ public final class TabStore: LocalBrowsingSource {
     expired += (try? context.fetch(overflow)) ?? []
     if !expired.isEmpty {
       delete(Set(expired.map(\.id)))
-    } else {
-      try? context.save()
+    } else if (try? context.save()) != nil {
+      savedWithWaitingSelection()
     }
   }
 
