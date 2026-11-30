@@ -52,6 +52,7 @@ bool ardia_bridge_engine_started(void);
 bool ardia_bridge_reports_profile_acquisition(void);
 void ardia_bridge_set_profile_acquired(int32_t (*acquired)(const char *user_data_dir));
 void ardia_bridge_set_will_shut_down(void (*will_shut_down)(bool session_ending));
+void ardia_bridge_set_shutdown_will_begin(void (*shutdown_will_begin)(bool session_ending));
 ArdiaBridgeStatus ardia_bridge_release_confirms(bool close_anyway, uint64_t *released);
 
 ArdiaBridgeStatus ardia_bridge_run(int32_t argc, const char *const *argv, int32_t *exit_code);

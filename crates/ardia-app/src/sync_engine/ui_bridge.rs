@@ -92,18 +92,22 @@ fn take_choices(coordinator: &AppCoordinator) -> Vec<SyncChoice> {
 }
 
 fn save_choices(coordinator: &AppCoordinator, choices: Vec<SyncChoice>) {
-    save_choices_then(coordinator, choices, false);
+    let _ = save_choices_then(coordinator, choices, false);
 }
 
-fn save_choices_then(coordinator: &AppCoordinator, choices: Vec<SyncChoice>, closing: bool) {
+fn save_choices_then(
+    coordinator: &AppCoordinator,
+    choices: Vec<SyncChoice>,
+    closing: bool,
+) -> bool {
     let Some(data_dir) = coordinator.config.data_dir.clone() else {
-        return;
+        return true;
     };
     let building = coordinator.bridge.lock().sync_init.building;
     if choices.is_empty() && !(closing && building) {
-        return;
+        return true;
     }
-    write_choices(coordinator, &data_dir, &choices, closing);
+    write_choices(coordinator, &data_dir, &choices, closing)
 }
 
 fn write_choices(
@@ -111,7 +115,7 @@ fn write_choices(
     data_dir: &Path,
     choices: &[SyncChoice],
     closing: bool,
-) {
+) -> bool {
     let key_store = super::keys::store_for(data_dir, coordinator.config.scratch);
     write_choices_on(
         &coordinator.store,
@@ -120,7 +124,7 @@ fn write_choices(
         data_dir,
         choices,
         closing,
-    );
+    )
 }
 
 pub(super) fn write_choices_on(
@@ -130,7 +134,7 @@ pub(super) fn write_choices_on(
     data_dir: &Path,
     choices: &[SyncChoice],
     closing: bool,
-) {
+) -> bool {
     use super::store::{self, Txn};
     let outside = super::outside::EngineOutside::new(
         super::host::SyncHost::detached(browser.clone()),
@@ -143,7 +147,7 @@ pub(super) fn write_choices_on(
         Ok(handle) => handle,
         Err(problem) => {
             log::warn!("[sync] a sync choice wasn't saved: {problem}");
-            return;
+            return false;
         }
     };
     let mut saved = Ok(());
@@ -223,17 +227,21 @@ pub(super) fn write_choices_on(
     }
     if let Err(problem) = handle.lock().flush_acks() {
         log::warn!("[sync] a finished sync step wasn't recorded: {problem}");
+        if saved.is_ok() {
+            saved = Err(problem.to_string());
+        }
     }
     if closing {
         handle.lock().close();
     }
-    match saved {
+    match &saved {
         Ok(()) if !choices.is_empty() => {
             ardia_telemetry::counts::add("sync_choices_saved_at_quit", choices.len() as u64)
         }
         Ok(()) => {}
         Err(problem) => log::warn!("[sync] a sync choice wasn't saved: {problem}"),
     }
+    saved.is_ok()
 }
 
 fn write_unmigrated(
@@ -412,10 +420,10 @@ pub fn shutdown_by(coordinator: &AppCoordinator, deadline: std::time::Instant) -
         engine.host().stop_waiting_for_main();
     }
     let held = take_choices(coordinator);
-    save_choices_then(coordinator, held, true);
+    let choices_saved = save_choices_then(coordinator, held, true);
     let folders_stopped = shared_folders(coordinator).is_none_or(|shared| shared.stop_by(deadline));
     let engine_stopped = running(coordinator).is_none_or(|engine| engine.shutdown_by(deadline));
-    folders_stopped && engine_stopped
+    choices_saved && folders_stopped && engine_stopped
 }
 
 pub fn shared_folders(

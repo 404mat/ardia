@@ -1396,6 +1396,7 @@ fn response_policy(response: &AnyObject, main: bool, can_show: bool) -> isize {
 }
 
 pub fn capture_history() {
+    HISTORY_WRITE_FAILED.store(false, std::sync::atomic::Ordering::Release);
     let delegates: Vec<Retained<PageDelegate>> = PAGES.with(|pages| {
         pages
             .borrow()
@@ -1414,6 +1415,7 @@ pub fn history_saved_by(deadline: std::time::Instant) -> bool {
     finished
         .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
         .is_ok()
+        && !HISTORY_WRITE_FAILED.load(std::sync::atomic::Ordering::Acquire)
 }
 
 pub fn flush_history() {
@@ -1434,6 +1436,7 @@ fn run_history_job(job: HistoryJob) {
         HistoryJob::Write(save) => write_history(save),
         HistoryJob::Remove(folder) => {
             if std::fs::remove_dir_all(&folder).is_err() && folder.exists() {
+                HISTORY_WRITE_FAILED.store(true, std::sync::atomic::Ordering::Release);
                 log::warn!("[webkit] tab history for a cleared profile is still on disk");
             }
         }
@@ -1463,12 +1466,31 @@ fn history_worker() -> Option<std::sync::mpsc::Sender<HistoryJob>> {
     slot.lock().ok().and_then(|jobs| jobs.clone())
 }
 
+static HISTORY_WRITE_FAILED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+static AFTER_HISTORY_MARKER_READ: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
+    std::sync::Mutex::new(None);
+
 fn queue_history(job: HistoryJob) {
-    let Some(jobs) = history_worker() else {
-        return run_history_job(job);
+    let job = match history_worker() {
+        Some(jobs) => match jobs.send(job) {
+            Ok(()) => return,
+            Err(unsent) => unsent.0,
+        },
+        None => job,
     };
-    if let Err(unsent) = jobs.send(job) {
-        run_history_job(unsent.0);
+    let carried = crate::counted::carried();
+    let spawned = std::thread::Builder::new()
+        .name("ardia-webkit-history-once".into())
+        .spawn(move || {
+            let _counting = carried.enter();
+            run_history_job(job);
+        });
+    if spawned.is_err() {
+        HISTORY_WRITE_FAILED.store(true, std::sync::atomic::Ordering::Release);
+        log::warn!("[webkit] tab history couldn't be saved: no thread to write it");
     }
 }
 
@@ -1586,6 +1608,7 @@ struct HistorySave {
     file: PathBuf,
     folder: PathBuf,
     body: serde_json::Value,
+    state: Vec<u8>,
     ticket: u64,
     generation: u64,
     epoch: Option<Option<String>>,
@@ -1670,11 +1693,21 @@ fn write_history(save: HistorySave) {
         file,
         folder,
         mut body,
+        state,
         ticket,
         generation,
         epoch,
     } = save;
-    {
+    let uncached = epoch.is_none()
+        && history_writes()
+            .lock()
+            .is_ok_and(|w| !w.epochs.contains_key(&folder));
+    let read = uncached.then(|| std::fs::read_to_string(history_marker(&folder, "cleared")).ok());
+    #[cfg(test)]
+    if let Some(between) = AFTER_HISTORY_MARKER_READ.lock().ok().and_then(|mut hook| hook.take()) {
+        between();
+    }
+    let epoch = {
         let Ok(mut writes) = history_writes().lock() else {
             return;
         };
@@ -1684,17 +1717,17 @@ fn write_history(save: HistorySave) {
             return;
         }
         writes.written.insert(file.clone(), ticket);
-    }
-    let epoch = match epoch {
-        Some(epoch) => epoch,
-        None => {
-            let read = std::fs::read_to_string(history_marker(&folder, "cleared")).ok();
-            let Ok(mut writes) = history_writes().lock() else {
-                return;
-            };
-            writes.epochs.entry(folder.clone()).or_insert(read).clone()
+        match (epoch, read) {
+            (Some(epoch), _) => epoch,
+            (None, Some(read)) => writes.epochs.entry(folder.clone()).or_insert(read).clone(),
+            (None, None) => writes.epochs.get(&folder).cloned().flatten(),
         }
     };
+    if !state.is_empty() {
+        use base64::Engine as _;
+        body["state"] =
+            serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(&state));
+    }
     let folder = folder.as_path();
     let file = file.as_path();
     if history_marker(folder, "forgotten").exists() {
@@ -1711,8 +1744,11 @@ fn write_history(save: HistorySave) {
     }
     let _ = std::fs::create_dir_all(folder);
     let partial = file.with_extension("partial");
-    if std::fs::write(&partial, data).is_ok() {
-        let _ = std::fs::rename(&partial, file);
+    if std::fs::write(&partial, data)
+        .and_then(|()| std::fs::rename(&partial, file))
+        .is_err()
+    {
+        HISTORY_WRITE_FAILED.store(true, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -1754,11 +1790,9 @@ fn history_snapshot(delegate: &PageDelegate) -> Option<HistorySave> {
         std::slice::from_raw_parts(pointer, length).to_vec()
     };
     let file = folder.join(text::hex_upper(tab.as_str()));
-    use base64::Engine as _;
     let body = serde_json::json!({
         "version": 1,
         "url": url,
-        "state": base64::engine::general_purpose::STANDARD.encode(&bytes),
     });
     let (ticket, epoch) = history_writes()
         .lock()
@@ -1771,6 +1805,7 @@ fn history_snapshot(delegate: &PageDelegate) -> Option<HistorySave> {
         file,
         folder,
         body,
+        state: bytes,
         ticket,
         generation,
         epoch,
@@ -2071,6 +2106,7 @@ mod history_tests {
             file,
             folder: folder.clone(),
             body: serde_json::json!({ "version": 1, "url": "https://slow.example" }),
+            state: Vec::new(),
             ticket: 1,
             generation: history_generation(&folder),
             epoch: None,
@@ -2086,6 +2122,39 @@ mod history_tests {
     }
 
     #[test]
+    fn a_clear_landing_while_an_uncached_write_reads_its_marker_drops_that_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("pRACE");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("TAB");
+        let marker = history_marker(&folder, "cleared");
+        std::fs::write(&marker, "before").unwrap();
+        let save = HistorySave {
+            file: file.clone(),
+            folder: folder.clone(),
+            body: serde_json::json!({ "version": 1, "url": "https://before-the-clear.example" }),
+            state: b"private history".to_vec(),
+            ticket: 1,
+            generation: history_generation(&folder),
+            epoch: None,
+        };
+        let clearing = folder.clone();
+        *AFTER_HISTORY_MARKER_READ.lock().unwrap() = Some(Box::new(move || {
+            let mut writes = history_writes().lock().unwrap();
+            *writes.generations.entry(clearing.clone()).or_insert(0) += 1;
+            writes.epochs.insert(clearing.clone(), Some("after".into()));
+            std::fs::write(history_marker(&clearing, "cleared"), "after").unwrap();
+        }));
+        write_history(save);
+        assert!(!file.exists(), "a snapshot from before the clear was written after it");
+        assert_eq!(
+            history_writes().lock().unwrap().epochs.get(&folder).cloned().flatten(),
+            Some("after".to_owned()),
+            "the clear's epoch was replaced by the marker the stale write read"
+        );
+    }
+
+    #[test]
     fn a_snapshot_taken_before_a_clear_never_carries_the_new_clear_marker() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("pSTALE");
@@ -2097,6 +2166,7 @@ mod history_tests {
             file: file.clone(),
             folder: folder.clone(),
             body: serde_json::json!({ "version": 1, "url": "https://stale.example" }),
+            state: Vec::new(),
             ticket: 1,
             generation: history_generation(&folder),
             epoch: Some(Some("before".into())),
@@ -2122,6 +2192,7 @@ mod history_tests {
             file: file.clone(),
             folder: folder.clone(),
             body: serde_json::json!({ "version": 1, "url": "https://queued.example" }),
+            state: Vec::new(),
             ticket,
             generation,
             epoch: None,
@@ -2147,6 +2218,7 @@ mod history_tests {
             file: file.clone(),
             folder: folder.clone(),
             body: serde_json::json!({ "version": 1, "url": url }),
+            state: Vec::new(),
             ticket,
             generation,
             epoch: None,

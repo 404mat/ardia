@@ -120,13 +120,13 @@ pub struct DrainBudget {
 }
 
 pub const QUIT_DRAIN: DrainBudget = DrainBudget {
-    total: std::time::Duration::from_secs(3),
+    total: std::time::Duration::from_secs(10),
     started_counter: DRAIN_STARTED,
     finished_counter: DRAIN_FINISHED,
 };
 
 pub const SESSION_END_DRAIN: DrainBudget = DrainBudget {
-    total: std::time::Duration::from_secs(2),
+    total: std::time::Duration::from_secs(8),
     started_counter: SESSION_END_DRAIN_STARTED,
     finished_counter: SESSION_END_DRAIN_FINISHED,
 };
@@ -149,10 +149,27 @@ pub fn drain_profile_writers_within(
 }
 
 pub fn shut_down_or_exit(coordinator: &Arc<AppCoordinator>, budget: DrainBudget) {
+    let deadline = arm_shutdown_watchdog(budget);
+    let _ = drain_profile_writers_by(coordinator, budget, deadline);
+    crate::shutdown_watchdog::conclude(DRAIN_TIMEOUT_EXIT);
+}
+
+pub fn arm_shutdown_watchdog(budget: DrainBudget) -> std::time::Instant {
     let deadline = std::time::Instant::now() + budget.total;
-    crate::shutdown_watchdog::arm(deadline, DRAIN_TIMEOUT_EXIT);
-    let drained = drain_profile_writers_by(coordinator, budget, deadline);
-    end_if_undrained(drained, |code| unsafe { libc::_exit(code) });
+    if crate::shutdown_watchdog::arm(deadline, DRAIN_TIMEOUT_EXIT)
+        == crate::shutdown_watchdog::Armed::Missing
+    {
+        unsafe { libc::_exit(DRAIN_TIMEOUT_EXIT) }
+    }
+    crate::shutdown_watchdog::deadline().unwrap_or(deadline)
+}
+
+pub fn drain_budget(session_ending: bool) -> DrainBudget {
+    if session_ending {
+        SESSION_END_DRAIN
+    } else {
+        QUIT_DRAIN
+    }
 }
 
 pub fn drain_profile_writers_by(
@@ -169,8 +186,7 @@ pub fn drain_profile_writers_by(
         .name("ardia-drain".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let drained = persist_and_stop_by(&writer, budget, deadline);
-            let _ = done.send(drained && crate::shutdown_watchdog::finished_by(deadline));
+            persist_and_stop_by(&writer, budget, deadline, &done);
         });
     spawned.is_ok()
         && finished
@@ -178,34 +194,65 @@ pub fn drain_profile_writers_by(
             .unwrap_or(false)
 }
 
+type SessionEnding = Option<(ardia_telemetry::SessionEnd, bool)>;
+
+fn start_telemetry_end(
+    budget: DrainBudget,
+    deadline: std::time::Instant,
+) -> Option<std::sync::mpsc::Receiver<SessionEnding>> {
+    let (sent, ended) = std::sync::mpsc::sync_channel(1);
+    let carried = crate::counted::carried();
+    std::thread::Builder::new()
+        .name("ardia-drain-telemetry".into())
+        .spawn(move || {
+            let _counting = carried.enter();
+            crate::telemetry::session_ending_captures();
+            let snapshot_by = (std::time::Instant::now() + TELEMETRY_SNAPSHOT_WAIT).min(deadline);
+            let _ = sent.send(ardia_telemetry::capture_session_end(
+                budget.started_counter,
+                snapshot_by,
+            ));
+        })
+        .ok()
+        .map(|_| ended)
+}
+
 fn persist_and_stop_by(
     coordinator: &AppCoordinator,
     budget: DrainBudget,
     deadline: std::time::Instant,
-) -> bool {
+    done: &std::sync::mpsc::SyncSender<bool>,
+) {
     let left = || deadline.saturating_duration_since(std::time::Instant::now());
-    crate::telemetry::session_ending_captures();
-    let snapshot_by = (std::time::Instant::now() + TELEMETRY_SNAPSHOT_WAIT).min(deadline);
-    let telemetry = ardia_telemetry::capture_session_end(budget.started_counter, snapshot_by);
     let store = coordinator.store().clone();
     let (stored_tx, stored_rx) = std::sync::mpsc::sync_channel(1);
     let carried = crate::counted::carried();
-    let store_stopping = std::thread::Builder::new()
+    let store_saving = std::thread::Builder::new()
         .name("ardia-drain-store".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let _ = stored_tx.send(store.shutdown_by(deadline));
+            let _ = stored_tx.send(store.save_and_close_by(deadline));
         })
         .is_ok();
+    let telemetry = start_telemetry_end(budget, deadline);
     let services = coordinator.finish_shutdown_by(deadline);
     let history = crate::webkit::page::history_saved_by(deadline);
-    let stored = store_stopping && stored_rx.recv_timeout(left()).unwrap_or(false);
+    let stored = store_saving && stored_rx.recv_timeout(left()).unwrap_or(false);
+    let fenced = coordinator.store().close_files_by(deadline);
     crate::profiling::stop();
-    let persisted = services && history && stored;
-    if !persisted {
-        return false;
+    let required = services && history && stored && fenced;
+    if !required {
+        log::warn!(
+            "a profile write didn't finish (app services {services}, WebKit history {history}, session {stored}, folder closed {fenced})"
+        );
     }
-    if let Some((end, snapshot_saved)) = telemetry {
+    let finished = required && crate::shutdown_watchdog::finished_by(deadline);
+    let _ = done.send(finished);
+    if !finished {
+        return;
+    }
+    let ending = telemetry.and_then(|ended| ended.recv_timeout(left()).ok().flatten());
+    if let Some((end, snapshot_saved)) = ending {
         let finished_saved = end.finish_by(budget.finished_counter, deadline);
         if !(snapshot_saved && finished_saved) {
             log::warn!(
@@ -213,7 +260,6 @@ fn persist_and_stop_by(
             );
         }
     }
-    true
 }
 
 pub fn end_if_undrained(drained: bool, end: impl FnOnce(i32)) {
@@ -556,12 +602,7 @@ mod chromium {
     }
 
     fn drain_hosted(coordinator: &Arc<AppCoordinator>, session_ending: bool) {
-        let budget = if session_ending {
-            super::SESSION_END_DRAIN
-        } else {
-            super::QUIT_DRAIN
-        };
-        super::shut_down_or_exit(coordinator, budget);
+        super::shut_down_or_exit(coordinator, super::drain_budget(session_ending));
         BOOT.with(|slot| {
             if let Ok(mut slot) = slot.try_borrow_mut()
                 && let Some(boot) = slot.as_mut()
@@ -685,6 +726,9 @@ mod chromium {
                 match own_profile(&config, &engine_for_profile) {
                     Ok((coordinator, booted)) => {
                         let drained = coordinator.clone();
+                        engine_for_profile.on_shutdown_will_begin(|session_ending| {
+                            super::arm_shutdown_watchdog(super::drain_budget(session_ending));
+                        });
                         engine_for_profile.on_will_shut_down(move |session_ending| {
                             drain_hosted(&drained, session_ending);
                         });

@@ -1141,7 +1141,7 @@ pub fn save_folders(
     data_dir: &Path,
     folders: &HashMap<(String, String), Folder>,
     store: Option<&BrowserStore>,
-) {
+) -> std::io::Result<()> {
     let mut by_profile: std::collections::BTreeMap<String, Map<String, Value>> =
         std::collections::BTreeMap::new();
     for ((profile, key), f) in folders {
@@ -1172,6 +1172,7 @@ pub fn save_folders(
     if replaced.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
+    replaced
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1287,6 +1288,7 @@ pub struct SharedFolders {
     signatures: Mutex<HashMap<Ref, String>>,
     watcher: crate::folder_watch::FolderWatcher,
     plan: Mutex<Plan>,
+    save_failed: std::sync::atomic::AtomicBool,
     wake: Condvar,
     ubiquity: Arc<dyn crate::sync_engine::vault::Ubiquity>,
     confirmed_removals: Mutex<HashSet<GroupId>>,
@@ -1330,6 +1332,7 @@ impl SharedFolders {
             signatures: Mutex::new(HashMap::new()),
             watcher: watcher_for(me.clone()),
             plan: Mutex::new(Plan::default()),
+            save_failed: std::sync::atomic::AtomicBool::new(false),
             wake: Condvar::new(),
             ubiquity: crate::sync_engine::vault::ubiquity(),
             confirmed_removals: Mutex::new(HashSet::new()),
@@ -1390,15 +1393,44 @@ impl SharedFolders {
         self.wake.notify_all();
     }
 
+    fn answer_unless_stopping<T>(
+        &self,
+        receiver: &std::sync::mpsc::Receiver<T>,
+        timeout: Duration,
+    ) -> Option<T> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match receiver.recv_timeout(left.min(crate::sync_engine::host::QUIT_CHECK)) {
+                Ok(answer) => return Some(answer),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    let quitting = self
+                        .main
+                        .upgrade()
+                        .is_none_or(|main| main.is_shutting_down());
+                    if left.is_zero() || quitting || self.plan.lock().stop {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn stop_by(&self, deadline: Instant) -> bool {
         self.stop();
         let mut plan = self.plan.lock();
         while plan.running {
             if self.wake.wait_until(&mut plan, deadline).timed_out() {
-                return !plan.running;
+                return !plan.running && !self.save_failed();
             }
         }
-        true
+        drop(plan);
+        !self.save_failed()
+    }
+
+    fn save_failed(&self) -> bool {
+        self.save_failed.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn statuses(&self) -> Vec<SharedFolderStatus> {
@@ -1438,7 +1470,12 @@ impl SharedFolders {
 
     fn save(&self) {
         let folders = self.folders.lock().clone();
-        save_folders(&self.data_dir, &folders, Some(&self.store));
+        let saved = save_folders(&self.data_dir, &folders, Some(&self.store));
+        if let Err(problem) = &saved {
+            log::warn!("the shared folders list wasn't saved: {problem}");
+        }
+        self.save_failed
+            .store(saved.is_err(), std::sync::atomic::Ordering::Release);
         self.rewatch();
     }
 
@@ -1737,18 +1774,29 @@ impl SharedFolders {
         };
         match self.main.upgrade() {
             Some(main) => {
+                if main.is_shutting_down() || self.plan.lock().stop {
+                    return None;
+                }
                 let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+                let given_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let skip = given_up.clone();
                 main.post(move |coordinator| {
+                    if skip.load(std::sync::atomic::Ordering::Acquire)
+                        || coordinator.is_shutting_down()
+                    {
+                        return;
+                    }
                     let dispatch = |action: Action| {
                         let _ = coordinator.dispatch_action(action);
                     };
                     let _ = sender.send(job(&coordinator.store, &dispatch));
                 });
                 drop(main);
-                receiver
-                    .recv_timeout(Duration::from_secs(10))
-                    .ok()
-                    .flatten()
+                let answer = self.answer_unless_stopping(&receiver, Duration::from_secs(10));
+                if answer.is_none() {
+                    given_up.store(true, std::sync::atomic::Ordering::Release);
+                }
+                answer.flatten()
             }
             None => {
                 let store = self.store.clone();
@@ -2055,7 +2103,7 @@ mod tests {
                 identity: Some(made.identity),
             },
         );
-        save_folders(parent.path(), &folders, None);
+        save_folders(parent.path(), &folders, None).unwrap();
         assert_eq!(load_folders(parent.path()), folders);
         assert_eq!(file_url_of("/a b/c"), "file:///a%20b/c/");
         assert_eq!(
@@ -2815,7 +2863,7 @@ mod guard_tests {
                 identity: None,
             },
         );
-        save_folders(data.path(), &bound, None);
+        save_folders(data.path(), &bound, None).unwrap();
         let release = held_doc.then(|| hold_sync_doc(data.path()));
         let engine = Arc::new(MockBrowserEngine::started());
         let shared_engine: Arc<dyn BrowserEngine> = engine.clone();

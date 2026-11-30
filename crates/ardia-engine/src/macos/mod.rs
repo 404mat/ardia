@@ -506,6 +506,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     static WILL_SHUT_DOWN: std::cell::RefCell<Option<WillShutDown>> =
         const { std::cell::RefCell::new(None) };
+    static SHUTDOWN_WILL_BEGIN: std::cell::RefCell<Option<WillShutDown>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 unsafe extern "C" fn profile_acquired(user_data_dir: *const c_char) -> i32 {
@@ -521,6 +523,12 @@ unsafe extern "C" fn profile_acquired(user_data_dir: *const c_char) -> i32 {
         std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
     };
     catch_unwind(AssertUnwindSafe(move || acquired(&path))).unwrap_or(PROFILE_ACQUIRED_PANIC_EXIT)
+}
+
+unsafe extern "C" fn shutdown_will_begin(session_ending: bool) {
+    if let Some(begin) = SHUTDOWN_WILL_BEGIN.with(|slot| slot.borrow_mut().take()) {
+        let _ = catch_unwind(AssertUnwindSafe(move || begin(session_ending)));
+    }
 }
 
 unsafe extern "C" fn will_shut_down(session_ending: bool) {
@@ -617,6 +625,11 @@ impl MacEngine {
     pub fn on_profile_acquired(&self, acquired: impl FnOnce(&Path) -> i32 + 'static) {
         PROFILE_ACQUIRED.with(|slot| *slot.borrow_mut() = Some(Box::new(acquired)));
         unsafe { ffi::ardia_bridge_set_profile_acquired(Some(profile_acquired)) };
+    }
+
+    pub fn on_shutdown_will_begin(&self, begin: impl FnOnce(bool) + 'static) {
+        SHUTDOWN_WILL_BEGIN.with(|slot| *slot.borrow_mut() = Some(Box::new(begin)));
+        unsafe { ffi::ardia_bridge_set_shutdown_will_begin(Some(shutdown_will_begin)) };
     }
 
     pub fn on_will_shut_down(&self, drain: impl FnOnce(bool) + 'static) {

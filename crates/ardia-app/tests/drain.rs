@@ -93,13 +93,17 @@ fn a_drain_that_misses_its_deadline_ends_the_app_while_the_engine_still_holds_th
 }
 
 #[test]
-fn both_drains_leave_chromium_most_of_its_shutdown_time() {
+fn both_drains_fit_inside_chromiums_own_shutdown_watchdogs() {
     use ardia_app::boot::{QUIT_DRAIN, SESSION_END_DRAIN, TELEMETRY_SNAPSHOT_WAIT};
-    assert!(QUIT_DRAIN.total <= Duration::from_secs(3));
+    assert_eq!(QUIT_DRAIN.total, Duration::from_secs(10));
+    assert_eq!(SESSION_END_DRAIN.total, Duration::from_secs(8));
     assert!(
-        SESSION_END_DRAIN.total * 5 <= Duration::from_secs(10),
-        "SessionEnding's EndSession needs the rest of its 10 s: {:?}",
-        SESSION_END_DRAIN.total
+        QUIT_DRAIN.total < Duration::from_secs(15),
+        "Chromium's release watchdog is 15 s"
+    );
+    assert!(
+        SESSION_END_DRAIN.total < Duration::from_secs(10),
+        "EndSession's watchdog is 10 s"
     );
     assert!(TELEMETRY_SNAPSHOT_WAIT * 4 <= SESSION_END_DRAIN.total);
     assert_ne!(

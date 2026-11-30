@@ -327,6 +327,7 @@ pub fn capture_session_end(
     snapshot_by: std::time::Instant,
 ) -> Option<(SessionEnd, bool)> {
     let client = client()?;
+    client.begin_ending();
     let consent = consent_now();
     counts::add_for(consent.as_ref(), counting, 1);
     emit_usage(consent.as_ref());

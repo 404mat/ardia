@@ -197,6 +197,7 @@ bool gRunning = false;
 bool gStarted = false;
 int32_t (*gProfileAcquired)(const char *user_data_dir) = nullptr;
 void (*gWillShutDown)(bool session_ending) = nullptr;
+void (*gShutdownWillBegin)(bool session_ending) = nullptr;
 NSString *gPageScript = nil;
 bool gPageScriptPending = false;
 bool gScrollObserverWanted = false;
@@ -962,6 +963,12 @@ bool Listening() {
   int32_t (*acquired)(const char *) = gProfileAcquired;
   gProfileAcquired = nullptr;
   return acquired ? acquired(userDataDir.fileSystemRepresentation) : 0;
+}
+
+- (void)engineShutdownWillBegin:(BOOL)sessionEnding {
+  void (*shutdownWillBegin)(bool) = gShutdownWillBegin;
+  gShutdownWillBegin = nullptr;
+  if (shutdownWillBegin) shutdownWillBegin(sessionEnding);
 }
 
 - (void)engineSessionWillEnd {
@@ -2370,6 +2377,10 @@ extern "C" bool ardia_bridge_reports_profile_acquisition(void) {
 
 extern "C" void ardia_bridge_set_profile_acquired(int32_t (*acquired)(const char *user_data_dir)) {
   gProfileAcquired = acquired;
+}
+
+extern "C" void ardia_bridge_set_shutdown_will_begin(void (*shutdown_will_begin)(bool session_ending)) {
+  gShutdownWillBegin = shutdown_will_begin;
 }
 
 extern "C" void ardia_bridge_set_will_shut_down(void (*will_shut_down)(bool session_ending)) {

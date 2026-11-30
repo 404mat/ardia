@@ -16,7 +16,8 @@ use ardia_state::{BrowserStore, DataDir};
 const SCENARIO: &str = "ARDIA_SHUTDOWN_SCENARIO";
 const DIR: &str = "ARDIA_SHUTDOWN_DIR";
 const DRAINING: &str = "draining";
-const MARGIN: Duration = Duration::from_millis(700);
+const MARGIN: Duration = Duration::from_millis(1500);
+const CHILD_LIMIT: Duration = Duration::from_secs(40);
 const LATE_TAB: &str = "https://queued-before-the-quit.example/";
 
 fn open(dir: &Path, sync: bool) -> (Arc<BrowserStore>, Arc<AppCoordinator>) {
@@ -114,6 +115,25 @@ fn stalled_sync(dir: &Path, budget: DrainBudget) -> ! {
     announce_and_drain(&app, budget)
 }
 
+fn stalled_before_the_worker(budget: DrainBudget) -> ! {
+    let _deadline = ardia_app::boot::arm_shutdown_watchdog(budget);
+    println!("{DRAINING}");
+    std::thread::sleep(Duration::from_secs(60));
+    println!("drained");
+    std::process::exit(0)
+}
+
+fn healthy_quit(dir: &Path, budget: DrainBudget) -> ! {
+    let (store, app) = open(dir, false);
+    queue_a_tab(&store);
+    println!("{DRAINING}");
+    let started = Instant::now();
+    ardia_app::boot::shut_down_or_exit(&app, budget);
+    println!("drained in {:?}", started.elapsed());
+    std::thread::sleep(budget.total + Duration::from_millis(500));
+    std::process::exit(0)
+}
+
 #[test]
 fn shutdown_scenario_in_a_child_process() {
     let Ok(scenario) = std::env::var(SCENARIO) else {
@@ -123,6 +143,10 @@ fn shutdown_scenario_in_a_child_process() {
     let budget = budget_named(&scenario);
     if scenario.starts_with("store") {
         stalled_store(&dir, budget);
+    } else if scenario.starts_with("before-worker") {
+        stalled_before_the_worker(budget);
+    } else if scenario.starts_with("healthy") {
+        healthy_quit(&dir, budget);
     } else {
         stalled_sync(&dir, budget);
     }
@@ -151,7 +175,18 @@ fn run_child(scenario: &str, dir: &Path) -> (Option<i32>, Duration) {
         }
     }
     let started = started.expect("the child reached its drain");
-    let status = child.wait().unwrap();
+    let limit = Instant::now() + CHILD_LIMIT;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the {scenario} child was still running after {CHILD_LIMIT:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     (status.code(), started.elapsed())
 }
 
@@ -188,5 +223,26 @@ fn stalled_sync_ends_the_quit_on_time_and_the_session_is_saved_anyway() {
     assert!(
         session.contains(LATE_TAB),
         "the session store wasn't saved while sync was stuck"
+    );
+}
+
+#[test]
+fn a_stall_after_the_watchdog_is_armed_but_before_the_drain_starts_ends_on_time() {
+    assert_exits_on_time("before-worker-quit");
+}
+
+#[test]
+fn a_healthy_quit_with_the_watchdog_armed_saves_and_is_never_cut_short() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, took) = run_child("healthy-quit", dir.path());
+    assert_eq!(code, Some(0), "a healthy quit ended with {code:?}");
+    assert!(
+        took >= QUIT_DRAIN.total,
+        "the child outlived its deadline: {took:?}"
+    );
+    let session = std::fs::read_to_string(dir.path().join("session.json")).unwrap();
+    assert!(
+        session.contains(LATE_TAB),
+        "the healthy quit didn't save the tab"
     );
 }

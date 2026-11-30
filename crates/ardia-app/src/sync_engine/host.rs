@@ -90,18 +90,27 @@ impl SyncHost {
         job: impl FnOnce(&AppCoordinator) -> T + Send + 'static,
     ) -> Option<T> {
         let coordinator = self.main.as_ref()?.upgrade()?;
-        if coordinator.on_main_thread() {
-            return Some(super::pin_choices::from_sync(|| job(&coordinator)));
-        }
         if self.quitting() || coordinator.is_shutting_down() {
             return None;
         }
+        if coordinator.on_main_thread() {
+            return Some(super::pin_choices::from_sync(|| job(&coordinator)));
+        }
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let given_up = Arc::new(AtomicBool::new(false));
+        let skip = given_up.clone();
         coordinator.post(move |coordinator| {
+            if skip.load(Ordering::Acquire) || coordinator.is_shutting_down() {
+                return;
+            }
             let _ = sender.send(super::pin_choices::from_sync(|| job(coordinator)));
         });
         drop(coordinator);
-        self.answer_unless_quitting(&receiver, timeout)
+        let answer = self.answer_unless_quitting(&receiver, timeout);
+        if answer.is_none() {
+            given_up.store(true, Ordering::Release);
+        }
+        answer
     }
 
     fn answer_unless_quitting<T>(
@@ -175,19 +184,27 @@ impl SyncHost {
         let Some(coordinator) = self.main.as_ref().and_then(Weak::upgrade) else {
             return started_by_sync(|| self.store.dispatch(action));
         };
-        if coordinator.on_main_thread() {
-            return started_by_sync(|| coordinator.dispatch_action(action));
-        }
         if self.quitting() || coordinator.is_shutting_down() {
             return Err(ActionError::Invalid("the app is quitting"));
         }
+        if coordinator.on_main_thread() {
+            return started_by_sync(|| coordinator.dispatch_action(action));
+        }
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let given_up = Arc::new(AtomicBool::new(false));
+        let skip = given_up.clone();
         coordinator.post(move |coordinator| {
+            if skip.load(Ordering::Acquire) || coordinator.is_shutting_down() {
+                return;
+            }
             let _ = sender.send(started_by_sync(|| coordinator.dispatch_action(action)));
         });
         drop(coordinator);
-        self.answer_unless_quitting(&receiver, MAIN_TIMEOUT)
-            .unwrap_or(Err(ActionError::Invalid("the app didn't answer")))
+        let answer = self.answer_unless_quitting(&receiver, MAIN_TIMEOUT);
+        if answer.is_none() {
+            given_up.store(true, Ordering::Release);
+        }
+        answer.unwrap_or(Err(ActionError::Invalid("the app didn't answer")))
     }
 
     pub fn update_state<T>(
@@ -252,7 +269,7 @@ impl SyncHost {
         if !started {
             return None;
         }
-        receiver.recv_timeout(timeout).ok().flatten()
+        self.answer_unless_quitting(&receiver, timeout).flatten()
     }
 
     pub fn engine_call_secret(
@@ -281,7 +298,7 @@ impl SyncHost {
         if !started {
             return None;
         }
-        receiver.recv_timeout(timeout).ok().flatten()
+        self.answer_unless_quitting(&receiver, timeout).flatten()
     }
 }
 

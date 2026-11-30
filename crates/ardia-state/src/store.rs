@@ -320,6 +320,11 @@ impl BrowserStore {
         let stamp = self.stamp_now();
         let outcome = {
             let mut state = self.shared.state.write();
+            if !self.admits() {
+                return Err(ActionError::Invalid(
+                    "the session is closed: the app is quitting",
+                ));
+            }
             if !commits(&state) {
                 return Ok(None);
             }
@@ -348,6 +353,9 @@ impl BrowserStore {
         let stamp = self.stamp_now();
         {
             let mut current = self.shared.state.write();
+            if !self.admits() {
+                return;
+            }
             let next = state.settled_after(&current, now_ms(), &self.shared.ids);
             self.install(&mut current, next, stamp);
         }
@@ -362,7 +370,7 @@ impl BrowserStore {
         let stamp = self.stamp_now();
         {
             let mut current = self.shared.state.write();
-            if !Arc::ptr_eq(&current, base) {
+            if !Arc::ptr_eq(&current, base) || !self.admits() {
                 return Err(Mismatch);
             }
             let next = state.settled_after(base, now_ms(), &self.shared.ids);
@@ -376,6 +384,9 @@ impl BrowserStore {
         let stamp = self.stamp_now();
         {
             let mut current = self.shared.state.write();
+            if !self.admits() {
+                return;
+            }
             self.install(&mut current, state, stamp);
         }
         self.deliver();
@@ -421,6 +432,10 @@ impl BrowserStore {
             SAVE_DELAY
         };
         self.mark_dirty(dirty, delay);
+    }
+
+    fn admits(&self) -> bool {
+        !self.shared.persists || !self.shared.queue.lock().closed
     }
 
     fn mark_dirty(&self, dirty: Dirty, delay: Duration) {
@@ -537,8 +552,15 @@ impl BrowserStore {
     }
 
     pub fn shutdown_by(&self, deadline: Instant) -> bool {
+        let saved = self.save_and_close_by(deadline);
+        self.close_files_by(deadline) && saved
+    }
+
+    pub fn save_and_close_by(&self, deadline: Instant) -> bool {
+        let state = self.shared.state.write();
         let mut queue = self.shared.queue.lock();
         queue.closed = true;
+        drop(state);
         if self.persister.is_none() {
             return true;
         }
@@ -556,11 +578,14 @@ impl BrowserStore {
         }
         let saved = queue.stopped && !queue.dirty.any() && !queue.saving;
         drop(queue);
-        let fenced =
-            self.shared.fence.as_ref().is_none_or(|fence| {
-                fence.close(deadline.saturating_duration_since(Instant::now()))
-            });
-        saved && fenced && self.shared.last_error.lock().is_none()
+        saved && self.shared.last_error.lock().is_none()
+    }
+
+    pub fn close_files_by(&self, deadline: Instant) -> bool {
+        self.shared
+            .fence
+            .as_ref()
+            .is_none_or(|fence| fence.close(deadline.saturating_duration_since(Instant::now())))
     }
 
     pub fn is_shut_down(&self) -> bool {

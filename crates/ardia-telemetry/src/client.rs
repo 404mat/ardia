@@ -1,7 +1,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -228,7 +228,7 @@ enum Msg {
     State(SyncSender<DevState>),
     LocalReading(SyncSender<(LocalReading, u64)>),
     ClearLocal(SyncSender<()>),
-    Shutdown(SyncSender<()>),
+    Shutdown(SyncSender<bool>),
 }
 
 pub struct Client {
@@ -247,6 +247,7 @@ pub struct Client {
     continuing: bool,
     dropped_while_off: AtomicU64,
     dropped_full: AtomicU64,
+    ending: AtomicBool,
     requests: AtomicU64,
     dry_runs: AtomicU64,
     post_stats: Mutex<Option<PostStats>>,
@@ -330,6 +331,7 @@ fn build(config: Config) -> (Arc<Client>, Receiver<Msg>) {
         continuing: config.continuing,
         dropped_while_off: AtomicU64::new(0),
         dropped_full: AtomicU64::new(0),
+        ending: AtomicBool::new(false),
         requests: AtomicU64::new(0),
         dry_runs: AtomicU64::new(0),
         post_stats: Mutex::new(None),
@@ -407,7 +409,7 @@ impl Client {
                 )
             };
             *published = revision;
-            if !self.deliver(Msg::SaveChoice) {
+            if !self.deliver(Msg::SaveChoice) && !self.ending.load(Ordering::Acquire) {
                 self.write_saved();
             }
             self.scope
@@ -796,7 +798,7 @@ impl Client {
         let changed = self
             .scope
             .with(|scope| consent::publish_period_in(scope, sharing, epoch.as_deref()));
-        if !self.deliver(Msg::SaveChoice) {
+        if !self.deliver(Msg::SaveChoice) && !self.ending.load(Ordering::Acquire) {
             self.write_saved();
         }
         if changed {
@@ -1171,7 +1173,11 @@ impl Client {
         self.enqueue_by(Msg::Shutdown(ack), deadline)
             && done
                 .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                .is_ok()
+                .unwrap_or(false)
+    }
+
+    pub fn begin_ending(&self) {
+        self.ending.store(true, Ordering::Release);
     }
 
     pub fn persist_by(&self, deadline: std::time::Instant) -> bool {
@@ -1566,10 +1572,10 @@ impl Worker {
                 let _ = ack.send(());
             }
             Msg::Shutdown(ack) => {
-                self.persist();
-                self.client.write_saved();
+                let persisted = self.persist();
+                let saved = self.client.write_saved();
                 self.local.flush();
-                let _ = ack.send(());
+                let _ = ack.send(persisted && saved);
                 return false;
             }
         }

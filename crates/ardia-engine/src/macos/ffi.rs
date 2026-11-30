@@ -87,6 +87,9 @@ unsafe extern "C" {
     pub fn ardia_bridge_set_will_shut_down(
         will_shut_down: Option<unsafe extern "C" fn(session_ending: bool)>,
     );
+    pub fn ardia_bridge_set_shutdown_will_begin(
+        shutdown_will_begin: Option<unsafe extern "C" fn(session_ending: bool)>,
+    );
     pub fn ardia_bridge_release_confirms(close_anyway: bool, released: *mut u64) -> Status;
     pub fn ardia_bridge_run(argc: i32, argv: *const *const c_char, exit_code: *mut i32) -> Status;
     pub fn ardia_bridge_engine_call(json: *const c_char, out_json: *mut *mut c_char) -> Status;
