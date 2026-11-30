@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use ardia_state::TabId;
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
@@ -26,13 +24,17 @@ fn peeking_sidebar(cx: &mut TestAppContext) -> (Browser, Vec<TabId>) {
         .handle
         .update(cx, |view, window, cx| {
             view.handle(Msg::EdgeHover(true), window, cx);
+            view.handle(Msg::EdgeHover(false), window, cx);
+            view.handle(Msg::EdgeHover(true), window, cx);
+            view.peek.snap(1.0);
         })
         .expect("open");
-    for _ in 0..30 {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        std::thread::sleep(Duration::from_millis(16));
-        browser.redraw(cx);
-    }
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    assert!(
+        browser.bounds(cx, "peek-sidebar").is_some(),
+        "the floating sidebar is out"
+    );
     (browser, tabs)
 }
 
