@@ -287,16 +287,16 @@ export function notePageHosted(id: string) {
   drawnPages.delete(id);
   if (!warmedPages.delete(id)) return;
   countUsage("tab_switches_warm");
-  const held = heldVisits.get(id);
+  const held = heldVisits.get(id) ?? [];
   heldVisits.delete(id);
   const tab = findTab(currentTabs(), id);
-  if (held && tab) recordVisit(id, tab, held.url, held.title, held.transition);
+  if (tab) for (const visit of held) recordVisit(id, tab, visit.url, visit.title, visit.transition);
 }
 
 const NEIGHBOUR_WARM_QUIET_MS = 800;
 const NEIGHBOUR_WARM_IDLE_CAP_MS = 2_000;
 const warmedPages = new Set<string>();
-const heldVisits = new Map<string, { url: string; title: string; transition: VisitTransition }>();
+const heldVisits = new Map<string, { url: string; title: string; transition: VisitTransition }[]>();
 let neighboursWarmedFor: string | null = null;
 let neighbourWarmPending: { id: string; stop: () => void } | null = null;
 
@@ -1200,7 +1200,7 @@ function pageVisited(id: string, url: string, reported: string, kind: VisitKind)
   const transition = transitions[kind];
   if (!transition || tab.isPrivate) return;
   if (warmedPages.has(id) && currentTabs().selectedId !== id) {
-    heldVisits.set(id, { url, title, transition });
+    heldVisits.set(id, [...(heldVisits.get(id) ?? []), { url, title, transition }]);
     return;
   }
   recordVisit(id, tab, url, title, transition);
