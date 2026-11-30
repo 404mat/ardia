@@ -230,6 +230,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["tab_neighbours_warmed", "tab_switches_warm"],
       },
       {
+        text: "In the same daily counts: how often grabbing a tab to swipe had to take a fresh picture of it because its last one was out of date. Counts only, never which tab or page, and never for private tabs",
+        fields: ["tab_swipe_grab_captures"],
+      },
+      {
         text: "In the same daily counts, on Android: how many glass buttons and bars found nothing under them to blur, so they drew a flat fill instead of glass. Counts only",
         fields: ["glass_unsourced"],
       },

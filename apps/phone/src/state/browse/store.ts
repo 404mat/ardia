@@ -1276,6 +1276,11 @@ function takeLeavingPicture(nextId: string | null) {
 export function captureCurrentCover() {
   const id = currentTabs().selectedId;
   if (!id || !coverIsCapturable(loading.get(id) === false, false)) return;
+  if (pictureIsCurrent(id)) {
+    labTrace(`PAGELAB snapshot ${id} kept at the grab: its picture is current`);
+    return;
+  }
+  if (pictureCountable(id)) countUsage("tab_swipe_grab_captures");
   void captureSnapshot(id);
 }
 

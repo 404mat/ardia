@@ -2,7 +2,7 @@ import { memo, useEffect, useState, type ReactNode } from "react";
 import { countRender } from "../../state/app/interactionPerf";
 import { Dimensions, Image, Platform, StyleSheet, useWindowDimensions, View, type LayoutChangeEvent } from "react-native";
 import Animated, { runOnJS, useAnimatedProps, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
-import { PAGE_COVER, pageAtRest, pageCoverNeeded } from "../../lib/pageCover";
+import { PAGE_COVER, pageCoverNeeded } from "../../lib/pageCover";
 import { usePageTone } from "../../state/browse/hooks";
 import { arrivalCovers, documentWasDrawn, takeCutCardWidth, listenForPageDrawn, useBrowse } from "../../state/browse/store";
 import { holdTone, pageNavigation, releaseTone, usePages } from "../../state/pages/store";
@@ -56,7 +56,6 @@ export const PageCover = memo(function PageCover({ tab }: { tab: BrowserTab }) {
   const [frozen] = useState(() => launchArguments().loadFreeze !== null);
   const [picture] = useState(() => findTab(currentTabs(), tab.id)?.snapshotFileName ?? tab.snapshotFileName);
   const [needed] = useState(() => frozen || (!destinationCovers(tab.id) && pageCoverNeeded(pageNavigation(tab.id), Boolean(picture) && (WAITS_FOR_PAINT || !arrivalCovers(tab.id)))));
-  const [atRest] = useState(() => pageAtRest(pageNavigation(tab.id)));
   const [cutsOnDraw] = useState(() => !WAITS_FOR_PAINT && tabSwitchCuts() && pageReportsDrawn());
   const waitsForPaint = WAITS_FOR_PAINT || cutsOnDraw;
   const [face] = useState(() => coverFace(tab, frozen ? null : picture, openingCardOf(tab.id), cutsOnDraw));
@@ -118,8 +117,7 @@ export const PageCover = memo(function PageCover({ tab }: { tab: BrowserTab }) {
       const page = pageNavigation(tab.id);
       if (!page?.isLive) return;
       if (waitsForPaint && shownAlone && documentWasDrawn(tab.id) && !(cutsOnDraw && page.isLoading)) {
-        if (cutsOnDraw || (atRest && !sawLoading)) cut();
-        else fade();
+        cut();
         return;
       }
       if (page.isLoading) {
