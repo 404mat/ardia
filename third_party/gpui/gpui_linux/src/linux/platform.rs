@@ -1,8 +1,8 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     env,
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::Arc,
 };
 #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -32,8 +32,8 @@ use gpui_util::{ResultExt as _, new_std_command};
 use xkbcommon::xkb::{self, Keycode, Keysym, State};
 
 use crate::linux::{
-    Backend, DisplayConnection, HeadlessConnection, LinuxDispatcher, PriorityQueueCalloopReceiver,
-    select_backend,
+    ATTACHED_NEEDS_X11, Backend, DisplayConnection, FdInterest, HeadlessConnection, HostLoop,
+    HostWatch, LinuxDispatcher, PriorityQueueCalloopReceiver, select_backend,
 };
 use gpui::{
     Action, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle,
@@ -115,6 +115,7 @@ pub(crate) struct LinuxCommon {
     /// X11 uses this to handle events that a runnable's requests read into xcb's queue, where
     /// they would not wake the event loop.
     pub(crate) after_runnable: Option<Rc<dyn Fn()>>,
+    pub(crate) host_driven: bool,
 }
 
 impl LinuxCommon {
@@ -159,6 +160,7 @@ impl LinuxCommon {
             #[cfg(any(feature = "wayland", feature = "x11"))]
             power_mode_listener: None,
             after_runnable: None,
+            host_driven: false,
         };
 
         (common, main_receiver, power_receiver)
@@ -307,6 +309,16 @@ pub(crate) struct LinuxPlatform {
     /// A requested switch waiting for the event loop to apply it.
     pending_mode: RefCell<Option<WindowingRequest>>,
     transition_waiter: RefCell<Option<oneshot::Sender<anyhow::Result<()>>>>,
+    attached: Option<AttachedLoop>,
+}
+
+struct AttachedLoop {
+    host: Rc<dyn HostLoop>,
+    this: Weak<LinuxPlatform>,
+    event_loop: RefCell<Option<EventLoop<'static, ()>>>,
+    watch: Cell<Option<HostWatch>>,
+    launched: Cell<bool>,
+    retry_posted: Cell<bool>,
 }
 
 /// What a Wayland connection made at startup may use from this process's environment.
@@ -348,7 +360,123 @@ impl LinuxPlatform {
             startup_environment: RefCell::new(Some(startup)),
             pending_mode: RefCell::new(None),
             transition_waiter: RefCell::new(None),
+            attached: None,
         }
+    }
+
+    pub(crate) fn new_attached(host: Rc<dyn HostLoop>) -> anyhow::Result<Rc<Self>> {
+        if !cfg!(feature = "x11") {
+            return Err(anyhow!(ATTACHED_NEEDS_X11));
+        }
+        let environment = GraphicalEnvironment::detect();
+        if select_backend(WindowingModes::X11, &environment).is_none() {
+            return Err(anyhow!(ATTACHED_NEEDS_X11));
+        }
+        let mut environment = environment;
+        environment.wayland_display = None;
+        Ok(Rc::new_cyclic(|this| {
+            let mut platform = Self::new(WindowingModes::X11 | WindowingModes::HEADLESS);
+            platform.common.borrow_mut().host_driven = true;
+            *platform.initial_windowing.borrow_mut() =
+                Some(WindowingRequest::Windowed(environment));
+            platform.attached = Some(AttachedLoop {
+                host,
+                this: this.clone(),
+                event_loop: RefCell::new(None),
+                watch: Cell::new(None),
+                launched: Cell::new(false),
+                retry_posted: Cell::new(false),
+            });
+            platform
+        }))
+    }
+
+    fn run_attached(&self, attached: &AttachedLoop, on_finish_launching: Box<dyn FnOnce()>) {
+        if attached.launched.replace(true) {
+            log::error!("an attached GPUI platform can only be launched once");
+            return;
+        }
+        let request = self.initial_windowing.borrow_mut().take();
+        let startup = self
+            .startup_environment
+            .borrow_mut()
+            .take()
+            .unwrap_or_default();
+        if let Some(WindowingRequest::Windowed(environment)) = request {
+            match select_backend(WindowingModes::X11, &environment)
+                .context(ATTACHED_NEEDS_X11)
+                .and_then(|backend| self.connect(backend, &environment, startup))
+            {
+                Ok(connection) => self.replace_connection(connection),
+                Err(error) => log::error!("attached GPUI platform starts headless: {error:#}"),
+            }
+        }
+        on_finish_launching();
+        let Some(event_loop) = self.event_loop.borrow_mut().take() else {
+            log::error!("the attached GPUI platform lost its event loop");
+            return;
+        };
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&event_loop);
+        *attached.event_loop.borrow_mut() = Some(event_loop);
+        let this = attached.this.clone();
+        let watch = attached.host.watch_fd(
+            fd,
+            FdInterest::READABLE,
+            Box::new(move || {
+                if let Some(platform) = this.upgrade() {
+                    platform.dispatch_attached();
+                }
+            }),
+        );
+        match watch {
+            Ok(watch) => attached.watch.set(Some(watch)),
+            Err(error) => {
+                log::error!("the host loop can't watch GPUI's event loop: {error:#}");
+                return;
+            }
+        }
+        self.dispatch_attached();
+    }
+
+    fn dispatch_attached(&self) {
+        let Some(attached) = self.attached.as_ref() else {
+            return;
+        };
+        attached.retry_posted.set(false);
+        let dispatched = match attached.event_loop.try_borrow_mut() {
+            Ok(mut event_loop) => match event_loop.as_mut() {
+                Some(event_loop) => {
+                    event_loop
+                        .dispatch(Some(std::time::Duration::ZERO), &mut ())
+                        .log_err();
+                    true
+                }
+                None => return,
+            },
+            Err(_) => false,
+        };
+        if dispatched {
+            self.apply_pending_mode();
+        } else if !attached.retry_posted.replace(true) {
+            let this = attached.this.clone();
+            attached.host.post_task(
+                std::time::Duration::ZERO,
+                Box::new(move || {
+                    if let Some(platform) = this.upgrade() {
+                        platform.dispatch_attached();
+                    }
+                }),
+            );
+        }
+    }
+
+    fn quit_attached(common: &Rc<RefCell<LinuxCommon>>, host: &Rc<dyn HostLoop>) {
+        let quit = common.borrow_mut().callbacks.quit.take();
+        if let Some(mut quit) = quit {
+            quit();
+            common.borrow_mut().callbacks.quit.get_or_insert(quit);
+        }
+        host.request_quit();
     }
 
     /// Connects in the initial mode, before the app finishes launching.
@@ -559,6 +687,11 @@ impl LinuxPlatform {
 
 impl Drop for LinuxPlatform {
     fn drop(&mut self) {
+        if let Some(attached) = self.attached.as_ref()
+            && let Some(watch) = attached.watch.take()
+        {
+            attached.host.unwatch(watch);
+        }
         self.replace_connection(DisplayConnection::Headless(HeadlessConnection::new()));
         #[cfg(feature = "x11")]
         crate::linux::wait_for_clipboard_handovers();
@@ -663,6 +796,9 @@ impl Platform for LinuxPlatform {
     }
 
     fn run(&self, on_finish_launching: Box<dyn FnOnce()>) {
+        if let Some(attached) = self.attached.as_ref() {
+            return self.run_attached(attached, on_finish_launching);
+        }
         self.connect_initially();
         on_finish_launching();
 
@@ -684,6 +820,16 @@ impl Platform for LinuxPlatform {
     }
 
     fn quit(&self) {
+        if let Some(attached) = self.attached.as_ref() {
+            let common = self.common.clone();
+            let host = attached.host.clone();
+            self.common
+                .borrow()
+                .foreground_executor
+                .spawn(async move { Self::quit_attached(&common, &host) })
+                .detach();
+            return;
+        }
         self.with_common(|common| common.signal.stop());
     }
 

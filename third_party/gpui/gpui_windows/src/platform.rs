@@ -80,8 +80,21 @@ pub struct WindowsPlatform {
     system_notifications: RefCell<SystemNotificationState>,
 }
 
+type HostQuit = Rc<dyn Fn()>;
+
+thread_local! {
+    static ATTACHED_PLATFORM: RefCell<Weak<WindowsPlatformInner>> = const { RefCell::new(Weak::new()) };
+}
+
+pub fn pre_translate_message(msg: &MSG) -> bool {
+    let inner = ATTACHED_PLATFORM.with(|attached| attached.borrow().upgrade());
+    inner.is_some_and(|inner| inner.pre_translate(msg))
+}
+
 struct WindowsPlatformInner {
     state: WindowsPlatformState,
+    host_quit: RefCell<Option<HostQuit>>,
+    launched: Cell<bool>,
     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
     // The below members will never change throughout the entire lifecycle of the app.
     validation_number: usize,
@@ -184,6 +197,24 @@ impl Drop for PowerRequest {
 }
 
 impl WindowsPlatform {
+    pub fn new_attached(request_host_quit: impl Fn() + 'static) -> Result<Self> {
+        let already_attached =
+            ATTACHED_PLATFORM.with(|attached| attached.borrow().upgrade().is_some());
+        if already_attached {
+            return Err(anyhow!(
+                "this thread already runs an attached GPUI platform"
+            ));
+        }
+        let platform = Self::new(false)?;
+        *platform.inner.host_quit.borrow_mut() = Some(Rc::new(request_host_quit));
+        ATTACHED_PLATFORM.with(|attached| *attached.borrow_mut() = Rc::downgrade(&platform.inner));
+        Ok(platform)
+    }
+
+    fn is_attached(&self) -> bool {
+        self.inner.is_attached()
+    }
+
     pub fn new(headless: bool) -> Result<Self> {
         unsafe {
             OleInitialize(None).context("unable to initialize Windows OLE")?;
@@ -587,10 +618,17 @@ impl Platform for WindowsPlatform {
     }
 
     fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>) {
+        if self.inner.launched.replace(true) {
+            log::error!("a GPUI platform can only be launched once");
+            return;
+        }
         if !self.headless {
             self.connect_initially();
         }
         on_finish_launching();
+        if self.is_attached() {
+            return;
+        }
 
         let mut msg = MSG::default();
         unsafe {
@@ -611,6 +649,13 @@ impl Platform for WindowsPlatform {
     }
 
     fn quit(&self) {
+        if self.is_attached() {
+            let inner = self.inner.clone();
+            self.foreground_executor()
+                .spawn(async move { inner.quit_attached() })
+                .detach();
+            return;
+        }
         self.foreground_executor()
             .spawn(async { unsafe { PostQuitMessage(0) } })
             .detach();
@@ -681,6 +726,7 @@ impl Platform for WindowsPlatform {
             log::error!("failed to restart: PowerShell is unavailable");
             return;
         };
+        let inner = self.inner.clone();
         self.foreground_executor
             .spawn(async move {
                 let mut command = new_std_command(powershell);
@@ -698,6 +744,7 @@ impl Platform for WindowsPlatform {
                 let restart_process = command.spawn();
 
                 match restart_process {
+                    Ok(_) if inner.is_attached() => inner.quit_attached(),
                     Ok(_) => unsafe { PostQuitMessage(0) },
                     Err(e) => log::error!("failed to spawn restart script: {:?}", e),
                 }
@@ -1178,6 +1225,8 @@ impl WindowsPlatformInner {
         let state = WindowsPlatformState::new(context.directx_devices.take());
         Ok(Rc::new(Self {
             state,
+            host_quit: RefCell::new(None),
+            launched: Cell::new(false),
             raw_window_handles: context.raw_window_handles.clone(),
             dispatcher: context
                 .dispatcher
@@ -1199,6 +1248,38 @@ impl WindowsPlatformInner {
             .iter()
             .find(|window| window.as_raw() == hwnd)
             .and_then(|window| window_from_hwnd(window.as_raw()))
+    }
+
+    fn is_attached(&self) -> bool {
+        self.host_quit.borrow().is_some()
+    }
+
+    fn quit_attached(&self) {
+        self.with_callback(
+            |callbacks| &callbacks.quit,
+            |callback| {
+                callback();
+            },
+        );
+        let host_quit = self.host_quit.borrow().clone();
+        if let Some(host_quit) = host_quit {
+            host_quit();
+        }
+    }
+
+    fn pre_translate(&self, msg: &MSG) -> bool {
+        if self.translate_accelerator(msg) {
+            return true;
+        }
+        if msg.hwnd.is_invalid() {
+            return false;
+        }
+        let root = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
+        if root == msg.hwnd {
+            return false;
+        }
+        self.window_from_hwnd(root)
+            .is_some_and(|window| window.route_native_view_message(msg))
     }
 
     fn translate_accelerator(&self, msg: &MSG) -> bool {
@@ -1293,6 +1374,10 @@ impl WindowsPlatformInner {
     }
 
     fn handle_end_session(&self) -> Option<isize> {
+        if self.is_attached() {
+            self.quit_attached();
+            return Some(0);
+        }
         let mut shutdown_completed = false;
         self.with_callback(
             |callbacks| &callbacks.quit,
@@ -1334,6 +1419,10 @@ impl WindowsPlatformInner {
             'timeout_loop: loop {
                 if start.elapsed().as_millis() >= MAIN_TASK_TIMEOUT {
                     log::debug!("foreground task timeout reached");
+                    if self.is_attached() {
+                        self.repost_foreground_tasks();
+                        break 'tasks;
+                    }
                     // we spent our budget on gpui tasks, we likely have a lot of work queued so drain system events first to stay responsive
                     // then quit out of foreground work to allow us to process other gpui events first before returning back to foreground task work
                     // if we don't we might not for example process window quit events
@@ -1356,16 +1445,7 @@ impl WindowsPlatformInner {
                         process_message(&msg);
                     }
                     // Allow the main loop to process other gpui events before going back into `run_foreground_task`
-                    unsafe {
-                        if let Err(_) = PostMessageW(
-                            Some(self.dispatcher.platform_window_handle.as_raw()),
-                            WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,
-                            WPARAM(self.validation_number),
-                            LPARAM(0),
-                        ) {
-                            self.dispatcher.wake_posted.store(false, Ordering::Release);
-                        };
-                    }
+                    self.repost_foreground_tasks();
                     break 'tasks;
                 }
                 let mut main_receiver = self.main_receiver.clone();
@@ -1390,6 +1470,21 @@ impl WindowsPlatformInner {
         }
 
         Some(0)
+    }
+
+    fn repost_foreground_tasks(&self) {
+        unsafe {
+            if PostMessageW(
+                Some(self.dispatcher.platform_window_handle.as_raw()),
+                WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,
+                WPARAM(self.validation_number),
+                LPARAM(0),
+            )
+            .is_err()
+            {
+                self.dispatcher.wake_posted.store(false, Ordering::Release);
+            }
+        }
     }
 
     fn handle_dock_action_event(&self, action_idx: usize) -> Option<isize> {
