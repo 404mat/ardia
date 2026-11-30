@@ -123,6 +123,7 @@ const flat = (n, acc) => { acc = acc || []; if (!n) return acc; if (n.u) acc.pus
 const r = { profiles: s.profileOrder.map((id) => s.profiles[id].name), tabs: [] };
 for (const t of Object.values(s.tabs)) if (t.url && !t.url.startsWith("https://ardia.dev/release-notes")) r.tabs.push(s.profiles[t.profileId].name + " " + t.url);
 r.tabs.sort();
+r.pins = Object.values(s.tabs).filter((t) => t.pin && t.url).map((t) => s.profiles[t.profileId].name + " " + t.url).sort();
 return safe(E.call("engine.info"), (i) => { r.dataDirectory = i && i.dataDirectory; }).then(() => seq(s.profileOrder, (id) => {
   const p = id === "default" ? "" : id, name = s.profiles[id].name, put = (k, v) => { r[name + " " + k] = v; };
   return orError(E.call("passwords.unlock", { profile: p })).then(() => orError(E.call("passwords.list", { profile: p })))
@@ -151,7 +152,7 @@ try {
   const w = await firstWindow();
   if (phase === "create") {
     const W = JSON.stringify(w);
-    await inApp(`const s = ac.store.getState(); s.newTab(${W}, { url: "${origin}/page2.html" }); ac.actions.switchToTab(s.newTab(${W}, { url: "${origin}/page1.html" })); return 1;`);
+    await inApp(`const s = ac.store.getState(); const pinned = s.newTab(${W}, { url: "${origin}/page2.html" }); s.pinTabs([pinned], true, false); ac.actions.switchToTab(s.newTab(${W}, { url: "${origin}/page1.html" })); return 1;`);
     report.setPersonal = await inPage("page1.html", `document.cookie = "p_persist=yes; max-age=31536000; path=/"; document.cookie = "p_session=yes; path=/"; localStorage.setItem("p_ls", "yes"); document.cookie`);
     await show("/page2/"); await sleep(1500);
     const work = await inApp(`const s = ac.store.getState(); const id = s.createProfile({ name: "Work", color: "blue" }); ac.actions.switchProfile(${W}, id); return id;`);
@@ -229,7 +230,7 @@ if (phase === "create") {
   fs.writeFileSync(out, JSON.stringify(report, null, 2));
   const r = report.read ?? {};
   const want = {
-    "profiles": '["Personal","Work"]', "Personal passwords": '["alice pw-personal-123"]', "Work passwords": '["bob pw-work-456"]',
+    "profiles": '["Personal","Work"]', "pins": `["Personal ${origin}/page2.html"]`, "Personal passwords": '["alice pw-personal-123"]', "Work passwords": '["bob pw-work-456"]',
     "Personal bookmarks": `["Carryover bookmark ${origin}/page2.html"]`, "Work bookmarks": `["Work bookmark ${origin}/work.html"]`,
     "Personal addresses": '["Ada Lovelace, London"]', "Personal notifications": '"allow"', "Personal zoom": '{"127.0.0.1":1.5}',
     "Personal extensions": '["ArdiaCore spike extension"]',

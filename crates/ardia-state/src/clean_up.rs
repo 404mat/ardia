@@ -1,34 +1,10 @@
-use std::collections::{HashMap, HashSet};
-
-use crate::groups::pinned_group_members;
 use crate::model::Millis;
 use crate::state::BrowserState;
-use crate::tabs::Tab;
-use crate::{ProfileId, TabId};
+use crate::{TabId, WindowId};
 
 pub const CLEAN_UP_AFTER_MS: Millis = 12 * 60 * 60 * 1000;
 pub const DAILY_CLEAN_UP_MINUTES: f64 = 24.0 * 60.0;
 pub const UPSELL_MIN: usize = 10;
-
-fn without_fragment(url: &str) -> &str {
-    url.split_once('#').map_or(url, |(page, _)| page)
-}
-
-fn protected_tabs(state: &BrowserState) -> HashSet<TabId> {
-    let showing: HashSet<&ProfileId> = state.windows.values().map(|w| &w.profile_id).collect();
-    let mut out = HashSet::new();
-    for w in state.windows.values() {
-        for (profile, id) in &w.active_tab_ids {
-            if *profile != w.profile_id && showing.contains(profile) {
-                continue;
-            }
-            if state.tab(id.as_str()).is_some_and(|t| t.window_id == w.id) {
-                out.insert(id.clone());
-            }
-        }
-    }
-    out
-}
 
 pub fn inactive_after_ms(state: &BrowserState) -> Millis {
     state
@@ -44,56 +20,7 @@ pub fn clean_up_candidates(
     inactive_for: Millis,
     now: Millis,
 ) -> Vec<TabId> {
-    let view: Vec<&Tab> = state
-        .view_tabs(window, None)
-        .into_iter()
-        .map(|t| t.as_ref())
-        .collect();
-    let active = state.active_tab(window).map(|t| t.id.clone());
-    let grouped: HashSet<&TabId> = state.groups.values().flat_map(|g| &g.tab_ids).collect();
-    let in_split: HashSet<TabId> = state.splits.values().flat_map(|s| s.tab_ids()).collect();
-    let kept = protected_tabs(state);
-    let pinned_members = pinned_group_members(&state.groups);
-    let keep = |t: &Tab| {
-        Some(&t.id) == active.as_ref()
-            || kept.contains(&t.id)
-            || t.pin.is_some()
-            || pinned_members.contains(&t.id)
-            || t.live.audible
-    };
-    let expires = |t: &Tab| !keep(t) && !grouped.contains(&t.id) && !in_split.contains(&t.id);
-    let mut out: HashSet<TabId> = HashSet::new();
-    let mut by_page: HashMap<&str, Vec<&Tab>> = HashMap::new();
-    for t in &view {
-        if !t.url.is_empty() {
-            by_page.entry(without_fragment(&t.url)).or_default().push(t);
-        }
-    }
-    for same in by_page.values() {
-        if same.len() < 2 {
-            continue;
-        }
-        let keeper = same
-            .iter()
-            .find(|t| t.pin.is_some())
-            .or_else(|| same.iter().find(|t| Some(&t.id) == active.as_ref()))
-            .or_else(|| same.iter().max_by_key(|t| t.last_active_at))
-            .map(|t| t.id.clone());
-        for t in same {
-            if Some(&t.id) != keeper.as_ref() && !keep(t) && !in_split.contains(&t.id) {
-                out.insert(t.id.clone());
-            }
-        }
-    }
-    for t in &view {
-        if expires(t) && now - t.last_active_at >= inactive_for {
-            out.insert(t.id.clone());
-        }
-    }
-    view.iter()
-        .filter(|t| out.contains(&t.id))
-        .map(|t| t.id.clone())
-        .collect()
+    crate::auto_clean_up::candidates(state, &WindowId::new(window), inactive_for, now, None)
 }
 
 pub fn clean_up_candidate_count(state: &BrowserState, window: &str, now: Millis) -> usize {
@@ -146,8 +73,14 @@ mod tests {
 
     #[test]
     fn fragments_do_not_make_pages_different() {
-        assert_eq!(without_fragment("https://a.test/x#y"), "https://a.test/x");
-        assert_eq!(without_fragment("https://a.test/x"), "https://a.test/x");
+        assert_eq!(
+            crate::auto_clean_up::without_fragment("https://a.test/x#y"),
+            "https://a.test/x"
+        );
+        assert_eq!(
+            crate::auto_clean_up::without_fragment("https://a.test/x"),
+            "https://a.test/x"
+        );
     }
 
     #[test]

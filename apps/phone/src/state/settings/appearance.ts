@@ -76,8 +76,10 @@ export function useChromeStyle(): ChromeStyle {
   const design = useAppearanceDesign((s) => s.design);
   const choice = usePreferences((p) => p.interfaceStyle);
   const reduceTransparency = useReduceTransparency();
-  return chromeStyle(design, choice, useMacLook(), reduceTransparency);
+  return chromeStyle(design, choice, reduceTransparency);
 }
+
+export const useGlassClarity = () => usePreferences((p) => p.glassClarity);
 
 export function useAppearanceSummary(colorName: (choice: string) => string): string {
   const color = usePreferences((p) => p.colorChoice);

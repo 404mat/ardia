@@ -23,7 +23,6 @@ internal object GlassReadability {
     private const val GAMMA = 2.2
     private const val TONE_CEILING_MARGIN = 0.005
     private const val TONE_FLOOR_MARGIN = 0.02
-    private const val DARK_VEIL_GRAY = 0.12
     private const val LIGHT_VEIL_GRAY = 0.9
     private const val BOUND_MARGIN = 0.001
 
@@ -148,9 +147,10 @@ internal object GlassReadability {
 
     fun veil(fill: Int, dark: Boolean): Int {
         if (veilFits(fill, dark)) return fill
+        if (dark) return dimmedToFit(fill)
         var made = argb(255, redOf(fill), greenOf(fill), blueOf(fill))
         if (!veilFits(made, dark)) {
-            val gray = ((if (dark) DARK_VEIL_GRAY else LIGHT_VEIL_GRAY) * 255).roundToInt()
+            val gray = (LIGHT_VEIL_GRAY * 255).roundToInt()
             made = argb(255, gray, gray, gray)
         }
         var low = alphaOf(fill)
@@ -161,6 +161,41 @@ internal object GlassReadability {
         }
         return (made and 0x00FFFFFF) or (high shl 24)
     }
+
+    private fun dimmedToFit(fill: Int): Int {
+        var low = 0
+        var high = 255
+        while (high - low > 1) {
+            val middle = (low + high) / 2
+            if (veilFits(over(middle shl 24, fill), true)) high = middle else low = middle
+        }
+        return over(high shl 24, fill)
+    }
+
+    fun dimmed(colour: Int, dim: Float): Int {
+        val shade = ((1f - dim.coerceIn(0f, 1f)) * 255).roundToInt()
+        return if (shade <= 0) colour else over(shade shl 24, colour)
+    }
+
+    fun liftShare(backdrop: Int, dark: Boolean, upper: Float): Double {
+        if (!dark || alphaOf(backdrop) == 0) return 1.0
+        val light = luminanceOf(backdrop)
+        return if (light > upper) upper / light else 1.0
+    }
+
+    fun lifted(tint: Int, backdrop: Int, dark: Boolean, upper: Float): Int {
+        val share = liftShare(backdrop, dark, upper)
+        if (share >= 1.0) return over(tint, backdrop)
+        val tintAlpha = alphaOf(tint) / 255.0
+        val underAlpha = alphaOf(backdrop) / 255.0
+        val alpha = tintAlpha + underAlpha * (1 - tintAlpha)
+        if (alpha <= 0.0) return 0
+        fun mix(tintChannel: Int, underChannel: Int) = ((tintChannel * tintAlpha * share + underChannel * underAlpha * (1 - tintAlpha)) / alpha).roundToInt()
+        return argb((alpha * 255).roundToInt(), mix(redOf(tint), redOf(backdrop)), mix(greenOf(tint), greenOf(backdrop)), mix(blueOf(tint), blueOf(backdrop)))
+    }
+
+    fun plate(tint: Int, backdrop: Int, dark: Boolean, limit: Limit, dim: Float = 1f): Int =
+        dimmed(readable(lifted(tint, backdrop, dark, limit.ceiling), limit), dim)
 
     fun plateFill(fill: Int, dark: Boolean, limit: Limit): Int = if (alphaOf(fill) == 255) readable(fill, limit) else veil(fill, dark)
 
@@ -180,10 +215,17 @@ uniform shader plate;
 uniform half4 tint;
 uniform float upper;
 uniform float lower;
+uniform float lift;
+uniform float dim;
 
 half4 main(float2 p) {
     half4 colour = plate.eval(p);
-    colour = tint + colour * (1.0 - tint.a);
+    float share = 1.0;
+    if (lift > 0.5 && colour.a > 0.0) {
+        float under = dot(pow(clamp(float3(colour.rgb) / float(colour.a), 0.0, 1.0), float3(2.2)), float3(0.2126, 0.7152, 0.0722));
+        if (under > upper) share = upper / under;
+    }
+    colour = half4(tint.rgb * half(share), tint.a) + colour * (1.0 - tint.a);
     if (colour.a <= 0.0) return colour;
     float3 lin = pow(clamp(float3(colour.rgb) / float(colour.a), 0.0, 1.0), float3(2.2));
     float light = dot(lin, float3(0.2126, 0.7152, 0.0722));
@@ -192,7 +234,7 @@ half4 main(float2 p) {
     } else if (light < lower) {
         lin += (1.0 - lin) * ((lower - light) / max(1.0 - light, 0.0001));
     }
-    return half4(half3(pow(lin, float3(1.0 / 2.2))) * colour.a, colour.a);
+    return half4(half3(pow(lin, float3(1.0 / 2.2))) * colour.a * half(dim), colour.a);
 }
 """
 
@@ -228,7 +270,7 @@ internal class ToneEase(private val clock: () -> Long = android.os.SystemClock::
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 internal object ReadablePlate {
-    data class Key(val tint: Int, val upper: Float, val lower: Float)
+    data class Key(val tint: Int, val upper: Float, val lower: Float, val dark: Boolean = false, val dim: Float = 1f)
 
     fun shader(): RuntimeShader = RuntimeShader(GlassReadability.SHADER)
 
@@ -236,6 +278,8 @@ internal object ReadablePlate {
         shader.setFloatUniform("tint", GlassReadability.premultiplied(key.tint))
         shader.setFloatUniform("upper", key.upper)
         shader.setFloatUniform("lower", key.lower)
+        shader.setFloatUniform("lift", if (key.dark) 1f else 0f)
+        shader.setFloatUniform("dim", key.dim)
         return RenderEffect.createRuntimeShaderEffect(shader, "plate")
     }
 }

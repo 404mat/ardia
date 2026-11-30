@@ -4,7 +4,7 @@ import { isLabBuild, labLog, lookActivity, lookTotals } from "../../platform/lab
 
 export type UiFrameRecorder = { start: () => void; stop: () => number[] };
 
-export const INTERACTION_WINDOW_MS = { deckScroll: 1200, deckOpen: 900, cardOpen: 900, trayOpen: 800, deckPull: 4000, deckPullLanding: 900 } as const;
+export const INTERACTION_WINDOW_MS = { deckScroll: 1200, deckOpen: 900, cardOpen: 900, trayOpen: 800, launch: 1500, sheetDrag: 1200, deckPull: 4000, deckPullLanding: 900, tabSwitch: 900 } as const;
 
 type Session = { name: string; windowMs: number; startedAt: number; lookAtStart: LookTotals | null; js: number[]; lastFrame: number | null; renders: Map<string, number>; frame: number | null; timer: ReturnType<typeof setTimeout> | null };
 

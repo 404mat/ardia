@@ -559,6 +559,7 @@ fn tile(
             }
             hover_card::dismiss(&pick_key, window, cx);
             crate::press_telemetry::note_press_started(
+                pick_id.as_str(),
                 event.click_count < 2 && !event.modifiers.modified() && !active,
                 window.is_window_active(),
             );
