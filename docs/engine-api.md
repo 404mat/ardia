@@ -148,7 +148,9 @@ Every struct starts with `uint32_t size`; a reader reads only the fields its `si
   posts `{"error":"wrong thread"}` to the UI thread as the reply, so even that reply never runs on the wrong thread.
   The Rust side refuses with `EngineError::WrongThread` before calling.
 - **Exactly one reply.** Every `hostCall` and `engineCall` with a non-`NULL` `reply` gets exactly one reply, on the UI
-  thread, unless `ArdiaAppStop` returns first; then it gets none. The reply may come synchronously, inside the call
+  thread, unless the app's life ends first: the stopping flag is set, or `ArdiaAppStart` returns nonzero. Then it gets
+  none. The one exception is a reply given inline, inside a call the app makes from `ArdiaAppStop` (see
+  [Engine-owned completions](#threading-and-reentrancy)). The reply may come synchronously, inside the call
   (most Windows verbs do), or later. The JSON pointer is valid only during the reply call.
 - **Inline or later.** What decides it is whether the app reads the answer inside the call. A call the app reads
   inline (`DesktopEngine::sync`) must reply before `hostCall` returns; a call it hands a callback (`create`, `fire`)
@@ -193,8 +195,9 @@ Every struct starts with `uint32_t size`; a reader reads only the fields its `si
      waiting, however long the user takes.
    - When it answers no or there is no handler, nothing is going to decide. The engine **cancels** the quit, as
      the Mac does, and emits `menuCommand terminateUnanswered`. A held quit never times out into quitting.
-2. **The quit is committed.** This happens on `app.quit`, `answerTerminate {quit: true}`, the unanswered limit, or a
-   quit nobody holds. The engine emits `willShutDown`. The app saves what it needs now, while every call still
+2. **The quit is committed.** This happens on `app.quit`, on `answerTerminate {quit: true}`, or on a quit the app
+   didn't ask to be consulted about (`askBeforeTerminating` off). A quit under consultation never commits on its own:
+   left unanswered, step 1 cancels it. The engine emits `willShutDown`. The app saves what it needs now, while every call still
    answers.
 3. **Stopping.** Under one process-lifetime lock (a static the engine never destroys), the engine sets its stopping
    flag. `postTask` takes the same lock to check the flag and post, so a task is either posted before the flag or
