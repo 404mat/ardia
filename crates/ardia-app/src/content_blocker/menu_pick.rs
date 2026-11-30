@@ -234,6 +234,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn hide_element_menu_picked(&self) {
+        let press = fresh_right_press(Instant::now());
         let profiles: Vec<ardia_engine::EngineProfileId> =
             self.bridge.lock().blocker.loaded.keys().copied().collect();
         for profile in profiles {
@@ -256,13 +257,13 @@ impl AppCoordinator {
                     return;
                 };
                 ardia_telemetry::counts::counting_under(consent, || {
-                    me.start_picker_for_frame_click(&click)
+                    me.start_picker_for_frame_click(&click, press)
                 });
             });
         }
     }
 
-    fn start_picker_for_frame_click(&self, click: &FrameClick) {
+    fn start_picker_for_frame_click(&self, click: &FrameClick, press: Option<RightPress>) {
         let Some(engine) = self.engine() else {
             return;
         };
@@ -278,9 +279,11 @@ impl AppCoordinator {
             return;
         };
         let now = Instant::now();
-        let noted = self.bridge.lock().blocker.menu_point.take();
+        let noted = self.bridge.lock().blocker.menu_point.take().filter(|menu| {
+            menu.tab == engine_tab && now.saturating_duration_since(menu.at) < MENU_POINT_LIFETIME
+        });
         let menu = noted.or_else(|| {
-            fresh_right_press(now).map(|press| MenuPoint {
+            press.map(|press| MenuPoint {
                 tab: engine_tab,
                 point: self.page_point_of(engine_tab, Some(press)),
                 at: press.at,
@@ -433,11 +436,14 @@ mod tests {
             at: Instant::now(),
         });
         let chrome_tab = mock.tab_info(engine_tab).expect("info").tab_id;
-        app.start_picker_for_frame_click(&FrameClick {
-            tab_id: chrome_tab,
-            page_url: "https://a.example/".into(),
-            frame_id: 0,
-        });
+        app.start_picker_for_frame_click(
+            &FrameClick {
+                tab_id: chrome_tab,
+                page_url: "https://a.example/".into(),
+                frame_id: 0,
+            },
+            None,
+        );
         app.pump();
         let started = asked
             .lock()
@@ -474,11 +480,14 @@ mod tests {
             Ok(None)
         });
         let chrome_tab = mock.tab_info(engine_tab).expect("info").tab_id;
-        app.start_picker_for_frame_click(&FrameClick {
-            tab_id: chrome_tab,
-            page_url: "https://elsewhere.example/".into(),
-            frame_id: 0,
-        });
+        app.start_picker_for_frame_click(
+            &FrameClick {
+                tab_id: chrome_tab,
+                page_url: "https://elsewhere.example/".into(),
+                frame_id: 0,
+            },
+            None,
+        );
         app.pump();
         assert_eq!(*asked.lock(), 0);
     }

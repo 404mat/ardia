@@ -285,9 +285,12 @@ impl AppCoordinator {
         let (tab, url) = match event {
             ardia_engine::EngineEvent::UrlChanged { tab, url } => (*tab, url),
             ardia_engine::EngineEvent::TabWillClose { tab } => {
-                if let Some(listed) = self.state_tab(*tab) {
-                    self.bridge.lock().link_peeks.remove(&listed);
-                }
+                let listed = self.state_tab(*tab);
+                let state = self.store.snapshot();
+                self.bridge.lock().link_peeks.retain(|peek, _| {
+                    Some(peek) != listed.as_ref()
+                        && state.tab(peek.as_str()).is_some_and(|t| t.live.peek)
+                });
                 return;
             }
             _ => return,
@@ -350,6 +353,9 @@ impl AppCoordinator {
     pub(crate) fn forget_link_notes(&self, tab: EngineTabId) {
         let mut bridge = self.bridge.lock();
         bridge.link_notes.remove(&tab);
+        for notes in bridge.link_notes.values_mut() {
+            notes.forget_blank(tab);
+        }
         bridge.link_clicks.remove(&tab);
         bridge.link_waits.remove(&tab);
     }
@@ -560,6 +566,22 @@ mod tests {
             Some("https://late.example/")
         );
         assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn a_closed_blank_tab_leaves_the_note_to_the_next_blank_tab() {
+        let then = Instant::now();
+        let mut notes = LinkNotes::default();
+        notes.opened_blank(tab(1), then);
+        notes.forget_blank(tab(1));
+        notes.opened_blank(tab(2), then + Duration::from_millis(10));
+        notes.note("https://x.example/", true, then + Duration::from_millis(20));
+        assert_eq!(
+            notes
+                .take_hidden(tab(2), then + Duration::from_millis(300))
+                .as_deref(),
+            Some("https://x.example/")
+        );
     }
 
     #[test]
