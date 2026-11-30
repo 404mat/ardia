@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use ardia_engine::{DownloadCommand, NativeViewHandle, PermissionResult};
+use ardia_state::new_tab_extensions::NewTabChoice;
 use ardia_state::{Action, BrowserStore, ProfileId, TabId, WindowId};
 use ardia_theme::IconTheme;
 use gpui::{AnyWindowHandle, App, ExternalWindowHandle, Image};
@@ -89,6 +90,23 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn extensions(&self, _window_id: &WindowId) -> ExtensionList {
         ExtensionList::default()
+    }
+
+    fn new_tab_home(&self, _window_id: &WindowId) -> NewTabChoice {
+        NewTabChoice::without_extensions(&self.store().snapshot().settings)
+    }
+
+    fn settle_new_tab_home(&self, _window_id: &WindowId, _tab_id: &TabId) {}
+
+    fn cancel_late_new_tab_home(&self, _tab_id: &TabId) {}
+
+    fn open_home_window(&self, profile: Option<ProfileId>) {
+        self.dispatch(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile,
+            url: NewTabChoice::without_extensions(&self.store().snapshot().settings).url,
+            frame: None,
+        });
     }
 
     fn set_extension_pinned(&self, _window_id: WindowId, _extension_id: String, _pinned: bool) {}

@@ -814,8 +814,8 @@ pub const ROWS: &[Row] = &[
         .says("Command Bar opens over the page when you press ⌘T, like Arc.")
         .keys("new tab page command bar cmd t"),
     row("tabs.newTabUrl", Tabs, "New tabs", "Custom address", Control::Custom(C::NewTabUrl))
-        .explains("A page to open instead of the New Tab page. Leave empty for the default.")
-        .keys("custom new tab new tab url home page homepage start page custom url cmd t new tab page address")
+        .explains("A page to open instead of the New Tab page: a web address or an extension's page. Leave empty for the default, or for the page a New Tab extension sets.")
+        .keys("custom new tab new tab url home page homepage start page custom url cmd t new tab page address extension chrome-extension speed dial")
         .when(When::NewTabPage, "Set New tab opens to New Tab page"),
     row("tabs.newTabPosition", Tabs, "New tabs", "Add new tabs", Control::Custom(C::NewTabPosition))
         .says("Where ⌘T puts the new tab.")

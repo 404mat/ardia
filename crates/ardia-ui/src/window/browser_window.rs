@@ -2124,10 +2124,11 @@ impl BrowserWindowView {
 
     fn new_tab_in_group(&mut self, group: GroupId, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.active_tab().map(|t| t.id.clone());
+        let home = self.host.new_tab_home(&self.window_id);
         self.host.dispatch(Action::NewTab {
             window: self.window_id.clone(),
             tab: NewTab {
-                url: ardia_state::new_tab_home::home_url(&self.state.settings),
+                url: home.url,
                 ..NewTab::default()
             },
         });
@@ -2141,8 +2142,11 @@ impl BrowserWindowView {
         if let Some(tab) = newest {
             self.host.dispatch(Action::AddToGroup {
                 group,
-                tabs: vec![tab],
+                tabs: vec![tab.clone()],
             });
+            if home.waits {
+                self.host.settle_new_tab_home(&self.window_id, &tab);
+            }
         }
         self.on_store(Topics::ALL, window, cx);
     }

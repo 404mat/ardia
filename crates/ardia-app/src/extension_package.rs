@@ -195,6 +195,12 @@ fn host_pattern(text: &str) -> bool {
     text == "<all_urls>" || text.contains("://")
 }
 
+pub fn new_tab_page(folder: &Path) -> Option<String> {
+    let manifest = load_object(&folder.join("manifest.json"))?;
+    messages(folder, &manifest).ok()?;
+    ardia_state::new_tab_extensions::manifest_new_tab_page(&Value::Object(manifest))
+}
+
 pub fn inspect_unpacked(folder: &Path) -> Value {
     let Some(manifest) = load_object(&folder.join("manifest.json")) else {
         return json!({ "error": MANIFEST_UNREADABLE });

@@ -376,6 +376,7 @@ impl AppCoordinator {
         let me = self.weak();
         let profile = profile.clone();
         let data_dir = self.config.data_dir.clone();
+        let profile_dir = dir.clone();
         self.spawn(async move {
             if let Some(health) = health
                 && let Ok(health) = health.await
@@ -394,9 +395,17 @@ impl AppCoordinator {
                 );
             }
             let listed = reply.await;
+            let new_tab = crate::new_tab_pages::read_new_tab_candidates(
+                listed.as_ref().ok().cloned(),
+                profile_dir,
+            )
+            .await;
             let Some(me) = me.upgrade() else {
                 return;
             };
+            if let Some(list) = new_tab {
+                me.new_tab_list_arrived(profile.clone(), list);
+            }
             let items = match listed {
                 Ok(value) => {
                     let all = parse_list(&value, false);

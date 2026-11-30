@@ -1015,6 +1015,10 @@ fn hold_opening(key: &TabId, id: Option<&str>) {
     }
 }
 
+pub fn typed_opening_waits(tab: &TabId) -> bool {
+    OPENINGS.with(|held| held.contains_key(tab))
+}
+
 fn opening_still_held(key: &TabId, id: &str) -> bool {
     OPENINGS.with(|held| {
         if held.get(key).map(String::as_str) == Some(id) {

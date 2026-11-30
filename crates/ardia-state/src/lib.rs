@@ -25,6 +25,7 @@ pub mod live;
 pub mod migration;
 pub mod model;
 pub mod mute;
+pub mod new_tab_extensions;
 pub mod new_tab_home;
 pub mod ntp_extras;
 pub mod omnibox;

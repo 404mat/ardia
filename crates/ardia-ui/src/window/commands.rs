@@ -122,12 +122,13 @@ impl BrowserWindowView {
             self.toggle_new_tab_bar(None, window, cx);
             return;
         }
-        if let Some(home) = ardia_state::new_tab_home::home_url(&self.state.settings) {
+        let home = self.host.new_tab_home(&self.window_id);
+        if let Some(url) = home.url {
             self.dispatch(
                 Action::NewTab {
                     window: self.window_id.clone(),
                     tab: NewTab {
-                        url: Some(home),
+                        url: Some(url),
                         ..NewTab::default()
                     },
                 },
@@ -136,6 +137,7 @@ impl BrowserWindowView {
             );
             return;
         }
+        let before = self.active_tab().map(|t| t.id.clone());
         self.dispatch(
             Action::NewTab {
                 window: self.window_id.clone(),
@@ -144,6 +146,18 @@ impl BrowserWindowView {
             window,
             cx,
         );
+        let opened = self
+            .host
+            .store()
+            .snapshot()
+            .active_tab(self.window_id.as_str())
+            .map(|t| t.id.clone());
+        if home.waits
+            && let Some(tab) = opened
+            && Some(&tab) != before.as_ref()
+        {
+            self.host.settle_new_tab_home(&self.window_id, &tab);
+        }
         self.open_panel(false, Some(String::new()), window, cx);
     }
 
@@ -153,14 +167,16 @@ impl BrowserWindowView {
             .window(self.window_id.as_str())
             .map(|w| w.profile_id.clone())
             .filter(|p| !p.is_incognito());
-        let url = (kind == WindowKind::Main)
-            .then(|| ardia_state::new_tab_home::home_url(&self.state.settings))
-            .flatten();
+        if kind == WindowKind::Main {
+            self.host.open_home_window(profile);
+            self.on_store(ardia_state::Topics::ALL, window, cx);
+            return;
+        }
         self.dispatch(
             Action::OpenWindow {
                 kind,
                 profile,
-                url,
+                url: None,
                 frame: None,
             },
             window,

@@ -125,6 +125,12 @@ impl BrowserWindowView {
     ) {
         let state = std::sync::Arc::clone(&self.state);
         let engine = state.default_search_engine();
+        if matches!(event, InputEvent::Changed { .. } | InputEvent::Tab)
+            && self.panel.is_hero()
+            && let Some(tab) = self.panel.hero_tab.clone()
+        {
+            self.host.cancel_late_new_tab_home(&tab);
+        }
         let outcome = match event {
             InputEvent::Changed { deleting } => {
                 self.panel.extensions =

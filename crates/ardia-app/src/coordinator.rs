@@ -237,6 +237,7 @@ pub struct Bridge {
     pub scrolled_down: HashSet<TabId>,
     pub back_to_new_tab: HashSet<TabId>,
     pub new_tab_shown: HashMap<TabId, (String, String, Option<String>)>,
+    pub new_tab_pages: crate::new_tab_pages::NewTabPages,
     pub import: Option<ImportProgress>,
     pub import_runs: u64,
     pub import_groups_made: usize,
@@ -3505,6 +3506,22 @@ impl UiHost for AppCoordinator {
 
     fn extensions(&self, window_id: &WindowId) -> ExtensionList {
         self.extension_list(window_id)
+    }
+
+    fn new_tab_home(&self, window_id: &WindowId) -> ardia_state::new_tab_extensions::NewTabChoice {
+        self.new_tab_page_choice(window_id)
+    }
+
+    fn settle_new_tab_home(&self, window_id: &WindowId, tab_id: &TabId) {
+        self.settle_new_tab_page(window_id, tab_id);
+    }
+
+    fn cancel_late_new_tab_home(&self, tab_id: &TabId) {
+        self.cancel_late_new_tab_page(tab_id);
+    }
+
+    fn open_home_window(&self, profile: Option<ProfileId>) {
+        self.open_home_window_now(profile);
     }
 
     fn set_extension_pinned(&self, window_id: WindowId, extension_id: String, pinned: bool) {

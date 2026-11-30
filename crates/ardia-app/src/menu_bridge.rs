@@ -333,14 +333,13 @@ impl AppCoordinator {
                 }
                 ran
             }
-            "newWindow" => act(Action::OpenWindow {
-                kind: WindowKind::Main,
-                profile: arg
-                    .map(ProfileId::new)
-                    .filter(|p| state.profile(p.as_str()).is_some()),
-                url: ardia_state::new_tab_home::home_url(&state.settings),
-                frame: None,
-            }),
+            "newWindow" => {
+                self.open_home_window_now(
+                    arg.map(ProfileId::new)
+                        .filter(|p| state.profile(p.as_str()).is_some()),
+                );
+                ran
+            }
             "newIncognitoWindow" => act(Action::OpenWindow {
                 kind: WindowKind::Incognito,
                 profile: None,
