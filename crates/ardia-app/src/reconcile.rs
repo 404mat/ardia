@@ -400,6 +400,7 @@ impl AppCoordinator {
         engine_tab: EngineTabId,
         engine: &Arc<dyn BrowserEngine>,
     ) {
+        self.note_shown_tab_closing(engine_tab);
         self.unbind_tab(tab);
         let confirmed = {
             let mut bridge = self.bridge.lock();

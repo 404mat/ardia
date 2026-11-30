@@ -149,13 +149,16 @@ fn chromiums_pick_after_a_close_leaves_ardias_own_pick_in_place() {
     h.pump();
     h.app
         .dispatch_action(Action::CloseTabs {
-            tabs: vec![c.clone()],
+            tabs: vec![c],
             last_closes_window: false,
         })
         .unwrap();
     h.pump();
     let picked = h.active(&window);
-    assert_ne!(picked, c);
+    assert_eq!(
+        picked, a,
+        "Ardia's After closing a tab pick stays, though Chromium picked the last tab"
+    );
     let engine_window = h.app.engine_window(&window).unwrap();
     assert_eq!(
         h.engine.active_tab(engine_window),

@@ -36,9 +36,25 @@ pub struct StripFollow {
     echoes: HashMap<WindowId, VecDeque<(EngineTabId, Instant)>>,
     switches: HashMap<WindowId, Switch>,
     inserted: VecDeque<(EngineTabId, Instant)>,
+    closing_shown: HashMap<WindowId, Instant>,
 }
 
 impl StripFollow {
+    pub fn shown_tab_closing(&mut self, window: &WindowId, now: Instant) {
+        self.closing_shown.insert(window.clone(), now);
+    }
+
+    pub fn closing_shown(&mut self, window: &WindowId, now: Instant) -> bool {
+        match self.closing_shown.get(window) {
+            Some(at) if now.saturating_duration_since(*at) <= ECHO_WINDOW => true,
+            Some(_) => {
+                self.closing_shown.remove(window);
+                false
+            }
+            None => false,
+        }
+    }
+
     pub fn inserted(&mut self, tab: EngineTabId, now: Instant) {
         self.inserted
             .retain(|(_, at)| now.saturating_duration_since(*at) <= ECHO_WINDOW);
@@ -79,6 +95,7 @@ impl StripFollow {
         if queue.is_empty() {
             self.echoes.remove(window);
         }
+        self.closing_shown.remove(window);
         true
     }
 
@@ -132,11 +149,15 @@ impl StripFollow {
     pub fn forget(&mut self, window: &WindowId) {
         self.echoes.remove(window);
         self.switches.remove(window);
+        self.closing_shown.remove(window);
     }
 
     #[cfg(test)]
     pub fn kept(&self) -> (usize, usize) {
-        (self.echoes.len(), self.switches.len())
+        (
+            self.echoes.len(),
+            self.switches.len() + self.closing_shown.len(),
+        )
     }
 }
 
@@ -191,6 +212,24 @@ mod tests {
             !f.is_echo(&w, tab(3), now),
             "a tab the app never asked for is Chromium's own"
         );
+        assert_eq!(f.kept(), (0, 0));
+    }
+
+    #[test]
+    fn closing_the_shown_tab_holds_chromiums_pick_until_the_apps_own_echo() {
+        let w = WindowId::new("w");
+        let now = Instant::now();
+        let mut f = StripFollow::default();
+        f.shown_tab_closing(&w, now);
+        f.sent(&w, tab(1), now);
+        assert!(
+            f.closing_shown(&w, now),
+            "Chromium's successor arrives first"
+        );
+        assert!(f.is_echo(&w, tab(1), now));
+        assert!(!f.closing_shown(&w, now), "Ardia's own pick landed");
+        f.shown_tab_closing(&w, now);
+        assert!(!f.closing_shown(&w, now + ECHO_WINDOW + Duration::from_millis(1)));
         assert_eq!(f.kept(), (0, 0));
     }
 

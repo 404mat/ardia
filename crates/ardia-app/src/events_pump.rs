@@ -1055,6 +1055,20 @@ impl AppCoordinator {
         self.mark_dirty();
     }
 
+    pub(crate) fn note_shown_tab_closing(&self, tab: EngineTabId) {
+        let now = std::time::Instant::now();
+        let mut bridge = self.bridge.lock();
+        let windows: Vec<WindowId> = bridge
+            .engine_active
+            .iter()
+            .filter(|(_, active)| **active == tab)
+            .map(|(window, _)| window.clone())
+            .collect();
+        for window in windows {
+            bridge.strip_follow.shown_tab_closing(&window, now);
+        }
+    }
+
     fn on_tab_activated(&self, engine_window: EngineWindowId, tab: EngineTabId) {
         let Some(window) = self.state_window(engine_window) else {
             return;
@@ -1070,7 +1084,8 @@ impl AppCoordinator {
             let Some(previous) = previous else {
                 return;
             };
-            let left_closed = bridge.closing_tabs.contains(&previous)
+            let left_closed = bridge.strip_follow.closing_shown(&window, now)
+                || bridge.closing_tabs.contains(&previous)
                 || bridge.tabs.by_right(&previous).is_none();
             let trigger = if inserted {
                 crate::strip_follow::Trigger::Insert
@@ -1537,6 +1552,7 @@ impl AppCoordinator {
     }
 
     fn on_tab_will_close(&self, tab: EngineTabId) {
+        self.note_shown_tab_closing(tab);
         self.forget_page_notes_of(tab);
         if self.is_popup_tab(tab) {
             self.popup_tab_gone(tab);
