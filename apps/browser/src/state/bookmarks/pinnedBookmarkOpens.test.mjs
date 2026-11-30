@@ -136,3 +136,25 @@ test("a gate that answers later opens the address it was asked about, even if th
     S().updateSettings({ searchEngine: "google" });
   }
 });
+
+test("a later answer for the bookmark doesn't override an address typed into its new tab while both wait on the gate", async () => {
+  const { w, tile } = onTopApp();
+  const answers = new Map();
+  setOpeningGate((url) => new Promise((resolve) => answers.set(url.replace(/\/$/, ""), resolve)));
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  try {
+    openBookmark(CLAUDE, w, openModeFor({}), consentToken());
+    const opened = activeTabId(S(), w);
+    assert.notEqual(opened, tile);
+    S().navigate(opened, "https://typed.com/");
+    assert.ok(answers.has("https://typed.com"), "the typed address waits on the gate too");
+    answers.get("https://claude.ai")(null);
+    await flush();
+    assert.equal(navigationOf(S().tabs[opened]), null, "the older bookmark answer doesn't load over the newer typed address");
+    answers.get("https://typed.com")(null);
+    await flush();
+    assert.equal(navigationOf(S().tabs[opened])?.url, "https://typed.com/");
+  } finally {
+    setOpeningGate(null);
+  }
+});

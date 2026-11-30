@@ -22,7 +22,7 @@ import type { ClosedTab, Tab, TabLive } from "../browser/types";
 import { activated, apply, closingTabs, removeTabs, withNewTab, type CloseOptions, type NewTabOptions } from "./tabs";
 import { splitOf } from "../splits/splits";
 import { hasPage, loadedPage, navigationOf, renavigated, wakeOf, withWake } from "./pageSession";
-import { cancelOpening, gateOpening, isGatedUrl, settleOpening } from "./openingGate";
+import { cancelOpening, gateOpening, isGatedUrl, openingSignal, settleOpening } from "./openingGate";
 import { drainLive, setLive, stageLive } from "./tabLive";
 import { steppedTabId } from "./switchOrder";
 
@@ -91,7 +91,7 @@ export const createTabsSlice: StateCreator<BrowserState, [], [], TabsSlice> = (s
       }
       const id = get().newTab(windowId, { ...options, url: undefined, gated: true });
       settleOpening(gated, null, (verdict) => {
-        if (!id || !get().tabs[id] || navigationOf(get().tabs[id])) return;
+        if (!id || !get().tabs[id] || navigationOf(get().tabs[id]) || openingSignal(`tab:${id}`)) return;
         if (verdict && "cancel" in verdict) return get().closeTab(id);
         get().navigate(id, verdict?.url ?? resolved, { userInitiated: !verdict, gated: true });
       });
