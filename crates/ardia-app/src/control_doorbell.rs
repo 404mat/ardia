@@ -1034,15 +1034,6 @@ impl AppCoordinator {
         self.control_gate().state.lock().live.remove(&connection);
     }
 
-    pub(crate) fn control_peer_left(&self, connection: u64) {
-        #[cfg(unix)]
-        if let Some(live) = self.control_gate().state.lock().live.get_mut(&connection) {
-            live.retire();
-        }
-        #[cfg(not(unix))]
-        let _ = connection;
-    }
-
     pub(crate) fn control_connection_live(&self, connection: u64) -> bool {
         #[cfg(unix)]
         {
@@ -1055,6 +1046,11 @@ impl AppCoordinator {
                 return false;
             };
             if live.retired {
+                return false;
+            }
+            if crate::ipc::socket::peer_hung_up(&live.stream) {
+                ardia_telemetry::counts::count("cli_socket_left_while_served");
+                live.retire();
                 return false;
             }
             let expired =

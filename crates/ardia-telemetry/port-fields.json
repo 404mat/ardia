@@ -211,7 +211,7 @@
  "port_only": {
   "usage_counts.cli_offscreen_tabs": "Tabs the ardia command moved off-screen with offscreen",
   "usage_counts.cli_offscreen_tabs_closed": "Off-screen tabs closed 5 s after the last DevTools connection of the ardia command ended",
-  "usage_counts.cli_socket_left_mid_request": "Requests from the ardia command or another program that Ardia stopped because the program closed its connection before Ardia answered",
+  "usage_counts.cli_socket_left_while_served": "Connections of the ardia command or another program that Ardia found closed by the program while it was still answering a request or sending events on them, so it stopped that work",
   "usage_counts.close_tab_key_kept_window": "Close Tab from its shortcut on the last tab, when the window stays open on the new tab bar",
   "usage_counts.close_tab_menu_kept_window": "Close Tab from the menu bar on the last tab, when the window stays open on the new tab bar",
   "usage_counts.download_trash_skipped_changed": "Move to Trash requests that left a download alone because its row or file changed after it was chosen",

@@ -65,10 +65,12 @@ UI update still happens.
 - **A request lives only while its connection and consent do.** Each request captures its connection and the consent generation when it starts (`SocketCall.serving`,
   `controlSocket.ts`). A connection counts as gone the moment its peer stops writing: at read EOF the native side tells
   JS at once (`onPeerFinished`, sent as the connection's close) while it goes on writing the replies already queued,
-  so a search or `apply` still running on it is abandoned then, not when the drain ends. The GPUI app checks every
-  100 ms while a request waits whether the peer has closed its end (`ipc.rs`, `peer_hung_up`), and abandons the request
-  then (`usage_counts.cli_socket_left_mid_request`); a client that only shuts down its writing side, as
-  `printf … | nc -U` does, is still answered. A client that leaves while a confirmation it caused is up takes that question away (by key, `dismissShownOnly`) and
+  so a search or `apply` still running on it is abandoned then, not when the drain ends. The GPUI app differs on
+  one point: it counts a connection as gone when the peer closes its end, not when it only stops writing, so a client
+  that shuts down its writing side and waits, as `printf … | nc -U` does, still gets its answer. It checks the socket
+  each time a request asks whether its connection is live, and every 100 ms while the request waits
+  (`ipc.rs`, `peer_hung_up`), and abandons the request at once when the peer has closed
+  (`usage_counts.cli_socket_left_while_served`). A client that leaves while a confirmation it caused is up takes that question away (by key, `dismissShownOnly`) and
   frees the window's close guard, as turning control off does. Ardia uses dismissal only where the platform's dialogs
   module says it can (`dismissesShownOnly: true`, native API 84 and later on macOS; Linux's bridge answers every
   method, so a callable is no proof), and the request lets go only once the dismissal succeeded: if it rejects, or
