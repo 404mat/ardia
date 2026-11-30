@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 
@@ -35,15 +35,32 @@ export function writeGpuiAccess(dataDir) {
   writeFileSync(join(dataDir, "air-traffic.json"), JSON.stringify({ rules: [rule], fallback: null, fallbackChosen: true }));
 }
 
+export const GPUI_PHASES = ["launch", "session", "idle", "memory", "switch", "newtab", "newwindow", "windows", "throttle", "churn", "sample", "prepare"];
+
+export function gpuiPhaseProblems(phases) {
+  const missing = [...phases].filter((p) => !GPUI_PHASES.includes(p));
+  return missing.length
+    ? [`the GPUI app can't run ${missing.join(", ")}: those phases still drive the React Native JS bench channel (GPUI runs ${GPUI_PHASES.join(", ")})`]
+    : [];
+}
+
+export const withGpuiControl = (session) => ({ ...session, settings: { ...(session.settings ?? {}), cliControl: true } });
+
+export function readyForGpui(dataDir) {
+  const file = join(dataDir, "session.json");
+  writeFileSync(file, JSON.stringify(withGpuiControl(JSON.parse(readFileSync(file, "utf8")))));
+  writeGpuiAccess(dataDir);
+}
+
 export function gpuiSeedSession(url, settings = {}) {
   const tab = { id: "t-seed", windowId: "w-bench", profileId: "default", url, title: "Bench seed", favicon: null, pinned: false, muted: false, zoom: 1,
     customTitle: null, customIcon: null, pinnedUrl: null, openerId: null, createdAt: 1, lastActiveAt: 1 };
-  return {
+  return withGpuiControl({
     version: 2,
     profiles: { default: { id: "default", name: "Personal", color: "plum", icon: null, createdAt: 0 } },
     profileOrder: ["default"],
     orphanedProfileData: [],
-    settings: { cliControl: true, searchSuggestions: false, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, ...settings },
+    settings: { searchSuggestions: false, warnBeforeClosingLastTab: false, warnBeforeClosingWindow: false, ...settings },
     windows: [{ id: "w-bench", profileId: "default", incognito: false, tabIds: [tab.id], activeTabIds: { default: tab.id }, sidebarOpen: true, frame: [80, 80, 1440, 900], createdAt: 1 }],
     windowOrder: ["w-bench"],
     focusedWindowId: "w-bench",
@@ -52,7 +69,7 @@ export function gpuiSeedSession(url, settings = {}) {
     splits: [],
     closedTabs: [],
     closedWindows: [],
-  };
+  });
 }
 
 export class GpuiControl {
@@ -147,6 +164,11 @@ export const gpuiOps = {
     const at = Date.now();
     await ctl.must("activate_tab", { tab: id });
     return at;
+  },
+  async activateWhere(ctl, wanted) {
+    const tab = (await gpuiOps.focusedWindow(ctl)).tabs.find((t) => wanted(t.url));
+    if (!tab) throw new Error("no tab in the focused window matches");
+    await ctl.must("activate_tab", { tab: tab.id });
   },
   async closeTabsWhere(ctl, keep) {
     const w = await gpuiOps.focusedWindow(ctl);

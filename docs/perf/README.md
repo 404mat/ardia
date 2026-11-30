@@ -159,6 +159,10 @@ the control stays `dist/<previous stable>/export/Ardia.app` however many nightli
      a link from another app opening in a new window. The socket's round trip counts against the GPUI app.
    - "with its content" is acmark's `AC_MARK_METAL`: the first `-[CAMetalLayer nextDrawable]` of each window and the
      Core Animation commit after it, as the React Native app's is its first React content and that commit.
+   - GPUI runs the phases `GPUI_PHASES` in `gpui-driver.mjs` lists (launch, session and its parts, windows,
+     throttle, churn, sample, prepare). native-bench refuses any other phase against it before it prepares or
+     launches anything, and every phase writes `results.json` as it ends, so a phase that fails later never
+     loses the earlier timings. `--seed big` gets the same GPUI setup as the one-tab template.
    - "launch → JS running" and the JS heap rows are n/a: the GPUI app runs no JavaScript. `gate-verdict.mjs` prints
      n/a for that row and doesn't judge it.
    - The idle windows close the socket (the React Native app pauses its channel); "after an idle minute: command
