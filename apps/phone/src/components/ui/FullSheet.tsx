@@ -73,8 +73,12 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
   const listTop = useSharedValue(0);
   const listPulls = useSharedValue(false);
   const framedFullScreen = useRef(fullScreen);
+  const resize = (next: number) => {
+    height.value = next;
+    if (presence.current.mounted === null) offset.value = next;
+  };
   useEffect(() => {
-    height.value = Math.max(1, window.height - top);
+    resize(Math.max(1, window.height - top));
   }, [window.height, top]);
 
   useEffect(() => {
@@ -196,7 +200,7 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
           testID="fullSheet"
           accessibilityViewIsModal
           onLayout={(event) => {
-            height.value = Math.max(1, event.nativeEvent.layout.height);
+            resize(Math.max(1, event.nativeEvent.layout.height));
           }}
           style={[
             styles.sheet,
