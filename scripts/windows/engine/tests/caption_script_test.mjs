@@ -43,6 +43,7 @@ function harness({ reject = () => false } = {}) {
       getBoundingClientRect() { return this.box; },
       checkVisibility() { return this.shown; },
       closest(query) { return query === "[inert]" && this.inert ? this : null; },
+      contains(other) { return other === this; },
       getAttribute: (name) => attributes.get(name) ?? null,
       hasAttribute: (name) => attributes.has(name),
       setAttribute: (name, value) => { attributeWrites++; attributes.set(name, value); mutate(); },
@@ -53,7 +54,7 @@ function harness({ reject = () => false } = {}) {
   const resized = [];
   const listeners = new Map();
   const sent = [];
-  let animating = false;
+  let animations = [];
   let hostListener = null;
   let calls = 0;
   const globals = {
@@ -71,7 +72,7 @@ function harness({ reject = () => false } = {}) {
       documentElement: {},
       querySelector: () => buttons[0] ?? null,
       querySelectorAll: () => buttons,
-      getAnimations: () => (animating ? [{ playState: "running" }] : []),
+      getAnimations: () => animations,
     },
     getComputedStyle: () => ({ visibility: "visible" }),
     addEventListener: (type, fn) => listeners.set(type, [...(listeners.get(type) ?? []), fn]),
@@ -87,7 +88,8 @@ function harness({ reject = () => false } = {}) {
     get buttons() { return buttons; },
     setButtons(next) { buttons = next; mutate(); },
     fire: (type) => (listeners.get(type) ?? []).forEach((fn) => fn({})),
-    animate(on) { animating = on; },
+    animate(targets) { animations = targets.map((target) => ({ playState: "running", effect: { target } })); },
+    get frames() { return frames.length; },
     hostEvent: (...args) => hostListener(...args),
     get attributeWrites() { return attributeWrites; },
   };
@@ -164,7 +166,7 @@ test("a button moved by a running transition is followed frame by frame, with no
   const h = harness();
   h.advance(10);
   const [button] = h.buttons;
-  h.animate(true);
+  h.animate([{ contains: (other) => other === button }]);
   h.fire("transitionrun");
   const xs = [];
   for (let step = 1; step <= 5; step++) {
@@ -173,11 +175,20 @@ test("a button moved by a running transition is followed frame by frame, with no
     xs.push(h.sent.at(-1).rect.x);
   }
   assert.deepEqual(xs, [1090, 1080, 1070, 1060, 1050]);
-  h.animate(false);
+  h.animate([]);
   h.advance(40);
   const settled = h.sent.length;
   h.advance(5000);
   assert.equal(h.sent.length, settled);
+});
+
+test("an endless animation elsewhere in the shell doesn't keep the script sampling", () => {
+  const h = harness();
+  h.advance(10);
+  h.animate([{ contains: () => false }]);
+  h.fire("animationstart");
+  h.advance(100);
+  assert.equal(h.frames, 0);
 });
 
 test("a refused report is sent again, and an older refusal can't undo a newer report", async () => {
@@ -200,7 +211,10 @@ test("a refused report is sent again, and an older refusal can't undo a newer re
   retried.mutate();
   retried.advance(1);
   await settle();
-  retried.advance(1);
+  const refused = retried.sent.length;
+  retried.advance(100);
+  assert.equal(retried.sent.length, refused, "a refusal isn't retried in a tight loop");
+  retried.advance(200);
   assert.deepEqual(retried.sent.slice(-2).map((s) => s.rect.x), [500, 500]);
 });
 
