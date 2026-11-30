@@ -167,6 +167,9 @@
   "usage_counts.window_drag_takeovers"
  ],
  "port_only": {
+  "usage_counts.sidebar_slide_frames": "Frames the main windows drew while the sidebar slid in or out (Auto-Hide Tabs, ⌘S), summed over each slide",
+  "usage_counts.sidebar_slide_late_frames": "Of the frames drawn while the sidebar slid in or out, how many reached the screen after the refresh they were drawn for",
+  "usage_counts.sidebar_slide_dropped_frames": "Refreshes the main windows skipped while the sidebar slid in or out, counted against the display's own refresh rate",
   "usage_counts.app_icon_alert_helper_refresh_failures": "Times LaunchServices refused to register the engine's notification helper again after its icon was written, so notifications may keep the old icon",
   "usage_counts.app_icon_alert_helper_write_failures": "Times writing the picked app icon onto the engine's notification helper bundle failed",
   "usage_counts.app_icon_alert_helper_writes": "Times the picked app icon (or Default) was written onto the engine's notification helper bundle so web notifications show it",

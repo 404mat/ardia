@@ -109,6 +109,7 @@ pub struct BrowserWindowView {
     pub(crate) backdrop: BackdropDriver,
     pub(crate) ui: ChromeUi,
     pub(crate) dock: Motion,
+    slide_frames: Option<ardia_profile::FrameCounts>,
     pub(crate) peek: Motion,
     pub(crate) peek_motion: crate::content::peek_motion::PeekDriver,
     pub(crate) sidebar_edge: crate::window::sidebar_peek::SidebarEdge,
@@ -322,6 +323,7 @@ impl BrowserWindowView {
                 ..ChromeUi::default()
             },
             dock: Motion::rest(if shown { 1.0 } else { 0.0 }),
+            slide_frames: None,
             peek: Motion::rest(0.0),
             peek_motion: Default::default(),
             sidebar_edge,
@@ -690,6 +692,9 @@ impl BrowserWindowView {
             };
             if !duration.is_zero() {
                 ardia_telemetry::counts::count("sidebar_slides");
+                self.slide_frames.get_or_insert_with(|| {
+                    ardia_profile::frame_counts(ardia_profile::FrameSlot::Main)
+                });
             }
             self.dock.go(target, duration, curve, now);
             self.sidebar_dock_changed(shown);
@@ -3638,6 +3643,14 @@ impl BrowserWindowView {
         let p = self.look.p;
         let card = layout.card;
         let page = layout.page();
+        if !self.dock.running(now)
+            && let Some(start) = self.slide_frames.take()
+        {
+            let slide = ardia_profile::frame_counts(ardia_profile::FrameSlot::Main).since(start);
+            ardia_telemetry::counts::add("sidebar_slide_frames", slide.frames);
+            ardia_telemetry::counts::add("sidebar_slide_late_frames", slide.late);
+            ardia_telemetry::counts::add("sidebar_slide_dropped_frames", slide.dropped);
+        }
         let sidebar_toggle = layout.layout != EffectiveLayout::TopStrip && self.has_sidebar();
         let peek_tab = state
             .shown_peek(self.window_id.as_str())

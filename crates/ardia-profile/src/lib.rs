@@ -16,10 +16,10 @@ use serde_json::{Map, Value};
 pub use hist::{BUCKETS, Histogram, Snapshot, bucket_of, bucket_range};
 pub use names::{FrameMetric, FrameSlot, InputKind, Span, field_name};
 pub use record::{
-    ActionRow, CommandGuard, ENABLED, FRAME_BUDGET_US, FramePacer, Hang, InputLatency,
+    ActionRow, CommandGuard, ENABLED, FRAME_BUDGET_US, FrameCounts, FramePacer, Hang, InputLatency,
     LATENCY_BAND_NAMES, LATENCY_BANDS_US, Opening, PresentedFrame, STALL_FLOOR_US, SpanGuard,
-    WindowFrames, actions, command, current_span, hang_total, input_waited, keystroke_began,
-    keystroke_handled, latency_band, main_busy_for, mark_main_thread, note_input,
+    WindowFrames, actions, command, current_span, frame_counts, hang_total, input_waited,
+    keystroke_began, keystroke_handled, latency_band, main_busy_for, mark_main_thread, note_input,
     note_window_input, now_ns, recent_hangs, record, record_input_latency, record_since,
     set_action_in_flight, span, static_bytes, window_opening,
 };
@@ -217,6 +217,29 @@ pub(crate) mod tests {
 
     fn lock() -> std::sync::MutexGuard<'static, ()> {
         GLOBALS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn a_window_kind_reads_its_frame_counts_and_a_slide_takes_their_difference() {
+        let _lock = lock();
+        record::reset_for_tests();
+        let before = frame_counts(FrameSlot::Main);
+        record::SLOTS[FrameSlot::Main as usize]
+            .frames
+            .fetch_add(24, std::sync::atomic::Ordering::Relaxed);
+        record::SLOTS[FrameSlot::Main as usize]
+            .late
+            .fetch_add(2, std::sync::atomic::Ordering::Relaxed);
+        record::SLOTS[FrameSlot::Main as usize]
+            .dropped
+            .fetch_add(3, std::sync::atomic::Ordering::Relaxed);
+        let slide = frame_counts(FrameSlot::Main).since(before);
+        assert_eq!((slide.frames, slide.late, slide.dropped), (24, 2, 3));
+        assert_eq!(
+            before.since(frame_counts(FrameSlot::Main)),
+            FrameCounts::default()
+        );
+        record::reset_for_tests();
     }
 
     #[test]

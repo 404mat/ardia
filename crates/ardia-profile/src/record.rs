@@ -52,6 +52,32 @@ impl SlotStats {
 pub(crate) static SLOTS: [SlotStats; FrameSlot::COUNT] =
     [const { SlotStats::new() }; FrameSlot::COUNT];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameCounts {
+    pub frames: u64,
+    pub late: u64,
+    pub dropped: u64,
+}
+
+impl FrameCounts {
+    pub fn since(self, earlier: FrameCounts) -> FrameCounts {
+        FrameCounts {
+            frames: self.frames.saturating_sub(earlier.frames),
+            late: self.late.saturating_sub(earlier.late),
+            dropped: self.dropped.saturating_sub(earlier.dropped),
+        }
+    }
+}
+
+pub fn frame_counts(slot: FrameSlot) -> FrameCounts {
+    let stats = &SLOTS[slot as usize];
+    FrameCounts {
+        frames: stats.frames.load(Relaxed),
+        late: stats.late.load(Relaxed),
+        dropped: stats.dropped.load(Relaxed),
+    }
+}
+
 pub(crate) struct InputStats {
     pub late: AtomicU64,
     pub bands: [AtomicU64; LATENCY_BAND_NAMES.len()],
