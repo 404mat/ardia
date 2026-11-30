@@ -153,6 +153,27 @@ class GlassBackdropTest {
     }
 
     @Test
+    fun scalingWhatHoldsTheBackdropAndItsGlassesLeavesTheBackdropAlone() {
+        val scene = bar()
+        live(scene)
+        onHardware(scene.backdrop)
+        scene.backdrop.viewTreeObserver.dispatchOnPreDraw()
+        assertFalse(scene.backdrop.isDirty)
+        for (step in 1..24) {
+            val scale = 1f - step * 0.0025f
+            scene.bar.pivotX = 160f
+            scene.bar.pivotY = 40f
+            scene.bar.scaleX = scale
+            scene.bar.scaleY = scale
+            scene.backdrop.viewTreeObserver.dispatchOnPreDraw()
+            assertFalse("a shared scale at $scale moves nothing within the bar", scene.backdrop.isDirty)
+        }
+        scene.fold.translationX = 3f
+        scene.backdrop.viewTreeObserver.dispatchOnPreDraw()
+        assertTrue("a glass moved within the bar is redrawn", scene.backdrop.isDirty)
+    }
+
+    @Test
     fun aHiddenGlassWhoseFoldMovesAsksForNothing() {
         val scene = bar()
         live(scene)

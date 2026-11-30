@@ -22,6 +22,7 @@ import expo.modules.kotlin.AppContext
 import com.facebook.react.uimanager.PointerEvents
 import com.facebook.react.uimanager.ReactPointerEventsView
 import expo.modules.kotlin.views.ExpoView
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -408,6 +409,21 @@ class GlassBackdropView(context: Context, appContext: AppContext) : ExpoView(con
     internal data class Placement(val matrix: FloatArray, val alpha: Float, val width: Int, val height: Int) {
         override fun equals(other: Any?): Boolean = other is Placement && alpha == other.alpha && width == other.width && height == other.height && matrix.contentEquals(other.matrix)
         override fun hashCode(): Int = ((31 * matrix.contentHashCode() + alpha.hashCode()) * 31 + width) * 31 + height
+
+        fun sameDrawingAs(other: Placement?): Boolean {
+            if (other == null || width != other.width || height != other.height || abs(alpha - other.alpha) > ALPHA_STEP) return false
+            for (index in matrix.indices) {
+                val step = if (index == Matrix.MTRANS_X || index == Matrix.MTRANS_Y) TRANSLATE_STEP_PX else SCALE_STEP
+                if (abs(matrix[index] - other.matrix[index]) > step) return false
+            }
+            return true
+        }
+
+        companion object {
+            const val TRANSLATE_STEP_PX = 0.01f
+            const val SCALE_STEP = 0.00001f
+            const val ALPHA_STEP = 0.5f / 255f
+        }
     }
 
     init {
@@ -435,8 +451,14 @@ class GlassBackdropView(context: Context, appContext: AppContext) : ExpoView(con
 
     internal val parked: Boolean get() = drawn.isEmpty() && hosted.none { it.samplesNow }
 
+    private fun movedSinceDrawn(glass: GlassView): Boolean {
+        val now = placement(glass)
+        val before = drawn[glass]
+        return if (now == null) before != null else !now.sameDrawingAs(before)
+    }
+
     private val moved = ViewTreeObserver.OnPreDrawListener {
-        if (!parked && hosted.any { placement(it) != drawn[it] }) invalidate()
+        if (!parked && hosted.any(::movedSinceDrawn)) invalidate()
         true
     }
 
