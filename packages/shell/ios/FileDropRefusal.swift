@@ -24,7 +24,20 @@ enum FileDropRefusal {
     return found.last(where: { $0.visible }) ?? found.last
   }
 
-  static func page(at point: NSPoint, in window: NSWindow?) -> String {
-    pageUnder(point, in: window)?.dropRefusalPage ?? noPage
+  final class Tracker {
+    private weak var last: ArdiaWebView?
+    private var sampled = false
+
+    func next(at point: NSPoint, in window: NSWindow?) -> String? {
+      let under = FileDropRefusal.pageUnder(point, in: window)
+      guard sampled else {
+        sampled = true
+        last = under
+        return under?.dropRefusalPage ?? FileDropRefusal.noPage
+      }
+      guard let under, under !== last else { return nil }
+      last = under
+      return under.dropRefusalPage
+    }
   }
 }
