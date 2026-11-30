@@ -2033,6 +2033,34 @@ internal class FrostStrip(val key: Key, private val afterNextFrame: (() -> Unit)
     }
 }
 
+internal class SourcePlacement {
+    private val ownToWindow = Matrix()
+    private val sourceToWindow = Matrix()
+    private val windowToSource = Matrix()
+    private val point = FloatArray(2)
+
+    fun originIn(view: View, source: View, into: IntArray): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !view.isAttachedToWindow || !source.isAttachedToWindow) return false
+        ownToWindow.reset()
+        view.transformMatrixToGlobal(ownToWindow)
+        sourceToWindow.reset()
+        source.transformMatrixToGlobal(sourceToWindow)
+        if (!sourceToWindow.invert(windowToSource)) return false
+        point[0] = 0f
+        point[1] = 0f
+        ownToWindow.mapPoints(point)
+        windowToSource.mapPoints(point)
+        if (!point[0].isFinite() || !point[1].isFinite()) return false
+        into[0] = Math.round(point[0])
+        into[1] = Math.round(point[1])
+        return true
+    }
+
+    companion object {
+        fun pack(dx: Int, dy: Int): Long = (dx.toLong() shl 32) or (dy.toLong() and 0xFFFFFFFFL)
+    }
+}
+
 internal object FrostScale {
     const val MAX_LOW_RES_BLUR = 6f
     const val MAX_SCALE = 8f
@@ -2615,12 +2643,13 @@ open class FrostView(context: Context, appContext: AppContext) : LookView(contex
         return lensAt(-(offset shr 32).toInt() - placed.left, -offset.toInt() - placed.top, scale)
     }
 
-    private fun offsetTo(from: View): Long {
+    private val placement = SourcePlacement()
+
+    internal fun offsetTo(from: View): Long {
+        if (placement.originIn(this, from, here)) return SourcePlacement.pack(-here[0], -here[1])
         from.getLocationInWindow(there)
         getLocationInWindow(here)
-        val dx = there[0] - here[0]
-        val dy = there[1] - here[1]
-        return (dx.toLong() shl 32) or (dy.toLong() and 0xFFFFFFFFL)
+        return SourcePlacement.pack(there[0] - here[0], there[1] - here[1])
     }
 
     private fun isInside(from: View): Boolean {
