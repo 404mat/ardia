@@ -630,6 +630,9 @@ class FramePoller:
             self.polls += 1
             try:
                 self.take(framestats_rows(self.android.shell(f"dumpsys gfxinfo {ANDROID_PACKAGE} framestats", timeout=20)))
+            except SystemExit:
+                self.stopping.set()
+                return
             except Exception:
                 self.failed += 1
             self.stopping.wait(0.3)
@@ -695,6 +698,7 @@ class Android:
         self.out = OUT_ROOT / "android" / label
         self.out.mkdir(parents=True, exist_ok=True)
         self.paths = []
+        self.refusal = None
 
     def identity(self):
         return f"Android phone {self.serial}"
@@ -705,7 +709,8 @@ class Android:
     def adb(self, *args, timeout=60, check=False):
         result = run([*self.adb_prefix(), *args], timeout=timeout, check=False)
         if result.returncode == 3 and "not your turn" in (result.stderr or ""):
-            raise SystemExit(f"the shared phone refused adb: {result.stderr.strip()}; the harness stops rather than drive a phone it doesn't hold")
+            self.refusal = f"the shared phone refused adb: {result.stderr.strip()}; the harness stops rather than drive a phone it doesn't hold"
+            raise SystemExit(self.refusal)
         if check and result.returncode != 0:
             raise RuntimeError(f"adb {' '.join(map(str, args))} failed {result.returncode}: {(result.stderr or '')[-600:]}")
         return result
@@ -859,8 +864,15 @@ class Android:
     def start_recording(self, name):
         remote = f"/sdcard/perf-hillclimb-{name}.mp4"
         self.shell(f"rm -f {remote}")
-        process = subprocess.Popen([*self.adb_prefix(), "shell", "screenrecord", "--bit-rate", "20000000", "--time-limit", "170", remote], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process = subprocess.Popen([*self.adb_prefix(), "shell", "screenrecord", "--bit-rate", "20000000", "--time-limit", "170", remote],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         hold(1.2)
+        if process.poll() is not None:
+            said = (process.stderr.read() or "").strip()
+            if process.returncode == 3 and "not your turn" in said:
+                self.refusal = f"the shared phone refused adb: {said}; the harness stops rather than drive a phone it doesn't hold"
+                raise SystemExit(self.refusal)
+            raise RuntimeError(f"screenrecord exited {process.returncode} before the window began: {said[-300:]}")
         return process, remote
 
     def stop_recording(self, handle, local):
@@ -882,7 +894,7 @@ class Android:
             self.shell(f"rm -f {remote}")
         return still_recording
 
-    def window(self, name, part, action, settle=1.2, launches=False):
+    def window(self, name, part, action, settle=1.2, launches=False, scheduled=True):
         folder = self.out / name
         folder.mkdir(parents=True, exist_ok=True)
         self.lock_portrait()
@@ -907,6 +919,8 @@ class Android:
                 elapsed = time.time() - started
                 self.shell("log -t PERFHC window-end")
                 pid_after, cpu_after = self.cpu_ticks()
+            if self.refusal:
+                raise SystemExit(f"{self.refusal} (refused during the window, while the frame poller read framestats)")
             if cpu_after is not None and cpu_before is not None and pid_before == pid_after:
                 cpu_ms = (cpu_after - cpu_before) * 10
                 cpu_scope = "the app process over the window"
@@ -953,7 +967,7 @@ class Android:
         (folder / f"{part}-logcat.txt").write_text(kept)
         result["pagelab"] = parse_pagelab(kept)
         result["inputs_epoch"] = self.window_inputs(kept)
-        if self.paths:
+        if scheduled:
             result["touch_paths"] = sorted(self.paths, key=lambda path: path["scheduled_ms"])
         result["error"] = error
         return result
@@ -2480,7 +2494,7 @@ def android_window(args):
         def open_window(folder):
             log(f"window open for {args.seconds} s: recording now, do the agentos steps for {args.scenario}")
             hold(args.seconds)
-        part = driver.window(args.scenario, args.part, open_window, settle=0.5)
+        part = driver.window(args.scenario, args.part, open_window, settle=0.5, scheduled=False)
         part["driven_by"] = "agentos MCP runbook (README)"
         check_touches(part, driver.window_log(args.scenario, part))
     finally:

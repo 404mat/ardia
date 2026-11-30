@@ -631,5 +631,73 @@ class SharedPhone(unittest.TestCase):
             phone.adb("get-state")
 
 
+STUB_PHONE = r"""#!/bin/bash
+refuse() { echo "f4-adb: not your turn (deck holds the F4)" >&2; exit 3; }
+case "$*" in
+  get-state) echo device ;;
+  *"pkill -INT screenrecord"*) [ -f "$STUB_LOG.rec" ] && kill "$(cat "$STUB_LOG.rec")" 2>/dev/null; rm -f "$STUB_LOG.rec" ;;
+  *"screenrecord"*) [ "$STUB_REFUSE" = screenrecord ] && refuse; echo $$ > "$STUB_LOG.rec"; trap 'exit 0' INT TERM; while :; do sleep 0.2; done ;;
+  *"framestats"*) [ "$STUB_REFUSE" = framestats ] && refuse; echo "---PROFILEDATA---"; echo "---PROFILEDATA---" ;;
+  *"dumpsys window"*) echo "mRotation=ROTATION_0" ;;
+  *"pidof"*) echo 4242 ;;
+  *"/proc/"*"/stat"*) echo "4242 (ardia) S 1 2 3 4 5 6 7 8 9 10 11 12 100 50 0" ;;
+  *"logcat -d"*) cat "$STUB_LOG" 2>/dev/null ;;
+  pull*) : > "${@: -1}" ;;
+  *) : ;;
+esac
+"""
+
+
+class WindowRefusals(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="hillclimb-test-"))
+        self.saved = {key: os.environ.get(key) for key in ("PERF_ADB", "STUB_REFUSE", "STUB_LOG")}
+        self.out_root = hillclimb.OUT_ROOT
+        hillclimb.OUT_ROOT = self.folder
+        stub = self.folder / "f4-adb"
+        stub.write_text(STUB_PHONE)
+        stub.chmod(0o755)
+        os.environ["PERF_ADB"] = str(stub)
+        os.environ["STUB_LOG"] = str(self.folder / "logcat.txt")
+        os.environ.pop("STUB_REFUSE", None)
+        self.phone = hillclimb.Android("label", "c39d2814")
+        self.ran = []
+
+    def tearDown(self):
+        hillclimb.OUT_ROOT = self.out_root
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def action(self, folder):
+        self.ran.append(True)
+        hillclimb.hold(1.0)
+
+    def test_a_refused_screenrecord_stops_the_window_before_its_action(self):
+        os.environ["STUB_REFUSE"] = "screenrecord"
+        with self.assertRaisesRegex(SystemExit, "not your turn"):
+            self.phone.window("idle-baseline", "main", self.action, settle=0.1)
+        self.assertEqual(self.ran, [])
+
+    def test_a_refusal_in_the_frame_poller_stops_the_window(self):
+        os.environ["STUB_REFUSE"] = "framestats"
+        with self.assertRaisesRegex(SystemExit, "during the window"):
+            self.phone.window("idle-baseline", "main", self.action, settle=0.1)
+
+    def test_a_window_that_expects_no_touches_fails_on_a_foreign_one(self):
+        (self.folder / "logcat.txt").write_text(miui_down(1796077354.0, 4801) + "\n")
+        part = self.phone.window("idle-baseline", "main", self.action, settle=0.1)
+        self.assertEqual(part["touch_paths"], [])
+        hillclimb.check_touches(part, self.phone.window_log("idle-baseline", part))
+        self.assertIn("1 touch downs for the 0", part["invalid"])
+
+    def test_an_agentos_window_has_no_schedule_to_count_against(self):
+        part = self.phone.window("pinch-zoom", "main", self.action, settle=0.1, scheduled=False)
+        self.assertNotIn("touch_paths", part)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
