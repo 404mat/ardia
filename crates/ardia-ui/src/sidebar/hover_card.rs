@@ -166,21 +166,30 @@ pub fn dismiss(window_key: &str, window: &mut Window, cx: &mut App) {
         return;
     };
     window.refresh();
-    refresh_after(
-        window,
-        cx,
-        Duration::from_millis(HOVER_CARD_FADE_MS),
-        move || {
-            with_state(&key, |s| {
-                if s.leave_generation == leave {
-                    s.leaving = None;
-                    true
-                } else {
-                    false
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(HOVER_CARD_FADE_MS))
+                .await;
+            if with_state(&key, |s| s.leave_generation != leave) {
+                return;
+            }
+            crate::sidebar::scroll_hold::when_rows_still(&key, cx).await;
+            let _ = cx.update(|window, _| {
+                let cleared = with_state(&key, |s| {
+                    if s.leave_generation == leave {
+                        s.leaving = None;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if cleared {
+                    window.refresh();
                 }
-            })
-        },
-    );
+            });
+        })
+        .detach();
 }
 
 pub fn note_skipped_hover_player(window_key: &str, host: &dyn crate::UiHost, tab: &TabId) {
@@ -348,14 +357,19 @@ pub fn attach(
     let redraw = crate::window::panes::redraw_part();
     let host = Arc::clone(c.host);
     if !c.state.settings.show_tab_hover_menu {
+        let row_key = id.as_str().to_owned();
         return row
-            .on_hover(move |hovered, window, cx| {
-                if *hovered {
-                    note_skipped_hover_player(&key, host.as_ref(), &id);
-                }
-                crate::sidebar::hover_wake::pointed(&id, *hovered, &host, window, cx);
-                row_look::set_hovered(&key, id.as_str(), *hovered, redraw, window, cx)
-            })
+            .on_hover(crate::sidebar::scroll_hold::held_hover(
+                key.clone(),
+                row_key,
+                move |hovered, window, cx| {
+                    if *hovered {
+                        note_skipped_hover_player(&key, host.as_ref(), &id);
+                    }
+                    crate::sidebar::hover_wake::pointed(&id, *hovered, &host, window, cx);
+                    row_look::set_hovered(&key, id.as_str(), *hovered, redraw, window, cx)
+                },
+            ))
             .tooltip(crate::primitives::controls::tooltip(
                 row_look::plain_tooltip(tab).into(),
                 c.p,
@@ -364,14 +378,18 @@ pub fn attach(
     }
     let side = c.state.settings.sidebar_side;
     let card = card_for(c, tab);
-    row.on_hover(move |hovered, window, cx| {
-        if *hovered {
-            note_skipped_hover_player(&key, host.as_ref(), &id);
-        }
-        crate::sidebar::hover_wake::pointed(&id, *hovered, &host, window, cx);
-        row_look::set_hovered(&key, id.as_str(), *hovered, redraw, window, cx);
-        row_hovered(&key, &id, *hovered, side, window, cx)
-    })
+    row.on_hover(crate::sidebar::scroll_hold::held_hover(
+        key.clone(),
+        id.as_str().to_owned(),
+        move |hovered, window, cx| {
+            if *hovered {
+                note_skipped_hover_player(&key, host.as_ref(), &id);
+            }
+            crate::sidebar::hover_wake::pointed(&id, *hovered, &host, window, cx);
+            row_look::set_hovered(&key, id.as_str(), *hovered, redraw, window, cx);
+            row_hovered(&key, &id, *hovered, side, window, cx)
+        },
+    ))
     .on_mouse_move({
         let key = c.window.id.as_str().to_owned();
         let id = tab.id.clone();
@@ -466,17 +484,25 @@ pub fn attach_card(
     also: impl Fn(&bool, &mut Window, &mut App) + 'static,
     body: impl FnOnce() -> AnyElement,
 ) -> gpui::Stateful<gpui::Div> {
-    if !c.state.settings.show_tab_hover_menu {
-        return row.on_hover(also);
-    }
     let window_key = c.window.id.as_str().to_owned();
+    if !c.state.settings.show_tab_hover_menu {
+        return row.on_hover(crate::sidebar::scroll_hold::held_hover(
+            window_key,
+            key.as_str().to_owned(),
+            also,
+        ));
+    }
     let side = c.state.settings.sidebar_side;
     let id = key.clone();
     let card = card_shell(c, key, width, body);
-    row.on_hover(move |hovered, window, cx| {
-        also(hovered, window, cx);
-        row_hovered(&window_key, &id, *hovered, side, window, cx)
-    })
+    row.on_hover(crate::sidebar::scroll_hold::held_hover(
+        window_key.clone(),
+        key.as_str().to_owned(),
+        move |hovered, window, cx| {
+            also(hovered, window, cx);
+            row_hovered(&window_key, &id, *hovered, side, window, cx)
+        },
+    ))
     .on_mouse_move({
         let window_key = c.window.id.as_str().to_owned();
         let id = key.clone();

@@ -718,16 +718,20 @@ fn folder_tile(c: &Chrome, folder: &TileFolder, members: &[Arc<Tab>], width: f32
             this.border(px(1.)).border_color(tokens.drag_border)
         })
         .active(move |style| style.bg(pressed))
-        .on_hover(move |hovered, window, cx| {
-            row_look::set_hovered(
-                &hover_window,
-                &hover_key,
-                *hovered,
-                hover_redraw,
-                window,
-                cx,
-            )
-        })
+        .on_hover(crate::sidebar::scroll_hold::held_hover(
+            hover_window.clone(),
+            format!("folder-tile:{hover_key}"),
+            move |hovered, window, cx| {
+                row_look::set_hovered(
+                    &hover_window,
+                    &hover_key,
+                    *hovered,
+                    hover_redraw,
+                    window,
+                    cx,
+                )
+            },
+        ))
         .on_mouse_down(MouseButton::Left, folders::folder_press(c, folder))
         .on_mouse_down(MouseButton::Right, {
             let emit = c.emit.clone();
