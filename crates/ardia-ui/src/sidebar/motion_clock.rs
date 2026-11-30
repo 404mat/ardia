@@ -65,6 +65,7 @@ mod tests {
             "onboarding/section_pager.rs",
             "sidebar/group_list/motion.rs",
             "content/pane_drag.rs",
+            "window/hover_hold.rs",
         ] {
             let text = std::fs::read_to_string(src.join(file)).expect("the motion source");
             let product = text.split("\n#[cfg(test)]\n").next().unwrap_or_default();

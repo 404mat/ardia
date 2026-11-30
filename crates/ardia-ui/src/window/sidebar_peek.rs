@@ -200,7 +200,7 @@ impl BrowserWindowView {
         self.layout.as_ref().is_some_and(watches_edge)
             && self.has_sidebar()
             && self.state.fullscreen_tab(self.window_id.as_str()).is_none()
-            && !self.dock.running(Instant::now())
+            && !self.dock.running(crate::sidebar::motion_clock::now())
     }
 
     fn sync_empty_window_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -442,7 +442,7 @@ impl BrowserWindowView {
         let wanted = self.sidebar_edge.peek.gate.is_out()
             && self.sidebar_edge_enabled()
             && self.has_sidebar();
-        let now = Instant::now();
+        let now = crate::sidebar::motion_clock::now();
         if wanted != (self.peek.target() > 0.5) {
             let reduce = self.reduce_motion(cx);
             let arc =
