@@ -37,6 +37,7 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
+trap 'echo "FAIL  the carry-over on the real keychain stopped at line $LINENO: $BASH_COMMAND"' ERR
 status=0
 check() { if [ "$2" = 1 ]; then echo "PASS  $1${3:+  ($3)}"; else echo "FAIL  $1${3:+  ($3)}"; status=1; fi; }
 
@@ -75,7 +76,7 @@ copy_as_test() {
 copy_as_test "$react_native" "$work/react-native/Ardia.app"
 copy_as_test "$gpui" "$work/gpui/Ardia.app"
 isolate_keychain "$keychain"
-swiftc -O "$here/quit.swift" -o "$work/quit" 2>/dev/null
+swiftc -O "$here/quit.swift" -o "$work/quit" 2>"$work/swiftc.log" || { sed 's/^/      /' "$work/swiftc.log"; exit 1; }
 
 mkdir -p "$work/home/Library/Application Support/$test_id" "$work/www"
 printf '{"version":1,"completedAt":1,"introMusicMuted":true}' > "$work/home/Library/Application Support/$test_id/onboarding.json"
@@ -103,30 +104,20 @@ for _ in $(seq 1 50); do [ -s "$work/server.port" ] && break; sleep 0.1; done
 port="$(head -1 "$work/server.port")"
 [ -n "$port" ] || { echo "error: the local server didn't start" >&2; exit 1; }
 
-run_until_seen() {
-  local app="$1" path="$2" pid="" deadline
-  open -n -g -a "$app" --env HOME="$work/home" --env CFFIXED_USER_HOME="$work/home" --env ARDIA_BACKGROUND=1 \
-    "http://127.0.0.1:$port$path"
-  deadline=$((SECONDS + 120))
-  until grep -q "^/seen$path " "$work/www/requests.log" 2>/dev/null || [ $SECONDS -ge $deadline ]; do sleep 1; done
-  pid="$(pgrep -f "^$app/Contents/MacOS/" | head -1 || true)"
-  if [ -n "$pid" ]; then
-    "$work/quit" "$pid" >/dev/null 2>&1 || true
-    for _ in $(seq 1 60); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
-    kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null || true
-  fi
-  grep "^$path " "$work/www/requests.log" 2>/dev/null | tail -1
-}
-first="$(run_until_seen "$work/react-native/Ardia.app" /set)"
+started=$(date +%s)
+first="$(open_until_seen "$work/react-native/Ardia.app" "$work/home" "http://127.0.0.1:$port/set" /set "$work/www/requests.log" "$work/react-native.log" "$work/quit")"
 check "the React Native app, signed, loaded the page that sets the cookie" "$([ -n "$first" ] && echo 1 || echo 0)" "$first"
+[ -n "$first" ] || explain_launch "$work/react-native.log" "$started" Ardia
 security find-generic-password -s "Ardia Safe Storage" -a "Ardia" "$keychain" >/dev/null 2>&1 && ok=1 || ok=0
 check "it created the Ardia Safe Storage item in the default keychain" $ok
 data="$work/home/Library/Application Support/$test_id"
 cookies="$(sqlite3 -readonly "file:$data/Chromium/Default/Cookies?immutable=1" "select hex(substr(encrypted_value,1,3)) from cookies where name = 'signed_carry'" 2>/dev/null || true)"
 check "the cookie is stored encrypted with the Safe Storage key (v10)" "$([ "$cookies" = 763130 ] && echo 1 || echo 0)" "${cookies:-no row}"
-second="$(run_until_seen "$work/gpui/Ardia.app" /check)"
+started=$(date +%s)
+second="$(open_until_seen "$work/gpui/Ardia.app" "$work/home" "http://127.0.0.1:$port/check" /check "$work/www/requests.log" "$work/gpui.log" "$work/quit")"
 [[ "$second" == *"signed_carry=yes"* ]] && ok=1 || ok=0
 check "the GPUI app, signed like it, decrypted the cookie with the same keychain item and sent it" $ok "${second:-no request}"
+[ "$ok" = 1 ] || explain_launch "$work/gpui.log" "$started" Ardia
 [ -f "$data/gpui-adopted.json" ] && ok=1 || ok=0
 check "the GPUI app kept its backup of the React Native documents first" $ok
 exit $status

@@ -70,3 +70,37 @@ server.serve_forever()
   rm -f "$port_file"
   [ -n "$served_port" ] || { echo "error: couldn't serve $dir" >&2; return 1; }
 }
+
+open_until_seen() {
+  local app="$1" home="$2" url="$3" seen="$4" requests="$5" output="$6" quit="$7" pid="" deadline
+  open -n -g -a "$app" --stdout "$output" --stderr "$output" --env HOME="$home" --env CFFIXED_USER_HOME="$home" \
+    --env ARDIA_BACKGROUND=1 "$url" || echo "open -a $app failed with exit $?" >> "$output"
+  deadline=$((SECONDS + ${OPEN_UNTIL_SEEN_SECONDS:-120}))
+  until grep -q "^/seen$seen " "$requests" 2>/dev/null || [ "$SECONDS" -ge "$deadline" ]; do sleep 1; done
+  pid="$(pgrep -f "^$app/Contents/MacOS/" 2>/dev/null | head -1 || true)"
+  if [ -n "$pid" ]; then
+    "$quit" "$pid" >/dev/null 2>&1 || true
+    for _ in $(seq 1 60); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+    if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi
+  else
+    echo "no process of $app was running when the wait ended" >> "$output"
+  fi
+  grep "^$seen " "$requests" 2>/dev/null | tail -1 || true
+}
+
+explain_launch() {
+  local output="$1" since="$2" executable="$3" report
+  if [ -s "$output" ]; then tail -25 "$output" | sed 's/^/      app: /'; else echo "      app: (no output)"; fi
+  for report in "$HOME"/Library/Logs/DiagnosticReports/"$executable"*; do
+    [ -f "$report" ] || continue
+    [ "$(stat -f %m "$report")" -ge "$since" ] || continue
+    echo "      crash report $(basename "$report"):"
+    head -c 2000 "$report" | sed 's/^/        /'
+    echo
+  done
+  if [ "${EXPLAIN_LAUNCH_SYSTEM_LOG:-1}" = 1 ]; then
+    timeout 60 log show --style compact --start "$(date -r "$since" '+%Y-%m-%d %H:%M:%S')" \
+      --predicate '(process == "amfid" OR process == "taskgated" OR process == "syspolicyd" OR process == "kernel") AND (eventMessage CONTAINS[c] "ardia" OR eventMessage CONTAINS[c] "signature" OR eventMessage CONTAINS[c] "entitlement")' \
+      2>/dev/null | tail -20 | sed 's/^/      log: /' || true
+  fi
+}

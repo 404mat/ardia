@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync, readFileSync, chmodSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const harness = join(root, ".claude/skills/release/scripts/lib/harness.sh");
+
+function stubs(dir, openBody) {
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "open"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(join(dir, "open.args"))}\n${openBody}\n`);
+  writeFileSync(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
+  for (const name of ["open", "pgrep"]) chmodSync(join(bin, name), 0o755);
+  return bin;
+}
+
+function openUntilSeen(dir, bin) {
+  const requests = join(dir, "requests.log");
+  const output = join(dir, "app.log");
+  const result = spawnSync(
+    "bash",
+    ["-c", `set -euo pipefail; . ${JSON.stringify(harness)}; seen="$(open_until_seen /Apps/Test.app ${JSON.stringify(join(dir, "home"))} http://127.0.0.1:1/set /set ${JSON.stringify(requests)} ${JSON.stringify(output)} /usr/bin/true)"; echo "after: $seen"`],
+    { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OPEN_UNTIL_SEEN_SECONDS: "2", REQUESTS: requests } },
+  );
+  return { ...result, output };
+}
+
+test("a page that never loads leaves the caller running, with a note, instead of ending a pipefail script", () => {
+  const dir = mkdtempSync(join(tmpdir(), "smoke-harness-"));
+  const result = openUntilSeen(dir, stubs(dir, "exit 0"));
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "after:");
+  assert.match(readFileSync(result.output, "utf8"), /no process of \/Apps\/Test\.app was running when the wait ended/);
+  const args = readFileSync(join(dir, "open.args"), "utf8");
+  assert.match(args, /-n -g -a \/Apps\/Test\.app --stdout .*app\.log --stderr .*app\.log --env HOME=.*home --env CFFIXED_USER_HOME=.*home --env ARDIA_BACKGROUND=1 http:\/\/127\.0\.0\.1:1\/set/);
+});
+
+test("a page that loads is returned with its cookies", () => {
+  const dir = mkdtempSync(join(tmpdir(), "smoke-harness-"));
+  const result = openUntilSeen(dir, stubs(dir, 'printf "/set cookie=a=1\\n/seen/set cookie=a=1\\n" >> "$REQUESTS"'));
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "after: /set cookie=a=1");
+});
+
+test("an open that fails is written down for the report", () => {
+  const dir = mkdtempSync(join(tmpdir(), "smoke-harness-"));
+  const result = openUntilSeen(dir, stubs(dir, "exit 7"));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(readFileSync(result.output, "utf8"), /open -a \/Apps\/Test\.app failed with exit 7/);
+});
+
+test("explain_launch prints the app's own output and the crash reports since the start", () => {
+  const dir = mkdtempSync(join(tmpdir(), "smoke-harness-"));
+  const home = join(dir, "home");
+  const reports = join(home, "Library/Logs/DiagnosticReports");
+  mkdirSync(reports, { recursive: true });
+  writeFileSync(join(reports, "Ardia-2026-11-30-001.ips"), '{"exception":"EXC_CRASH (SIGKILL (Code Signature Invalid))"}');
+  writeFileSync(join(dir, "app.log"), "line one\nTermination Reason: CODESIGNING\n");
+  const result = spawnSync("bash", ["-c", `set -euo pipefail; . ${JSON.stringify(harness)}; explain_launch ${JSON.stringify(join(dir, "app.log"))} 0 Ardia`], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: home, EXPLAIN_LAUNCH_SYSTEM_LOG: "0" },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /app: Termination Reason: CODESIGNING/);
+  assert.match(result.stdout, /crash report Ardia-2026-11-30-001\.ips/);
+  assert.match(result.stdout, /Code Signature Invalid/);
+});
