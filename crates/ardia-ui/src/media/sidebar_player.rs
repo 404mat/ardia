@@ -1108,7 +1108,10 @@ mod tests {
         entered.step(true, mid);
         let unpinned = entered.pin(mid);
         crate::sidebar::motion_clock::note_still(false);
-        assert_eq!(unpinned, 0.0, "the trailing control lets go at once, without the unpin fade");
+        assert_eq!(
+            unpinned, 0.0,
+            "the trailing control lets go at once, without the unpin fade"
+        );
     }
 
     #[test]
