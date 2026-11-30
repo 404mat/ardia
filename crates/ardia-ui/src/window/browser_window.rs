@@ -3444,9 +3444,9 @@ impl BrowserWindowView {
         let edge = layout.trailing;
         let sidebar_x = layout.sidebar.map_or(0.0, |s| s.x);
         let sidebar_w = layout.sidebar_width;
-        let overlays_open = self.ui.menu.is_some()
+        let command_bar_open = self.panel.is_open() && !self.panel.is_hero();
+        let catcher_occludes = self.ui.menu.is_some()
             || self.overlays.history_open()
-            || (self.panel.is_open() && !self.panel.is_hero())
             || popup.is_some()
             || matches!(
                 popover,
@@ -3464,7 +3464,7 @@ impl BrowserWindowView {
         let catcher_closes_downloads = matches!(popover, Some(Popover::Downloads));
         let catcher_closes_popover = self.ui.menu.is_none()
             && !self.overlays.history_open()
-            && !(self.panel.is_open() && !self.panel.is_hero())
+            && !command_bar_open
             && popup.is_none()
             && popover.as_ref().is_some_and(|popover| {
                 crate::site::render::closes_on_outside_press(popover, self.site.zoom_bubble)
@@ -3759,7 +3759,7 @@ impl BrowserWindowView {
                     deferred(extension_popup(&chrome, &popup, width, popup_body)).with_priority(2),
                 )
             })
-            .when(overlays_open, |this| {
+            .when(command_bar_open || catcher_occludes, |this| {
                 let emit = catcher_emit.clone();
                 this.child(
                     deferred(
@@ -3767,7 +3767,17 @@ impl BrowserWindowView {
                             .id("overlay-catcher")
                             .absolute()
                             .inset_0()
-                            .occlude()
+                            .when(catcher_occludes, |this| this.occlude())
+                            .when(!catcher_occludes, |this| {
+                                this.block_mouse_except_scroll()
+                                    .on_scroll_wheel(|event, _, _| {
+                                        if event.gesture_phase == gpui::ScrollPhase::Began {
+                                            ardia_telemetry::counts::count(
+                                                "command_bar_swipes_through",
+                                            );
+                                        }
+                                    })
+                            })
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 if catcher_closes_downloads {
                                     ardia_telemetry::counts::count("downloads_panel_press_closes");

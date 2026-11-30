@@ -35,6 +35,7 @@ mod motion_check_search;
 mod native_menus;
 mod native_retire;
 mod nested_fold;
+mod new_tab_bar_swipes;
 mod ntp_placement;
 mod omnibox_hooks;
 mod onboarding_swipe;
