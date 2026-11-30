@@ -334,7 +334,7 @@ mod tests {
 
         app.note_password_app_prompt(None, tab, &prompt("install", ONE_PASSWORD));
         app.bridge.lock().extension_lists.insert(
-            profile.clone(),
+            profile,
             vec![(
                 ardia_ui::host_data::ExtensionItem {
                     id: ONE_PASSWORD.into(),
