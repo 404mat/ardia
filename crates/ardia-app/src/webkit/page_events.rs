@@ -82,18 +82,15 @@ impl AppCoordinator {
         let dir = self.service_dir_for_engine_profile(engine_profile);
         let mut download = crate::events_pump::state_download(dir, &item);
         self.open_if_done(&download);
-        let shown = self
-            .store()
-            .snapshot()
-            .downloads
-            .get(download.id.as_str())
-            .cloned();
+        let before = self.store().snapshot();
+        let shown = before.downloads.get(download.id.as_str()).cloned();
+        let seen_before = shown.is_some() || before.downloads.has_ended(download.id.as_str());
         self.note_downloaded_file(shown.as_ref(), &mut download);
         self.dispatch_quietly(Action::UpsertDownload {
             download: Box::new(download.clone()),
         });
         if let Some(counter) = crate::download_watch::unreached_new_download(
-            shown.is_some(),
+            seen_before,
             &download,
             &self.store().snapshot(),
         ) {

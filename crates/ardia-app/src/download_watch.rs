@@ -10,11 +10,11 @@ use crate::events_pump::state_download;
 pub const SCRATCH_DOWNLOADS: &str = "Downloads";
 
 pub fn unreached_new_download(
-    was_listed: bool,
+    seen_before: bool,
     download: &ardia_state::downloads::Download,
     state: &ardia_state::BrowserState,
 ) -> Option<&'static str> {
-    if was_listed || download.state != ardia_state::downloads::DownloadState::Downloading {
+    if seen_before || download.state != ardia_state::downloads::DownloadState::Downloading {
         return None;
     }
     let Some(listed) = state.downloads.get(download.id.as_str()) else {
@@ -99,13 +99,15 @@ impl AppCoordinator {
         let item = self.note_download_item(item);
         let mut download = state_download(profile, &item);
         self.open_if_done(&download);
-        let shown = self.store().snapshot().downloads.get(&item.id).cloned();
+        let before = self.store().snapshot();
+        let shown = before.downloads.get(&item.id).cloned();
+        let seen_before = shown.is_some() || before.downloads.has_ended(&item.id);
         self.note_downloaded_file(shown.as_ref(), &mut download);
         self.dispatch_quietly(Action::UpsertDownload {
             download: Box::new(download.clone()),
         });
         if let Some(counter) =
-            unreached_new_download(shown.is_some(), &download, &self.store().snapshot())
+            unreached_new_download(seen_before, &download, &self.store().snapshot())
         {
             ardia_telemetry::counts::count(counter);
         }

@@ -780,6 +780,10 @@ fn a_download_the_engine_reports_by_profile_folder_shows_in_the_window() {
         private.is_none_or(|d| !ardia_state::downloads::download_visible_in(&state, d, &window)),
         "a private window's download never shows in a regular window"
     );
+    assert!(
+        state.downloads.has_ended("private"),
+        "a dropped private download is remembered, so its later updates aren't counted again"
+    );
     let unreached = ardia_app::download_watch::unreached_new_download;
     let mut running = kept.clone();
     running.state = ardia_state::downloads::DownloadState::Downloading;
