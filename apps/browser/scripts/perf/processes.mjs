@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const ROW = /^\s*(\d+)\s+(\d+)\s+\w{3}\s+(\w{3})\s+(\d+)\s+(\d\d):(\d\d):(\d\d)\s+(\d{4})\s+(.*)$/;
@@ -32,8 +33,16 @@ export function launchedTree(pid, app, table = processTable()) {
   return [...(root ? [root] : []), ...descendants(pid, table)].filter((p) => insideApp(p.command, app));
 }
 
-export const environmentOf = (pid) =>
-  (spawnSync("ps", ["-E", "-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }).stdout ?? "").trimEnd();
+export const environmentOf = (pid) => {
+  if (process.platform === "linux") {
+    try {
+      return ` ${readFileSync(`/proc/${pid}/environ`, "utf8").replace(/\0/g, " ").trimEnd()}`;
+    } catch {
+      return "";
+    }
+  }
+  return (spawnSync("ps", ["-E", "-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }).stdout ?? "").trimEnd();
+};
 
 const hasEntry = (text, entry) => text.includes(` ${entry} `) || text.endsWith(` ${entry}`);
 
