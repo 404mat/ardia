@@ -1,6 +1,9 @@
+import { hostOf } from "@ardia/core";
 import { useSyncExternalStore } from "react";
 import { engineProfile, isIncognitoProfile } from "../browser/model";
 import { useBrowser, type BrowserState } from "../browser/store";
+import { searchEngines } from "../settings/settings";
+import { navigationOf } from "../tabs/pageSession";
 import { isBlankAddress, reportedTitle } from "../tabs/pendingAddress";
 import { consentNow } from "../telemetry/choice";
 import { noteTypedRedirectChosen, noteTypedRedirectRecorded } from "../telemetry/inlineCompletionCounts";
@@ -12,12 +15,13 @@ import {
   leavesTheSite,
   NO_TYPED_REDIRECTS,
   normalizeRedirectUrl,
+  recordTypedRedirectVisit,
   removeTypedRedirects,
   resetTypedRedirectsStoreForTests,
   subscribeTypedRedirects,
   TYPED_REDIRECTS_DOCUMENT,
   typedRedirectsForEngine,
-  upsertTypedRedirect,
+  updateTypedRedirectLanding,
   type TypedRedirect,
 } from "./typedRedirectsStore";
 
@@ -34,9 +38,10 @@ export {
 export const TYPED_INTENT_MS = 20_000;
 export const LANDING_SETTLE_MS = 10_000;
 
-type TypedLoad = { url: string; engine: string; at: number; chosen: boolean };
-type Landing = { url: string; targetUrl: string; engine: string; documentAt: number; until: number };
-export type CommitReport = { url: string; title: string; committedUrl: string | undefined; committedAt: number | undefined };
+type TypedLoad = { url: string; engine: string; at: number; chosen: boolean; shownBefore: string; loading: boolean };
+type Landing = { url: string; targetUrl: string; engine: string; document: string; until: number };
+export type CommitReport = { url: string; title: string; committedUrl: string | undefined; committedAt: number | undefined; isLoading?: boolean };
+export type TypedLoadStart = { shownBefore?: string; navigationBefore?: number; at?: number };
 
 const typedLoads = new Map<string, TypedLoad>();
 const landings = new Map<string, Landing>();
@@ -64,16 +69,35 @@ function dropExpired(now: number) {
 
 const carriesQuery = (url: string) => /^[^#]*\?/.test(url);
 
-export function noteTypedLoad(tabId: string | null | undefined, url: string, now = Date.now()) {
+function isSearch(s: BrowserState, url: string): boolean {
+  if (carriesQuery(url)) return true;
+  const lower = url.toLowerCase();
+  return searchEngines(s.settings).some((engine) => {
+    const prefix = engine.url.split("%s")[0]!.toLowerCase();
+    return engine.url.includes("%s") && lower.length > prefix.length && lower.startsWith(prefix);
+  });
+}
+
+export function typedLoadStart(tabId: string): TypedLoadStart {
+  const tab = useBrowser.getState().tabs[tabId];
+  return { shownBefore: tab?.url ?? "", navigationBefore: navigationOf(tab)?.seq, at: Date.now() };
+}
+
+export function noteTypedLoad(tabId: string | null | undefined, url: string, start: TypedLoadStart = {}) {
   if (!tabId) return;
   typedLoads.delete(tabId);
   landings.delete(tabId);
   const s = useBrowser.getState();
   const tab = s.tabs[tabId];
-  if (!tab || !suggestingHistory(s) || isIncognitoProfile(tab.profileId) || !isHttpUrl(url) || carriesQuery(url)) return;
-  dropExpired(now);
+  const nav = navigationOf(tab);
+  if (!tab || !nav || nav.seq === start.navigationBefore || !suggestingHistory(s) || isIncognitoProfile(tab.profileId) || !isHttpUrl(url) || isSearch(s, url)) return;
+  const typed = normalizeRedirectUrl(url);
+  const shownBefore = start.shownBefore ?? "";
+  if (shownBefore && normalizeRedirectUrl(shownBefore) === typed) return;
+  const at = start.at ?? Date.now();
+  dropExpired(at);
   const engine = engineProfile(s, tab.profileId);
-  typedLoads.set(tabId, { url: normalizeRedirectUrl(url), engine, at: now, chosen: hasTypedRedirect(engine, url) });
+  typedLoads.set(tabId, { url: typed, engine, at, chosen: hasTypedRedirect(engine, url), shownBefore, loading: false });
 }
 
 function usableTitle(title: string, url: string, targetUrl: string) {
@@ -81,42 +105,64 @@ function usableTitle(title: string, url: string, targetUrl: string) {
   return shown === targetUrl || shown === url || shown === targetUrl.replace(/^https?:\/\//i, "") ? "" : shown;
 }
 
-function recordLanding(landing: Landing, title: string, favicon: string | null) {
-  if (!title && !favicon) return;
-  upsertTypedRedirect(landing.engine, { url: landing.url, targetUrl: landing.targetUrl, title, favicon, at: landing.documentAt, countsVisit: false });
+const timedDocument = (page: CommitReport) => (typeof page.committedAt === "number" && page.committedAt > 0 ? page.committedAt : null);
+
+function documentOf(page: CommitReport): string | null {
+  const at = timedDocument(page);
+  if (at !== null) return `at:${at}`;
+  return page.committedUrl ? `url:${page.committedUrl}` : null;
 }
 
-export function noteTypedRedirectCommit(tabId: string, page: CommitReport, now = Date.now()) {
-  const committedAt = page.committedAt;
-  if (typeof committedAt !== "number" || !(committedAt > 0)) return;
-  const landing = landings.get(tabId);
-  if (landing && landing.documentAt !== committedAt) landings.delete(tabId);
-  else if (landing) {
-    if (now > landing.until) return void landings.delete(tabId);
-    return recordLanding(landing, usableTitle(page.title, page.url, landing.targetUrl), null);
-  }
-  const load = typedLoads.get(tabId);
-  const committedUrl = page.committedUrl;
-  if (!load || committedAt < load.at || !committedUrl || isBlankAddress(committedUrl)) return;
+function startedByTypedLoad(load: TypedLoad, page: CommitReport, landed: string): boolean {
+  const at = timedDocument(page);
+  if (at !== null) return at > load.at;
+  return landed !== load.shownBefore;
+}
+
+function updateLanding(tabId: string, landing: Landing, title: string, favicon: string | null) {
+  if (!title && !favicon) return;
+  if (updateTypedRedirectLanding(landing.engine, landing.url, landing.targetUrl, { title, favicon })) return;
+  if (!typedRedirectsForEngine(landing.engine).some((r) => r.url === landing.url && r.targetUrl === landing.targetUrl)) landings.delete(tabId);
+}
+
+function settle(tabId: string, load: TypedLoad, page: CommitReport, landed: string, document: string, now: number) {
   typedLoads.delete(tabId);
   const s = useBrowser.getState();
   const tab = s.tabs[tabId];
   if (now - load.at > TYPED_INTENT_MS || !tab || !suggestingHistory(s) || isIncognitoProfile(tab.profileId)) return;
   const consent = consentNow();
   if (load.chosen) noteTypedRedirectChosen(consent);
-  if (!leavesTheSite(load.url, committedUrl)) return;
-  const settled: Landing = { url: load.url, targetUrl: committedUrl, engine: load.engine, documentAt: committedAt, until: now + LANDING_SETTLE_MS };
-  const title = usableTitle(page.title, page.url, committedUrl);
-  if (!upsertTypedRedirect(load.engine, { url: load.url, targetUrl: committedUrl, title, favicon: null, at: now, countsVisit: true })) return;
+  if (!leavesTheSite(load.url, landed)) return;
+  if (timedDocument(page) === null && load.shownBefore && !leavesTheSite(load.shownBefore, landed)) return;
+  const title = usableTitle(page.title, page.url, landed);
+  if (!recordTypedRedirectVisit(load.engine, { url: load.url, targetUrl: landed, title, favicon: null, at: now })) return;
   noteTypedRedirectRecorded(consent);
-  landings.set(tabId, settled);
+  landings.set(tabId, { url: load.url, targetUrl: landed, engine: load.engine, document, until: now + LANDING_SETTLE_MS });
+}
+
+export function noteTypedRedirectCommit(tabId: string, page: CommitReport, now = Date.now()) {
+  if (!typedLoads.size && !landings.size) return;
+  const document = documentOf(page);
+  const landing = landings.get(tabId);
+  if (landing && (document === null || landing.document !== document)) landings.delete(tabId);
+  else if (landing) {
+    if (now > landing.until) return void landings.delete(tabId);
+    return updateLanding(tabId, landing, usableTitle(page.title, page.url, landing.targetUrl), null);
+  }
+  const load = typedLoads.get(tabId);
+  if (!load) return;
+  const landed = page.committedUrl || page.url;
+  if (document !== null && landed && !isBlankAddress(landed) && startedByTypedLoad(load, page, landed)) return settle(tabId, load, page, landed, document, now);
+  if (page.isLoading) load.loading = true;
+  else if (load.loading && page.isLoading === false) typedLoads.delete(tabId);
 }
 
 export function noteTypedRedirectFavicon(tabId: string, favicon: string, now = Date.now()) {
   const landing = landings.get(tabId);
   if (!landing) return;
   if (now > landing.until) return void landings.delete(tabId);
-  if (isHttpUrl(favicon)) recordLanding(landing, "", favicon);
+  const shown = useBrowser.getState().tabs[tabId]?.url ?? "";
+  if (isHttpUrl(favicon) && hostOf(shown) === hostOf(landing.targetUrl)) updateLanding(tabId, landing, "", favicon);
 }
 
 export const typedRedirectWatchSize = () => typedLoads.size + landings.size;

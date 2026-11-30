@@ -22,14 +22,14 @@ import {
   typedRedirectsOf,
   typedRedirectWatchSize,
 } from "./typedRedirects.ts";
-import { MAX_REDIRECT_PROFILES, MAX_REDIRECT_TITLE_CHARS, MAX_REDIRECT_URL_BYTES, MAX_REDIRECTS_PER_PROFILE, parseTypedRedirects, upsertTypedRedirect } from "./typedRedirectsStore.ts";
+import { isHttpUrl, MAX_REDIRECT_PROFILES, MAX_REDIRECT_TITLE_CHARS, MAX_REDIRECT_URL_BYTES, MAX_REDIRECTS_PER_PROFILE, parseTypedRedirects, readTypedRedirects, recordTypedRedirectVisit, serializeTypedRedirects, utf8Bytes, writableTypedRedirects } from "./typedRedirectsStore.ts";
 
 const S = () => useBrowser.getState();
 const GMAIL = "https://gmail.com/";
 const INBOX = "https://mail.google.com/mail/u/0/#inbox";
 const GMAIL_ICON = "https://ssl.gstatic.com/ui/v1/icons/mail/rfr/gmail.ico";
 
-const blankTab = (id, profileId = "default") => ({ id, windowId: "w1", profileId, url: "", title: "", favicon: null, pinned: false, loading: false, page: { kind: "empty" } });
+const blankTab = (id, profileId = "default") => ({ id, windowId: "w1", profileId, url: "", title: "", favicon: null, pinned: false, loading: false, page: { kind: "loaded", nav: { url: "", seq: 1 } } });
 
 beforeEach(() => {
   removeDocument(TYPED_REDIRECTS_DOCUMENT);
@@ -56,10 +56,13 @@ const commit = (tabId, committedUrl, committedAt, title = "", now = committedAt)
 
 test("a typed address that lands on another site is remembered with the landing page's title and icon", () => {
   setConsentPeriod(true, "epoch-1");
-  noteTypedLoad("t1", "https://gmail.com", 1_000);
+  noteTypedLoad("t1", "https://gmail.com", { at: 1_000 });
   commit("t1", INBOX, 1_200, "mail.google.com/mail/u/0/#inbox");
   assert.deepEqual(rows(), [[GMAIL, INBOX, "", null]]);
   noteTypedRedirectCommit("t1", { url: INBOX, title: "Inbox - Gmail", committedUrl: INBOX, committedAt: 1_200 }, 1_500);
+  noteTypedRedirectFavicon("t1", GMAIL_ICON, 1_550);
+  assert.equal(rows()[0][3], null, "an icon while the tab still shows another site is not the landing's");
+  useBrowser.setState((st) => ({ tabs: { ...st.tabs, t1: { ...st.tabs.t1, url: INBOX } } }));
   noteTypedRedirectFavicon("t1", GMAIL_ICON, 1_600);
   assert.deepEqual(rows(), [[GMAIL, INBOX, "Inbox - Gmail", GMAIL_ICON]]);
   const [row] = typedRedirectsOf(S(), "default");
@@ -97,7 +100,7 @@ test("a search, and then a result on another site, records nothing", () => {
 });
 
 test("the typed load's first page settles it, so a link to another site afterwards records nothing", () => {
-  noteTypedLoad("t1", "https://example.com", 1_000);
+  noteTypedLoad("t1", "https://example.com", { at: 1_000 });
   commit("t1", "https://example.com/", 1_100, "Example");
   commit("t1", "https://iana.org/domains", 1_300, "IANA");
   assert.deepEqual(rows(), []);
@@ -105,13 +108,13 @@ test("the typed load's first page settles it, so a link to another site afterwar
 });
 
 test("the landing page's title and icon are taken only until the next page and for 10 seconds", () => {
-  noteTypedLoad("t1", "https://gmail.com", 1_000);
+  noteTypedLoad("t1", "https://gmail.com", { at: 1_000 });
   commit("t1", INBOX, 1_100);
   commit("t1", "https://accounts.google.com/", 1_400, "Sign in");
   noteTypedRedirectFavicon("t1", "https://accounts.google.com/icon.ico", 1_500);
   assert.deepEqual(rows(), [[GMAIL, INBOX, "", null]]);
 
-  noteTypedLoad("t1", "https://fb.com", 2_000);
+  noteTypedLoad("t1", "https://fb.com", { at: 2_000 });
   commit("t1", "https://www.facebook.com/", 2_100);
   noteTypedRedirectFavicon("t1", "https://www.facebook.com/favicon.ico", 2_100 + LANDING_SETTLE_MS + 1);
   noteTypedRedirectFavicon("t1", "data:image/png;base64,AA", 2_200);
@@ -119,22 +122,48 @@ test("the landing page's title and icon are taken only until the next page and f
 });
 
 test("a commit older than the typed load, or after the 20 second window, records nothing", () => {
-  noteTypedLoad("t1", "https://gmail.com", 1_000);
+  noteTypedLoad("t1", "https://gmail.com", { at: 1_000 });
   commit("t1", INBOX, 900);
   commit("t1", INBOX, 1_000 + TYPED_INTENT_MS + 1, "", 1_000 + TYPED_INTENT_MS + 1);
   assert.deepEqual(rows(), []);
 });
 
+test("without a commit time (Windows, or Linux with reports off), a change of committed address settles the typed load", () => {
+  const report = (tabId, committedUrl, title = "", now = 5_000) => noteTypedRedirectCommit(tabId, { url: committedUrl, title, committedUrl, committedAt: undefined }, now);
+  noteTypedLoad("hn", "https://gmail.com", { shownBefore: "https://news.ycombinator.com/", at: 1_000 });
+  report("hn", "https://news.ycombinator.com/", "Hacker News", 1_050);
+  report("hn", "https://news.ycombinator.com/item?id=1", "A story", 1_060);
+  assert.deepEqual(rows(), [], "the old page moving within its own site settles nothing worth saving");
+  noteTypedLoad("hn", "https://gmail.com", { shownBefore: "https://news.ycombinator.com/", at: 2_000 });
+  report("hn", INBOX, "Inbox - Gmail", 2_100);
+  assert.deepEqual(rows(), [[GMAIL, INBOX, "Inbox - Gmail", null]]);
+  report("hn", "https://iana.org/", "IANA", 2_200);
+  assert.deepEqual(rows(), [[GMAIL, INBOX, "Inbox - Gmail", null]], "the next page ends the landing");
+  noteTypedLoad("t1", "https://example.com", { at: 3_000 });
+  report("t1", "https://example.com/", "Example", 3_100);
+  report("t1", "https://iana.org/", "IANA", 3_200);
+  assert.equal(rows().length, 1);
+  noteTypedLoad("hn", "https://news.ycombinator.com/", { shownBefore: "https://news.ycombinator.com/", at: 4_000 });
+  assert.equal(typedRedirectWatchSize(), 0, "typing the page already shown starts no watch");
+});
+
+test("without a committed address (the Mac with commit reports off), the reported address of the new document is the landing", () => {
+  noteTypedLoad("t1", "https://gmail.com", { at: 1_000 });
+  noteTypedRedirectCommit("t1", { url: INBOX, title: "", committedUrl: undefined, committedAt: 1_200 }, 1_200);
+  noteTypedRedirectCommit("t1", { url: INBOX, title: "Inbox - Gmail", committedUrl: undefined, committedAt: 1_200 }, 1_400);
+  assert.deepEqual(rows(), [[GMAIL, INBOX, "Inbox - Gmail", null]]);
+});
+
 test("same-site redirects, Private windows and history suggestions off record nothing", () => {
-  noteTypedLoad("t1", "https://example.com", 1_000);
+  noteTypedLoad("t1", "https://example.com", { at: 1_000 });
   commit("t1", "https://www.example.com/home", 1_100);
-  noteTypedLoad("priv", "https://gmail.com", 1_000);
+  noteTypedLoad("priv", "https://gmail.com", { at: 1_000 });
   commit("priv", INBOX, 1_100);
   useBrowser.setState((s) => ({ settings: { ...s.settings, commandBarHistory: false } }));
-  noteTypedLoad("t1", "https://gmail.com", 2_000);
+  noteTypedLoad("t1", "https://gmail.com", { at: 2_000 });
   commit("t1", INBOX, 2_100);
   useBrowser.setState((s) => ({ settings: { ...s.settings, commandBarHistory: true } }));
-  noteTypedLoad("t1", "https://gmail.com", 3_000);
+  noteTypedLoad("t1", "https://gmail.com", { at: 3_000 });
   useBrowser.setState((s) => ({ settings: { ...s.settings, commandBarHistory: false } }));
   commit("t1", INBOX, 3_100);
   useBrowser.setState((s) => ({ settings: { ...s.settings, commandBarHistory: true } }));
@@ -157,11 +186,11 @@ test("closing the tab drops its watch", () => {
 });
 
 test("opening a remembered address from the command bar is counted once it loads, and the visit adds to its row", () => {
-  upsertTypedRedirect("", { url: GMAIL, targetUrl: INBOX, title: "Inbox", favicon: null, at: 1, countsVisit: true });
+  recordTypedRedirectVisit("", { url: GMAIL, targetUrl: INBOX, title: "Inbox", favicon: null, at: 1 });
   setConsentPeriod(true, "epoch-1");
-  noteTypedLoad("t1", "https://gmail.com", 1_000);
+  noteTypedLoad("t1", "https://gmail.com", { at: 1_000 });
   commit("t1", INBOX, 1_100);
-  noteTypedLoad("t1", "https://example.com", 2_000);
+  noteTypedLoad("t1", "https://example.com", { at: 2_000 });
   commit("t1", "https://example.com/", 2_100);
   const counts = takeInlineCompletionCounts();
   assert.deepEqual([counts.command_bar_typed_redirects_chosen, counts.command_bar_typed_redirects_recorded], [1, 1]);
@@ -169,8 +198,8 @@ test("opening a remembered address from the command bar is counted once it loads
 });
 
 test("removing a page drops rows typed or landed on it, by page", () => {
-  upsertTypedRedirect("", { url: GMAIL, targetUrl: INBOX, title: "", favicon: null, at: 1, countsVisit: true });
-  upsertTypedRedirect("", { url: "https://fb.com/", targetUrl: "https://www.facebook.com/", title: "", favicon: null, at: 2, countsVisit: true });
+  recordTypedRedirectVisit("", { url: GMAIL, targetUrl: INBOX, title: "", favicon: null, at: 1 });
+  recordTypedRedirectVisit("", { url: "https://fb.com/", targetUrl: "https://www.facebook.com/", title: "", favicon: null, at: 2 });
   removeTypedRedirects("", ["https://mail.google.com/mail/u/0/"]);
   assert.deepEqual(rows().map((r) => r[0]), ["https://fb.com/"]);
   removeTypedRedirects("", ["https://fb.com"]);
@@ -178,8 +207,8 @@ test("removing a page drops rows typed or landed on it, by page", () => {
 });
 
 test("clearing a range keeps visits outside it, and a deleted profile loses its rows", () => {
-  upsertTypedRedirect("", { url: GMAIL, targetUrl: INBOX, title: "", favicon: null, at: 100, countsVisit: true });
-  upsertTypedRedirect("", { url: "https://fb.com/", targetUrl: "https://www.facebook.com/", title: "", favicon: null, at: 200, countsVisit: true });
+  recordTypedRedirectVisit("", { url: GMAIL, targetUrl: INBOX, title: "", favicon: null, at: 100 });
+  recordTypedRedirectVisit("", { url: "https://fb.com/", targetUrl: "https://www.facebook.com/", title: "", favicon: null, at: 200 });
   clearTypedRedirects("", 150, 250);
   assert.deepEqual(rows().map((r) => r[0]), [GMAIL]);
   forgetTypedRedirectsProfile("");
@@ -188,13 +217,13 @@ test("clearing a range keeps visits outside it, and a deleted profile loses its 
 });
 
 test("each profile keeps its newest 500, and the profile count is capped", () => {
-  for (let n = 0; n < MAX_REDIRECTS_PER_PROFILE + 25; n++) upsertTypedRedirect("", { url: `https://site${n}.test/`, targetUrl: "https://landing.test/", title: "", favicon: null, at: n + 1, countsVisit: true });
+  for (let n = 0; n < MAX_REDIRECTS_PER_PROFILE + 25; n++) recordTypedRedirectVisit("", { url: `https://site${n}.test/`, targetUrl: "https://landing.test/", title: "", favicon: null, at: n + 1 });
   const kept = typedRedirectsOf(S(), "default");
   assert.equal(kept.length, MAX_REDIRECTS_PER_PROFILE);
   assert.equal(kept[0].url, `https://site${MAX_REDIRECTS_PER_PROFILE + 24}.test/`);
   assert.ok(kept.every((r) => r.lastVisit > 25));
-  for (let n = 1; n < MAX_REDIRECT_PROFILES; n++) upsertTypedRedirect(`Profile ${n}`, { url: GMAIL, targetUrl: INBOX, title: "", favicon: null, at: 1, countsVisit: true });
-  assert.equal(upsertTypedRedirect("Another", { url: GMAIL, targetUrl: INBOX, title: "", favicon: null, at: 1, countsVisit: true }), false);
+  for (let n = 1; n < MAX_REDIRECT_PROFILES; n++) recordTypedRedirectVisit(`Profile ${n}`, { url: GMAIL, targetUrl: INBOX, title: "", favicon: null, at: 1 });
+  assert.equal(recordTypedRedirectVisit("Another", { url: GMAIL, targetUrl: INBOX, title: "", favicon: null, at: 1 }), false);
 });
 
 test("the GPUI app's document reads as written and round-trips", () => {
@@ -238,4 +267,61 @@ test("hostile rows are refused one by one", () => {
   const profiles = {};
   for (let n = 0; n < MAX_REDIRECT_PROFILES + 10; n++) profiles[`Profile ${n}`] = [{ url: GMAIL, targetUrl: INBOX }];
   assert.equal(parseTypedRedirects(JSON.stringify({ profiles })).size, MAX_REDIRECT_PROFILES);
+});
+
+test("a late title or icon never brings back a row that was removed", () => {
+  noteTypedLoad("t1", "https://gmail.com", { at: 1_000 });
+  commit("t1", INBOX, 1_100);
+  removeTypedRedirects("", [GMAIL]);
+  useBrowser.setState((st) => ({ tabs: { ...st.tabs, t1: { ...st.tabs.t1, url: INBOX } } }));
+  noteTypedRedirectFavicon("t1", GMAIL_ICON, 1_200);
+  noteTypedRedirectCommit("t1", { url: INBOX, title: "Inbox - Gmail", committedUrl: INBOX, committedAt: 1_100 }, 1_300);
+  assert.deepEqual(rows(), []);
+  assert.equal(typedRedirectWatchSize(), 0);
+});
+
+test("a typed load that never started, or ended without a page, can't be settled by a later page", () => {
+  noteTypedLoad("t1", "https://gmail.com", { navigationBefore: 1, at: 1_000 });
+  assert.equal(typedRedirectWatchSize(), 0, "a navigation a plugin held or refused starts no watch");
+  noteTypedLoad("t1", "https://gmail.com", { at: 1_000 });
+  noteTypedRedirectCommit("t1", { url: "https://gmail.com/", title: "", committedUrl: "", committedAt: 900, isLoading: true }, 1_050);
+  noteTypedRedirectCommit("t1", { url: "https://gmail.com/", title: "", committedUrl: "", committedAt: 900, isLoading: false }, 1_200);
+  commit("t1", "https://iana.org/", 1_500, "IANA");
+  assert.deepEqual(rows(), []);
+});
+
+test("a search engine whose template puts the terms in the path starts no watch", () => {
+  useBrowser.setState((st) => ({ settings: { ...st.settings, customSearchEngines: [{ id: "c1", name: "Find", keyword: "find", url: "https://search.example/find/%s" }] } }));
+  noteTypedLoad("t1", "https://search.example/find/my%20private%20query", { at: 1_000 });
+  assert.equal(typedRedirectWatchSize(), 0);
+});
+
+test("a new landing for the same address doesn't keep the old landing's title and icon", () => {
+  recordTypedRedirectVisit("", { url: GMAIL, targetUrl: INBOX, title: "Inbox", favicon: GMAIL_ICON, at: 1 });
+  recordTypedRedirectVisit("", { url: GMAIL, targetUrl: "https://accounts.google.com/", title: "", favicon: null, at: 2 });
+  assert.deepEqual(rows(), [[GMAIL, "https://accounts.google.com/", "", null]]);
+});
+
+test("a newer document version is left alone, and a write stays under the hosts' limit", () => {
+  const newer = JSON.stringify({ version: 2, profiles: { "": [{ url: GMAIL, targetUrl: INBOX }] } });
+  saveDocument(TYPED_REDIRECTS_DOCUMENT, newer);
+  resetTypedRedirectsForTests();
+  assert.deepEqual(rows(), []);
+  assert.equal(readTypedRedirects(newer).writable, false);
+  assert.equal(recordTypedRedirectVisit("", { url: "https://fb.com/", targetUrl: "https://www.facebook.com/", title: "", favicon: null, at: 1 }), false);
+  assert.equal(readDocument(TYPED_REDIRECTS_DOCUMENT), newer);
+  const big = new Map();
+  for (let p = 0; p < 4; p++) big.set(`P${p}`, Array.from({ length: 100 }, (_, n) => ({ url: `https://s${n}.test/`, targetUrl: `https://land.test/${"x".repeat(4000)}`, title: "", favicon: null, visits: 1, lastVisit: p * 1000 + n })));
+  const limit = 1024 * 1024;
+  assert.ok(utf8Bytes(serializeTypedRedirects(big)) > limit);
+  const written = writableTypedRedirects(big, limit);
+  assert.ok(utf8Bytes(written) <= limit);
+  assert.ok(parseTypedRedirects(written).get("P3").length > 0, "the newest rows are the ones kept");
+});
+
+test("only a well-formed http(s) address counts", () => {
+  for (const bad of ["https://has space.test/", "https://user@site.test/", "https://", "https://a.test\n/", "javascript:alert(1)", "file:///etc/hosts", "https://a<b>.test/"]) assert.equal(isHttpUrl(bad), false, bad);
+  for (const good of ["https://gmail.com/", "http://mail.localhost:18777/x", "https://[::1]:8080/", "https://bücher.de/"]) assert.equal(isHttpUrl(good), true, good);
+  assert.equal(utf8Bytes("\ud83d\ude00"), 4);
+  assert.equal(utf8Bytes("\ud83dA"), 4);
 });

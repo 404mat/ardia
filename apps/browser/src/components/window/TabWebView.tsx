@@ -231,7 +231,7 @@ function EngineWebView({ tabId, visible, selected = true, warm, peekOf, engine, 
         verificationCodeDocument(tabId, committedAt);
         if (!retired) notePageCommit(tabId, committedAt);
         notePageDocument(tabId, reported, committedUrl, committedAt, isIncognitoProfile(profileId), documentReporter);
-        noteTypedRedirectCommit(tabId, { url: reported, title: reportedPageTitle, committedUrl, committedAt });
+        if (!retired) noteTypedRedirectCommit(tabId, { url: reported, title: reportedPageTitle, committedUrl, committedAt, isLoading });
         if (reopening.current && reported && !isBlankAddress(reported)) {
           reopening.current = false;
           noteReopenedPage(canGoBack);
