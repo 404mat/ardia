@@ -646,6 +646,8 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     internal fun forgetPaint() {
         sceneGeneration += 1
         sceneInFlight = false
+        keyInFlight = false
+        blendInFlight = false
         sceneBuffers.clear()
         previousScene = null
         keyFrom = null
@@ -836,6 +838,8 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     private var keyRetired: Bitmap? = null
     private var keyInFlight = false
     private var blendInFlight = false
+
+    internal val blendPending: Boolean get() = blendInFlight
     private var fadeLook: ProfileLook? = null
     private var fadeDark = false
     private val keyBuffers = ArrayList<Bitmap>(5)
@@ -938,8 +942,9 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
             LookActivity.blendsOffMain += 1
             work.toMain(NamedRunnable("deck blend hand-back") {
                 val applied = SystemClock.elapsedRealtimeNanos()
+                if (generation != sceneGeneration) return@NamedRunnable
                 blendInFlight = false
-                if (made == null || generation != sceneGeneration || !keepsMoving()) return@NamedRunnable
+                if (!keepsMoving() || made == null) return@NamedRunnable
                 if (blendBuffers.none { it === made }) {
                     blendBuffers.removeAll { it.width != made.width || it.height != made.height }
                     blendBuffers += made
@@ -1041,8 +1046,9 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
             LookActivity.sceneWorkerNanos += SystemClock.elapsedRealtimeNanos() - started
             work.toMain(NamedRunnable("deck scene hand-back") {
                 val applied = SystemClock.elapsedRealtimeNanos()
+                if (generation != sceneGeneration) return@NamedRunnable
                 sceneInFlight = false
-                if (made == null || generation != sceneGeneration || !keepsMoving()) return@NamedRunnable
+                if (!keepsMoving() || made == null) return@NamedRunnable
                 if (sceneBuffers.none { it === made }) {
                     sceneBuffers.removeAll { it.width != sceneWidth || it.height != sceneHeight }
                     sceneBuffers += made

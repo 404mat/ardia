@@ -58,6 +58,17 @@ class DeckParkTest {
         return Scene(holder, deck)
     }
 
+    private fun onHardware(view: View) {
+        val node = android.graphics.RenderNode("park-test")
+        node.setPosition(0, 0, view.width.coerceAtLeast(1), view.height.coerceAtLeast(1))
+        val canvas = node.beginRecording()
+        try {
+            view.draw(canvas)
+        } finally {
+            node.endRecording()
+        }
+    }
+
     private fun tick(deck: DeckBackdropView) {
         ShadowSystemClock.advanceBy(Duration.ofMillis(LookRules.FADE_FRAME_MILLIS))
         deck.advanceBlobs()
@@ -89,10 +100,33 @@ class DeckParkTest {
         scene.holder.translationX = 5000f
         while (renders.isNotEmpty()) renders.removeAt(0).run()
         assertTrue("the finished scene finds the deck off screen and parks it", scene.deck.parkedOffScreen)
+        onHardware(scene.deck)
+        assertFalse("drawn while parked, nothing asks for another draw", scene.deck.isDirty)
         scene.holder.translationX = 0f
         scene.deck.viewTreeObserver.dispatchOnPreDraw()
         assertFalse(scene.deck.parkedOffScreen)
         assertTrue("back on screen it asks to be drawn, which restarts its ticks", scene.deck.isDirty)
+    }
+
+    @Test
+    fun `a blend that was asked for before the deck parked doesn't clear the blend asked for after it woke`() {
+        val scene = scene()
+        repeat(4) { tick(scene.deck) }
+        ShadowSystemClock.advanceBy(Duration.ofMillis(LookRules.FADE_FRAME_MILLIS))
+        scene.deck.advanceBlobs()
+        assertTrue("a visible tick has a blend in flight", scene.deck.blendPending)
+        val before = renders.size
+        scene.holder.translationX = 5000f
+        ShadowSystemClock.advanceBy(Duration.ofMillis(LookRules.FADE_FRAME_MILLIS))
+        scene.deck.advanceBlobs()
+        assertTrue(scene.deck.parkedOffScreen)
+        scene.holder.translationX = 0f
+        scene.deck.viewTreeObserver.dispatchOnPreDraw()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(LookRules.FADE_FRAME_MILLIS))
+        scene.deck.advanceBlobs()
+        assertTrue("the woken deck asked for a new blend", scene.deck.blendPending)
+        repeat(before) { renders.removeAt(0).run() }
+        assertTrue("the stale blend's hand-back leaves the new blend in flight", scene.deck.blendPending)
     }
 
     @Test
