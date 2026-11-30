@@ -1320,6 +1320,13 @@ pub struct SharedFolders {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Binding {
+    AlreadyBound,
+    Bound,
+    NotSaved,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Removal {
     Detached,
     Waiting,
@@ -1602,12 +1609,15 @@ impl SharedFolders {
         saved
     }
 
-    pub fn bind_if_unbound(&self, profile: &ProfileId, key: &str, made: &Resolved) -> bool {
+    pub fn bind_if_unbound(&self, profile: &ProfileId, key: &str, made: &Resolved) -> Binding {
         if self.bound(profile, key).is_some() {
-            return false;
+            return Binding::AlreadyBound;
         }
-        self.bind(profile, key, &made.path, Some(made.identity));
-        true
+        if self.bind(profile, key, &made.path, Some(made.identity)) {
+            Binding::Bound
+        } else {
+            Binding::NotSaved
+        }
     }
 
     pub fn unbind(&self, profile: &ProfileId, key: &str) -> bool {
@@ -2410,8 +2420,12 @@ pub fn share_folder(
                 return SyncAnswer::Failed(problem.text());
             }
         };
-        if !folders.bind_if_unbound(&g.profile_id, &key, &made) {
-            discard(&made);
+        match folders.bind_if_unbound(&g.profile_id, &key, &made) {
+            Binding::Bound => {}
+            Binding::AlreadyBound => {
+                discard(&made);
+            }
+            Binding::NotSaved => return SyncAnswer::Failed(SAVE_FAILED.to_owned()),
         }
     }
     folders.round(&g.profile_id, &key);
@@ -2778,6 +2792,24 @@ mod round_tests {
         );
         let stopped = folders.stop_by(Instant::now() + Duration::from_secs(2));
         assert!(stopped.finished && !stopped.succeeded);
+    }
+
+    #[test]
+    fn a_share_whose_bind_fails_to_save_reports_not_saved() {
+        let data = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        let (store, window) = mac("w");
+        let group = shared_group(&store, &window, &[]);
+        let folders = SharedFolders::new(data.path(), true, store.clone(), Weak::new());
+        let made = create(&shared.path().to_string_lossy(), None, "Team Links").unwrap();
+        let profile = ProfileId::new("default");
+        let key = store.snapshot().groups[&group].pin_key().to_owned();
+        std::fs::create_dir_all(data.path().join(DOC).join("in-the-way")).unwrap();
+        assert_eq!(
+            folders.bind_if_unbound(&profile, &key, &made),
+            Binding::NotSaved,
+            "Share Folder reported a binding that was never saved"
+        );
     }
 
     #[cfg(target_os = "macos")]
