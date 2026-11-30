@@ -275,6 +275,10 @@ impl BrowserWindowView {
                         && settings.address_bar == AddressBar::Sidebar)
             }
             Command::OpenProfileMenu => incognito,
+            Command::ToggleToolbar => !crate::content::hidden_toolbar::window_has_toolbar_row(
+                &self.state,
+                self.window_id.as_str(),
+            ),
             _ => false,
         }
     }

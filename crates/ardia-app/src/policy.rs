@@ -278,6 +278,9 @@ impl AppCoordinator {
             "switchProfile" => arg.is_some_and(|profile| state.profile(profile).is_some()),
             "nextProfile" | "previousProfile" => state.profile_order.len() > 1,
             "findNext" | "findPrevious" => tab.is_some_and(|t| !t.live.find.query.is_empty()),
+            "toggleToolbar" => window.as_ref().is_some_and(|w| {
+                ardia_ui::content::hidden_toolbar::window_has_toolbar_row(&state, w.as_str())
+            }),
             "togglePageEngine" => tab
                 .is_some_and(|t| ardia_state::engines::switchable_engine(&state.settings, &t.url)),
             _ => true,

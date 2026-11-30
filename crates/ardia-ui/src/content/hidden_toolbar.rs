@@ -168,6 +168,13 @@ pub(crate) fn kept_for(window: &WindowId) -> Vec<(&'static str, usize)> {
     )]
 }
 
+pub fn window_has_toolbar_row(state: &BrowserState, window: &str) -> bool {
+    state
+        .window(window)
+        .is_some_and(|w| w.kind != ardia_state::windows::WindowKind::LittleArdia)
+        && state.effective_layout(window) != ardia_state::model::EffectiveLayout::ArcSidebar
+}
+
 pub fn applies(state: &BrowserState, window: &WindowId, layout: &ChromeLayout) -> bool {
     state.settings.hide_toolbar
         && layout.toolbar > STRIP_HEIGHT
