@@ -17,6 +17,7 @@ on:
       - "rustfmt.toml"
       - "scripts/build-gpui-macos.sh"
       - "scripts/gpui-checks.sh"
+      - "scripts/agent/deadline"
       - "engine/chromium/src/chrome/browser/ardia/**"
       - "engine/ardiacore/src/ardia/core/**"
       - "engine/patches/build/env.sh"
