@@ -20,13 +20,39 @@ import {
   VERSION,
   WINDOWS_SETUP,
 } from "../data/release";
-import { aboutArdiaPage, breadcrumbs } from "../data/jsonLd";
+import { aboutArdiaPage, breadcrumbs, howToJsonLd } from "../data/jsonLd";
 
 const home = homeUrl(Astro.site);
 const url = new URL("downloads/", home).href;
 const title = "Download Ardia · Mac, Windows, Linux, iPhone and Android";
-const description = `Download the latest Ardia builds for macOS (${VERSION}), Windows (x64 & Arm64 nightly), Linux (${LINUX_VERSION}), iPhone (TestFlight) and Android (${ANDROID_VERSION}).`;
-const jsonLd = [aboutArdiaPage({ home, url, title, description }), breadcrumbs(home, ["Downloads", url])];
+const description = `Download the latest Ardia builds for macOS (${VERSION}), Windows (x64 & Arm64), Linux (${LINUX_VERSION}), iPhone (TestFlight) and Android (${ANDROID_VERSION}). Free and open source under GPL-3.0.`;
+const jsonLd = [
+  aboutArdiaPage({ home, url, title, description }),
+  howToJsonLd({
+    name: "How to install Ardia",
+    description: "Download and install Ardia on macOS, Windows, Linux, iPhone or Android.",
+    url,
+    steps: [
+      {
+        name: "macOS (Apple Silicon)",
+        text: `Download Ardia ${VERSION} DMG and drag it into Applications, or run brew install ardia-browser/tap/ardia in Terminal.`,
+      },
+      {
+        name: "Windows (10 & 11)",
+        text: "Download Ardia-Setup-x64.exe or Ardia-Setup-arm64.exe and run the self-updating per-user installer.",
+      },
+      {
+        name: "Linux (x86-64)",
+        text: `Download Ardia-${LINUX_VERSION}-linux-x64.tar.xz, unpack it, and run sudo ardia/install.sh.`,
+      },
+      {
+        name: "iPhone, iPad & Android",
+        text: `Join the iOS TestFlight beta on iPhone and iPad, or install the signed Android v${ANDROID_VERSION} APK directly from GitHub.`,
+      },
+    ],
+  }),
+  breadcrumbs(home, ["Downloads", url]),
+];
 const whatsNew = (await getEntry("releaseNotes", VERSION)) ? `${base}/release-notes/${VERSION}/` : pagePath("notes");
 const brewCommands = [
   { label: "Homebrew", command: "brew install ardia-browser/tap/ardia" },
@@ -549,7 +575,9 @@ const linuxInstallCommand = "sudo ardia/install.sh";
   .cmd-copy:hover,
   .cmd-copy:focus-visible {
     outline: none;
-    box-shadow: inset 0 0 0 1.5px var(--sun);
+    box-shadow:
+      0 0 0 1.5px rgb(251 185 39 / 0.75),
+      0 6px 16px rgb(5 8 18 / 0.26);
     color: var(--sun);
   }
   .cmd-copy:active {
@@ -559,8 +587,9 @@ const linuxInstallCommand = "sudo ardia/install.sh";
     display: none;
   }
   .cmd-copy[data-copied] {
-    background: rgb(251 185 39 / 0.16);
-    box-shadow: inset 0 0 0 1.5px var(--sun);
+    box-shadow:
+      0 0 0 1.5px rgb(251 185 39 / 0.8),
+      0 6px 16px rgb(5 8 18 / 0.26);
     color: var(--sun);
   }
   .cmd-copy[data-copied] .icon-copy {
@@ -639,7 +668,7 @@ const linuxInstallCommand = "sudo ardia/install.sh";
     :global(:root:not([data-os="mac"]):not([data-os="windows"]):not([data-os="linux"]):not([data-os="ios"]):not([data-os="android"]))
       .platform[data-platform="mac"] {
       display: grid;
-      grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
       align-items: center;
       gap: clamp(24px, 3vw, 48px);
     }
