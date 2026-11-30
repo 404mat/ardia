@@ -788,6 +788,9 @@ function pageEvent(event: PageEngineEvent) {
     case "pages.mediaReturn":
       returnToMediaTab(event.pageId);
       return;
+    case "pages.scriptlets":
+      if (!event.isPrivate) countUsage("scriptlet_pages");
+      return;
     default:
       return;
   }

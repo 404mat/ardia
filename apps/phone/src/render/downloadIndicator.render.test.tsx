@@ -2,6 +2,7 @@ import { Platform } from "react-native";
 import { act, type ReactTestInstance } from "react-test-renderer";
 import { BrowsingScreen } from "../components/browsing/BrowsingScreen";
 import { HostPill } from "../components/browsing/HostPill";
+import { DownloadRing, DownloadWarningGlyph } from "../components/browsing/DownloadIndicator";
 import { MaterialBarPill } from "../components/browsing/PersistentMaterialBar";
 import { downloadIndicatorLayout } from "../components/browsing/downloadIndicatorTokens";
 import { ChromeSurface, DesignProvider } from "../components/ui";
@@ -176,4 +177,25 @@ test("nothing running means no ring anywhere", () => {
   expect(useRunningDownloads.getState().indicatorShown).toBe(false);
   expect(hosts(root, "floatingBarDownloads")).toHaveLength(0);
   unmount(root);
+});
+
+test("every glyph in the slot keeps its whole edge inside its box, so the box never cuts the ring or the square flat", () => {
+  const inset = downloadIndicatorLayout.glyphInset;
+  for (const place of ["bar", "pill"] as const) {
+    const { ring: size, stroke } = downloadIndicatorLayout[place];
+    const ring = renderSurface(<DownloadRing progress={0.5} size={size} stroke={stroke} color="#000000" reduceMotion />);
+    const circles = ring.root.findAll((node) => node.props.r !== undefined && typeof node.props.strokeWidth === "number" && typeof node.type !== "string");
+    expect(circles.length).toBeGreaterThanOrEqual(2);
+    for (const circle of circles) {
+      expect(circle.props.r + circle.props.strokeWidth / 2).toBeLessThanOrEqual(size / 2 - inset);
+    }
+    unmount(ring);
+    for (const shade of ["light", "dark"] as const) {
+      const warning = renderSurface(<DownloadWarningGlyph size={size} shade={shade} />);
+      const square = warning.root.findAll((node) => node.props.testID === "downloadWarningFill" && typeof node.type !== "string")[0]!.props;
+      expect(square.x - square.strokeWidth / 2).toBeGreaterThanOrEqual(inset);
+      expect(square.x + square.width + square.strokeWidth / 2).toBeLessThanOrEqual(size - inset);
+      unmount(warning);
+    }
+  }
 });

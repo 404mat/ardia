@@ -104,7 +104,7 @@ export function DownloadRing({ progress, size, stroke, color, arc = color, reduc
     return () => cancelAnimation(turn);
   }, [spins]);
   const spin = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value * 360}deg` }] }));
-  const radius = (size - stroke) / 2;
+  const radius = (size - stroke) / 2 - L.glyphInset;
   const around = 2 * Math.PI * radius;
   const shown = progress === null ? L.indeterminateShare : Math.min(1, Math.max(0, progress));
   const centre = size / 2;
@@ -139,7 +139,7 @@ function DownloadCheck({ size, accent, reduceMotion }: { size: number; accent: D
   return (
     <Animated.View testID="downloadCheck" entering={INDICATOR_IN} style={grow}>
       <Svg width={size} height={size}>
-        <Circle testID="downloadCheckFill" cx={size / 2} cy={size / 2} r={size / 2} fill={accent.checkFill} />
+        <Circle testID="downloadCheckFill" cx={size / 2} cy={size / 2} r={size / 2 - L.glyphInset} fill={accent.checkFill} />
         <Path d={`M${first[0] * unit} ${first[1] * unit}L${corner[0] * unit} ${corner[1] * unit}L${last[0] * unit} ${last[1] * unit}`} stroke={accent.checkMark} strokeWidth={L.tickStroke * unit} strokeLinecap="round" strokeLinejoin="round" fill="none" />
       </Svg>
     </Animated.View>
@@ -153,7 +153,7 @@ export function DownloadWarningGlyph({ size, shade }: { size: number; shade: Bar
   return (
     <View testID="downloadWarning">
       <Svg width={size} height={size}>
-        <Rect testID="downloadWarningFill" x={edge / 2} y={edge / 2} width={size - edge} height={size - edge} rx={L.warningCorner * unit} fill={ink.fill} stroke={ink.edge ?? "none"} strokeWidth={edge} />
+        <Rect testID="downloadWarningFill" x={edge / 2 + L.glyphInset} y={edge / 2 + L.glyphInset} width={size - edge - L.glyphInset * 2} height={size - edge - L.glyphInset * 2} rx={L.warningCorner * unit} fill={ink.fill} stroke={ink.edge ?? "none"} strokeWidth={edge} />
         <Path d={`M${size / 2} ${L.warningBar.top * unit}L${size / 2} ${L.warningBar.bottom * unit}`} stroke={ink.glyph} strokeWidth={L.tickStroke * unit} strokeLinecap="round" />
         <Circle cx={size / 2} cy={L.warningDot.y * unit} r={L.warningDot.r * unit} fill={ink.glyph} />
       </Svg>

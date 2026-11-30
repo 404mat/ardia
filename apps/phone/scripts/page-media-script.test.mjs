@@ -14,6 +14,7 @@ v8.setFlagsFromString("--expose-gc");
 const collect = vm.runInNewContext("gc");
 
 function page({ keepsPlaying = true } = {}) {
+  let hidden = true;
   const timers = [];
   let clock = 0;
   const sent = [];
@@ -44,10 +45,10 @@ function page({ keepsPlaying = true } = {}) {
   }
   class Document extends Target {
     get hidden() {
-      return true;
+      return hidden;
     }
     get visibilityState() {
-      return "hidden";
+      return hidden ? "hidden" : "visible";
     }
     get baseURI() {
       return "https://media.example/";
@@ -59,6 +60,24 @@ function page({ keepsPlaying = true } = {}) {
       this.stopped = true;
       this.length = duration;
       this.isConnected = true;
+      this.displays = [];
+      const element = this;
+      const values = new Map();
+      this.style = {
+        getPropertyValue: (name) => values.get(name)?.[0] ?? "",
+        getPropertyPriority: (name) => values.get(name)?.[1] ?? "",
+        setProperty: (name, value, priority = "") => {
+          values.set(name, [value, priority]);
+          if (name === "display") element.displays.push(value);
+        },
+        removeProperty: (name) => {
+          values.delete(name);
+          if (name === "display") element.displays.push("");
+        },
+      };
+    }
+    get offsetWidth() {
+      return 640;
     }
     get paused() {
       return this.stopped;
@@ -138,7 +157,19 @@ function page({ keepsPlaying = true } = {}) {
   const wait = (ms) => {
     clock += ms;
   };
-  return { Media, Video, flush, sent, command, now: () => clock, wait, mediaSession };
+  const show = () => {
+    hidden = false;
+    const event = new Event("visibilitychange");
+    event.target = document;
+    window.dispatchEvent(event);
+  };
+  const hide = () => {
+    hidden = true;
+    const event = new Event("visibilitychange");
+    event.target = document;
+    window.dispatchEvent(event);
+  };
+  return { Media, Video, Event, flush, sent, command, now: () => clock, wait, mediaSession, show, hide };
 }
 
 async function retained(refs) {
@@ -459,4 +490,157 @@ test("the mini player's Picture in Picture after a completed automatic return st
   assert.equal(one.command("pictureInPicture", 0, 0, one.now() + NATIVE_AHEAD), true);
   one.flush();
   assert.equal(one.video.webkitPresentationMode, "picture-in-picture");
+});
+
+function shownVideo() {
+  const one = page({ keepsPlaying: true });
+  const video = new one.Video();
+  video.audioTracks = { length: 1 };
+  video.play();
+  one.flush();
+  return { ...one, video };
+}
+
+test("a video back inline from Picture in Picture has its renderer rebuilt once the page shows, and keeps playing", () => {
+  const one = shownVideo();
+  one.video.webkitSetPresentationMode("picture-in-picture");
+  one.flush();
+  one.video.webkitSetPresentationMode("inline");
+  one.flush(100);
+  assert.deepEqual(one.video.displays, []);
+  one.show();
+  one.flush(100);
+  assert.deepEqual(one.video.displays, ["none", ""]);
+  one.flush(1000);
+  assert.deepEqual(one.video.displays, ["none", "", "none", ""]);
+  assert.equal(one.video.paused, false);
+  one.flush(5000);
+  assert.equal(one.video.displays.length, 4);
+});
+
+test("leaving full screen rebuilds the renderer too, and a page's own display value comes back as it was", () => {
+  const one = shownVideo();
+  one.show();
+  one.video.style.setProperty("display", "block", "important");
+  one.video.displays.length = 0;
+  one.video.webkitDisplayingFullscreen = true;
+  one.video.dispatchEvent(new one.Event("webkitbeginfullscreen"));
+  one.flush();
+  one.video.webkitDisplayingFullscreen = false;
+  one.video.dispatchEvent(new one.Event("webkitendfullscreen"));
+  one.flush(100);
+  assert.deepEqual(one.video.displays, ["none", "block"]);
+  assert.equal(one.video.style.getPropertyPriority("display"), "important");
+});
+
+test("a video that never left the page, or is still in Picture in Picture, is left alone", () => {
+  const one = shownVideo();
+  one.show();
+  one.video.dispatchEvent(new one.Event("webkitpresentationmodechanged"));
+  one.flush(2000);
+  assert.deepEqual(one.video.displays, []);
+  one.video.webkitSetPresentationMode("picture-in-picture");
+  one.flush(2000);
+  assert.deepEqual(one.video.displays, []);
+});
+
+function keptPlaying() {
+  const one = page({ keepsPlaying: true });
+  const video = new one.Video();
+  video.audioTracks = { length: 1 };
+  video.play();
+  one.flush();
+  const pausedByWebKit = () => {
+    video.stopped = true;
+    video.dispatchEvent(new one.Event("pause"));
+    one.flush();
+  };
+  return { ...one, video, pausedByWebKit };
+}
+
+test("a pause WebKit makes when Ardia enters the background long after it went inactive, as locking the screen does, is undone", async () => {
+  const one = keptPlaying();
+  one.command("leave", 0);
+  one.flush(6000);
+  one.pausedByWebKit();
+  assert.equal(one.video.paused, true);
+  one.wait(300);
+  assert.equal(one.command("leave", 0), true);
+  await Promise.resolve();
+  one.flush();
+  assert.equal(one.video.paused, false);
+});
+
+test("a pause the page or the Lock Screen's Media Session asked for is not undone when Ardia enters the background", async () => {
+  for (const how of ["page", "session"]) {
+    const one = keptPlaying();
+    let handled = 0;
+    one.mediaSession.setActionHandler("pause", () => {
+      handled += 1;
+      one.video.stopped = true;
+      one.video.dispatchEvent(new one.Event("pause"));
+    });
+    one.command("leave", 0);
+    one.flush(6000);
+    if (how === "page") one.video.pause();
+    else one.mediaSession.handlers.get("pause")({ action: "pause" });
+    one.flush();
+    one.wait(300);
+    assert.equal(one.command("leave", 0), false, how);
+    await Promise.resolve();
+    one.flush();
+    assert.equal(one.video.paused, true, how);
+  }
+});
+
+test("a pause more than two seconds before Ardia enters the background is left alone, and nothing is resumed with Keep playing off", async () => {
+  const one = keptPlaying();
+  one.pausedByWebKit();
+  one.wait(2500);
+  assert.equal(one.command("leave", 0), false);
+  one.flush();
+  assert.equal(one.video.paused, true);
+  const off = page({ keepsPlaying: false });
+  const video = new off.Video();
+  video.audioTracks = { length: 1 };
+  video.play();
+  off.flush();
+  video.stopped = true;
+  video.dispatchEvent(new off.Event("pause"));
+  assert.equal(off.command("leave", 0), false);
+  off.flush();
+  assert.equal(video.paused, true);
+});
+
+test("an unasked pause followed by a pause the page, its Media Session or the mini player asks for is not undone on leave", async () => {
+  for (const how of ["page", "session", "mini player"]) {
+    const one = keptPlaying();
+    one.mediaSession.setActionHandler("pause", () => {});
+    one.pausedByWebKit();
+    one.wait(300);
+    if (how === "page") one.video.pause();
+    else if (how === "session") one.mediaSession.handlers.get("pause")({ action: "pause" });
+    else one.command("pause", 0);
+    one.wait(300);
+    assert.equal(one.command("leave", 0), false, how);
+    await Promise.resolve();
+    one.flush();
+    assert.equal(one.video.paused, true, how);
+  }
+});
+
+test("the second redraw waits while the page is hidden and runs once it shows", () => {
+  const one = shownVideo();
+  one.show();
+  one.video.webkitSetPresentationMode("picture-in-picture");
+  one.flush();
+  one.video.webkitSetPresentationMode("inline");
+  one.flush(100);
+  assert.deepEqual(one.video.displays, ["none", ""]);
+  one.hide();
+  one.flush(2000);
+  assert.deepEqual(one.video.displays, ["none", ""]);
+  one.show();
+  one.flush(2000);
+  assert.deepEqual(one.video.displays.slice(2, 4), ["none", ""]);
 });

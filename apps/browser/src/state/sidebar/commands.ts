@@ -14,6 +14,8 @@ import { hiddenEmptyCard, newTabOpensBar } from "../omnibox/newTabBarPolicy";
 import { movePinnedTitle, togglePinnedRows } from "./movePinned";
 import { PINNED_FOLD_TITLES, pinnedCollapsed, togglePinnedFold } from "./pinnedFold";
 import { setSidebarUi } from "./sidebarUi";
+import { stripModeOf } from "../tabs/stripMode";
+import { noteTabStripListOpen } from "../telemetry/tabStripCounts";
 import { tidy } from "./tidyUi";
 import { sortTabs } from "./sortTabsUi";
 import { variantArg } from "../commands/commandCatalog";
@@ -66,6 +68,7 @@ export function runSidebarCommand(command: BrowserCommand, arg: string | null, w
       return true;
     }
     case "searchTabs":
+      if (user && stripModeOf(useBrowser.getState(), windowId) !== "classic") noteTabStripListOpen("shortcut", user.consent);
       setSidebarUi({ searchTabs: windowId, hover: null });
       return true;
     case "renameTab":
