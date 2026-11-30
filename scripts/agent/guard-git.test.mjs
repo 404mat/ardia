@@ -215,7 +215,7 @@ chmodSync(join(fakeBin, "cargo"), 0o755);
 
 function quietEnv(extra = {}) {
   const env = { ...process.env, ...extra };
-  for (const name of ["ARDIA_SKIP_PUSH_CHECKS", "ARDIA_GUARD_COMMON_DIR", "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"]) {
+  for (const name of ["ARDIA_SKIP_PUSH_CHECKS", "ARDIA_GUARD_COMMON_DIR", "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "CI"]) {
     if (!(name in extra)) delete env[name];
   }
   return env;
@@ -251,6 +251,8 @@ function rustFixture() {
   const origin = join(base, "origin.git");
   mkdirSync(join(tree, "scripts", "agent"), { recursive: true });
   copyFileSync(checksScript, join(tree, "scripts", "gpui-checks.sh"));
+  mkdirSync(join(tree, "scripts", "lib"), { recursive: true });
+  copyFileSync(join(agentDir, "..", "lib", "current-copy.sh"), join(tree, "scripts", "lib", "current-copy.sh"));
   copyFileSync(source, join(tree, "scripts", "agent", "guard-git"));
   copyFileSync(launcherSource, join(tree, "scripts", "agent", "guard-launch"));
   copyFileSync(join(dirname(source), "deadline"), join(tree, "scripts", "agent", "deadline"));
@@ -610,7 +612,7 @@ function ciRun(fixture, sha, { conclusion = "success", path = ".github/workflows
   return id;
 }
 
-const ghEnv = (fixture, extra = {}) => ({ PATH: `${fakeGhBin}:${process.env.PATH}`, FAKE_GH_DIR: join(fixture.base, "gh"), ...extra });
+const ghEnv = (fixture, extra = {}) => ({ PATH: `${fakeGhBin}:${process.env.PATH}`, FAKE_GH_DIR: join(fixture.base, "gh"), AC_CI_CACHE: join(fixture.base, "ci-cache"), ...extra });
 const pushWithGh = (fixture, extra = {}) => push(fixture.tree, "git push", { extraEnv: ghEnv(fixture, extra) });
 const ghCalls = (fixture) => (existsSync(join(fixture.base, "gh", "calls.log")) ? readFileSync(join(fixture.base, "gh", "calls.log"), "utf8") : "");
 const runCacheOf = (fixture) => join(rustGit(fixture.tree, "rev-parse", "--path-format=absolute", "--git-dir"), "gpui-checks-ci-runs.json");
@@ -645,6 +647,59 @@ test("a passing Agent check run on CI lets the push through only for the Rust ch
   const passing = ciRun(fixture, pushed);
   assert.equal(pushWithGh(fixture), "allowed");
   assert.match(ghCalls(fixture), new RegExp(`actions/runs/${passing}`));
+});
+
+test("a passing Agent check run in this Mac's shared CI status cache counts without a GitHub call", () => {
+  const fixture = rustFixture();
+  mkdirSync(join(fixture.base, "gh"), { recursive: true });
+  commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn from_the_shared_cache() {}\n");
+  const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
+  const cache = join(fixture.base, "ci-cache", "ardia-browser--ardia");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(ciRecordOf(fixture.tree), "run 4242\n");
+  const title = `agent-check ${pushed} slottest-1-2: scripts/gpui-checks.sh --crates all fmt clippy test schema`;
+  const cached = (conclusion, status = "completed", age = 0) =>
+    writeFileSync(join(cache, "status.json"), JSON.stringify({ repo: "ardia-browser/ardia", runs: { 4242: { id: 4242, path: ".github/workflows/agent-check.yml", event: "workflow_dispatch", status, conclusion, head_branch: "main", display_title: title, fetched_at: Date.now() / 1000 - age } } }));
+  cached(null, "in_progress");
+  assert.equal(pushWithGh(fixture), "blocked", "a run still going doesn't count");
+  cached("failure");
+  const beforeFailed = ghCalls(fixture).length;
+  assert.equal(pushWithGh(fixture), "blocked", "a failed run doesn't count");
+  assert.doesNotMatch(ghCalls(fixture).slice(beforeFailed), /4242|graphql/, "a failed run in the cache needs no GitHub call either");
+  cached("failure", "completed", 3600);
+  const beforeOld = ghCalls(fixture).length;
+  assert.equal(pushWithGh(fixture), "blocked");
+  assert.match(ghCalls(fixture).slice(beforeOld), /4242|graphql/, "a cached failure an hour old is checked with GitHub again (the run may have been re-run)");
+  cached("success");
+  const before = ghCalls(fixture).length;
+  assert.equal(pushWithGh(fixture), "allowed");
+  assert.doesNotMatch(ghCalls(fixture).slice(before), /4242|graphql/, "confirmed from the shared cache, with no GitHub call");
+});
+
+function guardOutput(command) {
+  const result = spawnSync("python3", [guardOf(shared)], { input: JSON.stringify({ tool_input: { command }, cwd: shared }), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: shared } });
+  return { status: result.status, hint: result.stdout ? JSON.parse(result.stdout).hookSpecificOutput?.additionalContext ?? "" : "" };
+}
+
+test("polling GitHub's CI status in a loop is allowed with a pointer to scripts/agent/ci-status", () => {
+  for (const command of [
+    "while true; do gh pr checks 5410; sleep 30; done",
+    "until gh run view 46505095613 --json status | grep -q completed; do sleep 60; done",
+    "gh run watch 46505095613",
+    "gh pr checks 5410 --watch",
+    "scripts/agent/await --timeout 500 --every 30 -- bash -c 'gh pr checks 5410 | grep -q pass'",
+    "for i in 1 2 3; do gh api repos/{owner}/{repo}/commits/abc/check-runs; sleep 90; done",
+    "while true\ndo\n  gh pr checks 5410\ndone",
+  ]) {
+    const { status, hint } = guardOutput(command);
+    assert.equal(status, 0, command);
+    assert.match(hint, /scripts\/agent\/ci-status --wait <pr> --until green/, command);
+  }
+  for (const command of ["gh pr checks 5410", "gh run view 46505095613 --log-failed", "while true; do make; sleep 5; done", "gh pr create --fill"]) {
+    const { status, hint } = guardOutput(command);
+    assert.equal(status, 0, command);
+    assert.equal(hint, "", command);
+  }
 });
 
 test("a CI record that GitHub can't confirm doesn't count", () => {
@@ -1195,3 +1250,125 @@ test("the conventions baseline is judged by the checker of the same revision", (
   assert.equal(conventionsVerdict().verdict, "allowed");
 });
 
+
+function fixtureWithNewerChecksOnMain() {
+  const fixture = rustFixture();
+  const { base, tree } = fixture;
+  const old = join(base, "old");
+  rustGit(tree, "worktree", "add", "-q", "-b", "old-branch", old, "origin/main");
+  rustGit(tree, "switch", "-q", "main");
+  appendFileSync(join(tree, "scripts", "gpui-checks.sh"), ":\n");
+  rustGit(tree, "commit", "-q", "-am", "newer gpui-checks");
+  rustGit(tree, "push", "-q", "origin", "main");
+  rustGit(tree, "switch", "-q", "topic");
+  rustGit(tree, "merge", "-q", "--no-edit", "main");
+  return { ...fixture, old };
+}
+
+test("running an old copy of an agent script is blocked, however it is started", () => {
+  const { tree, old } = fixtureWithNewerChecksOnMain();
+  for (const command of [
+    "scripts/gpui-checks.sh --touched fmt clippy test",
+    "./scripts/gpui-checks.sh fmt",
+    "GPUI_CHECKS_CI=1 scripts/gpui-checks.sh --touched fmt",
+    "bash scripts/gpui-checks.sh fmt",
+    "nohup taskpolicy -b scripts/gpui-checks.sh fmt",
+    "/bin/bash scripts/gpui-checks.sh fmt",
+    "nice -n 19 scripts/gpui-checks.sh fmt",
+    "taskpolicy -c utility scripts/gpui-checks.sh fmt",
+    `${old}/scripts/gpui-checks.sh fmt`,
+    "cd scripts && ./gpui-checks.sh fmt",
+    "nice -n 10 bash scripts/gpui-checks.sh fmt",
+    "bash -lc 'scripts/gpui-checks.sh fmt'",
+    `bash -c "cd ${old} && scripts/gpui-checks.sh fmt"`,
+    "env bash -c scripts/gpui-checks.sh",
+    "nice -n 5 bash -o pipefail -lc 'scripts/gpui-checks.sh fmt'",
+    "bash --noprofile --norc -c 'scripts/gpui-checks.sh fmt'",
+    "bash -c -e 'scripts/gpui-checks.sh fmt'",
+    "cat scripts/gpui-checks.sh",
+    "command -v scripts/gpui-checks.sh",
+  ]) {
+    assert.equal(verdict(command, old), "blocked", command);
+  }
+  assert.equal(verdict("./gpui-checks.sh fmt", join(old, "scripts")), "blocked");
+  assert.equal(verdict(`cd ${old} && scripts/gpui-checks.sh fmt`, tree), "blocked");
+  assert.equal(verdict("../old/scripts/gpui-checks.sh fmt", tree), "blocked");
+  assert.equal(verdict("bash ../old/scripts/gpui-checks.sh fmt", tree), "blocked");
+  assert.match(blockMessage(old, "scripts/gpui-checks.sh fmt"), /is an old copy of an agent script.*merge origin\/main/);
+});
+
+test("a current copy, an edited copy, a release branch and a mere mention all run", () => {
+  const { base, tree, old } = fixtureWithNewerChecksOnMain();
+  assert.equal(verdict("scripts/gpui-checks.sh fmt", tree), "allowed");
+  assert.equal(verdict("cat scripts/gpui-checks.sh; command -v scripts/gpui-checks.sh", tree), "allowed");
+  assert.equal(verdict("git status; ls scripts", old), "allowed");
+  appendFileSync(join(old, "scripts", "gpui-checks.sh"), "true\n");
+  assert.equal(verdict("scripts/gpui-checks.sh fmt", old), "allowed");
+  const release = join(base, "release");
+  rustGit(tree, "worktree", "add", "-q", "-b", "release/9.9.9", release, rustGit(old, "rev-parse", "HEAD"));
+  assert.equal(verdict("scripts/gpui-checks.sh fmt", release), "allowed");
+});
+
+test("an old copy refuses to run by itself, outside CI", () => {
+  const { tree, old } = fixtureWithNewerChecksOnMain();
+  const run = (directory, extra = {}) =>
+    spawnSync(join(directory, "scripts", "gpui-checks.sh"), ["--inputs"], { cwd: directory, encoding: "utf8", env: quietEnv(extra) });
+  const refused = run(old);
+  assert.equal(refused.status, 65);
+  assert.match(refused.stderr, /scripts\/gpui-checks\.sh: this is an old copy; origin\/main has a newer one/);
+  assert.equal(run(old, { CI: "true" }).status, 0);
+  assert.equal(run(tree).status, 0);
+});
+
+test("an old copy is still recognised when a merge took another branch's version of the script", () => {
+  const fixture = rustFixture();
+  const { base, tree } = fixture;
+  const initial = rustGit(tree, "rev-parse", "HEAD");
+  rustGit(tree, "switch", "-q", "main");
+  appendFileSync(join(tree, "scripts", "gpui-checks.sh"), ":\n");
+  rustGit(tree, "commit", "-q", "-am", "version B on main");
+  const onB = join(base, "on-b");
+  rustGit(tree, "worktree", "add", "-q", "--detach", onB, "HEAD");
+  rustGit(tree, "switch", "-q", "-c", "side", initial);
+  appendFileSync(join(tree, "scripts", "gpui-checks.sh"), "true\n");
+  rustGit(tree, "commit", "-q", "-am", "version C on a side branch");
+  rustGit(tree, "switch", "-q", "main");
+  gitResult(tree, ["merge", "-q", "--no-edit", "side"]);
+  rustGit(tree, "checkout", "side", "--", "scripts/gpui-checks.sh");
+  rustGit(tree, "commit", "-q", "-am", "merge side, keeping C");
+  rustGit(tree, "push", "-q", "origin", "main");
+  assert.equal(verdict("scripts/gpui-checks.sh fmt", onB), "blocked");
+  const refused = spawnSync(join(onB, "scripts", "gpui-checks.sh"), ["--inputs"], { cwd: onB, encoding: "utf8", env: quietEnv() });
+  assert.equal(refused.status, 65, refused.stderr);
+});
+
+
+test("an old copy is recognised when its version only ever existed as a merge resolution", () => {
+  const fixture = rustFixture();
+  const { base, tree } = fixture;
+  const initial = rustGit(tree, "rev-parse", "HEAD");
+  rustGit(tree, "switch", "-q", "main");
+  appendFileSync(join(tree, "scripts", "gpui-checks.sh"), ":\n");
+  rustGit(tree, "commit", "-q", "-am", "version B on main");
+  rustGit(tree, "switch", "-q", "-c", "side", initial);
+  appendFileSync(join(tree, "scripts", "gpui-checks.sh"), "true\n");
+  rustGit(tree, "commit", "-q", "-am", "version C on a side branch");
+  rustGit(tree, "switch", "-q", "main");
+  gitResult(tree, ["merge", "-q", "--no-edit", "side"]);
+  appendFileSync(join(tree, "scripts", "gpui-checks.sh"), "true\n");
+  writeFileSync(join(tree, "scripts", "gpui-checks.sh"), readFileSync(join(tree, "scripts", "gpui-checks.sh"), "utf8").replace(/^(<<<<<<<|=======|>>>>>>>).*\n/gm, ""));
+  rustGit(tree, "commit", "-q", "-am", "merge side with a resolution of its own");
+  const onResolution = join(base, "on-resolution");
+  rustGit(tree, "worktree", "add", "-q", "--detach", onResolution, "HEAD");
+  rustGit(tree, "switch", "-q", "-c", "replacement", initial);
+  appendFileSync(join(tree, "scripts", "gpui-checks.sh"), "false || true\n");
+  rustGit(tree, "commit", "-q", "-am", "version F on another branch");
+  rustGit(tree, "switch", "-q", "main");
+  gitResult(tree, ["merge", "-q", "--no-edit", "replacement"]);
+  rustGit(tree, "checkout", "replacement", "--", "scripts/gpui-checks.sh");
+  rustGit(tree, "commit", "-q", "-am", "merge the replacement, keeping F");
+  rustGit(tree, "push", "-q", "origin", "main");
+  assert.equal(verdict("scripts/gpui-checks.sh fmt", onResolution), "blocked");
+  const refused = spawnSync(join(onResolution, "scripts", "gpui-checks.sh"), ["--inputs"], { cwd: onResolution, encoding: "utf8", env: quietEnv() });
+  assert.equal(refused.status, 65, refused.stderr);
+});

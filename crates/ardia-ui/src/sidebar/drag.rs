@@ -278,6 +278,7 @@ pub struct DragState {
     pub tile_target: Option<f32>,
     pub pin_gap: Option<drag_motion::Slide>,
     pub sidebar_px: Option<(f32, f32)>,
+    pub sidebar_shown_px: Option<(f32, f32)>,
     pub lanes: Option<LaneTables>,
     pub scroll: Option<gpui::ScrollHandle>,
     pub scroll_base: f32,
@@ -592,7 +593,13 @@ pub fn note_into(window: &str, group: Option<ardia_state::GroupId>) -> bool {
 }
 
 pub fn end(window: &str) {
-    with_drag(window, |s| *s = DragState::default());
+    with_drag(window, |s| {
+        *s = DragState {
+            sidebar_px: s.sidebar_px,
+            sidebar_shown_px: s.sidebar_shown_px,
+            ..DragState::default()
+        }
+    });
     crate::primitives::haptics::forget_aim(&format!("sidebar:{window}"));
 }
 
@@ -679,6 +686,8 @@ pub fn begin(
     crate::press_telemetry::note_drag_began();
     with_drag(window, |s| {
         *s = DragState {
+            sidebar_px: s.sidebar_px,
+            sidebar_shown_px: s.sidebar_shown_px,
             dragging: Some(tab.clone()),
             kind: Some(kind),
             order: drops.order.clone(),
@@ -1502,7 +1511,7 @@ impl RowTarget {
             window: c.window.id.as_str().to_owned(),
             emit: c.emit.clone(),
             tab: tab.id.clone(),
-            sidebar: c.layout.sidebar.map(|r| (r.x, r.w)),
+            sidebar: c.layout.sidebar.or(c.layout.peek).map(|r| (r.x, r.w)),
             splits: tab.pin.is_none() && c.state.split_of(tab.id.as_str()).is_none(),
         }
     }
@@ -1512,7 +1521,7 @@ impl RowTarget {
             window: c.window.id.as_str().to_owned(),
             emit: c.emit.clone(),
             tab: key.clone(),
-            sidebar: c.layout.sidebar.map(|r| (r.x, r.w)),
+            sidebar: c.layout.sidebar.or(c.layout.peek).map(|r| (r.x, r.w)),
             splits: false,
         }
     }
@@ -1523,6 +1532,23 @@ impl RowTarget {
         note_sidebar(&self.window, self.sidebar);
         point_moved(&self.window, pointer, win, cx);
     }
+}
+
+pub fn over_sidebar(window: &str, x: f32) -> bool {
+    let scale = crate::scale::current();
+    with_drag(window, |s| {
+        s.dragging.is_some()
+            && s.sidebar_shown_px.is_some_and(|(left, width)| {
+                let x = x * scale;
+                x >= left && x <= left + width
+            })
+    })
+}
+
+pub fn note_sidebar_shown(window: &str, sidebar: Option<(f32, f32)>) {
+    let scale = crate::scale::current();
+    let shown = sidebar.map(|(x, w)| (x * scale, w * scale));
+    with_drag(window, |s| s.sidebar_shown_px = shown);
 }
 
 pub fn note_sidebar(window: &str, sidebar: Option<(f32, f32)>) {
@@ -1610,21 +1636,40 @@ pub fn note_cross_move(
 }
 
 pub fn land_cross(window: &ardia_state::WindowId, emit: &Emit, win: &mut Window, cx: &mut App) {
-    if let Some(landing) = crate::sidebar::strip_drag::finish(window) {
-        end(window.as_str());
-        emit.send(
-            Msg::Stores(vec![
-                Action::MoveTab {
-                    tab: landing.tab.clone(),
-                    window: landing.window,
-                    index: landing.index.unwrap_or(usize::MAX),
-                },
-                Action::ActivateTab { tab: landing.tab },
-            ]),
-            win,
-            cx,
-        );
-        cx.refresh_windows();
+    let moving = with_drag(window.as_str(), |s| s.moving.clone());
+    let msg = match crate::sidebar::strip_drag::release(window) {
+        Some(crate::sidebar::strip_drag::Release::Across(landing)) => {
+            let tabs = carried(&moving, &landing.tab);
+            let last = tabs.last().cloned().unwrap_or_else(|| landing.tab.clone());
+            let index = landing.index.unwrap_or(usize::MAX);
+            let mut actions: Vec<Action> = tabs
+                .into_iter()
+                .enumerate()
+                .map(|(i, tab)| Action::MoveTab {
+                    tab,
+                    window: landing.window.clone(),
+                    index: index.saturating_add(i),
+                })
+                .collect();
+            actions.push(Action::ActivateTab { tab: last });
+            Msg::Stores(actions)
+        }
+        Some(crate::sidebar::strip_drag::Release::Outside { tab, at }) => Msg::TearOff {
+            tabs: carried(&moving, &tab),
+            at,
+        },
+        None => return,
+    };
+    end(window.as_str());
+    emit.send(msg, win, cx);
+    cx.refresh_windows();
+}
+
+fn carried(moving: &[TabId], tab: &TabId) -> Vec<TabId> {
+    if moving.len() > 1 && moving.contains(tab) {
+        moving.to_vec()
+    } else {
+        vec![tab.clone()]
     }
 }
 

@@ -1,0 +1,130 @@
+import Foundation
+import SwiftData
+import Testing
+@testable import ArdiaBrowser
+
+@MainActor
+final class WaitingSaves {
+  var queued: [@MainActor () -> Void] = []
+  func run() {
+    let due = queued
+    queued = []
+    due.forEach { $0() }
+  }
+
+  func runFirst() {
+    guard !queued.isEmpty else { return }
+    queued.removeFirst()()
+  }
+}
+
+@MainActor
+@Suite struct TabSelectionSaveTests {
+  struct Store {
+    let container: ModelContainer
+    let store: TabStore
+    let saves: WaitingSaves
+    let defaults: UserDefaults
+    let suite: String
+    let changes: Changes
+  }
+
+  @MainActor
+  final class Changes {
+    var count = 0
+  }
+
+  func makeStore() throws -> Store {
+    let container = try BrowserStore.makeContainer(.inMemory)
+    let suite = "ardia.tests.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    let saves = WaitingSaves()
+    let store = TabStore(context: container.mainContext, defaults: defaults, saveLater: { save in saves.queued.append(save) })
+    let changes = Changes()
+    store.onLocalChange = { changes.count += 1 }
+    return Store(container: container, store: store, saves: saves, defaults: defaults, suite: suite, changes: changes)
+  }
+
+  @Test func selectingATabSavesAfterTheSwitchOnceForSeveralSelections() throws {
+    let made = try makeStore()
+    defer { made.defaults.removePersistentDomain(forName: made.suite) }
+    let first = made.store.open(.url(URL(string: "https://example.com/a")!))
+    let second = made.store.open(.url(URL(string: "https://example.com/b")!))
+    made.saves.run()
+    let before = made.changes.count
+    made.store.select(first.id)
+    made.store.select(second.id)
+    made.store.select(first.id)
+    #expect(made.changes.count == before)
+    #expect(made.store.hasWaitingSave)
+    #expect(made.saves.queued.count == 1)
+    made.saves.run()
+    #expect(made.changes.count == before + 1)
+    #expect(!made.store.hasWaitingSave)
+    #expect(made.store.selectedTabID == first.id)
+  }
+
+  @Test func aSaveThatComesFirstTakesTheWaitingSelectionWithIt() throws {
+    let made = try makeStore()
+    defer { made.defaults.removePersistentDomain(forName: made.suite) }
+    let first = made.store.open(.url(URL(string: "https://example.com/a")!))
+    _ = made.store.open(.url(URL(string: "https://example.com/b")!))
+    made.saves.run()
+    made.store.select(first.id)
+    let before = made.changes.count
+    made.store.saveInteractionState(Data([1, 2, 3]), for: first.id)
+    #expect(made.changes.count == before + 1)
+    #expect(!made.store.hasWaitingSave)
+    made.saves.run()
+    #expect(made.changes.count == before + 1)
+  }
+
+  @Test func leavingTheAppSavesAWaitingSelectionAtOnce() throws {
+    let made = try makeStore()
+    defer { made.defaults.removePersistentDomain(forName: made.suite) }
+    let first = made.store.open(.url(URL(string: "https://example.com/a")!))
+    _ = made.store.open(.url(URL(string: "https://example.com/b")!))
+    made.saves.run()
+    made.store.select(first.id)
+    let before = made.changes.count
+    made.store.saveWaitingChanges()
+    #expect(made.changes.count == before + 1)
+    #expect(!made.store.hasWaitingSave)
+    made.store.saveWaitingChanges()
+    #expect(made.changes.count == before + 1)
+  }
+
+  @Test func anOlderWaitingSaveDoesNotSaveANewerSelectionEarly() throws {
+    let made = try makeStore()
+    defer { made.defaults.removePersistentDomain(forName: made.suite) }
+    let first = made.store.open(.url(URL(string: "https://example.com/a")!))
+    let second = made.store.open(.url(URL(string: "https://example.com/b")!))
+    made.saves.run()
+    made.store.select(first.id)
+    made.store.saveInteractionState(Data([1]), for: first.id)
+    made.store.select(second.id)
+    let before = made.changes.count
+    #expect(made.saves.queued.count == 2)
+    made.saves.runFirst()
+    #expect(made.store.hasWaitingSave)
+    #expect(made.changes.count == before)
+    made.saves.runFirst()
+    #expect(!made.store.hasWaitingSave)
+    #expect(made.changes.count == before + 1)
+  }
+
+  @Test func aDirectSaveTakesTheWaitingSelectionAndReportsItOnce() throws {
+    let made = try makeStore()
+    defer { made.defaults.removePersistentDomain(forName: made.suite) }
+    let first = made.store.open(.url(URL(string: "https://example.com/a")!))
+    _ = made.store.open(.url(URL(string: "https://example.com/b")!))
+    made.saves.run()
+    made.store.select(first.id)
+    let before = made.changes.count
+    made.store.removeVisitsInCurrentSpace(urls: ["https://example.com/gone"])
+    #expect(!made.store.hasWaitingSave)
+    #expect(made.changes.count == before + 1)
+    made.saves.run()
+    #expect(made.changes.count == before + 1)
+  }
+}
