@@ -6,6 +6,7 @@ import Testing
 @MainActor
 final class WaitingSaves {
   var queued: [@MainActor () -> Void] = []
+  var delays: [Duration] = []
   func run() {
     let due = queued
     queued = []
@@ -40,6 +41,7 @@ final class WaitingSaves {
   @MainActor
   final class Changes {
     var count = 0
+    var failures = 0
   }
 
   func makeStore() throws -> Store {
@@ -48,12 +50,16 @@ final class WaitingSaves {
     let defaults = UserDefaults(suiteName: suite)!
     let saves = WaitingSaves()
     let writes = Writes()
-    let store = TabStore(context: container.mainContext, defaults: defaults, saveLater: { save in saves.queued.append(save) }, writeContext: { context in
+    let store = TabStore(context: container.mainContext, defaults: defaults, saveLater: { delay, save in
+      saves.delays.append(delay)
+      saves.queued.append(save)
+    }, writeContext: { context in
       if writes.failing { throw WriteFailed() }
       try context.save()
     })
     let changes = Changes()
     store.onLocalChange = { changes.count += 1 }
+    store.onWritesFailing = { changes.failures += 1 }
     return Store(container: container, store: store, saves: saves, defaults: defaults, suite: suite, changes: changes, writes: writes)
   }
 
@@ -170,5 +176,38 @@ final class WaitingSaves {
     made.saves.run()
     #expect(!made.store.hasWaitingSave)
     #expect(made.saves.queued.isEmpty)
+  }
+
+  @Test func aStoreWhoseWritesKeepFailingBacksOffThenStopsUntilTheNextChange() throws {
+    let made = try makeStore()
+    defer { made.defaults.removePersistentDomain(forName: made.suite) }
+    let first = made.store.open(.url(URL(string: "https://example.com/a")!))
+    let second = made.store.open(.url(URL(string: "https://example.com/b")!))
+    made.saves.run()
+    made.writes.failing = true
+    made.saves.delays = []
+    made.store.select(first.id)
+    var attempts = 0
+    while !made.saves.queued.isEmpty, attempts < 100 {
+      made.saves.runFirst()
+      attempts += 1
+    }
+    #expect(attempts == TabStore.failedSaveAttempts)
+    #expect(made.saves.delays == [.milliseconds(400), .milliseconds(800), .milliseconds(1600), .milliseconds(3200), .milliseconds(6400)])
+    #expect(made.changes.failures == 1)
+    #expect(made.store.hasWaitingSave)
+    made.store.select(second.id)
+    #expect(made.saves.queued.count == 1)
+    made.writes.failing = false
+    made.saves.run()
+    #expect(!made.store.hasWaitingSave)
+    made.store.select(first.id)
+    #expect(made.saves.delays.last == .milliseconds(400))
+  }
+
+  @Test func theFailedSaveDelayDoublesUpToItsCap() {
+    #expect(TabStore.waitingSaveDelay(afterFailures: 0) == .milliseconds(400))
+    #expect(TabStore.waitingSaveDelay(afterFailures: 3) == .milliseconds(3200))
+    #expect(TabStore.waitingSaveDelay(afterFailures: 20) == TabStore.failedSaveDelayCap)
   }
 }

@@ -67,9 +67,11 @@ public final class TabStore: LocalBrowsingSource {
   @ObservationIgnored private var autoArchivePending = false
   @ObservationIgnored private var isActive = false
   @ObservationIgnored private var scheduleTask: Task<Void, Never>?
-  @ObservationIgnored private let saveLater: @MainActor (@escaping @MainActor () -> Void) -> Void
+  @ObservationIgnored private let saveLater: @MainActor (Duration, @escaping @MainActor () -> Void) -> Void
   @ObservationIgnored private var saveWaiting = false
+  @ObservationIgnored private var saveArmed = false
   @ObservationIgnored private var waitingGeneration = 0
+  @ObservationIgnored private var failedWaitingSaves = 0
   @ObservationIgnored private let writeContext: @MainActor (ModelContext) throws -> Void
 
   public private(set) var canReopenClosed = false
@@ -81,15 +83,27 @@ public final class TabStore: LocalBrowsingSource {
   }
 
   public static let selectionSaveDelay: Duration = .milliseconds(400)
+  public static let failedSaveDelayCap: Duration = .seconds(30)
+  public static let failedSaveAttempts = 5
 
-  public static func saveAfterSelection(_ save: @escaping @MainActor () -> Void) {
+  public var onWritesFailing: (@MainActor () -> Void)?
+
+  public static func saveAfterSelection(_ delay: Duration, _ save: @escaping @MainActor () -> Void) {
     Task { @MainActor in
-      try? await Task.sleep(for: selectionSaveDelay)
+      try? await Task.sleep(for: delay)
       save()
     }
   }
 
-  public init(context: ModelContext, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init, saveLater: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void = TabStore.saveAfterSelection, writeContext: @escaping @MainActor (ModelContext) throws -> Void = { try $0.save() }) {
+  static func waitingSaveDelay(afterFailures failures: Int) -> Duration {
+    var delay = selectionSaveDelay
+    for _ in 0..<max(failures, 0) {
+      delay = min(delay * 2, failedSaveDelayCap)
+    }
+    return delay
+  }
+
+  public init(context: ModelContext, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init, saveLater: @escaping @MainActor (Duration, @escaping @MainActor () -> Void) -> Void = TabStore.saveAfterSelection, writeContext: @escaping @MainActor (ModelContext) throws -> Void = { try $0.save() }) {
     self.context = context
     self.container = context.container
     self.defaults = defaults
@@ -198,33 +212,46 @@ public final class TabStore: LocalBrowsingSource {
   }
 
   private func persistSoon() {
-    guard !saveWaiting else { return }
     saveWaiting = true
+    guard !saveArmed else { return }
+    armWaitingSave()
+  }
+
+  private func armWaitingSave() {
+    saveArmed = true
     waitingGeneration &+= 1
     let generation = waitingGeneration
-    saveLater { [weak self] in self?.waitingSaveDue(generation) }
+    saveLater(Self.waitingSaveDelay(afterFailures: failedWaitingSaves)) { [weak self] in self?.waitingSaveDue(generation) }
   }
 
   private func waitingSaveDue(_ generation: Int) {
     guard generation == waitingGeneration else { return }
+    saveArmed = false
     saveWaitingChanges()
     guard saveWaiting else { return }
-    saveWaiting = false
-    persistSoon()
+    failedWaitingSaves += 1
+    if failedWaitingSaves == 1 { onWritesFailing?() }
+    if failedWaitingSaves < Self.failedSaveAttempts { armWaitingSave() }
   }
 
   private func write() -> Bool {
     do {
       try writeContext(context)
+      failedWaitingSaves = 0
       return true
     } catch {
       return false
     }
   }
 
+  private func waitingSelectionSaved() {
+    saveWaiting = false
+    saveArmed = false
+  }
+
   private func savedWithWaitingSelection() {
     guard saveWaiting else { return }
-    saveWaiting = false
+    waitingSelectionSaved()
     onLocalChange?()
   }
 
@@ -679,7 +706,7 @@ public final class TabStore: LocalBrowsingSource {
 
   private func persist(changedTabs: Bool) {
     let changed = changedTabs || saveWaiting
-    if write() { saveWaiting = false }
+    if write(), saveWaiting { waitingSelectionSaved() }
     if changed { onLocalChange?() }
   }
 }
