@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 mod plugin_surfaces;
 
 use super::motion_check::{self, Stage};
-use super::support::Browser;
+use super::support::{Browser, hover_the_edge, leak, reveal_strip};
 use crate::UiHost as _;
 use crate::msg::Msg;
 use crate::sidebar::motion_clock;
@@ -841,10 +841,6 @@ fn click_at(browser: &Browser, cx: &mut TestAppContext, at: gpui::Point<Pixels>)
     visual.simulate_click(at, Modifiers::none());
 }
 
-fn leak(s: String) -> &'static str {
-    Box::leak(s.into_boxed_str())
-}
-
 fn scroll_strip_home(browser: &Browser, cx: &mut TestAppContext) {
     let Some(strip) = browser.bounds(cx, "tab-strip") else {
         return;
@@ -965,18 +961,6 @@ fn tracked(scene: &Scene, config: &Config, cx: &mut TestAppContext) -> Option<f3
             .debug_bounds(leak(format!("strip-tab:{}", scene.after)))
             .map(|b| f32::from(b.left()))
     }
-}
-
-fn hover_the_edge(browser: &Browser, cx: &mut TestAppContext) {
-    for over in [true, false, true] {
-        browser
-            .handle
-            .update(cx, |view, window, cx| {
-                view.handle(Msg::EdgeHover(over), window, cx)
-            })
-            .expect("the window is open");
-    }
-    cx.run_until_parked();
 }
 
 fn collapsed(browser: &Browser, group: &GroupId) -> Option<bool> {
@@ -1998,13 +1982,6 @@ fn held_by(act: StripAct, stage: &Stage) -> Vec<TabId> {
         | StripAct::ProfileSwipe
         | StripAct::ScrollStrip => Vec::new(),
     }
-}
-
-fn reveal_strip(browser: &Browser, cx: &mut TestAppContext) {
-    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
-    visual.simulate_mouse_move(point(px(400.0), px(300.0)), None, Modifiers::none());
-    visual.simulate_mouse_move(point(px(400.0), px(1.0)), None, Modifiers::none());
-    visual.run_until_parked();
 }
 
 fn run_motion_case(

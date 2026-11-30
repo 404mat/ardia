@@ -72,6 +72,7 @@ mod sidebar_peek_holds;
 mod sidebar_rows;
 mod site;
 mod site_engines;
+mod slide_ins_over_the_page;
 mod split_cases;
 mod strip_groups;
 mod strip_modes;

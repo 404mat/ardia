@@ -73,5 +73,15 @@ mod tests {
                 "{file} reads the wall clock; use motion_clock::now() so a film that steps the clock sees the same time"
             );
         }
+        let strip = std::fs::read_to_string(src.join("sidebar/tab_strip.rs")).expect("the strip");
+        let start = strip
+            .find("pub fn strip_peek(")
+            .expect("the strip's slide-in");
+        let slide_in = &strip[start..];
+        let slide_in = &slide_in[..slide_in.find("\n}\n").unwrap_or(slide_in.len())];
+        assert!(
+            !slide_in.contains("Instant::now()"),
+            "strip_peek reads the wall clock; use motion_clock::now() so a test that steps the clock sees the same time"
+        );
     }
 }

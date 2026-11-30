@@ -2754,42 +2754,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                 w.refresh();
             }
         })
-        .on_drag_move({
-            let window = c.window.id.clone();
-            move |event: &gpui::DragMoveEvent<gpui::ExternalPaths>, w, _| {
-                let (x, y) = crate::scale::logical_point(event.event.position);
-                crate::sidebar::strip_drag::external_moved(&window, (x, y));
-                w.refresh();
-            }
-        })
-        .on_drag_move({
-            let window = c.window.id.clone();
-            move |event: &gpui::DragMoveEvent<gpui::ExternalItems>, w, _| {
-                let (x, y) = crate::scale::logical_point(event.event.position);
-                crate::sidebar::strip_drag::external_moved(&window, (x, y));
-                w.refresh();
-            }
-        })
-        .on_drop({
-            let emit = c.emit.clone();
-            let window = c.window.id.clone();
-            move |paths: &gpui::ExternalPaths, w, cx| {
-                let index = crate::sidebar::strip_drag::external_dropped(&window);
-                if let Some(msg) = crate::sidebar::drag::file_drop(&window, index, paths) {
-                    emit.send(msg, w, cx);
-                }
-            }
-        })
-        .on_drop({
-            let emit = c.emit.clone();
-            let window = c.window.id.clone();
-            move |items: &gpui::ExternalItems, w, cx| {
-                let index = crate::sidebar::strip_drag::external_dropped(&window);
-                if let Some(msg) = crate::sidebar::drag::items_drop(&window, index, items) {
-                    emit.send(msg, w, cx);
-                }
-            }
-        })
+        .map(|this| takes_external_drops(this, c))
         .on_drag_move(move |event: &gpui::DragMoveEvent<TabDrag>, w, cx| {
             let b = w.bounds();
             let at = (
@@ -2995,6 +2960,7 @@ pub struct PeekState {
     pub leave_at: Option<std::time::Instant>,
     pub moved_at: Option<std::time::Instant>,
     pub from: f32,
+    pub left_window_at: Option<gpui::Point<gpui::Pixels>>,
 }
 
 impl PeekState {
@@ -3005,6 +2971,20 @@ impl PeekState {
             self.out = true;
             self.moved_at = Some(now);
         }
+    }
+
+    pub fn hovered(&mut self, now: std::time::Instant, pointer: gpui::Point<gpui::Pixels>) -> bool {
+        if self.left_window_at == Some(pointer) {
+            return false;
+        }
+        self.left_window_at = None;
+        self.show(now);
+        true
+    }
+
+    pub fn left_window(&mut self, now: std::time::Instant, pointer: gpui::Point<gpui::Pixels>) {
+        self.left_window_at = Some(pointer);
+        self.leave(now);
     }
 
     pub fn leave(&mut self, now: std::time::Instant) {
@@ -3058,8 +3038,47 @@ fn with_peek<R>(window: &WindowId, f: impl FnOnce(&mut PeekState) -> R) -> R {
     PEEKS.with(|p| f(p.borrow_mut().entry(window.clone()).or_default()))
 }
 
+fn takes_external_drops(this: gpui::Stateful<gpui::Div>, c: &Chrome) -> gpui::Stateful<gpui::Div> {
+    this.on_drag_move({
+        let window = c.window.id.clone();
+        move |event: &gpui::DragMoveEvent<gpui::ExternalPaths>, w, _| {
+            let (x, y) = crate::scale::logical_point(event.event.position);
+            crate::sidebar::strip_drag::external_moved(&window, (x, y));
+            w.refresh();
+        }
+    })
+    .on_drag_move({
+        let window = c.window.id.clone();
+        move |event: &gpui::DragMoveEvent<gpui::ExternalItems>, w, _| {
+            let (x, y) = crate::scale::logical_point(event.event.position);
+            crate::sidebar::strip_drag::external_moved(&window, (x, y));
+            w.refresh();
+        }
+    })
+    .on_drop({
+        let emit = c.emit.clone();
+        let window = c.window.id.clone();
+        move |paths: &gpui::ExternalPaths, w, cx| {
+            let index = crate::sidebar::strip_drag::external_dropped(&window);
+            if let Some(msg) = crate::sidebar::drag::file_drop(&window, index, paths) {
+                emit.send(msg, w, cx);
+            }
+        }
+    })
+    .on_drop({
+        let emit = c.emit.clone();
+        let window = c.window.id.clone();
+        move |items: &gpui::ExternalItems, w, cx| {
+            let index = crate::sidebar::strip_drag::external_dropped(&window);
+            if let Some(msg) = crate::sidebar::drag::items_drop(&window, index, items) {
+                emit.send(msg, w, cx);
+            }
+        }
+    })
+}
+
 pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
-    let now = std::time::Instant::now();
+    let now = crate::sidebar::motion_clock::now();
     let (slide, running) = with_peek(&c.window.id, |p| {
         p.tick(now);
         (p.value(now), p.running(now))
@@ -3068,6 +3087,8 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
     let auto_hide_tabs = c.state.settings.auto_hide_tabs;
     let leave_window = c.window.id.clone();
     let panel_window = c.window.id.clone();
+    let band_exit_window = c.window.id.clone();
+    let panel_exit_window = c.window.id.clone();
     let p = *c.p;
     div()
         .absolute()
@@ -3083,10 +3104,10 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                 .h(px(PEEK_HOVER_HEIGHT))
                 .on_hover(move |hovered, w, _| {
                     if *hovered {
+                        let pointer = w.mouse_position();
                         let opened = with_peek(&enter_window, |p| {
                             let was_out = p.out;
-                            p.show(std::time::Instant::now());
-                            !was_out
+                            p.hovered(crate::sidebar::motion_clock::now(), pointer) && !was_out
                         });
                         if opened {
                             ardia_telemetry::counts::count("tab_strip_peeks");
@@ -3096,11 +3117,12 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                         }
                         w.refresh();
                     }
-                }),
+                })
+                .on_mouse_exit(move |_, w, _| leave_with_the_pointer(&band_exit_window, w)),
         )
         .when(slide > 0.0, |this| {
             this.child(
-                div()
+                crate::sidebar::header::window_drag(div())
                     .id("strip-peek")
                     .debug_selector(|| "strip-peek".into())
                     .absolute()
@@ -3115,12 +3137,14 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                     .bg(hsla(c.look.theme.window_tint[0]))
                     .shadow(crate::primitives::controls::panel_shadows(&p))
                     .overflow_hidden()
+                    .occlude()
                     .on_hover(move |hovered, w, _| {
-                        let y = crate::scale::points(w.mouse_position().y);
+                        let pointer = w.mouse_position();
+                        let y = crate::scale::points(pointer.y);
                         with_peek(&leave_window, |p| {
-                            let now = std::time::Instant::now();
+                            let now = crate::sidebar::motion_clock::now();
                             if *hovered {
-                                p.show(now)
+                                p.hovered(now, pointer);
                             } else if y >= PEEK_HOVER_HEIGHT {
                                 p.leave(now)
                             }
@@ -3130,6 +3154,8 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                     .on_mouse_down(MouseButton::Left, move |_, _, _| {
                         with_peek(&panel_window, |p| p.leave_at = None);
                     })
+                    .on_mouse_exit(move |_, w, _| leave_with_the_pointer(&panel_exit_window, w))
+                    .map(|this| takes_external_drops(this, c))
                     .child(
                         div()
                             .absolute()
@@ -3151,6 +3177,14 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
             )
         })
         .into_any_element()
+}
+
+fn leave_with_the_pointer(window_id: &WindowId, window: &mut gpui::Window) {
+    let pointer = window.mouse_position();
+    with_peek(window_id, |p| {
+        p.left_window(crate::sidebar::motion_clock::now(), pointer)
+    });
+    window.refresh();
 }
 
 #[cfg(test)]

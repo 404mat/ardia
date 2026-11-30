@@ -17,15 +17,6 @@ fn peeking(browser: &Browser) -> bool {
         .sidebar_peeking
 }
 
-fn hide_sidebar(browser: &Browser, cx: &mut TestAppContext) {
-    browser.keys(cx, "cmd-s");
-    browser
-        .handle
-        .update(cx, |view, _, _| view.dock.snap(0.0))
-        .expect("open");
-    browser.redraw(cx);
-}
-
 fn peek_then_leave(
     browser: &Browser,
     cx: &mut TestAppContext,
@@ -62,7 +53,7 @@ fn settles(browser: &Browser, cx: &mut TestAppContext) {
 #[gpui::test]
 fn resizing_the_floating_sidebar_past_its_edge_keeps_it_out(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
-    hide_sidebar(&browser, cx);
+    browser.hide_sidebar(cx);
     peek_then_leave(&browser, cx, |browser, cx| {
         browser
             .handle
@@ -86,7 +77,7 @@ fn resizing_the_floating_sidebar_past_its_edge_keeps_it_out(cx: &mut TestAppCont
 #[gpui::test]
 fn the_downloads_popover_keeps_the_floating_sidebar_out(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
-    hide_sidebar(&browser, cx);
+    browser.hide_sidebar(cx);
     peek_then_leave(&browser, cx, |browser, cx| {
         browser.act(
             cx,
@@ -133,7 +124,7 @@ fn site_controls_hold_the_peek_only_with_the_address_field_in_the_sidebar(cx: &m
 #[gpui::test]
 fn an_empty_window_floats_the_hidden_sidebar_out_and_holds_it(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
-    hide_sidebar(&browser, cx);
+    browser.hide_sidebar(cx);
     assert!(!peeking(&browser));
     let blank = browser
         .host

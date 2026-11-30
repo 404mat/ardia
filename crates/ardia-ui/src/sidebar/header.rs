@@ -105,7 +105,45 @@ fn lights_y(c: &Chrome) -> f32 {
 }
 
 pub fn move_window_natively(window: &gpui::Window) {
-    hand_window_drag_to_system(window, gpui::Window::start_window_move);
+    hand_window_drag_to_system(window, system::start_window_move);
+}
+
+#[cfg(not(test))]
+mod system {
+    pub fn start_window_move(window: &gpui::Window) {
+        window.start_window_move();
+    }
+
+    pub fn title_bar_double_click(window: &gpui::Window) {
+        window.titlebar_double_click();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod system {
+    use std::cell::Cell;
+
+    thread_local! {
+        static HANDED: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+
+    pub fn start_window_move(_: &gpui::Window) {
+        HANDED.with(|handed| {
+            let (moves, double_clicks) = handed.get();
+            handed.set((moves + 1, double_clicks));
+        });
+    }
+
+    pub fn title_bar_double_click(_: &gpui::Window) {
+        HANDED.with(|handed| {
+            let (moves, double_clicks) = handed.get();
+            handed.set((moves, double_clicks + 1));
+        });
+    }
+
+    pub fn take() -> (usize, usize) {
+        HANDED.with(|handed| handed.replace((0, 0)))
+    }
 }
 
 pub fn hand_window_drag_to_system(window: &gpui::Window, start: impl FnOnce(&gpui::Window)) {
@@ -118,7 +156,7 @@ pub fn hand_window_drag_to_system(window: &gpui::Window, start: impl FnOnce(&gpu
 pub fn window_drag(this: gpui::Div) -> gpui::Div {
     this.on_mouse_down(MouseButton::Left, |event, window, _| {
         if event.click_count >= 2 {
-            window.titlebar_double_click();
+            system::title_bar_double_click(window);
         } else {
             move_window_natively(window);
         }

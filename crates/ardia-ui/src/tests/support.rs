@@ -194,6 +194,25 @@ impl Browser {
         self.redraw(cx);
     }
 
+    pub fn hide_sidebar(&self, cx: &mut TestAppContext) {
+        self.keys(cx, "cmd-s");
+        self.handle
+            .update(cx, |view, _, _| view.dock.snap(0.0))
+            .expect("the window is open");
+        self.redraw(cx);
+    }
+
+    pub fn settings(&self, cx: &mut TestAppContext, patch: ardia_state::settings::SettingsPatch) {
+        self.act(
+            cx,
+            Action::UpdateSettings {
+                patch,
+                from_sync: false,
+            },
+        );
+        self.redraw(cx);
+    }
+
     pub fn redraw(&self, cx: &mut TestAppContext) {
         self.handle
             .update(cx, |_, window, cx| {
@@ -203,4 +222,43 @@ impl Browser {
             .expect("the window is open");
         cx.run_until_parked();
     }
+}
+
+pub fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+pub fn row_of(tab: &TabId) -> &'static str {
+    leak(format!("tab-row:{}", tab.as_str()))
+}
+
+pub fn strip_tab_of(tab: &TabId) -> &'static str {
+    leak(format!("strip-tab:{}", tab.as_str()))
+}
+
+pub fn hover_the_edge(browser: &Browser, cx: &mut TestAppContext) {
+    for over in [true, false, true] {
+        browser
+            .handle
+            .update(cx, |view, window, cx| {
+                view.handle(crate::msg::Msg::EdgeHover(over), window, cx)
+            })
+            .expect("the window is open");
+    }
+    cx.run_until_parked();
+}
+
+pub fn reveal_strip(browser: &Browser, cx: &mut TestAppContext) {
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(
+        gpui::point(gpui::px(400.0), gpui::px(300.0)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    visual.simulate_mouse_move(
+        gpui::point(gpui::px(400.0), gpui::px(1.0)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
 }

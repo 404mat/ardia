@@ -3750,10 +3750,6 @@ impl BrowserWindowView {
             .when_some(layout.strip, |this, rect| {
                 this.child(tab_strip::tab_strip(&chrome, rect))
             })
-            .when(
-                layout.layout == EffectiveLayout::TopStrip && layout.strip.is_none() && !page_full,
-                |this| this.child(tab_strip::strip_peek(&chrome, layout.width)),
-            )
             .when_some(layout.resize, |this, rect| {
                 this.child(crate::sidebar::resize::resize_handle(
                     &resize_emit,
@@ -3845,13 +3841,6 @@ impl BrowserWindowView {
                 |this, prompts| this.child(prompts),
             )
             .children(sidebar_edge)
-            .when_some(layout.peek, |this, rect| {
-                this.child(floating_sidebar(
-                    &chrome,
-                    rect,
-                    crate::window::looks_active(window),
-                ))
-            })
             .when_some(peek_tab, |this, tab| {
                 let peek_corners = SlotCorners {
                     top: layout.frame.radius,
@@ -3882,6 +3871,17 @@ impl BrowserWindowView {
                 });
                 this.child(peek_overlay(&chrome, &tab, body, shown))
             })
+            .when_some(layout.peek, |this, rect| {
+                this.child(floating_sidebar(
+                    &chrome,
+                    rect,
+                    crate::window::looks_active(window),
+                ))
+            })
+            .when(
+                layout.layout == EffectiveLayout::TopStrip && layout.strip.is_none() && !page_full,
+                |this| this.child(tab_strip::strip_peek(&chrome, layout.width)),
+            )
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(deferred(downloads(&chrome, downloads_appear)).with_priority(2))
             })
