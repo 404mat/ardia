@@ -26,7 +26,7 @@ const event = (pageId: string, fields: Partial<PageMediaEvent> = {}): PageMediaE
 
 const media = (pageId: string, fields: Partial<PageMediaEvent> = {}) => mediaFromEvent(event(pageId, fields))!;
 
-const scene = (fields: Partial<MiniPlayerScene> = {}): MiniPlayerScene => ({ enabled: true, surface: "browsing", selectedId: "other", covered: false, incognito: false, tabExists: true, dismissed: {}, ...fields });
+const scene = (fields: Partial<MiniPlayerScene> = {}): MiniPlayerScene => ({ enabled: true, selectedId: "other", covered: false, incognito: false, tabExists: true, dismissed: {}, ...fields });
 
 test("a page that stops reporting media leaves the shelf, and one that never reported is left alone", () => {
   const shelf = shelve({}, event("a"));
@@ -58,12 +58,18 @@ test("each side picks its own media: a newer Incognito play never hides the norm
   assert.equal(frontMediaOnSide({ secret: shelf.secret }, false), null);
 });
 
-test("the mini player shows when the playing tab is not the one on screen", () => {
+test("the mini player shows for media in another tab, and on the start page once a new tab took the selection", () => {
   const playing = media("a");
   assert.equal(miniPlayerShows(playing, scene()), true);
-  assert.equal(miniPlayerShows(playing, scene({ surface: "deck", selectedId: "a" })), true);
-  assert.equal(miniPlayerShows(playing, scene({ surface: "start", selectedId: "a" })), true);
-  assert.equal(miniPlayerShows(playing, scene({ selectedId: "a" })), false);
+  assert.equal(miniPlayerShows(playing, scene({ selectedId: "new" })), true);
+  assert.equal(miniPlayerShows(playing, scene({ selectedId: null })), true);
+});
+
+test("the mini player never shows for media in the selected tab: on its page, its deck card, the start page or a paused, floated or Incognito copy", () => {
+  assert.equal(miniPlayerShows(media("a"), scene({ selectedId: "a" })), false);
+  assert.equal(miniPlayerShows(media("a", { state: "paused" }), scene({ selectedId: "a" })), false);
+  assert.equal(miniPlayerShows(media("a", { inPictureInPicture: true }), scene({ selectedId: "a" })), false);
+  assert.equal(miniPlayerShows(media("p", { isPrivate: true }), scene({ selectedId: "p", incognito: true })), false);
 });
 
 test("it stays away while search, a menu or a sheet covers the screen, with the setting off, or once the tab is gone", () => {
@@ -154,8 +160,8 @@ test("closing one page's player leaves another page's close in place, on either 
   const a = media("a", { startedAt: 500 });
   const b = media("b", { startedAt: 700, isPrivate: true });
   const dismissed = withSession(withSession({}, a), b);
-  assert.equal(miniPlayerShows(a, scene({ surface: "deck", dismissed })), false);
-  assert.equal(miniPlayerShows(b, scene({ surface: "deck", incognito: true, dismissed })), false);
+  assert.equal(miniPlayerShows(a, scene({ dismissed })), false);
+  assert.equal(miniPlayerShows(b, scene({ incognito: true, dismissed })), false);
   assert.equal(withSession(dismissed, a), dismissed);
 });
 

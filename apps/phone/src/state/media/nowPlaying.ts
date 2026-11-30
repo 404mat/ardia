@@ -82,7 +82,6 @@ export const frontMediaOnSide = (shelf: MediaShelf, incognito: boolean, belongs:
 
 export type MiniPlayerScene = {
   enabled: boolean;
-  surface: "start" | "browsing" | "deck";
   selectedId: string | null;
   covered: boolean;
   incognito: boolean;
@@ -93,7 +92,7 @@ export type MiniPlayerScene = {
 export function miniPlayerShows(media: PlayingMedia | null, scene: MiniPlayerScene): boolean {
   if (!media || !scene.enabled || scene.covered || !scene.tabExists) return false;
   if (media.isPrivate !== scene.incognito) return false;
-  if (scene.surface === "browsing" && scene.selectedId === media.pageId) return false;
+  if (scene.selectedId === media.pageId) return false;
   if (scene.dismissed[media.pageId] === media.startedAt) return false;
   return true;
 }
