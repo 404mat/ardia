@@ -93,6 +93,8 @@ impl AppCoordinator {
         self.bridge.lock().pending_tabs.insert(tab.clone());
         let generation = engine.call_service("ac_tab_history_generation", &folder, "{}");
         let url = listed.url.clone();
+        let engine_record = listed.page.pending_restore().map(str::to_owned);
+        let profile = listed.profile_id.clone();
         let me = self.weak();
         self.spawn(async move {
             let generation = generation
@@ -113,8 +115,17 @@ impl AppCoordinator {
                 (Some(bytes), Some(generation)) => saved_state(&bytes, &url, &generation),
                 _ => None,
             };
-            if let Some(me) = me.upgrade() {
-                me.finish_restore(&tab, state.map(|state| json!({ "state": state })));
+            let Some(me) = me.upgrade() else {
+                return;
+            };
+            match (state, engine_record, me.engine()) {
+                (None, Some(key), Some(engine)) => {
+                    me.bridge.lock().pending_tabs.remove(&tab);
+                    me.restore_through_engine(&tab, &key, &profile, &engine);
+                }
+                (state, _, _) => {
+                    me.finish_restore(&tab, state.map(|state| json!({ "state": state })));
+                }
             }
         });
         true

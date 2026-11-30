@@ -820,7 +820,7 @@ impl AppCoordinator {
         }
     }
 
-    fn restore_through_engine(
+    pub(crate) fn restore_through_engine(
         &self,
         tab: &TabId,
         key: &str,
