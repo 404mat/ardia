@@ -152,7 +152,6 @@ pub struct BrowserWindowView {
     uncover_tick: Option<Task<()>>,
     sidebar_pane: PaneSlot<SidebarSpec>,
     card_pane: PaneSlot<CardSpec>,
-    heartbeat: crate::window::panes::Heartbeat,
     _store: StoreLink,
     _host: HostLink,
     _subscriptions: Vec<Subscription>,
@@ -363,7 +362,6 @@ impl BrowserWindowView {
             uncover_tick: None,
             sidebar_pane: PaneSlot::new(crate::window::panes::draw_sidebar, cx),
             card_pane: PaneSlot::new(crate::window::panes::draw_card, cx),
-            heartbeat: crate::window::panes::Heartbeat::new(window, cx),
             synced: None,
             _store: store,
             _host: host_link,
@@ -578,8 +576,13 @@ impl BrowserWindowView {
             return;
         }
         let changed = !Arc::ptr_eq(&next, &self.state);
+        let shown_before = changed.then(|| self.shown_page_ids());
         self.state = next;
         self.applied_revision = self.applied_revision.max(revision);
+        if shown_before.is_some_and(|before| before != self.shown_page_ids()) {
+            ardia_telemetry::counts::count("window_pages_shown_this_turn");
+            window.draw_this_turn();
+        }
         crate::scale::sync(&self.state, cx);
         self.sync_app_appearance(cx);
         let Some(browser) = self.state.window(self.window_id.as_str()).cloned() else {
@@ -735,7 +738,6 @@ impl BrowserWindowView {
         }
         self.removed = true;
         crate::window::forget::forget_window(&self.window_id, cx);
-        self.heartbeat.forget();
         self.focus_watch.clear();
         self.natives.release_all(self.gpui_window, cx);
         self.popup_natives.release_all(self.gpui_window, cx);
@@ -2965,6 +2967,13 @@ impl BrowserWindowView {
         computed
     }
 
+    fn shown_page_ids(&self) -> Vec<TabId> {
+        self.visible_tabs()
+            .iter()
+            .map(|tab| tab.id.clone())
+            .collect()
+    }
+
     pub(crate) fn visible_tabs(&self) -> Vec<Arc<Tab>> {
         if let Some(full) = self.full_screen_page() {
             return vec![Arc::clone(full)];
@@ -3999,7 +4008,6 @@ impl BrowserWindowView {
             ))
             .child(self.people.clone())
             .child(self.report_sheet.clone())
-            .child(self.heartbeat.element())
             .when_some(
                 crate::onboarding::tour::overlay(&chrome, &self.emit, window, cx),
                 |this, tour| this.child(deferred(tour).with_priority(3)),
