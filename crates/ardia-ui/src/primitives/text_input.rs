@@ -1497,7 +1497,7 @@ impl TextInput {
                 before.selection = marked.start..marked.start;
             }
             let deletes = insert.is_empty() && self.marked.is_none();
-            if deletes {
+            if self.marked.is_none() && start < end {
                 before.selection = start..end;
             }
             if self.history.record(before, kind) && deletes {
@@ -2584,7 +2584,7 @@ impl TextInput {
             let word = if self.secure {
                 index..index
             } else {
-                editing::word_range_at(&self.text, self.character_at(event.position))
+                word_at(&self.text, self.character_at(event.position))
             };
             self.history.break_typing();
             self.selection = word;
@@ -4565,6 +4565,17 @@ mod tests {
     }
 
     #[gpui::test]
+    fn undoing_a_decomposing_delete_selects_the_restored_character(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, false);
+        cx.simulate_input("caf\u{e9}");
+        cx.simulate_keystrokes("ctrl-backspace");
+        assert_eq!(text_of(&input, cx), "cafe");
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text_of(&input, cx), "caf\u{e9}");
+        assert_eq!(selection_of(&input, cx), 3..5);
+    }
+
+    #[gpui::test]
     fn smart_cut_undo_selects_what_it_removed(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("one two three");
@@ -4638,6 +4649,11 @@ mod tests {
             });
             assert_eq!(selection_of(&input, cx), word, "double-click on char {ix}");
             cx.simulate_keystrokes("right");
+            cx.simulate_mouse_down(at_char(ix), MouseButton::Right, gpui::Modifiers::none());
+            cx.simulate_mouse_up(at_char(ix), MouseButton::Right, gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(selection_of(&input, cx), word, "right-click on char {ix}");
+            cx.simulate_keystrokes("escape right");
         }
         assert_eq!(word_at("example.com", 8), 8..11);
         assert_eq!(word_at("example.com", 7), 7..8);
