@@ -115,7 +115,7 @@ function Double-Click-Caption {
 }
 
 function Hit-Lag($c, [string]$change, [bool]$wantMax) {
-  ShellEval "(() => { const button = $maxSelector; if (!button) return false; $change; return true; })()" | Out-Null
+  if ((ShellEval "(() => { const button = $maxSelector; if (!button) return false; $change; return true; })()") -ne $true) { return -2 }
   $clock = [Diagnostics.Stopwatch]::StartNew()
   for ($i = 0; $i -lt 100; $i++) {
     if ((([Pilot]::Hit($c[0], $c[1])) -match ':9$') -eq $wantMax) { return [int]$clock.ElapsedMilliseconds }
@@ -131,9 +131,13 @@ function Maximize-Hit-Lags {
   if (-not $max) { return ,@() }
   $c = Center $h $max
   $lags = @()
-  for ($round = 0; $round -lt 3; $round++) {
-    $lags += Hit-Lag $c 'button.style.display = "none"' $false
-    $lags += Hit-Lag $c 'button.style.display = ""' $true
+  try {
+    for ($round = 0; $round -lt 3; $round++) {
+      $lags += Hit-Lag $c 'button.style.display = "none"' $false
+      $lags += Hit-Lag $c 'button.style.display = ""' $true
+    }
+  } finally {
+    ShellEval "(() => { const button = $maxSelector; if (button) button.style.display = ''; return true; })()" | Out-Null
   }
   ,$lags
 }
@@ -337,7 +341,7 @@ try {
     Check 'maximize-button-click' (($z1 -ne $z0) -and ([Pilot]::IsZoomed($h) -eq $z0)) "zoomed $z0 -> $z1 -> $([Pilot]::IsZoomed($h))"
     $lags = Maximize-Hit-Lags
     $lagsOk = $lags.Count -eq 6 -and @($lags | Where-Object { $_ -ge 0 -and $_ -le 120 }).Count -eq 6
-    Check 'maximize-hit-follows-button' ([bool]$lagsOk) "hid the Maximize button and showed it again three times; ms until WM_NCHITTEST at its centre stopped and started answering HTMAXBUTTON: $($lags -join ', ') (-1 never within 1.5 s), each at most 120 wanted (the old 250 ms timer averaged 125)"
+    Check 'maximize-hit-follows-button' ([bool]$lagsOk) "hid the Maximize button and showed it again three times; ms until WM_NCHITTEST at its centre stopped and started answering HTMAXBUTTON: $($lags -join ', ') (-1 never within 1.5 s, -2 the button couldn't be changed), each at most 120 wanted (the old 250 ms timer averaged 125)"
   } else {
     Check 'maximize-button-states' $false 'no maximize control in the shell'
   }
