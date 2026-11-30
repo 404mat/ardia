@@ -45,9 +45,9 @@ const SheetFrameContext = createContext<SheetFrame | null>(null);
 
 export const useSheetFrame = (): SheetFrame | null => useContext(SheetFrameContext);
 
-type Props<T extends string> = { sheet: T | null; progress: SharedValue<number>; onDismiss: () => void; fullScreenSheet?: T | null; dragEnabled?: boolean; children: (shown: T) => ReactNode };
+type Props<T extends string> = { sheet: T | null; progress: SharedValue<number>; onDismiss: () => void; fullScreenSheet?: T | null; dragEnabled?: boolean; warm?: T | null; children: (shown: T) => ReactNode };
 
-export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullScreenSheet = null, dragEnabled = true, children }: Props<T>) {
+export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullScreenSheet = null, dragEnabled = true, warm = null, children }: Props<T>) {
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
   const reduceMotion = useReduceMotion();
@@ -55,6 +55,7 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
   const { scheme } = useMaterialTheme();
   const presence = useRef(initialPresence(sheet));
   const shown = sheet ?? presenceShown(presence.current);
+  const drawn = shown ?? warm;
   const sheetView = useRef<ViewInstance>(null);
   useCoverFocus(sheetView, sheet === "settings");
   const fullScreen = material && shown !== null && shown === fullScreenSheet;
@@ -184,7 +185,7 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
     "worklet";
     return offset.value;
   };
-  if (!shown) return null;
+  if (!drawn) return null;
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents={sheet ? "auto" : "none"} collapsable={false} importantForAccessibility={sheet ? "auto" : "no-hide-descendants"} accessibilityElementsHidden={!sheet}>
       {sheet ? <FabricCatchUp motion={sheetMotionNow} testID="fullSheetFabricCatchUp" /> : null}
@@ -207,7 +208,7 @@ export function FullSheet<T extends string>({ sheet, progress, onDismiss, fullSc
           ]}
         >
           <SheetFrameContext.Provider value={frame}>
-            <MenuFrostProvider value={null}>{children(shown)}</MenuFrostProvider>
+            <MenuFrostProvider value={null}>{children(drawn)}</MenuFrostProvider>
           </SheetFrameContext.Provider>
         </Animated.View>
       </GestureDetector>
