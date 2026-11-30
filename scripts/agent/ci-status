@@ -12,7 +12,8 @@ a repository on a Mac starts its one poller (`ci-status --serve`, held by a file
 a reader that finds the poller gone starts it again. Every 60 s the poller makes one GraphQL call, for the 30 most
 recently updated open PRs and full checks and unresolved threads for up to 15 PRs readers asked about in the last 30
 minutes, and one REST call for the 50 latest Actions runs plus up to 10 older runs readers wait on; watched items
-beyond those take turns, least recently fetched first. That is about 60 REST calls and 60 GraphQL points an hour for
+beyond those take turns, least recently fetched first (AC_CI_DETAILED_PER_POLL, AC_CI_OLD_RUNS_PER_POLL), and a reader
+waits through its turn as long as the poller keeps writing. That is about 60 REST calls and 60 GraphQL points an hour for
 every agent on the Mac together, instead of one polling loop each.
 
 A PR is green when the latest result of every check (per workflow and check name) passed, red when one failed or was
@@ -36,8 +37,8 @@ POLL = float(os.environ.get("AC_CI_POLL", "60"))
 IDLE_EXIT = float(os.environ.get("AC_CI_IDLE_EXIT", "1200"))
 WATCH_FOR = 1800
 STALE_AFTER = max(3 * POLL, 30)
-DETAILED_PER_POLL = 15
-OLD_RUNS_PER_POLL = 10
+DETAILED_PER_POLL = int(os.environ.get("AC_CI_DETAILED_PER_POLL", "15"))
+OLD_RUNS_PER_POLL = int(os.environ.get("AC_CI_OLD_RUNS_PER_POLL", "10"))
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
 FAILING = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 PASSING = {"SUCCESS", "SKIPPED", "NEUTRAL"}
@@ -298,7 +299,8 @@ def pr_verdict(entry, head=None):
     if head and not (entry.get("head") or "").startswith(head):
         return "pending"
     checks = entry.get("checks")
-    if checks is not None and entry.get("detailed_at") and not entry.get("checks_partial"):
+    current = time.time() - (entry.get("detailed_at") or 0) < STALE_AFTER
+    if checks is not None and current and not entry.get("checks_partial"):
         latest = {}
         for check in sorted(checks, key=lambda item: (item["state"] in PENDING, item.get("at") or "")):
             latest.setdefault((check.get("workflow") or "", check["name"]), []).append(check["state"])
@@ -355,9 +357,18 @@ def no_answer(status, what):
     return 2
 
 
+def queue_polls(paths, watch_name):
+    kind = watch_name.split("-", 1)[0]
+    limit = {"pr": DETAILED_PER_POLL, "run": OLD_RUNS_PER_POLL}.get(kind)
+    if not limit:
+        return 1
+    return -(-max(1, len(watched(paths, kind))) // limit) + 1
+
+
 def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
     interval = min(15.0, max(1.0, POLL / 4))
-    answer_by = time.time() + max(20.0, POLL + 15)
+    started = time.time()
+    writing_by = started + max(20.0, POLL + 15)
     record = None
     while time.time() <= deadline_at + 0.5:
         now = time.time()
@@ -365,6 +376,9 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
         touch(paths.last_read)
         ensure_poller(paths)
         status = read_status(paths)
+        current = bool(status) and now - status.get("fetched_at", 0) < STALE_AFTER
+        if current:
+            writing_by = now + STALE_AFTER
         record = pick(status) if status else None
         if fresh(record, now):
             if not waiting:
@@ -376,11 +390,13 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
                 return record, 0
             if state != "pending":
                 return record, 1
-            answer_by = now + STALE_AFTER
-        elif status and now - status.get("fetched_at", 0) < STALE_AFTER and status.get("errors") and not record:
+        elif current and status.get("errors"):
             return status, no_answer(status, what)
-        elif now >= answer_by:
+        elif not current and now >= writing_by:
             return status, no_answer(status, what)
+        elif current and not waiting and now >= started + queue_polls(paths, watch_name) * POLL + 15:
+            print(f"ci-status: {what} isn't in the cache yet; it is watched now, ask again in a minute", file=sys.stderr)
+            return None, 2
         if now >= deadline_at:
             return record, 124
         time.sleep(max(0.2, min(interval if record else 1.0, deadline_at - now)))

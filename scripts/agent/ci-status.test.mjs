@@ -193,6 +193,33 @@ test("a cache left behind by a poller that died is refreshed, never read as curr
   assert.match(result.stdout, /, red, /);
 });
 
+test("readers queued behind other watched runs wait for their turn instead of giving up", async (t) => {
+  const { env, dir } = fixture(t);
+  const ids = Array.from({ length: 12 }, (_, i) => 301 + i);
+  for (const id of ids) {
+    writeFileSync(join(dir, `run-${id}.json`), JSON.stringify({ id, path: ".github/workflows/agent-check.yml", status: "completed", conclusion: "success", display_title: `old ${id}` }));
+  }
+  const waits = ids.map(
+    (id) =>
+      new Promise((resolve) => {
+        const child = spawn(ciStatus, ["--run", String(id), "--wait", "--deadline", "60"], { env: { ...env, AC_CI_POLL: "2", AC_CI_OLD_RUNS_PER_POLL: "1" }, stdio: "ignore" });
+        child.on("exit", resolve);
+      }),
+  );
+  assert.deepEqual(await Promise.all(waits), ids.map(() => 0), "every queued reader got its answer, none gave up with 2");
+});
+
+test("check details that are no longer current don't override a fresh summary", (t) => {
+  const { env, setPrs, run } = fixture(t);
+  const cache = join(env.AC_CI_CACHE, "example--repo");
+  mkdirSync(cache, { recursive: true });
+  const now = Date.now() / 1000;
+  setPrs(pr(5, { state: "FAILURE", checks: [["build", "COMPLETED", "FAILURE"]] }));
+  writeFileSync(join(cache, "status.json"), JSON.stringify({ repo: "example/repo", fetched_at: now, errors: [], runs: {}, prs: { 5: { number: 5, head: pr(5).headRefOid, rollup: "FAILURE", counts: { failure: 1 }, checks: [{ workflow: "CI", name: "build", state: "SUCCESS", at: "" }], detailed_at: now - 3600, fetched_at: now } } }));
+  const listed = run([], { AC_CI_POLL: "600" });
+  assert.match(listed.stdout, /#5\s+red/);
+});
+
 test("one --deadline covers the first read too", (t) => {
   const { run } = fixture(t);
   const started = Date.now();
