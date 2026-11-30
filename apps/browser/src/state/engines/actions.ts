@@ -27,7 +27,7 @@ import {
 import { engineProfile, isIncognitoProfile, navigationTo } from "../browser/model";
 import type { Tab } from "../browser/types";
 import { carrySignIn } from "./engineSignIn";
-import { carriesSiteData, carryRecentSites, noteWebKitPageSettled } from "./siteData";
+import { carriesSiteData, carryRecentSites, noteWebKitPageSettled, noteWebKitShown } from "./siteData";
 import { dropSwap, holdPageForSwap } from "./engineSwap";
 import { wantsPage } from "../tabs/tabPages";
 import { webviews } from "../../platform/webviews";
@@ -342,7 +342,11 @@ function watchClosedTabs() {
       visitedTabs.delete(id);
       visits.close(id);
     }
-    for (const id of webKitSites.keys()) if (!s.tabs[id] || tabEngine(s, id) !== "webkit") webKitSites.delete(id);
+    for (const id of webKitSites.keys())
+      if (!s.tabs[id] || tabEngine(s, id) !== "webkit") {
+        webKitSites.delete(id);
+        noteWebKitShown(id, null);
+      }
   });
 }
 
@@ -354,6 +358,7 @@ export function noteWebKitPage(tabId: string, page: WebKitPage) {
   const profile = isIncognitoProfile(t.profileId) ? null : engineProfile(useBrowser.getState(), t.profileId);
   visits.note(tabId, profile, page);
   noteWebKitSite(tabId, page.url);
+  if (page.committedUrl) noteWebKitShown(tabId, page.committedUrl);
   if (profile !== null && page.url === page.committedUrl) noteWebKitPageSettled(tabId, page.url, page.isLoading);
 }
 

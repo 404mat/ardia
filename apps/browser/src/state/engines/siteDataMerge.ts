@@ -63,6 +63,8 @@ const usableCookie = (c: PageCookie, nowSeconds: number) =>
 
 export type Base = Record<string, string>;
 type Merged<T> = { put: [string, T][]; drop: [string, T][]; base: Base; conflicts: number; held: number };
+export type DropsCount = boolean | ((key: string) => boolean);
+const dropCounts = (rule: DropsCount, key: string) => (typeof rule === "boolean" ? rule : rule(key));
 
 export function mergeInto<T>(
   source: ReadonlyMap<string, T>,
@@ -70,8 +72,8 @@ export function mergeInto<T>(
   base: Base,
   fingerprint: (item: T) => string,
   sourceWins: boolean,
-  sourceDropsCount = true,
-  destDropsCount = true,
+  sourceDropsCount: DropsCount = true,
+  destDropsCount: DropsCount = true,
 ): Merged<T> {
   const next: Base = { ...base };
   const put: [string, T][] = [];
@@ -90,14 +92,14 @@ export function mergeInto<T>(
       else next[key] = sf;
       continue;
     }
-    if (sf === bf) {
-      if (d === undefined && s !== undefined && !destDropsCount) {
-        held++;
-        put.push([key, s]);
-      }
+    if (s !== undefined && d === undefined && !dropCounts(destDropsCount, key)) {
+      held++;
+      put.push([key, s]);
+      next[key] = sf!;
       continue;
     }
-    if (s === undefined && !sourceDropsCount) {
+    if (sf === bf) continue;
+    if (s === undefined && !dropCounts(sourceDropsCount, key)) {
       held++;
       continue;
     }

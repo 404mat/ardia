@@ -9,6 +9,7 @@ import {
   cookieMap,
   domainOfKey,
   knowsRegistrableDomain,
+  type DropsCount,
   mergeInto,
   registrableDomain,
   removal,
@@ -27,6 +28,7 @@ import { noteSiteDataBlockedCookies, noteSiteDataCarry, noteSiteDataChromiumWrit
 import type { ConsentToken } from "../telemetry/client";
 import { during } from "../app/jobActivity";
 
+const LEFT_WEBKIT_GRACE_MS = 15_000;
 const BLOCK_CACHE_MS = 60_000;
 const ALLOW_CACHE_MS = 5_000;
 const BLOCK_CACHE_SIZE = 200;
@@ -50,6 +52,40 @@ export function liveTabs(s = store()): Live[] {
 }
 
 const openIn = (profile: string, site: string, engine: PageEngine) => liveTabs().some((l) => l.profile === profile && l.site === site && l.engine === engine);
+
+const shownInWebKit = new Map<string, { profile: string; site: string }>();
+const leftWebKit = new Map<string, number>();
+
+export function noteWebKitShown(tabId: string, url: string | null) {
+  const was = shownInWebKit.get(tabId);
+  const t = store().tabs[tabId];
+  const origin = url && t && !isIncognitoProfile(t.profileId) ? webOrigin(url) : null;
+  const site = origin ? siteOfOrigin(origin) : null;
+  if (was && was.site === site) return;
+  if (was) leftWebKit.set(`${was.profile}|${was.site}`, Date.now());
+  if (site && t) shownInWebKit.set(tabId, { profile: engineProfile(store(), t.profileId), site });
+  else shownInWebKit.delete(tabId);
+}
+
+function shownNow(profile: string, site: string): boolean {
+  const s = store();
+  for (const [tabId, shown] of shownInWebKit) {
+    if (!s.tabs[tabId] || tabEngine(s, tabId) !== "webkit") shownInWebKit.delete(tabId);
+    else if (shown.profile === profile && shown.site === site) return true;
+  }
+  return false;
+}
+
+const webKitShows = (profile: string, site: string) => shownNow(profile, site) || Date.now() - (leftWebKit.get(`${profile}|${site}`) ?? 0) < LEFT_WEBKIT_GRACE_MS;
+
+function webKitDropsCount(profile: string): (key: string) => boolean {
+  const found = new Map<string, boolean>();
+  return (key) => {
+    const site = registrableDomain(bareDomain(domainOfKey(key)));
+    if (!found.has(site)) found.set(site, webKitShows(profile, site));
+    return found.get(site)!;
+  };
+}
 
 const blockCache = new Map<string, { at: number; blocked: boolean }>();
 let settingsEpoch = 0;
@@ -214,10 +250,11 @@ async function commitCarry(profile: string, site: string, to: PageEngine, { entr
   const source = from === "chromium" ? chromium.data : webkit;
   const dest = from === "chromium" ? webkit : chromium.data;
   const wins = sourceIsNewer(entry, to, openIn(profile, site, from), openIn(profile, site, to));
-  const webKitDrops = openIn(profile, site, "webkit");
-  const drops = from === "chromium" || webKitDrops;
-  const destDrops = to === "chromium" || webKitDrops;
-  const cookies = mergeInto(cookieMap(source.cookies, now), cookieMap(dest.cookies, now), cookieBase, cookieFingerprint, wins, drops, destDrops);
+  const webKitCookieDrops = webKitDropsCount(profile);
+  const webKitStorageDrops = webKitShows(profile, site);
+  const cookieDrops = (engine: PageEngine): DropsCount => engine === "chromium" || webKitCookieDrops;
+  const storageDrops = (engine: PageEngine) => engine === "chromium" || webKitStorageDrops;
+  const cookies = mergeInto(cookieMap(source.cookies, now), cookieMap(dest.cookies, now), cookieBase, cookieFingerprint, wins, cookieDrops(from), cookieDrops(to));
   const storage: Record<string, StorageChange> = {};
   const storageMerges: { origin: string; before: Record<string, string>; merged: ReturnType<typeof mergeInto<string>> }[] = [];
   let conflicts = cookies.conflicts;
@@ -227,7 +264,7 @@ async function commitCarry(profile: string, site: string, to: PageEngine, { entr
     const d = dest.storage[o];
     if (!s || !d) continue;
     const before = p.storage[o] ?? {};
-    const merged = mergeInto(storageMap(s), storageMap(d), before, storageFingerprint, wins, drops, destDrops);
+    const merged = mergeInto(storageMap(s), storageMap(d), before, storageFingerprint, wins, storageDrops(from), storageDrops(to));
     conflicts += merged.conflicts;
     held += merged.held;
     storageMerges.push({ origin: o, before, merged });
@@ -285,7 +322,7 @@ async function storageWithoutChromiumPage(
   if (!available || !stillCurrent()) return { ...NO_ENGINE_STORAGE, available };
   const p = profileOf(book(), profile);
   const wins = sourceIsNewer(entry, "chromium", openIn(profile, site, "webkit"), openIn(profile, site, "chromium"));
-  const drops = openIn(profile, site, "webkit");
+  const drops = webKitShows(profile, site);
   const storage: Record<string, StorageChange> = {};
   const merges: { origin: string; before: Record<string, string>; merged: ReturnType<typeof mergeInto<string>> }[] = [];
   let conflicts = 0;
@@ -355,11 +392,22 @@ export async function prepareWebKitLoad(profile: string, origin: string, consent
   if (!site) return null;
   const entry = book()[profile]?.sites[site];
   const open = openIn(profile, site, "chromium");
-  if (!needsCarry(entry, "webkit", open)) {
+  if (!needsCarry(entry, "webkit", open) && !(await webKitLostCarried(profile, site, entry))) {
     touch(book(), profile, site, "webkit", Date.now(), origin);
     return null;
   }
   return { carry: carrySite(profile, site, "webkit", { origin, urgent: true, consent }) };
+}
+
+async function webKitLostCarried(profile: string, site: string, entry: ReturnType<typeof siteEntry> | undefined): Promise<boolean> {
+  if (!entry || shownNow(profile, site)) return false;
+  const domains = [...new Set([site, ...entry.hops])];
+  const base = scopedBase(profileOf(book(), profile).cookies, domains);
+  if (!Object.keys(base).length) return false;
+  const read = await readWebKitSiteData(profile, domains, []).catch(() => null);
+  if (!read) return false;
+  const held = cookieMap(read.cookies, Date.now() / 1000);
+  return Object.keys(base).some((key) => !held.has(key));
 }
 
 export function carrySoon(profile: string, site: string, to: PageEngine, delay: number, consent: ConsentToken | null) {
@@ -396,4 +444,6 @@ export function knownSites(profile: string, domains: string[]): string[] {
 export function resetCarriesForTest() {
   blockCache.clear();
   underWay.clear();
+  shownInWebKit.clear();
+  leftWebKit.clear();
 }

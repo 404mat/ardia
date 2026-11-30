@@ -36,7 +36,7 @@ const { useBrowser } = await import("../browser/store.ts");
 const model = await import("../browser/model.ts");
 const { webviews } = await import("../../platform/webviews.ts");
 const { carrySignIn } = await import("./engineSignIn.ts");
-const { carrySite, clearSiteDataEverywhere, resetSiteDataForTest, startSiteData } = await import("./siteData.ts");
+const { carrySite, clearSiteDataEverywhere, noteWebKitShown, resetSiteDataForTest, startSiteData } = await import("./siteData.ts");
 const { clearBrowsingData } = await import("../profiles/profileData.ts");
 const { book } = await import("./siteDataState.ts");
 const stub = await import("../../test-native/index.ts");
@@ -643,6 +643,7 @@ test("data WebKit purged while the site wasn't open in WebKit stays in Chromium 
   S().updateTab(other, { engine: "chromium" });
   webviews.set(other, page);
   S().updateTab(tabId, { engine: "webkit" });
+  noteWebKitShown(tabId, `${ORIGIN}/home`);
   webKit.cookies = [];
   await carrySignIn(tabId, `${ORIGIN}/home`, "chromium", null);
   assert.deepEqual(page.jar.cookies, []);
