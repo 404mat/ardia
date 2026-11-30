@@ -284,6 +284,8 @@ pub struct AppCoordinator {
     pub(crate) quit_downloads_confirmed: AtomicBool,
     pub(crate) started: AtomicBool,
     pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
+    link_batches: Mutex<crate::links::LinkBatches>,
+    next_link_batch: std::sync::atomic::AtomicU64,
     platform_focus: Mutex<Option<WindowId>>,
     store_subscription: Mutex<Option<ardia_state::Subscription>>,
     pub(crate) signal: HostSignal,
@@ -352,6 +354,8 @@ impl AppCoordinator {
             quit_downloads_confirmed: AtomicBool::new(false),
             started: AtomicBool::new(false),
             pending_urls: Mutex::new(Vec::new()),
+            link_batches: Mutex::new(crate::links::LinkBatches::default()),
+            next_link_batch: std::sync::atomic::AtomicU64::new(1),
             platform_focus: Mutex::new(None),
             store_subscription: Mutex::new(None),
             signal: HostSignal::new(),
@@ -600,12 +604,24 @@ impl AppCoordinator {
     pub fn queue_urls(&self, urls: impl IntoIterator<Item = String>) {
         let urls: Vec<String> = urls.into_iter().collect();
         let len = urls.len();
+        let id = self.new_link_batch();
         self.pending_urls.lock().extend(
             urls.into_iter()
                 .enumerate()
-                .map(|(index, url)| crate::counted::Counted::new((url, Batch { index, len }))),
+                .map(|(index, url)| crate::counted::Counted::new((url, Batch { index, len, id }))),
         );
         self.wake();
+    }
+
+    pub(crate) fn new_link_batch(&self) -> u64 {
+        self.next_link_batch.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn settle_link(&self, batch: Batch, link: Option<crate::links::SettledLink>) {
+        let due = self.link_batches.lock().settle(batch, link);
+        for link in due {
+            link(self);
+        }
     }
 
     pub fn start(&self) {
@@ -1319,7 +1335,7 @@ impl AppCoordinator {
         else {
             ardia_telemetry::counts::count("incoming_links_refused");
             log::info!("refused a link from another app that Ardia doesn't open");
-            return;
+            return self.settle_link(batch, None);
         };
         let source = crate::link_sources::take(&url);
         if let Some(dir) = self.config.data_dir.as_deref() {
@@ -1335,23 +1351,27 @@ impl AppCoordinator {
         };
         self.decide_opening_then(ask, move |me, verdict| {
             let url = match verdict {
-                Some(crate::control_decide::Opening::Cancel) => return,
+                Some(crate::control_decide::Opening::Cancel) => return me.settle_link(batch, None),
                 Some(crate::control_decide::Opening::Url(target)) if target != url => {
                     match admit_incoming_url(&target) {
                         Some(target) => target,
                         None => {
                             ardia_telemetry::counts::count("incoming_links_refused");
                             log::info!("refused a rewritten link Ardia doesn't open");
-                            return;
+                            return me.settle_link(batch, None);
                         }
                     }
                 }
                 Some(crate::control_decide::Opening::Url(_)) | None => url,
             };
             if let Some(AppLinkAction::Settings(pane)) = app_link_action(&url) {
-                ardia_telemetry::counts::count("incoming_links_settings");
-                me.effect(ShellEffect::OpenSettings(pane));
-                return;
+                return me.settle_link(
+                    batch,
+                    Some(Box::new(move |me: &AppCoordinator| {
+                        ardia_telemetry::counts::count("incoming_links_settings");
+                        me.effect(ShellEffect::OpenSettings(pane));
+                    })),
+                );
             }
             me.route_external_link(url, source, batch);
         });
@@ -1369,14 +1389,16 @@ impl AppCoordinator {
             Some(ardia_state::air_traffic::RoutedBy::Rule(_))
         ) {
             let plan = plan_link(&state, &url, &source, batch);
-            return self.open_planned_link(url, plan, batch.index);
+            return self.settle_planned_link(url, plan, batch);
         }
         let routed_source = source.clone();
         let link = url.clone();
         self.decide_link_then(link, routed_source, move |me, verdict| {
             let state = me.store.snapshot();
             let plan = match verdict {
-                Some(crate::control_decide::LinkVerdict::Drop) => return,
+                Some(crate::control_decide::LinkVerdict::Drop) => {
+                    return me.settle_link(batch, None);
+                }
                 Some(crate::control_decide::LinkVerdict::Route {
                     profile,
                     open,
@@ -1384,8 +1406,17 @@ impl AppCoordinator {
                 }) => crate::control_decide::plan_routed(&state, profile, open, window),
                 None => plan_link(&state, &url, &source, batch),
             };
-            me.open_planned_link(url, plan, batch.index);
+            me.settle_planned_link(url, plan, batch);
         });
+    }
+
+    fn settle_planned_link(&self, url: String, plan: LinkPlan, batch: Batch) {
+        self.settle_link(
+            batch,
+            Some(Box::new(move |me: &AppCoordinator| {
+                me.open_planned_link(url, plan, batch.index)
+            })),
+        );
     }
 
     fn open_planned_link(&self, url: String, plan: LinkPlan, batch_index: usize) {

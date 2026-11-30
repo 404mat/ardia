@@ -21,16 +21,53 @@ pub enum LinkPlan {
 pub struct Batch {
     pub index: usize,
     pub len: usize,
+    pub id: u64,
 }
 
 impl Batch {
-    pub const SINGLE: Batch = Batch { index: 0, len: 1 };
+    pub const SINGLE: Batch = Batch {
+        index: 0,
+        len: 1,
+        id: 0,
+    };
+}
+
+pub type SettledLink = Box<dyn FnOnce(&crate::AppCoordinator) + Send>;
+
+#[derive(Default)]
+pub struct BatchSlots {
+    next: usize,
+    ready: std::collections::BTreeMap<usize, Option<SettledLink>>,
+}
+
+#[derive(Default)]
+pub struct LinkBatches(std::collections::HashMap<u64, BatchSlots>);
+
+impl LinkBatches {
+    pub fn settle(&mut self, batch: Batch, link: Option<SettledLink>) -> Vec<SettledLink> {
+        if batch.len <= 1 {
+            return link.into_iter().collect();
+        }
+        let slots = self.0.entry(batch.id).or_default();
+        slots.ready.insert(batch.index, link);
+        let mut due = Vec::new();
+        while let Some(link) = slots.ready.remove(&slots.next) {
+            due.extend(link);
+            slots.next += 1;
+        }
+        if slots.next >= batch.len {
+            self.0.remove(&batch.id);
+        }
+        due
+    }
 }
 
 pub fn plan_link(state: &BrowserState, url: &str, source: &LinkSource, batch: Batch) -> LinkPlan {
     let mut decision = state.route_link(url, source);
-    if decision.by.is_none()
-        && decision.open == OpenAs::LittleArdia
+    if !matches!(
+        decision.by,
+        Some(ardia_state::air_traffic::RoutedBy::Rule(_))
+    ) && decision.open == OpenAs::LittleArdia
         && (batch.len != 1 || !ardia_state::engines::is_web_page_url(url))
     {
         decision.open = OpenAs::Tab;
@@ -394,6 +431,62 @@ mod tests {
         ));
         assert!(
             is_openable(" https://x\n") && !is_openable(" ") && !is_openable("https://x\u{7}y")
+        );
+    }
+
+    #[test]
+    fn little_ardia_from_everything_else_takes_a_single_web_link_but_a_rule_takes_any() {
+        let mut s = state();
+        let config = AirTrafficConfig::from_value(&json!({
+            "version": 2,
+            "rules": [{
+                "id": "r1",
+                "enabled": true,
+                "from": null,
+                "when": {"kind": "site", "host": "news.example"},
+                "open": "littleArdia",
+                "profileId": null
+            }],
+            "fallback": {"open": "littleArdia", "profileId": null},
+            "fallbackChosen": true
+        }));
+        act(&mut s, Action::SetAirTraffic { config });
+        let pair = Batch {
+            index: 0,
+            len: 2,
+            id: 1,
+        };
+        assert!(
+            matches!(
+                plan_link(&s, "https://other.example", &LinkSource::default(), pair),
+                LinkPlan::NewWindow {
+                    kind: WindowKind::Main,
+                    ..
+                } | LinkPlan::NewTab { .. }
+            ),
+            "Everything Else sends a batch of two to tabs"
+        );
+        assert!(matches!(
+            plan_link(
+                &s,
+                "https://other.example",
+                &LinkSource::default(),
+                Batch::SINGLE
+            ),
+            LinkPlan::NewWindow {
+                kind: WindowKind::LittleArdia,
+                ..
+            }
+        ));
+        assert!(
+            matches!(
+                plan_link(&s, "https://news.example/a", &LinkSource::default(), pair),
+                LinkPlan::NewWindow {
+                    kind: WindowKind::LittleArdia,
+                    ..
+                }
+            ),
+            "a rule still sends every link of a batch to Little Ardia"
         );
     }
 
