@@ -1440,7 +1440,9 @@ mod platform {
                     return reply.call((CHOICE_DISMISS,));
                 }
                 let reply = reply.copy();
+                let carried = crate::counted::carried();
                 let watched = block2::RcBlock::new(move |choice: isize| {
+                    let _counting = carried.enter();
                     if choice == CHOICE_SKIP {
                         later(std::time::Duration::ZERO, super::staged_skipped_by_user);
                     }
