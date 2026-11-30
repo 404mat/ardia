@@ -585,22 +585,13 @@ def blob_bytes(directory, spec):
     return found.stdout if found.returncode == 0 else None
 
 
-def file_at(directory, commit, path):
-    if subprocess.run(["git", "-C", directory, "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True, timeout=30).returncode != 0:
-        if commit != EMPTY_TREE:
-            return None
-        return b""
-    data = blob_bytes(directory, f"{commit}:{path}")
-    return b"" if data is None else data
-
-
 def replays_onto_main(directory, path, checked_base, checked_blob, pushed_base, pushed_blob):
-    if checked_base == pushed_base:
+    if checked_base == pushed_base or ZERO_BLOB in (checked_blob, pushed_blob):
         return False
-    checked = b"" if checked_blob == ZERO_BLOB else blob_bytes(directory, checked_blob)
-    pushed = b"" if pushed_blob == ZERO_BLOB else blob_bytes(directory, pushed_blob)
-    before = file_at(directory, checked_base, path)
-    after = file_at(directory, pushed_base, path)
+    checked = blob_bytes(directory, checked_blob)
+    pushed = blob_bytes(directory, pushed_blob)
+    before = blob_bytes(directory, f"{checked_base}:{path}")
+    after = blob_bytes(directory, f"{pushed_base}:{path}")
     if None in (checked, pushed, before, after):
         return False
     with tempfile.TemporaryDirectory() as scratch:

@@ -1523,3 +1523,16 @@ test("a dropped lookup is reported only while it leaves the push uncovered, and 
   assert.doesNotMatch(answered, /couldn't reach GitHub/);
   assert.match(answered, /no passing gpui-checks run is recorded/);
 });
+
+test("a deletion never stands in for a checked empty file, or the other way round", () => {
+  const fixture = sharedFileFixture();
+  const { tree } = fixture;
+  writeFileSync(join(tree, "crates", "ardia-ui", "fields.txt"), "");
+  rustGit(tree, "commit", "-q", "-am", "branch empties the shared file");
+  passingChecks(tree);
+  rustGit(tree, "rm", "-q", "crates/ardia-ui/fields.txt");
+  rustGit(tree, "commit", "-q", "-m", "branch deletes it instead");
+  mainMovesOn(fixture, "deletion_main");
+  rustGit(tree, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(tree), "blocked");
+});
