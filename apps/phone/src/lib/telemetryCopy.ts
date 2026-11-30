@@ -34,8 +34,8 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["app_launched", "legacy_import", "legacy_import_failures", "look_mode"],
       },
       {
-        text: "With each launch, the Appearance you chose: Glass, Classic or Match My Mac, and Light, Dark, System or Match My Mac",
-        fields: ["interface_style", "color_scheme"],
+        text: "With each launch, the Appearance you chose: Glass or Classic, and Light, Dark, System or Match My Mac, and whether your Mac uses Glass or Classic",
+        fields: ["interface_style", "mac_interface_style", "color_scheme"],
       },
       {
         text: "With each launch, your Picture in Picture settings: whether the old Automatic Picture in Picture choice is on, whether Keep playing in the background, the mini player and showing it in every space are on, and the skip length you chose",
