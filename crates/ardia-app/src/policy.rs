@@ -144,6 +144,7 @@ impl HostPolicy for AppPolicy {
         if let Some(coordinator) = self.coordinator.upgrade()
             && let Some(state_tab) = coordinator.state_tab(tab)
         {
+            coordinator.note_context_menu_point(tab);
             let items = menu
                 .get("items")
                 .and_then(serde_json::Value::as_array)
@@ -153,6 +154,20 @@ impl HostPolicy for AppPolicy {
                 &state_tab,
                 items,
             );
+            let test = std::env::var(crate::control_peer::TEST_ENV).ok();
+            let file = crate::menu_test::page_menu_test_file(
+                coordinator.config.scratch,
+                coordinator.config.data_dir.as_deref(),
+                test.as_deref(),
+            );
+            if let Some((picked, label)) =
+                file.and_then(|file| crate::menu_test::page_menu_answer(menu, &file))
+            {
+                if label == crate::content_blocker::menu_pick::MENU_TITLE {
+                    coordinator.post(|me| me.hide_element_menu_picked());
+                }
+                return Some(picked);
+            }
         }
         None
     }
