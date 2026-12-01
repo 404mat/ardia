@@ -53,6 +53,7 @@ use changes::push_unique;
 pub use changes::{ChangeSet, Topics};
 pub use group_moves::can_move_group;
 pub use pin_homes::{away_from_home, keeps_last_page, reopens_at_pinned_url, same_address};
+pub(crate) use window_ops::parked_tab_snapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ActionError {
@@ -791,7 +792,19 @@ impl BrowserState {
     pub(crate) fn settled_at_load(mut self, now: Millis) -> BrowserState {
         let empty = BrowserState::default();
         let ids = IdGen::with_launch(format!("{}s", crate::ids::to_base36(now.max(0) as u64)));
+        let active_windows: Vec<(WindowId, ProfileId)> = self
+            .window_order
+            .iter()
+            .filter_map(|id| self.windows.get(id))
+            .filter(|w| w.kind == WindowKind::Main)
+            .map(|w| (w.id.clone(), w.profile_id.clone()))
+            .collect();
         let mut tx = Tx::new(&mut self, now, &ids);
+        for (window, profile) in &active_windows {
+            if tx.s.persisted.parked_pins.contains_key(profile) {
+                tx.adopt_parked_pins(window, profile);
+            }
+        }
         tx.settle_pin_homes(&empty);
         tx.mirror_pins(&empty);
         tx.mirror_top_apps(&empty);
