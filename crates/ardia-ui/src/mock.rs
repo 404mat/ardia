@@ -245,6 +245,7 @@ pub struct Staged {
     pub video_tour: bool,
     pub ntp_extras: Option<ardia_state::ntp_extras::NtpExtras>,
     pub new_tab_notice: Option<crate::window::page_overlays::NewTabNotice>,
+    pub navigation: HashMap<TabId, Vec<crate::window::page_overlays::NavigationStep>>,
     pub program_control: Option<crate::window::page_overlays::ProgramControl>,
     pub open_at_login: Option<crate::host::LoginItemState>,
     pub app_icons: Vec<crate::host::AppIconChoice>,
@@ -851,6 +852,17 @@ impl UiHost for MockUiHost {
         _window_id: &WindowId,
     ) -> Option<crate::window::page_overlays::NewTabNotice> {
         self.staged().new_tab_notice
+    }
+
+    fn navigation_steps(
+        &self,
+        tab_id: &TabId,
+    ) -> Vec<crate::window::page_overlays::NavigationStep> {
+        self.staged()
+            .navigation
+            .get(tab_id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn program_control(&self) -> crate::window::page_overlays::ProgramControl {
