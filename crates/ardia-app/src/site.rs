@@ -726,22 +726,12 @@ impl AppCoordinator {
         Some((Some(engine_tab), info.committed_document_count, info.url))
     }
 
-    fn external_request_id(&self, tab: &TabId) -> Option<String> {
-        self.bridge
-            .lock()
-            .prompts
-            .entries(tab)
-            .iter()
-            .find_map(|entry| match entry {
-                PromptEntry::ExternalApp { request_id, .. } => Some(request_id.clone()),
-                _ => None,
-            })
-    }
-
     pub(crate) fn site_answer_for(&self, tab: TabId, answer: SiteAnswer) {
         match answer {
-            SiteAnswer::ExternalApp { open, remember } => {
-                if let Some(id) = self.external_request_id(&tab) {
+            SiteAnswer::ExternalApp { id, open, remember } => {
+                let still_asked = self.bridge.lock().prompts.request(&id)
+                    == Some((tab, crate::prompts::RequestKind::ExternalApp));
+                if still_asked {
                     self.resolve_external(&id, open, remember);
                 }
             }
@@ -844,6 +834,18 @@ impl AppCoordinator {
         };
         if let Err(problem) = run(Services::new(engine.as_ref(), "").media()) {
             log::warn!("device chooser {chooser} didn't take the answer: {problem}");
+        }
+    }
+
+    pub(crate) fn decline_unanswered_external_app(&self, request_id: &str) {
+        if request_id.starts_with("wk-external-") {
+            crate::webkit::page::resolve_external(request_id, false, false);
+            return;
+        }
+        if let Some(engine) = self.engine()
+            && let Err(problem) = engine.resolve_external_app(request_id, false, false)
+        {
+            log::debug!("the app link a closed page asked about was already gone: {problem}");
         }
     }
 

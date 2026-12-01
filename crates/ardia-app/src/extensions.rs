@@ -1396,16 +1396,8 @@ impl AppCoordinator {
 
     pub(crate) fn drop_tab_held_prompts(&self, tab: EngineTabId) {
         let dropped = self.bridge.lock().prompts.forget_engine_tab(tab);
-        if !dropped.external_apps.is_empty()
-            && let Some(engine) = self.engine()
-        {
-            for request_id in &dropped.external_apps {
-                if let Err(problem) = engine.resolve_external_app(request_id, false, false) {
-                    log::debug!(
-                        "the app link a closed tab asked about was already gone: {problem}"
-                    );
-                }
-            }
+        for request_id in &dropped.external_apps {
+            self.decline_unanswered_external_app(request_id);
         }
         if !dropped.installs.is_empty() {
             if let Some(engine) = self.engine() {

@@ -333,6 +333,7 @@ impl PromptBook {
     }
 
     pub fn release(&mut self, key: &PromptKey) -> Option<EngineEvent> {
+        self.unbound_ask_consent.remove(key);
         let at = self.others.iter().position(|(known, _)| known == key)?;
         Some(self.others.remove(at).1)
     }

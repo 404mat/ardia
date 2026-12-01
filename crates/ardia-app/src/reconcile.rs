@@ -436,10 +436,20 @@ impl AppCoordinator {
                 .map(|(tab, engine_tab)| (tab.clone(), *engine_tab))
                 .collect()
         };
+        let mut unanswered_app_links = Vec::new();
+        let mut retired_pages_asked = Vec::new();
         for (tab, engine_tab) in gone {
+            let asked = self.bridge.lock().prompts.external_app_ids(&tab);
+            if state.tab(tab.as_str()).is_some() && !asked.is_empty() {
+                retired_pages_asked.push(tab.clone());
+            }
+            unanswered_app_links.extend(asked);
             self.retire_engine_tab(&tab, engine_tab, engine);
         }
         let mut bridge = self.bridge.lock();
+        for request_id in &unanswered_app_links {
+            bridge.prompts.settle_request(request_id);
+        }
         bridge.forget_closed_tabs(|tab| state.tab(tab.as_str()).is_some());
         bridge
             .pending_tabs
@@ -453,7 +463,6 @@ impl AppCoordinator {
             .into_iter()
             .filter(|tab| state.tab(tab.as_str()).is_none())
             .collect();
-        let mut unanswered_app_links = Vec::new();
         for tab in &stale {
             unanswered_app_links.extend(bridge.prompts.external_app_ids(tab));
             bridge.prompts.forget_tab(tab);
@@ -467,9 +476,10 @@ impl AppCoordinator {
             self.cancel_translations(ended);
         }
         for request_id in &unanswered_app_links {
-            if let Err(problem) = engine.resolve_external_app(request_id, false, false) {
-                log::debug!("the app link a closed tab asked about was already gone: {problem}");
-            }
+            self.decline_unanswered_external_app(request_id);
+        }
+        for tab in &retired_pages_asked {
+            self.publish_prompts(tab);
         }
     }
 

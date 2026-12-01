@@ -450,6 +450,7 @@ pub fn external_app_prompt(
         answer(
             tab,
             SiteAnswer::ExternalApp {
+                id: ask.id.clone(),
                 open,
                 remember: open && always,
             },
@@ -1009,10 +1010,10 @@ pub fn page_prompts(
     if let Some(ask) = &page.verification {
         layers.push(verification_prompt(c, ui, place, &tab.id, ask));
     }
+    if let Some(ask) = &page.external_app {
+        layers.push(external_app_prompt(c, ui, place, &tab.id, ask));
+    }
     if !place.new_tab_shown {
-        if let Some(ask) = &page.external_app {
-            layers.push(external_app_prompt(c, ui, place, &tab.id, ask));
-        }
         if let Some(offer) = &page.engine_offer {
             layers.push(engine_offer_prompt(c, ui, place, &tab.id, offer));
         }

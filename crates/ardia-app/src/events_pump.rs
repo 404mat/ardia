@@ -407,7 +407,7 @@ impl AppCoordinator {
                 }
             }
             EngineEvent::UrlChanged { url, .. } => PageUpdate {
-                url: Some(self.shown_url_of_page_tab(event.tab()?, url)),
+                url: Some(url.clone()),
                 ..PageUpdate::default()
             },
             EngineEvent::LoadingChanged { loading, .. } => PageUpdate {
@@ -1034,20 +1034,6 @@ impl AppCoordinator {
         if !keep && current != popover {
             self.dispatch_quietly(Action::SetPopover { window, popover });
         }
-    }
-
-    fn shown_url_of_page_tab(&self, engine_tab: EngineTabId, url: &str) -> String {
-        let page_tab_lost_its_address = url.is_empty()
-            && self.state_tab(engine_tab).is_some_and(|tab| {
-                self.store
-                    .snapshot()
-                    .tab(tab.as_str())
-                    .is_some_and(|listed| listed.opener_id.is_some() && !listed.url.is_empty())
-            });
-        if page_tab_lost_its_address {
-            return "about:blank".to_owned();
-        }
-        url.to_owned()
     }
 
     pub(crate) fn replay_asks_held_for(&self, engine_tab: EngineTabId) {
