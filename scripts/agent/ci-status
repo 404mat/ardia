@@ -19,7 +19,7 @@ every agent on the Mac together, instead of one polling loop each.
 A PR is green when the latest result of every check (per workflow and check name) passed, red when one failed or was
 cancelled with nothing after it, and pending otherwise; a PR with more than 100 checks is never called green from a
 partial list. A wait never answers for another head: --head names the commit; without it, when the PR's branch is
-the one checked out here (or its upstream), the wait is for this checkout's HEAD, and otherwise it trusts only
+the one checked out here (or the branch it tracks) and the PR isn't from a fork, the wait is for this checkout's HEAD, and otherwise it trusts only
 checks fetched after it started, so the result from before a push is never returned. One --deadline (default 540 s) covers the whole call.
 
 While one of GitHub's API limits is spent (GraphQL for PRs, REST for runs), the poller stops calling that API until it
@@ -116,7 +116,7 @@ def least_recently_tried(ids, kind, tried, limit):
     return sorted(ids, key=lambda key: (tried.get(f"{kind}-{key}", 0), key))[:limit]
 
 
-PR_FIELDS = "number title headRefName headRefOid mergeStateStatus updatedAt"
+PR_FIELDS = "number title headRefName headRefOid isCrossRepository mergeStateStatus updatedAt"
 COUNTS = "checkRunCountsByState { state count } statusContextCountsByState { state count }"
 CHECK_FIELDS = """__typename
   ... on CheckRun { name status conclusion detailsUrl startedAt completedAt checkSuite { workflowRun { workflow { name } } } }
@@ -162,6 +162,7 @@ def pr_entry(node, fetched_at):
         "number": node["number"],
         "title": node.get("title"),
         "branch": node.get("headRefName"),
+        "cross_repo": bool(node.get("isCrossRepository")),
         "head": node.get("headRefOid"),
         "merge_state": node.get("mergeStateStatus"),
         "updated_at": node.get("updatedAt"),
@@ -480,10 +481,11 @@ def checkout_head():
         done = subprocess.run(["git", *args], capture_output=True, text=True)
         return done.stdout.strip() if done.returncode == 0 else ""
 
-    branches = {git("rev-parse", "--abbrev-ref", "HEAD")}
-    upstream = git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
-    if "/" in upstream:
-        branches.add(upstream.split("/", 1)[1])
+    current = git("rev-parse", "--abbrev-ref", "HEAD")
+    branches = {current}
+    merge = git("config", f"branch.{current}.merge") if current else ""
+    if merge.startswith("refs/heads/"):
+        branches.add(merge[len("refs/heads/"):])
     branches.discard("")
     branches.discard("HEAD")
     return git("rev-parse", "HEAD"), branches
@@ -544,7 +546,8 @@ def main():
     def awaited_head(entry):
         if args.head:
             return args.head
-        return local_head if waiting and entry.get("branch") in local_branches else None
+        checked_out = not entry.get("cross_repo") and entry.get("branch") in local_branches
+        return local_head if waiting and checked_out else None
 
     def wait_verdict(entry):
         head = awaited_head(entry)

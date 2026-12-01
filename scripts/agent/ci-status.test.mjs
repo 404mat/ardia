@@ -31,7 +31,7 @@ esac
 chmodSync(join(bin, "gh"), 0o755);
 
 const counts = (pairs) => pairs.map(([state, count]) => ({ state, count }));
-function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS", null]], threads = [], more = false, moreThreads = false, title = `PR ${number}`, head = `${number}`.padEnd(40, "a") } = {}) {
+function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS", null]], threads = [], more = false, moreThreads = false, title = `PR ${number}`, head = `${number}`.padEnd(40, "a"), fork = false, branch = `branch-${number}` } = {}) {
   const nodes = checks.map(([name, status, conclusion, at = "2026-11-30T20:00:00Z", workflow = "CI"]) => ({
     __typename: "CheckRun",
     name,
@@ -50,7 +50,8 @@ function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS", null
   return {
     number,
     title,
-    headRefName: `branch-${number}`,
+    headRefName: branch,
+    isCrossRepository: fork,
     headRefOid: head,
     mergeStateStatus: "UNKNOWN",
     updatedAt: "2026-11-30T20:00:00Z",
@@ -335,6 +336,26 @@ test("a wait on the PR checked out here waits for this checkout's HEAD, never th
   setPrs(pr(7, { state: "SUCCESS", head: pushed, checks: [["build", "COMPLETED", "SUCCESS"]] }));
   assert.equal(await exited, 0);
   assert.match(out, new RegExp(`head ${pushed.slice(0, 12)}`));
+});
+
+test("a fork PR with the same branch name, or a checkout tracking a local branch, picks the right head", (t) => {
+  const { dir, setPrs, run } = fixture(t);
+  const checkout = join(dir, "checkout");
+  mkdirSync(checkout);
+  const git = (...args) => spawnSync("git", ["-C", checkout, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).stdout.trim();
+  git("init", "-q", "-b", "main");
+  git("commit", "-q", "--allow-empty", "-m", "local");
+  setPrs(pr(7, { state: "SUCCESS", fork: true, branch: "main", checks: [["build", "COMPLETED", "SUCCESS"]] }));
+  const fork = run(["--wait", "7", "--until", "green", "--deadline", "20"], {}, checkout);
+  assert.equal(fork.status, 0, `a fork's main isn't this checkout's main: ${fork.stderr}`);
+  git("branch", "feature/topic");
+  git("switch", "-q", "-c", "work");
+  git("config", "branch.work.remote", ".");
+  git("config", "branch.work.merge", "refs/heads/feature/topic");
+  setPrs(pr(8, { state: "SUCCESS", branch: "feature/topic", checks: [["build", "COMPLETED", "SUCCESS"]] }));
+  const tracked = run(["--wait", "8", "--until", "green", "--deadline", "4"], {}, checkout);
+  assert.equal(tracked.status, 124, "a checkout tracking the PR's branch waits for its own HEAD");
+  assert.match(tracked.stderr, /not the head waited for/);
 });
 
 test("a wait on a PR not checked out here trusts only checks fetched after it started", (t) => {
