@@ -215,6 +215,8 @@
   "usage_counts.tab_switch_page_holds_timed_out": "Of those held tab switches, the ones where the new page hadn't drawn after half a second, so the window showed it anyway",
   "usage_counts.tab_switch_pages_held": "Tab switches to a page that hadn't drawn since it was last hidden, where the window kept the page you left on screen until the new one drew",
   "usage_counts.tab_switch_pages_held_until_drawn": "Of those held tab switches, the ones whose new page drew its first frame within half a second, so it replaced the old page in that same frame",
+  "usage_counts.tab_switcher_dismissed_by_click": "Tab Switchers closed without switching by a click outside the panel, on the page or elsewhere in the window",
+  "usage_counts.tab_switcher_dismissed_by_leaving": "Tab Switchers closed without switching because their window stopped being the key window (another app or window took the keyboard)",
   "usage_counts.tab_switches_to_other_windows": "Tabs picked from Switch to Tab, sidebar search, the Open Tabs menu or a media player that brought forward the other window they were in",
   "usage_counts.tool_tours_finished": "Tool Tours closed with Done on the last stop",
   "usage_counts.tool_tours_skipped": "Tool Tours closed with Skip Tour before the last stop",
