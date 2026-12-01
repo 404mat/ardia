@@ -365,6 +365,7 @@ mod mac {
         held_decisions: RefCell<Vec<HeldDecision>>,
         reported_theme: RefCell<Option<String>>,
         sampled_tint_counted: Cell<bool>,
+        error_document: Cell<bool>,
     }
 
     type DecisionHandler = RcBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>;
@@ -414,6 +415,7 @@ mod mac {
                 held_decisions: RefCell::new(Vec::new()),
                 reported_theme: RefCell::new(None),
                 sampled_tint_counted: Cell::new(false),
+                error_document: Cell::new(false),
             }
         }
     }
@@ -779,8 +781,7 @@ mod mac {
         }
 
         fn note_theme(&self, theme: Option<PageTheme>) {
-            let error_page = known_safety(self, |s| s.showing_error).unwrap_or(false);
-            let theme = theme.filter(|_| !error_page);
+            let theme = theme.filter(|_| !self.ivars().error_document.get());
             if theme.as_ref().is_some_and(|theme| theme.sampled)
                 && !self.ivars().sampled_tint_counted.replace(true)
             {
@@ -900,6 +901,9 @@ mod mac {
             self.ivars().find.borrow_mut().active = 0;
             self.ivars().reported_theme.replace(None);
             self.ivars().sampled_tint_counted.set(false);
+            self.ivars()
+                .error_document
+                .set(known_safety(self, |s| s.showing_error).unwrap_or(false));
             if let Some(tab) = self.ivars().tab.borrow().as_ref() {
                 crate::webkit::services::forget_frames(tab);
                 drop_capture_requests(tab);
@@ -1671,23 +1675,8 @@ mod mac {
         };
         match note {
             PageNote::Icons(icons) => delegate.emit(WebKitEvent::Icons(icons)),
-            PageNote::Theme(theme) if sent_by_shown_document(&web, &frame) => {
-                delegate.note_theme(theme)
-            }
-            PageNote::Theme(_) => {}
+            PageNote::Theme(theme) => delegate.note_theme(theme),
         }
-    }
-
-    fn sent_by_shown_document(web: &WKWebView, frame: &WKFrameInfo) -> bool {
-        let sender = unsafe {
-            let origin = frame.securityOrigin();
-            crate::webkit::services::origin_of(
-                &origin.protocol().to_string(),
-                &origin.host().to_string(),
-                origin.port(),
-            )
-        };
-        sender == crate::webkit::services::url_origin(&current_url(web))
     }
 
     fn with_page<R>(tab: &TabId, run: impl FnOnce(&Page) -> R) -> Option<R> {

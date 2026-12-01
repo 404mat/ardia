@@ -470,16 +470,16 @@
     let pageThemeQueued = false;
     const PAGE_THEME_GAP_MS = 100;
     const themeTouched = (records) => {
-      let page = false;
+      let touched = null;
       for (const r of records) {
         if (r.type === "childList") {
           if (r.target === document.documentElement) for (const n of r.addedNodes) if (n.nodeName === "HEAD" || n.nodeName === "BODY") return "roots";
-          for (const n of r.addedNodes) if (n.nodeName === "META") return "meta";
-          for (const n of r.removedNodes) if (n.nodeName === "META") return "meta";
-        } else if (r.target.nodeName === "META") return "meta";
-        else if ((r.target === document.documentElement || r.target === document.body) && r.oldValue !== r.target.getAttribute(r.attributeName)) page = true;
+          for (const n of r.addedNodes) if (n.nodeName === "META") touched = "meta";
+          for (const n of r.removedNodes) if (n.nodeName === "META") touched = "meta";
+        } else if (r.target.nodeName === "META") touched = "meta";
+        else if (!touched && (r.target === document.documentElement || r.target === document.body) && r.oldValue !== r.target.getAttribute(r.attributeName)) touched = "page";
       }
-      return page ? "page" : null;
+      return touched;
     };
     const queueTheme = () => {
       if (themeQueued) return;

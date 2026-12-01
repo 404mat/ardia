@@ -2968,7 +2968,7 @@
   {
    "id": "rust-webkit-handler:ardia-app/src/webkit/page.rs",
    "source": "page",
-   "guard": "route_message hands service kinds to webkit::services::route, then takes only a main-frame body of at most 64 KiB (message_json) that page_message parses as the icons kind (http and https links, at most 16) or the theme kind (an uppercase #RRGGBB colour with a meta, header or background source, else the reported theme is cleared), and a theme only from a frame whose origin matches the shown page and never while an error page shows; everything else is dropped",
+   "guard": "route_message hands service kinds to webkit::services::route, then takes only a main-frame body of at most 64 KiB (message_json) that page_message parses as the icons kind (http and https links, at most 16) or the theme kind (an uppercase #RRGGBB colour with a meta, header or background source, else the reported theme is cleared), and a theme never from a document committed as an error page; everything else is dropped",
    "checks": [
     "crates/ardia-app/src/webkit/page.rs#fn route_message",
     "crates/ardia-app/src/webkit/page.rs#pub fn page_message"
