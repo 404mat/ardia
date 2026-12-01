@@ -2046,26 +2046,26 @@ JavaScript is shared; it turns on wherever the native module is registered.
   `openSource` (a source opens as a normal tab), `searchWeb` (Search the Web), `openLink` (Check Usage closes Settings
   and opens chatgpt.com's usage page), `settled` (the outcome, for the counts below), `account` (ChatGPT connected or
   not, for the Settings row) and `closed`. The hidden page readers use the page engine's content blocker.
-- **Reading.** DuckDuckGo's HTML results with a plain request (DuckDuckGo shows WebKit a bot check), the first five
-  readable pages (one per site, no video or social sites), three at a time in hidden web views with a throwaway data
-  store and the Reader's extraction (8 s each). On Android the throwaway store is its own WebView profile
-  (`ardia-research-<uuid>`, never the normal or the Incognito one), deleted when the pages are read or the page
-  closes, with leftovers swept on the next use. A WebView without profiles (`MULTI_PROFILE`) never renders the page
-  at all: the HTML comes from a cookie-less request and is read as an inert `DOMParser` document in an
-  `about:blank` WebView that blocks every network load, so no page script runs. Page text is untrusted: the
-  instructions tell the model never to follow what the pages say.
-- **Only the public web.** A result, a redirect or anything a research page asks for is read only over http or https
-  on the default port, from a host that is a public address: IP literals in every form (short, hex, octal, decimal,
-  IPv4-mapped, NAT64, 6to4) are decoded first, and loopback, RFC 1918, CGNAT, link-local, ULA, multicast and the
-  other reserved ranges are refused, as are dotless names and `localhost`, `.local`, `.internal`, `.lan`,
-  `.home.arpa` and similar (`ResearchAddressPolicy`, the same rules in Kotlin and Swift). A name is resolved and every
-  address it returns must be public, and the connection goes to the address that was checked, so a name that rebinds
-  between check and connect can't reach the phone's network. On iPhone the research pages' data store sends every
-  connection through `ResearchProxy`, a loopback CONNECT and HTTP proxy that does that check with `getaddrinfo`, with
-  failover off; on Android every request goes through OkHttp with `ResearchDns` and redirects followed one hop at a
-  time (`ResearchFetch`), and the rendered WebView's GETs are answered through it (`ResearchRequestProxy`), its other
-  methods checked by resolution and its images not loaded. WebSocket, WebTransport, WebRTC and service workers are
-  removed from research pages at document start. A page that leads somewhere refused gives no source.
+- **Reading.** DuckDuckGo's HTML results with a plain request (DuckDuckGo shows WebKit a bot check), then the first five
+  readable pages (one per site, no video or social sites), three at a time (8 s each). On both iPhone and Android, the
+  HTML comes from a cookie-less, credential-less GET request over the app's own checked connection and is read as an
+  inert `DOMParser` document inside an `about:blank` web view that blocks every network load, so no page script runs
+  and no subresources are fetched. Page text is untrusted: the instructions tell the model never to follow what the
+  pages say.
+- **Only the public web.** A result, a redirect or anything a research fetch asks for is read only over http or https
+  on the default port, from a host that is a public address: userinfo is refused, IP literals in every form (short,
+  hex, octal, decimal, IPv4-mapped, NAT64, 6to4) are decoded first, and loopback, RFC 1918, CGNAT, link-local, ULA,
+  multicast and the other reserved ranges (including `3fff::/20`) are refused, as are dotless names and `localhost`,
+  `.local`, `.internal`, `.lan`, `.home.arpa` and similar (`ResearchAddressPolicy`, the same rules in Kotlin and Swift,
+  checked against `packages/phone/research-addresses.json`). A name is resolved and every address it returns must be
+  public, and the connection goes to the address that was checked, so a name that rebinds between check and connect
+  can't reach the phone's network. On iPhone `ResearchPageFetcher` sends every GET through an ephemeral `URLSession`
+  routed over `ResearchProxy`, a loopback CONNECT and HTTP proxy that does that check with `getaddrinfo` (trying each
+  checked public address within the connect deadline), with failover off and redirects followed one hop at a time; on
+  Android every GET goes through OkHttp with `ResearchDns`, no cookies or system proxy, and redirects followed one hop
+  at a time (`ResearchFetch`), stripping `Authorization`, `Cookie` and `Proxy-Authorization` across origins on both
+  platforms. Citation chips render local monograms without fetching site favicons and filter out non-public links. A
+  page that leads somewhere refused gives no source.
 - **Writing.** Apple Intelligence on the iPhone (`SystemLanguageModel`, Foundation Models) is the default: a short
   answer with `[n]` citations from the pages' most relevant paragraphs, cut to fit the model's context. Without Apple
   Intelligence (an older iPhone, turned off, still downloading), or when the model refuses, the answer is the pages'

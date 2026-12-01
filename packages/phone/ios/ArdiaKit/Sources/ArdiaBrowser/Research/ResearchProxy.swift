@@ -122,24 +122,33 @@ public final class ResearchProxy: @unchecked Sendable {
   }
 
   private func connect(_ client: NWConnection, trying addresses: [[UInt8]], index: Int, deadline: DispatchTime, request: ProxyRequest, rest: Data) {
-    guard !stopped, index < addresses.count, DispatchTime.now() < deadline else {
+    let now = DispatchTime.now().uptimeNanoseconds
+    guard !stopped, index < addresses.count, now < deadline.uptimeNanoseconds else {
       sendBadGateway(client)
       return
     }
+    let remainingNanos = deadline.uptimeNanoseconds - now
+    let remainingCount = UInt64(addresses.count - index)
+    let attemptNanos = index + 1 < addresses.count ? max(1, remainingNanos / remainingCount) : remainingNanos
+    let attemptDeadline = DispatchTime(uptimeNanoseconds: now + attemptNanos)
     let endpoint = route(addresses[index], request.port)
     let parameters = NWParameters.tcp
     if let options = parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
-      let remaining = max(1, Int(ceil(Double(deadline.uptimeNanoseconds - DispatchTime.now().uptimeNanoseconds) / 1_000_000_000)))
-      options.connectionTimeout = min(Int(Self.connectTimeout), remaining)
+      let seconds = max(1, Int(ceil(Double(attemptNanos) / 1_000_000_000)))
+      options.connectionTimeout = min(Int(Self.connectTimeout), seconds)
     }
     parameters.preferNoProxies = true
     let upstream = NWConnection(to: endpoint, using: parameters)
     track(upstream)
     let once = Once()
-    queue.asyncAfter(deadline: deadline) { [weak self, weak upstream] in
+    queue.asyncAfter(deadline: attemptDeadline) { [weak self, weak upstream] in
       guard let self, let upstream, once.take() else { return }
       self.forget(upstream)
-      self.sendBadGateway(client)
+      if index + 1 < addresses.count, !self.stopped, DispatchTime.now() < deadline {
+        self.connect(client, trying: addresses, index: index + 1, deadline: deadline, request: request, rest: rest)
+      } else {
+        self.sendBadGateway(client)
+      }
     }
     upstream.stateUpdateHandler = { [weak self] state in
       guard let self else { return }
