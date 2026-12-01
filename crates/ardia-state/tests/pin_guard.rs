@@ -5,7 +5,9 @@ use ardia_state::persistence::documents::{PINS_BACKUP, load_pin_backups};
 use ardia_state::persistence::session::{LoadOptions, SESSION};
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserStore, ProfileId, TabId, WindowId};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 fn open_store(dir: &DataDir) -> BrowserStore {
     let (store, _) = BrowserStore::open(dir.clone(), LoadOptions::default()).expect("open store");

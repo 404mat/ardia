@@ -14,6 +14,7 @@ use crate::primitives::text_input;
 #[action(namespace = ardia_ui, no_json)]
 pub struct RunCommand {
     pub id: SharedString,
+    pub shortcut_modifiers: Option<Modifiers>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, gpui::Action)]
@@ -53,6 +54,30 @@ const RESERVED: &[&str] = &[
     "std:closeWindow:",
 ];
 
+pub const MENU_RESERVED: &[&str] = &[
+    "newTab",
+    "newWindow",
+    "newIncognitoWindow",
+    "newLittleArdia",
+    "closeTab",
+    "closeWindow",
+    "reopenClosedTab",
+    "quit",
+    "focusCommandBar",
+    "nextTab",
+    "previousTab",
+    "selectTab",
+    "selectLastTab",
+    "toggleSidebar",
+    "tabSwitcher",
+    "nextProfile",
+    "previousProfile",
+    "searchTabs",
+    "copyUrl",
+    "devTools",
+    "toggleDevTools",
+];
+
 const LEFT_TO_THE_PLATFORM: &[&str] = &[
     "std:undo:",
     "std:redo:",
@@ -70,7 +95,10 @@ const LEFT_TO_THE_PLATFORM: &[&str] = &[
 
 impl RunCommand {
     pub fn new(id: impl Into<SharedString>) -> Self {
-        RunCommand { id: id.into() }
+        RunCommand {
+            id: id.into(),
+            shortcut_modifiers: None,
+        }
     }
 }
 
@@ -135,11 +163,14 @@ impl MouseShortcutTable {
     }
 
     pub fn of(state: &BrowserState) -> Self {
+        use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
+
         Self::new(state.settings.mouse_shortcuts.iter(), |id| {
-            id != "tabSwitcher"
-                && ardia_state::commands::COMMANDS
-                    .iter()
-                    .any(|spec| spec.command.id() == id)
+            matches!(id, SWITCHER_FORWARD | SWITCHER_BACKWARD)
+                || (id != "tabSwitcher"
+                    && ardia_state::commands::COMMANDS
+                        .iter()
+                        .any(|spec| spec.command.id() == id))
         })
     }
 
@@ -199,8 +230,19 @@ pub fn keystroke(shortcut: &Shortcut) -> Option<String> {
 }
 
 pub fn is_reserved(id: &str) -> bool {
+    is_reserved_on(Platform::current(), id)
+}
+
+pub fn is_reserved_on(platform: Platform, id: &str) -> bool {
     let base = id.split_once(':').map_or(id, |(base, _)| base);
-    RESERVED.contains(&id) || RESERVED.contains(&base)
+    if RESERVED.contains(&id) || RESERVED.contains(&base) {
+        return true;
+    }
+    let menu_name = id
+        .strip_prefix("std:")
+        .and_then(|rest| rest.strip_suffix(':'))
+        .unwrap_or(base);
+    !platform.is_mac() && MENU_RESERVED.contains(&menu_name)
 }
 
 pub fn handled_by_platform(id: &str) -> bool {
@@ -208,12 +250,34 @@ pub fn handled_by_platform(id: &str) -> bool {
 }
 
 pub fn action_for(id: &str) -> Box<dyn Action> {
-    let id = SharedString::from(id.to_owned());
-    if is_reserved(&id) {
-        Box::new(RunReservedCommand { id })
+    if is_reserved(id) {
+        Box::new(RunReservedCommand::new(id.to_owned()))
     } else {
-        Box::new(RunCommand { id })
+        Box::new(RunCommand::new(id.to_owned()))
     }
+}
+
+pub fn mouse_action_for(id: &str, flags: u64) -> Box<dyn Action> {
+    use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
+
+    if !matches!(id, SWITCHER_FORWARD | SWITCHER_BACKWARD) {
+        return action_for(id);
+    }
+    let relevant = |name| {
+        MOUSE_MODIFIER_FLAGS
+            .iter()
+            .any(|(stored, flag)| *stored == name && flags & flag != 0)
+    };
+    let shortcut_modifiers = Modifiers {
+        control: relevant("control"),
+        command: relevant("command"),
+        option: relevant("option"),
+        ..Modifiers::NONE
+    };
+    Box::new(RunCommand {
+        id: SharedString::from(id.to_owned()),
+        shortcut_modifiers: Some(shortcut_modifiers),
+    })
 }
 
 fn contexts_for(id: &str) -> &'static [&'static str] {
@@ -326,9 +390,7 @@ pub fn fixed_bindings() -> Vec<KeyBinding> {
         } else {
             "ctrl-f"
         },
-        RunCommand {
-            id: SharedString::new_static("findInPage"),
-        },
+        RunCommand::new("findInPage"),
         Some(SETTINGS_CONTEXT),
     ));
     list
@@ -566,9 +628,40 @@ mod tests {
         assert!(is_reserved("selectTab:3"));
         assert!(is_reserved("switchProfile:p-1"));
         assert!(!is_reserved("back"));
-        assert!(!is_reserved("toggleSidebar"));
+        assert!(!is_reserved_on(Platform::Mac, "toggleSidebar"));
         assert!(handled_by_platform("std:copy:"));
         assert!(!handled_by_platform("std:closeWindow:"));
+    }
+
+    #[test]
+    fn without_a_menu_bar_a_page_never_takes_the_macs_menu_reserved_shortcuts() {
+        for platform in [Platform::Windows, Platform::Linux] {
+            for id in [
+                "toggleSidebar",
+                "tabSwitcher:forward",
+                "tabSwitcher:backward",
+                "searchTabs",
+                "copyUrl",
+                "devTools",
+                "toggleDevTools",
+                "std:closeWindow:",
+                "selectTab:3",
+                "newTab",
+            ] {
+                assert!(is_reserved_on(platform, id), "{id} on {platform:?}");
+            }
+            for id in ["back", "reload", "findInPage", "zoomIn", "std:copy:"] {
+                assert!(!is_reserved_on(platform, id), "{id} on {platform:?}");
+            }
+        }
+        for id in [
+            "toggleSidebar",
+            "copyUrl",
+            "devTools",
+            "tabSwitcher:forward",
+        ] {
+            assert!(!is_reserved_on(Platform::Mac, id), "{id} on the Mac");
+        }
     }
 
     #[test]

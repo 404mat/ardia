@@ -331,6 +331,7 @@ impl Tx<'_> {
         &mut self,
         window: &WindowId,
         tabs: &[TabId],
+        moved: Vec<TabId>,
     ) -> Result<(), ActionError> {
         let w = self.require_window(window)?;
         let wanted: HashSet<&TabId> = tabs.iter().collect();
@@ -355,6 +356,8 @@ impl Tx<'_> {
         if let Some(w) = self.window_mut(window) {
             w.tab_ids = arranged;
         }
+        self.sidebar_moves
+            .extend(moved.into_iter().filter(|t| wanted.contains(t)));
         self.reorder_window(window);
         Ok(())
     }

@@ -152,7 +152,14 @@ pub fn favicon_pages(
 }
 
 pub fn hex(red: f64, green: f64, blue: f64) -> String {
-    let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let byte = |v: f64| {
+        let clamped = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (clamped * 255.0).round() as u8
+    };
     format!("#{:02X}{:02X}{:02X}", byte(red), byte(green), byte(blue))
 }
 

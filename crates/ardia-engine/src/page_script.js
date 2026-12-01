@@ -7,6 +7,16 @@
   const handlers = Object.create(null);
   const { stringify: toJSON, parse: fromJSON } = JSON;
   const apply = Reflect.apply;
+  const clock = window.performance;
+  const eventTime = typeof Event === "function" &&
+    Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp")?.get;
+  if (web && isTop && clock && eventTime) {
+    const wallNow = Date.now;
+    const clockNow = clock.now;
+    Object.defineProperty(window, "__ardiaPickerInputTime", {
+      value: (event) => wallNow() - (apply(clockNow, clock, []) - apply(eventTime, event, [])),
+    });
+  }
   const asNative = (native, call) => {
     const { getPrototypeOf: protoOf, setPrototypeOf: setProtoOf } = Reflect;
     const disguised = new Proxy(native, {
@@ -544,7 +554,12 @@
     }
     return el ? ["currentTime", within(el.currentTime, el.duration)] : null;
   };
+  const refreshNowPlaying = () => {
+    lastNowPlaying = null;
+    reportNowPlaying();
+  };
   handlers.media = ({ action: asked, seconds }) => {
+    if (asked === "report") return refreshNowPlaying();
     const target = mediaCommandTarget(asked, pictureInPictureMedia(document), () => pickMedia() || playableMedia([...document.querySelectorAll("video,audio")]));
     if (!target) return;
     const { action, el } = target;
@@ -597,8 +612,7 @@
         call("enterpictureinpicture");
         break;
     }
-    lastNowPlaying = null;
-    reportNowPlaying();
+    refreshNowPlaying();
   };
 
   const fieldProviderKit = (env) => {

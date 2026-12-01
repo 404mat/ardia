@@ -1015,6 +1015,7 @@ fn option_clicking_a_pane_close_pulls_it_out_of_the_split(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_mac_split_shortcuts_open_splits_through_the_keymap(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let first = browser.active();
@@ -1036,6 +1037,7 @@ fn the_mac_split_shortcuts_open_splits_through_the_keymap(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_mac_split_shortcut_opens_a_split_from_an_empty_tab(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.keys(cx, "cmd-t");
@@ -1406,5 +1408,121 @@ fn closing_peek_find_over_new_tab_does_not_focus_the_source_hero(cx: &mut TestAp
             .shown_peek(browser.window.as_str())
             .is_none(),
         "second Escape closes Peek even over a new-tab hero"
+    );
+}
+
+#[gpui::test]
+fn peek_zoom_bubble_resets_the_zoomed_peek(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let under = browser.new_tab(cx, "https://under-zoom.example/");
+    browser.act(
+        cx,
+        Action::SetZoom {
+            tab: under.clone(),
+            zoom: 1.25,
+        },
+    );
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peeked-zoom.example/".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    let peek = browser
+        .state()
+        .shown_peek(browser.window.as_str())
+        .expect("a peek")
+        .tab_id
+        .clone();
+    browser.act(
+        cx,
+        Action::SetPopover {
+            window: browser.window.clone(),
+            popover: Some(ardia_state::windows::Popover::Custom(
+                "command:zoomIn".into(),
+            )),
+        },
+    );
+    let zoom = |tab: &ardia_state::TabId| browser.state().tab(tab.as_str()).expect("a tab").zoom;
+    assert!(zoom(&peek) > 1.0);
+    assert_eq!(zoom(&under), 1.25);
+    assert!(super::a11y_scenes_browser::press(
+        cx,
+        browser.handle.into(),
+        gpui::accesskit::Role::Button,
+        "Reset",
+    ));
+    assert_eq!(zoom(&peek), 1.0);
+    assert_eq!(zoom(&under), 1.25);
+}
+
+#[gpui::test]
+fn page_commands_with_a_peek_open_act_on_the_peek(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let under = browser.new_tab(cx, "https://under-page-commands.example/");
+    let other = browser.new_tab(cx, "https://selected-too.example/");
+    browser.act(cx, Action::ActivateTab { tab: under.clone() });
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peeked-page-commands.example/".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    let peek = browser
+        .state()
+        .shown_peek(browser.window.as_str())
+        .expect("a peek")
+        .tab_id
+        .clone();
+    let run = |command: &str, cx: &mut TestAppContext| {
+        browser.act(
+            cx,
+            Action::SetPopover {
+                window: browser.window.clone(),
+                popover: Some(ardia_state::windows::Popover::Custom(format!(
+                    "command:{command}"
+                ))),
+            },
+        );
+        cx.run_until_parked();
+    };
+
+    run("toggleMute", cx);
+    let state = browser.state();
+    assert!(
+        state.tab(peek.as_str()).expect("the peek").muted,
+        "Mute mutes the Peek"
+    );
+    assert!(
+        !state.tab(under.as_str()).expect("the tab under").muted,
+        "the tab under the Peek keeps its sound"
+    );
+
+    run("toggleMute:site", cx);
+    assert_eq!(
+        browser.state().settings.muted_sites,
+        ["peeked-page-commands.example"]
+    );
+
+    browser.act(
+        cx,
+        Action::SelectTabs {
+            window: browser.window.clone(),
+            tabs: vec![under, other],
+        },
+    );
+    run("copyUrl", cx);
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("https://peeked-page-commands.example/"),
+        "Copy URL copies the Peek's address, even with tabs selected under it"
     );
 }

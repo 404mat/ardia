@@ -283,6 +283,11 @@ impl AppCoordinator {
             });
             return Ok(CommandOutcome::Ran);
         }
+        if let Some(field) =
+            crate::menu_marks::menu_list_field(&self.store().snapshot(), command, arg)
+        {
+            ardia_telemetry::counts::count(field);
+        }
         let full_id = joined(command, arg);
         let parsed = Command::parse_id(&full_id).map(|(cmd, _)| cmd);
         match self.window_for_menu(&full_id) {

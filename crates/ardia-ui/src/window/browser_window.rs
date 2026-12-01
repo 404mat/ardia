@@ -96,6 +96,7 @@ pub struct BrowserWindowView {
     pub(crate) emit: Emit,
     pub(crate) focus: FocusHandle,
     pub(crate) switcher_took_page_focus: bool,
+    pub(crate) switcher_modifiers: ardia_state::shortcuts::Modifiers,
     pub(crate) panel: CommandPanel,
     pub(crate) find_input: Entity<TextInput>,
     pub(crate) replace_input: Entity<TextInput>,
@@ -146,7 +147,7 @@ pub struct BrowserWindowView {
     synced: Option<(Arc<ardia_state::settings::Settings>, Arc<Vec<ProfileId>>)>,
     page_full_screen: crate::window::page_full_screen::PageFullScreen,
     full_screen_counts: crate::window::page_full_screen::EntryCounts,
-    peek_source: Option<Option<TabId>>,
+    peek_focus: Option<(TabId, Option<TabId>)>,
     restore_tick: Option<Task<()>>,
     covers: Option<crate::window::page_full_screen::Covers>,
     cover_task: Option<Task<()>>,
@@ -324,6 +325,7 @@ impl BrowserWindowView {
             emit,
             focus,
             switcher_took_page_focus: false,
+            switcher_modifiers: ardia_state::shortcuts::Modifiers::NONE,
             panel,
             find_input,
             replace_input,
@@ -376,7 +378,7 @@ impl BrowserWindowView {
             replace_drafts: Default::default(),
             page_full_screen: Default::default(),
             full_screen_counts: Default::default(),
-            peek_source: None,
+            peek_focus: None,
             restore_tick: None,
             covers: None,
             cover_task: None,
@@ -496,7 +498,7 @@ impl BrowserWindowView {
         if topics.contains(HostTopics::MENU_CLOSED)
             && switcher_open
             && !self.removed
-            && !self.host.switcher_keys_held()
+            && !self.host.switcher_keys_held(self.switcher_modifiers)
         {
             ardia_telemetry::counts::count("tab_switcher_menu_releases");
             self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
@@ -527,9 +529,11 @@ impl BrowserWindowView {
 
     fn user_zooms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let zoomed = self.host.take_user_zooms(&self.window_id);
-        let active = self.active_tab().map(|tab| tab.id.clone());
-        if active.is_some_and(|active| zoomed.contains(&active)) {
-            self.site_msg(crate::site::SiteMsg::ZoomChanged, window, cx);
+        if let Some(tab) = zoomed.into_iter().rev().find(|tab| {
+            self.state
+                .tab_is_active_or_peek(self.window_id.as_str(), tab)
+        }) {
+            self.site_msg(crate::site::SiteMsg::ZoomChanged(tab), window, cx);
         }
     }
 
@@ -689,7 +693,19 @@ impl BrowserWindowView {
             self.shown_profile = browser.profile_id.clone();
             crate::press_telemetry::profile_switched(&browser, self.state.profiles.len(), window);
             crate::sidebar::drag::note_profile_shown(self.window_id.as_str(), &browser.profile_id);
-            if !self.reduce_motion(cx) {
+            let animate = !self.reduce_motion(cx);
+            if let Some(to) =
+                to.filter(|_| browser.kind != ardia_state::windows::WindowKind::Incognito)
+            {
+                let sidebar_on_screen = self
+                    .layout
+                    .is_some_and(|layout| layout.sidebar.is_some() || layout.peek.is_some());
+                let slide = animate && sidebar_on_screen && from.is_some();
+                crate::sidebar::pager::with_pager(self.window_id.as_str(), |pager| {
+                    pager.follow(&browser.profile_id, to, now, slide)
+                });
+            }
+            if animate {
                 self.profile_switch = Some((now, direction));
             }
             if self.panel.is_open() && !self.panel.is_hero() {
@@ -2057,7 +2073,7 @@ impl BrowserWindowView {
         if promotes_bubble {
             ardia_telemetry::counts::count("zoom_bubbles_kept_open");
         }
-        self.site_popover_toggled(&popover);
+        self.site_popover_toggled(&popover, promotes_bubble);
         let next = (promotes_bubble || current.as_ref() != Some(&popover)).then_some(popover);
         self.ui.menu = None;
         self.dispatch(
@@ -2607,14 +2623,25 @@ impl BrowserWindowView {
         let shown = self
             .state
             .shown_peek(self.window_id.as_str())
-            .map(|peek| peek.source_tab_id.clone());
-        let Some(closed) = std::mem::replace(&mut self.peek_source, shown) else {
-            return;
-        };
-        if self.peek_source.is_some() {
+            .map(|peek| (peek.tab_id.clone(), peek.source_tab_id.clone()));
+        let previous = std::mem::replace(&mut self.peek_focus, shown);
+        if let Some((peek_tab, _)) = &self.peek_focus {
+            let changed = previous
+                .as_ref()
+                .is_none_or(|(prev_tab, _)| prev_tab != peek_tab);
+            if changed {
+                let non_hero_field = (self.panel.input.focus_handle(cx).is_focused(window)
+                    && !self.panel.is_hero())
+                    || self.find_input.focus_handle(cx).is_focused(window)
+                    || self.replace_input.focus_handle(cx).is_focused(window)
+                    || self.rename_input.focus_handle(cx).is_focused(window);
+                if !non_hero_field && (!self.panel.is_open() || self.panel.is_hero()) {
+                    self.refocus_page(window, cx);
+                }
+            }
             return;
         }
-        let Some(source) = closed else {
+        let Some((_, Some(source))) = previous else {
             return;
         };
         if self.page_may_take_window_focus(&source, cx) && !self.field_holds_focus(window, cx) {
@@ -2745,7 +2772,7 @@ impl BrowserWindowView {
     }
 
     fn on_run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_pressed_command(&action.id, window, cx);
+        self.run_pressed_command(&action.id, action.shortcut_modifiers, window, cx);
     }
 
     fn on_reserved_command(
@@ -2754,7 +2781,7 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_pressed_command(&action.id, window, cx);
+        self.run_pressed_command(&action.id, None, window, cx);
     }
 
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
@@ -3957,7 +3984,7 @@ impl BrowserWindowView {
             || popup.is_some()
             || matches!(
                 popover,
-                Some(Popover::SiteControls | Popover::Extensions | Popover::Cast)
+                Some(Popover::SiteControls | Popover::Extensions | Popover::Cast(..))
             )
             || popover.as_ref().is_some_and(|popover| {
                 crate::site::render::closes_on_outside_press(popover, self.site.zoom_bubble)
@@ -4060,7 +4087,13 @@ impl BrowserWindowView {
             .text_color(p.text)
             .on_modifiers_changed(cx.listener(
                 |view, event: &gpui::ModifiersChangedEvent, window, cx| {
-                    let held = event.modifiers.control || event.modifiers.platform;
+                    let modifiers = event.modifiers;
+                    let held = crate::sidebar::tab_switcher::keys_held(
+                        view.switcher_modifiers,
+                        modifiers.control,
+                        modifiers.platform,
+                        modifiers.alt,
+                    );
                     if !held && crate::sidebar::tab_switcher::is_open(view.window_id.as_str()) {
                         view.handle(
                             Msg::command(crate::sidebar::tab_switcher::COMMIT_ID),
@@ -4196,14 +4229,14 @@ impl BrowserWindowView {
                 }),
                 |this, prompts| this.child(prompts),
             )
-            .when_some(peek_tab, |this, tab| {
+            .when_some(peek_tab.as_ref(), |this, tab| {
                 let peek_corners = SlotCorners {
                     top: layout.frame.radius,
                     bottom: layout.frame.radius,
                 };
                 let live = match natives.get(&tab.id).and_then(|(page, _)| page.clone()) {
                     Some(view) => div().size_full().child(view).into_any_element(),
-                    None => placeholder(&chrome, &tab, peek_corners),
+                    None => placeholder(&chrome, tab, peek_corners),
                 };
                 let body = match natives
                     .get(&retiring_slot(&tab.id))
@@ -4224,7 +4257,7 @@ impl BrowserWindowView {
                         peek_page_of(page, peek_lift),
                     )
                 });
-                this.child(peek_overlay(&chrome, &tab, body, shown))
+                this.child(peek_overlay(&chrome, tab, body, shown))
             })
             .children(sidebar_edge)
             .when_some(layout.peek, |this, rect| {
@@ -4274,12 +4307,17 @@ impl BrowserWindowView {
                         1.0,
                     )
                 })),
-                Popover::Cast => match active.as_ref().and_then(|tab| {
-                    cast_popover(&chrome, &tab.id, self.host.cast_panel(&tab.id).as_ref())
-                }) {
-                    Some(picker) => this.child(deferred(picker).with_priority(2)),
-                    None => this,
-                },
+                Popover::Cast(tab, _)
+                    if active
+                        .iter()
+                        .chain(peek_tab.iter())
+                        .any(|page| page.id == tab) =>
+                {
+                    this.children(
+                        cast_popover(&chrome, &tab, self.host.cast_panel(&tab).as_ref())
+                            .map(|picker| deferred(picker).with_priority(2)),
+                    )
+                }
                 _ => this,
             })
             .when_some(

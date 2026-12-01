@@ -24,6 +24,7 @@ const MAX_SANITIZED_STOPS: usize = 16;
 const SAMPLE_POINTS: [f64; 3] = [0.0, 0.5, 1.0];
 const MIN_BLACK_TEXT_CONTRAST: f64 = 3.0;
 const MIN_WHITE_TEXT_CONTRAST: f64 = 2.0;
+const SIDEBAR_TEXT_CONTRAST: f32 = 4.5;
 const MAX_FALLBACK_ALPHA: f32 = 0.5;
 const MAX_LINE_ALPHA: f32 = 0.3;
 const NEUTRAL_LOOK_CHROMA: f64 = 0.08;
@@ -1024,13 +1025,17 @@ fn worst_contrast(text: RgbaColor, rows: &[RgbaColor]) -> f32 {
 }
 
 pub fn ink_on(rows: &[RgbaColor], dark: bool) -> RgbaColor {
+    ink_at_contrast(rows, dark, MIN_INK_CONTRAST)
+}
+
+fn ink_at_contrast(rows: &[RgbaColor], dark: bool, floor: f32) -> RgbaColor {
     let (own, other) = if dark {
         (RgbaColor::WHITE, RgbaColor::BLACK)
     } else {
         (RgbaColor::BLACK, RgbaColor::WHITE)
     };
     let mine = worst_contrast(own, rows);
-    if mine >= MIN_INK_CONTRAST || worst_contrast(other, rows) <= mine {
+    if mine >= floor || worst_contrast(other, rows) <= mine {
         own
     } else {
         other
@@ -1079,6 +1084,31 @@ pub fn visible_selection(
 
 pub fn visible_line(line: RgbaColor, ink: RgbaColor, backdrops: &[RgbaColor]) -> RgbaColor {
     lifted(line, ink, backdrops, MAX_LINE_ALPHA)
+}
+
+fn sidebar_ink_opacity(ink: RgbaColor, backdrops: &[RgbaColor], target: f32) -> RgbaColor {
+    let contrast = |alpha| {
+        backdrops
+            .iter()
+            .map(|surface| shown_contrast(ink.with_alpha(alpha), *surface))
+            .fold(f32::INFINITY, f32::min)
+    };
+    if contrast(ink.a) >= target {
+        return ink;
+    }
+    if contrast(1.) <= target {
+        return ink.opaque();
+    }
+    let (mut low, mut high) = (ink.a, 1.);
+    for _ in 0..8 {
+        let mid = (low + high) / 2.;
+        if contrast(mid) >= target {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    ink.with_alpha(high)
 }
 
 fn shown_contrast(c: RgbaColor, surface: RgbaColor) -> f32 {
@@ -1204,13 +1234,10 @@ impl Theme {
                 &window_tint,
             )
         };
-        let ink_over = |fill: RgbaColor| {
+        let ink_over = |fill: RgbaColor, floor| {
             if adaptive_ink {
-                let rows: Vec<RgbaColor> = window_tint
-                    .iter()
-                    .map(|t| backdrop_over(fill, *t))
-                    .collect();
-                ink_on(&rows, base.dark)
+                let rows = window_tint.map(|tint| backdrop_over(fill, tint));
+                ink_at_contrast(&rows, base.dark, floor)
             } else {
                 base.tab_selected_text
             }
@@ -1225,8 +1252,8 @@ impl Theme {
             },
             &window_tint,
         );
-        roles.tab_selected_text = ink_over(base.card);
-        let row_selected_text = ink_over(tab_selected);
+        roles.tab_selected_text = ink_over(base.card, MIN_INK_CONTRAST);
+        let row_selected_text = ink_over(tab_selected, SIDEBAR_TEXT_CONTRAST);
         let appearance = if dark != shown.requested_dark {
             if dark {
                 ThemeMode::Dark
@@ -1310,7 +1337,8 @@ impl Theme {
         } else {
             RgbaColor::BLACK
         };
-        if ink_on(&self.window_tint, self.roles.dark) == own {
+        let ink = ink_at_contrast(&self.window_tint, self.roles.dark, SIDEBAR_TEXT_CONTRAST);
+        if ink == own {
             return self.clone();
         }
         let mut roles = crate::theme_file::base_roles(!self.roles.dark);
@@ -1322,22 +1350,28 @@ impl Theme {
         roles.tab_selected = self.roles.tab_selected;
         roles.pinned_selected_fill = self.roles.pinned_selected_fill;
         Theme {
+            pinned_divider: visible_line(roles.divider, ink, &self.window_tint),
             roles,
             ..self.clone()
         }
     }
 
     pub fn sidebar_ink(&self) -> Theme {
-        let tinted = self.tinted();
+        let mut tinted = self.tinted();
         if self.high_contrast_text && tinted.roles != self.roles {
-            Theme {
-                high_contrast_text: false,
-                ..tinted
-            }
-            .high_contrast()
-        } else {
-            tinted
+            tinted.high_contrast_text = false;
+            tinted = tinted.high_contrast();
         }
+        if self.adaptive_ink && self.custom.is_some() {
+            let readable = |ink, contrast| sidebar_ink_opacity(ink, &self.window_tint, contrast);
+            let roles = &mut tinted.roles;
+            roles.text_tab = readable(roles.text_tab, SIDEBAR_TEXT_CONTRAST);
+            roles.text_secondary = readable(roles.text_secondary, SIDEBAR_TEXT_CONTRAST);
+            roles.text_tertiary = readable(roles.text_tertiary, MIN_INK_CONTRAST);
+            roles.placeholder = readable(roles.placeholder, SIDEBAR_TEXT_CONTRAST);
+            roles.icon = readable(roles.icon, MIN_INK_CONTRAST);
+        }
+        tinted
     }
 
     pub fn high_contrast(&self) -> Theme {
@@ -1800,6 +1834,94 @@ mod tests {
         let shown = theme.shown(true, LookSource::App);
         assert!(shown.requested_dark);
         assert!(shown.look.look.stops[0].color.r < 0.5);
+    }
+
+    #[test]
+    fn dim_sidebar_ink_gains_enough_contrast_on_a_bright_theme() {
+        let surface = RgbaColor::hex(0x5bd982);
+        let faint = RgbaColor::black(0.5);
+        let legible = sidebar_ink_opacity(faint, &[surface], 4.5);
+        assert!(shown_contrast(faint, surface) < 4.5);
+        assert!(shown_contrast(legible, surface) >= 4.5);
+        assert!(legible.a > faint.a && legible.a < 1.);
+        let already_legible = RgbaColor::BLACK;
+        assert_eq!(
+            sidebar_ink_opacity(already_legible, &[surface], 4.5),
+            already_legible
+        );
+    }
+
+    #[test]
+    fn adaptive_sidebar_ink_uses_dark_labels_and_marks_across_mid_bright_tints() {
+        for rgb in [0x56a470, 0x4899a7, 0xb48640] {
+            let tint = RgbaColor::hex(rgb);
+            assert!((3.0..4.5).contains(&RgbaColor::WHITE.contrast_ratio(tint)));
+            for (mode, app_dark) in [
+                (ThemeMode::Light, true),
+                (ThemeMode::Dark, false),
+                (ThemeMode::Auto, true),
+                (ThemeMode::Auto, false),
+            ] {
+                let custom = Arc::new(ProfileTheme {
+                    look: ThemeLook {
+                        stops: vec![ThemeStop {
+                            color: ThemeColor::from_rgba(tint),
+                            x: 0.5,
+                            y: 0.5,
+                        }],
+                        intensity: 1.0,
+                        grain: 0.0,
+                        texture: ThemeTexture::Grain,
+                        translucency: 0.0,
+                        angle: None,
+                    },
+                    mode,
+                    dark: None,
+                });
+                let window = Theme::custom(
+                    &custom,
+                    ProfileColor::Green,
+                    app_dark,
+                    LookSource::Own,
+                    true,
+                );
+                assert_eq!(window.dark(), custom.wants_dark(app_dark));
+                assert_eq!(window.window_tint, [tint; 2]);
+
+                for window in [window.clone(), window.high_contrast()] {
+                    let sidebar = window.sidebar_ink();
+                    assert!(!sidebar.dark(), "{rgb:x} {mode:?}");
+                    assert_eq!(sidebar.roles.text_primary, RgbaColor::BLACK);
+                    assert_eq!(sidebar.roles.mark, RgbaColor::BLACK);
+                    assert_eq!(sidebar.pinned_divider.to_u8()[..3], [0, 0, 0]);
+                    assert_eq!(sidebar.row_selected_text, RgbaColor::BLACK);
+                    for label in [sidebar.roles.text_tab, sidebar.roles.text_secondary] {
+                        assert!(shown_contrast(label, tint) >= 4.5, "{rgb:x} {mode:?}");
+                    }
+                }
+
+                let fixed = Theme::custom(
+                    &custom,
+                    ProfileColor::Green,
+                    app_dark,
+                    LookSource::Own,
+                    false,
+                );
+                assert_eq!(fixed.sidebar_ink(), fixed);
+            }
+        }
+    }
+
+    #[test]
+    fn unedited_presets_keep_their_sidebar_palette() {
+        for color in ProfileColor::ALL {
+            for dark in [false, true] {
+                let theme = Theme::preset(ThemeFamily::Preset(color), dark);
+                assert_eq!(theme.sidebar_ink(), theme);
+                let strong = theme.high_contrast();
+                assert_eq!(strong.sidebar_ink(), strong);
+            }
+        }
     }
 
     #[test]

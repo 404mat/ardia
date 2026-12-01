@@ -939,6 +939,7 @@ fn main_busy_began_reading(clock: impl FnOnce() -> u64) {
     let period = current_period();
     let at_ns = clock();
     INPUT_WAIT_NS.store(0, Relaxed);
+    take_culprit();
     BUSY_PERIOD.store(period, Relaxed);
     BUSY_SINCE_NS.store(at_ns, Relaxed);
 }
@@ -1132,6 +1133,11 @@ pub(crate) fn period_began_at(ns: u64) {
 }
 
 #[cfg(test)]
+pub(crate) fn has_culprit() -> bool {
+    CULPRIT.load(Relaxed) != 0 || CULPRIT_US.load(Relaxed) != 0
+}
+
+#[cfg(test)]
 pub(crate) fn reset_for_tests() {
     for histogram in SPANS
         .iter()
@@ -1160,15 +1166,41 @@ pub(crate) fn reset_for_tests() {
     LONGEST_STALL_US.store(0, Relaxed);
     PERIOD_LONGEST_STALL_US.store(0, Relaxed);
     PERIOD_STARTED_NS.store(0, Relaxed);
+    PERIOD.store(0, Release);
+    BUSY_SINCE_NS.store(0, Relaxed);
+    BUSY_PERIOD.store(0, Relaxed);
+    CURRENT_SPAN.store(NO_SPAN, Relaxed);
+    take_culprit();
+    KEY_STARTED_NS.store(0, Relaxed);
+    KEY_PERIOD.store(0, Relaxed);
+    LAST_ACTIVE_NS.store(0, Relaxed);
     REPORTED_UNTIL_NS.store(0, Relaxed);
     INPUT_WAIT_NS.store(0, Relaxed);
+    ON_MAIN.with(|on| on.set(false));
+    if let Ok(mut labels) = LABELS.lock() {
+        labels.clear();
+    }
+    if let Ok(mut actions) = ACTIONS.lock() {
+        *actions = [ActionRow::default(); MAX_ACTIONS];
+    }
+    for open in &OPENS {
+        open.window.store(0, Relaxed);
+        open.started_ns.store(0, Relaxed);
+        open.period.store(0, Relaxed);
+        open.slot.store(0, Relaxed);
+    }
+    OPENS_LIVE.store(0, Relaxed);
     if let Ok(mut slot) = ACTION_IN_FLIGHT.lock() {
         *slot = None;
     }
     if let Ok(mut hangs) = HANGS.lock() {
         hangs.recent = [None; MAX_HANGS];
+        hangs.next = 0;
         hangs.total = 0;
         hangs.queued.clear();
         hangs.queued_ever = 0;
     }
+    crate::reset_telemetry_for_tests();
+    #[cfg(debug_assertions)]
+    crate::strict::reset_for_tests();
 }

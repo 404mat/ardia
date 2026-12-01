@@ -54,11 +54,11 @@ aes-gcm.workspace = true
 hmac = "0.12"
 hkdf = "0.12"
 md-5 = "0.10"
-
-[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+
 [target.'cfg(target_os = "macos")'.dependencies]
+gpui_macos.workspace = true
 objc2-metal = "0.3.2"
 objc2.workspace = true
 security-framework = "3"
@@ -77,15 +77,24 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std"
 
 [features]
 test-build = []
+attached-harness = ["gpui_platform/x11"]
 
 [dev-dependencies]
 tempfile = "3"
 ardia-state = { workspace = true, features = ["test-hooks"] }
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_IO", "Win32_System_Ioctl", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+raw-window-handle = "0.6"
+x11rb = { version = "0.13.1", features = ["allow-unsafe-code", "xtest"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
 gpui_macos = { workspace = true, features = ["font-kit"] }
-gpui_platform = { workspace = true, features = ["test-support"] }
 
 [[test]]
 name = "applescript_main_thread"
@@ -120,6 +129,11 @@ harness = false
 [[test]]
 name = "native_windows"
 path = "tests/native_windows.rs"
+harness = false
+
+[[test]]
+name = "refusal_dialog_attached"
+path = "tests/refusal_dialog_attached.rs"
 harness = false
 
 [lints]

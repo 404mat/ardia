@@ -13,7 +13,6 @@ use ardia_engine::{
     PermissionResult, Rect, Services,
 };
 use ardia_state::actions::{Action, ActionError, Outcome, PageUpdate};
-use ardia_state::model::PageKind;
 use ardia_state::tabs::FindState;
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserStore, Interest, ProfileId, TabId, Topics, Update, WindowId};
@@ -137,6 +136,7 @@ pub enum ShellEffect {
         window: WindowId,
         window_number: Option<isize>,
         command: String,
+        mouse_flags: Option<u64>,
     },
     AskControlPeer {
         question: crate::control_doorbell::Question,
@@ -203,7 +203,8 @@ pub struct Bridge {
     pub profile_waits: HashMap<ProfileId, u64>,
     pub next_profile_wait: u64,
     pub profile_failures: HashMap<ProfileId, u32>,
-    pub pending_tabs: HashSet<TabId>,
+    pub pending_restores: HashMap<TabId, u64>,
+    pub next_restore: u64,
     pub launch_cards: HashSet<TabId>,
     pub placeholders: HashMap<WindowId, TabId>,
     pub(crate) pending_links:
@@ -262,8 +263,7 @@ pub struct Bridge {
     pub cast_routes: Vec<CastRoute>,
     pub extension_lists: HashMap<ProfileId, Vec<(ExtensionItem, bool)>>,
     pub password_app_asks: crate::password_app_pairing::Asks,
-    pub extension_loading: HashSet<ProfileId>,
-    pub extension_reload: HashSet<ProfileId>,
+    pub(crate) extension_loads: HashMap<ProfileId, crate::extensions::ExtensionLoad>,
     pub extension_watched: HashSet<ProfileId>,
     pub(crate) crx_installs: Arc<AtomicUsize>,
     pub action_states: HashMap<TabId, ardia_engine::ExtensionActionStates>,
@@ -493,6 +493,13 @@ impl AppCoordinator {
         self.backend
     }
 
+    pub fn hands_out_page_views(&self) -> bool {
+        matches!(
+            self.backend,
+            EngineBackend::Mac | EngineBackend::Windows | EngineBackend::Linux
+        )
+    }
+
     pub fn config(&self) -> &CoordinatorConfig {
         &self.config
     }
@@ -695,6 +702,13 @@ impl AppCoordinator {
     }
 
     fn note_store_update(&self, update: &Update) {
+        for &id in &update.changes.closed_cast_dialogs {
+            if self.side.is_owner() {
+                self.close_cast_dialog(id);
+            } else {
+                self.post(move |coordinator| coordinator.close_cast_dialog(id));
+            }
+        }
         {
             let mut touched = self.touched.lock();
             touched.extend(update.changes.windows.iter().cloned());
@@ -895,9 +909,11 @@ impl AppCoordinator {
 
     pub(crate) fn dispatch_quietly(&self, action: Action) -> Option<Outcome> {
         let name = action_name(&action);
+        let closing = self.pages_closed_by(&action);
         match self.store.dispatch(action) {
             Ok(outcome) => {
                 self.cancel_ended_downloads(&outcome);
+                self.retire_unloaded(&closing.unloaded);
                 Some(outcome)
             }
             Err(problem) => {
@@ -1087,10 +1103,7 @@ impl AppCoordinator {
         for (id, before) in state.tabs.iter() {
             match next.tabs.get(id) {
                 None => pages.removed.push(id.clone()),
-                Some(after)
-                    if before.page.kind != PageKind::Asleep
-                        && after.page.kind == PageKind::Asleep =>
-                {
+                Some(after) if !before.is_unloaded() && after.is_unloaded() => {
                     pages.unloaded.push(id.clone())
                 }
                 Some(_) => {}
@@ -1377,13 +1390,23 @@ impl AppCoordinator {
         if tabs.is_empty() {
             return;
         }
-        let Some(engine) = self.engine() else {
-            return;
-        };
+        let engine = self.engine();
         let state = self.store.snapshot();
-        for tab in tabs.iter().filter(|tab| state.tab(tab.as_str()).is_some()) {
-            if let Some(engine_tab) = self.engine_tab(tab) {
-                self.retire_engine_tab(tab, engine_tab, &engine);
+        for tab in tabs
+            .iter()
+            .filter(|tab| state.tab(tab.as_str()).is_some_and(|t| t.is_unloaded()))
+        {
+            self.bridge.lock().pending_restores.remove(tab);
+            let chromium = engine.as_ref().zip(self.engine_tab(tab));
+            let webkit = self.is_webkit_page(tab);
+            if let Some((engine, engine_tab)) = chromium {
+                self.retire_engine_tab(tab, engine_tab, engine);
+            }
+            if webkit {
+                self.close_webkit_page(tab);
+            }
+            if chromium.is_none() && !webkit {
+                self.clear_page_media(tab);
             }
         }
     }
@@ -1592,10 +1615,11 @@ impl AppCoordinator {
             return;
         }
         let engine_tab = self.bridge.lock().tabs.by_left(tab).copied();
-        if let (Some(engine_tab), Some(engine)) = (engine_tab, self.engine())
-            && let Err(problem) = engine.load_url(engine_tab, url, true)
-        {
-            log::warn!("{tab} couldn't load {url}: {problem}");
+        if let (Some(engine_tab), Some(engine)) = (engine_tab, self.engine()) {
+            let target = ardia_state::omnibox::url::to_engine_url(url);
+            if let Err(problem) = engine.load_url(engine_tab, &target, true) {
+                log::warn!("{tab} couldn't load {url}: {problem}");
+            }
         }
     }
 
@@ -2007,7 +2031,7 @@ impl AppCoordinator {
             page_view: None,
             devtools_view: None,
         };
-        if self.backend != EngineBackend::Mac {
+        if !self.hands_out_page_views() {
             return Some(empty);
         }
         let engine_tab = self.engine_tab(tab)?;
@@ -2993,8 +3017,12 @@ impl UiHost for AppCoordinator {
     }
 
     fn dispatch(&self, action: Action) {
-        if let Action::SetPopover { window, popover } = &action {
-            self.note_popover_change(window, popover.as_ref());
+        if let Action::SetPopover {
+            window,
+            popover: Some(_),
+        } = &action
+        {
+            self.close_popup(window);
         }
         if let Action::ActivateTab { tab } = &action {
             crate::launch_journey::note_switch_asked(&self.store.snapshot(), tab);
@@ -4388,8 +4416,8 @@ impl UiHost for AppCoordinator {
         self.remember_picture(tab_id);
     }
 
-    fn switcher_keys_held(&self) -> bool {
-        crate::synthetic_input::enabled() || crate::menu_tracking::switcher_keys_held()
+    fn switcher_keys_held(&self, binding: ardia_state::shortcuts::Modifiers) -> bool {
+        crate::synthetic_input::enabled() || crate::menu_tracking::switcher_keys_held(binding)
     }
 
     fn video_tour(&self) -> bool {
