@@ -428,17 +428,21 @@ mod platform {
             let shown: *const AnyObject = image.as_deref().map_or(std::ptr::null(), |image| image);
             let done: Bool =
                 unsafe { msg_send![&*workspace, setIcon: shown, forFile: &*path, options: 0usize] };
-            if self.reregisters {
-                if done.as_bool() {
-                    ardia_telemetry::counts::count("app_icon_alert_helper_writes");
-                    if !reregister(&self.path) {
-                        ardia_telemetry::counts::count("app_icon_alert_helper_refresh_failures");
-                    }
-                } else {
-                    ardia_telemetry::counts::count("app_icon_alert_helper_write_failures");
-                }
-            }
             done.as_bool()
+        }
+
+        fn after_set_icon(&self, done: bool) {
+            if !self.reregisters {
+                return;
+            }
+            if done {
+                ardia_telemetry::counts::count("app_icon_alert_helper_writes");
+                if !reregister(&self.path) {
+                    ardia_telemetry::counts::count("app_icon_alert_helper_refresh_failures");
+                }
+            } else {
+                ardia_telemetry::counts::count("app_icon_alert_helper_write_failures");
+            }
         }
     }
 

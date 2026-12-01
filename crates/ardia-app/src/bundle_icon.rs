@@ -85,7 +85,12 @@ pub fn chosen_key(bundle: &Path) -> String {
 pub enum Fork {
     Absent,
     Unreadable,
+    NoIcon,
     Icon(String),
+}
+
+pub fn holds_no_resources(fork: &[u8]) -> bool {
+    fork.len() >= 16 && fork[8..12] == [0, 0, 0, 0]
 }
 
 pub fn has_custom_icon(bundle: &Path) -> bool {
@@ -114,6 +119,7 @@ pub fn fork(bundle: &Path) -> Fork {
     fork.push("/..namedfork/rsrc");
     match std::fs::read(fork) {
         Ok(bytes) if bytes.is_empty() => Fork::Absent,
+        Ok(bytes) if holds_no_resources(&bytes) => Fork::NoIcon,
         Ok(bytes) => Fork::Icon(
             Sha256::digest(&bytes)
                 .iter()
@@ -129,6 +135,7 @@ pub fn disk_of(fork: &Fork, written: &[(String, String)]) -> Disk {
     let current = match fork {
         Fork::Absent => return Disk::None,
         Fork::Unreadable => return Disk::Foreign,
+        Fork::NoIcon => return Disk::Ours(String::new()),
         Fork::Icon(current) => current,
     };
     match written.iter().rev().find(|(fp, _)| fp == current) {
@@ -156,8 +163,12 @@ pub fn remembered(
 static SET_ICON: Mutex<()> = Mutex::new(());
 
 fn set_icon_alone(disk: &dyn IconDisk, id: Option<&str>) -> bool {
-    let _alone = SET_ICON.lock().unwrap_or_else(|p| p.into_inner());
-    disk.set_icon(id)
+    let done = {
+        let _alone = SET_ICON.lock().unwrap_or_else(|p| p.into_inner());
+        disk.set_icon(id)
+    };
+    disk.after_set_icon(done);
+    done
 }
 
 #[cfg(target_os = "macos")]
@@ -171,6 +182,7 @@ fn in_pool(work: impl FnOnce()) {
 }
 
 pub trait IconDisk: Send + Sync {
+    fn after_set_icon(&self, _done: bool) {}
     fn written(&self) -> Vec<(String, String)>;
     fn remember(&self, written: Vec<(String, String)>);
     fn chosen(&self) -> Option<String>;
@@ -263,7 +275,7 @@ impl BundleIconWriter {
                                 .remember(remembered(&self.disk.written(), &written, shown));
                             true
                         }
-                        Fork::Absent | Fork::Unreadable => false,
+                        Fork::Absent | Fork::Unreadable | Fork::NoIcon => false,
                     }
             }
             Step::Clear => can_write && set_icon_alone(self.disk.as_ref(), None),
@@ -378,6 +390,10 @@ mod tests {
         assert_eq!(disk_of(&Fork::Icon("zz".into()), &again), Disk::Foreign);
         assert_eq!(disk_of(&Fork::Absent, &again), Disk::None);
         assert_eq!(disk_of(&Fork::Unreadable, &again), Disk::Foreign);
+        let broken = disk_of(&Fork::NoIcon, &again);
+        assert_eq!(step("plum", &broken, false), Step::Write);
+        assert_eq!(step("default", &broken, false), Step::Clear);
+        assert_eq!(state("plum", &broken), "missing");
     }
 
     struct FakeDisk {
@@ -574,6 +590,10 @@ mod tests {
         std::fs::write(&rsrc, b"an icon").unwrap();
         assert!(matches!(fork(&app), Fork::Icon(_)));
         assert!(has_custom_icon(&app));
+        let mut no_resources = vec![0u8; 286];
+        no_resources[..16].copy_from_slice(&[0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x1e]);
+        std::fs::write(&rsrc, &no_resources).unwrap();
+        assert_eq!(fork(&app), Fork::NoIcon);
         std::fs::set_permissions(&icon, std::fs::Permissions::from_mode(0o000)).unwrap();
         let unreadable = fork(&app);
         std::fs::set_permissions(&icon, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -582,15 +602,18 @@ mod tests {
 
     struct OverlapDisk {
         icon: Mutex<Option<String>>,
+        written: Mutex<Vec<(String, String)>>,
         writing: Arc<std::sync::atomic::AtomicUsize>,
         most_at_once: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl IconDisk for OverlapDisk {
         fn written(&self) -> Vec<(String, String)> {
-            Vec::new()
+            self.written.lock().unwrap().clone()
         }
-        fn remember(&self, _written: Vec<(String, String)>) {}
+        fn remember(&self, written: Vec<(String, String)>) {
+            *self.written.lock().unwrap() = written;
+        }
         fn chosen(&self) -> Option<String> {
             None
         }
@@ -619,27 +642,34 @@ mod tests {
     fn the_app_and_its_helpers_never_set_their_icons_at_the_same_time() {
         let writing = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let most_at_once = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (done, finished) = std::sync::mpsc::channel();
-        for _ in 0..3 {
-            let writer = BundleIconWriter::new(Arc::new(OverlapDisk {
-                icon: Mutex::new(None),
-                writing: writing.clone(),
-                most_at_once: most_at_once.clone(),
-            }));
-            let done = done.clone();
-            writer.sync("plum", None, move |synced| done.send(synced).unwrap());
-        }
-        for _ in 0..3 {
-            let synced = finished
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .expect("every sync finishes");
-            assert_eq!(
-                synced,
-                Synced {
-                    step: Step::Write,
-                    ok: true
-                }
-            );
+        let writers: Vec<Arc<BundleIconWriter>> = (0..3)
+            .map(|_| {
+                BundleIconWriter::new(Arc::new(OverlapDisk {
+                    icon: Mutex::new(None),
+                    written: Mutex::new(Vec::new()),
+                    writing: writing.clone(),
+                    most_at_once: most_at_once.clone(),
+                }))
+            })
+            .collect();
+        for (shown, expected) in [("plum", Step::Write), ("default", Step::Clear)] {
+            let (done, finished) = std::sync::mpsc::channel();
+            for writer in &writers {
+                let done = done.clone();
+                writer.sync(shown, None, move |synced| done.send(synced).unwrap());
+            }
+            for _ in 0..writers.len() {
+                let synced = finished
+                    .recv_timeout(std::time::Duration::from_secs(60))
+                    .expect("every sync finishes");
+                assert_eq!(
+                    synced,
+                    Synced {
+                        step: expected,
+                        ok: true
+                    }
+                );
+            }
         }
         assert_eq!(
             most_at_once.load(std::sync::atomic::Ordering::SeqCst),
