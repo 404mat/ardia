@@ -3213,3 +3213,106 @@ fn a_quit_that_can_still_be_cancelled_leaves_the_update_retries_running() {
         "only the engine's committed shutdown stops the channel switch's retries"
     );
 }
+
+#[test]
+fn downloads_list_reports_normalized_profile_names_for_raw_engine_paths() {
+    let h = Harness::new();
+    let window = h.window();
+    let default = h
+        .state()
+        .window(window.as_str())
+        .unwrap()
+        .profile_id
+        .clone();
+    let shared = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Shared".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    h.app
+        .dispatch_action(Action::ShareProfileData {
+            profile: shared.clone(),
+            with: default,
+        })
+        .unwrap();
+    let raw = "/Users/me/Library/Application Support/com.ardia.browser/Chromium/Default";
+    let download: ardia_state::downloads::Download = serde_json::from_value(json!({
+        "id": "dl-raw-1",
+        "url": "https://dl.example/archive.zip",
+        "filename": "archive.zip",
+        "path": "/tmp/archive.zip",
+        "state": "downloading",
+        "received": 100,
+        "total": 200,
+        "profile": raw,
+    }))
+    .unwrap();
+    h.app
+        .dispatch_action(Action::UpsertDownload {
+            download: Box::new(download),
+        })
+        .unwrap();
+    let listed = h
+        .app
+        .answer_control("downloads.list", &json!({ "profile": shared.as_str() }))
+        .unwrap();
+    let items = listed["items"].as_array().expect("items array");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["profile"], json!(""));
+
+    let work = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    let work_key = h.state().engine_profile(&work);
+    let restored: ardia_state::downloads::Download = serde_json::from_value(json!({
+        "id": "dl-restored-work",
+        "url": "https://dl.example/report.pdf",
+        "filename": "report.pdf",
+        "path": "/tmp/report.pdf",
+        "state": "finished",
+        "received": 100,
+        "total": 100,
+        "profile": format!("Profile {work_key}"),
+    }))
+    .unwrap();
+    h.app
+        .dispatch_action(Action::UpsertDownload {
+            download: Box::new(restored),
+        })
+        .unwrap();
+    let default_without_profile: ardia_state::downloads::Download = serde_json::from_value(json!({
+        "id": "dl-default-none",
+        "url": "https://dl.example/readme.txt",
+        "filename": "readme.txt",
+        "path": "/tmp/readme.txt",
+        "state": "finished",
+        "received": 10,
+        "total": 10,
+    }))
+    .unwrap();
+    h.app
+        .dispatch_action(Action::UpsertDownload {
+            download: Box::new(default_without_profile),
+        })
+        .unwrap();
+    let work_listed = h
+        .app
+        .answer_control("downloads.list", &json!({ "profile": work.as_str() }))
+        .unwrap();
+    let work_items = work_listed["items"].as_array().expect("work items array");
+    assert_eq!(work_items.len(), 1);
+    assert_eq!(work_items[0]["id"], json!("dl-restored-work"));
+    assert_eq!(work_items[0]["profile"], json!(work_key));
+}

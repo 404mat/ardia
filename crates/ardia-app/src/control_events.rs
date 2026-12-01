@@ -1125,7 +1125,7 @@ fn download_row(d: &ardia_state::downloads::Download, change: &str) -> Value {
         "dangerous": d.dangerous.unwrap_or(false),
         "awaitsKeep": d.dangerous.unwrap_or(false),
         "filename": d.filename,
-        "profile": d.profile.clone().unwrap_or_default(),
+        "profile": ardia_state::downloads::download_engine_profile(d),
     })
 }
 
