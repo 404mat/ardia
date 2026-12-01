@@ -359,6 +359,42 @@ test("a fork PR with the same branch name, or a checkout tracking a local branch
   assert.match(tracked.stderr, /not the head waited for/);
 });
 
+test("an older poller's records: first sight counts from the reader's first look, and a missing fork flag isn't 'not a fork'", async (t) => {
+  const { env, dir, run } = fixture(t);
+  const cache = join(env.AC_CI_CACHE, "example--repo");
+  mkdirSync(cache, { recursive: true });
+  const checkout = join(dir, "checkout");
+  mkdirSync(checkout);
+  const git = (...args) => spawnSync("git", ["-C", checkout, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).stdout.trim();
+  git("init", "-q", "-b", "branch-7");
+  git("commit", "-q", "--allow-empty", "-m", "local");
+  const holder = spawn(
+    "python3",
+    [
+      "-c",
+      `import fcntl, json, os, sys, time
+cache = sys.argv[1]
+lock = open(os.path.join(cache, "poller.lock"), "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+started = time.time()
+while time.time() < started + 40:
+    now = time.time()
+    state = "SUCCESS" if now - started > 3 else "PENDING"
+    entry = {"number": 7, "branch": "branch-7", "head": "7" * 40, "rollup": state, "counts": {state.lower(): 1}, "checks": [{"workflow": "CI", "name": "build", "state": state, "at": ""}], "detailed_at": now, "fetched_at": now}
+    status = {"repo": "example/repo", "fetched_at": now, "errors": [], "failed": [], "poll": int(now - started) + 1, "runs": {}, "prs": {"7": entry}}
+    open(os.path.join(cache, "s.tmp"), "w").write(json.dumps(status))
+    os.replace(os.path.join(cache, "s.tmp"), os.path.join(cache, "status.json"))
+    time.sleep(0.5)`,
+      cache,
+    ],
+    { stdio: "ignore" },
+  );
+  t.after(() => holder.kill("SIGKILL"));
+  await until(() => existsSync(join(cache, "status.json")), 10_000, "the older poller to write");
+  const result = run(["--wait", "7", "--until", "green", "--deadline", "25"], { AC_CI_SETTLE: "5", AC_CI_POLL: "1" }, checkout);
+  assert.equal(result.status, 0, `the head first read while pending settles from that read, and a record without the fork flag takes the fetched-after-start path: ${result.stderr}`);
+});
+
 test("a wait on a PR not checked out here trusts only checks fetched after it started", (t) => {
   const { env, setPrs, run } = fixture(t);
   const cache = join(env.AC_CI_CACHE, "example--repo");

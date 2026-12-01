@@ -350,9 +350,10 @@ def check_verdict(states_in_order):
 def pr_verdict(entry, head=None):
     if head and not (entry.get("head") or "").startswith(head):
         return "pending"
+    first_read = HEADS_FIRST_READ.setdefault(entry.get("head"), time.time())
     verdict = checks_verdict(entry)
     if verdict == "green":
-        seen = entry.get("head_seen_at") or HEADS_FIRST_READ.setdefault(entry.get("head"), time.time())
+        seen = entry.get("head_seen_at") or first_read
         fetched = entry.get("detailed_at") or entry.get("fetched_at") or 0
         if fetched - seen < SETTLE:
             return "pending"
@@ -562,7 +563,7 @@ def main():
     def awaited_head(entry):
         if args.head:
             return args.head
-        checked_out = not entry.get("cross_repo") and entry.get("branch") in local_branches
+        checked_out = entry.get("cross_repo") is False and entry.get("branch") in local_branches
         return local_head if waiting and checked_out else None
 
     def wait_verdict(entry):
