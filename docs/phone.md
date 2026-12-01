@@ -376,7 +376,10 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   retried at app start, on returning to the foreground and on every pass. A revoke that can't take the lock within
   2 s (only a fill's final step holds it, and nothing inside that step waits) still denies at once, deleting the key
   pairs and `state` and withdrawing every offer, and reports pending, never done; the next holder of the lock finishes
-  it, tells JS and runs a pass. Counts are sent after the lock is released, never inside it.
+  it, tells JS and runs a pass. Counts are sent after the lock is released, never inside it. A revoke that finds no
+  alias and no file changes nothing and tells JS nothing, unless it ends an offer or a failure: Settings reads the
+  state on every change and that read reconciles, so a revoke that always announced itself fed itself (found on the
+  emulator after Stop Syncing: a thousand revokes in ten seconds).
 - **Filling.** On tap, `BiometricPrompt` authorizes this activation's private key (outside the lock). Then, under the
   lock and inside one synchronous function that owns the key bytes from unwrap to wipe (`LoginStore.dispatch`): reread
   `state`, require the activation the offer was made in, require the picked row still in that activation's index,

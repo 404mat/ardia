@@ -334,8 +334,15 @@ class LoginStore(
 
     private fun revokeLocked(why: String): Boolean {
         generation += 1
+        val wasOffering = published != null
         published = null
         val activations = keys.activations()
+        if (activations != null && activations.isEmpty() && files.leftovers() == false) {
+            val wasFailed = revokeFailed
+            revokeFailed = false
+            if (wasOffering || wasFailed) changed()
+            return true
+        }
         var ok = activations != null
         for (activation in activations.orEmpty()) ok = keys.delete(activation) && ok
         ok = files.deleteAll() && ok

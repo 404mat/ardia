@@ -153,6 +153,23 @@ class LoginStoreTest {
     }
 
     @Test
+    fun aReaderThatReconcilesOnEveryChangeSettlesAfterStopSyncing() {
+        val rig = ready()
+        var seen = LoginStore.changes.value
+        assertTrue(rig.store.session(null))
+        var rounds = 0
+        while (LoginStore.changes.value != seen && rounds < 20) {
+            seen = LoginStore.changes.value
+            assertFalse(rig.store.reconcile())
+            rounds += 1
+        }
+        assertTrue("a reader reconciled $rounds times", rounds <= 2)
+        assertEquals(1, rig.lab.count { it.startsWith("revoked") })
+        holdsNothing(rig)
+        assertFalse(rig.store.revokeFailed)
+    }
+
+    @Test
     fun aRevokeThatCantFinishSaysSoAndStillLeavesNothingFillable() {
         for (fault in listOf<(Rig) -> Unit>({ it.keys.stuck = true }, { it.keys.unreadable = true }, { it.files.stuckDelete = true })) {
             val rig = ready()
