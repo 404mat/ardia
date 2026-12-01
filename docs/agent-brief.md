@@ -84,8 +84,8 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   with `--as`). Builds are incremental only: `scripts/agent/engine-build [--as <you>] [target…]` (default
   `chrome_framework`; `--help`) runs both `apply.sh` and their checks, then autoninja, under the chromium lock; run it
   with `run_in_background`. By hand, after both `apply.sh`:
-  `cd "$CHROMIUM_SRC" && PATH=$AC_CHROMIUM_BUILD/depot_tools:$PATH DEPOT_TOOLS_UPDATE=0 ~/Documents/ardia/scripts/agent/locked chromium [--as <you>] -- autoninja -C out/Release_GN_arm64 chrome_framework`
-  (with the four variables above).
+  `T=~/chromium-build-158-88; cd "$T/chromium_git/chromium/src" && PATH=$T/depot_tools:$PATH DEPOT_TOOLS_UPDATE=0 AC_LOCK_ROOT=$T/lock ~/Documents/ardia/scripts/agent/locked chromium [--as <you>] -- autoninja -C out/Release_GN_arm64 chrome_framework`
+  (the tree named on the command, as above).
   `apply.sh` copies the whole working tree, so other agents' uncommitted engine files get compiled too.
   A new framework changes every agent's next build, so say so in your report. To try one privately, build the app with
   `ARDIACORE_FRAMEWORK=<framework> scripts/agent/build-app --as <you>` (it stages into your own derived data).
