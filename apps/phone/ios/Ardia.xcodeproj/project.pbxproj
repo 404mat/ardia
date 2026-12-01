@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B2736BBE585591823C4D7A15 /* ArdiaAutoFill.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = DD679D70BD6E95D83F4CD86E /* ArdiaAutoFill.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		80E96D5F573D657A7EEEE46D /* ArdiaPasswords in Frameworks */ = {isa = PBXBuildFile; productRef = 440F517047ED2DF261D40777 /* ArdiaPasswords */; };
 		11FFB9F549C69942E821B3FF /* Intents.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6166E8701513BBA380FF130 /* Intents.swift */; };
 		1E97042909625EE3C2A8E72D /* ArdiaOpen.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B9BE34AB56816C03B9E533EA /* ArdiaOpen.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		1F3F2691FBF6CA7332EF59FF /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C149E7851D84E010E3A99076 /* SwiftUI.framework */; };
@@ -29,6 +31,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		A4C29195741F150DB6AE25EE /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 2DC703FC63331EE47436A006 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D984DAFF85E20A6E158C0A0C;
+			remoteInfo = ArdiaAutoFill;
+		};
 		253AC173665C8574D3C14E8D /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 2DC703FC63331EE47436A006 /* Project object */;
@@ -62,6 +71,7 @@
 				C5AD9EA5780FA48F9A8B9C49 /* ArdiaWidgets.appex in Embed Foundation Extensions */,
 				1F77BBD3054EC45D2D0E854E /* ArdiaShare.appex in Embed Foundation Extensions */,
 				1E97042909625EE3C2A8E72D /* ArdiaOpen.appex in Embed Foundation Extensions */,
+				B2736BBE585591823C4D7A15 /* ArdiaAutoFill.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -69,6 +79,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		DD679D70BD6E95D83F4CD86E /* ArdiaAutoFill.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = ArdiaAutoFill.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		09CE5C51DF5E57B4681F6F1E /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		1E2787D929803092B234BAE9 /* libPods-Ardia.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-Ardia.a"; sourceTree = BUILT_PRODUCTS_DIR; };
 		2F4DDAC9D3853A29800877EF /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
@@ -91,6 +102,17 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		C75A40E636D7395E9A530151 /* AutoFill */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+			);
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			path = AutoFill;
+			sourceTree = "<group>";
+		};
 		85F597FD9DA819E9827E9DA5 /* Share */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
@@ -127,6 +149,14 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		DFB76AB39C1E9BDDBB4B7AB2 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				80E96D5F573D657A7EEEE46D /* ArdiaPasswords in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		067433FEE4C8A1B9BEB3DB0B /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -218,6 +248,7 @@
 			children = (
 				B6838BB2DAD53AEA560C0E56 /* Action */,
 				E5D3BCCC73C5C2AE0D9D57F9 /* App */,
+				C75A40E636D7395E9A530151 /* AutoFill */,
 				92BAAB3973651DBF28BC5E2E /* Ardia */,
 				4CF68B70FCED3A93A01F77BA /* Packages */,
 				F79F208BB74F1D58D05F5B6D /* Frameworks */,
@@ -233,6 +264,7 @@
 			isa = PBXGroup;
 			children = (
 				BECC038EC0D62B75EFF2BF13 /* Ardia.app */,
+				DD679D70BD6E95D83F4CD86E /* ArdiaAutoFill.appex */,
 				B9BE34AB56816C03B9E533EA /* ArdiaOpen.appex */,
 				D07F546A651D6A4E87729FC5 /* ArdiaShare.appex */,
 				B18B7A3A82D521D51E08DD1A /* ArdiaWidgets.appex */,
@@ -270,6 +302,29 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		D984DAFF85E20A6E158C0A0C /* ArdiaAutoFill */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C51C9959127B37AD0CDF1E66 /* Build configuration list for PBXNativeTarget "ArdiaAutoFill" */;
+			buildPhases = (
+				1AF2991CADB8E8AF282C6A0B /* Sources */,
+				16BC88FE4EA620B4938724D2 /* Resources */,
+				DFB76AB39C1E9BDDBB4B7AB2 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				C75A40E636D7395E9A530151 /* AutoFill */,
+			);
+			name = ArdiaAutoFill;
+			packageProductDependencies = (
+				440F517047ED2DF261D40777 /* ArdiaPasswords */,
+			);
+			productName = ArdiaAutoFill;
+			productReference = DD679D70BD6E95D83F4CD86E /* ArdiaAutoFill.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 		AF56FEA9443A3F2A9D139653 /* ArdiaWidgets */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 9B481E7B38C8C589E9A5851B /* Build configuration list for PBXNativeTarget "ArdiaWidgets" */;
@@ -338,6 +393,7 @@
 				1D389A635087CF91F958C26F /* PBXTargetDependency */,
 				87E82D8C2A00D0E8788BE072 /* PBXTargetDependency */,
 				86D6225EF354C1EF14F295BE /* PBXTargetDependency */,
+				9EC36A3602AC7D70E37E6B2E /* PBXTargetDependency */,
 			);
 			name = Ardia;
 			productName = Ardia;
@@ -377,6 +433,10 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
+					D984DAFF85E20A6E158C0A0C = {
+						DevelopmentTeam = U5L5T3NGVV;
+						ProvisioningStyle = Automatic;
+					};
 					AF56FEA9443A3F2A9D139653 = {
 						DevelopmentTeam = U5L5T3NGVV;
 						ProvisioningStyle = Automatic;
@@ -416,11 +476,19 @@
 				AF56FEA9443A3F2A9D139653 /* ArdiaWidgets */,
 				DD96EB2018C132DC7649EED8 /* ArdiaShare */,
 				CF60F2D18AB253CC46A4E428 /* ArdiaOpen */,
+				D984DAFF85E20A6E158C0A0C /* ArdiaAutoFill */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		16BC88FE4EA620B4938724D2 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		38D8C623447817DB0D981BF5 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -580,6 +648,13 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		1AF2991CADB8E8AF282C6A0B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		858DF191E15311E727D6EE67 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -615,6 +690,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		9EC36A3602AC7D70E37E6B2E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D984DAFF85E20A6E158C0A0C /* ArdiaAutoFill */;
+			targetProxy = A4C29195741F150DB6AE25EE /* PBXContainerItemProxy */;
+		};
 		1D389A635087CF91F958C26F /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = AF56FEA9443A3F2A9D139653 /* ArdiaWidgets */;
@@ -633,6 +713,58 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		C767FF2D8E7080DA1A9F0D33 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/AutoFill.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/AutoFill-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Ardia;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				OTHER_SWIFT_FLAGS = "$(inherited) -D EXPO_CONFIGURATION_DEBUG";
+				PRODUCT_BUNDLE_IDENTIFIER = com.ardia.browser.ios.autofill;
+				PRODUCT_NAME = ArdiaAutoFill;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		842EAFF5D3CE91A9A2F224F2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/AutoFill.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/AutoFill-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Ardia;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				OTHER_SWIFT_FLAGS = "$(inherited) -D EXPO_CONFIGURATION_RELEASE";
+				PRODUCT_BUNDLE_IDENTIFIER = com.ardia.browser.ios.autofill;
+				PRODUCT_NAME = ArdiaAutoFill;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 		0AE21C58634201F9FF33F20E /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1017,6 +1149,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		C51C9959127B37AD0CDF1E66 /* Build configuration list for PBXNativeTarget "ArdiaAutoFill" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C767FF2D8E7080DA1A9F0D33 /* Debug */,
+				842EAFF5D3CE91A9A2F224F2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		2121AAE0CF215A6F01986146 /* Build configuration list for PBXNativeTarget "ArdiaOpen" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -1072,6 +1213,10 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		440F517047ED2DF261D40777 /* ArdiaPasswords */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ArdiaPasswords;
+		};
 		0BFA1A32F8AADE8672E62A39 /* ArdiaDesign */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = ArdiaDesign;

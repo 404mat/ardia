@@ -56,7 +56,7 @@ public enum LoginOrigin {
 
   private static func roundTrips(_ origin: String, host: Substring, port: Substring?) -> Bool {
     guard let parts = URLComponents(string: origin), parts.scheme == "https", parts.user == nil, parts.password == nil,
-          parts.path.isEmpty, parts.query == nil, parts.fragment == nil, parts.host == String(host),
+          parts.path.isEmpty, parts.query == nil, parts.fragment == nil, parts.encodedHost == String(host),
           parts.port == port.flatMap({ Int($0) }), parts.string == origin
     else { return false }
     guard let url = URL(string: origin), url.absoluteString == origin, url.host(percentEncoded: true) == String(host) else { return false }

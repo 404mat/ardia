@@ -19,7 +19,7 @@ export type PasswordsCopy = { title: string; autofill: string; on: string; off: 
 export function passwordsCopy(platform: "android" | "ios"): PasswordsCopy {
   const common = { title: "Passwords", autofill: "AutoFill Passwords", on: "On", off: "Off" };
   return platform === "ios"
-    ? { ...common, footerOff: "Turn on Ardia in Settings › General › AutoFill & Passwords to fill passwords from your Mac in Ardia, Safari and other apps.", footerOn: "Passwords from your Mac fill in Ardia, Safari and other apps after Face ID or your passcode." }
+    ? { ...common, footerOff: "Turn on Ardia in Settings › General › AutoFill & Passwords to fill passwords from your Mac in Ardia, Safari and other apps. Passwords from every profile you sync become fillable on this iPhone.", footerOn: "Passwords from every profile you sync fill in Ardia, Safari and other apps on this iPhone after Face ID or your passcode." }
     : { ...common, footerOff: "Choose Ardia as your Autofill service to fill passwords from your Mac in Ardia and other apps.", footerOn: "Passwords from your Mac fill in Ardia and other apps after your fingerprint, face or screen lock." };
 }
 

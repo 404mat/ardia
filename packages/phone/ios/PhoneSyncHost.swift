@@ -83,6 +83,8 @@ public final class PhoneSyncHost {
 
   public func sceneBecameActive() {
     service.appBecameActive()
+    PhoneLogins.shared.takeExtensionCounts()
+    PhoneLogins.shared.refresh(service)
   }
 
   public func sceneWillResignActive() {
@@ -177,6 +179,7 @@ public final class PhoneSyncHost {
       }
     }
     if !isDemo, let store = SystemStore.shared { exporter.export(widget, into: store) }
+    if !isDemo { PhoneLogins.shared.refresh(service) }
   }
 
   private func exportWidget() {
