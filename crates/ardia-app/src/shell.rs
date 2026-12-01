@@ -614,8 +614,7 @@ impl Shell {
             opening
         });
         if host.is_some() {
-            let from_link = opening.is_some_and(|o| o.from_link || o.summoned);
-            self.present(&window, handle, from_link, cx);
+            self.present(&window, handle, opening.as_ref(), cx);
         }
         self.presented_browser = true;
         self.opened_browser = true;
@@ -628,15 +627,15 @@ impl Shell {
         &mut self,
         window: &WindowId,
         handle: AnyWindowHandle,
-        opened_from_link: bool,
+        opening: Option<&crate::little_handoff::Opening>,
         cx: &mut App,
     ) {
         if self.coordinator.present_window(window) != Presentation::Activate {
             return;
         }
         let _ = handle.update(cx, |_, window, _| window.activate_window());
-        if opened_from_link {
-            crate::link_activation::opened_from_link(&self.coordinator, window);
+        if let Some(opening) = opening.filter(|o| o.from_link || o.summoned) {
+            crate::link_activation::little_opened(&self.coordinator, window, opening.summoned);
         }
     }
 
@@ -1486,7 +1485,7 @@ mod tests {
         );
         let mut shell = super::Shell::new(app, super::ShellMode::Standalone);
         let handle: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
-        cx.update(|cx| shell.present(&focused, handle, false, cx));
+        cx.update(|cx| shell.present(&focused, handle, None, cx));
         cx.run_until_parked();
         assert_eq!(
             cx.app_activations(),

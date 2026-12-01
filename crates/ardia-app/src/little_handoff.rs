@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::Instant;
 
@@ -7,7 +7,6 @@ use ardia_state::WindowId;
 
 pub const IGNORED_SCHEMES: [&str; 4] = ["http", "https", "file", "x-apple.systempreferences"];
 pub const ACTIVATION_WINDOW_SECONDS: f64 = 3.0;
-pub const SUMMON_PAIRING_SECONDS: f64 = 2.0;
 pub const CLOSE_RETURN_SECONDS: f64 = 1.5;
 
 pub fn is_app_link(url: &str) -> bool {
@@ -135,7 +134,7 @@ impl<A> Returns<A> {
 #[derive(Default)]
 struct Pending {
     link_opens: HashMap<WindowId, Option<LinkReturn>>,
-    summoned_at: Option<Instant>,
+    summons: HashSet<WindowId>,
 }
 
 thread_local! {
@@ -153,23 +152,23 @@ pub fn link_opened(window: &WindowId, return_to: Option<LinkReturn>) {
     PENDING.with(|p| p.borrow_mut().link_opens.insert(window.clone(), return_to));
 }
 
-pub fn summon_pressed() {
-    PENDING.with(|p| p.borrow_mut().summoned_at = Some(Instant::now()));
+pub fn summon_opened(window: &WindowId) {
+    PENDING.with(|p| p.borrow_mut().summons.insert(window.clone()));
 }
 
 pub fn forget_opening(window: &WindowId) {
-    PENDING.with(|p| p.borrow_mut().link_opens.remove(window));
+    PENDING.with(|p| {
+        let mut pending = p.borrow_mut();
+        pending.link_opens.remove(window);
+        pending.summons.remove(window);
+    });
 }
 
 pub fn take_opening(window: &WindowId) -> Opening {
     PENDING.with(|p| {
         let mut pending = p.borrow_mut();
         let link = pending.link_opens.remove(window);
-        let summoned = link.is_none()
-            && pending
-                .summoned_at
-                .take()
-                .is_some_and(|at| at.elapsed().as_secs_f64() < SUMMON_PAIRING_SECONDS);
+        let summoned = pending.summons.remove(window) && link.is_none();
         Opening {
             from_link: link.is_some(),
             summoned,
@@ -875,7 +874,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_opening_is_taken_once_and_a_late_summon_does_not_count() {
+    fn a_link_or_shortcut_opening_is_taken_only_by_its_window() {
         let mail = LinkReturn::new("com.apple.mail".into());
         link_opened(&id("w1"), Some(mail.clone()));
         assert_eq!(
@@ -887,12 +886,13 @@ mod tests {
             }
         );
         assert!(!take_opening(&id("w1")).from_link);
-        summon_pressed();
+        summon_opened(&id("w2"));
+        assert!(!take_opening(&id("w3")).summoned);
         let opening = take_opening(&id("w2"));
         assert!(opening.summoned && !opening.from_link);
-        assert!(
-            !take_opening(&id("w3")).summoned,
-            "a summon pairs with one window"
-        );
+        assert!(!take_opening(&id("w2")).summoned, "a summon pairs once");
+        summon_opened(&id("w4"));
+        forget_opening(&id("w4"));
+        assert!(!take_opening(&id("w4")).summoned);
     }
 }
