@@ -926,7 +926,7 @@ fn lift(window: &str, s: &mut DragState) {
         page.as_deref()
             .and_then(|p| crate::sidebar::list_motion::section_edge(window, p, which))
             .map(|at| match block_top {
-                Some(block) if at > block => at - height,
+                Some(block) if at > block => (at - height).max(block),
                 _ => at,
             })
     };

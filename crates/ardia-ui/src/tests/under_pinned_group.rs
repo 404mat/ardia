@@ -428,10 +428,11 @@ fn a_pinned_group_dragged_under_the_tab_list_leaves_the_pinned_rows(cx: &mut Tes
     let lifted = header + point(px(0.), px(24.));
     let mut visual = press(&browser, cx, header);
     creep(&mut visual, header, lifted);
-    let list_bottom = with_drag(browser.window.as_str(), |s| {
-        s.frames.iter().map(|f| f.top).fold(f32::MIN, f32::max)
-    }) + row_height * 2.0
-        + 12.0;
+    let list_row_top = with_drag(browser.window.as_str(), |s| {
+        assert_eq!(s.frames.len(), 1, "only the list tab is left to aim at");
+        s.frames[0].top
+    });
+    let list_bottom = list_row_top + row_height * 2.0 + 12.0;
     assert!(
         list_bottom < old_list_top,
         "under the list and its opened gap, above its old top"
