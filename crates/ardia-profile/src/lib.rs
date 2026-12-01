@@ -652,6 +652,129 @@ pub(crate) mod tests {
         );
     }
 
+    fn span_count(span: Span) -> u64 {
+        report::totals().spans[span as usize].count
+    }
+
+    #[test]
+    fn a_span_begun_on_the_clock_reading_a_period_starts_at_stays_out_of_it() {
+        let _guard = lock();
+        record::reset_for_tests();
+        mark_main_thread();
+        let crossing = span(Span::SessionSave);
+        record::period_began_at(crossing.began_ns());
+        drop(crossing);
+        drop(span(Span::SettingsQuery));
+        assert_eq!(span_count(Span::SessionSave), 0);
+        assert_eq!(
+            span_count(Span::SettingsQuery),
+            1,
+            "a span begun after it counts"
+        );
+    }
+
+    #[test]
+    fn a_keystroke_begun_on_the_clock_reading_a_period_starts_at_stays_out_of_it() {
+        let _guard = lock();
+        record::reset_for_tests();
+        keystroke_began();
+        record::period_began_at(record::keystroke_began_ns());
+        keystroke_handled(Some("workspace::NewTab"));
+        assert_eq!(span_count(Span::KeyAction), 0);
+        keystroke_began();
+        keystroke_handled(Some("workspace::NewTab"));
+        assert_eq!(span_count(Span::KeyAction), 1);
+    }
+
+    #[test]
+    fn a_window_open_begun_on_the_clock_reading_a_period_starts_at_stays_out_of_it() {
+        let _guard = lock();
+        record::reset_for_tests();
+        let opening = window_opening(FrameSlot::Settings);
+        record::period_began_at(opening.began_ns());
+        opening.opened(77);
+        frame(FrameSlot::Settings, 77, Instant::now(), [1, 1, 1]);
+        assert_eq!(span_count(Span::OpenSettingsWindow), 0, "window open");
+        assert_eq!(span_count(Span::FirstFrameSettings), 0, "first frame");
+    }
+
+    #[test]
+    fn input_noted_on_the_clock_reading_a_period_starts_at_stays_out_of_it() {
+        let _guard = lock();
+        record::reset_for_tests();
+        let input_to_frame = || {
+            report::totals().frames[FrameSlot::Main as usize][FrameMetric::InputToFrame as usize]
+                .count
+        };
+        note_input(FrameSlot::Main, 5);
+        record::period_began_at(record::pending_input_ns(5));
+        frame(FrameSlot::Main, 5, Instant::now(), [1, 1, 1]);
+        assert_eq!(input_to_frame(), 0);
+        note_input(FrameSlot::Main, 5);
+        frame(FrameSlot::Main, 5, Instant::now(), [1, 1, 1]);
+        assert_eq!(input_to_frame(), 1);
+        note_input(FrameSlot::Main, 5);
+        record::period_began_at(now_ns());
+        note_input(FrameSlot::Main, 5);
+        frame(FrameSlot::Main, 5, Instant::now(), [1, 1, 1]);
+        assert_eq!(
+            input_to_frame(),
+            2,
+            "input still pending from the earlier period doesn't hide the first one in this period"
+        );
+    }
+
+    #[test]
+    fn a_main_thread_turn_begun_on_the_clock_reading_a_period_starts_at_stays_out_of_it() {
+        let _guard = lock();
+        record::reset_for_tests();
+        mark_main_thread();
+        let busy_since = now_ns();
+        record::main_busy_began(busy_since);
+        record::period_began_at(busy_since);
+        record::main_busy_ended(busy_since + 450_000_000);
+        assert_eq!(span_count(Span::MainBusy), 0, "main-thread turn");
+        assert_eq!(report::totals().stalls, [0; 6], "its stall");
+        assert!(
+            record::take_queued_hangs().is_empty(),
+            "its freeze event belongs to the earlier period"
+        );
+        assert_eq!(recent_hangs().len(), 1, "the stall is still a recent hang");
+    }
+
+    #[test]
+    fn a_main_thread_turn_whose_clock_reading_races_a_period_change_stays_out_of_it() {
+        let _guard = lock();
+        record::reset_for_tests();
+        mark_main_thread();
+        let busy_since = record::main_busy_began_while_a_period_begins();
+        record::main_busy_ended(busy_since + 450_000_000);
+        assert_eq!(span_count(Span::MainBusy), 0, "main-thread turn");
+        assert_eq!(report::totals().stalls, [0; 6], "its stall");
+        assert!(record::take_queued_hangs().is_empty());
+    }
+
+    #[test]
+    fn a_slow_span_whose_stall_callback_crosses_a_period_change_stays_out_of_the_new_period() {
+        fn rotate_period() -> &'static str {
+            record::begin_hang_period();
+            "rotate"
+        }
+
+        let _guard = lock();
+        record::reset_for_tests();
+        mark_main_thread();
+        set_action_in_flight(rotate_period);
+        let slow = span(Span::SessionSave);
+        slow.end_after(Duration::from_millis(450));
+        assert_eq!(span_count(Span::SessionSave), 0, "slow span");
+        assert!(
+            record::take_queued_hangs().is_empty(),
+            "freeze event after rotation belongs to the earlier period"
+        );
+        assert_eq!(recent_hangs().len(), 1, "the stall is still a recent hang");
+    }
+
     #[test]
     fn native_input_first_frames_and_stalls_that_began_before_a_period_change_stay_out_of_it() {
         let _guard = lock();
@@ -665,13 +788,13 @@ pub(crate) mod tests {
         );
         let opening = window_opening(FrameSlot::Main);
         let before = Instant::now();
-        std::thread::sleep(Duration::from_millis(2));
         let changed = started + TELEMETRY_INTERVAL;
         assert!(
             telemetry
                 .tick(Some("b"), changed, TELEMETRY_INTERVAL)
                 .is_empty()
         );
+        record::period_began_at(record::ns_at(before) + 1);
         opening.opened(41);
         record_input_latency(
             FrameSlot::Main,
@@ -714,13 +837,13 @@ pub(crate) mod tests {
                 .is_empty()
         );
         let before = Instant::now();
-        std::thread::sleep(Duration::from_millis(2));
         let changed = started + TELEMETRY_INTERVAL;
         assert!(
             telemetry
                 .tick(Some("b"), changed, TELEMETRY_INTERVAL)
                 .is_empty()
         );
+        record::period_began_at(record::ns_at(before) + 1);
         let mut window = WindowFrames::new(FrameSlot::Main, 43);
         window.presented(&drawn(before, [30, 1, 1], 40));
         let events = telemetry.tick(Some("b"), changed + TELEMETRY_INTERVAL, TELEMETRY_INTERVAL);

@@ -172,6 +172,7 @@ pub fn drain_profile_writers_within(
 
 pub fn shut_down_or_exit(coordinator: &Arc<AppCoordinator>, budget: DrainBudget) {
     let deadline = arm_shutdown_watchdog(budget);
+    crate::webkit::page::close_main_pump();
     let _ = drain_profile_writers_by(coordinator, budget, deadline);
     crate::shutdown_watchdog::conclude(DRAIN_TIMEOUT_EXIT);
 }
@@ -549,6 +550,7 @@ fn run_standalone(
             scratch: config.scratch,
             favicon_dir: Some(config.data_dir.join("Favicons")),
             delays_new_tab_pages: true,
+            reads_config_at_launch: true,
             ..CoordinatorConfig::default()
         },
     );
@@ -747,6 +749,7 @@ mod chromium {
                 scratch: config.scratch,
                 favicon_dir: Some(config.data_dir.join("Favicons")),
                 delays_new_tab_pages: true,
+                reads_config_at_launch: true,
                 ..CoordinatorConfig::default()
             },
         );

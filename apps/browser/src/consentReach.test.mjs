@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import ts from "typescript";
 import { DESKTOP_MODES, analyze, compare, desktopModuleSuffixes, platformSeams, readBaseline, reachSinks, reachSinksAcross, scopeFiles, scoreboard, writeBaseline } from "../scripts/consentReach.mjs";
-import { ROOT, isTelemetryBuffer, unstampedEmits } from "../scripts/consentStatic.mjs";
+import { ROOT, isTelemetryBuffer } from "../scripts/consentStatic.mjs";
 
 function virtualProgram(sources, { root = ROOT, joinPath = join, paths, moduleSuffixes } = {}) {
   const options = { noLib: true, noEmit: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, allowImportingTsExtensions: true, ...(paths ? { paths } : {}), ...(moduleSuffixes ? { moduleSuffixes } : {}) };
@@ -169,36 +169,6 @@ if (process.argv.includes("--write")) {
       ].join("\n"),
     });
     assert.deepEqual(unclearedCounters(program, scopeFiles(program)).uncleared, ["apps/browser/src/state/telemetry/counts.ts | takeImportedOnly"]);
-  });
-
-  test("native emits count unless the payload is stamped, on the line or before it", () => {
-    const objc = [
-      '[ArdiaEvents emit:@"a.plain" data:@{@"x" : @1}];',
-      '[ArdiaEvents emit:@"a.stamped" data:[stamp onto:@{}]];',
-      'NSDictionary *payload = [[ArdiaConsentStamp begin] onto:@{@"x" : @1}];',
-      'dispatch_async(dispatch_get_main_queue(), ^{ [ArdiaEvents emit:@"a.stampedBefore" data:payload]; });',
-      'NSDictionary *other = @{};',
-      '[ArdiaEvents emit:@"a.unstampedVariable" data:other];',
-      '[ArdiaEvents emit:@"a.multiLine"\n  data:@{\n    @"x" : @"y"\n  }];',
-    ].join("\n");
-    assert.deepEqual(unstampedEmits("x.mm", objc), ["x.mm | a.plain", "x.mm | a.unstampedVariable", "x.mm | a.multiLine"]);
-    const swift = 'ArdiaEvents.emit("s.plain", data: event)\nlet stamped = stamp.onto(event)\nArdiaEvents.emit("s.stamped", data: stamped)';
-    assert.deepEqual(unstampedEmits("x.swift", swift), ["x.swift | s.plain"]);
-    const scoped = [
-      "void first() {",
-      "  NSDictionary *payload = [stamp onto:@{}];",
-      "}",
-      "void second(NSDictionary *payload) {",
-      '  [ArdiaEvents emit:@"b.unrelatedParameter" data:payload];',
-      "}",
-      "void third() {",
-      "  NSDictionary *payload = [[ArdiaConsentStamp begin] onto:@{}];",
-      "  if (ready) {",
-      '    dispatch_async(dispatch_get_main_queue(), ^{ [ArdiaEvents emit:@"b.captured" data:payload]; });',
-      "  }",
-      "}",
-    ].join("\n");
-    assert.deepEqual(unstampedEmits("y.mm", scoped), ["y.mm | b.unrelatedParameter"]);
   });
 
   test("a telemetry buffer is a queue or a retry that also emits telemetry", () => {

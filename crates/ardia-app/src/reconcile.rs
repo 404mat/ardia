@@ -502,6 +502,7 @@ impl AppCoordinator {
                 bridge.gpui_requested.remove(&window);
             }
             self.forget_closed_window(&window);
+            self.rehome_waiting_links(&window, state, engine);
             if let Err(problem) = engine.close_window(engine_window)
                 && !problem.is_gone()
             {
