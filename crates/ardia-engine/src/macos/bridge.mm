@@ -2453,6 +2453,10 @@ NSDictionary<NSString *, TabOp> *TabOps() {
   dispatch_once(&once, ^{
     ops = @{
       @"info" : ^id(ArdiaCoreTab *tab, NSDictionary *) { return TabInfo(tab); },
+      @"pageWindowDragDocumentCurrent" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {
+        return @([tab respondsToSelector:@selector(pageWindowDragDocumentCurrentAt:)] &&
+                 [tab pageWindowDragDocumentCurrentAt:Num(a, @"press")]);
+      },
       @"navigationEntries" : ^id(ArdiaCoreTab *tab, NSDictionary *) { return tab.navigationEntries ?: @[]; },
       @"securityInfo" : ^id(ArdiaCoreTab *tab, NSDictionary *) { return tab.securityInfo ?: @{}; },
       @"passwordPrompt" : ^id(ArdiaCoreTab *tab, NSDictionary *) { return tab.passwordPrompt; },
@@ -2970,6 +2974,14 @@ extern "C" ArdiaBridgeStatus ardia_bridge_tab_async(uint64_t tabId, const char *
     ABCompletion *done = [[ABCompletion alloc] initWithRequest:request];
     if ([op isEqualToString:@"evaluate"]) {
       [tab evaluate:Str(args, @"code") completion:^(NSString *result) { [done finish:@{@"json" : result ?: NSNull.null}]; }];
+    } else if ([op isEqualToString:@"pageWindowDragHit"]) {
+      if (![tab respondsToSelector:@selector(pageWindowDragHit:pressAt:completion:)]) {
+        [done finish:@{@"eligible" : @NO}];
+      } else {
+        [tab pageWindowDragHit:Str(args, @"code")
+                      pressAt:Num(args, @"press")
+                   completion:^(BOOL eligible) { [done finish:@{@"eligible" : @(eligible)}]; }];
+      }
     } else if ([op isEqualToString:@"coverPage"]) {
       [ACPageCover coverTab:tab
                keepingShape:Flag(args, @"keepShape")

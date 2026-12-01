@@ -358,6 +358,10 @@ ARDIACORE_EXPORT
 
 @interface ArdiaCoreTab (Page)
 - (void)executeJavaScript:(NSString*)code frame:(nullable NSString*)frameId;
+- (BOOL)pageWindowDragDocumentCurrentAt:(NSTimeInterval)press;
+- (void)pageWindowDragHit:(NSString*)hitTest
+                 pressAt:(NSTimeInterval)press
+              completion:(void (^)(BOOL eligible))completion;
 - (void)evaluate:(NSString*)code completion:(void (^)(NSString* _Nullable json))completion;
 - (BOOL)hasLiveFrame:(NSString*)frameId;
 - (void)callPage:(NSString*)kind json:(NSString*)json;
