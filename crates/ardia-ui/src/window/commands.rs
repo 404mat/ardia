@@ -1047,7 +1047,20 @@ impl BrowserWindowView {
                         self.dispatch(Action::ActivateTab { tab }, window, cx)
                     }
                     crate::sidebar::tab_switcher::Step::Opened => {
-                        if !self.host.switcher_keys_held() {
+                        use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
+                        use ardia_state::shortcuts::{Modifiers, Platform};
+
+                        let binding = if arg == Some("backward") {
+                            SWITCHER_BACKWARD
+                        } else {
+                            SWITCHER_FORWARD
+                        };
+                        self.switcher_modifiers = self
+                            .state
+                            .shortcut_map(Platform::current())
+                            .primary(binding)
+                            .map_or(Modifiers::NONE, |shortcut| shortcut.modifiers);
+                        if !self.host.switcher_keys_held(self.switcher_modifiers) {
                             self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
                             return;
                         }

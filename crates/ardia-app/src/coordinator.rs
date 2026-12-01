@@ -4389,8 +4389,8 @@ impl UiHost for AppCoordinator {
         self.remember_picture(tab_id);
     }
 
-    fn switcher_keys_held(&self) -> bool {
-        crate::synthetic_input::enabled() || crate::menu_tracking::switcher_keys_held()
+    fn switcher_keys_held(&self, binding: ardia_state::shortcuts::Modifiers) -> bool {
+        crate::synthetic_input::enabled() || crate::menu_tracking::switcher_keys_held(binding)
     }
 
     fn video_tour(&self) -> bool {

@@ -96,6 +96,7 @@ pub struct BrowserWindowView {
     pub(crate) emit: Emit,
     pub(crate) focus: FocusHandle,
     pub(crate) switcher_took_page_focus: bool,
+    pub(crate) switcher_modifiers: ardia_state::shortcuts::Modifiers,
     pub(crate) panel: CommandPanel,
     pub(crate) find_input: Entity<TextInput>,
     pub(crate) replace_input: Entity<TextInput>,
@@ -324,6 +325,7 @@ impl BrowserWindowView {
             emit,
             focus,
             switcher_took_page_focus: false,
+            switcher_modifiers: ardia_state::shortcuts::Modifiers::NONE,
             panel,
             find_input,
             replace_input,
@@ -496,7 +498,7 @@ impl BrowserWindowView {
         if topics.contains(HostTopics::MENU_CLOSED)
             && switcher_open
             && !self.removed
-            && !self.host.switcher_keys_held()
+            && !self.host.switcher_keys_held(self.switcher_modifiers)
         {
             ardia_telemetry::counts::count("tab_switcher_menu_releases");
             self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
@@ -4072,7 +4074,12 @@ impl BrowserWindowView {
             .on_modifiers_changed(cx.listener(
                 |view, event: &gpui::ModifiersChangedEvent, window, cx| {
                     let modifiers = event.modifiers;
-                    let held = modifiers.control || modifiers.platform || modifiers.alt;
+                    let held = crate::sidebar::tab_switcher::keys_held(
+                        view.switcher_modifiers,
+                        modifiers.control,
+                        modifiers.platform,
+                        modifiers.alt,
+                    );
                     if !held && crate::sidebar::tab_switcher::is_open(view.window_id.as_str()) {
                         view.handle(
                             Msg::command(crate::sidebar::tab_switcher::COMMIT_ID),

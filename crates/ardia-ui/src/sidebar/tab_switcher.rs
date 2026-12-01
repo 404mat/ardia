@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use crate::scale::px;
 use ardia_state::model::PageKind;
 use ardia_state::settings::{TabSwitcherOrder, TabSwitcherView};
+use ardia_state::shortcuts::Modifiers;
 use ardia_state::tabs::Tab;
 use ardia_state::{Action, BrowserState, Millis, TabId};
 use gpui::{
@@ -52,6 +53,10 @@ pub const LIST_GAP: f32 = 10.0;
 pub const LIST_INSET: f32 = 10.0;
 pub const LIST_LINE_GAP: f32 = 1.0;
 pub const STALE_AFTER_MS: Millis = 12 * 60 * 60 * 1000;
+
+pub fn keys_held(binding: Modifiers, control: bool, command: bool, option: bool) -> bool {
+    (binding.control && control) || (binding.command && command) || (binding.option && option)
+}
 
 pub fn shot_height() -> f32 {
     (CARD / SHOT_ASPECT).round()

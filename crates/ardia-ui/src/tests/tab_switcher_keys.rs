@@ -78,13 +78,16 @@ fn escape_or_a_click_outside_closes_the_switcher_without_switching(cx: &mut Test
 }
 
 #[gpui::test]
-fn releasing_control_takes_the_pick_wherever_the_keyboard_is(cx: &mut TestAppContext) {
+fn releasing_control_takes_the_pick_even_while_an_unrelated_option_key_is_held(
+    cx: &mut TestAppContext,
+) {
     let browser = browser_with_tabs(cx);
     let before = browser.active();
     open(&browser, cx);
     let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
     visual.simulate_modifiers_change(gpui::Modifiers {
         control: true,
+        alt: true,
         ..gpui::Modifiers::none()
     });
     visual.run_until_parked();
@@ -93,7 +96,10 @@ fn releasing_control_takes_the_pick_wherever_the_keyboard_is(cx: &mut TestAppCon
         "the switcher stays while ⌃ is held"
     );
     let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
-    visual.simulate_modifiers_change(gpui::Modifiers::none());
+    visual.simulate_modifiers_change(gpui::Modifiers {
+        alt: true,
+        ..gpui::Modifiers::none()
+    });
     visual.run_until_parked();
     browser.redraw(cx);
     assert!(
@@ -101,6 +107,38 @@ fn releasing_control_takes_the_pick_wherever_the_keyboard_is(cx: &mut TestAppCon
         "releasing ⌃ takes the pick and closes the switcher"
     );
     assert_ne!(browser.active(), before, "the picked tab is shown");
+}
+
+#[gpui::test]
+fn an_option_switcher_binding_stays_open_until_option_is_released(cx: &mut TestAppContext) {
+    let browser = browser_with_tabs(cx);
+    browser.act(
+        cx,
+        ardia_state::Action::SetShortcut {
+            id: ardia_state::ctrl_tab_keys::SWITCHER_FORWARD.to_owned(),
+            shortcut: ardia_state::shortcuts::Shortcut::parse_glyphs("⌥K"),
+        },
+    );
+    let before = browser.active();
+    let is_open = || crate::sidebar::tab_switcher::is_open(browser.window.as_str());
+    browser.keys(cx, "alt-k");
+    assert!(is_open());
+
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_modifiers_change(gpui::Modifiers {
+        alt: true,
+        control: true,
+        ..gpui::Modifiers::none()
+    });
+    visual.run_until_parked();
+    assert!(is_open());
+    visual.simulate_modifiers_change(gpui::Modifiers {
+        control: true,
+        ..gpui::Modifiers::none()
+    });
+    visual.run_until_parked();
+    assert!(!is_open());
+    assert_ne!(browser.active(), before);
 }
 
 #[gpui::test]
