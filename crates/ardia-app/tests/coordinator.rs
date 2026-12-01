@@ -3278,6 +3278,21 @@ fn downloads_list_reports_normalized_profile_names_for_raw_engine_paths() {
             download: Box::new(restored),
         })
         .unwrap();
+    let default_without_profile: ardia_state::downloads::Download = serde_json::from_value(json!({
+        "id": "dl-default-none",
+        "url": "https://dl.example/readme.txt",
+        "filename": "readme.txt",
+        "path": "/tmp/readme.txt",
+        "state": "finished",
+        "received": 10,
+        "total": 10,
+    }))
+    .unwrap();
+    h.app
+        .dispatch_action(Action::UpsertDownload {
+            download: Box::new(default_without_profile),
+        })
+        .unwrap();
     let work_listed = h
         .app
         .answer_control("downloads.list", &json!({ "profile": work.as_str() }))

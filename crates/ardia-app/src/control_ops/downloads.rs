@@ -78,7 +78,10 @@ fn list(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
         .iter()
         .filter(|d| {
             engine.as_ref().is_none_or(|(name, dir)| {
-                download_engine_profile(d) == *name || dir.as_deref() == d.profile.as_deref()
+                download_engine_profile(d) == *name
+                    || dir
+                        .as_deref()
+                        .is_some_and(|dir| d.profile.as_deref() == Some(dir))
             })
         })
         .filter(|d| wanted.is_none_or(|w| state_name(d) == w))
