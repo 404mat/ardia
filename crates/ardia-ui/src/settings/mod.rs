@@ -201,6 +201,7 @@ pub struct SettingsWindowView {
     pub(crate) query: String,
     pub(crate) pane: Pane,
     pub(crate) sections: section_telemetry::SectionsSeen,
+    reported_pane: Option<&'static str>,
     pub(crate) recording: Option<SharedString>,
     pub(crate) sync_status: SyncStatus,
     pub(crate) sync: sync_sheets::SyncUi,
@@ -304,7 +305,10 @@ impl SettingsWindowView {
             cx.on_blur(&new_tab_focus, window, |this, _, _| {
                 this.save_new_tab_edit()
             }),
-            cx.on_release(|this, cx| this.save_edits(cx)),
+            cx.on_release(|this, cx| {
+                this.host.settings_pane_shown(None);
+                this.save_edits(cx)
+            }),
             cx.subscribe_in(&search, window, Self::on_search),
             cx.subscribe_in(&shortcut_search, window, Self::on_shortcut_search),
             cx.subscribe_in(&profile_name, window, Self::on_profile_name),
@@ -316,6 +320,7 @@ impl SettingsWindowView {
                 this.sync(Topics::ALL, window, cx)
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                this.report_pane(window.is_window_active());
                 if !window.is_window_active() {
                     this.stop_recording(cx);
                 } else {
@@ -380,6 +385,7 @@ impl SettingsWindowView {
             query: String::new(),
             pane: requested.unwrap_or(Pane::General),
             sections: section_telemetry::SectionsSeen::new(section_telemetry::claim_open_asked()),
+            reported_pane: None,
             recording: None,
             sync_status,
             sync: sync_sheets::SyncUi::default(),
@@ -489,6 +495,14 @@ impl SettingsWindowView {
         self.selected_result = 0;
         self.previewing = false;
         self.preview_task = None;
+    }
+
+    fn report_pane(&mut self, active: bool) {
+        let shown = active.then(|| section_telemetry::section_id(self.pane));
+        if shown != self.reported_pane {
+            self.reported_pane = shown;
+            self.host.settings_pane_shown(shown);
+        }
     }
 
     pub fn go_to(&mut self, pane: Pane, cx: &mut Context<Self>) {
@@ -2192,6 +2206,7 @@ impl SettingsWindowView {
 impl Render for SettingsWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sections.track(self.pane);
+        self.report_pane(window.is_window_active());
         crate::profiled::profiled_root(
             ardia_profile::FrameSlot::Settings,
             self.render_root(window, cx),

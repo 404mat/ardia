@@ -4170,6 +4170,10 @@ impl UiHost for AppCoordinator {
         self.effect(ShellEffect::FocusWindow { window: window_id });
     }
 
+    fn settings_pane_shown(&self, pane: Option<&'static str>) {
+        crate::webui_pages::settings_shown(pane);
+    }
+
     fn unregister_gpui_window(&self, window_id: WindowId) {
         let removed = self.bridge.lock().gpui.remove(&window_id).is_some();
         if !removed || self.config.hosts_native_windows || self.is_shutting_down() {

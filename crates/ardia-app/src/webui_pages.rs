@@ -188,6 +188,29 @@ pub fn keep_recent(samples: &mut Vec<Sample>, now: i64) {
     samples.drain(..drop);
 }
 
+static SETTINGS_PANE: Mutex<Option<&'static str>> = Mutex::new(None);
+
+pub fn settings_shown(pane: Option<&'static str>) {
+    if std::mem::replace(&mut *SETTINGS_PANE.lock(), pane) == pane {
+        return;
+    }
+    let store = SAMPLER
+        .lock()
+        .as_ref()
+        .and_then(|sampler| sampler.store.clone())
+        .and_then(|store| store.upgrade());
+    if let Some(store) = store {
+        page_maybe_changed(&store.snapshot());
+    }
+}
+
+fn shown_page(state: &BrowserState) -> Option<String> {
+    let settings = *SETTINGS_PANE.lock();
+    settings
+        .map(|pane| format!("settings/{pane}"))
+        .or_else(|| active_page(state))
+}
+
 pub fn active_page(state: &BrowserState) -> Option<String> {
     let window = state
         .focus_order
@@ -257,7 +280,7 @@ pub fn start(store: &Arc<BrowserStore>, session_start: i64) {
         .and_then(|value| read_saved(&value))
         .filter(|sample| sample.session_start < session_start);
     let state = store.snapshot();
-    let shown = active_page(&state);
+    let shown = shown_page(&state);
     let weak = Arc::downgrade(store);
     let watch = store.subscribe(
         Interest::Topics(Topics::TABS | Topics::WINDOWS | Topics::FOCUS | Topics::PROFILES),
@@ -292,7 +315,7 @@ fn state_changed(state: &BrowserState) {
 }
 
 fn page_maybe_changed(state: &BrowserState) {
-    let page = active_page(state);
+    let page = shown_page(state);
     let sharing = sharing();
     let wait = {
         let mut guard = SAMPLER.lock();
@@ -344,7 +367,7 @@ pub fn record() {
     let page = store
         .as_ref()
         .and_then(std::sync::Weak::upgrade)
-        .and_then(|store| active_page(&store.snapshot()));
+        .and_then(|store| shown_page(&store.snapshot()));
     let sample = {
         let mut guard = SAMPLER.lock();
         let Some(sampler) = guard.as_mut() else {
