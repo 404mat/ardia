@@ -76,14 +76,12 @@ public struct SystemIdentityRegistry: IdentityRegistry {
   }
 
   public func replace(with identities: [LoginIdentity]) async throws {
-    let system = identities.map(Self.system)
-    try await Bounded.run(within: seconds) { try await ASCredentialIdentityStore.shared.replaceCredentialIdentities(system) }
+    try await Bounded.run(within: seconds) { try await ASCredentialIdentityStore.shared.replaceCredentialIdentities(identities.map(Self.system)) }
   }
 
   public func remove(_ identities: [LoginIdentity]) async throws {
     guard !identities.isEmpty else { return }
-    let system = identities.map(Self.system)
-    try await Bounded.run(within: seconds) { try await ASCredentialIdentityStore.shared.removeCredentialIdentities(system) }
+    try await Bounded.run(within: seconds) { try await ASCredentialIdentityStore.shared.removeCredentialIdentities(identities.map(Self.system)) }
   }
 
   public func removeAll() async throws {
