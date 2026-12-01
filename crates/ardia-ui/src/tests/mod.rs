@@ -84,6 +84,7 @@ mod strip_groups;
 mod strip_modes;
 mod strip_telemetry;
 pub(crate) mod support;
+mod switch_hold;
 mod switch_to_other_window;
 mod switcher_extras;
 mod sync_sheets;

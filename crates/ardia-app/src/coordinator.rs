@@ -3030,6 +3030,18 @@ impl UiHost for AppCoordinator {
         self.tab_views(&tab_id)
     }
 
+    fn page_frame(&self, tab_id: &TabId) -> Option<ardia_engine::PageFrame> {
+        if self.backend != EngineBackend::Mac {
+            return None;
+        }
+        let engine_tab = self.engine_tab(tab_id)?;
+        let side = self.side.get()?;
+        let engine = self.engine()?;
+        let side = side.borrow();
+        let view = side.views.get(&engine_tab)?;
+        engine.page_frame(view).ok()
+    }
+
     fn icon_theme_for(&self, tab_id: TabId) -> Option<IconTheme> {
         let cached = self.bridge.lock().icon_themes.get(&tab_id).copied();
         cached.or_else(|| {
