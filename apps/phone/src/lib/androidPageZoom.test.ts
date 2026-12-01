@@ -36,10 +36,10 @@ const page = (hostname: string, metas: FakeMeta[], baked: { host: string | null;
   return { head, setZoom: window.__ardiaPageZoom as (zoom: number) => void };
 };
 
-test("Android Page Zoom narrows a responsive page's layout viewport and scales its scales, as WebKit's page zoom does", () => {
-  const declared = meta("width=device-width, initial-scale=1, maximum-scale=1");
+test("Android Page Zoom narrows a responsive page's layout viewport and leaves its scale to the overview fit, so content wider than the narrowed width is fitted, not cut off", () => {
+  const declared = meta("width=device-width, initial-scale=1.0, user-scalable=yes, minimum-scale=0.25, maximum-scale=5.0");
   page("www.news.example", [declared], { host: "news.example", zoom: 1.5 });
-  assert.equal(declared.getAttribute("content"), "width=262, initial-scale=1.5000, maximum-scale=1.5000");
+  assert.equal(declared.getAttribute("content"), "width=262, user-scalable=yes, maximum-scale=7.5000");
 });
 
 test("a desktop page without a viewport gets one at the desktop width over the zoom, and it is removed at 100%", () => {
@@ -55,9 +55,9 @@ test("a live zoom change rewrites from the page's own declaration, and 100% give
   const { setZoom } = page("news.example", [declared], { host: "news.example", zoom: 1 });
   assert.equal(declared.getAttribute("content"), "width=device-width,initial-scale=1");
   setZoom(2);
-  assert.equal(declared.getAttribute("content"), "width=197, initial-scale=2.0000");
+  assert.equal(declared.getAttribute("content"), "width=197");
   setZoom(0.5);
-  assert.equal(declared.getAttribute("content"), "width=786, initial-scale=0.5000");
+  assert.equal(declared.getAttribute("content"), "width=786");
   setZoom(1);
   assert.equal(declared.getAttribute("content"), "width=device-width,initial-scale=1");
 });

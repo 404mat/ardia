@@ -22,7 +22,8 @@
       const value = index < 0 ? "" : part.slice(index + 1).trim();
       if (!key) continue;
       if (key === "width") { width = value; continue; }
-      if (key === "initial-scale" || key === "minimum-scale" || key === "maximum-scale") {
+      if (key === "initial-scale" || key === "minimum-scale") continue;
+      if (key === "maximum-scale") {
         const number = parseFloat(value);
         if (isFinite(number) && number > 0) parts.push(key + "=" + (number * zoom).toFixed(4));
         continue;
