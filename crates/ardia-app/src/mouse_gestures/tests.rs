@@ -351,21 +351,14 @@ fn little_ardia_keeps_its_own_routing_and_turns_off_tab_switching() {
     let store = store();
     let (little, tab) = open_window(&store, WindowKind::LittleArdia);
     let state = store.snapshot();
-    for command in [
-        "back",
-        "forward",
-        "reload",
-        "closeTab",
-        "reopenClosedTab",
-        "newTab",
-    ] {
+    for command in ["back", "forward", "reload", "closeTab", "reopenClosedTab"] {
         assert_eq!(
             route(&state, &little, &tab, command),
             Route::Little,
             "{command}"
         );
     }
-    for command in ["nextTab", "previousTab"] {
+    for command in ["nextTab", "previousTab", "newTab"] {
         assert_eq!(
             route(&state, &little, &tab, command),
             Route::Drop,
@@ -613,25 +606,36 @@ fn the_setting_is_off_by_default_synced_and_a_config_file_key() {
 }
 
 #[test]
-fn turning_the_setting_off_mid_gesture_cancels_it() {
-    let app = App::new();
-    app.app.apply_mouse_gestures(true);
-    tracker().press(1.0, Some(site("t")), origin(), origin(), true);
-    app.app.apply_mouse_gestures(false);
-    app.app.apply_mouse_gestures(true);
+fn turning_the_setting_off_mid_gesture_cancels_it_even_if_it_comes_back_on() {
+    let mut held = Tracker::default();
+    held.press(1.0, Some(site("t")), origin(), origin(), true);
+    assert!(
+        held.cancel(),
+        "turning the setting off cancels the held gesture"
+    );
     assert_eq!(
-        tracker().release(1.5, origin(), enabled(), |_, _| true),
+        held.release(1.5, origin(), true, |_, _| true),
         Release::Cancelled,
         "turning it back on before the release doesn't revive the gesture"
     );
-    assert_eq!(test_report()["outcome"], "cancelled");
-    app.app.apply_mouse_gestures(false);
+    assert_eq!(held.outcome(), &Outcome::Cancelled);
+    assert!(!held.cancel(), "nothing is left to cancel");
 }
 
 #[test]
 fn shutting_down_drops_a_gesture_still_held_and_any_replay_waiting() {
     let mut held = Tracker::default();
     held.press(1.0, Some(site("t")), origin(), origin(), false);
+    assert_eq!(
+        held.release(1.1, origin(), true, |_, _| true),
+        Release::Replay
+    );
+    assert_eq!(
+        held.queued_replays(),
+        2,
+        "a plain right-click waits to be handed back"
+    );
+    held.press(1.2, Some(site("t")), origin(), origin(), false);
     assert!(held.is_tracking());
     held.clear();
     assert!(!held.is_tracking());
@@ -666,33 +670,44 @@ fn little_ardia(app: &App) -> (WindowId, TabId) {
 }
 
 #[test]
-fn new_tab_drawn_in_little_ardia_opens_in_the_main_window_of_its_profile() {
+fn new_tab_drawn_in_little_ardia_runs_nothing_as_its_key_does() {
     let app = App::new();
     let main = app.app.store().snapshot().window_order[0].clone();
-    let before = app
-        .app
-        .store()
-        .snapshot()
-        .window(main.as_str())
-        .map(|w| w.tab_ids.len());
+    let before = app.app.store().snapshot().tabs.len();
     let (little, tab) = little_ardia(&app);
     let drawn_on = Site {
         window: little.clone(),
         tab,
         page: 1,
     };
-    assert!(app.app.run_mouse_gesture(&drawn_on, action("newTab")));
+    assert!(!app.app.run_mouse_gesture(&drawn_on, action("newTab")));
     app.pump();
     let state = app.app.store().snapshot();
     assert_eq!(
-        state.window(main.as_str()).map(|w| w.tab_ids.len()),
-        before.map(|n| n + 1),
-        "the new tab is in the main window"
+        state.tabs.len(),
+        before + 1,
+        "only Little Ardia's own page was added"
     );
     assert_eq!(
         state.window(little.as_str()).map(|w| w.tab_ids.len()),
-        Some(1),
-        "Little Ardia keeps its one page"
+        Some(1)
+    );
+    assert!(state.window(main.as_str()).is_some());
+}
+
+#[test]
+fn reopen_closed_tab_with_nothing_closed_is_not_counted_as_run() {
+    let app = App::new();
+    let window = app.app.store().snapshot().window_order[0].clone();
+    let tab = app.open(&window, "https://only.example/");
+    let drawn_on = Site {
+        window,
+        tab,
+        page: 1,
+    };
+    assert!(
+        !app.app
+            .run_mouse_gesture(&drawn_on, action("reopenClosedTab"))
     );
 }
 

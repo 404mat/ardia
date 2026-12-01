@@ -139,6 +139,9 @@ fn passes(event: NonNull<NSEvent>) -> bool {
     let Some(me) = me() else {
         return true;
     };
+    if kind == Kind::Down && me.is_shutting_down() && !tracker().is_tracking() {
+        return true;
+    }
     match kind {
         Kind::Down => began(&me, event),
         Kind::Dragged => moved(shown),
@@ -292,11 +295,10 @@ fn ended(me: &AppCoordinator, event: &NSEvent) -> bool {
     let there = pressed
         .as_ref()
         .is_some_and(|(site, at)| still_there(me, window.as_deref(), site, *at));
-    let release = if GESTURE.get() == serial {
-        tracker().release(event.timestamp(), screen, enabled(), |_, _| there)
-    } else {
-        Release::Cancelled
-    };
+    if GESTURE.get() != serial {
+        return false;
+    }
+    let release = tracker().release(event.timestamp(), screen, enabled(), |_, _| there);
     finish();
     match release {
         Release::Pass => true,
@@ -370,9 +372,9 @@ fn watch_release(serial: u64) {
             let abandoned = tracker.watch(uptime(), right_button_down());
             (abandoned, tracker.is_tracking())
         };
-        if abandoned {
+        if abandoned || !tracking {
             finish();
-        } else if tracking {
+        } else {
             watch_release(serial);
         }
     });

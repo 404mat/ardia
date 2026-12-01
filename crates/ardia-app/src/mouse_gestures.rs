@@ -20,6 +20,7 @@ pub const LOST_RELEASE_SECONDS: f64 = 0.5;
 pub const STALE_REPLAY_SECONDS: f64 = 1.0;
 pub const RELEASE_WATCH_SECONDS: f64 = 0.25;
 const TAB_COMMANDS: [&str; 4] = ["back", "forward", "reload", "closeTab"];
+const LITTLE_ARDIA_IGNORES: [&str; 1] = ["newTab"];
 const DEVICE_INDEPENDENT_FLAGS: u64 = 0xffff_0000;
 const CAPS_LOCK: u64 = 1 << 16;
 const NUMERIC_PAD: u64 = 1 << 21;
@@ -306,8 +307,9 @@ pub fn route(state: &BrowserState, window: &WindowId, tab: &TabId, command: &str
         return Route::Drop;
     }
     if shown.kind == WindowKind::LittleArdia {
-        let allowed = Command::parse_id(command)
-            .is_some_and(|(command, _)| command.allowed_in_little_ardia());
+        let allowed = !LITTLE_ARDIA_IGNORES.contains(&command)
+            && Command::parse_id(command)
+                .is_some_and(|(command, _)| command.allowed_in_little_ardia());
         return if allowed { Route::Little } else { Route::Drop };
     }
     let active = state.active_tab(window.as_str()).map(|t| t.id.clone());
@@ -321,20 +323,9 @@ pub fn route(state: &BrowserState, window: &WindowId, tab: &TabId, command: &str
     }
 }
 
-pub fn little_target(
-    state: &BrowserState,
-    site: &Site,
-    command: &str,
-) -> Option<(WindowId, Option<TabId>)> {
-    match command {
-        "newTab" => {
-            let profile = &state.window(site.window.as_str())?.profile_id;
-            let main = state.main_window_for(Some(profile))?.clone();
-            Some((main, None))
-        }
-        "reopenClosedTab" => Some((site.window.clone(), None)),
-        _ => Some((site.window.clone(), Some(site.tab.clone()))),
-    }
+pub fn little_target(site: &Site, command: &str) -> (WindowId, Option<TabId>) {
+    let tab = TAB_COMMANDS.contains(&command).then(|| site.tab.clone());
+    (site.window.clone(), tab)
 }
 
 pub fn tracker() -> MutexGuard<'static, Tracker> {
@@ -363,9 +354,16 @@ pub fn shut_down() {
     {
         if objc2::MainThreadMarker::new().is_some() {
             mac::shut_down();
-            return;
+        } else {
+            tracker().clear();
+            crate::counted::main_queue::later_under(
+                crate::counted::token(),
+                std::time::Duration::ZERO,
+                mac::shut_down,
+            );
         }
     }
+    #[cfg(not(target_os = "macos"))]
     tracker().clear();
 }
 
@@ -433,9 +431,7 @@ impl AppCoordinator {
         match route {
             Route::Drop => return false,
             Route::Little => {
-                let Some((window, tab)) = little_target(&state, site, action.command) else {
-                    return false;
-                };
+                let (window, tab) = little_target(site, action.command);
                 if let Err(problem) = self.run_command_at(action.command, None, Some(window), tab) {
                     log::debug!("a mouse gesture's {} didn't run: {problem}", action.command);
                     return false;
@@ -449,12 +445,12 @@ impl AppCoordinator {
                 {
                     log::debug!("a mouse gesture couldn't select its pane: {problem}");
                 }
-                if targeted {
+                if action.command != "newTab" {
                     if let Err(problem) = self.run_command_at(
                         action.command,
                         None,
                         Some(site.window.clone()),
-                        Some(site.tab.clone()),
+                        targeted.then(|| site.tab.clone()),
                     ) {
                         log::debug!("a mouse gesture's {} didn't run: {problem}", action.command);
                         return false;
