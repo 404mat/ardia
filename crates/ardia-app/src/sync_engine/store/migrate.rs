@@ -135,6 +135,46 @@ pub fn still_deferred(fs: &dyn Durable, data_dir: &Path) -> io::Result<bool> {
     Ok(!legacy_consumed(fs, data_dir, &legacy, &bytes, &marks)?)
 }
 
+fn object_subset(raw: &Value, decoded: &Value) -> bool {
+    match (raw, decoded) {
+        (Value::Object(raw_map), Value::Object(dec_map)) => raw_map
+            .iter()
+            .all(|(k, v)| dec_map.get(k).is_some_and(|dv| object_subset(v, dv))),
+        _ => raw == decoded,
+    }
+}
+
+fn legacy_preserved(raw: &Value, decoded: &Value) -> bool {
+    let (Some(raw_map), Some(dec_map)) = (raw.as_object(), decoded.as_object()) else {
+        return false;
+    };
+    raw_map.iter().all(|(name, raw_val)| match name.as_str() {
+        "v" => true,
+        "lastSyncedAt" | "setupAt" => {
+            if raw_val.is_null() {
+                dec_map.get(name).is_none_or(Value::is_null)
+            } else {
+                ardia_state::json::as_millis(raw_val).is_some()
+                    && ardia_state::json::as_millis(raw_val)
+                        == dec_map.get(name).and_then(Value::as_i64)
+            }
+        }
+        "types" => match (raw_val, dec_map.get(name)) {
+            (Value::Object(rm), Some(Value::Object(dm))) => {
+                rm.iter().all(|(k, v)| dm.get(k) == Some(v))
+            }
+            _ => false,
+        },
+        "profiles" => match (raw_val, dec_map.get(name)) {
+            (Value::Object(rm), Some(Value::Object(dm))) => rm
+                .iter()
+                .all(|(k, rv)| dm.get(k).is_some_and(|dv| object_subset(rv, dv))),
+            _ => false,
+        },
+        _ => dec_map.get(name) == Some(raw_val),
+    })
+}
+
 pub fn editable_legacy_doc(fs: &dyn Durable, data_dir: &Path) -> Result<SyncDoc, String> {
     let bytes = fs
         .read(&data_dir.join(LEGACY_DOC))
@@ -146,17 +186,7 @@ pub fn editable_legacy_doc(fs: &dyn Durable, data_dir: &Path) -> Result<SyncDoc,
     let raw: Value = serde_json::from_slice(&bytes)
         .map_err(|problem| format!("sync.json couldn't be read: {problem}"))?;
     let decoded = doc.to_value();
-    let width = |value: Option<&Value>| match value {
-        Some(Value::Object(map)) => map.len(),
-        Some(Value::Array(list)) => list.len(),
-        _ => 0,
-    };
-    let lossy = raw.as_object().is_some_and(|fields| {
-        fields
-            .iter()
-            .any(|(name, value)| width(Some(value)) > width(decoded.get(name)))
-    });
-    if lossy {
+    if !legacy_preserved(&raw, &decoded) {
         return Err(
             "sync.json holds an entry this version can't read, so it isn't rewritten".into(),
         );
@@ -3687,6 +3717,21 @@ mod tests {
         assert!(
             editable_legacy_doc(&RealFs, dir.path()).is_err(),
             "decoding would drop the profile links, so the file isn't edited"
+        );
+        let mut with_bad_type: Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        with_bad_type["profiles"] = json!({});
+        with_bad_type["types"] = json!({ "legacyChoice": "ask" });
+        std::fs::write(&path, serde_json::to_vec(&with_bad_type).unwrap()).unwrap();
+        assert!(
+            editable_legacy_doc(&RealFs, dir.path()).is_err(),
+            "a non-bool type entry replaced by defaults isn't silently erased"
+        );
+        with_bad_type["types"] = json!({ "tabs": false, "bad": "x" });
+        std::fs::write(&path, serde_json::to_vec(&with_bad_type).unwrap()).unwrap();
+        assert!(
+            editable_legacy_doc(&RealFs, dir.path()).is_err(),
+            "a bad type entry alongside valid ones isn't silently reset to defaults"
         );
     }
 

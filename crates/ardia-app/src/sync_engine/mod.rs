@@ -820,17 +820,14 @@ impl SyncEngine {
     fn queue_setting_edit(
         self: &Arc<Self>,
         preview: impl Fn(&mut summary::Published) + Send + 'static,
-        edit: impl FnOnce(&SyncEngine) -> bool + Send + 'static,
+        edit: impl FnOnce(&SyncEngine, Option<ui_bridge::ChoiceAck>) -> bool + Send + 'static,
         ack: Option<ui_bridge::ChoiceAck>,
     ) {
         let consent = ardia_telemetry::counts::consent_in_scope();
         let edit = move |engine: &SyncEngine| {
-            let landed = edit(engine);
+            let landed = edit(engine, ack);
             if !landed {
                 ardia_telemetry::counts::add_for(consent.as_ref(), SETTING_EDITS_REFUSED, 1);
-            }
-            if let Some(ack) = ack {
-                ack.answer(landed);
             }
             landed
         };
@@ -904,7 +901,7 @@ impl SyncEngine {
             move |published| {
                 published.types.insert(shown.clone(), on);
             },
-            move |engine| engine.set_type_synced(&data_type, on),
+            move |engine, ack| engine.set_type_synced_then(&data_type, on, ack),
             ack,
         );
     }
@@ -927,7 +924,7 @@ impl SyncEngine {
                     found.1 = on;
                 }
             },
-            move |engine| engine.set_profile_synced(&profile, on),
+            move |engine, ack| engine.set_profile_synced_then(&profile, on, ack),
             ack,
         );
     }
@@ -945,7 +942,7 @@ impl SyncEngine {
         let profile = profile.clone();
         self.queue_setting_edit(
             |_| {},
-            move |engine| engine.set_open_tabs_synced(&profile, on),
+            move |engine, ack| engine.set_open_tabs_synced_then(&profile, on, ack),
             ack,
         );
     }
@@ -2066,7 +2063,7 @@ impl SyncEngine {
         Err(CommitError::Stale)
     }
 
-    fn edit_setting(&self, op: commits::DocOp) -> bool {
+    fn edit_setting(&self, op: commits::DocOp, ack: Option<ui_bridge::ChoiceAck>) -> bool {
         #[cfg(test)]
         if let Some(staged) = self.hooks.lock().setting_staged.take() {
             staged();
@@ -2076,7 +2073,14 @@ impl SyncEngine {
                 "[sync] the sync setting couldn't be saved, so it wasn't applied: {problem}"
             );
             self.publish(None);
+            if let Some(ack) = ack {
+                ack.answer(false);
+            }
             return false;
+        }
+        self.publish(None);
+        if let Some(ack) = ack {
+            ack.answer(true);
         }
         self.doc_changed();
         true
@@ -2095,11 +2099,23 @@ impl SyncEngine {
     }
 
     pub fn set_type_synced(&self, data_type: &str, on: bool) -> bool {
+        self.set_type_synced_then(data_type, on, None)
+    }
+
+    fn set_type_synced_then(
+        &self,
+        data_type: &str,
+        on: bool,
+        ack: Option<ui_bridge::ChoiceAck>,
+    ) -> bool {
         let named = data_type.to_owned();
-        let landed = self.edit_setting(Arc::new(move |doc: &mut SyncDoc| {
-            doc.types.insert(named.clone(), on);
-            true
-        }));
+        let landed = self.edit_setting(
+            Arc::new(move |doc: &mut SyncDoc| {
+                doc.types.insert(named.clone(), on);
+                true
+            }),
+            ack,
+        );
         if landed && data_type == "settings" && !on {
             self.settle_settings_without_sync();
         }
@@ -2107,21 +2123,45 @@ impl SyncEngine {
     }
 
     pub fn set_profile_synced(&self, profile: &ProfileId, on: bool) -> bool {
+        self.set_profile_synced_then(profile, on, None)
+    }
+
+    fn set_profile_synced_then(
+        &self,
+        profile: &ProfileId,
+        on: bool,
+        ack: Option<ui_bridge::ChoiceAck>,
+    ) -> bool {
         let profile = profile.clone();
-        self.edit_setting(Arc::new(move |doc: &mut SyncDoc| {
-            crate::profile_sync::mark_profile_synced(doc, &profile, on)
-        }))
+        self.edit_setting(
+            Arc::new(move |doc: &mut SyncDoc| {
+                crate::profile_sync::mark_profile_synced(doc, &profile, on)
+            }),
+            ack,
+        )
     }
 
     pub fn set_open_tabs_synced(&self, profile: &ProfileId, on: bool) -> bool {
+        self.set_open_tabs_synced_then(profile, on, None)
+    }
+
+    fn set_open_tabs_synced_then(
+        &self,
+        profile: &ProfileId,
+        on: bool,
+        ack: Option<ui_bridge::ChoiceAck>,
+    ) -> bool {
         let profile = profile.clone();
-        self.edit_setting(Arc::new(move |doc: &mut SyncDoc| {
-            if !doc.profiles.contains_key(profile.as_str()) {
-                return false;
-            }
-            crate::profile_sync::mark_open_tabs_synced(doc, &profile, on);
-            true
-        }))
+        self.edit_setting(
+            Arc::new(move |doc: &mut SyncDoc| {
+                if !doc.profiles.contains_key(profile.as_str()) {
+                    return false;
+                }
+                crate::profile_sync::mark_open_tabs_synced(doc, &profile, on);
+                true
+            }),
+            ack,
+        )
     }
 
     pub fn set_folder(&self, path: &str) {

@@ -193,9 +193,9 @@ fn turned(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
-fn still_saving(what: &str, on: bool, shown_by: &str) -> ControlError {
+fn still_saving(what: &str, on: bool) -> ControlError {
     didnt(format!(
-        "{what} is still being saved and may still turn {}; {shown_by} shows it once it has.",
+        "{what} is still being saved and may still turn {}.",
         turned(on)
     ))
 }
@@ -208,7 +208,7 @@ async fn landed(
     match answer_of(answered).await {
         Some(true) => Ok(()),
         Some(false) => Err(didnt(format!("{what} didn't turn {}.", turned(on)))),
-        None => Err(still_saving(&what, on, "sync.status")),
+        None => Err(still_saving(&what, on)),
     }
 }
 
@@ -326,11 +326,10 @@ fn set_open_tabs(c: &AppCoordinator, _: u64, p: Value, done: Done) {
                 )));
             }
             None => {
-                return Err(still_saving(
-                    &format!("profile {profile}'s open tabs"),
-                    on,
-                    "profiles.list",
-                ));
+                return Err(didnt(format!(
+                    "profile {profile}'s open tabs are {} on this Mac, and the sync commit is still waiting to finish.",
+                    turned(on)
+                )));
             }
         }
         let c = upgraded(&weak)?;
