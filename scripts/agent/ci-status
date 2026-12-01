@@ -265,7 +265,11 @@ def poll(paths, previous):
 
 
 def spent_limits(errors, already):
-    hit = {kind for kind, prefix in (("graphql", "graphql:"), ("core", "runs:")) if any(error.startswith(prefix) and "rate limit" in error.lower() for error in errors)}
+    hit = {
+        kind
+        for kind, prefixes in (("graphql", ("graphql:",)), ("core", ("runs:", "run ")))
+        if any(error.startswith(prefixes) and "rate limit" in error.lower() for error in errors)
+    }
     hit -= set(already)
     if not hit:
         return {}
@@ -417,6 +421,7 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
     writing_by = started + max(20.0, POLL + 15)
     refreshed_poll = None
     refreshed_at = None
+    counter_kind = None
     record = None
     needs = "core" if watch_name.startswith("run-") else "graphql"
     while time.time() <= deadline_at + 0.5:
@@ -430,10 +435,12 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
         if current:
             writing_by = now + STALE_AFTER
         record = pick(status) if status else None
-        poll_number = (status or {}).get("poll", int(now / max(POLL, 1.0)))
-        if refreshed_poll is None or (record and record.get("fetched_at") != refreshed_at):
+        kind = "poll" if status and "poll" in status else "time"
+        poll_number = status["poll"] if kind == "poll" else int(now / max(POLL, 1.0))
+        if status and (refreshed_poll is None or kind != counter_kind or (record and record.get("fetched_at") != refreshed_at)):
             refreshed_poll = poll_number
             refreshed_at = (record or {}).get("fetched_at")
+            counter_kind = kind
         if fresh(record, now):
             if not waiting:
                 return record, 0
@@ -457,7 +464,7 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
         elif current and not waiting and now >= started + queue_polls(paths, watch_name) * POLL + 15:
             print(f"ci-status: {what} isn't in the cache yet; it is watched now, ask again in a minute", file=sys.stderr)
             return None, 2
-        elif current and waiting and poll_number - refreshed_poll >= queue_polls(paths, watch_name) + 2:
+        elif current and waiting and refreshed_poll is not None and poll_number - refreshed_poll >= queue_polls(paths, watch_name) + 2:
             print(f"ci-status: the poller kept writing but never refreshed {what}; ask GitHub instead", file=sys.stderr)
             return None, 2
         if now >= deadline_at:
