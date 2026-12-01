@@ -17,7 +17,6 @@ const REVIEWED: &[(&str, &str)] = &[
     ("busy_tabs.rs tend_busy_tabs thread", "no-telemetry"),
     ("calendar.rs on_change block", "per-event"),
     ("calendar.rs start thread", "per-event"),
-    ("content_blocker/mod.rs delay thread", "no-telemetry"),
     (
         "content_blocker/menu_pick.rs watch_menu_picks block",
         "per-event",
@@ -159,7 +158,6 @@ const REVIEWED: &[(&str, &str)] = &[
         "system_permissions.rs ask_for_notifications block",
         "no-telemetry",
     ),
-    ("tab_lifecycle.rs start_tab_lifecycle thread", "per-event"),
     ("telemetry.rs warm_off_main thread", "no-telemetry"),
     ("telemetry.rs warm_off_main thread", "no-telemetry"),
     ("telemetry_events.rs list_tasks thread", "token-captured"),
