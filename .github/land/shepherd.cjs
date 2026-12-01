@@ -84,6 +84,7 @@ function untracked(pr) {
 
 function stalledReasons(pr, verdict, defaultBranch, jsonAttempt, { team = null, autoMergeAllowed = true } = {}) {
   if (untracked(pr) || (team && !team.has(pr.author))) return null;
+  if (pr.justMerged) return [];
   const reasons = [];
   if (pr.base !== defaultBranch) reasons.push(`Based on \`${pr.base}\`, not \`${defaultBranch}\`: land or retarget its base first`);
   if (pr.mergeable === "CONFLICTING") {
@@ -481,6 +482,11 @@ async function run({ github, context, core, now = Date.now(), appToken = process
         if (result.outcome === "error") failures.push(`JSON merge #${result.number}: ${result.detail}`);
         actions.push({ number: result.number, action: `json-${result.outcome}`, detail: result.detail || "" });
         if (result.outcome === "merged") {
+          const merged = prs.find((pr) => pr.number === result.number);
+          if (merged) {
+            Object.assign(merged, { head: result.head, mergeable: "UNKNOWN", contexts: [], suites: [], justMerged: true });
+            verdicts.set(merged.number, { state: "pending", reasons: [`The shepherd merged ${defaultBranch} into this branch; checks start on ${result.head.slice(0, 9)}`] });
+          }
           await attempt(`merge note #${result.number}`, () =>
             github.rest.issues.createComment({
               owner: repo.owner,

@@ -487,3 +487,15 @@ test("the board shows the verdict GitHub will see for a head shared with a held 
   const board = await shepherd.run({ github: fakeGithub({ pages: [[shared, held]] }), context, core, now: NOW, appToken: "", dryRun: true });
   assert.equal(board.prs.find((entry) => entry.number === 1).gate, "failure");
 });
+
+test("a PR the shepherd just merged main into shows its new head and isn't flagged for the conflict it fixed", async () => {
+  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", updatedAt: ago(90) })]], pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }] } } });
+  const mergeCandidates = async ({ candidates }) => [{ number: 1, head: "f".repeat(40), outcome: "merged", mainSha: "mainsha", files: ["crates/ardia-telemetry/port-fields.json"] }];
+  const board = await shepherd.run({ github, context, core, now: NOW, appToken: "t", mergeCandidates });
+  const entry = board.prs.find((item) => item.number === 1);
+  assert.equal(entry.head, "f".repeat(40));
+  assert.equal(entry.mergeable, "UNKNOWN");
+  assert.equal(entry.gate, "pending");
+  assert.deepEqual(entry.stalled, []);
+  assert.ok(!github.calls.some((call) => call.kind === "label"));
+});
