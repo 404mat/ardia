@@ -340,6 +340,7 @@ mod mac {
     }
 
     pub struct Ivars {
+        site_data_navigation: RefCell<Option<Retained<WKNavigation>>>,
         tab: RefCell<Option<TabId>>,
         sink: RefCell<Option<WebKitSink>>,
         generation: Cell<u64>,
@@ -390,6 +391,7 @@ mod mac {
     impl Ivars {
         fn new(profile: &str) -> Self {
             Self {
+                site_data_navigation: RefCell::new(None),
                 tab: RefCell::new(None),
                 sink: RefCell::new(None),
                 generation: Cell::new(0),
@@ -432,18 +434,29 @@ mod mac {
             }
 
             #[unsafe(method(webView:didStartProvisionalNavigation:))]
-            unsafe fn started(&self, web: &WKWebView, _navigation: Option<&WKNavigation>) {
+            unsafe fn started(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
+                self.ivars().site_data_navigation.replace(navigation.map(|navigation| navigation.retain()));
                 provisional_started(self, web);
                 self.queue_navigation();
             }
 
+            #[unsafe(method(webView:didReceiveServerRedirectForProvisionalNavigation:))]
+            unsafe fn redirected(&self, _web: &WKWebView, navigation: Option<&WKNavigation>) {
+                self.ivars()
+                    .site_data_navigation
+                    .replace(navigation.map(|navigation| navigation.retain()));
+            }
+
             #[unsafe(method(webView:didCommitNavigation:))]
-            unsafe fn committed(&self, web: &WKWebView, _navigation: Option<&WKNavigation>) {
-                self.on_commit(web);
+            unsafe fn committed(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
+                self.on_commit(web, self.finish_site_data_navigation(navigation));
             }
 
             #[unsafe(method(webView:didFinishNavigation:))]
-            unsafe fn finished(&self, web: &WKWebView, _navigation: Option<&WKNavigation>) {
+            unsafe fn finished(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
+                if self.finish_site_data_navigation(navigation) {
+                    self.emit(WebKitEvent::PendingLoadEnded);
+                }
                 if self.ivars().muted.get() {
                     apply_mute(web, true);
                 }
@@ -454,9 +467,12 @@ mod mac {
             unsafe fn failed_early(
                 &self,
                 web: &WKWebView,
-                _navigation: Option<&WKNavigation>,
+                navigation: Option<&WKNavigation>,
                 error: &NSError,
             ) {
+                if self.finish_site_data_navigation(navigation) {
+                    self.emit(WebKitEvent::PendingLoadEnded);
+                }
                 load_failed(self, web, error, false);
             }
 
@@ -897,7 +913,19 @@ mod mac {
             let _: () = unsafe { msg_send![web, _doAfterNextPresentationUpdate: &*completion] };
         }
 
-        fn on_commit(&self, web: &WKWebView) {
+        fn finish_site_data_navigation(&self, navigation: Option<&WKNavigation>) -> bool {
+            let mut current = self.ivars().site_data_navigation.borrow_mut();
+            let matches = current
+                .as_deref()
+                .zip(navigation)
+                .is_some_and(|(current, finished)| std::ptr::eq(current, finished));
+            if matches {
+                current.take();
+            }
+            matches
+        }
+
+        fn on_commit(&self, web: &WKWebView, finished_pending: bool) {
             self.reveal_after_first_paint(web);
             let url = current_url(web);
             let host = host_of(&url);
@@ -918,7 +946,10 @@ mod mac {
                 drop_capture_requests(tab);
             }
             committed(self, web);
-            self.emit(WebKitEvent::Committed);
+            self.emit(WebKitEvent::Committed {
+                url: committed_url(web),
+                finished_pending,
+            });
             self.emit(WebKitEvent::Zoom(unsafe { web.pageZoom() }));
             self.queue_navigation();
         }
@@ -1233,6 +1264,16 @@ mod mac {
             handler.call((policy, NonNull::from(preferences)));
             return;
         };
+        let owner =
+            delegate
+                .ivars()
+                .tab
+                .borrow()
+                .clone()
+                .map(|tab| crate::webkit::site_gate::Owner {
+                    tab,
+                    generation: delegate.ivars().generation.get(),
+                });
         let gated = crate::webkit::site_gate::gated_host(&url).is_some();
         let current = unsafe { web.backForwardList().currentItem() }
             .and_then(|item| unsafe { item.URL() }.absoluteString())
@@ -1246,6 +1287,9 @@ mod mac {
         let profile = delegate.ivars().profile.borrow().clone();
         let gate_url = url.clone();
         let gate_profile = profile.clone();
+        if crate::webkit::site_gate::gate_origin(&profile, &url, current.as_deref()).is_some() {
+            delegate.ivars().site_data_navigation.take();
+        }
         let decided: Box<dyn FnOnce()> = Box::new(move || {
             let proceed: crate::webkit::site_gate::Proceed = Box::new(move || {
                 answer.give(WKNavigationActionPolicy::Allow);
@@ -1257,6 +1301,7 @@ mod mac {
                 &gate_profile,
                 &gate_url,
                 current.as_deref(),
+                owner,
                 proceed,
             ) {
                 proceed();
@@ -1746,16 +1791,21 @@ mod mac {
         }
     }
 
+    fn committed_url(web: &WKWebView) -> String {
+        unsafe {
+            web.backForwardList()
+                .currentItem()
+                .and_then(|item| item.URL().absoluteString())
+                .map(|url| url.to_string())
+                .unwrap_or_default()
+        }
+    }
+
     fn snapshot(web: &WKWebView) -> WebKitNavigation {
         unsafe {
             WebKitNavigation {
                 url: current_url(web),
-                committed_url: web
-                    .backForwardList()
-                    .currentItem()
-                    .and_then(|item| item.URL().absoluteString())
-                    .map(|s| s.to_string())
-                    .unwrap_or_default(),
+                committed_url: committed_url(web),
                 title: web.title().map(|t| t.to_string()).unwrap_or_default(),
                 can_go_back: web.canGoBack(),
                 can_go_forward: web.canGoForward(),

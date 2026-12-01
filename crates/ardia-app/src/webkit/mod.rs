@@ -53,7 +53,11 @@ pub struct WebKitNavigation {
 pub enum WebKitEvent {
     Navigation(WebKitNavigation),
     Progress(f64),
-    Committed,
+    Committed {
+        url: String,
+        finished_pending: bool,
+    },
+    PendingLoadEnded,
     Zoom(f64),
     Icons(Vec<String>),
     FindMatches(Option<u32>, u32),
