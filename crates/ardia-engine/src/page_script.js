@@ -7,6 +7,16 @@
   const handlers = Object.create(null);
   const { stringify: toJSON, parse: fromJSON } = JSON;
   const apply = Reflect.apply;
+  const clock = window.performance;
+  const eventTime = typeof Event === "function" &&
+    Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp")?.get;
+  if (web && isTop && clock && eventTime) {
+    const wallNow = Date.now;
+    const clockNow = clock.now;
+    Object.defineProperty(window, "__ardiaPickerInputTime", {
+      value: (event) => wallNow() - (apply(clockNow, clock, []) - apply(eventTime, event, [])),
+    });
+  }
   const asNative = (native, call) => {
     const { getPrototypeOf: protoOf, setPrototypeOf: setProtoOf } = Reflect;
     const disguised = new Proxy(native, {
@@ -2019,9 +2029,11 @@
     };
     const onCommandWheel = guard((e) => {
       if (!withCommand(e)) return disarm();
+      const dy = deltaY(e);
+      if (!dy) return;
       const handled = prevented(e) || !cancelable(e);
       if (!handled) apply(cancel, e, []);
-      send("commandWheel", { handled, dy: deltaY(e) });
+      send("commandWheel", { handled, dy });
     });
     handlers.commandWheel = (message) => {
       if (!(message && message.armed)) return disarm();

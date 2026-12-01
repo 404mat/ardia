@@ -270,6 +270,10 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn dismiss_share_bar(&self, _capturer: TabId, _tab_id: TabId) {}
 
+    fn pip_window_is_key(&self) -> bool {
+        false
+    }
+
     fn toggle_media_pip(&self, tab_id: TabId) {
         self.enter_pip(tab_id);
     }

@@ -79,6 +79,7 @@ pub enum WebKitEvent {
     Unsaved(bool),
     Message(services::PageMessage),
     Menu(context_menu::MenuCommand),
+    UnclaimedEscape,
 }
 
 pub type WebKitSink = Arc<dyn Fn(TabId, WebKitEvent) + Send + Sync>;

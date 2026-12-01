@@ -65,9 +65,11 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   tail). Word every Codex brief around correctness, robustness and input validation, and ask it to report a suspected crash
   path as a code finding with the input and the line, never to build a demonstration: OpenAI's filter stopped two
   review runs for possible cybersecurity risk, one while it was building a crash demo (#4751).
-  Reproduce each finding before fixing it. Cap review loops at 2 rounds per PR, plus a third only for a
-  high-severity finding still open (stop earlier once approved or only nits remain). Blockers still open after
-  that go to the owner with the finding and its repro; nits go in a follow-up issue, not another round.
+  Reproduce each finding before fixing it (reject invalid or non-blocking suggestions with a clear reason).
+  Stop once Codex approves or only nits remain (nits go in a follow-up issue, not another round). Whenever real
+  blockers remain, run +1 review round at a time until all blockers are fixed and Codex approves — there is no
+  fixed round cap (if a design keeps springing new holes across rounds, replace or simplify the design rather than
+  patching it again).
 - **The system improves and heals itself.** "The system" is everything agents work with: this file, the docs,
   skills and briefs, the scripts and tools, the build and test machinery, the review loop and how agents are
   orchestrated. When anything goes wrong, fix the cause in the system so the next agent can't hit it, then carry
@@ -397,7 +399,9 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   stable releases too.
   - **Nightly** is for fast iteration. Each fix is reproduced, fixed and verified, its adjacent tests run, then it
     is built and released as a nightly (a `-nightly.<n>` version through the Release workflow). Run only the focused
-    checks for what changed: no full suite, no perf gate, no landing-page refresh. A nightly is a GitHub
+    checks for what changed, plus a quick 5-row perf gate against the previous nightly
+    (`.claude/skills/release/scripts/nightly-gate.sh`, about 15 min on `mini`, beside notarization; a FAIL holds the
+    publish unless the owner overrides it): no full suite, no landing-page refresh. A nightly is a GitHub
     prerelease and never reaches stable users.
   - **Stable** gets the full run (about 1.5 h): smoke, update test, perf ratchet and perf gate. Its perf is
     compared against the previous stable release, never against a nightly.

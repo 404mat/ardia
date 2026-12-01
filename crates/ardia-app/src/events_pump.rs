@@ -27,6 +27,7 @@ pub struct EngineFeed {
     subscription: EventSubscription,
     ready: Mutex<Option<Ready>>,
     control: Arc<Mutex<crate::control_ops::offscreen::ControlIdle>>,
+    pub(crate) clock: crate::clock::Clock,
 }
 
 impl EngineFeed {
@@ -53,13 +54,15 @@ impl EngineFeed {
         store: Arc<BrowserStore>,
         shutting_down: Arc<AtomicBool>,
     ) -> Arc<Self> {
+        let clock = crate::clock::Clock::default();
         let control = Arc::new(Mutex::new(
-            crate::control_ops::offscreen::ControlIdle::default(),
+            crate::control_ops::offscreen::ControlIdle::with_clock(clock.clone()),
         ));
         let feed = Arc::new(Self {
             subscription: engine.subscribe(),
             ready: Mutex::new(None),
             control: control.clone(),
+            clock,
         });
         feed.subscription.set_stamp(crate::counted::stamp);
         feed.subscription.set_tap(move |event| match event {
@@ -105,6 +108,10 @@ impl EngineFeed {
 
     pub(crate) fn control_idle_for(&self) -> Option<Duration> {
         self.control.lock().idle_for()
+    }
+
+    pub(crate) fn control_idle_since(&self) -> Option<std::time::Instant> {
+        self.control.lock().idle_since()
     }
 
     pub(crate) fn take_counted(&self) -> Vec<crate::counted::Counted<EngineEvent>> {
@@ -501,17 +508,13 @@ impl AppCoordinator {
                 log::info!("a shutdown the engine has since cancelled changes nothing");
             }
             EngineEvent::WillShutDown => self.engine_will_shut_down(),
-            EngineEvent::QuitCancelled => {
-                self.quit_cancelled_by_engine();
-                if !self.is_shutting_down() {
-                    self.control_quit_cancelled();
-                }
-            }
+            EngineEvent::QuitCancelled => self.quit_cancelled_by_engine(),
             EngineEvent::EventsDropped { count, resync } => {
                 log::warn!("the engine dropped {count} events");
                 if resync {
                     self.resync();
                 }
+                self.hidden_reconcile();
                 self.post(|coordinator| {
                     crate::control_ops::devtools::reconcile(coordinator);
                     coordinator.reconcile_control_status();
@@ -529,7 +532,8 @@ impl AppCoordinator {
                 opener,
                 disposition,
             } => self.on_tab_inserted(window, tab, opener, &disposition),
-            EngineEvent::TabRemoved { .. } | EngineEvent::RendererGone { .. } => {}
+            EngineEvent::TabRemoved { window, tab } => self.hidden_tab_removed(window, tab),
+            EngineEvent::RendererGone { .. } => {}
             EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
             EngineEvent::ActivationRequested { tab, .. } => {
                 if let Some(tab) = self.state_tab(tab) {
@@ -542,7 +546,10 @@ impl AppCoordinator {
                     }
                 }
             }
-            EngineEvent::TabWillClose { tab } => self.on_tab_will_close(tab),
+            EngineEvent::TabWillClose { tab } => {
+                self.hidden_tab_will_close(tab);
+                self.on_tab_will_close(tab);
+            }
             EngineEvent::FaviconChanged { tab, url } => self.on_favicon(tab, url),
             EngineEvent::AudioChanged {
                 tab,
@@ -760,12 +767,18 @@ impl AppCoordinator {
             EngineEvent::ExtensionInstallFailed { message, .. } => {
                 self.notify(ToastKind::Error, message);
             }
+            EngineEvent::ExtensionFilesDropped { tab, paths } => {
+                self.install_crx_dropped_on_page(tab, &paths);
+            }
             EngineEvent::ConfirmCloseWithDownloads {
                 window,
                 count,
                 request,
             } => self.confirm_close_with_downloads(window, count, request, event),
-            EngineEvent::WindowClosed { window } => self.on_window_closed(window),
+            EngineEvent::WindowClosed { window } => {
+                self.hidden_window_closed(window);
+                self.on_window_closed(window);
+            }
             EngineEvent::WindowCloseCancelled { window } => self.on_close_cancelled(window),
             EngineEvent::WindowCanTakeTabs { .. } => self.mark_dirty(),
             EngineEvent::ShowRequested { window, active } => {
@@ -829,7 +842,25 @@ impl AppCoordinator {
                             log::debug!("an internal page didn't open: {problem}");
                         }
                     }
-                    _ => self.open_app_url(&url),
+                    (_, tab) => {
+                        let profile = tab.as_ref().and_then(|id| {
+                            self.store
+                                .snapshot()
+                                .tab(id.as_str())
+                                .map(|t| t.profile_id.clone())
+                        });
+                        if !self.open_app_url(&url, profile)
+                            && matches!(
+                                ardia_state::omnibox::url::app_url_route(&url),
+                                Some(ardia_state::omnibox::url::AppRoute::Engine(_))
+                            )
+                            && let Some(tab) = tab
+                            && let Err(problem) =
+                                self.dispatch_action(Action::Navigate { tab, input: url })
+                        {
+                            log::debug!("an engine app page didn't open: {problem}");
+                        }
+                    }
                 }
             }
             EngineEvent::Download(DownloadEvent::Changed { profile, item }) => {
@@ -939,6 +970,9 @@ impl AppCoordinator {
                 ardia_engine::ServiceTopic::CliDevTools => {
                     crate::control_ops::devtools::route(&service.payload)
                 }
+                ardia_engine::ServiceTopic::EngineCounts => {
+                    crate::telemetry_events::note_engine_counts(&service.payload)
+                }
                 _ => log::debug!("engine service event {}", service.topic),
             },
             EngineEvent::ExtensionActionPopup { tab, popup } => {
@@ -986,7 +1020,6 @@ impl AppCoordinator {
             | EngineEvent::RequestsBlocked { .. }
             | EngineEvent::LoadFailed { .. }
             | EngineEvent::StatusText { .. }
-            | EngineEvent::DocumentCommitted { .. }
             | EngineEvent::FocusGained { .. }
             | EngineEvent::PipChanged { .. }
             | EngineEvent::PipActivity { .. }
@@ -994,6 +1027,9 @@ impl AppCoordinator {
             | EngineEvent::ContextMenuShown { .. }
             | EngineEvent::NavigationBecameDownload { .. }
             | EngineEvent::Responsive { .. } => {}
+            EngineEvent::DocumentCommitted { .. } => {
+                self.note_document_committed_for_file_arms();
+            }
             EngineEvent::PageScroll { .. } | EngineEvent::PageOverscroll { .. } => {
                 self.note_page_scroll_ack(&event);
             }
@@ -1339,6 +1375,7 @@ impl AppCoordinator {
         opener: Option<EngineTabId>,
         disposition: &str,
     ) {
+        self.hidden_tab_inserted(window, tab);
         self.bridge
             .lock()
             .strip_follow
@@ -1362,6 +1399,9 @@ impl AppCoordinator {
                 .lock()
                 .tab_homes
                 .insert(known.clone(), state_window.clone());
+            if moved {
+                self.end_upload_arms_for_moved_tab(&known, &state_window);
+            }
             if moved && disposition != "adopted" {
                 let index = state
                     .window(state_window.as_str())
@@ -1830,7 +1870,8 @@ impl AppCoordinator {
                 && let Some(engine) = self.engine()
             {
                 crate::control_events::skip_commit_of(&routed, &original);
-                let _ = engine.load_url(tab, target, false);
+                let target = ardia_state::omnibox::url::to_engine_url(target);
+                let _ = engine.load_url(tab, &target, false);
             }
             return;
         }
@@ -1843,7 +1884,8 @@ impl AppCoordinator {
         if let Some(target) = &rewrite
             && let Some(engine) = self.engine()
         {
-            let _ = engine.load_url(tab, target, false);
+            let target = ardia_state::omnibox::url::to_engine_url(target);
+            let _ = engine.load_url(tab, &target, false);
         }
         if rewrite.is_some() {
             crate::control_events::skip_commit_of(&created, &original);
@@ -2314,6 +2356,9 @@ impl AppCoordinator {
         request: u64,
         event: EngineEvent,
     ) {
+        if self.has_download_quit_hold(request) {
+            return;
+        }
         let asking = {
             let mut bridge = self.bridge.lock();
             let asking = bridge
@@ -2326,6 +2371,10 @@ impl AppCoordinator {
             return;
         }
         let quitting = self.is_shutting_down() || self.engine_is_quitting();
+        self.bridge
+            .lock()
+            .prompts
+            .note_downloads_quitting(request, quitting);
         let count = if quitting {
             count
                 .max(0)
@@ -2350,7 +2399,41 @@ impl AppCoordinator {
 
     pub fn answer_downloads_question(&self, request: u64, close: bool, chosen: bool) {
         let key = PromptKey::CloseWithDownloads(request);
-        let asked = self.bridge.lock().prompts.release(&key);
+        let (asked, was_quitting) = {
+            let mut bridge = self.bridge.lock();
+            (
+                bridge.prompts.release(&key),
+                bridge.prompts.take_downloads_quitting(request),
+            )
+        };
+        let quitting = if asked.is_some() {
+            was_quitting
+        } else {
+            was_quitting || self.is_shutting_down() || self.engine_is_quitting()
+        };
+        if !close {
+            self.cancel_download_quit_hold(request);
+            self.resolve_downloads_question_now(request, false, chosen, asked);
+            return;
+        }
+        if quitting
+            && !self.config.background
+            && crate::updater::rejected_update_outstanding()
+            && self.hold_download_quit_for_update(request, chosen, asked.clone())
+        {
+            return;
+        }
+        self.resolve_downloads_question_now(request, true, chosen, asked);
+    }
+
+    pub(crate) fn resolve_downloads_question_now(
+        &self,
+        request: u64,
+        close: bool,
+        chosen: bool,
+        asked: Option<EngineEvent>,
+    ) {
+        let key = PromptKey::CloseWithDownloads(request);
         let Some(engine) = self.engine() else {
             return;
         };
@@ -2393,7 +2476,13 @@ impl AppCoordinator {
         });
     }
 
-    fn open_app_url(&self, url: &str) {
+    fn open_app_url(&self, url: &str, profile: Option<ardia_state::ProfileId>) -> bool {
+        if let Some(destination) =
+            ardia_ui::settings::SettingsDestination::from_app_url(url, profile)
+        {
+            self.effect(ShellEffect::OpenSettings(destination));
+            return true;
+        }
         let page = url
             .strip_prefix("ardia://")
             .unwrap_or_default()
@@ -2404,9 +2493,10 @@ impl AppCoordinator {
             "settings" => ardia_ui::UtilityWindowKind::Settings,
             "import" => ardia_ui::UtilityWindowKind::Import,
             "onboarding" | "welcome" => ardia_ui::UtilityWindowKind::Onboarding,
-            _ => return,
+            _ => return false,
         };
         self.effect(ShellEffect::OpenUtility(kind));
+        true
     }
 
     pub(crate) fn resync(&self) {

@@ -225,7 +225,7 @@ impl Part {
 }
 
 impl Render for Part {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         if let Some(pane) = self.pane.filter(|pane| drawn_live(*pane)) {
             note_activity(pane);
@@ -239,7 +239,9 @@ impl Render for Part {
             .flex()
             .flex_col()
             .relative()
-            .child(in_part(cx.entity_id(), || build(&props.chrome())))
+            .child(in_part(cx.entity_id(), || {
+                props.with_window(window, |chrome, _| build(chrome))
+            }))
             .child(
                 canvas(
                     move |bounds, _, _| content.set(Some(bounds.size)),
@@ -334,7 +336,9 @@ impl Element for PartElement {
                     .flex()
                     .flex_col()
                     .relative()
-                    .children(build.map(|build| build(&props.chrome())))
+                    .children(
+                        build.map(|build| props.with_window(window, |chrome, _| build(chrome))),
+                    )
                     .into_any_element()
             });
             let layout = in_inline_part(|| element.request_layout(window, cx));
