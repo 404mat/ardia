@@ -730,6 +730,9 @@ bookmark, settings, profile or group edit, and on Sync Now. A cycle:
       records through their snapshots; on a framework without the engine calls nothing is published or applied.
     - `companion/companion.test.ts`: the iPhone's adapters and cycle.
   - `apps/phone/scripts/bundle-shared.mjs --check`: the iPhone's bundle of this code is up to date.
+  - `pnpm -C packages/sync run test:bundle`: `companion.test.ts` again, against that bundle instead of the sources, the way
+    Android's `compileDebugSyncBundle` runs it, so a name the tests import that the bundle's entry
+    (`companion/index.ts`) doesn't export fails here and not only in the Android build.
   - `scripts/legacy-migration-e2e.mjs`: the migration tool run end to end on a scratch install.
 - Rust core (`packages/core-rs`; the Mac app, the iPhone and Linux link it, Windows still has its own C++):
   `packages/core-rs/scripts/build-xcframework.sh` builds `ArdiaCoreRS.xcframework` (Mac, iPhone, simulator; release,

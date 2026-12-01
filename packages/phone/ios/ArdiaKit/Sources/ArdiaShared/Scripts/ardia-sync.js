@@ -21,6 +21,11 @@ __define("packages/sync/src/companion/index.ts", function (exports, __require) {
   __exportAll(exports, __require("packages/sync/src/companion/state.ts"));
   __exportAll(exports, __require("packages/sync/src/companion/cycle.ts"));
   __export(exports, "buildView", () => __require("packages/sync/src/companion/view.ts")["buildView"]);
+  __export(exports, "fillableOrigin", () => __require("packages/sync/src/companion/logins.ts")["fillableOrigin"]);
+  __export(exports, "LONGEST_SEALED", () => __require("packages/sync/src/companion/logins.ts")["LONGEST_SEALED"]);
+  __export(exports, "MOST_ELIGIBLE_LOGINS", () => __require("packages/sync/src/companion/logins.ts")["MOST_ELIGIBLE_LOGINS"]);
+  __export(exports, "MOST_PRESENT_LOGINS", () => __require("packages/sync/src/companion/logins.ts")["MOST_PRESENT_LOGINS"]);
+
 
 
 
