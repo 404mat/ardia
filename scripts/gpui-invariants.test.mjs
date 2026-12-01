@@ -119,9 +119,7 @@ test("desktop default shortcuts and native menu actions are registered in GPUI",
   for (const id of matches(nativeMenus, /\bentries\(\s*&context\.\w+\s*,\s*"([^"]+)"/g)) actions.add(id);
   const rnActions = matches(read(`${desktop}/appMenu.ts`), /\b(?:cmd|entry)\(\s*"([a-zA-Z]+)"/g);
   requireParity(rnActions, actions, {
-    addFolderToSidebar: "GPUI offers the action on folders in its bookmarks view",
     openBookmark: "GPUI opens bookmarks in its bookmarks view and bookmarks bar",
-    restoreArcFolders: "GPUI restores Arc folders in its bookmarks view",
   });
   const expected = tsSpecs.flatMap(([, id, spec]) => matches(spec.split("variants:")[0], /\bkeys:\s*\[([^\]]+)\]/g).flatMap(quoted).map((key) => `${id} ${key}`));
   const macSwitcher = block(rustCatalog, /const SWITCHER: [^=]+=[^\[]*\[([\s\S]*?)\];/, "GPUI tab switcher variants");

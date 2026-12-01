@@ -1218,6 +1218,34 @@ fn closing_a_window_goes_through_the_engine_and_is_remembered() {
             .iter()
             .any(|t| t.snapshot.url == "https://keep.example")
     }));
+    let work = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: first.clone(),
+            profile: work,
+        })
+        .unwrap();
+    h.pump();
+    assert!(!h.app.command_enabled("reopenClosedWindow", None));
+    assert!(h.app.run_command("reopenClosedWindow", None).is_err());
+
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: first.clone(),
+            profile: ardia_state::ProfileId::default_profile(),
+        })
+        .unwrap();
+    h.pump();
+    assert!(h.app.command_enabled("reopenClosedWindow", None));
     h.app.run_command("reopenClosedWindow", None).unwrap();
     h.pump();
     assert_eq!(h.windows(WindowKind::Main).len(), 2);

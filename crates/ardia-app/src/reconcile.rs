@@ -472,18 +472,26 @@ impl AppCoordinator {
                 .collect();
             let mut cleared_settings = false;
             for profile in &stale {
-                bridge.profiles.forget(profile);
-                bridge.profile_keys.remove(profile);
-                bridge.profile_paths.remove(profile);
+                bridge.forget_native_profile(profile);
                 bridge.profile_failures.remove(profile);
                 bridge.profile_waits.remove(profile);
-                bridge.history_loaded.remove(profile);
                 cleared_settings |= bridge.settings_data.forget_profile(profile);
             }
             if !stale.is_empty() {
                 let keep_private =
                     |profile: &ProfileId| !stale.contains(&profile.incognito_original());
                 bridge.profiles.retain_private(keep_private);
+                let closed_loads: HashSet<_> = bridge
+                    .extension_loads
+                    .keys()
+                    .chain(bridge.extension_watched.iter())
+                    .chain(bridge.extension_lists.keys())
+                    .filter(|profile| profile.is_incognito() && !keep_private(profile))
+                    .cloned()
+                    .collect();
+                for profile in closed_loads {
+                    bridge.forget_extension_load(&profile);
+                }
                 bridge
                     .profile_keys
                     .retain(|profile, _| !profile.is_incognito() || keep_private(profile));
@@ -797,26 +805,17 @@ impl AppCoordinator {
                         .flatten()
                 })
             };
-            if let Some(id) = shared {
-                let mut bridge = self.bridge.lock();
-                bridge.profiles.insert(profile.clone(), id);
-                bridge.profile_keys.insert(profile.clone(), folder);
-                drop(bridge);
-                self.content_blocker_profile_loaded(profile, id);
-                self.note_profile_loaded(profile);
-                self.note_profile_reloaded(profile);
-                self.page_icons_profile_opened();
-                return Some(id);
-            }
             let wanted = chromium_profile_folder(&folder);
-            let startup = engine.default_profile().ok().filter(|id| {
-                engine.profile_info(*id).is_ok_and(|info| {
-                    std::path::Path::new(&info.path)
-                        .file_name()
-                        .is_some_and(|name| name == wanted.as_str())
+            let loaded = shared.or_else(|| {
+                engine.default_profile().ok().filter(|id| {
+                    engine.profile_info(*id).is_ok_and(|info| {
+                        std::path::Path::new(&info.path)
+                            .file_name()
+                            .is_some_and(|name| name == wanted.as_str())
+                    })
                 })
             });
-            if let Some(id) = startup {
+            if let Some(id) = loaded {
                 let mut bridge = self.bridge.lock();
                 bridge.profiles.insert(profile.clone(), id);
                 bridge.profile_keys.insert(profile.clone(), folder);
@@ -825,6 +824,8 @@ impl AppCoordinator {
                 self.note_profile_loaded(profile);
                 self.note_profile_reloaded(profile);
                 self.page_icons_profile_opened();
+                #[cfg(target_os = "macos")]
+                self.fetch_extensions(profile);
                 return Some(id);
             }
             self.note_profile_reopening(&folder);
@@ -920,6 +921,10 @@ impl AppCoordinator {
                     return;
                 }
                 self.content_blocker_profile_loaded(profile, id);
+                #[cfg(target_os = "macos")]
+                if !profile.is_incognito() {
+                    self.fetch_extensions(profile);
+                }
                 self.mark_dirty();
                 self.note_profile_loaded(profile);
                 self.note_profile_reloaded(profile);
@@ -1596,6 +1601,35 @@ mod little_frame_tests {
         assert_eq!(colors(), dark);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn menu_shared_profile_binding_starts_loading_extensions() {
+        let (app, engine) = coordinator_with_mock();
+        let default = app.store().snapshot().profile_order[0].clone();
+        let engine_profile = app.engine_profile(&default).expect("loaded default");
+        let work = app
+            .dispatch_action(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .unwrap();
+        app.dispatch_action(Action::ShareProfileData {
+            profile: work.clone(),
+            with: default,
+        })
+        .unwrap();
+        assert_eq!(app.engine_profile(&work), None);
+        let calls_before = engine.calls().len();
+        assert_eq!(app.resolve_profile(&work), Some(engine_profile));
+        assert!(engine.calls()[calls_before..].iter().any(|call| matches!(
+            call,
+            ardia_engine::mock::MockCall::Service { name, .. } if name == "ac_extensions_list"
+        )));
+    }
+
     #[test]
     fn shared_profile_shortcut_resumes_waiting_download_settings() {
         let (app, engine) = coordinator_with_mock();
@@ -1663,6 +1697,7 @@ mod little_frame_tests {
             let mut bridge = app.bridge.lock();
             bridge.next_profile_wait += 1;
             let id = bridge.next_profile_wait;
+            bridge.extension_watched.insert(private_work.clone());
             bridge.profile_waits.insert(private_work.clone(), id);
             id
         };
@@ -1677,6 +1712,8 @@ mod little_frame_tests {
                 break;
             }
         }
+
+        assert!(!app.bridge.lock().extension_watched.contains(&private_work));
 
         let newer_wait_id = {
             let mut bridge = app.bridge.lock();

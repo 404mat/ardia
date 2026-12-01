@@ -13,6 +13,16 @@ pub const RELEASE_EVERY_MS: Millis = 60_000;
 const SETTLE: Duration = Duration::from_secs(5);
 const PERSONAL: &str = "";
 
+impl crate::coordinator::Bridge {
+    pub(crate) fn forget_native_profile(&mut self, profile: &ProfileId) {
+        self.profiles.forget(profile);
+        self.profile_keys.remove(profile);
+        self.profile_paths.remove(profile);
+        self.history_loaded.remove(profile);
+        self.forget_extension_load(profile);
+    }
+}
+
 pub fn profile_unload_delay(settings: &Settings) -> Option<Millis> {
     if !settings.memory_saver {
         return None;
@@ -419,10 +429,7 @@ impl AppCoordinator {
         {
             let mut bridge = self.bridge.lock();
             for (profile, _) in &ids {
-                bridge.profiles.forget(profile);
-                bridge.profile_keys.remove(profile);
-                bridge.profile_paths.remove(profile);
-                bridge.history_loaded.remove(profile);
+                bridge.forget_native_profile(profile);
             }
             bridge.lifecycle.profiles.unloaded.insert(folder.to_owned());
         }
@@ -517,11 +524,7 @@ impl AppCoordinator {
                     log::debug!("{profile} stayed loaded: {problem}");
                     continue;
                 }
-                let mut bridge = self.bridge.lock();
-                bridge.profiles.forget(&profile);
-                bridge.profile_keys.remove(&profile);
-                bridge.profile_paths.remove(&profile);
-                bridge.history_loaded.remove(&profile);
+                self.bridge.lock().forget_native_profile(&profile);
             }
         }
     }
@@ -562,9 +565,11 @@ mod tests {
         let folder = app.store().snapshot().engine_profile(&work);
         let unload_at = |at: Millis| {
             assert!(app.resolve_profile(&work).is_some(), "work is loaded");
+            app.bridge.lock().extension_watched.insert(work.clone());
             app.check_idle_profiles(&app.store().snapshot(), at);
             app.check_idle_profiles(&app.store().snapshot(), at + delay);
             assert!(app.engine_profile(&work).is_none(), "work was unloaded");
+            assert!(!app.bridge.lock().extension_watched.contains(&work));
         };
         let taken = || ardia_telemetry::counts::take(consent.as_ref());
         let field = |counts: &serde_json::Map<String, serde_json::Value>, name: &str| {

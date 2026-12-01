@@ -4,6 +4,7 @@ use ardia_engine::{
     ArmedPanel, DefaultPolicy, EngineProfileId, EngineTabId, EngineWindowId, FileChooserAsk,
     FilePanelAsk, HostPolicy, KeyChord, NewBrowserKind, NewBrowserWindow,
 };
+use ardia_state::WindowId;
 use ardia_state::windows::WindowKind;
 
 use crate::coordinator::AppCoordinator;
@@ -395,19 +396,39 @@ impl AppCoordinator {
     pub fn command_enabled(&self, command: &str, arg: Option<&str>) -> bool {
         let state = self.store().snapshot();
         let window = self.command_window(&state);
-        let tab = window.as_ref().and_then(|w| state.active_tab(w.as_str()));
+        let marks = self.menu_marks(&state);
+        self.command_enabled_in(&state, window.as_ref(), &marks, command, arg)
+    }
+
+    pub(crate) fn command_enabled_in(
+        &self,
+        state: &ardia_state::BrowserState,
+        window: Option<&WindowId>,
+        marks: &crate::menu_marks::MenuMarks,
+        command: &str,
+        arg: Option<&str>,
+    ) -> bool {
+        let tab = window.and_then(|w| state.active_tab(w.as_str()));
         if command == "findInPage" && arg.is_none() && self.settings_is_key() {
             return true;
         }
+        if marks.is_disabled(command, arg) {
+            return false;
+        }
         match command {
             "noop" => false,
+            "addFolderToSidebar" | "restoreArcFolders" => window
+                .and_then(|id| state.window(id.as_str()))
+                .is_some_and(|window| window.kind.shows_sidebar()),
             "togglePin" if arg == Some("tile") => {
                 tab.is_some_and(|t| t.pin.as_ref().is_some_and(|pin| !pin.is_tile()))
             }
-            "reopenClosedTab" => state.newest_closed(window.as_ref()).is_some(),
-            "reopenClosedWindow" => !state.closed.windows.is_empty(),
+            "reopenClosedTab" => state.newest_closed(window).is_some(),
+            "reopenClosedWindow" => {
+                crate::menu_bridge::newest_closed_window_in(state, window).is_some()
+            }
             "clearRecentlyClosed" => {
-                !ardia_state::closed::recently_closed_to_clear(&state, window.as_ref()).is_empty()
+                !ardia_state::closed::recently_closed_to_clear(state, window).is_empty()
             }
             "closeTab" | "duplicateTab" | "togglePin" | "togglePinnedRow" | "reload"
             | "forceReload" | "stop" | "copyUrl" | "copyUrlAsMarkdown" | "share" | "toggleMute"

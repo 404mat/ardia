@@ -249,9 +249,6 @@ impl AppCoordinator {
             titles.push(("togglePageEngine", "Open Page in Chromium"));
         }
         if let Some(tab) = active.as_ref().and_then(|tab| state.tab(tab.as_str())) {
-            if tab.pin.is_some() {
-                titles.push(("togglePinnedRow", "Move out of Pinned"));
-            }
             let mute = ardia_state::mute::mute_state(state, tab);
             if mute.is_some() {
                 titles.push(("toggleMute", ardia_state::mute::mute_title(mute)));
