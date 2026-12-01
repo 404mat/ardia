@@ -113,14 +113,21 @@ pub fn note_webkit_shown_at(state: &BrowserState, tab: &TabId, url: &str, now: I
         .unwrap_or_default();
     with_shown(|shown_state| {
         if let Some(host) = &host {
-            let next_site = site_of_host(host);
+            let fresh_site = knows_host(host).then(|| site_of_host(host));
             if let Some(was) = shown_state.shown.get_mut(tab)
                 && was.profile == profile
-                && resolved_site(&was.host, &was.site) == next_site
             {
-                was.host = host.clone();
-                was.site = next_site;
-                return;
+                let prev_site = resolved_site(&was.host, &was.site);
+                let next_site = match &fresh_site {
+                    Some(site) => site.clone(),
+                    None if bare_domain(&was.host) == bare_domain(host) => prev_site.clone(),
+                    None => bare_domain(host),
+                };
+                if prev_site == next_site {
+                    was.host = host.clone();
+                    was.site = next_site;
+                    return;
+                }
             }
         }
         let was = shown_state.shown.remove(tab);
@@ -190,15 +197,54 @@ pub fn shown_now(state: &BrowserState, profile: &str, site: &str) -> bool {
     })
 }
 
-pub fn shown_sites_now(state: &BrowserState, profile: &str) -> Vec<String> {
+pub fn loading_and_live_sites(state: &BrowserState, profile: &str) -> Vec<String> {
     with_shown(|shown_state| {
+        let prefix = format!("{profile}|");
         let mut sites = HashSet::new();
         for (tab, shown) in &shown_state.shown {
             if shown.profile == profile && still_shown(state, tab, profile) {
-                sites.insert(resolved_site(&shown.host, &shown.site));
+                let site = resolved_site(&shown.host, &shown.site);
+                if shown_state.loading.contains_key(&format!("{prefix}{site}")) {
+                    sites.insert(site);
+                }
             }
         }
         sites.into_iter().collect()
+    })
+}
+
+pub fn reverse_blocked_sites(state: &BrowserState, profile: &str) -> Vec<String> {
+    reverse_blocked_sites_at(state, profile, Instant::now())
+}
+
+pub fn reverse_blocked_sites_at(state: &BrowserState, profile: &str, now: Instant) -> Vec<String> {
+    with_shown(|shown_state| {
+        let mut live = HashSet::new();
+        for (tab, shown) in &shown_state.shown {
+            if shown.profile == profile && still_shown(state, tab, profile) {
+                live.insert(resolved_site(&shown.host, &shown.site));
+            }
+        }
+        let prefix = format!("{profile}|");
+        let mut blocked = HashSet::new();
+        for (key, left) in &shown_state.left {
+            if now.saturating_duration_since(left.at) < LEFT_WEBKIT_GRACE
+                && key.starts_with(&prefix)
+            {
+                let site = resolved_site(&left.host, &left.site);
+                if !live.contains(&site) {
+                    blocked.insert(site);
+                }
+            }
+        }
+        for key in shown_state.loading.keys() {
+            if let Some(site) = key.strip_prefix(&prefix)
+                && live.contains(site)
+            {
+                blocked.insert(site.to_owned());
+            }
+        }
+        blocked.into_iter().collect()
     })
 }
 
@@ -295,14 +341,23 @@ fn cookie_reaches(cookie_domain: &str, site: &str) -> bool {
         || (cookie_domain.starts_with('.') && covered_by(site, &[bare]))
 }
 
+fn cookie_matches_site(domain: &str, site: &str) -> bool {
+    if knows_host(domain) {
+        site_of_host(domain) == site
+    } else {
+        cookie_reaches(domain, site)
+    }
+}
+
+pub fn cookie_matches_any_site(key: &str, fallback: &str, sites: &[String]) -> bool {
+    let domain = domain_of_key(key);
+    let target = if domain.is_empty() { fallback } else { domain };
+    sites.iter().any(|site| cookie_matches_site(target, site))
+}
+
 pub fn webkit_drops_count_for(sites: Vec<String>) -> impl Fn(&str) -> bool {
     move |key: &str| {
         let domain = domain_of_key(key);
-        if knows_host(domain) {
-            let site = site_of_host(domain);
-            sites.iter().any(|s| s == &site)
-        } else {
-            sites.iter().any(|site| cookie_reaches(domain, site))
-        }
+        sites.iter().any(|site| cookie_matches_site(domain, site))
     }
 }

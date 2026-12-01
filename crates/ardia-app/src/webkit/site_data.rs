@@ -655,6 +655,10 @@ pub fn is_rotating_session_cookie(name: &str) -> bool {
     )
 }
 
+fn authoritative_webkit_sites(before: Vec<String>, after: Vec<String>) -> Vec<String> {
+    before.into_iter().filter(|s| after.contains(s)).collect()
+}
+
 fn cookie_site_of(key: &str, fallback: &str) -> String {
     let resolved = site_of_host(domain_of_key(key));
     if resolved.is_empty() {
@@ -2088,6 +2092,18 @@ impl AppCoordinator {
         }
     }
 
+    async fn read_webkit_with_authority(
+        &self,
+        profile: &str,
+        domains: &[String],
+        origins: &[String],
+    ) -> (Option<WebKitRead>, Vec<String>) {
+        let before = shown::sites_in_webkit(&self.store().snapshot(), profile);
+        let read = self.read_webkit(profile, domains, origins).await;
+        let after = shown::sites_in_webkit(&self.store().snapshot(), profile);
+        (read, authoritative_webkit_sites(before, after))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn write_webkit(
         &self,
@@ -2416,17 +2432,18 @@ impl AppCoordinator {
             }
         }
         let seen = commit_count(profile);
-        let mut webkit_sites_at_read: Vec<String>;
-        let (mut chromium, mut webkit) = if from == PageEngine::Webkit {
-            webkit_sites_at_read = shown::sites_in_webkit(&self.store().snapshot(), profile);
-            let webkit = self.read_webkit(profile, &domains, &origins).await;
+        let (mut chromium, mut webkit, mut webkit_sites_at_read) = if from == PageEngine::Webkit {
+            let (webkit, authority) = self
+                .read_webkit_with_authority(profile, &domains, &origins)
+                .await;
             let chromium = self.read_chromium(profile, &domains, &origins).await;
-            (chromium, webkit)
+            (chromium, webkit, authority)
         } else {
             let chromium = self.read_chromium(profile, &domains, &origins).await;
-            webkit_sites_at_read = shown::sites_in_webkit(&self.store().snapshot(), profile);
-            let webkit = self.read_webkit(profile, &domains, &origins).await;
-            (chromium, webkit)
+            let (webkit, authority) = self
+                .read_webkit_with_authority(profile, &domains, &origins)
+                .await;
+            (chromium, webkit, authority)
         };
         let turn = enter_commit_lane(profile).await;
         let newly_authoritative = from == PageEngine::Webkit && {
@@ -2437,13 +2454,19 @@ impl AppCoordinator {
         };
         if committed_since(profile, seen, &domains, &origins) || newly_authoritative {
             if from == PageEngine::Webkit {
-                webkit_sites_at_read = shown::sites_in_webkit(&self.store().snapshot(), profile);
-                webkit = self.read_webkit(profile, &domains, &origins).await;
+                let (fresh_webkit, authority) = self
+                    .read_webkit_with_authority(profile, &domains, &origins)
+                    .await;
+                webkit = fresh_webkit;
+                webkit_sites_at_read = authority;
                 chromium = self.read_chromium(profile, &domains, &origins).await;
             } else {
                 chromium = self.read_chromium(profile, &domains, &origins).await;
-                webkit_sites_at_read = shown::sites_in_webkit(&self.store().snapshot(), profile);
-                webkit = self.read_webkit(profile, &domains, &origins).await;
+                let (fresh_webkit, authority) = self
+                    .read_webkit_with_authority(profile, &domains, &origins)
+                    .await;
+                webkit = fresh_webkit;
+                webkit_sites_at_read = authority;
             }
         }
         let Some(mut webkit) = webkit else {
@@ -2545,15 +2568,10 @@ impl AppCoordinator {
         let open_source = self.open_in_state(&state, profile, site, from);
         let open_dest = self.open_in_state(&state, profile, site, to);
         let wins = source_is_newer(Some(&entry), to, open_source, open_dest);
-        let webkit_sites_now = shown::sites_in_webkit(&state, profile);
-        let webkit_sites: Vec<String> = webkit_sites_at_read
-            .into_iter()
-            .filter(|s| webkit_sites_now.contains(s))
-            .collect();
-        let live_webkit_sites = shown::shown_sites_now(&state, profile);
-        let cookie_drops = shown::webkit_drops_count_for(webkit_sites.clone());
-        let cookie_live = shown::webkit_drops_count_for(live_webkit_sites);
+        let webkit_sites = webkit_sites_at_read;
+        let loading_live_sites = shown::loading_and_live_sites(&state, profile);
         let storage_drops = webkit_sites.iter().any(|s| s == site);
+        let cookie_drops = shown::webkit_drops_count_for(webkit_sites);
         let storage_live_while_loading =
             shown::is_loading_into_webkit(profile, site) && shown::shown_now(&state, profile, site);
         let site_entries: BTreeMap<String, SiteEntry> =
@@ -2586,9 +2604,8 @@ impl AppCoordinator {
             &cookie_base,
             cookie_fingerprint,
             |key, s, d| {
-                let cs = cookie_site_of(key, site);
                 let live_while_loading =
-                    shown::is_loading_into_webkit(profile, &cs) && cookie_live(key);
+                    shown::cookie_matches_any_site(key, site, &loading_live_sites);
                 cookie_conflict_wins(
                     from,
                     to,
@@ -2732,10 +2749,14 @@ impl AppCoordinator {
         cookie_base: &Base,
         cookies: &mut Merged<PageCookie>,
     ) {
+        let state = self.store().snapshot();
+        let blocked_sites = shown::reverse_blocked_sites(&state, profile);
+        if blocked_sites.is_empty() {
+            return;
+        }
         let mut blocked = Vec::new();
         cookies.put.retain(|(key, _)| {
-            let cs = cookie_site_of(key, site);
-            if self.reverse_carry_blocked(profile, &cs) {
+            if shown::cookie_matches_any_site(key, site, &blocked_sites) {
                 blocked.push(key.clone());
                 false
             } else {
@@ -2743,8 +2764,7 @@ impl AppCoordinator {
             }
         });
         cookies.drop.retain(|(key, _)| {
-            let cs = cookie_site_of(key, site);
-            if self.reverse_carry_blocked(profile, &cs) {
+            if shown::cookie_matches_any_site(key, site, &blocked_sites) {
                 blocked.push(key.clone());
                 false
             } else {
@@ -2845,8 +2865,9 @@ impl AppCoordinator {
             let cookie_profile = profile.to_owned();
             let cookie_fallback = site.to_owned();
             let cookie_allowed: CookieAllowed = std::rc::Rc::new(move |key: &str| {
-                let cs = cookie_site_of(key, &cookie_fallback);
-                !cookie_me.reverse_carry_blocked(&cookie_profile, &cs)
+                let state = cookie_me.store().snapshot();
+                let blocked_sites = shown::reverse_blocked_sites(&state, &cookie_profile);
+                !shown::cookie_matches_any_site(key, &cookie_fallback, &blocked_sites)
             });
             match self
                 .write_webkit(
@@ -5687,6 +5708,249 @@ mod tests {
             Some("before-drop")
         );
         shown::forget_webkit_shown_tab(&tab);
+    }
+
+    #[test]
+    fn webkit_grace_authority_survives_slow_chromium_read_but_rejects_post_grace_and_truncation() {
+        let (app, _mock, profile, _page) = carry_app("grace-authority-4979");
+        remember_domain("grace-4979.test", "grace-4979.test");
+        let state = app.store().snapshot();
+        let tab = state
+            .tabs
+            .values()
+            .find(|t| state.engine_profile(&t.profile_id) == profile && t.page.has_page())
+            .map(|t| t.id.clone())
+            .expect("tab");
+        app.dispatch_quietly(ardia_state::Action::SetEngine {
+            tab: tab.clone(),
+            engine: Some(PageEngine::Webkit),
+        });
+        let state = app.store().snapshot();
+        let t0 = Instant::now();
+        shown::note_webkit_shown_at(&state, &tab, "https://grace-4979.test/account", t0);
+        shown::forget_webkit_shown_tab_at(&tab, t0);
+
+        let before_in_grace =
+            shown::sites_in_webkit_at(&state, &profile, t0 + Duration::from_secs(4));
+        let after_in_grace =
+            shown::sites_in_webkit_at(&state, &profile, t0 + Duration::from_millis(4200));
+        let authority_in_grace = authoritative_webkit_sites(before_in_grace, after_in_grace);
+        assert!(authority_in_grace.contains(&"grace-4979.test".to_owned()));
+
+        let after_grace =
+            shown::sites_in_webkit_at(&state, &profile, t0 + Duration::from_millis(5500));
+        assert!(!after_grace.contains(&"grace-4979.test".to_owned()));
+
+        let crossing_grace = authoritative_webkit_sites(
+            shown::sites_in_webkit_at(&state, &profile, t0 + Duration::from_secs(4)),
+            after_grace,
+        );
+        assert!(!crossing_grace.contains(&"grace-4979.test".to_owned()));
+
+        let sid = PageCookie {
+            name: "sid".into(),
+            value: "v1".into(),
+            domain: ".grace-4979.test".into(),
+            path: "/".into(),
+            session: true,
+            ..PageCookie::default()
+        };
+        let key = cookie_key(&sid);
+        let base: Base = [(key, cookie_fingerprint(&sid))].into();
+        let drops_in_grace = shown::webkit_drops_count_for(authority_in_grace);
+        let merged = merge_into_with(
+            &BTreeMap::<String, PageCookie>::new(),
+            &cookie_map(std::slice::from_ref(&sid), 1.0),
+            &base,
+            cookie_fingerprint,
+            |_, _, _| true,
+            |_, _, _| true,
+            drops_in_grace,
+            |_| true,
+            |_| false,
+        );
+        assert_eq!(
+            merged.drop.len(),
+            1,
+            "a WebKit sign-out observed during leave grace stays authoritative after Chromium finishes past grace"
+        );
+
+        let truncated = merge_into_with(
+            &BTreeMap::<String, PageCookie>::new(),
+            &cookie_map(std::slice::from_ref(&sid), 1.0),
+            &base,
+            cookie_fingerprint,
+            |_, _, _| true,
+            |_, _, _| true,
+            |_| false,
+            |_| true,
+            |_| false,
+        );
+        assert!(
+            truncated.drop.is_empty(),
+            "truncation or post-grace reads still reject WebKit absences"
+        );
+    }
+
+    #[test]
+    fn blocked_hop_cookies_stay_filtered_after_domain_cache_eviction() {
+        let (app, _mock, profile, _page) = carry_app("hop-evict-4979");
+        remember_domain("app-evict-primary.test", "app-evict-primary.test");
+        remember_domain("accounts.hop-evict-4979.test", "hop-evict-4979.test");
+        let state = app.store().snapshot();
+        let tab = state
+            .tabs
+            .values()
+            .find(|t| state.engine_profile(&t.profile_id) == profile && t.page.has_page())
+            .map(|t| t.id.clone())
+            .expect("tab");
+        app.dispatch_quietly(ardia_state::Action::SetEngine {
+            tab: tab.clone(),
+            engine: Some(PageEngine::Webkit),
+        });
+        let state = app.store().snapshot();
+        let _loading = shown::begin_loading_into_webkit(&profile, "hop-evict-4979.test");
+        shown::note_webkit_shown(&state, &tab, "https://accounts.hop-evict-4979.test/login");
+        with_book(|book| {
+            book.domains.remove("accounts.hop-evict-4979.test");
+        });
+
+        let primary_cookie = PageCookie {
+            name: "app_sid".into(),
+            value: "new".into(),
+            domain: ".app-evict-primary.test".into(),
+            path: "/".into(),
+            session: true,
+            ..PageCookie::default()
+        };
+        let host_only_hop_put = PageCookie {
+            name: "hop_sid".into(),
+            value: "stale".into(),
+            domain: "accounts.hop-evict-4979.test".into(),
+            path: "/".into(),
+            session: true,
+            ..PageCookie::default()
+        };
+        let host_only_hop_drop = PageCookie {
+            name: "hop_old".into(),
+            value: "gone".into(),
+            domain: "accounts.hop-evict-4979.test".into(),
+            path: "/".into(),
+            session: true,
+            ..PageCookie::default()
+        };
+        let primary_key = cookie_key(&primary_cookie);
+        let hop_put_key = cookie_key(&host_only_hop_put);
+        let hop_drop_key = cookie_key(&host_only_hop_drop);
+
+        let loading_live = shown::loading_and_live_sites(&state, &profile);
+        assert!(shown::cookie_matches_any_site(
+            &hop_put_key,
+            "app-evict-primary.test",
+            &loading_live
+        ));
+        assert!(!shown::cookie_matches_any_site(
+            &primary_key,
+            "app-evict-primary.test",
+            &loading_live
+        ));
+
+        let base: Base = [
+            (hop_put_key.clone(), "before-put".into()),
+            (hop_drop_key.clone(), "before-drop".into()),
+        ]
+        .into();
+        let mut merged = Merged {
+            put: vec![
+                (primary_key.clone(), primary_cookie),
+                (hop_put_key.clone(), host_only_hop_put),
+            ],
+            restored: [hop_put_key.clone()].into(),
+            drop: vec![(hop_drop_key.clone(), host_only_hop_drop)],
+            base: [
+                (primary_key.clone(), "after-primary".into()),
+                (hop_put_key.clone(), "after-put".into()),
+            ]
+            .into(),
+            conflicts: 0,
+            held: 0,
+        };
+        app.filter_blocked_reverse_cookies(&profile, "app-evict-primary.test", &base, &mut merged);
+        assert_eq!(merged.put.len(), 1);
+        assert_eq!(merged.put[0].0, primary_key);
+        assert!(merged.drop.is_empty());
+        assert!(!merged.restored.contains(&hop_put_key));
+        assert_eq!(
+            merged.base.get(&hop_put_key).map(String::as_str),
+            Some("before-put")
+        );
+        assert_eq!(
+            merged.base.get(&hop_drop_key).map(String::as_str),
+            Some("before-drop")
+        );
+        shown::forget_webkit_shown_tab(&tab);
+    }
+
+    #[test]
+    fn same_host_commit_after_domain_cache_eviction_keeps_site_without_false_departure() {
+        let (app, _mock, profile, _page) = carry_app("same-host-evict-4979");
+        remember_domain("accounts.samehost-4979.test", "samehost-4979.test");
+        let state = app.store().snapshot();
+        let tab = state
+            .tabs
+            .values()
+            .find(|t| state.engine_profile(&t.profile_id) == profile && t.page.has_page())
+            .map(|t| t.id.clone())
+            .expect("tab");
+        app.dispatch_quietly(ardia_state::Action::SetEngine {
+            tab: tab.clone(),
+            engine: Some(PageEngine::Webkit),
+        });
+        let state = app.store().snapshot();
+        let t0 = Instant::now();
+        shown::note_webkit_shown_at(
+            &state,
+            &tab,
+            "https://accounts.samehost-4979.test/step1",
+            t0,
+        );
+        with_book(|book| {
+            book.domains.remove("accounts.samehost-4979.test");
+        });
+        shown::note_webkit_shown_at(
+            &state,
+            &tab,
+            "https://accounts.samehost-4979.test/step2",
+            t0 + Duration::from_secs(1),
+        );
+        assert!(
+            shown::shown_now(&state, &profile, "samehost-4979.test"),
+            "same-host commit after cache eviction must retain the stored site"
+        );
+        assert!(
+            !shown::recently_left_at(&profile, "samehost-4979.test", t0 + Duration::from_secs(1)),
+            "same-host commit after cache eviction must not record a false departure"
+        );
+
+        let drops = shown::webkit_drops_count_for(shown::sites_in_webkit_at(&state, &profile, t0));
+        remember_domain("samehost-4979.test", "samehost-4979.test");
+        assert!(
+            drops("sid\u{1}.samehost-4979.test\u{1}/"),
+            "sign-out on the tab still counts for .samehost-4979.test cookies"
+        );
+
+        remember_domain("other-4979.test", "other-4979.test");
+        shown::note_webkit_shown_at(
+            &state,
+            &tab,
+            "https://other-4979.test/home",
+            t0 + Duration::from_secs(2),
+        );
+        assert!(
+            shown::recently_left_at(&profile, "samehost-4979.test", t0 + Duration::from_secs(2)),
+            "leaving to a different site still records a real departure"
+        );
+        shown::forget_webkit_shown_tab_at(&tab, t0 + Duration::from_secs(10));
     }
 
     #[test]
