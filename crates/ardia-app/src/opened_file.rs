@@ -44,7 +44,8 @@ pub fn open(path: &Path, links: Links) -> Opened {
 }
 
 pub fn read_limited(file: File, limit: u64) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
+    let expected = file.metadata().map_or(0, |meta| meta.len()).min(limit);
+    let mut bytes = Vec::with_capacity(usize::try_from(expected).unwrap_or(0));
     file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .ok()?;

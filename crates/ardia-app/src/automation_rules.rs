@@ -15,7 +15,6 @@ use serde_json::Value;
 use crate::coordinator::AppCoordinator;
 
 const MAX_HOOKS_BYTES: u64 = 1 << 20;
-const MAX_APPROVALS_BYTES: u64 = 16 << 20;
 const OMNIBOX_PROVIDER_PREFIX: &str = "omniboxProvider:";
 const SNAPSHOT_FRESH_FOR: Duration = Duration::from_millis(500);
 
@@ -154,7 +153,15 @@ fn read_text(path: &Path, limit: u64) -> Result<String, String> {
             if meta.len() > limit {
                 return Err("tooLarge".into());
             }
-            let bytes = crate::opened_file::read_limited(file, limit).ok_or("tooLarge")?;
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(
+                &mut std::io::Read::take(file, limit.saturating_add(1)),
+                &mut bytes,
+            )
+            .map_err(|error| error.to_string())?;
+            if bytes.len() as u64 > limit {
+                return Err("tooLarge".into());
+            }
             String::from_utf8(bytes).map_err(|_| "notText".into())
         }
         crate::opened_file::Opened::Missing => Err("missing".into()),
@@ -163,7 +170,7 @@ fn read_text(path: &Path, limit: u64) -> Result<String, String> {
 }
 
 fn read_approvals(path: &Path) -> Approvals {
-    crate::opened_file::read_regular(path, MAX_APPROVALS_BYTES, crate::opened_file::Links::Follow)
+    crate::opened_file::read_regular(path, u64::MAX, crate::opened_file::Links::Follow)
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .map(|doc| Approvals::from_value(&doc))
         .unwrap_or_default()
