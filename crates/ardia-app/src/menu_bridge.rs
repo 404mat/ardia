@@ -213,12 +213,13 @@ impl AppCoordinator {
     pub fn diagnostics(&self) -> String {
         let state = self.store().snapshot();
         format!(
-            "Ardia {}\nengine: {:?}\nwindows: {}\ntabs: {}\nprofiles: {}",
+            "Ardia {}\nengine: {:?}\nwindows: {}\ntabs: {}\nprofiles: {}\n{}",
             crate::cli::APP_VERSION,
             self.backend(),
             state.windows.len(),
             state.tabs.len(),
-            state.profiles.len()
+            state.profiles.len(),
+            self.bridge.lock().media.webkit_faults.line()
         )
     }
 
@@ -301,7 +302,18 @@ impl AppCoordinator {
                 ran
             }
             "openSettings" => {
-                self.effect(ShellEffect::OpenUtility(UtilityWindowKind::Settings));
+                let profile = run_window
+                    .as_ref()
+                    .and_then(|w| state.window(w.as_str()))
+                    .map(|w| w.profile_id.clone());
+                match arg {
+                    Some(section) => {
+                        let destination =
+                            ardia_ui::settings::SettingsDestination::from_section(section, profile);
+                        self.effect(ShellEffect::OpenSettings(destination));
+                    }
+                    None => self.effect(ShellEffect::OpenUtility(UtilityWindowKind::Settings)),
+                }
                 ran
             }
             "importBrowserData" => {
@@ -366,6 +378,13 @@ impl AppCoordinator {
                 if untargeted && state.shown_peek(window.as_str()).is_some() {
                     ardia_telemetry::counts::count("close_tab_closed_peek");
                     return act(Action::ClosePeek { window });
+                }
+                if state
+                    .window(window.as_str())
+                    .is_some_and(|w| w.kind == WindowKind::LittleArdia)
+                {
+                    self.request_window_close(window);
+                    return ran;
                 }
                 let tab = need_tab()?;
                 let leaves_empty = crate::close_warnings::leaves_empty_window(&state, &tab);

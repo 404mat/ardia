@@ -335,6 +335,15 @@ impl State {
             .collect()
     }
 
+    fn can_retry_control(&self) -> bool {
+        !self.control_retried
+            && self
+                .listings
+                .keys()
+                .filter_map(|name| self.active(name))
+                .any(|manifest| manifest.permissions.control)
+    }
+
     fn ready_run(&self, name: &str) -> Option<u64> {
         let manifest = self.active(name)?;
         let entry = self.supervised.get(name)?;
@@ -3031,14 +3040,18 @@ impl PluginService {
                 return None;
             }
         };
-        if !self.send_to(name, run, &line) {
+        let admission = crate::request_ticket::admit_write();
+        if admission.is_err() || !self.send_to(name, run, &line) {
             let call = {
                 let mut state = self.state.lock();
                 state.dropped_unsent.remove(&id);
                 state.calls.remove(&id)
             };
             if let Some(call) = call {
-                (call.done)(Err(format!("Couldn't reach {name}.")));
+                (call.done)(Err(admission.err().map_or_else(
+                    || format!("Couldn't reach {name}."),
+                    |error| error.message,
+                )));
             }
             return None;
         }
@@ -4437,7 +4450,7 @@ mod socket_methods;
 mod themes;
 mod watch;
 
-pub use hooks::{is_decide_event, is_plugin_connection};
+pub use hooks::{PLUGIN_CONNECTIONS, is_decide_event, is_plugin_connection};
 pub use socket_methods::{PLUGIN_CALL_WAIT, Serving, SocketAnswer, is_socket_method};
 
 #[cfg(test)]

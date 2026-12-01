@@ -40,6 +40,8 @@ pub struct LaunchConfig {
     pub scratch: bool,
     pub engine: EngineChoice,
     pub background: bool,
+    pub allow_audio: bool,
+    pub allow_occlusion: bool,
     pub remote_debugging_port: Option<u16>,
     pub open_urls: Vec<String>,
     pub switches: Vec<String>,
@@ -295,6 +297,10 @@ pub fn parse(
         .as_deref()
         .is_some_and(|named| !same_folder(named, &installed));
     let data_dir = named.unwrap_or(installed);
+    let instance = env(ardia_engine::launch::INSTANCE_ENV);
+    let allow_audio = ardia_engine::launch::instance_flag(instance.as_deref(), "allowAudio");
+    let allow_occlusion =
+        ardia_engine::launch::instance_flag(instance.as_deref(), "allowOcclusion");
     CliOutcome::Run(Box::new(LaunchConfig {
         program,
         data_dir,
@@ -305,6 +311,8 @@ pub fn parse(
             EngineChoice::Auto
         },
         background,
+        allow_audio,
+        allow_occlusion,
         remote_debugging_port,
         open_urls,
         switches,
@@ -332,11 +340,18 @@ impl LaunchConfig {
     }
 
     pub fn launch_options_for(&self, test_input: bool) -> LaunchOptions {
+        self.launch_options_with(test_input, test_hooks_allowed(self.scratch))
+    }
+
+    fn launch_options_with(&self, test_input: bool, test_hooks: bool) -> LaunchOptions {
         let mut options = LaunchOptions::new(self.chromium_data_dir());
+        options.test_hooks = test_hooks;
         options.program = self.program.clone();
         options.scratch_data_dir = self.scratch;
         options.mock_keychain = self.scratch || !team_signed();
         options.background = self.background;
+        options.allow_audio = self.allow_audio;
+        options.allow_occlusion = self.allow_occlusion;
         options.remote_debugging_port = self.remote_debugging_port;
         options.extra_switches = self.switches.clone();
         options.page_full_screen_without_key_window = crate::adopt::TEST_BUILD
@@ -447,6 +462,34 @@ mod tests {
         let args = options.to_args();
         assert!(args.contains(&"--remote-debugging-port=9333".to_owned()));
         assert!(args.contains(&"--use-mock-keychain".to_owned()));
+        assert!(args.contains(&"--mute-audio".to_owned()));
+    }
+
+    #[test]
+    fn a_hidden_instance_keeps_sound_and_occlusion_when_its_instance_list_allows_them() {
+        let allowed = config(
+            &[],
+            &[
+                ("ARDIA_DATA_DIR", "/tmp/a"),
+                ("ARDIA_BACKGROUND", "1"),
+                (
+                    "ARDIA_INSTANCE",
+                    "downloadsDir=/tmp/d,allowAudio,allowOcclusion",
+                ),
+            ],
+        );
+        assert!(allowed.allow_audio && allowed.allow_occlusion);
+        let args = allowed.launch_options().to_args();
+        assert!(args.contains(&"--ardia-background".to_owned()));
+        assert!(!args.contains(&"--mute-audio".to_owned()));
+        assert!(!args.contains(&"--disable-backgrounding-occluded-windows".to_owned()));
+        let plain = config(
+            &[],
+            &[("ARDIA_DATA_DIR", "/tmp/a"), ("ARDIA_BACKGROUND", "1")],
+        );
+        let args = plain.launch_options().to_args();
+        assert!(args.contains(&"--mute-audio".to_owned()));
+        assert!(args.contains(&"--disable-backgrounding-occluded-windows".to_owned()));
     }
 
     #[test]
@@ -495,6 +538,27 @@ mod tests {
         let kept = captures(&visible.launch_options().to_args());
         assert!(kept.contains(&"--use-fake-ui-for-media-stream".to_owned()));
         assert!(kept.contains(&"--auto-accept-camera-and-microphone-capture".to_owned()));
+    }
+
+    #[test]
+    fn a_release_bundle_with_a_scratch_data_dir_never_keeps_auto_accept_switches() {
+        let argv = [
+            "--use-fake-ui-for-media-stream",
+            "--auto-accept-camera-and-microphone-capture",
+        ];
+        let visible = config(&argv, &[("HOME", "/Users/x"), ("ARDIA_DATA_DIR", "/tmp/a")]);
+        let release = test_hooks_allowed_for(true, false, Some(RELEASE_BUNDLE_ID));
+        assert!(!release);
+        let args = visible.launch_options_with(false, release).to_args();
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("fake-ui") || a.contains("auto-accept")),
+            "a signed release run on a scratch folder isn't a test build: {args:?}"
+        );
+        let test_build = test_hooks_allowed_for(true, false, Some("com.ardia.browser.test"));
+        let args = visible.launch_options_with(false, test_build).to_args();
+        assert!(args.contains(&"--use-fake-ui-for-media-stream".to_owned()));
     }
 
     #[test]

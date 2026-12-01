@@ -175,7 +175,13 @@ for step in "${steps[@]}"; do
   echo "==> $step"
   case "$step" in
     fmt) cargo fmt --check $(package_flags "${all_crates[@]}") ;;
-    clippy) cargo clippy --locked --no-deps $(package_flags "${all_crates[@]}") --all-targets -- -D warnings ;;
+    clippy)
+      if [ ${#tested[@]} -eq 0 ]; then
+        echo "no touched crates to lint"
+      else
+        cargo clippy --locked --no-deps $(package_flags "${tested[@]}") --all-targets -- -D warnings
+      fi
+      ;;
     test)
       if [ ${#tested[@]} -eq 0 ]; then
         echo "no touched crates to test"

@@ -295,7 +295,7 @@ hand. The one-time setup is in [releasing.md](releasing.md#linux-package).
   `apps/browser`, `plugins`, `packages`, `engine`, `scripts/linux`, `scripts/lib`, `scripts/agent/locked`,
   `infra/feedback/lib`, `patches`, the workspace manifests and lockfile, the Linux setup action and the workflow itself.
   Mac-only changes elsewhere skip it. It can still be started by hand, with `exact` to require this commit's engine.
-- **Gate.** Like `ios.yml`, `android.yml`, `windows.yml` and `mac.yml`, a `gate` job runs `vouch.gate` first for a
+- **Gate.** Like `ios.yml`, `android.yml`, `windows.yml` and `gpui.yml`, a `gate` job runs `vouch.gate` first for a
   pull request from a fork, and both jobs need it. An unvouched author's pull request waits until a maintainer comments
   `vouch` or adds `run-ci`; `linux.yml` is in `GATED_WORKFLOWS` (`.github/vouch/vouch.cjs`), so that re-runs its
   skipped run. Pushes, manual runs and pull requests from a branch of this repository skip the gate and build at once:
