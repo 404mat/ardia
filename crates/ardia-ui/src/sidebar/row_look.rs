@@ -175,7 +175,7 @@ pub fn close_radius() -> f32 {
 pub struct RowMarks {
     pub faded: bool,
     pub sleeping: bool,
-    pub struck: bool,
+    pub dim_title: bool,
 }
 
 impl RowMarks {
@@ -194,11 +194,11 @@ pub fn row_marks(state: &BrowserState, tab: &Tab) -> RowMarks {
     let unloaded = ardia_state::pin_share::is_page_unloaded(state, &tab.id);
     let faded = (state.settings.fade_unloaded_tabs && unloaded) || closed_top_app(state, tab);
     let sleeping = tab.page.is_asleep();
-    let struck = state.settings.strike_sleeping_tabs && (sleeping || unloaded);
+    let dim_title = state.settings.strike_sleeping_tabs && (sleeping || unloaded);
     RowMarks {
         faded,
         sleeping,
-        struck,
+        dim_title,
     }
 }
 
@@ -487,7 +487,10 @@ thread_local! {
 }
 
 pub fn marked_engine(c: &Chrome, tab: &Tab, size: f32) -> Option<ardia_state::model::PageEngine> {
-    if size < ENGINE_MARK_MIN_ICON || !c.host.offers_engine_choice() {
+    if size < ENGINE_MARK_MIN_ICON
+        || !c.host.offers_engine_choice()
+        || c.host.tab_capture(&tab.id).is_some()
+    {
         return None;
     }
     ENGINE_MARKS.with(|cell| {
@@ -606,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn strike_through_alone_strikes_an_unloaded_tab_and_fade_alone_only_fades_it() {
+    fn dim_title_alone_dims_an_unloaded_tab_and_fade_alone_only_fades_it() {
         use ardia_state::{ProfileId, TabId, WindowId};
         let mut tab = Tab::new(
             TabId::new("a"),
@@ -619,18 +622,18 @@ mod tests {
         let mut state = BrowserState::default();
         std::sync::Arc::make_mut(&mut state.tabs)
             .insert(tab.id.clone(), std::sync::Arc::new(tab.clone()));
-        let marks_with = |state: &mut BrowserState, fade: bool, strike: bool| {
+        let marks_with = |state: &mut BrowserState, fade: bool, dim: bool| {
             let settings = std::sync::Arc::make_mut(&mut state.settings);
             settings.fade_unloaded_tabs = fade;
-            settings.strike_sleeping_tabs = strike;
+            settings.strike_sleeping_tabs = dim;
             row_marks(state, &tab)
         };
-        let strike_only = marks_with(&mut state, false, true);
-        assert!(strike_only.struck && !strike_only.faded);
+        let dim_only = marks_with(&mut state, false, true);
+        assert!(dim_only.dim_title && !dim_only.faded);
         let fade_only = marks_with(&mut state, true, false);
-        assert!(fade_only.faded && !fade_only.struck);
+        assert!(fade_only.faded && !fade_only.dim_title);
         let both = marks_with(&mut state, true, true);
-        assert!(both.faded && both.struck);
+        assert!(both.faded && both.dim_title);
     }
 
     #[test]

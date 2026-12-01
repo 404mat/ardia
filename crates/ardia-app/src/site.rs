@@ -137,6 +137,7 @@ pub fn autofill_ask(prompt: &ardia_engine::AutofillPrompt) -> AutofillAsk {
 
 pub fn password_ask(prompt: &ardia_engine::PasswordPrompt) -> PasswordAsk {
     PasswordAsk {
+        generation: prompt.generation(),
         origin: prompt.origin.clone(),
         username: prompt.username.clone(),
         usernames: prompt.usernames.clone(),
@@ -244,14 +245,18 @@ pub fn parse_selection(json: &str) -> Option<PageSelection> {
 
 impl AppCoordinator {
     fn chooser_for(&self, tab: &TabId) -> Option<DeviceChooser> {
-        let held = self.bridge.lock().prompts.held();
-        held.into_iter().rev().find_map(|event| match event {
-            EngineEvent::DeviceChooser {
-                tab: Some(engine_tab),
-                chooser,
-            } if chooser.open && self.state_tab(engine_tab).as_ref() == Some(tab) => Some(chooser),
-            _ => None,
-        })
+        self.held_prompts()
+            .into_iter()
+            .rev()
+            .find_map(|event| match event {
+                EngineEvent::DeviceChooser {
+                    tab: Some(engine_tab),
+                    chooser,
+                } if chooser.open && self.state_tab(engine_tab).as_ref() == Some(tab) => {
+                    Some(chooser)
+                }
+                _ => None,
+            })
     }
 
     pub(crate) fn site_page_for(&self, tab: &TabId) -> Option<SitePage> {

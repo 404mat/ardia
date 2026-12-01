@@ -7,6 +7,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use ardia_app::control_peer::Policy;
+use ardia_app::control_scope::{ControlScope, Entered};
 use ardia_app::ipc::socket::ControlServer;
 use ardia_app::{AppCoordinator, CoordinatorConfig};
 use ardia_engine::{
@@ -28,10 +29,12 @@ struct Rig {
     writer: UnixStream,
     lines: Receiver<Option<Value>>,
     next_id: u64,
+    _scope: Entered,
 }
 
 impl Rig {
     fn new() -> Self {
+        let scope = ControlScope::isolated();
         let dir = tempfile::tempdir().expect("dir");
         let engine = Arc::new(MockBrowserEngine::started());
         let shared: Arc<dyn BrowserEngine> = engine.clone();
@@ -90,6 +93,7 @@ impl Rig {
             writer,
             lines,
             next_id: 0,
+            _scope: scope,
         };
         rig.result("hello", json!({ "protocol": 4 }));
         rig
@@ -981,6 +985,65 @@ fn files_arm_upload_answers_the_tabs_next_chooser_with_its_own_copies() {
     assert_eq!(row["state"], "answered");
     assert_eq!(row["chosen"], json!([text(&report)]));
     assert_eq!(row["answered"], 1);
+}
+
+#[test]
+fn a_webkit_upload_arm_answers_only_its_own_tabs_file_chooser() {
+    use ardia_app::webkit::file_panel::UploadAsk;
+    let mut rig = files_rig();
+    let (_scratch, real) = real_dir();
+    let report = real.join("report.pdf");
+    std::fs::write(&report, "pdf").expect("write");
+    let tab = rig.open("https://a.example/");
+    let arm = |rig: &mut Rig| {
+        rig.result(
+            "files.armUpload",
+            json!({ "tab": tab.as_str(), "paths": [text(&report)] }),
+        )
+    };
+    let first = arm(&mut rig);
+    let folder = rig.app.answer_armed_webkit_panel(
+        &tab,
+        UploadAsk {
+            multiple: false,
+            directories: true,
+        },
+    );
+    assert_eq!(
+        folder,
+        ArmedPanel::NotArmed,
+        "a folder chooser is never answered, so the person's own panel shows"
+    );
+    assert_eq!(
+        rig.arm_row(&first)["state"],
+        "armed",
+        "and the arm waits on"
+    );
+    let other = rig.open("https://b.example/");
+    assert_eq!(
+        rig.app.answer_armed_webkit_panel(
+            &other,
+            UploadAsk {
+                multiple: false,
+                directories: false,
+            },
+        ),
+        ArmedPanel::NotArmed,
+        "another tab in the same window never takes an arm staged for this one"
+    );
+    assert_eq!(rig.arm_row(&first)["state"], "armed");
+    let ArmedPanel::Chose(picked) = rig.app.answer_armed_webkit_panel(
+        &tab,
+        UploadAsk {
+            multiple: false,
+            directories: false,
+        },
+    ) else {
+        panic!("a WebKit file chooser in the tab takes the arm");
+    };
+    assert_eq!(picked.len(), 1);
+    assert!(picked[0].ends_with("/0/report.pdf"));
+    assert_eq!(rig.arm_row(&first)["state"], "answered");
 }
 
 #[test]
