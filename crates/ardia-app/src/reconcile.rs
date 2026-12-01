@@ -135,6 +135,8 @@ impl AppCoordinator {
                 }
             );
         }
+        let search = state.default_search_engine();
+        crate::webkit::context_menu::set_search_engine(&search.id, &search.name);
         self.reconcile_webkit(&self.store().snapshot());
         let state = self.store().snapshot();
         self.bridge.lock().lifecycle.begin_pass();
@@ -1199,6 +1201,7 @@ impl AppCoordinator {
 
 impl AppCoordinator {
     pub(crate) fn forget_closed_window(&self, window: &WindowId) {
+        crate::little_handoff::closed(window);
         self.close_popup(window);
         self.shut_side_panel(window);
         let mut bridge = self.bridge.lock();

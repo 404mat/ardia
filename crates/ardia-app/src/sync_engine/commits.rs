@@ -62,7 +62,26 @@ pub struct Step {
     pub effects: Vec<Effect>,
     pub clock: Option<String>,
     pub keep_doc_out: bool,
-    pub doc_alone: Option<SyncDoc>,
+    pub doc_edit: Option<DocEdit>,
+}
+
+pub type DocOp = Arc<dyn Fn(&mut SyncDoc) -> bool + Send + Sync>;
+
+pub struct DocEdit(pub DocOp);
+
+impl DocEdit {
+    pub fn onto(&self, doc: &SyncDoc) -> Option<SyncDoc> {
+        let mut edited = doc.clone();
+        (self.0)(&mut edited).then_some(edited)
+    }
+
+    fn apply_live(&self, doc: &mut SyncDoc) {
+        let _ = (self.0)(doc);
+    }
+}
+
+fn no_longer_applies() -> CommitError {
+    CommitError::Invalid("the sync setting no longer applies to what's saved".into())
 }
 
 pub struct Writer {
@@ -155,33 +174,103 @@ impl Writer {
         self.deferred = None;
     }
 
-    fn save_deferred(&mut self, doc: &Mutex<SyncDoc>) -> Result<HeadId, CommitError> {
-        let meta = doc.lock().clone();
+    fn save_deferred(
+        &mut self,
+        doc: &Mutex<SyncDoc>,
+        edit: Option<&DocEdit>,
+    ) -> Result<HeadId, CommitError> {
         let Some(handle) = self.store.clone() else {
             return Ok(self.at);
         };
         let Some(deferred) = self.deferred.as_mut() else {
             return Ok(self.at);
         };
-        if lasting(&meta) == lasting(&deferred.written) {
-            return Ok(self.at);
-        }
+        let Some(edit) = edit else {
+            let meta = doc.lock().clone();
+            if lasting(&meta) == lasting(&deferred.written) {
+                return Ok(self.at);
+            }
+            return self.write_deferred(&handle, meta);
+        };
         let held = handle.lock();
-        if !super::store::migrate::deferred(deferred.fs.as_ref(), &deferred.data_dir) {
-            drop(held);
-            self.deferred = None;
-            return Err(self.failed(CommitError::Stale));
+        match super::store::migrate::still_deferred(deferred.fs.as_ref(), &deferred.data_dir) {
+            Ok(true) => {}
+            Ok(false) => {
+                drop(held);
+                self.deferred = None;
+                return Err(self.failed(CommitError::Stale));
+            }
+            Err(problem) => {
+                drop(held);
+                return Err(self.failed(CommitError::Io(format!(
+                    "sync.json couldn't be checked: {problem}"
+                ))));
+            }
+        }
+        let saved_doc =
+            super::store::migrate::editable_legacy_doc(deferred.fs.as_ref(), &deferred.data_dir)
+                .map_err(CommitError::Io)?;
+        let Some(meta) = edit.onto(&saved_doc) else {
+            return Err(no_longer_applies());
+        };
+        let outcome = if lasting(&meta) == lasting(&saved_doc) {
+            deferred.written = saved_doc;
+            Ok(())
+        } else {
+            let dir = ardia_state::DataDir::new(&deferred.data_dir);
+            match ardia_state::persistence::documents::save_sync(&dir, &meta) {
+                Ok(true) => {
+                    deferred.written = meta;
+                    Ok(())
+                }
+                Ok(false) => Err(CommitError::Io("sync.json wasn't written".into())),
+                Err(problem) => Err(CommitError::Io(problem.to_string())),
+            }
+        };
+        if outcome.is_ok() {
+            edit.apply_live(&mut doc.lock());
+        }
+        drop(held);
+        outcome
+            .map(|()| self.at)
+            .map_err(|problem| self.failed(problem))
+    }
+
+    fn write_deferred(
+        &mut self,
+        handle: &StoreHandle,
+        meta: SyncDoc,
+    ) -> Result<HeadId, CommitError> {
+        let Some(deferred) = self.deferred.as_mut() else {
+            return Ok(self.at);
+        };
+        let held = handle.lock();
+        match super::store::migrate::still_deferred(deferred.fs.as_ref(), &deferred.data_dir) {
+            Ok(true) => {}
+            Ok(false) => {
+                drop(held);
+                self.deferred = None;
+                return Err(self.failed(CommitError::Stale));
+            }
+            Err(problem) => {
+                drop(held);
+                return Err(self.failed(CommitError::Io(format!(
+                    "sync.json couldn't be checked: {problem}"
+                ))));
+            }
         }
         let dir = ardia_state::DataDir::new(&deferred.data_dir);
         let saved = ardia_state::persistence::documents::save_sync(&dir, &meta);
-        drop(held);
-        match saved {
-            Ok(_) => {
+        let outcome = match saved {
+            Ok(true) => {
                 deferred.written = meta;
                 Ok(self.at)
             }
-            Err(problem) => Err(self.failed(CommitError::Io(problem.to_string()))),
-        }
+            Ok(false) => Err(CommitError::Io("sync.json wasn't written".into())),
+            Err(problem) => Err(CommitError::Io(problem.to_string())),
+        };
+        drop(held);
+        outcome.map_err(|problem| self.failed(problem))
     }
 
     pub fn based_on(&self) -> &Based {
@@ -288,6 +377,7 @@ impl Writer {
                 .unwrap_or_else(|| "sync's state isn't open".into());
             return Err(self.failed(CommitError::Io(problem)));
         };
+        let doc_edit = step.doc_edit;
         if self.deferred.is_some() {
             let entries = step.outgoing.is_some()
                 || !step.applying.is_empty()
@@ -295,7 +385,7 @@ impl Writer {
             if entries {
                 return Err(self.failed(CommitError::Locked));
             }
-            return self.save_deferred(doc);
+            return self.save_deferred(doc, doc_edit.as_ref());
         }
         let mut store = handle.lock();
         if let Some(live_name) = live.name()
@@ -307,9 +397,15 @@ impl Writer {
             drop(store);
             return Err(self.failed(CommitError::Stale));
         }
-        let doc_only = step.doc_alone.is_some();
-        let meta = match step.doc_alone {
-            Some(alone) => alone,
+        let doc_only = doc_edit.is_some();
+        let meta = match &doc_edit {
+            Some(edit) => match edit.onto(&store.head().doc) {
+                Some(meta) => meta,
+                None => {
+                    drop(store);
+                    return Err(no_longer_applies());
+                }
+            },
             None => doc.lock().clone(),
         };
         #[cfg(test)]
@@ -473,6 +569,9 @@ impl Writer {
                 let head = store.head();
                 self.based_on = Based::of(head);
                 let mut working = doc.lock();
+                if let Some(edit) = &doc_edit {
+                    edit.apply_live(&mut working);
+                }
                 super::session_marks::rebase_recorded(&mut working, |name| {
                     let in_working =
                         scopes.contains_key(name) || live_name.as_deref() == Some(name);
@@ -544,6 +643,11 @@ impl Writer {
         }
         match store.compact(self.at) {
             Ok(id) => self.at = id,
+            Err(CommitError::Unsynced(problem)) => {
+                self.at = store.head().id;
+                self.based_on = Based::of(store.head());
+                log::warn!("[sync] sync's compacted state isn't confirmed on disk yet: {problem}");
+            }
             Err(problem) => log::warn!("[sync] couldn't compact sync's state: {problem}"),
         }
     }

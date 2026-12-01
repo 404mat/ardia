@@ -245,6 +245,7 @@ pub struct Staged {
     pub video_tour: bool,
     pub ntp_extras: Option<ardia_state::ntp_extras::NtpExtras>,
     pub new_tab_notice: Option<crate::window::page_overlays::NewTabNotice>,
+    pub navigation: HashMap<TabId, Vec<crate::window::page_overlays::NavigationStep>>,
     pub program_control: Option<crate::window::page_overlays::ProgramControl>,
     pub open_at_login: Option<crate::host::LoginItemState>,
     pub app_icons: Vec<crate::host::AppIconChoice>,
@@ -278,6 +279,8 @@ struct Recorded {
     content_blocker: Option<crate::site::model::ContentBlockerView>,
     views: HashMap<TabId, (usize, usize)>,
     page_focus_refused: std::collections::HashSet<TabId>,
+    page_frames: HashMap<TabId, ardia_engine::PageFrame>,
+    page_overlays: HashMap<TabId, crate::window::page_overlays::PageOverlay>,
     icon_themes: HashMap<TabId, IconTheme>,
     find_matches: u32,
     extensions: Vec<ExtensionItem>,
@@ -625,6 +628,18 @@ impl MockUiHost {
         self.recorded.lock().views.insert(tab, (page, devtools));
     }
 
+    pub fn set_page_frame(&self, tab: TabId, frame: Option<ardia_engine::PageFrame>) {
+        let mut recorded = self.recorded.lock();
+        match frame {
+            Some(frame) => recorded.page_frames.insert(tab, frame),
+            None => recorded.page_frames.remove(&tab),
+        };
+    }
+
+    pub fn set_page_overlay(&self, tab: TabId, overlay: crate::window::page_overlays::PageOverlay) {
+        self.recorded.lock().page_overlays.insert(tab, overlay);
+    }
+
     pub fn refuse_page_focus(&self, tab: TabId) {
         self.recorded.lock().page_focus_refused.insert(tab);
     }
@@ -839,6 +854,17 @@ impl UiHost for MockUiHost {
         self.staged().new_tab_notice
     }
 
+    fn navigation_steps(
+        &self,
+        tab_id: &TabId,
+    ) -> Vec<crate::window::page_overlays::NavigationStep> {
+        self.staged()
+            .navigation
+            .get(tab_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     fn program_control(&self) -> crate::window::page_overlays::ProgramControl {
         self.staged().program_control.unwrap_or_default()
     }
@@ -1033,7 +1059,19 @@ impl UiHost for MockUiHost {
     }
 
     fn share_bar(&self, tab_id: &TabId) -> Option<(TabId, crate::media::share::TabShare)> {
-        self.shares.lock().get(tab_id).cloned()
+        self.shares
+            .lock()
+            .get(tab_id)
+            .filter(|(_, share)| !share.dismissed.contains(tab_id))
+            .cloned()
+    }
+
+    fn tab_capture(&self, tab_id: &TabId) -> Option<crate::host_data::CaptureBadge> {
+        self.shares
+            .lock()
+            .iter()
+            .any(|(shared, (capturer, _))| shared == tab_id || capturer == tab_id)
+            .then_some(crate::host_data::CaptureBadge::Screen)
     }
 
     fn unlock_import(
@@ -1054,7 +1092,9 @@ impl UiHost for MockUiHost {
     }
 
     fn dismiss_share_bar(&self, _capturer: TabId, tab_id: TabId) {
-        self.shares.lock().remove(&tab_id);
+        if let Some((_, share)) = self.shares.lock().get_mut(&tab_id) {
+            share.dismissed.insert(tab_id.clone());
+        }
     }
 
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {
@@ -1350,6 +1390,19 @@ impl UiHost for MockUiHost {
             .suggestion_asks
             .push(SuggestionAsk { url, answer });
         reply
+    }
+
+    fn page_overlay(&self, tab_id: &TabId) -> crate::window::page_overlays::PageOverlay {
+        self.recorded
+            .lock()
+            .page_overlays
+            .get(tab_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn page_frame(&self, tab_id: &TabId) -> Option<ardia_engine::PageFrame> {
+        self.recorded.lock().page_frames.get(tab_id).copied()
     }
 
     fn page_draw_state(
