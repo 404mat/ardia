@@ -655,8 +655,10 @@ fn strip_still() -> bool {
 }
 
 fn tab_chip_tucked(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> AnyElement {
-    let p = *c.p;
     let active = c.is_active(&tab.id);
+    let surface = c.surface();
+    let c = if active { &surface } else { c };
+    let p = *c.p;
     let compact = !active && tuck.is_none() && width < TITLE_MIN_CHIP;
     let closable = active || tuck.is_some() || width >= CLOSE_MIN_CHIP;
     let band = if active && !floating() {
@@ -667,7 +669,7 @@ fn tab_chip_tucked(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> An
     let site_ink = band.map(|_| crate::content::toolbar::ink_for(c, Some(tab)));
     let ink = match site_ink {
         Some(site) => site.text,
-        None if active => p.text_selected,
+        None if active => p.tab_selected_text,
         None => p.text_tab,
     };
     let closing = closable
@@ -702,37 +704,40 @@ fn tab_chip_tucked(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> An
                 FAVICON,
                 render_favicon(&c.favicon(tab), FAVICON, c.p),
             ))
-            .when(compact && sound, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .right(px(-AUDIO_BADGE / 2.0 + 2.0))
-                        .bottom(px(-AUDIO_BADGE / 2.0 + 2.0))
-                        .size(px(AUDIO_BADGE))
-                        .rounded_full()
-                        .bg(hsla(c.look.theme.window_tint[0]))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            crate::primitives::icons::symbol_icon(
-                                if mute.is_some() {
-                                    "speaker.slash.fill"
-                                } else {
-                                    "speaker.wave.2.fill"
-                                },
-                                if mute.is_some() {
-                                    Icon::SpeakerSlash
-                                } else {
-                                    Icon::Speaker
-                                },
-                                7.,
-                                p.text_tab,
-                            )
-                            .fit_within(AUDIO_BADGE - 2.0, AUDIO_BADGE - 2.0),
-                        ),
-                )
-            }),
+            .when(
+                compact && sound && c.host.tab_capture(&tab.id).is_none(),
+                |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .right(px(-AUDIO_BADGE / 2.0 + 2.0))
+                            .bottom(px(-AUDIO_BADGE / 2.0 + 2.0))
+                            .size(px(AUDIO_BADGE))
+                            .rounded_full()
+                            .bg(hsla(c.look.theme.window_tint[0]))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                crate::primitives::icons::symbol_icon(
+                                    if mute.is_some() {
+                                        "speaker.slash.fill"
+                                    } else {
+                                        "speaker.wave.2.fill"
+                                    },
+                                    if mute.is_some() {
+                                        Icon::SpeakerSlash
+                                    } else {
+                                        Icon::Speaker
+                                    },
+                                    7.,
+                                    p.text_tab,
+                                )
+                                .fit_within(AUDIO_BADGE - 2.0, AUDIO_BADGE - 2.0),
+                            ),
+                    )
+                },
+            ),
     )
     .when(!compact && sound, |this| {
         let muted = mute.is_some();
@@ -866,9 +871,11 @@ fn tab_chip_tucked(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> An
 }
 
 fn split_chip(c: &Chrome, tabs: &[TabId], width: f32) -> AnyElement {
-    let p = *c.p;
     let focused = tabs.iter().find(|t| c.is_active(t)).cloned();
     let active = focused.is_some();
+    let surface = c.surface();
+    let c = if active { &surface } else { c };
+    let p = *c.p;
     let first = tabs.first().cloned().unwrap_or_else(|| TabId::new(""));
     let band_tab = focused.as_ref().unwrap_or(&first);
     let shown = c.state.tab(band_tab.as_str());
@@ -893,7 +900,7 @@ fn split_chip(c: &Chrome, tabs: &[TabId], width: f32) -> AnyElement {
             let color = match site {
                 Some(s) if is_focused => s.text,
                 Some(s) => s.secondary,
-                None if is_focused => p.text_selected,
+                None if is_focused => p.tab_selected_text,
                 None => p.text_tab,
             };
             let part = div()
@@ -936,6 +943,10 @@ fn split_chip(c: &Chrome, tabs: &[TabId], width: f32) -> AnyElement {
                         .flex_1()
                         .min_w_0()
                         .ml(px(CHIP_LABEL_GAP))
+                        .debug_selector({
+                            let id = id.clone();
+                            move || format!("strip-split-title:{id}")
+                        })
                         .child(fade_label(tab_title(tab), color, 12.)),
                 );
             Some(press_handlers(c, tab, part).into_any_element())
@@ -2240,7 +2251,10 @@ fn strip_body(c: &Chrome, frame: StripFrame) -> AnyElement {
         .size_full()
         .relative()
         .child(body)
-        .children(crate::sidebar::strip_hover::overlay(c, strip_bottom))
+        .children(crate::sidebar::strip_hover::overlay(
+            &c.surface(),
+            strip_bottom,
+        ))
         .into_any_element()
 }
 

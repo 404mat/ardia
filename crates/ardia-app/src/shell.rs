@@ -599,8 +599,16 @@ impl Shell {
         };
         self.coordinator
             .register_gpui_window(window.clone(), handle);
+        let opening = (kind == WindowKind::LittleArdia).then(|| {
+            let opening = crate::little_handoff::take_opening(&window);
+            if !opening.from_link || opening.return_to.is_some() {
+                crate::little_handoff::opened(&window, opening.return_to.as_ref());
+            }
+            opening
+        });
         if host.is_some() {
-            self.present(&window, handle, cx);
+            let from_link = opening.is_some_and(|o| o.from_link || o.summoned);
+            self.present(&window, handle, from_link, cx);
         }
         self.presented_browser = true;
         self.opened_browser = true;
@@ -609,11 +617,20 @@ impl Shell {
         }
     }
 
-    fn present(&mut self, window: &WindowId, handle: AnyWindowHandle, cx: &mut App) {
+    fn present(
+        &mut self,
+        window: &WindowId,
+        handle: AnyWindowHandle,
+        opened_from_link: bool,
+        cx: &mut App,
+    ) {
         if self.coordinator.present_window(window) != Presentation::Activate {
             return;
         }
         let _ = handle.update(cx, |_, window, _| window.activate_window());
+        if opened_from_link {
+            crate::link_activation::opened_from_link(&self.coordinator, window);
+        }
     }
 
     fn open_utility(&mut self, kind: UtilityWindowKind, cx: &mut App) {
@@ -862,6 +879,8 @@ pub fn install(
     crate::profiling::observe_keys(cx);
     crate::system_contrast::install(cx, &coordinator);
     crate::screen_lock::install(&coordinator);
+    crate::link_activation::install(&coordinator);
+    crate::little_handoff::install(&coordinator);
     crate::updater::start_for(&coordinator);
     crate::menu_tracking::install(&coordinator);
     {
@@ -882,6 +901,7 @@ pub fn install(
             let coordinator = coordinator.clone();
             async move {
                 coordinator.begin_shutdown();
+                crate::webkit::page::close_main_pump();
                 if !coordinator.flush() {
                     log::warn!("the session didn't finish saving before quitting");
                 }
@@ -1096,6 +1116,7 @@ impl AppCoordinator {
     }
 
     pub fn reopen(&self, cx: &mut gpui::App) {
+        crate::link_activation::reopened();
         let browser_shown = self.browser_window_shown(cx);
         self.dock_clicked(browser_shown, floating_window_shown);
     }
@@ -1445,7 +1466,7 @@ mod tests {
         );
         let mut shell = super::Shell::new(app, super::ShellMode::Standalone);
         let handle: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
-        cx.update(|cx| shell.present(&focused, handle, cx));
+        cx.update(|cx| shell.present(&focused, handle, false, cx));
         cx.run_until_parked();
         assert_eq!(
             cx.app_activations(),

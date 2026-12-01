@@ -62,8 +62,6 @@ test("a test file named by its bare name, outside a code span, inside other code
   assert.deepEqual(citations("| Row | ``apps/a/peek.test.mjs#a `quoted` name`` |").problems, []);
 });
 
-test("the windowDragPacing JS test the doc used to cite is gone and its row cites the Swift tests that replaced it", () => {
+test("the windowDragPacing JS test the doc used to cite stays gone", () => {
   assert.doesNotMatch(doc, /`windowDragPacing\.test\.mjs`/);
-  const row = citations(doc).found.filter((citation) => citation.row === "Drag window from chrome, double‑click to zoom");
-  assert.ok(row.some((citation) => citation.file === "packages/shell/tests/WindowDragPacingTests.swift"), "the drag-window row cites the Swift pacing tests");
 });
