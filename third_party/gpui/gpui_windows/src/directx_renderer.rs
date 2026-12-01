@@ -137,15 +137,18 @@ struct Backdrop {
 impl Backdrop {
     fn tiles_showing(&self, regions: &[BackdropRegion]) -> Vec<usize> {
         let mut used = vec![false; self.tiles.len()];
-        regions
+        let mut order: Vec<_> = regions
             .iter()
+            .rev()
             .filter_map(|region| {
                 let index = (0..self.tiles.len())
                     .find(|index| !used[*index] && self.tiles[*index].shows(region))?;
                 used[index] = true;
                 Some(index)
             })
-            .collect()
+            .collect();
+        order.reverse();
+        order
     }
 }
 
@@ -154,9 +157,26 @@ struct BackdropTile {
     swap_chain: IDXGISwapChain1,
     color: Option<Rgba>,
     shown_at: Option<Bounds<ScaledPixels>>,
+    attached: bool,
 }
 
 impl BackdropTile {
+    fn attach(
+        &mut self,
+        root: &IDCompositionVisual,
+        below: Option<&IDCompositionVisual>,
+    ) -> Result<()> {
+        unsafe { root.AddVisual(&self.visual, true, below) }?;
+        self.attached = true;
+        Ok(())
+    }
+
+    fn detach(&mut self, root: &IDCompositionVisual) -> Result<()> {
+        unsafe { root.RemoveVisual(&self.visual) }?;
+        self.attached = false;
+        Ok(())
+    }
+
     fn shows(&self, region: &BackdropRegion) -> bool {
         self.shown_at == Some(region.bounds) && self.color == Some(region.color)
     }
@@ -1240,7 +1260,11 @@ impl DirectComposition {
         }
         let backdrop = self.backdrop.as_mut().context("backdrop missing")?;
         for region in regions {
-            if backdrop.tiles.iter().any(|tile| tile.shows(region)) {
+            if let Some(tile) = backdrop.tiles.iter_mut().find(|tile| tile.shows(region)) {
+                if !tile.attached {
+                    tile.attach(&backdrop.root, None)?;
+                    backdrop.uncommitted = true;
+                }
                 continue;
             }
             let index = match backdrop
@@ -1266,6 +1290,7 @@ impl DirectComposition {
                         swap_chain,
                         color: None,
                         shown_at: None,
+                        attached: true,
                     });
                     backdrop.tiles.len() - 1
                 }
@@ -1278,6 +1303,9 @@ impl DirectComposition {
             place_backdrop_tile(&tile.visual, Some(region.bounds))?;
             tile.shown_at = Some(region.bounds);
             backdrop.uncommitted = true;
+            if !tile.attached {
+                tile.attach(&backdrop.root, None)?;
+            }
         }
         self.commit_backdrop()
     }
@@ -1307,7 +1335,10 @@ impl DirectComposition {
             }
             spare += 1;
             if spare > SPARE_BACKDROP_TILES {
-                unsafe { backdrop.root.RemoveVisual(&backdrop.tiles[index].visual) }?;
+                let tile = &mut backdrop.tiles[index];
+                if tile.attached {
+                    tile.detach(&backdrop.root)?;
+                }
                 backdrop.tiles.remove(index);
                 backdrop.stacked.clear();
                 backdrop.uncommitted = true;
@@ -1315,17 +1346,19 @@ impl DirectComposition {
         }
         let order = backdrop.tiles_showing(regions);
         if order != backdrop.stacked {
-            let mut below: Option<&IDCompositionVisual> = None;
+            backdrop.stacked.clear();
+            let mut below: Option<IDCompositionVisual> = None;
             for index in &order {
-                let visual = &backdrop.tiles[*index].visual;
-                unsafe {
-                    backdrop.root.RemoveVisual(visual)?;
-                    backdrop.root.AddVisual(visual, true, below)?;
+                let tile = &mut backdrop.tiles[*index];
+                if tile.attached {
+                    tile.detach(&backdrop.root)?;
+                    backdrop.uncommitted = true;
                 }
-                below = Some(visual);
+                tile.attach(&backdrop.root, below.as_ref())?;
+                backdrop.uncommitted = true;
+                below = Some(tile.visual.clone());
             }
             backdrop.stacked = order;
-            backdrop.uncommitted = true;
         }
         self.commit_backdrop()
     }
