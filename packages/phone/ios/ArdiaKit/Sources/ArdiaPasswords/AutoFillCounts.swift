@@ -39,8 +39,8 @@ public struct AutoFillCounts: Sendable {
     return window
   }
 
-  public func add(_ field: Field) {
-    guard let window = window() else { return }
+  public func add(_ field: Field, window: Int?) {
+    guard let window, window > 0 else { return }
     let manager = FileManager.default
     let prefix = "\(field.rawValue).\(window)."
     let existing = (try? manager.contentsOfDirectory(atPath: directory.path)) ?? []

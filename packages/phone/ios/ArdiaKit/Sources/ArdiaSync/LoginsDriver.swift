@@ -4,7 +4,7 @@ import Observation
 
 @MainActor
 public final class LoginsDriver {
-  public typealias Provider = @MainActor () async -> Bool?
+  public typealias Provider = @MainActor () async -> ProviderState
 
   public let service: SyncService
   public let mirror: LoginMirror
@@ -15,8 +15,8 @@ public final class LoginsDriver {
   private var waiters: [CheckedContinuation<Void, Never>] = []
   private var generation = 0
   public var canRun: () -> Bool = { true }
-  public var onReport: ((Bool?, LoginsWanted, MirrorReport) -> Void)?
-  public private(set) var lastProvider: Bool?
+  public var onReport: ((LoginsInputs, MirrorReport) -> Void)?
+  public private(set) var lastInputs: LoginsInputs?
   public private(set) var lastReport = MirrorReport()
 
   public init(service: SyncService, mirror: LoginMirror, provider: @escaping Provider, open: LoginMirror.Opener? = nil) {
@@ -28,7 +28,7 @@ public final class LoginsDriver {
 
   public func start() {
     generation += 1
-    service.loginsRevoker = { [mirror] in await mirror.disable() }
+    service.loginsRevoker = { [mirror] serial in await mirror.revoke(serial: serial) }
     track(generation)
     refresh()
   }
@@ -39,7 +39,7 @@ public final class LoginsDriver {
   }
 
   public func refresh() {
-    guard canRun() else { return }
+    guard canRun(), service.isStarted else { return }
     if running {
       again = true
       return
@@ -49,15 +49,11 @@ public final class LoginsDriver {
       repeat {
         again = false
         let state = await provider()
-        let wanted: LoginsWanted = switch state {
-        case nil: .unknown
-        case false?: .off
-        case true?: service.loginsWanted
-        }
-        let report = await mirror.run(wanted, open: open)
-        lastProvider = state
+        let inputs = LoginsInputs(provider: state, connection: service.loginsConnection, view: service.loginsView)
+        let report = await mirror.run(inputs, open: open)
+        lastInputs = inputs
         lastReport = report
-        onReport?(state, wanted, report)
+        onReport?(inputs, report)
       } while again
       running = false
       let done = waiters
@@ -74,7 +70,7 @@ public final class LoginsDriver {
   private func track(_ current: Int) {
     let service = service
     withObservationTracking {
-      _ = (service.snapshot, service.isEnabled, service.hasReadCache, service.phase)
+      _ = (service.snapshot, service.isEnabled, service.hasReadCache, service.phase, service.loginsConnection, service.isStarted, service.loginsViewIsCurrent)
     } onChange: { [weak self] in
       Task { @MainActor [weak self] in
         guard let self, self.generation == current else { return }

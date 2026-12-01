@@ -55,20 +55,20 @@ public struct LoginRecord: Sendable, Equatable, Hashable {
 }
 
 public struct LoginSet: Sendable, Equatable {
-  public var connection: String
   public var records: [LoginRecord]
   public var present: [String: Set<String>?]
+  public var truncated: Bool
 
-  public init(connection: String, records: [LoginRecord], present: [String: Set<String>?]) {
-    self.connection = connection
+  public init(records: [LoginRecord], present: [String: Set<String>?], truncated: Bool = false) {
     self.records = records
     self.present = present
+    self.truncated = truncated
   }
 
-  public func keeps(_ item: VaultItem) -> Bool {
-    guard let entry = present[item.owner] else { return false }
-    guard let ids = entry else { return true }
-    return ids.contains(item.id)
+  public func removes(_ item: VaultItem) -> Bool {
+    guard let entry = present[item.owner] else { return !truncated }
+    guard let ids = entry else { return false }
+    return !ids.contains(item.id)
   }
 }
 
@@ -83,26 +83,33 @@ public enum LoginRecords {
   public static let longestProfileNameBytes = 192
   public static let longestConnection = 128
 
-  public static func collect(connection: String, owners: [OwnerLogins]) -> LoginSet {
+  public static func collect(owners: [OwnerLogins]) -> LoginSet {
     var present: [String: Set<String>?] = [:]
     var seen = Set<String>()
     var records: [LoginRecord] = []
+    var truncated = owners.count > mostOwners
     for owner in owners.prefix(mostOwners) where isOwner(owner.owner) && present[owner.owner] == nil {
       var ids: Set<String>? = nil
       if owner.complete, owner.present.count <= mostPresent {
         ids = Set(owner.present.map { recordId(owner: owner.owner, origin: $0.origin, username: $0.username) })
+      } else {
+        truncated = true
       }
       let name = displayName(owner.ownerName)
-      for login in owner.logins where records.count < mostEligible {
+      for login in owner.logins {
         guard LoginOrigin.fillable(login.origin), usernameFits(login.username), !login.sealed.isEmpty, login.sealed.utf8.count <= longestSealed else { continue }
         let id = recordId(owner: owner.owner, origin: login.origin, username: login.username)
         ids?.insert(id)
+        guard records.count < mostEligible else {
+          truncated = true
+          continue
+        }
         guard seen.insert(id).inserted else { continue }
         records.append(LoginRecord(id: id, owner: owner.owner, origin: login.origin, username: login.username, sealed: login.sealed, profile: name))
       }
       present[owner.owner] = .some(ids)
     }
-    return LoginSet(connection: connection, records: records, present: present)
+    return LoginSet(records: records, present: present, truncated: truncated)
   }
 
   public static func recordId(owner: String, origin: String, username: String) -> String {

@@ -64,6 +64,17 @@ enum PendingCounts {
     }
   }
 
+  static func takeAutoFill() {
+    UsageConsent.lock.withLock {
+      let window = UsageConsent.windowLocked()
+      guard let counts = AutoFillCounts.shared else { return }
+      counts.setWindow(window)
+      for (field, count) in counts.take(window: window) where count > 0 {
+        defaults.set(defaults.integer(forKey: field.rawValue) + count, forKey: field.rawValue)
+      }
+    }
+  }
+
   static func peek() -> [String: Int] {
     UsageConsent.lock.withLock { allLocked() }
   }

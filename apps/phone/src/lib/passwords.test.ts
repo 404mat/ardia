@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsTelemetry } from "./passwords.ts";
+import { passwordsLeftAfterStop, passwordsLeftCopy, passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsStillOnPhone, passwordsTelemetry } from "./passwords.ts";
 import { buildRecord, EVENT_FIELDS, recordProblems } from "./telemetrySchema.ts";
 
 test("the mirrored count is sent only as a coarse bucket", () => {
@@ -45,4 +45,20 @@ test("a launch carrying the password fields passes the schema, and one with a si
   assert.deepEqual(recordProblems(record), []);
   assert.notDeepEqual(recordProblems({ ...record, properties: { ...record.properties, passwords_mirrored_bucket: "app.example" } }), []);
   assert.deepEqual(recordProblems(buildRecord("app_launched", base, ids, device, Date.UTC(2026, 11, 1))), [], "a phone without the module sends neither field");
+});
+
+test("a Stop Syncing that left passwords on the phone keeps saying so, with a way to try again, until they are gone", () => {
+  assert.equal(passwordsLeftAfterStop(false), true);
+  assert.equal(passwordsLeftAfterStop(true), false);
+  assert.equal(passwordsLeftAfterStop(undefined), false, "a native Stop Syncing that reports nothing removed nothing to warn about");
+  const left = { supported: true, providerEnabled: false, count: 0, leftOnPhone: true };
+  assert.equal(passwordsStillOnPhone(left, false), true);
+  assert.equal(passwordsStillOnPhone({ ...left, leftOnPhone: false }, true), true, "the stop's own result counts before the state catches up");
+  assert.equal(passwordsStillOnPhone({ ...left, leftOnPhone: false }, false), false);
+  assert.equal(passwordsStillOnPhone(null, false), false);
+  for (const platform of ["ios", "android"] as const) {
+    const copy = passwordsLeftCopy(platform);
+    assert.ok(copy.title && copy.footer && copy.action);
+    assert.doesNotMatch(`${copy.title} ${copy.footer}`, platform === "ios" ? /Android|phone’s lock/ : /iPhone|Face ID/);
+  }
 });

@@ -36,12 +36,12 @@ public struct KeychainLoginVault: LoginVault {
     var found: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &found)
     if status == errSecItemNotFound { return nil }
-    guard status == errSecSuccess, let data = found as? Data, data.count <= 1 << 20 else { throw VaultFailure.refused(status) }
+    guard status == errSecSuccess, let data = found as? Data, data.count <= MirrorManifest.mostBytes else { throw VaultFailure.refused(status) }
     return try? JSONDecoder().decode(MirrorManifest.self, from: data)
   }
 
   public func writeManifest(_ manifest: MirrorManifest) throws {
-    let data = try JSONEncoder().encode(manifest)
+    guard let data = manifest.encoded else { throw VaultFailure.refused(errSecParam) }
     var query = base(Self.manifestService)
     query[kSecAttrAccount as String] = Self.manifestAccount
     let updated = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
@@ -63,13 +63,6 @@ public struct KeychainLoginVault: LoginVault {
 
   public func items() throws -> [VaultItem] {
     try attributes(base(Self.itemService), limit: LoginRecords.mostRecords * 2)
-  }
-
-  public func items(origin: String) throws -> [VaultItem] {
-    guard LoginOrigin.fillable(origin) else { return [] }
-    var query = base(Self.itemService)
-    query[kSecAttrLabel as String] = origin
-    return try attributes(query, limit: LoginPicker.mostRows).filter { $0.origin == origin }
   }
 
   public func item(id: String, version: String) throws -> VaultItem? {

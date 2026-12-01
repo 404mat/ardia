@@ -99,23 +99,28 @@ public final class SyncService {
 
   public var selectedProfile: SyncedProfile? { snapshot.profile(selectedProfileId) }
 
-  @ObservationIgnored public var loginsRevoker: (@MainActor () async -> Bool)?
+  @ObservationIgnored public var loginsRevoker: (@MainActor (Int) async -> Bool)?
   public private(set) var loginsRevokeFailed = false
+  public private(set) var loginsConnection = LoginsConnection(id: nil, serial: 0)
+  private var snapshotConnection: String?
+  public var isStarted: Bool { started }
 
-  public var loginsWanted: LoginsWanted {
-    guard !isDemo, started else { return .unknown }
-    if stopping || !isEnabled { return .off }
-    guard let engine, hasReadCache else { return .unknown }
-    return Self.loginsWanted(in: snapshot, connection: engine.connection)
+  public var loginsViewIsCurrent: Bool {
+    guard engine != nil, hasReadCache, let id = loginsConnection.id else { return false }
+    return snapshotConnection == id
   }
 
-  nonisolated public static func loginsWanted(in snapshot: SyncSnapshot, connection: String) -> LoginsWanted {
-    guard let owners = snapshot.logins, !snapshot.profiles.isEmpty else { return .unknown }
+  public var loginsView: LoginsView {
+    loginsViewIsCurrent ? Self.loginsView(in: snapshot) : .unread
+  }
+
+  nonisolated public static func loginsView(in snapshot: SyncSnapshot) -> LoginsView {
+    guard let owners = snapshot.logins else { return .unread }
     let profiles = snapshot.profiles
     func name(_ owner: String) -> String {
       profiles.first { $0.syncId == owner }?.name ?? profiles.first { $0.loginsOwner == owner }?.name ?? "Profile"
     }
-    return .on(LoginRecords.collect(connection: connection, owners: owners.map { entry in
+    return .current(LoginRecords.collect(owners: owners.map { entry in
       OwnerLogins(
         owner: entry.owner, ownerName: name(entry.owner), complete: entry.complete,
         present: entry.present.map { LoginKeyInput(origin: $0.origin, username: $0.username) },
@@ -124,10 +129,27 @@ public final class SyncService {
     }))
   }
 
-  private func revokeLogins() async -> Bool {
-    let revoked = await loginsRevoker?() ?? true
+  private func dropLoginsConnection() async -> Bool {
+    loginsConnection = LoginsConnection(id: nil, serial: loginsConnection.serial + 1)
+    let revoked = await loginsRevoker?(loginsConnection.serial) ?? true
     loginsRevokeFailed = !revoked
     return revoked
+  }
+
+  private func settleLoginsConnection() {
+    let id = meta.enabled && !meta.outOfSync && !stopping ? meta.deviceId : nil
+    guard id != loginsConnection.id else { return }
+    loginsConnection = LoginsConnection(id: id, serial: loginsConnection.serial + 1)
+  }
+
+  private func takeSnapshot(_ fresh: SyncSnapshot?, from engine: SyncEngine) {
+    if let fresh, !Self.same(fresh, snapshot) { snapshot = fresh }
+    snapshotConnection = engine.deviceId
+  }
+
+  private func clearSnapshot() {
+    snapshot = .empty
+    snapshotConnection = nil
   }
 
   public func openLogin(_ record: LoginRecord) async -> Data? {
@@ -243,6 +265,7 @@ public final class SyncService {
     guard !isDemo, !stopping, engine == nil else { return }
     Self.active = self
     started = true
+    defer { settleLoginsConnection() }
     guard let engine = openEngine() else { return }
     set(\.phase, .starting)
     adopt(engine)
@@ -259,7 +282,7 @@ public final class SyncService {
       guard unchanged(since: generation) else { return }
       switch cached {
       case .read(let saved):
-        if snapshot == .empty { snapshot = saved }
+        if snapshot == .empty { takeSnapshot(saved, from: engine) }
         spacesKnownGeneration = engineGeneration
       case .missing:
         spacesKnownGeneration = engineGeneration
@@ -346,6 +369,9 @@ public final class SyncService {
     case .noSyncData: return .noSyncData
     case .unavailable: return .folderUnavailable
     }
+    _ = await dropLoginsConnection()
+    defer { settleLoginsConnection() }
+    guard unchanged(since: generation) else { return .busy }
     if let retiring { await retiring.value }
     guard unchanged(since: generation) else { return .busy }
     let abandoned = await finishPendingRetire(giveUp: true)
@@ -372,7 +398,7 @@ public final class SyncService {
       meta.visitsSyncedThrough = nil
       meta.chainSeen = false
       lastSynced = nil
-      snapshot = .empty
+      clearSnapshot()
     }
     meta.deviceId = deviceId
     meta.folder = prepared.location
@@ -443,6 +469,7 @@ public final class SyncService {
     lastSynced = nil
     set(\.isEnabled, false)
     set(\.phase, .off)
+    settleLoginsConnection()
   }
 
   public func syncNow() async {
@@ -526,7 +553,7 @@ public final class SyncService {
     stopping = true
     engineGeneration += 1
     defer { stopping = false }
-    let loginsRevoked = await revokeLogins()
+    let loginsRevoked = await dropLoginsConnection()
     let deviceId = meta.deviceId
     foregroundLoop?.cancel()
     foregroundLoop = nil
@@ -567,7 +594,7 @@ public final class SyncService {
     meta.outOfSync = false
     meta.visitsSyncedThrough = nil
     saveMeta()
-    snapshot = .empty
+    clearSnapshot()
     lastSynced = nil
     missingSince = nil
     set(\.pendingDownloads, 0)
@@ -775,7 +802,7 @@ public final class SyncService {
       await resetFromElsewhere(engine)
     case .ok:
       missingSince = nil
-      if let fresh = outcome.snapshot, !Self.same(fresh, snapshot) { snapshot = fresh }
+      if outcome.snapshot != nil { takeSnapshot(outcome.snapshot, from: engine) }
       spacesKnownGeneration = engineGeneration
       set(\.pendingDownloads, outcome.pending)
       set(\.phase, .updated)
@@ -825,6 +852,8 @@ public final class SyncService {
       return
     }
     let generation = engineGeneration
+    _ = await dropLoginsConnection()
+    defer { settleLoginsConnection() }
     await broken.retire()
     keyStore.delete(account: oldId)
     guard unchanged(since: generation), isEnabled else { return }
@@ -838,14 +867,15 @@ public final class SyncService {
     meta.outOfSync = true
     saveMeta()
     let generation = engineGeneration
-    _ = await revokeLogins()
+    _ = await dropLoginsConnection()
+    defer { settleLoginsConnection() }
     await engine.setAside("reset")
     guard unchanged(since: generation) else { return }
     self.engine = nil
     foregroundLoop?.cancel()
     foregroundLoop = nil
     missingSince = nil
-    snapshot = .empty
+    clearSnapshot()
     set(\.isEnabled, false)
     set(\.phase, .reset)
   }

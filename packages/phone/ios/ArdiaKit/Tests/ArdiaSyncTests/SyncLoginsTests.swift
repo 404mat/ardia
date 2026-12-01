@@ -11,24 +11,38 @@ final class TestLoginVault: LoginVault, @unchecked Sendable {
   private var stored: [String: (VaultItem, Data)] = [:]
   private var storedManifest: MirrorManifest?
   private var written: [String] = []
-  var manifestWrites: [String] { lock.withLock { written } }
+  var log: [String] { lock.withLock { written } }
 
   func manifest() throws -> MirrorManifest? { lock.withLock { storedManifest } }
   func writeManifest(_ manifest: MirrorManifest) throws {
     lock.withLock {
       storedManifest = manifest
-      written.append(manifest.enabled ? "on" : "off")
+      written.append("manifest \(manifest.live.count)")
     }
   }
-  func removeManifest() throws { lock.withLock { storedManifest = nil } }
+  func removeManifest() throws {
+    lock.withLock {
+      storedManifest = nil
+      written.append("remove manifest")
+    }
+  }
   func items() throws -> [VaultItem] { lock.withLock { stored.values.map(\.0) } }
+  func item(id: String, version: String) throws -> VaultItem? { lock.withLock { stored["\(id).\(version)"]?.0 } }
   func add(_ item: VaultItem, secret: inout Data) throws {
     let copy = Data(secret)
     VaultSecrets.wipe(&secret)
-    lock.withLock { stored["\(item.id).\(item.version)"] = (item, copy) }
+    lock.withLock {
+      stored["\(item.id).\(item.version)"] = (item, copy)
+      written.append("add \(item.origin)")
+    }
   }
   func delete(id: String, version: String) throws { _ = lock.withLock { stored.removeValue(forKey: "\(id).\(version)") } }
-  func deleteAllItems() throws { lock.withLock { stored = [:] } }
+  func deleteAllItems() throws {
+    lock.withLock {
+      stored = [:]
+      written.append("delete all")
+    }
+  }
 
   func fillable() -> [String: String] {
     lock.withLock {
@@ -40,6 +54,13 @@ final class TestLoginVault: LoginVault, @unchecked Sendable {
       return out
     }
   }
+}
+
+final class TestFlag: CleanupFlag, @unchecked Sendable {
+  private let lock = NSLock()
+  private var pending = false
+  func isPending() -> Bool { lock.withLock { pending } }
+  func setPending(_ value: Bool) { lock.withLock { pending = value } }
 }
 
 final class TestIdentityRegistry: IdentityRegistry, @unchecked Sendable {
@@ -91,6 +112,10 @@ final class TestIdentityRegistry: IdentityRegistry, @unchecked Sendable {
     return service
   }
 
+  func mirror(_ vault: TestLoginVault, registry: TestIdentityRegistry = TestIdentityRegistry()) -> LoginMirror {
+    LoginMirror(vault: vault, registry: registry, lock: nil, cleanup: TestFlag())
+  }
+
   func settle(_ driver: LoginsDriver) async {
     for _ in 0..<20 {
       await driver.idle()
@@ -108,7 +133,7 @@ final class TestIdentityRegistry: IdentityRegistry, @unchecked Sendable {
     #expect(service.snapshot.logins?.map(\.owner).sorted() == [Self.personal, Self.work])
     let vault = TestLoginVault()
     let registry = TestIdentityRegistry()
-    let driver = LoginsDriver(service: service, mirror: LoginMirror(vault: vault, registry: registry), provider: { true })
+    let driver = LoginsDriver(service: service, mirror: mirror(vault, registry: registry), provider: { .on })
     driver.start()
     await settle(driver)
     #expect(vault.fillable() == [
@@ -144,35 +169,70 @@ final class TestIdentityRegistry: IdentityRegistry, @unchecked Sendable {
     #expect(try vault.items().isEmpty)
     #expect(try vault.manifest() == nil)
     #expect(!service.loginsRevokeFailed)
+    #expect(service.loginsConnection.id == nil)
   }
 
-  @Test func finding3_stopSyncingDuringARunDisablesAtOnceAndTheRunNeverPublishes() async throws {
+  @Test func finding3_stopSyncingDuringARunRemovesEverythingAtOnceAndTheRunNeverPublishes() async throws {
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
     _ = try seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let vault = TestLoginVault()
-    let held = Holder()
-    let driver = LoginsDriver(service: service, mirror: LoginMirror(vault: vault, registry: TestIdentityRegistry()), provider: { true }, open: { [weak service] record in
+    let held = Gate()
+    let driver = LoginsDriver(service: service, mirror: mirror(vault), provider: { .on }, open: { [weak service] record in
       await held.wait()
       return await service?.openLogin(record) ?? Data("late".utf8)
     })
     driver.start()
     await held.untilWaiting()
-    #expect(vault.manifestWrites == ["on"])
+    #expect(vault.log == ["manifest 0"])
     let stop = Task { @MainActor in await service.stopSyncing() }
-    for _ in 0..<5000 where vault.manifestWrites.count < 2 { await Task.yield() }
-    #expect(vault.manifestWrites == ["on", "off"], "disabled before Stop Syncing does any sync work")
+    for _ in 0..<5000 where !vault.log.contains("remove manifest") { await Task.yield() }
+    #expect(vault.log == ["manifest 0", "delete all", "remove manifest"], "removed before Stop Syncing does any sync work")
     held.release()
     #expect(await stop.value)
     await settle(driver)
     #expect(vault.fillable().isEmpty)
     #expect(try vault.items().isEmpty)
-    #expect(!vault.manifestWrites.dropFirst(2).contains("on"), "\(vault.manifestWrites)")
+    #expect(!vault.log.dropFirst(3).contains { $0.hasPrefix("add") || $0.hasPrefix("manifest") }, "\(vault.log)")
   }
 
-  @Test func finding8_anUnansweredProviderStateIsUnknownAndKeepsAHealthyMirror() async throws {
+  @Test func round3_finding4_connectingAnotherFolderRemovesTheFirstFoldersLoginsBeforeTheSecondsArrive() async throws {
+    let first = try Sandbox()
+    let second = try Sandbox()
+    defer {
+      first.remove()
+      second.remove()
+    }
+    let entropy = RecoveryPhrase.generateEntropy()
+    _ = try seeded(first, entropy: entropy)
+    let otherEntropy = RecoveryPhrase.generateEntropy()
+    let other = try FakeMac(folder: second.folder, entropy: otherEntropy)
+    try other.put("app", "dev:\(other.device)", #"{"n":"Mac mini"}"#)
+    try other.put("app", "prof:\(Self.personal)", #"{"n":"Home","c":"blue","i":null,"d":true}"#)
+    try other.put("p:\(Self.personal)", key("https://second.example", "bo"), seal(other, "https://second.example", "bo", "second-secret"))
+    try other.sync(["app", "p:\(Self.personal)"])
+    let service = try await joined(first, entropy: entropy)
+    let vault = TestLoginVault()
+    let driver = LoginsDriver(service: service, mirror: mirror(vault), provider: { .on })
+    driver.start()
+    await settle(driver)
+    #expect(vault.fillable().count == 3)
+    let before = service.loginsConnection
+    #expect(await service.connect(phrase: RecoveryPhrase.words(for: otherEntropy).joined(separator: " "), folder: second.root) == .connected)
+    await service.syncNow()
+    await settle(driver)
+    #expect(service.loginsConnection.id != before.id && service.loginsConnection.serial >= before.serial + 2)
+    let log = vault.log
+    let removed = log.lastIndex(of: "delete all") ?? Int.max
+    let arrived = log.firstIndex(of: "add https://second.example") ?? -1
+    #expect(removed < arrived, "\(log)")
+    #expect(vault.fillable() == ["https://second.example bo Home": "second-secret"])
+    await service.stopSyncing()
+  }
+
+  @Test func finding8_anUnknownProviderKeepsAHealthyMirrorButNeverAStoppedOne() async throws {
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
@@ -180,34 +240,35 @@ final class TestIdentityRegistry: IdentityRegistry, @unchecked Sendable {
     let service = try await joined(sandbox, entropy: entropy)
     let vault = TestLoginVault()
     let answer = Answer()
-    let driver = LoginsDriver(service: service, mirror: LoginMirror(vault: vault, registry: TestIdentityRegistry()), provider: { answer.value })
+    let driver = LoginsDriver(service: service, mirror: mirror(vault), provider: { answer.value })
     driver.start()
     await settle(driver)
     #expect(vault.fillable().count == 3)
-    answer.value = nil
+    answer.value = .unknown
     driver.refresh()
     await settle(driver)
     #expect(vault.fillable().count == 3)
-    answer.value = false
-    driver.refresh()
+    #expect(await service.stopSyncing())
     await settle(driver)
-    #expect(vault.fillable().isEmpty)
-    await service.stopSyncing()
+    #expect(try vault.items().isEmpty, "an unknown provider never masks Stop Syncing")
+    #expect(driver.lastInputs?.connection.id == nil)
   }
 
-  @Test func aCachedViewFromBeforeLoginsSyncedIsUnknownAndACurrentEmptyOneIsNot() throws {
+  @Test func round3_aCachedViewFromBeforeLoginsSyncedIsUnreadAndACurrentEmptyOneIsNot() throws {
     let old = #"{"devices":[],"profiles":[{"syncId":"p1","name":"Personal","color":null,"icon":null,"isDefault":true,"theme":null,"deviceTabs":[],"pinned":{"tiles":[],"sections":[]},"bookmarks":[],"history":[],"loginsOwner":"p1"}]}"#
     let snapshot = try JSONDecoder().decode(SyncSnapshot.self, from: Data(old.utf8))
     #expect(snapshot.logins == nil)
-    #expect(SyncService.loginsWanted(in: snapshot, connection: "c.d") == .unknown)
-    #expect(SyncService.loginsWanted(in: .empty, connection: "c.d") == .unknown)
+    #expect(SyncService.loginsView(in: snapshot) == .unread)
+    #expect(SyncService.loginsView(in: .empty) == .unread)
     var current = snapshot
     current.logins = [SyncedLoginOwner(owner: "p1", complete: true, present: [], logins: [])]
-    guard case .on(let set) = SyncService.loginsWanted(in: current, connection: "c.d") else {
+    guard case .current(let set) = SyncService.loginsView(in: current) else {
       Issue.record("a current empty view is known")
       return
     }
     #expect(set.records.isEmpty && set.present.keys.sorted() == ["p1"])
+    let bare = try JSONDecoder().decode(SyncSnapshot.self, from: Data(#"{"devices":[],"profiles":[],"logins":[]}"#.utf8))
+    #expect(SyncService.loginsView(in: bare) == .current(LoginSet(records: [], present: [:])), "no profiles and no logins is a current, empty view")
   }
 
   @Test func theNativeOriginRuleMatchesTheShippedCompanionBundle() throws {
@@ -238,7 +299,7 @@ enum HostileStrings {
   }()
 }
 
-final class Holder: @unchecked Sendable {
+final class Gate: @unchecked Sendable {
   private let lock = NSLock()
   private var released = false
   private var waiting = 0
@@ -272,8 +333,8 @@ final class Holder: @unchecked Sendable {
 
 final class Answer: @unchecked Sendable {
   private let lock = NSLock()
-  private var stored: Bool? = true
-  var value: Bool? {
+  private var stored: ProviderState = .on
+  var value: ProviderState {
     get { lock.withLock { stored } }
     set { lock.withLock { stored = newValue } }
   }

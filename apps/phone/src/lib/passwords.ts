@@ -1,4 +1,4 @@
-export type PasswordsState = { supported: boolean; providerEnabled: boolean; count: number };
+export type PasswordsState = { supported: boolean; providerEnabled: boolean; count: number; leftOnPhone?: boolean };
 
 export const PASSWORDS_MIRRORED_BUCKETS = ["0", "1-10", "11-100", "101-1000", "1000+"] as const;
 
@@ -21,6 +21,18 @@ export function passwordsCopy(platform: "android" | "ios"): PasswordsCopy {
   return platform === "ios"
     ? { ...common, footerOff: "Turn on Ardia in Settings › General › AutoFill & Passwords to fill passwords from your Mac in Ardia, Safari and other apps. Passwords from every profile you sync become fillable on this iPhone.", footerOn: "Passwords from every profile you sync fill in Ardia, Safari and other apps on this iPhone after Face ID or your passcode." }
     : { ...common, footerOff: "Choose Ardia as your Autofill service to fill passwords from your Mac in Ardia and other apps.", footerOn: "Passwords from your Mac fill in Ardia and other apps after your fingerprint, face or screen lock." };
+}
+
+export const passwordsLeftAfterStop = (removed: unknown) => removed === false;
+
+export const passwordsStillOnPhone = (state: PasswordsState | null, leftByStop: boolean) => leftByStop || state?.leftOnPhone === true;
+
+export type PasswordsLeftCopy = { title: string; footer: string; action: string };
+
+export function passwordsLeftCopy(platform: "android" | "ios"): PasswordsLeftCopy {
+  return platform === "ios"
+    ? { title: "Passwords Are Still on This iPhone", footer: "Ardia couldn’t remove your Mac’s passwords from this iPhone. Try again to remove them.", action: "Remove Passwords" }
+    : { title: "Passwords Are Still on This Phone", footer: "Ardia couldn’t remove your Mac’s passwords from this phone. Try again to remove them.", action: "Remove Passwords" };
 }
 
 export function passwordsReadyLine(state: PasswordsState): string {

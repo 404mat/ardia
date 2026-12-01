@@ -13,8 +13,9 @@ final class PhoneLogins {
     var supported: Bool
     var providerEnabled: Bool
     var count: Int
+    var leftOnPhone: Bool
 
-    var payload: [String: Any] { ["supported": supported, "providerEnabled": providerEnabled, "count": count] }
+    var payload: [String: Any] { ["supported": supported, "providerEnabled": providerEnabled, "count": count, "leftOnPhone": leftOnPhone] }
   }
 
   static var assumesProvider: Bool { PhoneTestBuild.launchArguments["ArdiaLoginsAssumeProvider"] as? Bool == true }
@@ -28,30 +29,36 @@ final class PhoneLogins {
 
   private init() {
     if let vault = KeychainLoginVault.fromBundle() {
-      mirror = LoginMirror(vault: vault, registry: registry, registersIdentities: Self.registersIdentities, note: { PendingCounts.add($0.rawValue) })
+      mirror = LoginMirror(vault: vault, registry: registry, lock: VaultLock.shared, cleanup: DefaultsCleanupFlag(), registersIdentities: Self.registersIdentities, note: { PendingCounts.add($0.rawValue) })
     } else {
       mirror = nil
     }
-    state = State(supported: mirror != nil, providerEnabled: false, count: 0)
+    state = State(supported: mirror != nil, providerEnabled: false, count: 0, leftOnPhone: false)
   }
 
-  func providerState() async -> Bool? {
-    Self.assumesProvider ? true : await registry.providerState()
+  func providerState() async -> ProviderState {
+    if Self.assumesProvider { return .on }
+    switch await registry.providerState() {
+    case true?: return .on
+    case false?: return .off
+    case nil: return .unknown
+    }
   }
 
   func drive(_ service: SyncService?) {
     driver?.stop()
     driver = nil
     guard let mirror, let service else { return }
-    let next = LoginsDriver(service: service, mirror: mirror, provider: { [weak self] in await self?.providerState() })
+    let next = LoginsDriver(service: service, mirror: mirror, provider: { [weak self] in await self?.providerState() ?? .unknown })
     next.canRun = { UIApplication.shared.isProtectedDataAvailable }
-    next.onReport = { [weak self] provider, wanted, report in
+    next.onReport = { [weak self] inputs, report in
       if PhoneTestBuild.isOn {
-        let kind = switch wanted { case .off: "off"; case .unknown: "unknown"; case .on(let set): "on \(set.records.count)" }
-        NSLog("PAGELAB logins provider=%@ wanted=%@ live=%d opened=%d openFailed=%d storeFailed=%d superseded=%@ revokeFailed=%@", provider.map { $0 ? "on" : "off" } ?? "unknown", kind, report.live, report.opened, report.openFailed, report.storeFailed, report.superseded ? "yes" : "no", service.loginsRevokeFailed ? "yes" : "no")
+        let view = switch inputs.view { case .unread: "unread"; case .current(let set): "current \(set.records.count)" }
+        NSLog("PAGELAB logins provider=%@ connection=%@ serial=%d view=%@ decision=%@ live=%d opened=%d openFailed=%d storeFailed=%d superseded=%@ stale=%@ leftOnPhone=%@", inputs.provider.rawValue, inputs.connection.id == nil ? "none" : "set", inputs.connection.serial, view, report.decision?.rawValue ?? "none", report.live, report.opened, report.openFailed, report.storeFailed, report.superseded ? "yes" : "no", report.stale ? "yes" : "no", report.leftOnPhone ? "yes" : "no")
       }
-      guard let provider else { return }
-      self?.publish(State(supported: true, providerEnabled: provider, count: provider ? report.live : 0))
+      guard let self, !report.stale else { return }
+      let enabled = switch inputs.provider { case .on: true; case .off: false; case .unknown: self.state.providerEnabled }
+      self.publish(State(supported: true, providerEnabled: enabled, count: enabled ? report.live : 0, leftOnPhone: report.leftOnPhone))
     }
     driver = next
     next.start()
@@ -63,25 +70,35 @@ final class PhoneLogins {
 
   func currentState() async -> State {
     guard let mirror else { return state }
-    guard let enabled = await providerState() else { return state }
-    let count = enabled ? await mirror.liveCount() : 0
-    let fresh = State(supported: true, providerEnabled: enabled, count: count)
+    let left = await mirror.revokeFailed
+    let enabled: Bool
+    switch await providerState() {
+    case .on: enabled = true
+    case .off: enabled = false
+    case .unknown:
+      let held = State(supported: true, providerEnabled: state.providerEnabled, count: state.count, leftOnPhone: left)
+      publish(held)
+      return held
+    }
+    let fresh = State(supported: true, providerEnabled: enabled, count: enabled ? await mirror.liveCount() : 0, leftOnPhone: left)
     publish(fresh)
     return fresh
   }
 
+  func removeFromPhone() async -> State {
+    guard let mirror else { return state }
+    _ = await mirror.revoke()
+    refresh()
+    return await currentState()
+  }
+
   func takeExtensionCounts() {
-    let window = UsageConsent.state()
-    let counts = AutoFillCounts.shared
-    counts?.setWindow(window.sharing ? window.generation : nil)
-    for (field, count) in counts?.take(window: window.sharing ? window.generation : nil) ?? [:] where count > 0 {
-      PendingCounts.add(field.rawValue, by: count)
-    }
+    PendingCounts.takeAutoFill()
   }
 
   func openProviderSettings() async {
     guard mirror != nil else { return }
-    if await providerState() == true {
+    if await providerState() == .on {
       try? await ASSettingsHelper.openCredentialProviderAppSettings()
       return
     }
@@ -115,6 +132,10 @@ public final class LoginsModule: Module {
 
     AsyncFunction("state") { (promise: Promise) in
       PageViewModule.main(promise) { await PhoneLogins.shared.currentState().payload }
+    }
+
+    AsyncFunction("removeFromPhone") { (promise: Promise) in
+      PageViewModule.main(promise) { await PhoneLogins.shared.removeFromPhone().payload }
     }
 
     AsyncFunction("openProviderSettings") { (promise: Promise) in

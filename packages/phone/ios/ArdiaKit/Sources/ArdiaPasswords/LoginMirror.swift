@@ -1,9 +1,84 @@
 import Foundation
 
-public enum LoginsWanted: Sendable, Equatable {
+public enum ProviderState: String, Sendable, Equatable, CaseIterable {
+  case on
   case off
   case unknown
-  case on(LoginSet)
+}
+
+public enum LoginsView: Sendable, Equatable {
+  case unread
+  case current(LoginSet)
+}
+
+public struct LoginsConnection: Sendable, Equatable {
+  public var id: String?
+  public var serial: Int
+
+  public init(id: String?, serial: Int) {
+    self.id = id
+    self.serial = serial
+  }
+}
+
+public struct LoginsInputs: Sendable, Equatable {
+  public var provider: ProviderState
+  public var connection: LoginsConnection
+  public var view: LoginsView
+
+  public init(provider: ProviderState, connection: LoginsConnection, view: LoginsView) {
+    self.provider = provider
+    self.connection = connection
+    self.view = view
+  }
+}
+
+public enum VaultBinding: Sendable, Equatable {
+  case empty
+  case bound(String)
+  case unbound
+}
+
+public enum LoginsDecision: String, Sendable, Equatable {
+  case revoke
+  case hold
+  case reconcile
+}
+
+public enum LoginsRules {
+  public static func decide(provider: ProviderState, connection: String?, vault: VaultBinding, view: LoginsView) -> LoginsDecision {
+    guard let connection else { return .revoke }
+    switch vault {
+    case .unbound: return .revoke
+    case .bound(let written) where written != connection: return .revoke
+    case .bound, .empty: break
+    }
+    switch provider {
+    case .off: return .revoke
+    case .unknown: return .hold
+    case .on: break
+    }
+    guard case .current = view else { return .hold }
+    return .reconcile
+  }
+}
+
+public protocol CleanupFlag: Sendable {
+  func isPending() -> Bool
+  func setPending(_ pending: Bool)
+}
+
+public struct DefaultsCleanupFlag: CleanupFlag, @unchecked Sendable {
+  private let defaults: UserDefaults
+  private let key: String
+
+  public init(defaults: UserDefaults = .standard, key: String = "ArdiaLoginsIdentityCleanupPending") {
+    self.defaults = defaults
+    self.key = key
+  }
+
+  public func isPending() -> Bool { defaults.bool(forKey: key) }
+  public func setPending(_ pending: Bool) { defaults.set(pending, forKey: key) }
 }
 
 public enum MirrorCount: String, Sendable {
@@ -12,18 +87,24 @@ public enum MirrorCount: String, Sendable {
 }
 
 public struct MirrorReport: Sendable, Equatable {
+  public var decision: LoginsDecision?
   public var live: Int = 0
   public var opened: Int = 0
   public var openFailed: Int = 0
   public var storeFailed: Int = 0
   public var superseded: Bool = false
+  public var stale: Bool = false
+  public var leftOnPhone: Bool = false
 
-  public init(live: Int = 0, opened: Int = 0, openFailed: Int = 0, storeFailed: Int = 0, superseded: Bool = false) {
+  public init(decision: LoginsDecision? = nil, live: Int = 0, opened: Int = 0, openFailed: Int = 0, storeFailed: Int = 0, superseded: Bool = false, stale: Bool = false, leftOnPhone: Bool = false) {
+    self.decision = decision
     self.live = live
     self.opened = opened
     self.openFailed = openFailed
     self.storeFailed = storeFailed
     self.superseded = superseded
+    self.stale = stale
+    self.leftOnPhone = leftOnPhone
   }
 }
 
@@ -32,85 +113,100 @@ public actor LoginMirror {
 
   private let vault: any LoginVault
   private let registry: any IdentityRegistry
+  private let lock: VaultLock?
+  private let cleanup: any CleanupFlag
   private let registersIdentities: Bool
   private let note: @Sendable (MirrorCount) -> Void
   private let mostRecords: Int
   private var epoch = 0
+  private var latestSerial = Int.min
+  private var retriedCleanup = false
+  public private(set) var revokeFailed = false
 
-  public init(vault: any LoginVault, registry: any IdentityRegistry, registersIdentities: Bool = false, mostRecords: Int = LoginRecords.mostRecords, note: @escaping @Sendable (MirrorCount) -> Void = { _ in }) {
-    self.mostRecords = mostRecords
+  public init(vault: any LoginVault, registry: any IdentityRegistry, lock: VaultLock?, cleanup: any CleanupFlag, registersIdentities: Bool = false, mostRecords: Int = LoginRecords.mostRecords, note: @escaping @Sendable (MirrorCount) -> Void = { _ in }) {
     self.vault = vault
     self.registry = registry
+    self.lock = lock
+    self.cleanup = cleanup
     self.registersIdentities = registersIdentities
+    self.mostRecords = mostRecords
     self.note = note
   }
 
   public func liveCount() -> Int {
-    guard let stored = try? vault.manifest(), stored.enabled, let items = try? vault.items() else { return 0 }
-    return items.filter(stored.isLive).count
+    guard let manifest = (try? vault.manifest()) ?? nil, let items = try? vault.items() else { return 0 }
+    return items.filter(manifest.isLive).count
   }
 
-  @discardableResult
-  public func run(_ wanted: LoginsWanted, open: Opener) async -> MirrorReport {
-    switch wanted {
-    case .off:
-      _ = await revoke()
-      return MirrorReport()
-    case .unknown:
-      await repair()
-      return MirrorReport(live: liveCount())
-    case .on(let set):
-      return await mirror(set, open: open)
-    }
-  }
-
-  @discardableResult
-  public func disable() -> Bool {
-    epoch += 1
-    let stored: MirrorManifest?
+  public func binding() -> VaultBinding {
+    let manifest: MirrorManifest?
     do {
-      stored = try vault.manifest()
+      manifest = try vault.manifest()
     } catch {
-      return (try? vault.removeManifest()) != nil
+      return .unbound
     }
-    guard let stored, stored.enabled else { return true }
-    let off = MirrorManifest(enabled: false, generation: stored.generation + 1, connection: stored.connection, registered: stored.registered, versions: [:])
-    if (try? vault.writeManifest(off)) != nil { return true }
-    return (try? vault.removeManifest()) != nil
+    if let manifest { return .bound(manifest.connection) }
+    guard let items = try? vault.items() else { return .unbound }
+    return items.isEmpty ? .empty : .unbound
+  }
+
+  @discardableResult
+  public func run(_ inputs: LoginsInputs, open: Opener) async -> MirrorReport {
+    var report = await pass(inputs, open: open)
+    report.leftOnPhone = revokeFailed
+    return report
+  }
+
+  private func pass(_ inputs: LoginsInputs, open: Opener) async -> MirrorReport {
+    guard inputs.connection.serial >= latestSerial else { return MirrorReport(stale: true) }
+    latestSerial = inputs.connection.serial
+    if !retriedCleanup, cleanup.isPending() {
+      retriedCleanup = true
+      await removeIdentities()
+      guard inputs.connection.serial == latestSerial else { return MirrorReport(stale: true) }
+    }
+    var decision = LoginsRules.decide(provider: inputs.provider, connection: inputs.connection.id, vault: binding(), view: inputs.view)
+    var report = MirrorReport(decision: decision)
+    if decision == .revoke {
+      guard await revoke(), inputs.connection.serial == latestSerial else { return report }
+      decision = LoginsRules.decide(provider: inputs.provider, connection: inputs.connection.id, vault: binding(), view: inputs.view)
+      guard decision == .reconcile else { return report }
+    }
+    switch decision {
+    case .revoke: return report
+    case .hold:
+      report.live = liveCount()
+      return report
+    case .reconcile:
+      guard let connection = inputs.connection.id, case .current(let set) = inputs.view else { return report }
+      return await reconcile(set, connection: connection, open: open, report: report)
+    }
+  }
+
+  @discardableResult
+  public func revoke(serial: Int) async -> Bool {
+    latestSerial = max(latestSerial, serial)
+    return await revoke()
   }
 
   @discardableResult
   public func revoke() async -> Bool {
-    let disabled = disable()
-    let stored = (try? vault.manifest()) ?? nil
-    let registered = stored?.registered ?? false
-    if stored == nil, (try? vault.items())?.isEmpty == true { return disabled }
-    let identitiesCleared = (try? await registry.removeAll()) != nil
-    if ((try? vault.manifest()) ?? nil)?.enabled == true { return false }
-    try? vault.deleteAllItems()
-    let itemsGone = (try? vault.items())?.isEmpty == true
-    if itemsGone, identitiesCleared || !registered { try? vault.removeManifest() }
-    return disabled && itemsGone
+    epoch += 1
+    let held = binding() != .empty
+    let removal = { () -> Bool in
+      let deleted = (try? self.vault.deleteAllItems()) != nil
+      return deleted && (try? self.vault.items())?.isEmpty == true
+    }
+    let itemsGone = lock?.held(removal) ?? removal()
+    let manifestGone = (try? vault.removeManifest()) != nil
+    revokeFailed = !(itemsGone && manifestGone)
+    if held { cleanup.setPending(true) }
+    if cleanup.isPending() { await removeIdentities() }
+    return !revokeFailed
   }
 
-  private func repair() async {
-    let stored: MirrorManifest?
-    do {
-      stored = try vault.manifest()
-    } catch {
-      return
-    }
-    guard let stored, stored.enabled else {
-      if stored != nil || (try? vault.items())?.isEmpty == false { await revoke() }
-      return
-    }
-    guard let items = try? vault.items() else { return }
-    for item in items where !stored.isLive(item) { try? vault.delete(id: item.id, version: item.version) }
-    if registersIdentities, stored.registered { try? await registry.replace(with: items.filter(stored.isLive).map(LoginIdentity.init)) }
-  }
-
-  private func stillCurrent(_ held: MirrorManifest, since start: Int) -> Bool {
-    start == epoch && ((try? vault.manifest()) ?? nil) == held
+  private func removeIdentities() async {
+    if (try? await registry.removeAll()) != nil { cleanup.setPending(false) }
   }
 
   private func failed(_ report: inout MirrorReport, _ count: MirrorCount) {
@@ -118,41 +214,24 @@ public actor LoginMirror {
     if count == .storeFailed { report.storeFailed += 1 } else { report.openFailed += 1 }
   }
 
-  private func mirror(_ set: LoginSet, open: Opener) async -> MirrorReport {
-    var report = MirrorReport()
-    guard LoginRecords.isConnection(set.connection) else {
+  private func publish(_ manifest: MirrorManifest, since start: Int) -> Bool {
+    guard start == epoch, manifest.encoded != nil else { return false }
+    return (try? vault.writeManifest(manifest)) != nil
+  }
+
+  private func reconcile(_ set: LoginSet, connection: String, open: Opener, report start: MirrorReport) async -> MirrorReport {
+    var report = start
+    guard LoginRecords.isConnection(connection) else {
       failed(&report, .storeFailed)
       return report
     }
-    var stored: MirrorManifest?
-    do {
-      stored = try vault.manifest()
-    } catch {
-      failed(&report, .storeFailed)
-      return report
-    }
-    if let current = stored, current.enabled, current.connection != set.connection {
-      guard await revoke() else {
-        failed(&report, .storeFailed)
-        return report
-      }
-      stored = (try? vault.manifest()) ?? nil
-    }
-    let start = epoch
+    let begun = epoch
     var manifest: MirrorManifest
-    if let current = stored, current.enabled {
-      manifest = current
+    if case .bound = binding(), let stored = (try? vault.manifest()) ?? nil {
+      manifest = stored
     } else {
-      if stored?.registered == true { try? await registry.removeAll() }
-      try? vault.deleteAllItems()
-      guard start == epoch else {
-        report.superseded = true
-        return report
-      }
-      manifest = MirrorManifest(enabled: true, generation: (stored?.generation ?? 0) + 1, connection: set.connection, versions: [:])
-      do {
-        try vault.writeManifest(manifest)
-      } catch {
+      manifest = MirrorManifest(generation: Int.random(in: 1...Int(Int32.max)), connection: connection)
+      guard publish(manifest, since: begun) else {
         failed(&report, .storeFailed)
         return report
       }
@@ -164,32 +243,34 @@ public actor LoginMirror {
     var live: [String: VaultItem] = [:]
     for item in items where manifest.isLive(item) { live[item.id] = item }
 
-    let gone = live.values.filter { !set.keeps($0) }
+    let gone = live.values.filter(set.removes)
     if !gone.isEmpty {
       var next = manifest
-      for item in gone { next.versions[item.id] = nil }
-      guard stillCurrent(manifest, since: start), (try? vault.writeManifest(next)) != nil else {
-        report.superseded = start != epoch
+      for item in gone { next.live[item.id] = nil }
+      guard publish(next, since: begun) else {
+        report.superseded = begun != epoch
         if !report.superseded { failed(&report, .storeFailed) }
         return report
       }
       manifest = next
-      if manifest.registered { try? await registry.remove(gone.map(LoginIdentity.init)) }
       for item in gone {
         try? vault.delete(id: item.id, version: item.version)
         live[item.id] = nil
       }
+      if registersIdentities { try? await registry.remove(gone.map(LoginIdentity.init)) }
     }
 
-    let ordered = set.records.filter { live[$0.id] != nil } + set.records.filter { live[$0.id] == nil }
     var staged: [VaultItem] = []
-    for record in ordered.prefix(mostRecords) {
-      if let current = live[record.id], current.sealedDigest == record.sealedDigest, current.profile == record.profile, current.owner == record.owner { continue }
+    var added = 0
+    for record in set.records {
+      let current = live[record.id]
+      if let current, current.sealedDigest == record.sealedDigest, current.profile == record.profile, current.owner == record.owner { continue }
+      if current == nil, live.count + added >= mostRecords { continue }
       guard var plain = await open(record) else {
         failed(&report, .openFailed)
         continue
       }
-      guard start == epoch else {
+      guard begun == epoch else {
         VaultSecrets.wipe(&plain)
         for item in staged { try? vault.delete(id: item.id, version: item.version) }
         report.superseded = true
@@ -207,6 +288,7 @@ public actor LoginMirror {
       do {
         try vault.add(item, secret: &secret)
         staged.append(item)
+        if current == nil { added += 1 }
       } catch {
         failed(&report, .storeFailed)
       }
@@ -214,31 +296,27 @@ public actor LoginMirror {
 
     if !staged.isEmpty {
       var next = manifest
-      for item in staged { next.versions[item.id] = item.version }
-      guard stillCurrent(manifest, since: start), (try? vault.writeManifest(next)) != nil else {
+      for item in staged { next.live[item.id] = LiveEntry(version: item.version, origin: item.origin) }
+      guard publish(next, since: begun) else {
         for item in staged { try? vault.delete(id: item.id, version: item.version) }
-        report.superseded = start != epoch
+        report.superseded = begun != epoch
         if !report.superseded { failed(&report, .storeFailed) }
         report.live = live.count
         return report
       }
       manifest = next
-      for item in staged {
-        if let old = live[item.id] { try? vault.delete(id: old.id, version: old.version) }
-        live[item.id] = item
-      }
+      for item in staged { live[item.id] = item }
     }
 
+    guard begun == epoch else {
+      report.superseded = true
+      return report
+    }
     for item in items where live[item.id]?.version != item.version {
       try? vault.delete(id: item.id, version: item.version)
     }
-    if registersIdentities, stillCurrent(manifest, since: start) {
-      var marked = manifest
-      marked.registered = true
-      if marked == manifest || (try? vault.writeManifest(marked)) != nil {
-        manifest = marked
-        if (try? await registry.replace(with: live.values.sorted { $0.id < $1.id }.map(LoginIdentity.init))) == nil { failed(&report, .storeFailed) }
-      }
+    if registersIdentities, begun == epoch, (try? await registry.replace(with: live.values.sorted { $0.id < $1.id }.map(LoginIdentity.init))) == nil {
+      failed(&report, .storeFailed)
     }
     report.live = live.count
     return report

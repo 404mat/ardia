@@ -1,22 +1,39 @@
 import Foundation
 
+public struct LiveEntry: Codable, Sendable, Equatable, Hashable {
+  public var version: String
+  public var origin: String
+
+  public init(version: String, origin: String) {
+    self.version = version
+    self.origin = origin
+  }
+}
+
 public struct MirrorManifest: Codable, Sendable, Equatable {
-  public var enabled: Bool
+  public static let mostBytes = 4 << 20
+
   public var generation: Int
   public var connection: String
-  public var registered: Bool
-  public var versions: [String: String]
+  public var live: [String: LiveEntry]
 
-  public init(enabled: Bool, generation: Int, connection: String, registered: Bool = false, versions: [String: String]) {
-    self.enabled = enabled
+  public init(generation: Int, connection: String, live: [String: LiveEntry] = [:]) {
     self.generation = generation
     self.connection = connection
-    self.registered = registered
-    self.versions = versions
+    self.live = live
   }
 
   public func isLive(_ item: VaultItem) -> Bool {
-    enabled && versions[item.id] == item.version
+    live[item.id] == LiveEntry(version: item.version, origin: item.origin)
+  }
+
+  public func ids(origin: String) -> [String] {
+    live.compactMap { $0.value.origin == origin ? $0.key : nil }.sorted()
+  }
+
+  public var encoded: Data? {
+    guard let data = try? JSONEncoder().encode(self), data.count <= Self.mostBytes else { return nil }
+    return data
   }
 }
 
@@ -77,7 +94,6 @@ public protocol LoginVault: Sendable {
   func writeManifest(_ manifest: MirrorManifest) throws
   func removeManifest() throws
   func items() throws -> [VaultItem]
-  func items(origin: String) throws -> [VaultItem]
   func item(id: String, version: String) throws -> VaultItem?
   func add(_ item: VaultItem, secret: inout Data) throws
   func delete(id: String, version: String) throws
@@ -85,12 +101,9 @@ public protocol LoginVault: Sendable {
 }
 
 extension LoginVault {
-  public func items(origin: String) throws -> [VaultItem] {
-    try items().filter { $0.origin == origin }
-  }
-
-  public func item(id: String, version: String) throws -> VaultItem? {
-    try items().first { $0.id == id && $0.version == version }
+  public func liveItem(id: String, in manifest: MirrorManifest) -> VaultItem? {
+    guard let entry = manifest.live[id], let item = (try? item(id: id, version: entry.version)) ?? nil, manifest.isLive(item), item.isWellFormed else { return nil }
+    return item
   }
 }
 
@@ -121,7 +134,7 @@ public enum VaultSecrets {
 public enum CredentialCheck {
   public static func handOver(requestOrigin: String?, recordId: String, username: String? = nil, item: VaultItem, secret: VaultSecret, manifest: MirrorManifest?) -> Bool {
     guard let requestOrigin, LoginOrigin.fillable(requestOrigin), item.origin == requestOrigin else { return false }
-    guard let manifest, manifest.enabled, manifest.versions[recordId] == item.version else { return false }
+    guard let manifest, manifest.isLive(item) else { return false }
     guard item.isWellFormed, item.id == recordId, username.map({ $0 == item.username }) ?? true else { return false }
     return secret.generation == manifest.generation && secret.version == item.version
   }

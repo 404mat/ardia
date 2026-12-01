@@ -6,6 +6,7 @@ import UIKit
 final class CredentialProviderViewController: ASCredentialProviderViewController {
   private let vault = KeychainLoginVault.fromBundle()
   private let counts = AutoFillCounts.shared
+  private let lock = VaultLock.shared
   private let gate = FillGate()
   private var context: AuthContext?
   private var fillTask: Task<Void, Never>?
@@ -65,46 +66,51 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
   private func liveItem(for identity: ASPasswordCredentialIdentity) -> VaultItem? {
     guard let vault, let recordId = identity.recordIdentifier, LoginRecords.isRecordId(recordId), let origin = Self.origin(of: identity),
-          let manifest = try? vault.manifest(), manifest.enabled, let version = manifest.versions[recordId],
-          let item = try? vault.item(id: recordId, version: version)
+          let manifest = (try? vault.manifest()) ?? nil, let item = vault.liveItem(id: recordId, in: manifest)
     else { return nil }
-    return item.origin == origin && item.username == identity.user && item.isWellFormed ? item : nil
+    return item.origin == origin && item.username == identity.user ? item : nil
   }
 
   private func fill(_ item: VaultItem, requestOrigin: String?, username: String?, counting field: AutoFillCounts.Field) {
-    guard let vault, fillTask == nil, let attempt = gate.begin() else { return }
+    guard fillTask == nil, !finished else { return }
+    guard let vault, let lock, let attempt = gate.begin() else { return end(.credentialIdentityNotFound) }
     let context = AuthContext()
     self.context = context
+    let windowAtStart = counts?.window()
     let reason = "Fill your password for \(LoginOrigin.host(of: item.origin) ?? "this site")"
     fillTask = Task { [weak self] in
-      let read = await Task.detached { () -> (authenticated: Bool, cancelled: Bool, secret: VaultSecret?) in
+      let auth = await Task.detached { () -> (authenticated: Bool, cancelled: Bool) in
         do {
-          guard try await context.context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) else { return (false, false, nil) }
+          return (try await context.context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason), false)
         } catch let error as LAError where [.userCancel, .systemCancel, .appCancel, .userFallback].contains(error.code) {
-          return (false, true, nil)
+          return (false, true)
         } catch {
-          return (false, false, nil)
+          return (false, false)
         }
-        return (true, false, try? vault.secret(for: item, authenticatedWith: context.context))
       }.value
       guard let self else { return }
-      let manifest = (try? vault.manifest()) ?? nil
-      let current = (try? vault.item(id: item.id, version: item.version)) ?? nil
-      let outcome = self.gate.decide(attempt: attempt, authenticated: read.authenticated && !Task.isCancelled, requestOrigin: requestOrigin, recordId: item.id, username: username, item: current, secret: read.secret, manifest: manifest)
-      switch outcome {
-      case .fill:
-        guard let secret = read.secret, !self.finished else { return }
+      let handed = lock.held { () -> (outcome: FillGate.Outcome, window: Int?) in
+        let manifest = (try? vault.manifest()) ?? nil
+        let current = manifest.flatMap { vault.liveItem(id: item.id, in: $0) }
+        let secret = auth.authenticated ? current.flatMap { try? vault.secret(for: $0, authenticatedWith: context.context) } : nil
+        let outcome = self.gate.decide(attempt: attempt, authenticated: auth.authenticated && !Task.isCancelled, requestOrigin: requestOrigin, recordId: item.id, username: username, item: current, secret: secret, manifest: manifest)
+        guard outcome == .fill, let current, let secret, !self.finished else { return (outcome == .fill ? .refused : outcome, nil) }
         self.finished = true
-        self.extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: item.username, password: secret.password), completionHandler: nil)
-        let counts = self.counts
-        Task.detached { counts?.add(field) }
+        let window = self.counts?.window()
+        self.extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: current.username, password: secret.password), completionHandler: nil)
+        return (.fill, window)
+      } ?? (.refused, nil)
+      let counts = self.counts
+      let windowAtHandoff = handed.window
+      switch handed.outcome {
+      case .fill:
+        Task.detached { counts?.add(field, window: windowAtHandoff) }
       case .cancelled:
         return
       case .refused:
-        if read.cancelled {
-          let counts = self.counts
+        if auth.cancelled {
           self.end(.userCanceled)
-          Task.detached { counts?.add(.authCancelled) }
+          Task.detached { counts?.add(.authCancelled, window: windowAtStart) }
         } else {
           self.end(.credentialIdentityNotFound)
         }
@@ -144,8 +150,7 @@ final class LoginListController: UITableViewController, UISearchResultsUpdating 
   var onCancel: (() -> Void)?
   private let vault: KeychainLoginVault?
   private let requestOrigin: String?
-  private var items: [VaultItem] = []
-  private var manifest: MirrorManifest?
+  private var all: [PickerRow] = []
   private var rows: [PickerRow] = []
   private var picked = false
 
@@ -161,10 +166,11 @@ final class LoginListController: UITableViewController, UISearchResultsUpdating 
     super.viewDidLoad()
     title = "Passwords"
     navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in self?.onCancel?() })
-    manifest = try? vault?.manifest()
-    if let requestOrigin { items = (try? vault?.items(origin: requestOrigin)) ?? [] }
+    if let vault {
+      all = LoginPicker.rows(manifest: (try? vault.manifest()) ?? nil, requestOrigin: requestOrigin, search: "") { id, manifest in vault.liveItem(id: id, in: manifest) }
+    }
     reload(search: "")
-    if rows.count > 6 {
+    if all.count > 6 {
       let search = UISearchController(searchResultsController: nil)
       search.searchResultsUpdater = self
       search.obscuresBackgroundDuringPresentation = false
@@ -178,7 +184,7 @@ final class LoginListController: UITableViewController, UISearchResultsUpdating 
   }
 
   private func reload(search: String) {
-    rows = LoginPicker.rows(items: items, manifest: manifest, requestOrigin: requestOrigin, search: search)
+    rows = LoginPicker.matching(all, search: search)
     tableView.reloadData()
   }
 

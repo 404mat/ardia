@@ -18,6 +18,8 @@ final class MemoryVault: LoginVault, @unchecked Sendable {
   private var stored: [String: (item: VaultItem, secret: Data)] = [:]
   var failsAdds = false
   var failsManifestWrites = false
+  var failsDeleteAll = false
+  var onDeleteAll: (() -> Void)?
   var hasPasscode = true
   var log: [String] { events.events }
 
@@ -31,13 +33,25 @@ final class MemoryVault: LoginVault, @unchecked Sendable {
     try lock.withLock {
       guard hasPasscode, !failsManifestWrites else { throw VaultFailure.refused(-1) }
       storedManifest = manifest
-      events.add("manifest \(manifest.enabled ? "on" : "off") g\(manifest.generation) \(manifest.versions.count)")
+      events.add("manifest \(manifest.live.count)")
     }
   }
 
-  func removeManifest() throws { lock.withLock { storedManifest = nil } }
+  func removeManifest() throws {
+    lock.withLock {
+      storedManifest = nil
+      events.add("remove manifest")
+    }
+  }
 
   func items() throws -> [VaultItem] { lock.withLock { stored.values.map(\.item).sorted { $0.id < $1.id } } }
+
+  func item(id: String, version: String) throws -> VaultItem? {
+    lock.withLock {
+      events.add("read \(id.prefix(6))")
+      return stored["\(id).\(version)"]?.item
+    }
+  }
 
   func add(_ item: VaultItem, secret: inout Data) throws {
     defer { VaultSecrets.wipe(&secret) }
@@ -56,7 +70,9 @@ final class MemoryVault: LoginVault, @unchecked Sendable {
   }
 
   func deleteAllItems() throws {
-    lock.withLock {
+    onDeleteAll?()
+    try lock.withLock {
+      if failsDeleteAll { throw VaultFailure.refused(-3) }
       stored = [:]
       events.add("delete all")
     }
@@ -67,7 +83,7 @@ final class MemoryVault: LoginVault, @unchecked Sendable {
   }
 
   func password(origin: String, username: String) -> String? {
-    guard let manifest = try? manifest(), let item = try? items().first(where: { $0.origin == origin && $0.username == username && manifest.isLive($0) }) else { return nil }
+    guard let manifest = (try? manifest()) ?? nil, let item = try? items().first(where: { $0.origin == origin && $0.username == username && manifest.isLive($0) }) else { return nil }
     return secret(item)?.password
   }
 }
@@ -77,6 +93,7 @@ final class FakeRegistry: IdentityRegistry, @unchecked Sendable {
   private var stored: Set<LoginIdentity> = []
   var state: Bool? = true
   var failsRemoveAll = false
+  var during: (@Sendable (String) async -> Void)?
   let events: EventLog
 
   init(events: EventLog = EventLog()) {
@@ -88,6 +105,7 @@ final class FakeRegistry: IdentityRegistry, @unchecked Sendable {
   func providerState() async -> Bool? { lock.withLock { state } }
 
   func replace(with identities: [LoginIdentity]) async throws {
+    await during?("replace")
     lock.withLock {
       stored = Set(identities)
       events.add("replace \(identities.count)")
@@ -95,6 +113,7 @@ final class FakeRegistry: IdentityRegistry, @unchecked Sendable {
   }
 
   func remove(_ identities: [LoginIdentity]) async throws {
+    await during?("remove")
     lock.withLock {
       stored.subtract(identities)
       events.add("remove \(identities.count)")
@@ -102,12 +121,20 @@ final class FakeRegistry: IdentityRegistry, @unchecked Sendable {
   }
 
   func removeAll() async throws {
+    await during?("remove all")
     try lock.withLock {
       if failsRemoveAll { throw VaultFailure.refused(-2) }
       stored = []
       events.add("remove all")
     }
   }
+}
+
+final class MemoryFlag: CleanupFlag, @unchecked Sendable {
+  private let lock = NSLock()
+  private var pending = false
+  func isPending() -> Bool { lock.withLock { pending } }
+  func setPending(_ value: Bool) { lock.withLock { pending = value } }
 }
 
 final class CountLog: @unchecked Sendable {

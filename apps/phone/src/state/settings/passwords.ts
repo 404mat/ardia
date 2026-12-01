@@ -1,10 +1,23 @@
 import { create } from "zustand";
 import { logins, type LoginsState } from "../../platform/logins";
 import { settled } from "../pages/store";
-import { passwordsOffered } from "../../lib/passwords";
+import { passwordsLeftAfterStop, passwordsOffered, passwordsStillOnPhone } from "../../lib/passwords";
 import { useSyncEnabled } from "../sync/hooks";
 
-export const usePasswords = create<{ state: LoginsState | null }>()(() => ({ state: null }));
+export const usePasswords = create<{ state: LoginsState | null; leftByStop: boolean }>()(() => ({ state: null, leftByStop: false }));
+
+export const usePasswordsStillOnPhone = () => usePasswords((s) => passwordsStillOnPhone(s.state, s.leftByStop));
+
+export async function noteStopSyncing(removed: unknown) {
+  usePasswords.setState({ leftByStop: passwordsLeftAfterStop(removed) });
+  await refreshPasswords();
+}
+
+export async function removePasswordsFromPhone() {
+  const state = await settled(() => logins.removeFromPhone(), null);
+  if (state) usePasswords.setState({ state, leftByStop: false });
+  return state;
+}
 
 export const passwordsState = () => usePasswords.getState().state;
 

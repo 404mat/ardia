@@ -49,6 +49,14 @@ import Testing
     #expect(Self.origin([("https://shop.example.:8443/", true)]) == "https://shop.example.:8443")
   }
 
+  @Test func round3_finding1_aWrittenPortThatIsNotOneTo65535RefusesTheRequest() {
+    for page in ["https://shop.example:9223372036854775808/", "https://shop.example:18446744073709551617/login", "https://shop.example:0/", "https://shop.example:65536/", "https://shop.example:00443/", "https://shop.example:08443/", "https://shop.example:/", "https://shop.example:", "https://shop.example:-1/", "https://shop.example:44a/", "https://shop.example:+443/"] {
+      #expect(Self.origin([(page, true)]) == nil, "\(page)")
+    }
+    #expect(Self.origin([("https://shop.example:65535/", true)]) == "https://shop.example:65535")
+    #expect(Self.origin([("https://shop.example:1/", true)]) == "https://shop.example:1")
+  }
+
   @Test func http_domainHints_emptyLists_mixedOrigins_andUnicodeGetNoRequestOrigin() {
     #expect(Self.origin([]) == nil)
     #expect(Self.origin([("http://shop.example:8443/login", true)]) == nil)
@@ -63,8 +71,8 @@ import Testing
   }
 
   @Test func theHandoffRefusesEveryOtherDestination() async {
-    let kit = LoginMirrorTests.Kit()
-    await kit.mirror.run(.on(LoginMirrorTests.set([(Self.saved, "ada", "s1"), ("https://shop.example.", "dot", "s2")])), open: LoginMirrorTests.opener)
+    let kit = Kit()
+    await kit.pass(Kit.view([(Self.saved, "ada", "s1"), ("https://shop.example.", "dot", "s2")]))
     let items = try! kit.vault.items()
     let manifest = try! kit.vault.manifest()
     let item = items.first { $0.origin == Self.saved }!
@@ -72,187 +80,308 @@ import Testing
     let secret = kit.vault.secret(item)!
     func hands(_ request: String?) -> Bool { CredentialCheck.handOver(requestOrigin: request, recordId: item.id, item: item, secret: secret, manifest: manifest) }
     #expect(hands(Self.origin([("https://shop.example:8443/login", true)])))
-    for page in ["https://shop.example/login", "https://shop.example:9443/login", "https://login.shop.example:8443/", "https://example:8443/", "https://other.example:8443/", "https://shop.example.:8443/"] {
+    for page in ["https://shop.example/login", "https://shop.example:9443/login", "https://login.shop.example:8443/", "https://example:8443/", "https://other.example:8443/", "https://shop.example.:8443/", "https://shop.example:9223372036854775808/", "https://shop.example:/"] {
       #expect(!hands(Self.origin([(page, true)])), "\(page)")
     }
     #expect(!hands(Self.origin([("http://shop.example:8443/", true)])))
     #expect(!hands(Self.origin([("shop.example", false)])))
     #expect(!hands(nil))
-    #expect(!CredentialCheck.handOver(requestOrigin: Self.origin([("https://shop.example/", true)]), recordId: dotted.id, item: dotted, secret: kit.vault.secret(dotted)!, manifest: manifest), "no trailing-dot folding")
+    #expect(!CredentialCheck.handOver(requestOrigin: Self.origin([("https://shop.example:9223372036854775808/", true)]) ?? "https://shop.example", recordId: dotted.id, item: dotted, secret: kit.vault.secret(dotted)!, manifest: manifest), "no trailing-dot folding")
   }
 
   @Test func thePickerListsOnlyExactMatchesAndOtherwiseNothing() async {
-    let kit = LoginMirrorTests.Kit()
-    await kit.mirror.run(.on(LoginMirrorTests.set([(Self.saved, "ada", "s1"), ("https://shop.example", "bo", "s2"), ("https://login.shop.example:8443", "cy", "s3")])), open: LoginMirrorTests.opener)
-    let items = try! kit.vault.items()
+    let kit = Kit()
+    await kit.pass(Kit.view([(Self.saved, "ada", "s1"), ("https://shop.example", "bo", "s2"), ("https://login.shop.example:8443", "cy", "s3")]))
     let manifest = try! kit.vault.manifest()
-    #expect(LoginPicker.rows(items: items, manifest: manifest, requestOrigin: Self.saved, search: "").map(\.item.username) == ["ada"])
-    #expect(LoginPicker.rows(items: items, manifest: manifest, requestOrigin: Self.origin([("https://shop.example.com:8443/", true)]), search: "").isEmpty)
-    #expect(LoginPicker.rows(items: items, manifest: manifest, requestOrigin: nil, search: "").isEmpty)
-    #expect(LoginPicker.rows(items: items, manifest: MirrorManifest(enabled: false, generation: 9, connection: "c", versions: manifest!.versions), requestOrigin: Self.saved, search: "").isEmpty)
+    let lookup: (String, MirrorManifest) -> VaultItem? = { id, manifest in kit.vault.liveItem(id: id, in: manifest) }
+    #expect(LoginPicker.rows(manifest: manifest, requestOrigin: Self.saved, search: "", lookup: lookup).map(\.item.username) == ["ada"])
+    #expect(LoginPicker.rows(manifest: manifest, requestOrigin: Self.origin([("https://shop.example.com:8443/", true)]), search: "", lookup: lookup).isEmpty)
+    #expect(LoginPicker.rows(manifest: manifest, requestOrigin: nil, search: "", lookup: lookup).isEmpty)
+    #expect(LoginPicker.rows(manifest: nil, requestOrigin: Self.saved, search: "", lookup: lookup).isEmpty)
+  }
+
+  @Test func round3_finding11_thePickerReadsLiveRowsByTheirExactAccountsSoStaleVersionsCannotHideThem() async {
+    let kit = Kit()
+    await kit.pass(Kit.view([(Self.saved, "ada", "s1")]))
+    let live = try! kit.vault.items()[0]
+    for _ in 0..<(LoginPicker.mostRows + 20) {
+      var stale = Data("{\"g\":1,\"v\":\"x\",\"p\":\"old\"}".utf8)
+      var copy = live
+      copy.version = UUID().uuidString
+      try! kit.vault.add(copy, secret: &stale)
+    }
+    let manifest = try! kit.vault.manifest()
+    var reads = 0
+    let rows = LoginPicker.rows(manifest: manifest, requestOrigin: Self.saved, search: "") { id, manifest in
+      reads += 1
+      return kit.vault.liveItem(id: id, in: manifest)
+    }
+    #expect(rows.map(\.item.version) == [live.version])
+    #expect(reads == 1)
+    await kit.pass(Kit.view([(Self.saved, "ada", "s2")]))
+    #expect(try! kit.vault.items().count == 1, "publishing a new version deletes every stale one")
   }
 }
 
-@Suite struct LoginRecordTests {
-  static func owner(_ owner: String, _ name: String, _ logins: [(String, String, String)], complete: Bool = true, extra: [(String, String)] = []) -> OwnerLogins {
-    OwnerLogins(owner: owner, ownerName: name, complete: complete, present: logins.map { LoginKeyInput(origin: $0.0, username: $0.1) } + extra.map { LoginKeyInput(origin: $0.0, username: $0.1) }, logins: logins.map { SyncedLoginInput(origin: $0.0, username: $0.1, sealed: $0.2) })
+final class Kit: @unchecked Sendable {
+  let events: EventLog
+  let vault: MemoryVault
+  let registry: FakeRegistry
+  let counts = CountLog()
+  let cleanup: MemoryFlag
+  let lock: VaultLock
+  let mirror: LoginMirror
+
+  init(registers: Bool = false, mostRecords: Int = LoginRecords.mostRecords, cleanup: MemoryFlag = MemoryFlag(), vault: MemoryVault? = nil, registry: FakeRegistry? = nil, events: EventLog? = nil) {
+    let events = events ?? vault?.events ?? EventLog()
+    self.events = events
+    self.vault = vault ?? MemoryVault(events: events)
+    self.registry = registry ?? FakeRegistry(events: events)
+    self.cleanup = cleanup
+    lock = VaultLock(url: FileManager.default.temporaryDirectory.appending(path: "logins-\(UUID().uuidString).lock"))
+    let counts = counts
+    mirror = LoginMirror(vault: self.vault, registry: self.registry, lock: lock, cleanup: cleanup, registersIdentities: registers, mostRecords: mostRecords, note: { counts.note($0) })
   }
 
-  @Test func linkedOwnersCountOnceAndTwoProfilesWithTheSameLoginStayTwo() {
-    let shop = ("https://shop.example", "ada", "sealed-1")
-    let set = LoginRecords.collect(connection: "chain.device", owners: [Self.owner("personal", "Personal", [shop]), Self.owner("personal", "Personal", [shop]), Self.owner("work", "Work", [("https://shop.example", "ada", "sealed-2")])])
-    #expect(set.records.count == 2)
-    #expect(Set(set.records.map(\.profile)) == ["Personal", "Work"])
-    #expect(set.records[0].id != set.records[1].id)
+  static func set(_ logins: [(String, String, String)], owner: String = "personal", name: String = "Personal", extra: [(String, String)] = [], complete: Bool = true) -> LoginSet {
+    LoginRecords.collect(owners: [LoginRecordTests.owner(owner, name, logins, complete: complete, extra: extra)])
   }
 
-  @Test func refusesHostileOriginsUsernamesAndOversizedRecordsBeforeTheyReachTheStore() {
-    var logins: [(String, String, String)] = []
-    for hostile in HostileCorpus.strings {
-      logins.append((hostile, "ada", "sealed"))
-      logins.append(("https://\(hostile)", "ada", "sealed"))
-      logins.append(("https://shop.example", "a\(hostile)", "sealed"))
-    }
-    logins.append(("https://shop.example", String(repeating: "u", count: LoginRecords.longestUsername + 1), "sealed"))
-    logins.append(("https://shop.example", "big", String(repeating: "s", count: LoginRecords.longestSealed + 1)))
-    logins.append(("https://shop.example", "empty", ""))
-    let set = LoginRecords.collect(connection: "chain.device", owners: [Self.owner("personal", "Personal\u{202E}\n", logins)])
-    for record in set.records {
-      #expect(LoginOrigin.fillable(record.origin))
-      #expect(LoginRecords.usernameFits(record.username))
-    }
-    #expect(set.records.allSatisfy { $0.profile == "Personal" })
-    #expect(LoginRecords.collect(connection: "chain.device", owners: [Self.owner("../etc", "X", [("https://shop.example", "ada", "s")])]).records.isEmpty)
-  }
-
-  @Test func finding10_aLongEmojiProfileNameStaysWithinWhatTheReaderAccepts() {
-    let name = String(repeating: "👨‍👩‍👧‍👦", count: 64)
-    let shown = LoginRecords.displayName(name)
-    #expect(shown.utf8.count <= LoginRecords.longestProfileNameBytes && !shown.isEmpty)
-    let set = LoginRecords.collect(connection: "c", owners: [Self.owner("personal", name, [("https://shop.example", "ada", "s")])])
-    let record = set.records[0]
-    let item = VaultItem(id: record.id, version: UUID().uuidString, owner: record.owner, origin: record.origin, username: record.username, profile: record.profile, sealedDigest: record.sealedDigest)
-    #expect(item.isWellFormed)
-  }
-}
-
-@Suite struct LoginMirrorTests {
-  struct Kit {
-    let events = EventLog()
-    let vault: MemoryVault
-    let registry: FakeRegistry
-    let counts = CountLog()
-    let mirror: LoginMirror
-
-    init(registers: Bool = false, mostRecords: Int = LoginRecords.mostRecords) {
-      vault = MemoryVault(events: events)
-      registry = FakeRegistry(events: events)
-      let counts = counts
-      mirror = LoginMirror(vault: vault, registry: registry, registersIdentities: registers, mostRecords: mostRecords, note: { counts.note($0) })
-    }
-  }
-
-  static func set(_ logins: [(String, String, String)], owner: String = "personal", name: String = "Personal", connection: String = "chain.device", extra: [(String, String)] = [], complete: Bool = true) -> LoginSet {
-    LoginRecords.collect(connection: connection, owners: [LoginRecordTests.owner(owner, name, logins, complete: complete, extra: extra)])
+  static func view(_ logins: [(String, String, String)], owner: String = "personal", extra: [(String, String)] = [], complete: Bool = true) -> LoginsView {
+    .current(set(logins, owner: owner, extra: extra, complete: complete))
   }
 
   static let opener: LoginMirror.Opener = { record in
     record.sealed.hasPrefix("bad") ? nil : Data("pw-\(record.sealed)".utf8)
   }
 
+  @discardableResult
+  func pass(_ view: LoginsView, provider: ProviderState = .on, connection: String? = "A", serial: Int = 1, open: LoginMirror.Opener = Kit.opener) async -> MirrorReport {
+    await mirror.run(LoginsInputs(provider: provider, connection: LoginsConnection(id: connection, serial: serial), view: view), open: open)
+  }
+
+  func since(_ prefix: String) -> [String] {
+    let all = events.events
+    guard let start = all.lastIndex(where: { $0.hasPrefix(prefix) }) else { return all }
+    return Array(all[(start + 1)...])
+  }
+}
+
+@Suite struct LoginsRulesTests {
+  static let table = """
+    on    -  empty   unread   revoke
+    on    -  empty   current  revoke
+    on    -  boundA  unread   revoke
+    on    -  boundA  current  revoke
+    on    -  boundB  unread   revoke
+    on    -  boundB  current  revoke
+    on    -  unbound unread   revoke
+    on    -  unbound current  revoke
+    off   -  empty   unread   revoke
+    off   -  empty   current  revoke
+    off   -  boundA  unread   revoke
+    off   -  boundA  current  revoke
+    off   -  boundB  unread   revoke
+    off   -  boundB  current  revoke
+    off   -  unbound unread   revoke
+    off   -  unbound current  revoke
+    unknown - empty  unread   revoke
+    unknown - empty  current  revoke
+    unknown - boundA unread   revoke
+    unknown - boundA current  revoke
+    unknown - boundB unread   revoke
+    unknown - boundB current  revoke
+    unknown - unbound unread  revoke
+    unknown - unbound current revoke
+    on    A  empty   unread   hold
+    on    A  empty   current  reconcile
+    on    A  boundA  unread   hold
+    on    A  boundA  current  reconcile
+    on    A  boundB  unread   revoke
+    on    A  boundB  current  revoke
+    on    A  unbound unread   revoke
+    on    A  unbound current  revoke
+    off   A  empty   unread   revoke
+    off   A  empty   current  revoke
+    off   A  boundA  unread   revoke
+    off   A  boundA  current  revoke
+    off   A  boundB  unread   revoke
+    off   A  boundB  current  revoke
+    off   A  unbound unread   revoke
+    off   A  unbound current  revoke
+    unknown A empty  unread   hold
+    unknown A empty  current  hold
+    unknown A boundA unread   hold
+    unknown A boundA current  hold
+    unknown A boundB unread   revoke
+    unknown A boundB current  revoke
+    unknown A unbound unread  revoke
+    unknown A unbound current revoke
+    """
+
+  @Test func round3_everyInputCombinationDecidesAsTheTableSays() {
+    let rows = Self.table.split(separator: "\n").map { $0.split(separator: " ").map(String.init) }
+    #expect(rows.count == 3 * 2 * 4 * 2)
+    var seen = Set<String>()
+    for row in rows {
+      let provider = ProviderState(rawValue: row[0])!
+      let connection: String? = row[1] == "-" ? nil : row[1]
+      let vault: VaultBinding = switch row[2] { case "empty": .empty; case "boundA": .bound("A"); case "boundB": .bound("B"); default: .unbound }
+      let view: LoginsView = row[3] == "unread" ? .unread : .current(LoginSet(records: [], present: [:]))
+      seen.insert(row[0...3].joined(separator: " "))
+      #expect(LoginsRules.decide(provider: provider, connection: connection, vault: vault, view: view).rawValue == row[4], "\(row)")
+    }
+    #expect(seen.count == rows.count)
+  }
+
+  @Test func round3_theActorFollowsTheTableForEveryCombination() async {
+    let rows = Self.table.split(separator: "\n").map { $0.split(separator: " ").map(String.init) }
+    for row in rows {
+      let kit = Kit()
+      switch row[2] {
+      case "boundA", "boundB":
+        await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]), connection: row[2] == "boundA" ? "A" : "B")
+      case "unbound":
+        var stray = Data("{\"g\":1,\"v\":\"x\",\"p\":\"stray\"}".utf8)
+        try! kit.vault.add(VaultItem(id: LoginRecords.recordId(owner: "personal", origin: "https://old.example", username: "x"), version: UUID().uuidString, owner: "personal", origin: "https://old.example", username: "x", profile: "Personal", sealedDigest: String(repeating: "0", count: 64)), secret: &stray)
+      default: break
+      }
+      let binding: VaultBinding = switch row[2] { case "empty": .empty; case "boundA": .bound("A"); case "boundB": .bound("B"); default: .unbound }
+      #expect(await kit.mirror.binding() == binding)
+      let provider = ProviderState(rawValue: row[0])!
+      let connection: String? = row[1] == "-" ? nil : row[1]
+      let view: LoginsView = row[3] == "unread" ? .unread : Kit.view([("https://news.example", "bo", "s2")])
+      let report = await kit.pass(view, provider: provider, connection: connection, serial: 2)
+      #expect(report.decision?.rawValue == row[4], "\(row)")
+      let then = row[4] == "revoke" ? LoginsRules.decide(provider: provider, connection: connection, vault: .empty, view: view) : nil
+      let left = (try? kit.vault.items()) ?? []
+      if row[4] == "reconcile" || then == .reconcile {
+        #expect(left.map(\.origin) == ["https://news.example"], "\(row)")
+      } else if row[4] == "revoke" {
+        #expect(left.isEmpty && (try? kit.vault.manifest()) ?? nil == nil, "\(row)")
+      } else {
+        #expect(left.count == (row[2] == "empty" ? 0 : 1), "\(row)")
+      }
+    }
+  }
+}
+
+@Suite struct LoginMirrorTests {
   @Test func finding2_mirrorsItemsAndRegistersNoIdentitiesUnlessAsked() async {
     let kit = Kit()
-    let report = await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1"), ("https://bank.example:8443", "", "s2")])), open: Self.opener)
+    let report = await kit.pass(Kit.view([("https://shop.example", "ada", "s1"), ("https://bank.example:8443", "", "s2")]))
     #expect(report.live == 2)
     #expect(kit.vault.password(origin: "https://shop.example", username: "ada") == "pw-s1")
     #expect(kit.registry.identities.isEmpty && !kit.events.events.contains { $0.hasPrefix("replace") })
-    #expect(kit.events.index("add ada")! < kit.events.lastIndex("manifest on g1 2")!)
+    #expect(kit.events.index("add ada")! < kit.events.lastIndex("manifest 2")!)
     let asked = Kit(registers: true)
-    await asked.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1")])), open: Self.opener)
+    await asked.pass(Kit.view([("https://shop.example", "ada", "s1")]))
     #expect(asked.registry.identities.map(\.origin) == ["https://shop.example"])
-    #expect(try! asked.vault.manifest()!.registered)
   }
 
   @Test func aTombstoneRemovesTheItem() async {
     let kit = Kit()
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1"), ("https://news.example", "bo", "s2")])), open: Self.opener)
-    await kit.mirror.run(.on(Self.set([("https://news.example", "bo", "s2")])), open: Self.opener)
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1"), ("https://news.example", "bo", "s2")]))
+    await kit.pass(Kit.view([("https://news.example", "bo", "s2")]))
     #expect((try? kit.vault.items())?.map(\.origin) == ["https://news.example"])
-    #expect((try? kit.vault.manifest())?.versions.count == 1)
+    #expect((try? kit.vault.manifest())?.live.count == 1)
   }
 
   @Test func finding9_aPresentLoginWhoseSealIsOversizedOrEmptyKeepsItsGoodItem() async {
     let kit = Kit()
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1"), ("https://news.example", "bo", "s2")])), open: Self.opener)
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1"), ("https://news.example", "bo", "s2")]))
     let oversized = String(repeating: "s", count: LoginRecords.longestSealed + 1)
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", oversized), ("https://news.example", "bo", "")])), open: Self.opener)
+    await kit.pass(Kit.view([("https://shop.example", "ada", oversized), ("https://news.example", "bo", "")]))
     #expect(kit.vault.password(origin: "https://shop.example", username: "ada") == "pw-s1")
     #expect(kit.vault.password(origin: "https://news.example", username: "bo") == "pw-s2")
-    await kit.mirror.run(.on(Self.set([], extra: [("https://shop.example", "ada"), ("https://news.example", "bo")])), open: Self.opener)
+    await kit.pass(Kit.view([], extra: [("https://shop.example", "ada"), ("https://news.example", "bo")]))
     #expect(kit.vault.password(origin: "https://shop.example", username: "ada") == "pw-s1", "present but not eligible to open")
   }
 
   @Test func finding9_anIncompleteOwnerDeletesNothing() async {
     let kit = Kit()
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1")])), open: Self.opener)
-    await kit.mirror.run(.on(Self.set([], complete: false)), open: Self.opener)
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]))
+    await kit.pass(Kit.view([], complete: false))
     #expect(kit.vault.password(origin: "https://shop.example", username: "ada") == "pw-s1")
   }
 
-  @Test func finding9_theCapKeepsWhatIsAlreadyMirrored() async {
+  @Test func round3_finding9_atTheCapTheVaultNeverGrowsAndKeepsWhatIsStillPresent() async {
     let kit = Kit(mostRecords: 2)
-    await kit.mirror.run(.on(Self.set([("https://a.example", "u", "s1"), ("https://b.example", "u", "s2")])), open: Self.opener)
-    let before = try! kit.vault.items().map(\.version).sorted()
-    await kit.mirror.run(.on(Self.set([("https://0.example", "u", "s0"), ("https://1.example", "u", "s9"), ("https://a.example", "u", "s1"), ("https://b.example", "u", "s2")])), open: Self.opener)
-    #expect(try! kit.vault.items().map(\.version).sorted() == before)
-    #expect(kit.vault.password(origin: "https://0.example", username: "u") == nil)
+    await kit.pass(Kit.view([("https://a.example", "u", "sA"), ("https://b.example", "u", "sB")]))
+    let report = await kit.pass(Kit.view([("https://b.example", "u", "sB2"), ("https://c.example", "u", "sC")], extra: [("https://a.example", "u")]))
+    #expect(try! kit.vault.items().count == 2)
+    #expect(report.live == 2)
+    #expect(kit.vault.password(origin: "https://a.example", username: "u") == "pw-sA")
+    #expect(kit.vault.password(origin: "https://b.example", username: "u") == "pw-sB2")
+    #expect(kit.vault.password(origin: "https://c.example", username: "u") == nil)
+    #expect((try! kit.vault.manifest())?.encoded != nil)
+  }
+
+  @Test func round3_finding9_aFullVaultsManifestStaysUnderItsReadLimit() {
+    var manifest = MirrorManifest(generation: Int(Int32.max), connection: String(repeating: "c", count: LoginRecords.longestConnection))
+    let origin = "https://" + String(repeating: "a", count: LoginOrigin.longest - 8)
+    for index in 0..<LoginRecords.mostRecords {
+      manifest.live[LoginRecords.recordId(owner: "o\(index)", origin: origin, username: "u")] = LiveEntry(version: UUID().uuidString, origin: origin)
+    }
+    #expect(manifest.encoded != nil)
+  }
+
+  @Test func round3_finding9_anOwnerTheViewLeftOutIsUntouchedAndOnlyAKnownGoneOwnerIsRemoved() async {
+    let kit = Kit()
+    let last = "zz-owner"
+    await kit.pass(.current(LoginRecords.collect(owners: [LoginRecordTests.owner(last, "Last", [("https://shop.example", "ada", "s1")])])))
+    var owners = (0..<LoginRecords.mostOwners).map { LoginRecordTests.owner(String(format: "a%03d", $0), "P\($0)", []) }
+    owners.append(LoginRecordTests.owner(last, "Last", [("https://shop.example", "ada", "s1")]))
+    let cut = LoginRecords.collect(owners: owners)
+    #expect(cut.truncated && cut.present[last] == nil)
+    await kit.pass(.current(cut))
+    #expect(kit.vault.password(origin: "https://shop.example", username: "ada") == "pw-s1", "a 257th owner sorting earlier doesn't make the cut owner's logins look deleted")
+    await kit.pass(.current(LoginRecords.collect(owners: Array(owners.prefix(3)))))
+    #expect((try? kit.vault.items()) == [], "an owner missing from a whole view is gone")
   }
 
   @Test func finding4_aKnownEmptyViewAndAnOwnerThatWentClearTheMirror() async {
     let kit = Kit()
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1")])), open: Self.opener)
-    await kit.mirror.run(.on(Self.set([])), open: Self.opener)
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]))
+    await kit.pass(Kit.view([]))
     #expect((try? kit.vault.items()) == [])
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1")])), open: Self.opener)
-    await kit.mirror.run(.on(LoginSet(connection: "chain.device", records: [], present: [:])), open: Self.opener)
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]))
+    await kit.pass(.current(LoginRecords.collect(owners: [])))
     #expect((try? kit.vault.items()) == [])
   }
 
-  @Test func finding4_aNewConnectionRevokesTheOldVaultBeforeItsFirstView() async {
+  @Test func round3_finding4_aNewConnectionRevokesTheOldVaultBeforeItHasAView() async {
     let kit = Kit()
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1")], connection: "chainA.device1")), open: Self.opener)
-    let old = try! kit.vault.items()[0]
-    await kit.mirror.run(.on(Self.set([("https://news.example", "bo", "s2")], connection: "chainB.device2")), open: Self.opener)
-    let e = kit.events
-    let off = e.lastIndex("manifest off") ?? Int.max, cleared = e.lastIndex("delete all") ?? Int.max, added = e.lastIndex("add bo") ?? -1
-    #expect(off < cleared && cleared < added, "\(e.events)")
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]), connection: "A", serial: 1)
+    let report = await kit.pass(.unread, connection: "B", serial: 2)
+    #expect(report.decision == .revoke)
+    #expect((try? kit.vault.items()) == [] && (try? kit.vault.manifest()) ?? nil == nil, "gone before B produces a view")
+    await kit.pass(Kit.view([("https://news.example", "bo", "s2")]), connection: "B", serial: 2)
     #expect((try? kit.vault.items())?.map(\.origin) == ["https://news.example"])
-    let manifest = (try? kit.vault.manifest()) ?? nil
-    #expect(manifest?.connection == "chainB.device2")
-    #expect(manifest?.isLive(old) == false)
+    #expect((try? kit.vault.manifest())?.connection == "B")
   }
 
   @Test func aSealThatFailsToOpenKeepsTheGoodItemAndIsCounted() async {
     let kit = Kit()
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1")])), open: Self.opener)
-    let report = await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "bad-new-seal"), ("https://new.example", "cy", "bad")])), open: Self.opener)
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]))
+    let report = await kit.pass(Kit.view([("https://shop.example", "ada", "bad-new-seal"), ("https://new.example", "cy", "bad")]))
     #expect(report.openFailed == 2)
     #expect(kit.vault.password(origin: "https://shop.example", username: "ada") == "pw-s1")
   }
 
   @Test func aBatchThatOpensNothingDeletesNothing() async {
     let kit = Kit()
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1"), ("https://news.example", "bo", "s2")])), open: Self.opener)
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1-changed"), ("https://news.example", "bo", "s2-changed")])), open: { _ in nil })
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1"), ("https://news.example", "bo", "s2")]))
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1-changed"), ("https://news.example", "bo", "s2-changed")]), open: { _ in nil })
     #expect(kit.vault.password(origin: "https://shop.example", username: "ada") == "pw-s1")
     #expect(kit.vault.password(origin: "https://news.example", username: "bo") == "pw-s2")
   }
 
   @Test func finding10_aPasswordTheReaderWouldRejectNeverDisplacesTheLastGoodOne() async {
     let kit = Kit()
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1")])), open: Self.opener)
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]))
     let inflated = String(repeating: "\u{1}", count: 4000)
-    let report = await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s2")])), open: { _ in Data(inflated.utf8) })
+    let report = await kit.pass(Kit.view([("https://shop.example", "ada", "s2")]), open: { _ in Data(inflated.utf8) })
     #expect(report.openFailed == 1)
     #expect(VaultSecrets.encode(VaultSecret(generation: 1, version: UUID().uuidString, password: inflated)) == nil)
     #expect(kit.vault.password(origin: "https://shop.example", username: "ada") == "pw-s1")
@@ -260,69 +389,133 @@ import Testing
 
   @Test func aChangedPasswordIsStagedThenSwapped() async {
     let kit = Kit()
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1")])), open: Self.opener)
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]))
     let before = try! kit.vault.items()[0]
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s2")])), open: Self.opener)
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s2")]))
     #expect(try! kit.vault.items().count == 1)
     #expect(kit.vault.password(origin: "https://shop.example", username: "ada") == "pw-s2")
     #expect(!(try! kit.vault.manifest()!.isLive(before)))
   }
 
-  @Test func anUnknownViewChangesNothing() async {
+  @Test func anUnreadViewOrAnUnknownProviderChangesNothing() async {
     let kit = Kit()
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1")])), open: Self.opener)
-    await kit.mirror.run(.unknown, open: Self.opener)
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]))
+    await kit.pass(.unread)
+    await kit.pass(Kit.view([]), provider: .unknown)
     #expect(kit.vault.password(origin: "https://shop.example", username: "ada") == "pw-s1")
   }
 
-  @Test func revocationTurnsTheManifestOffFirstThenIdentitiesThenItemsThenTheManifest() async {
+  @Test func round3_finding3_anUnknownProviderNeverMasksALostConnection() async {
     let kit = Kit()
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1")])), open: Self.opener)
-    #expect(await kit.mirror.revoke())
-    let e = kit.events
-    #expect(e.lastIndex("manifest off")! < e.lastIndex("remove all")! && e.lastIndex("remove all")! < e.lastIndex("delete all")!, "\(e.events)")
-    #expect(try! kit.vault.manifest() == nil)
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]))
+    let report = await kit.pass(.unread, provider: .unknown, connection: nil, serial: 2)
+    #expect(report.decision == .revoke)
     #expect((try? kit.vault.items()) == [])
   }
 
-  @Test func finding3_aDisableDuringARunMeansThatRunNeverPublishes() async {
+  @Test func round3_revocationDeletesEveryItemInOneCallFirstThenTheManifestThenIdentities() async {
+    let kit = Kit(registers: true)
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1"), ("https://news.example", "bo", "s2")]))
+    #expect(await kit.mirror.revoke(serial: 2))
+    let after = kit.since("replace")
+    #expect(after == ["delete all", "remove manifest", "remove all"], "\(after)")
+    #expect(kit.registry.identities.isEmpty)
+  }
+
+  @Test func round3_finding3_aFailedDeleteIsReturnedAndKeptUntilARevokeSucceeds() async {
     let kit = Kit()
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1")])), open: Self.opener)
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]))
+    kit.vault.failsDeleteAll = true
+    #expect(await kit.mirror.revoke(serial: 2) == false)
+    #expect((try? kit.vault.manifest()) ?? nil == nil, "the manifest is gone, so nothing is fillable")
+    let report = await kit.pass(.unread, connection: nil, serial: 2)
+    #expect(report.leftOnPhone)
+    kit.vault.failsDeleteAll = false
+    let retried = await kit.pass(.unread, connection: nil, serial: 2)
+    #expect(!retried.leftOnPhone)
+    #expect((try? kit.vault.items()) == [])
+  }
+
+  @Test func round3_finding8_aPendingIdentityCleanupIsFinishedOnTheNextLaunchWithNothingLeft() async {
+    let flag = MemoryFlag()
+    let first = Kit(registers: true, cleanup: flag)
+    await first.pass(Kit.view([("https://shop.example", "ada", "s1")]))
+    first.registry.failsRemoveAll = true
+    #expect(await first.mirror.revoke(serial: 2), "the items are gone; identities wait")
+    #expect(flag.isPending())
+    #expect(first.registry.identities.count == 1)
+    first.registry.failsRemoveAll = false
+    let relaunch = Kit(registers: true, cleanup: flag, registry: first.registry)
+    #expect(await relaunch.mirror.binding() == .empty)
+    await relaunch.pass(.unread, provider: .unknown, connection: "A", serial: 1)
+    #expect(first.registry.identities.isEmpty)
+    #expect(!flag.isPending())
+  }
+
+  @Test(arguments: ["open", "remove", "replace", "remove all"])
+  func round3_finding3_aRevokeArrivingAtAnyAwaitOfAPassLeavesNothingPublished(_ point: String) async {
+    var kit = Kit(registers: true)
+    if point == "remove" { await kit.pass(Kit.view([("https://gone.example", "zed", "s0")])) }
+    if point == "remove all" {
+      await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]), serial: 0)
+      let flag = MemoryFlag()
+      flag.setPending(true)
+      kit = Kit(registers: true, cleanup: flag, vault: kit.vault, registry: kit.registry)
+    }
     let mirror = kit.mirror
-    let report = await mirror.run(.on(Self.set([("https://shop.example", "ada", "s2"), ("https://news.example", "bo", "s3")])), open: { record in
-      _ = await mirror.disable()
+    let fired = Holder()
+    kit.registry.during = { name in
+      guard name == point, fired.claim() else { return }
+      _ = await mirror.revoke(serial: 5)
+    }
+    let report = await kit.pass(Kit.view([("https://shop.example", "ada", "s9"), ("https://news.example", "bo", "s2")]), serial: 1, open: { record in
+      if point == "open", fired.claim() { _ = await mirror.revoke(serial: 5) }
       return Data("pw-\(record.sealed)".utf8)
     })
-    #expect(report.superseded)
-    let manifest = try! kit.vault.manifest()
-    #expect(manifest?.enabled != true)
-    #expect(kit.vault.password(origin: "https://shop.example", username: "ada") == nil)
-    #expect(kit.vault.password(origin: "https://news.example", username: "bo") == nil)
-    #expect(!kit.events.events.drop { !$0.hasPrefix("manifest off") }.contains { $0.hasPrefix("manifest on") })
+    #expect(fired.used, "\(point)")
+    #expect(report.superseded || report.stale || point == "replace", "\(point) \(report)")
+    #expect((try? kit.vault.items()) == [], "\(point)")
+    #expect((try? kit.vault.manifest()) ?? nil == nil, "\(point)")
+    let after = kit.since("remove manifest")
+    #expect(!after.contains { $0.hasPrefix("add") || $0.hasPrefix("manifest") }, "\(point) \(after)")
   }
 
-  @Test func finding8_aFailedIdentityCleanupIsRetriedOnTheNextOffRun() async {
-    let kit = Kit(registers: true)
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1")])), open: Self.opener)
-    kit.registry.failsRemoveAll = true
-    await kit.mirror.run(.off, open: Self.opener)
+  @Test func round3_aPassFromAnOlderConnectionNeverActs() async {
+    let kit = Kit()
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]), serial: 1)
+    #expect(await kit.mirror.revoke(serial: 2))
+    let report = await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]), serial: 1)
+    #expect(report.stale)
     #expect((try? kit.vault.items()) == [])
-    #expect(try! kit.vault.manifest().map { !$0.enabled && $0.registered } == true, "kept to retry")
-    #expect(kit.registry.identities.count == 1)
-    kit.registry.failsRemoveAll = false
-    await kit.mirror.run(.off, open: Self.opener)
-    #expect(kit.registry.identities.isEmpty)
-    #expect(try! kit.vault.manifest() == nil)
+  }
+
+  @Test func round3_finding6_revokeWaitsForTheExtensionsFinalStepToFinish() async {
+    let kit = Kit()
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]))
+    let events = kit.events
+    let lock = kit.lock
+    Thread {
+      _ = lock.held {
+        events.add("extension holds")
+        Thread.sleep(forTimeInterval: 0.3)
+        events.add("extension done")
+      }
+    }.start()
+    for _ in 0..<1_000_000 where events.index("extension holds") == nil { await Task.yield() }
+    #expect(events.index("extension holds") != nil)
+    #expect(await kit.mirror.revoke(serial: 2))
+    let done = events.index("extension done") ?? Int.max, deleted = events.lastIndex("delete all") ?? -1
+    #expect(done < deleted, "\(events.events)")
   }
 
   @Test func turningBackOnStartsANewGenerationAndOldSecretsNeverHandOver() async {
     let kit = Kit()
-    let login = Self.set([("https://shop.example", "ada", "s1")])
-    await kit.mirror.run(.on(login), open: Self.opener)
+    let login = Kit.view([("https://shop.example", "ada", "s1")])
+    await kit.pass(login)
     let oldItem = try! kit.vault.items()[0]
     let oldSecret = kit.vault.secret(oldItem)!
-    await kit.mirror.run(.off, open: Self.opener)
-    await kit.mirror.run(.on(login), open: Self.opener)
+    await kit.pass(login, provider: .off)
+    await kit.pass(login)
     let manifest = try! kit.vault.manifest()
     #expect(!CredentialCheck.handOver(requestOrigin: oldItem.origin, recordId: oldItem.id, item: oldItem, secret: oldSecret, manifest: manifest))
     let item = try! kit.vault.items()[0]
@@ -332,27 +525,40 @@ import Testing
   @Test func aPhoneWithNoPasscodeHoldsNothing() async {
     let kit = Kit()
     kit.vault.hasPasscode = false
-    let report = await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1")])), open: Self.opener)
+    let report = await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]))
     #expect(report.live == 0)
     #expect((try? kit.vault.items()) == [])
     #expect(kit.counts.counts == [.storeFailed])
   }
 
-  @Test func startupDropsOrphanItems() async {
+  @Test func theNextReconcileSweepsVersionsTheManifestDoesNotList() async {
     let kit = Kit()
-    await kit.mirror.run(.on(Self.set([("https://shop.example", "ada", "s1")])), open: Self.opener)
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]))
     var stray = Data("{\"g\":1,\"v\":\"x\",\"p\":\"stale\"}".utf8)
     let orphan = VaultItem(id: LoginRecords.recordId(owner: "personal", origin: "https://old.example", username: "x"), version: UUID().uuidString, owner: "personal", origin: "https://old.example", username: "x", profile: "Personal", sealedDigest: String(repeating: "0", count: 64))
     try! kit.vault.add(orphan, secret: &stray)
-    await kit.mirror.run(.unknown, open: Self.opener)
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]))
     #expect((try? kit.vault.items())?.map(\.origin) == ["https://shop.example"])
   }
 }
 
+final class Holder: @unchecked Sendable {
+  private let lock = NSLock()
+  private var taken = false
+  var used: Bool { lock.withLock { taken } }
+  func claim() -> Bool {
+    lock.withLock {
+      guard !taken else { return false }
+      taken = true
+      return true
+    }
+  }
+}
+
 @Suite struct FillGateTests {
-  static func live() async -> (VaultItem, VaultSecret, MirrorManifest?, LoginMirrorTests.Kit) {
-    let kit = LoginMirrorTests.Kit()
-    await kit.mirror.run(.on(LoginMirrorTests.set([("https://shop.example", "ada", "s1")])), open: LoginMirrorTests.opener)
+  static func live() async -> (VaultItem, VaultSecret, MirrorManifest?, Kit) {
+    let kit = Kit()
+    await kit.pass(Kit.view([("https://shop.example", "ada", "s1")]))
     let item = try! kit.vault.items()[0]
     return (item, kit.vault.secret(item)!, try! kit.vault.manifest(), kit)
   }
@@ -370,9 +576,9 @@ import Testing
     let (item, secret, _, kit) = await Self.live()
     let gate = FillGate()
     let attempt = gate.begin()!
-    await kit.mirror.run(.off, open: LoginMirrorTests.opener)
-    let now = try! kit.vault.manifest()
-    #expect(gate.decide(attempt: attempt, authenticated: true, requestOrigin: item.origin, recordId: item.id, item: (try? kit.vault.item(id: item.id, version: item.version)) ?? nil, secret: secret, manifest: now) == .refused)
+    await kit.mirror.revoke(serial: 2)
+    let now = (try? kit.vault.manifest()) ?? nil
+    #expect(gate.decide(attempt: attempt, authenticated: true, requestOrigin: item.origin, recordId: item.id, item: now.flatMap { kit.vault.liveItem(id: item.id, in: $0) }, secret: secret, manifest: now) == .refused)
   }
 
   @Test func finding6_onlyASuccessfulAuthenticationOnceFills() async {
@@ -399,8 +605,8 @@ import Testing
     defer { try? FileManager.default.removeItem(at: directory) }
     counts.setWindow(1)
     counts.setWindow(nil)
-    counts.add(.fillsList)
-    counts.add(.authCancelled)
+    counts.add(.fillsList, window: counts.window())
+    counts.add(.authCancelled, window: counts.window())
     #expect(((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? ["missing"]).isEmpty)
     #expect(counts.take(window: 1) == [:])
   }
@@ -409,16 +615,72 @@ import Testing
     let (counts, directory) = Self.counts()
     defer { try? FileManager.default.removeItem(at: directory) }
     counts.setWindow(3)
-    counts.add(.fillsSuggestion)
-    counts.add(.fillsSuggestion)
-    counts.add(.authCancelled)
+    counts.add(.fillsSuggestion, window: counts.window())
+    counts.add(.fillsSuggestion, window: counts.window())
+    counts.add(.authCancelled, window: counts.window())
     #expect(counts.take(window: 3) == [.fillsSuggestion: 2, .authCancelled: 1])
-    counts.add(.fillsList)
+    counts.add(.fillsList, window: counts.window())
     counts.setWindow(4)
     #expect(counts.take(window: 4) == [:], "made while sharing was on in an earlier window")
-    counts.add(.fillsList)
+    counts.add(.fillsList, window: counts.window())
     #expect(counts.take(window: nil) == [:], "sharing turned off before the app took them")
     #expect(counts.window() == 4)
+  }
+
+  @Test func round3_finding7_aCountKeepsTheWindowReadWhenItsEventHappened() {
+    let (counts, directory) = Self.counts()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    counts.setWindow(5)
+    let atEvent = counts.window()
+    counts.setWindow(nil)
+    counts.setWindow(6)
+    counts.add(.authCancelled, window: atEvent)
+    #expect(counts.take(window: 6) == [:], "a cancel begun under window 5 never counts in window 6")
+    counts.add(.fillsList, window: counts.window())
+    #expect(counts.take(window: 6) == [.fillsList: 1])
+  }
+}
+
+@Suite struct LoginRecordTests {
+  static func owner(_ owner: String, _ name: String, _ logins: [(String, String, String)], complete: Bool = true, extra: [(String, String)] = []) -> OwnerLogins {
+    OwnerLogins(owner: owner, ownerName: name, complete: complete, present: logins.map { LoginKeyInput(origin: $0.0, username: $0.1) } + extra.map { LoginKeyInput(origin: $0.0, username: $0.1) }, logins: logins.map { SyncedLoginInput(origin: $0.0, username: $0.1, sealed: $0.2) })
+  }
+
+  @Test func linkedOwnersCountOnceAndTwoProfilesWithTheSameLoginStayTwo() {
+    let shop = ("https://shop.example", "ada", "sealed-1")
+    let set = LoginRecords.collect(owners: [Self.owner("personal", "Personal", [shop]), Self.owner("personal", "Personal", [shop]), Self.owner("work", "Work", [("https://shop.example", "ada", "sealed-2")])])
+    #expect(set.records.count == 2)
+    #expect(Set(set.records.map(\.profile)) == ["Personal", "Work"])
+    #expect(set.records[0].id != set.records[1].id)
+  }
+
+  @Test func refusesHostileOriginsUsernamesAndOversizedRecordsBeforeTheyReachTheStore() {
+    var logins: [(String, String, String)] = []
+    for hostile in HostileCorpus.strings {
+      logins.append((hostile, "ada", "sealed"))
+      logins.append(("https://\(hostile)", "ada", "sealed"))
+      logins.append(("https://shop.example", "a\(hostile)", "sealed"))
+    }
+    logins.append(("https://shop.example", String(repeating: "u", count: LoginRecords.longestUsername + 1), "sealed"))
+    logins.append(("https://shop.example", "big", String(repeating: "s", count: LoginRecords.longestSealed + 1)))
+    logins.append(("https://shop.example", "empty", ""))
+    let set = LoginRecords.collect(owners: [Self.owner("personal", "Personal\u{202E}\n", logins)])
+    for record in set.records {
+      #expect(LoginOrigin.fillable(record.origin))
+      #expect(LoginRecords.usernameFits(record.username))
+    }
+    #expect(set.records.allSatisfy { $0.profile == "Personal" })
+    #expect(LoginRecords.collect(owners: [Self.owner("../etc", "X", [("https://shop.example", "ada", "s")])]).records.isEmpty)
+  }
+
+  @Test func finding10_aLongEmojiProfileNameStaysWithinWhatTheReaderAccepts() {
+    let name = String(repeating: "👨‍👩‍👧‍👦", count: 64)
+    let shown = LoginRecords.displayName(name)
+    #expect(shown.utf8.count <= LoginRecords.longestProfileNameBytes && !shown.isEmpty)
+    let set = LoginRecords.collect(owners: [Self.owner("personal", name, [("https://shop.example", "ada", "s")])])
+    let record = set.records[0]
+    let item = VaultItem(id: record.id, version: UUID().uuidString, owner: record.owner, origin: record.origin, username: record.username, profile: record.profile, sealedDigest: record.sealedDigest)
+    #expect(item.isWellFormed)
   }
 }
 
