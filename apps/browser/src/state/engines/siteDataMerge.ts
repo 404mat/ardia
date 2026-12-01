@@ -73,7 +73,7 @@ export function mergeInto<T>(
   fingerprint: (item: T) => string,
   sourceWins: boolean,
   sourceChangesCount: SideCounts = true,
-  destDropsCount: SideCounts = true,
+  destChangesCount: SideCounts = true,
 ): Merged<T> {
   const next: Base = { ...base };
   const put: [string, T][] = [];
@@ -93,14 +93,15 @@ export function mergeInto<T>(
       else next[key] = sf;
       continue;
     }
-    if (s !== undefined && d === undefined && !sideCounts(destDropsCount, key)) {
-      held++;
+    if (s !== undefined && !sideCounts(destChangesCount, key)) {
+      if (d === undefined) held++;
+      else ignored++;
       put.push([key, s]);
       next[key] = sf!;
       continue;
     }
     if (sf === bf) continue;
-    if (!sideCounts(sourceChangesCount, key)) {
+    if (!sideCounts(sourceChangesCount, key) && (d !== undefined || bf !== null)) {
       if (s === undefined) held++;
       else ignored++;
       continue;
@@ -119,7 +120,7 @@ export function mergeInto<T>(
 
 export type StorageMerge = { origin: string; before: Base; merged: Merged<string> };
 
-export function mergeStorage(origins: readonly string[], source: SiteStorage, dest: SiteStorage, bases: Record<string, Base>, sourceWins: boolean, sourceChangesCount: SideCounts, destDropsCount: SideCounts = true) {
+export function mergeStorage(origins: readonly string[], source: SiteStorage, dest: SiteStorage, bases: Record<string, Base>, sourceWins: boolean, sourceChangesCount: SideCounts, destChangesCount: SideCounts = true) {
   const storage: Record<string, StorageChange> = {};
   const merges: StorageMerge[] = [];
   const tally = { conflicts: 0, held: 0, ignored: 0 };
@@ -128,7 +129,7 @@ export function mergeStorage(origins: readonly string[], source: SiteStorage, de
     const d = dest[origin];
     if (!s || !d) continue;
     const before = bases[origin] ?? {};
-    const merged = mergeInto(storageMap(s), storageMap(d), before, storageFingerprint, sourceWins, sourceChangesCount, destDropsCount);
+    const merged = mergeInto(storageMap(s), storageMap(d), before, storageFingerprint, sourceWins, sourceChangesCount, destChangesCount);
     tally.conflicts += merged.conflicts;
     tally.held += merged.held;
     tally.ignored += merged.ignored;

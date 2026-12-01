@@ -207,7 +207,7 @@ async function commitCarry(profile: string, site: string, to: PageEngine, { entr
       return NOTHING;
     }
     const differs = [...cookieMap(webkit.cookies, now)].filter(([key, c]) => cookieBase[key] !== cookieFingerprint(c)).map(([key]) => key);
-    const changed = differs.filter(webKitCounts);
+    const changed = differs.filter((key) => webKitCounts(key) || cookieBase[key] === undefined);
     const urls = origins.map((o) => `${o}/`).concat(domains.map((d) => `https://${d}/`));
     const cookies = changed.length && stillCurrent() ? await exportWebKitCookies(profile, urls, changed).catch(() => 0) : 0;
     if (cookies && !entry.at.webkit) noteSiteDataChromiumWrites({ sameSiteKept: 0, replaced: 0, noWebKitRecord: cookies }, consent);

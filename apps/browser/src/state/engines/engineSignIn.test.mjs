@@ -710,12 +710,16 @@ test("WebKit's copy of a site no WebKit page shows never reaches Chromium, throu
         book()[""].sites["hub.test"] = { at: { webkit: Date.now() }, carried: {}, origins: ["https://hub.test"], hops: ["app.test"] };
         showInWebKit("https://hub.test/");
         await carryBack("hub.test", "https://hub.test");
-        const sleeper = showInWebKit();
-        S().updateTab(sleeper, { page: { kind: "asleep" } });
-        assert.equal(await carryBack(), 1, "a sleeping WebKit tab shows nothing");
+        const asleep = S().createWindow({ url: `${ORIGIN}/home` });
+        S().updateTab(model.activeTabId(S(), asleep), { url: `${ORIGIN}/home`, page: { kind: "asleep" }, engine: "webkit" });
+        assert.equal(await carryBack(), 1, "a tab moved to WebKit while asleep shows nothing");
         assert.equal(page.writes.length, writes, "nothing written into Chromium through its page");
         assert.equal(page.jar.cookies[0].expires, later);
         assert.deepEqual(page.jar.storage[ORIGIN], [["token", "t1"]]);
+        await carrySite("", "app.test", "webkit", { origin: ORIGIN, consent: null });
+        assert.equal(webKit.cookies.find((c) => c.name === "sessionKey").expires, later, "the next carry into WebKit puts Chromium's expiry back");
+        assert.deepEqual(webKit.storage[ORIGIN], [["token", "t1"]]);
+        webKit.cookies = webKit.cookies.map((c) => ({ ...c, expires: c.expires - 7 * 86400 }));
         page.jar.cookies = [{ ...session, value: "s2" }];
         webviews.delete(tabId);
         S().updateTab(tabId, { url: "https://elsewhere.test/" });
@@ -734,6 +738,31 @@ test("WebKit's copy of a site no WebKit page shows never reaches Chromium, throu
   } finally {
     webKitCalls.exportCookies = realExport;
     await setSharing(false, "settings");
+  }
+});
+
+test("a cookie WebKit added on a sign-in hop no WebKit page showed still reaches Chromium, with its page open or not", async () => {
+  const exported = [];
+  const realExport = webKitCalls.exportCookies;
+  webKitCalls.exportCookies = ({ keys }) => (exported.push(...(keys ?? [])), (keys ?? []).length);
+  try {
+    const { tabId } = setup();
+    const page = chromiumPage({ cookies: [signedIn], storage: {} });
+    webviews.set(tabId, page);
+    book()[""] = { sites: { "app.test": { at: {}, carried: {}, origins: [ORIGIN], hops: ["idp.test"] } }, cookies: {}, storage: {} };
+    await carrySignIn(tabId, `${ORIGIN}/home`, "webkit", null);
+    showInWebKit();
+    const idp = { ...signedIn, name: "idp_session", domain: ".idp.test" };
+    webKit.cookies = [...webKit.cookies, idp];
+    await carrySite("", "app.test", "chromium", { origin: ORIGIN, consent: null });
+    assert.deepEqual(page.jar.cookies.map((c) => c.name).sort(), ["idp_session", "sid"]);
+    webviews.delete(tabId);
+    S().updateTab(tabId, { url: "https://elsewhere.test/" });
+    webKit.cookies = [...webKit.cookies, { ...idp, name: "idp_device" }];
+    await carrySite("", "app.test", "chromium", { origin: ORIGIN, consent: null });
+    assert.ok(exported.some((key) => key.startsWith("idp_device")), "the page-free export takes a cookie WebKit added");
+  } finally {
+    webKitCalls.exportCookies = realExport;
   }
 });
 

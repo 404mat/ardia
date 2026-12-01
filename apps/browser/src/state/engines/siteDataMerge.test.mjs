@@ -117,18 +117,27 @@ test("after a relaunch, a session cookie WebKit lost is copied back instead of d
   assert.deepEqual(keys(toWebKit.put), [cookieKey(session)]);
 });
 
-test("a source whose changes can't be trusted neither copies nor deletes, and keeps what the carry knew", () => {
+test("a source whose changes can't be trusted adds what the other side never had, but changes and deletes nothing", () => {
   const kept = cookie({ name: "kept" });
   const fresh = cookie({ name: "fresh" });
   const moved = cookie({ name: "moved", value: "old" });
   const merged = mergeInto(jar(fresh, { ...moved, value: "stale" }), jar(kept, moved), baseOf(kept, moved), cookieFingerprint, true, false);
-  assert.deepEqual(merged.put, []);
+  assert.deepEqual(keys(merged.put), [cookieKey(fresh)]);
   assert.deepEqual(merged.drop, []);
   assert.equal(merged.held, 1);
-  assert.equal(merged.ignored, 2);
+  assert.equal(merged.ignored, 1);
   assert.equal(merged.base[cookieKey(kept)], cookieFingerprint(kept));
   assert.equal(merged.base[cookieKey(moved)], cookieFingerprint(moved));
-  assert.equal(merged.base[cookieKey(fresh)], undefined);
+  assert.equal(merged.base[cookieKey(fresh)], cookieFingerprint(fresh));
+});
+
+test("a destination whose changes can't be trusted gets the source's value back, a changed copy as well as a dropped one", () => {
+  const kept = cookie({ name: "kept" });
+  const moved = cookie({ name: "moved" });
+  const merged = mergeInto(jar(kept, moved), jar({ ...moved, expires: moved.expires - 600 }), baseOf(kept, moved), cookieFingerprint, false, true, false);
+  assert.deepEqual(keys(merged.put).sort(), [cookieKey(kept), cookieKey(moved)].sort());
+  assert.equal(merged.held, 1);
+  assert.equal(merged.ignored, 1);
 });
 
 test("bases over the cap shed sites nobody uses before the sites in use", () => {
