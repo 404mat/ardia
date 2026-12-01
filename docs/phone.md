@@ -295,24 +295,39 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   DEVICE_CREDENTIAL`; Android 10: a strong biometric); without one the switch stays off and the row asks for one.
   `ArdiaLogins.setEnabled(on)` is Android's; `openProviderSettings` does nothing there. When turning it off can't
   delete the store or the key, the row says the passwords are still on this phone and to try again.
-- **Who may hold a fillable store.** One state machine, `LoginMirror`, owns the mirror under one lock. Its inputs: the
-  switch (on, off), the lock and key (ready, not ready), the sync connection (an id, or none) and the view (unread, or
-  current with its owners, their presence sets and whether each is complete). Every pass captures the mirror
-  generation; a revoke bumps it first, and every write and publication checks it again.
+- **Who decides.** One owner, `LoginMirror`, makes every decision under one lock from these inputs and the store's own
+  binding, by one rule table (tested row by row in `LoginMirrorTest.theRuleTableDecidesEveryPass`), the same shape as
+  the iPhone's:
+  - switch and lock: the switch is `on` and the phone has a screen lock the device check can prove with a usable key,
+    or not;
+  - connection: the current sync connection's id (the device id) with a serial (`LoginConnection`, from
+    `SyncService`), or none while sync is off, stopping, resetting or switching;
+  - view: `unread` (no current view from this connection yet, including the startup cache and a cache from before
+    logins synced) or `current` (owners, presence, the sealed logins and whether each owner is complete);
+  - the store: `empty`, or `bound` to the connection id its `state.json` names.
 
-  | Inputs | What happens |
-  |---|---|
-  | (a) connection none, or another id than the store's | revoke now: on connect, Start Over, Stop Syncing and a reset, before the sync thread is awaited; the new connection is recorded only after the revoke finished |
-  | (b) switch off, or lock or key not ready | revoke; checked on every pass, on app foreground and before every offer |
-  | (c) view unread (the startup cache, another session's view, a view with no logins field) | change nothing and offer nothing until the controller confirms the session |
-  | (d) view current | reconcile: a login is removed only when absent from its owner's complete presence set; an owner left out is untouched |
+  | Connection | Store | Switch and lock | View | Decision |
+  | --- | --- | --- | --- | --- |
+  | none | any | any | any | revoke |
+  | set | bound to another connection | any | any | revoke |
+  | set | empty or bound to it | off, or no usable lock or key | any | revoke |
+  | set | empty or bound to it | on | unread | hold: change nothing, offer nothing |
+  | set | empty or bound to it | on | current | reconcile |
 
-  The pass dedupe key includes the connection, and nothing skips rows (a) and (b). A revoke deletes the store and the
-  Keystore key first (the directory is fsynced), then records the new generation with no connection; a revoke that
-  can't delete is returned, counted (`passwords_store_failed`) and shown in Settings. The fill's last step (the
-  decrypt the device check authorized, and the hand-off to the page) runs under the same lock, so a revoke between the
-  check and the write delivers nothing; the plaintext is wiped after the hand-off either way. `LoginMirrorTest` drives
-  this table row by row, plus a writer a revoke overtakes, a fill authorized before a revoke, and a revoke that fails.
+  Reconciling removes a login only when it is absent from its owner's complete presence set; an owner left out of
+  the view is untouched. Stop Syncing, a reset from elsewhere, connecting and starting over set the connection to none
+  and revoke before they await the sync thread; the new connection's id is recorded only after that revoke returns.
+  A pass or a connection carrying a serial older than the newest the owner has seen does nothing, so a pass read
+  before a reconnect with the same device id can't publish. Every pass captures a generation; a revoke moves it first,
+  and a pass checks it before each write and publish. The switch, the lock and the key are checked again on app
+  foreground and before every offer. The pass dedupe key includes the connection and its serial, and nothing skips a
+  revoke.
+- **Revoke** clears the entries first, then the in-memory index, then deletes the store and the Keystore key (the
+  directory is fsynced), then records the new generation with no connection, all under the lock the final dispatch
+  also takes. A fill needs its entry, so nothing is fillable from the first step on. A revoke that can't delete is
+  returned, counted (`passwords_store_failed`) and shown in Settings. The fill's last step (the decrypt the device check
+  authorized, and the hand-off to the page) runs under that lock, so a revoke between the check and the write delivers
+  nothing; the plaintext is wiped after the hand-off either way.
 - **The mirror** (`com.ardia.logins.LoginVault`, `noBackupFilesDir/Logins`). The native sync service hands it each
   owner's sealed logins from the view (`SyncSnapshot.logins`, never in `SyncPayloads`, so React Native never sees a
   site, username or seal), right after the view is read and before any history or received-tab write. Each password
