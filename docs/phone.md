@@ -2576,7 +2576,7 @@ the whole page as a PDF, opened at the part that was on screen (#4706).
 Settings › Appearance › App Icon lets people pick the app's icon: the Mac's fourteen (#5723), with the Mac's ids, so
 `setting_app_icon` reads the same on every platform. The page has a Paint | Minimal switch and under it that style's
 seven icons (Default, Midnight, Daylight, Plum, Ocean, Mono, Noir; the minimal ones are `<id>-flat`). The switch only
-changes which seven are shown and starts on the style of the icon in use; a tap on an icon applies it at once. The row
+changes which seven are shown and starts on the style of the icon in use; a tap on an icon chooses it: at once on iPhone, when the app is next left on Android. The row
 and the page appear only where the native side offers more than the default.
 
 - **One list, checked.** The Mac's `VARIANTS` (`crates/ardia-app/src/app_icon_choice.rs`) is the source.
@@ -2585,10 +2585,12 @@ and the page appear only where the native side offers more than the default.
 - **The artwork is generated**, not exported by hand: `python3 docs/brand/ardia/phone_app_icons.py`
   (`docs/brand/ardia/README.md`). It writes the iPhone alternates and their Settings pictures, Android's adaptive
   icons and the pictures React Native shows, and prints how closely each matches the Mac's render.
-- **The system holds the choice.** No preference stores it: `ArdiaPhoneAppIcon` (`choices`, `current`, `choose`) reads
-  and writes the icon the system shows (on Android, the one it will show once the app is left), so Settings can't disagree
-  with the home screen. Settings moves the ring on
-  the press and puts it back, with the "Couldn’t Change the App Icon" toast, when the system refuses.
+- **The system holds the icon in use.** The app keeps no copy of it: `ArdiaPhoneAppIcon` (`choices`, `current`,
+  `choose`) reads the icon the system shows. On iPhone `choose` changes it at once. On Android `choose` saves the
+  wanted id, the one thing the app stores, and `current` answers it until the switch has happened ("Android" below
+  says why): from the tap until the app is next left, Settings shows the wanted icon while the home screen still
+  shows the old one, and a refused switch keeps that gap open until a retry goes through. Settings moves the ring
+  on the press and puts it back, with the "Couldn’t Change the App Icon" toast, when `choose` is refused.
 - **iPhone.** Alternate app icons (`setAlternateIconName`). The primary stays the Icon Composer `AppIcon.icon`; the
   thirteen others are `AppIcon-<id>.appiconset` in `apps/phone/ios/App/Assets.xcassets`, named in the app target's
   `ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES`, and offered only when the built Info.plist lists them. iOS shows
@@ -2605,7 +2607,9 @@ and the page appear only where the native side offers more than the default.
     from the launcher names the alias. On the POCO F4 (Android 14) the first build switched on the tap, and Ardia
     closed to the home screen with its process still alive; opened from a launcher shortcut, whose intent names
     `BrowserActivity`, it stayed open. So `choose` only saves the id (`ardia-app-icon` preferences), `current` answers
-    that id, and `BrowserActivity.onStop` applies it off the main thread, and only while the app is still away. The
+    that id, and `BrowserActivity.onStop` applies it off the main thread, and only while the app is still away.
+    That check and the switch are two steps, so coming back within the few milliseconds between them would still
+    close the app; nothing the app can call makes them one. The
     task is then removed in the background, where nobody sees it: Ardia is missing from Recents until it is next
     opened. The page's footer says "The icon changes when you leave Ardia."
   - The switch enables the new alias before it disables the old one, in one call on Android 13 and later, so the
