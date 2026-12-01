@@ -11,6 +11,7 @@ const script = readFileSync(source, "utf8").split('val script: String = """\n')[
 function page({ protocol = "https:", bridgeIsEventTarget = false, subframe = false } = {}) {
   const sent = [];
   const bridgeListeners = [];
+  let draws = 6;
   class Event {
     constructor(type, options = {}) {
       this.type = type;
@@ -75,6 +76,8 @@ function page({ protocol = "https:", bridgeIsEventTarget = false, subframe = fal
   password.form = form;
   const inputs = [username, password];
   const document = { activeElement: null, querySelectorAll: (selector) => (selector.includes("password") ? [password] : inputs) };
+  username.ownerDocument = document;
+  password.ownerDocument = document;
   const bridge = bridgeIsEventTarget
     ? new EventTarget()
     : {
@@ -92,7 +95,7 @@ function page({ protocol = "https:", bridgeIsEventTarget = false, subframe = fal
     document,
     Uint8Array,
     location: { protocol },
-    crypto: { getRandomValues: (array) => array.fill(7) },
+    crypto: { getRandomValues: (array) => array.fill((draws += 1) % 256) },
     EventTarget,
     HTMLElement,
     HTMLInputElement,
@@ -101,6 +104,8 @@ function page({ protocol = "https:", bridgeIsEventTarget = false, subframe = fal
     JSON,
     Object,
     Array,
+    Map,
+    WeakRef,
     setTimeout: (callback) => callback(),
   });
   vm.runInContext(script, context);
@@ -115,22 +120,45 @@ function page({ protocol = "https:", bridgeIsEventTarget = false, subframe = fal
   return { sent, username, password, focus, deliver, bridgeListeners, document };
 }
 
-test("a trusted focus on a login field reports only its token and kind, and a fill with that token fills both fields", () => {
+const reportOf = (message) => JSON.parse(message.slice("loginField:".length));
+
+test("a trusted focus on a login field reports only its token, a fresh field id and its kind, and a fill with them fills both fields", () => {
   const p = page();
   assert.equal(p.bridgeListeners.length, 1);
   p.focus(p.password);
   assert.equal(p.sent.length, 1);
   const report = p.sent[0];
-  assert.match(report, /^loginField:\{"t":"[0-9a-f]{32}","p":true\}$/);
-  const token = JSON.parse(report.slice("loginField:".length)).t;
+  assert.match(report, /^loginField:\{"t":"[0-9a-f]{32}","f":"[0-9a-f]{32}","p":true\}$/);
+  const { t: token, f: field } = reportOf(report);
   const heard = [];
   for (const type of ["input", "change"]) p.password.addEventListener(type, (event) => heard.push(`${event.type} ${event.bubbles}`));
-  p.deliver(`loginFill:${JSON.stringify({ t: token, u: "ada", p: "s3cret" })}`);
+  const atUsernameInput = [];
+  p.username.addEventListener("input", () => atUsernameInput.push(p.password.value));
+  p.deliver(`loginFill:${JSON.stringify({ t: token, f: field, u: "ada", p: "s3cret" })}`);
   assert.equal(p.username.value, "ada");
   assert.equal(p.password.value, "s3cret");
   assert.deepEqual(heard, ["input true", "change true"]);
+  assert.deepEqual(atUsernameInput, ["s3cret"], "both values are written before any page handler runs");
   assert.equal(p.sent.length, 2);
-  assert.equal(p.sent[1], `loginFilled:${JSON.stringify({ t: token })}`);
+  assert.equal(p.sent[1], `loginFilled:${JSON.stringify({ t: token, f: field })}`);
+});
+
+test("every report mints a new field id, a field id fills once, and an unknown one is refused", () => {
+  const p = page();
+  p.focus(p.password);
+  p.focus(p.username);
+  const [first, second] = p.sent.map(reportOf);
+  assert.notEqual(first.f, second.f);
+  assert.equal(first.t, second.t);
+  p.deliver(`loginFill:${JSON.stringify({ t: first.t, f: "0".repeat(32), u: "ada", p: "s3cret" })}`);
+  assert.equal(p.password.value, "");
+  assert.equal(p.sent.at(-1), `loginFillRefused:${JSON.stringify({ t: first.t, f: "0".repeat(32) })}`);
+  p.deliver(`loginFill:${JSON.stringify({ t: second.t, f: second.f, u: "ada", p: "s3cret" })}`);
+  assert.equal(p.password.value, "s3cret");
+  p.password.value = "";
+  p.deliver(`loginFill:${JSON.stringify({ t: second.t, f: second.f, u: "ada", p: "again" })}`);
+  assert.equal(p.password.value, "");
+  assert.equal(p.sent.at(-1), `loginFillRefused:${JSON.stringify({ t: second.t, f: second.f })}`);
 });
 
 test("a fill for a field that changed after the report is refused and writes nothing", () => {
@@ -151,12 +179,12 @@ test("a fill for a field that changed after the report is refused and writes not
   for (const change of changes) {
     const p = page();
     p.focus(p.password);
-    const token = JSON.parse(p.sent[0].slice("loginField:".length)).t;
+    const { t: token, f: field } = reportOf(p.sent[0]);
     change(p);
-    p.deliver(`loginFill:${JSON.stringify({ t: token, u: "ada", p: "s3cret" })}`);
+    p.deliver(`loginFill:${JSON.stringify({ t: token, f: field, u: "ada", p: "s3cret" })}`);
     assert.equal(p.password.value, "");
     assert.equal(p.username.value, "");
-    assert.equal(p.sent.at(-1), `loginFillRefused:${JSON.stringify({ t: token })}`);
+    assert.equal(p.sent.at(-1), `loginFillRefused:${JSON.stringify({ t: token, f: field })}`);
   }
 });
 
@@ -172,7 +200,7 @@ test("a fill with another token, a scripted focus or a plain http page does noth
   p.focus(p.password, false);
   assert.equal(p.sent.length, 0);
   p.focus(p.password);
-  p.deliver(`loginFill:${JSON.stringify({ t: "f".repeat(32), u: "ada", p: "s3cret" })}`);
+  p.deliver(`loginFill:${JSON.stringify({ t: "f".repeat(32), f: reportOf(p.sent[0]).f, u: "ada", p: "s3cret" })}`);
   p.deliver("loginFill:{not json");
   assert.equal(p.password.value, "");
   const plain = page({ protocol: "http:" });
