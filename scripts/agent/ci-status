@@ -161,14 +161,14 @@ def check_of(node):
     return {"workflow": workflow, "name": node.get("name"), "state": state or "PENDING", "at": node.get("completedAt") or node.get("startedAt") or "", "url": node.get("detailsUrl")}
 
 
-def pr_entry(node, fetched_at, previous=None, received_at=None):
+def pr_entry(node, fetched_at, previous=None):
     rollup = node.get("statusCheckRollup")
     entry = {
         "number": node["number"],
         "title": node.get("title"),
         "branch": node.get("headRefName"),
         "cross_repo": bool(node.get("isCrossRepository")),
-        "head_seen_at": previous["head_seen_at"] if previous and previous.get("head") == node.get("headRefOid") and previous.get("head_seen_at") else (received_at or fetched_at),
+        "head_seen_at": previous["head_seen_at"] if previous and previous.get("head") == node.get("headRefOid") and previous.get("head_seen_at") else fetched_at,
         "head": node.get("headRefOid"),
         "merge_state": node.get("mergeStateStatus"),
         "updated_at": node.get("updatedAt"),
@@ -243,11 +243,11 @@ def poll(paths, previous):
         status["graphql_cost"] = data["rateLimit"]["cost"]
         for node in data["recent"]["nodes"]:
             if node and node.get("number"):
-                status["prs"][str(node["number"])] = pr_entry(node, now, old_prs.get(str(node["number"])), received)
+                status["prs"][str(node["number"])] = pr_entry(node, received, old_prs.get(str(node["number"])))
         for number in detailed:
             node = (data.get("repository") or {}).get(f"w{number}")
             if node:
-                status["prs"][str(number)] = pr_entry(node, now, old_prs.get(str(number)), received)
+                status["prs"][str(number)] = pr_entry(node, received, old_prs.get(str(number)))
     except Exception as error:
         status["errors"].append(f"graphql: {error}")
         status["failed"].append("graphql")
