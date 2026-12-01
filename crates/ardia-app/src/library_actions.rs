@@ -675,6 +675,21 @@ impl AppCoordinator {
         reply
     }
 
+    pub fn hold_confirmations(&self) {
+        self.bridge.lock().confirm_hold.get_or_insert_with(Vec::new);
+    }
+
+    pub fn held_confirmations(&self) -> usize {
+        self.bridge.lock().confirm_hold.as_ref().map_or(0, Vec::len)
+    }
+
+    pub fn answer_held_confirmations(&self, yes: bool) {
+        let held = self.bridge.lock().confirm_hold.take().unwrap_or_default();
+        for answer in held {
+            let _ = answer.send(yes);
+        }
+    }
+
     pub fn ask_in_window(
         &self,
         window: &WindowId,
@@ -703,6 +718,16 @@ impl AppCoordinator {
             return reply;
         }
         let (answer, reply) = oneshot::channel();
+        let answer = {
+            let mut bridge = self.bridge.lock();
+            match bridge.confirm_hold.as_mut() {
+                Some(held) => {
+                    held.push(answer);
+                    return reply;
+                }
+                None => answer,
+            }
+        };
         #[cfg(target_os = "macos")]
         {
             use ardia_engine::macos::dialogs::Alert;
@@ -761,6 +786,35 @@ impl AppCoordinator {
         let carries_settled =
             holds_carries.then(|| crate::webkit::site_data::begin_site_data_clear(&carry_profile));
         let data_dir = self.config().data_dir.clone();
+        struct BrowsingClearGuard {
+            data_dir: Option<std::path::PathBuf>,
+            profile: Option<String>,
+            site_data: bool,
+            history: bool,
+        }
+        impl BrowsingClearGuard {
+            fn finish(&mut self, site_data: bool, history: bool) {
+                if let Some(profile) = self.profile.take() {
+                    crate::webkit::site_data::end_site_data_clear(
+                        self.data_dir.as_deref(),
+                        &profile,
+                        site_data,
+                        history,
+                    );
+                }
+            }
+        }
+        impl Drop for BrowsingClearGuard {
+            fn drop(&mut self) {
+                self.finish(self.site_data, self.history);
+            }
+        }
+        let mut clear_guard = holds_carries.then(|| BrowsingClearGuard {
+            data_dir: data_dir.clone(),
+            profile: Some(carry_profile.clone()),
+            site_data: false,
+            history: false,
+        });
         let since = request.since.map(|ms| ms as f64);
         let me = self.weak();
         let consent = crate::counted::token();
@@ -802,13 +856,8 @@ impl AppCoordinator {
             }
             if let Some(cleared) = cleared {
                 let ok = cleared.await;
-                if holds_carries {
-                    crate::webkit::site_data::end_site_data_clear(
-                        data_dir.as_deref(),
-                        &carry_profile,
-                        request.site_data,
-                        request.history,
-                    );
+                if let Some(guard) = clear_guard.as_mut() {
+                    guard.finish(request.site_data, request.history);
                 }
                 ardia_telemetry::counts::add_for(
                     consent.as_ref(),
@@ -824,13 +873,8 @@ impl AppCoordinator {
                     let _ = answer.send(false);
                     return;
                 }
-            } else if holds_carries {
-                crate::webkit::site_data::end_site_data_clear(
-                    data_dir.as_deref(),
-                    &carry_profile,
-                    request.site_data,
-                    request.history,
-                );
+            } else if let Some(guard) = clear_guard.as_mut() {
+                guard.finish(request.site_data, request.history);
             }
             if request.history
                 && let Some(me) = me.upgrade()

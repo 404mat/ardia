@@ -687,3 +687,185 @@ fn the_sidebar_players_close_button_sits_concentric_in_the_cards_corner(cx: &mut
         "close button insets: top {top}, right {right}, want {want} on both"
     );
 }
+
+fn meet_call() -> NowPlaying {
+    NowPlaying::sanitized(&serde_json::json!({
+        "title": "Meet - abc-defg-hij",
+        "playbackState": "playing",
+        "position": 0.0,
+        "duration": null,
+        "playbackRate": 1.0,
+        "timestamp": crate::media::mini_player::now_ms(),
+        "hasVideo": true,
+        "actions": [],
+        "controllable": true,
+    }))
+    .expect("a report")
+}
+
+fn on_a_call(browser: &Browser, tab: &ardia_state::TabId) {
+    browser.host.set_media_access(
+        tab,
+        crate::host_data::MediaCapture {
+            camera: true,
+            microphone: true,
+            screen: false,
+        },
+    );
+}
+
+fn leaked(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+#[gpui::test]
+fn a_call_card_trades_pause_and_skips_for_the_tabs_mute(cx: &mut TestAppContext) {
+    let sharing = super::page_chrome_counts::sharing_on("call-card");
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    let meet = browser.new_tab(cx, "https://meet.google.com/abc-defg-hij");
+    browser.act(cx, Action::ActivateTab { tab: meet.clone() });
+    on_a_call(&browser, &meet);
+    browser.host.set_now_playing(
+        &meet,
+        Some(meet_call()),
+        crate::media::mini_player::now_ms(),
+    );
+    browser.act(cx, Action::ActivateTab { tab: first });
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "sidebar-player").is_some());
+    let profile = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    let key = format!("sidebar-player:{}:{}", browser.window, profile);
+    for gone in ["back", "ahead", "play:true", "play:false"] {
+        assert!(
+            browser
+                .bounds(cx, leaked(format!("{key}:{gone}")))
+                .is_none(),
+            "a call has no {gone} button"
+        );
+    }
+    browser.click(cx, leaked(format!("{key}:call-mute")));
+    let state = browser.state();
+    let tab = state.tab(meet.as_str()).expect("the call's tab");
+    assert!(
+        ardia_state::mute::silenced(&state, tab),
+        "the call card's button mutes the tab"
+    );
+    assert!(
+        !browser
+            .host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::MediaAction { .. })),
+        "the call is never paused or skipped"
+    );
+    let taken = super::page_chrome_counts::taken(&sharing);
+    assert_eq!(taken("media_card_call_mutes"), 1);
+}
+
+#[gpui::test]
+fn a_live_stream_sharing_the_screen_keeps_its_playback_controls(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    let radio = browser.new_tab(cx, "https://radio.example.com/live");
+    browser.act(cx, Action::ActivateTab { tab: radio.clone() });
+    browser.host.set_media_access(
+        &radio,
+        crate::host_data::MediaCapture {
+            camera: false,
+            microphone: false,
+            screen: true,
+        },
+    );
+    let mut stream = meet_call();
+    stream.actions = vec!["play".into(), "pause".into()];
+    browser
+        .host
+        .set_now_playing(&radio, Some(stream), crate::media::mini_player::now_ms());
+    browser.act(cx, Action::ActivateTab { tab: first });
+    browser.redraw(cx);
+    let profile = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    let key = format!("sidebar-player:{}:{}", browser.window, profile);
+    for kept in ["play:true", "play:false", "back", "ahead"] {
+        assert!(
+            browser
+                .bounds(cx, leaked(format!("{key}:{kept}")))
+                .is_some(),
+            "a live stream keeps its {kept} button"
+        );
+    }
+    assert!(
+        browser
+            .bounds(cx, leaked(format!("{key}:call-mute")))
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn a_pinned_calls_hover_player_shows_mute_not_pause_or_skips(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let meet = browser.new_tab(cx, "https://meet.google.com/abc-defg-hij");
+    browser.new_tab(cx, "https://example.org/");
+    browser.act(
+        cx,
+        Action::SetPin {
+            tab: meet.clone(),
+            pin: Some(TabPin::TILE),
+        },
+    );
+    on_a_call(&browser, &meet);
+    browser.host.set_now_playing(
+        &meet,
+        Some(meet_call()),
+        crate::media::mini_player::now_ms(),
+    );
+    browser.settle_rows(cx);
+    let tile = browser
+        .bounds(cx, leaked(format!("tile:{}", meet.as_str())))
+        .expect("the tile");
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(tile.center(), None, gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_move(
+        tile.center() + gpui::point(gpui::px(2.), gpui::px(0.)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    let mut waited = 0;
+    while visual.debug_bounds("mini-player").is_none() {
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(10));
+        visual.run_until_parked();
+        waited += 10;
+        assert!(
+            waited < 3000,
+            "the hover player shows once the pointer rests"
+        );
+    }
+    let key = format!("mini:{}:{}", browser.window, meet);
+    assert!(
+        visual
+            .debug_bounds(leaked(format!("{key}:call-mute")))
+            .is_some(),
+        "the call's hover player offers the tab's mute"
+    );
+    for gone in ["back", "play", "ahead"] {
+        assert!(
+            visual
+                .debug_bounds(leaked(format!("{key}:{gone}")))
+                .is_none(),
+            "a call's hover player has no {gone} button"
+        );
+    }
+}

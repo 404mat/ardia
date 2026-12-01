@@ -316,7 +316,7 @@ fn title_element_with(c: &Chrome, tab: &Tab, active: bool, title: SharedString) 
                 size,
                 weight: FontWeight::NORMAL,
                 height,
-                struck: marks.struck,
+                dim_title: marks.dim_title,
                 max_width: (c.layout.sidebar_width
                     - 2.0 * sidebar::INSET
                     - sidebar::ROW_CONTENT_LEFT
@@ -327,29 +327,14 @@ fn title_element_with(c: &Chrome, tab: &Tab, active: bool, title: SharedString) 
             },
         );
     }
-    let label = fade_label(title, color, size)
+    let color = if marks.dim_title {
+        color.opacity(SLEEPING_TITLE_OPACITY)
+    } else {
+        color
+    };
+    fade_label(title, color, size)
         .weight(FontWeight::NORMAL)
-        .line_height(height);
-    if !marks.struck {
-        return label.into_any_element();
-    }
-    div()
-        .flex_1()
-        .min_w_0()
-        .relative()
-        .flex()
-        .items_center()
-        .opacity(SLEEPING_TITLE_OPACITY)
-        .child(label)
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(height / 2.0))
-                .h(px(1.))
-                .bg(color),
-        )
+        .line_height(height)
         .into_any_element()
 }
 
@@ -1355,7 +1340,12 @@ fn split_pane(
     } else {
         c.p.text_tab
     };
-    let struck = row_look::row_marks(c.state, tab).struck;
+    let dim_title = row_look::row_marks(c.state, tab).dim_title;
+    let ink = if dim_title {
+        ink.opacity(SLEEPING_TITLE_OPACITY)
+    } else {
+        ink
+    };
     let title = if c.renaming_tab(&tab.id) {
         div()
             .flex_1()
@@ -1370,8 +1360,6 @@ fn split_pane(
             .flex()
             .items_center()
             .self_stretch()
-            .relative()
-            .when(struck, |this| this.opacity(SLEEPING_TITLE_OPACITY))
             .child(
                 fade_label(
                     SharedString::from(shown_title(c, tab)),
@@ -1380,17 +1368,6 @@ fn split_pane(
                 )
                 .weight(FontWeight::NORMAL),
             )
-            .when(struck, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(shape.height / 2.0))
-                        .h(px(1.))
-                        .bg(ink),
-                )
-            })
             .into_any_element()
     };
     let pressed = fill.pressed;
@@ -1759,7 +1736,7 @@ pub fn sliding_new_tab_row(c: &Chrome) -> AnyElement {
             &key,
             c.window.profile_id.as_str(),
             !crate::sidebar::pager::paging(window),
-            new_tab_row(c),
+            new_tab_row(c, true),
         )
         .into_any_element(),
     }
@@ -1779,7 +1756,29 @@ pub fn emerge_clip<E: Styled>(this: E) -> E {
 
 pub const NEW_TAB_ROW_KEY: &str = "~new-tab-row";
 
-pub fn new_tab_row(c: &Chrome) -> AnyElement {
+pub fn list_end_gap(c: &Chrome) -> Option<AnyElement> {
+    let window = c.window.id.as_str();
+    let (height, moving) = drag_motion::end_room(window).unwrap_or_else(|| {
+        let local_end = drag::with_drag(window, |s| s.live() && s.spot == Some(DropSpot::RowsEnd));
+        let open = local_end || drag::incoming(c) == Some(drag::Incoming::End);
+        let height = if open {
+            px(sidebar::row_pitch()).into()
+        } else {
+            0.0
+        };
+        (height, false)
+    });
+    (height > 0.0 || moving).then(|| {
+        div()
+            .debug_selector(|| "sidebar-list-end-gap".into())
+            .flex_none()
+            .h(Pixels::from(height))
+            .when(moving, |this| this.child(frame_pump()))
+            .into_any_element()
+    })
+}
+
+pub fn new_tab_row(c: &Chrome, at_list_end: bool) -> AnyElement {
     let p = *c.p;
     let tokens = row_look::tokens_of(c);
     let quiet = row_look::quiet(c);
@@ -1815,20 +1814,6 @@ pub fn new_tab_row(c: &Chrome) -> AnyElement {
         tokens.new_tab_icon
     };
     let show_tab_menu_button = c.state.settings.show_tab_menu_button;
-    let end_room = drag_motion::end_room(c.window.id.as_str());
-    let gap_end = match end_room {
-        Some(height) => height,
-        None => {
-            let open = (drag::snapshot(c).live()
-                && drag::snapshot(c).spot == Some(DropSpot::RowsEnd))
-                || drag::incoming(c) == Some(drag::Incoming::End);
-            if open {
-                f32::from(px(sidebar::row_pitch()))
-            } else {
-                0.0
-            }
-        }
-    };
     let end_sidebar = c.layout.sidebar.map(|r| (r.x, r.w));
     let cross_window = c.window.id.clone();
     let land_window = c.window.id.clone();
@@ -1888,7 +1873,7 @@ pub fn new_tab_row(c: &Chrome) -> AnyElement {
             drag::land_cross(&land_out_window, &land_out_emit, w, cx)
         })
         .child(drag::note_window_bounds(c))
-        .when(gap_end > 0.0, |this| this.child(drag::gap_of(gap_end)))
+        .children(at_list_end.then(|| list_end_gap(c)).flatten())
         .children(drag_motion::landing_ghost(c.window.id.as_str()))
         .when(drag::external_live(c), |this| this.child(frame_pump()))
         .children(drag::edge_glow(c))

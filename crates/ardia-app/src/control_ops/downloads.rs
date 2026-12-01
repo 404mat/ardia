@@ -1,7 +1,7 @@
 use ardia_engine::services::{DownloadCommand, Services};
 use ardia_state::BrowserState;
 use ardia_state::actions::Action;
-use ardia_state::downloads::{Download, DownloadState, download_session};
+use ardia_state::downloads::{Download, DownloadState, download_engine_profile, download_session};
 use serde_json::{Value, json};
 
 use super::kit::{bad, didnt, failed, now, page, profile_arg, refused, shown};
@@ -32,7 +32,7 @@ fn row(d: &Download) -> Value {
         "total": ardia_state::json::js_number(d.total),
         "speed": ardia_state::json::js_number(d.speed),
         "mimeType": d.mime_type,
-        "profile": d.profile.clone().unwrap_or_default(),
+        "profile": download_engine_profile(d),
         "startTime": d.start_time.map(ardia_state::json::js_number),
     })
 }
@@ -77,10 +77,12 @@ fn list(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
     let rows = own_downloads(&s)
         .iter()
         .filter(|d| {
-            let of = d.profile.clone().unwrap_or_default();
-            engine
-                .as_ref()
-                .is_none_or(|(name, dir)| of == *name || dir.as_deref() == Some(of.as_str()))
+            engine.as_ref().is_none_or(|(name, dir)| {
+                download_engine_profile(d) == *name
+                    || dir
+                        .as_deref()
+                        .is_some_and(|dir| d.profile.as_deref() == Some(dir))
+            })
         })
         .filter(|d| wanted.is_none_or(|w| state_name(d) == w))
         .map(row)

@@ -685,6 +685,8 @@ fn batch(id: i64) -> ardia_state::sync_engine::apply_batches::ApplyBatch {
         ok: None,
         cut: None,
         k,
+        settled: std::collections::HashSet::new(),
+        superseded: std::collections::HashSet::new(),
     }
 }
 
