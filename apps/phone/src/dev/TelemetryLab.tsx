@@ -1,9 +1,10 @@
 import { labLog, system } from "@ardia/phone-native";
 import { useCallback, useEffect, useState } from "react";
 import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
+import { telemetryDailyFacts } from "../platform/telemetry";
 import { usageToday } from "../state/telemetry/telemetry";
 
-type Reading = { day: string | null; counts: string; sharing: boolean; pending: string; consent: string };
+type Reading = { day: string | null; counts: string; sharing: boolean; pending: string; consent: string; facts: string };
 
 const pairs = (counts: Record<string, number | undefined>) =>
   Object.entries(counts)
@@ -20,6 +21,7 @@ function read(): Reading {
     sharing: today.sharing,
     pending: pairs(system.peekPendingCounts()),
     consent: consent ? `${consent.sharing ? "on" : "off"}, generation ${consent.generation}` : "not reported",
+    facts: Object.entries(telemetryDailyFacts()).map(([field, value]) => `${field} ${value}`).join(", ") || "none",
   };
 }
 
@@ -28,7 +30,7 @@ export function TelemetryLab({ note }: { note: (line: string) => void }) {
   const refresh = useCallback(() => {
     const next = read();
     setReading(next);
-    const line = `PAGELAB telemetry day ${next.day ?? "none"} sharing ${next.sharing ? "on" : "off"} | counts ${next.counts} | native pending ${next.pending} | native consent ${next.consent}`;
+    const line = `PAGELAB telemetry day ${next.day ?? "none"} sharing ${next.sharing ? "on" : "off"} | counts ${next.counts} | native pending ${next.pending} | native consent ${next.consent} | daily facts ${next.facts}`;
     labLog(line);
     note(line);
   }, [note]);
@@ -44,6 +46,7 @@ export function TelemetryLab({ note }: { note: (line: string) => void }) {
       <Text style={styles.line}>Today ({reading.day ?? "nothing counted"}): {reading.counts}</Text>
       <Text style={styles.line}>Native pending: {reading.pending}</Text>
       <Text style={styles.line}>Native consent: {reading.consent}</Text>
+      <Text style={styles.line}>Daily facts: {reading.facts}</Text>
       <View style={styles.row}>
         <Pressable accessibilityRole="button" accessibilityLabel="Refresh telemetry" onPress={refresh} style={styles.button}>
           <Text style={styles.buttonText}>Refresh</Text>
