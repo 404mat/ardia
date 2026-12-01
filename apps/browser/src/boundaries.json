@@ -1549,9 +1549,6 @@
    "guard": "Windows WebUI host (--ardia-shell=webui): ArdiaUpdates.installKind, status, check, update, claimOutcome and restart run only for the live trusted chrome://ardia/ shell document; every call goes through the pure CheckUpdateCall in webui_update_policy.h before it reaches the service: an args value that is present but not a list is refused, installKind, status, check and restart take no arguments, update takes one whole build number from 1 to 2^53-1 (BuildArgument), starts only when it is the build the last verified check offered and the copy is installed (BeginDownload), and says whether this call started the run, so only the window that started it records the consent period, claimOutcome takes one whole run number (RunArgument) and answers with the outcome it consumed, so a window counts and shows only that, anything else is refused with an error; the renderer reads every reply through readEngineStatus and readCheckAnswer in apps/desktop/src/platform/win/hostUpdates.ts, which keep only known phases and kinds, map any reason outside the engine's own set to other, drop an offer unless it is newer than the running build, versions matching ^[0-9][0-9A-Za-z.+-]{0,63}$, safe integer builds above the running build and sizes up to 1 GiB, and messages of at most 200 characters without control characters; apps/browser/src/hostileInputs.test.mjs compiles webui_update_policy_test and sends every shared hostile value, after the same JSON round trip the bridge makes, as each call's only argument, beside a second argument and as the whole args value, asserting that only whole numbers in range ever pass and that none but the valid controls reach BeginDownload or ClaimOutcome; apps/desktop/src/platform/win/hostUpdates.test.mjs runs the shared hostile list through both readers and the saved preferences",
    "checks": [
     "scripts/windows/engine/src/ardia/win/webui/webui_update_policy.h#BeginDownload",
-    "apps/desktop/src/platform/win/hostUpdates.ts#readEngineStatus",
-    "apps/desktop/src/platform/win/hostUpdates.ts#readCheckAnswer",
-    "apps/desktop/src/platform/win/hostUpdates.test.mjs#windows webui update replies refuse every hostile input",
     "scripts/windows/engine/src/ardia/win/webui/webui_update_policy.h#CheckUpdateCall",
     "scripts/windows/engine/src/ardia/win/webui/webui_updates.cc#policy::CheckUpdateCall",
     "scripts/windows/engine/tests/webui_update_policy_test.cc#CheckHostileCall",
@@ -1661,12 +1658,6 @@
     "scripts/windows/engine/src/ardia/win/webui/webui_storage.cc#RemoveStoredDocument",
     "scripts/windows/engine/src/ardia/win/webui/webui_storage.cc#ReadBootstrapDocuments",
     "scripts/windows/engine/src/ardia/win/webui/webui_storage.cc#ReadAsset",
-    "scripts/windows/webui-pilot/bridge.ps1#documents-refuse-hostile-corpus",
-    "scripts/windows/webui-pilot/bridge.ps1#documents-refuse-reparse-point",
-    "scripts/windows/webui-pilot/bridge.ps1#documents-launch-guard-read-only",
-    "scripts/windows/webui-pilot/junction.ps1#asset-junction-escape-refused",
-    "scripts/windows/webui-pilot/junction.ps1#asset-sink-refuses-hostile-corpus",
-    "scripts/windows/webui-pilot/junction.ps1#documents-read-under-junction-app-data-root",
     "scripts/windows/engine/tests/webui_policy_test.cc#TestDocumentNames",
     "scripts/windows/engine/src/ardia/win/webui/webui_host_calls.cc#ValidDocumentRequest",
     "scripts/windows/engine/src/ardia/win/webui/webui_storage.cc#ReadDocumentFile",
@@ -1681,7 +1672,6 @@
    "checks": [
     "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_telemetry_policy.h#PostAcceptable",
     "scripts/windows/engine/src/ardia/win/webui/webui_telemetry.cc#WinTelemetryClient",
-    "scripts/windows/webui-pilot/bridge.ps1#telemetry-refuses-invalid-requests",
     "scripts/windows/engine/tests/webui_policy_test.cc#TestDesktopTelemetryPolicy"
    ],
    "detected": false
@@ -1702,12 +1692,7 @@
     "scripts/windows/engine/src/ardia/win/webui/desktop_platform_win.cc#RawUserInfo",
     "scripts/windows/engine/src/ardia/win/webui/webui_host_calls.cc#CapabilityFor",
     "scripts/windows/engine/src/ardia/win/webui/webui_host_view.cc#Trusted",
-    "scripts/windows/webui-pilot/platform.ps1#set-launch-at-login-refuses-shared-corpus",
-    "scripts/windows/webui-pilot/platform.ps1#set-default-browser-refuses-shared-corpus",
-    "scripts/windows/engine/src/ardia/win/webui/desktop_platform_win.cc#g_default_apps_opens",
-    "scripts/windows/webui-pilot/hostile-corpus.mjs#HOSTILE_VALUES",
-    "scripts/windows/webui-pilot/platform.ps1#open-external-refuses-shared-corpus",
-    "scripts/windows/webui-pilot/platform.ps1#dpapi-case-distinct-accounts"
+    "scripts/windows/engine/src/ardia/win/webui/desktop_platform_win.cc#g_default_apps_opens"
    ],
    "detected": false
   },
@@ -1965,17 +1950,6 @@
    "detected": false
   },
   {
-   "id": "desktop-pager-frames:onPagerFrame",
-   "source": "native",
-   "guard": "Desktop WebUI: ArdiaShell onPagerFrame events from the engine's pager spring reach a pager only through readPagerFrame. It refuses a frame unless key is a 1-256 [A-Za-z0-9_.:-] token, phase is idle, tracking, holding or settling, count is a safe integer of at least 1, selected a safe integer below count, sequence and selectionSequence (or selection_sequence) safe integers of at least 0, frame a safe integer of at least 1, and position finite within 2^20; velocity may be omitted (read as 0) but otherwise must be finite within 2^10; profileId (or profile_id) may be omitted or null, otherwise it must be a 1-256 token; flags count only when exactly true. Pager.applyNativeFrame then drops, without moving its frame watermark, a frame whose number does not exceed the last accepted one, any frame while a local drag is tracking, a frame whose count differs from the pager's, and a frame naming an unknown profileId; a frame whose profileId sits in a different slot than selected is dropped too, and if native owned the motion the JS spring takes it over; after any JS takeover (a JS command, Reduce Motion, a reorder, a diverged profileId or the 250 ms watchdog) every frame is dropped until a fully valid frame marks a new gesture began. apps/desktop/src/pagerMotion.test.mjs sends the shared hostile list as each of the ten fields and as the whole payload, checks at the pager's snapshot that nothing moves, and then sends a valid control that does.",
-   "checks": [
-    "apps/desktop/src/shims/web/motion/pagerFrames.ts#readPagerFrame",
-    "apps/desktop/src/shims/web/motion/pager.ts#applyNativeFrame",
-    "apps/desktop/src/pagerMotion.test.mjs#native pager frames refuse every hostile input and still pass a valid control"
-   ],
-   "detected": false
-  },
-  {
    "id": "desktop-shell:extensions.configure#sites",
    "source": "frame",
    "guard": "Site access changes from the Linux and Windows shell (extensions.configure grantSite and revokeSite): Linux's Configuration takes them only as non-empty strings of at most 2,048 bytes beside known option keys (Windows forwards the shell's JSON as is); the engine refuses a site key that isn't text and checks the site before changing anything (SiteProblem: the extension must be one the user may change, the site must parse as an http(s) or file URLPattern whose path is /*, must not cover every site, and must overlap a host the extension requires or an optional host the user already approved), so a refused request leaves site access as it was; a grant keeps the pattern's own HTTP(S) scheme mask (RuntimeSitePattern) and a remove goes through Chromium's ScriptingPermissionsModifier::RemoveHostPermissions. The shell's own Add Site sheet sends only what extensionSitePattern returns: an http(s) host pattern or nothing",
@@ -1987,7 +1961,6 @@
     "engine/chromium/src/chrome/browser/ardia/ac_extension_sites.cc#RuntimeSitePattern",
     "engine/chromium/src/chrome/browser/ardia/ac_extension_sites.cc#ChangeSite",
     "apps/browser/src/state/extensions/sitePatterns.ts#extensionSitePattern",
-    "engine/ardiacore-linux/tests/test_extension_contract.py#ARDIA_HOSTILE",
     "apps/browser/src/hostileInputs.test.mjs#extensionSitePattern"
    ],
    "detected": false

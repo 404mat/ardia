@@ -36,7 +36,6 @@ const rust = (dir) => files(dir, (path) => /\.rs$/.test(path) && !/(?:^|\/)[^/]*
 const app = "crates/ardia-app/src";
 const ui = "crates/ardia-ui/src";
 const state = "crates/ardia-state/src";
-const desktop = "apps/desktop/src";
 const browser = "apps/browser/src";
 const production = (text) => withoutComments(text.split(/^#\[cfg\((?:test|all\([^)]*\btest\b[^)]*\))\)\]\s*\nmod tests\b/m)[0]);
 
@@ -79,7 +78,7 @@ test("desktop internal URLs are routed and native routes render through the GPUI
     "crates/ardia-app/src/control_ops.rs#ardia-fixture-unknown": "Negative route fixture under cfg(test)",
   };
   const unrouted = [];
-  for (const path of [...tsSources(desktop), ...tsSources(browser), ...rust(ui), ...rust(app)]) {
+  for (const path of [...tsSources(browser), ...rust(ui), ...rust(app)]) {
     for (const url of explicitRoutes(production(read(path)))) {
       if (exceptions[`${path}#${url}`] || isDestination(url, native, destinations)) continue;
       unrouted.push(`${path} → ardia://${url}`);
@@ -102,7 +101,7 @@ test("desktop settings panes, sections and deep-link targets have a native count
     "appearance/Window buttons": "Desktop compositor-specific title bar controls",
     "profiles/For all profiles": "GPUI places the shared profile controls in their feature sections",
   });
-  const sectionLinks = [...tsSources(browser), ...tsSources(desktop)].flatMap((path) =>
+  const sectionLinks = [...tsSources(browser)].flatMap((path) =>
     matches(withoutComments(read(path)), /\b(?:openSettings|showSettings)\(\s*"([a-zA-Z]+)"\s*(?=[,)])/g));
   for (const section of sectionLinks) assert.ok(settingsTargets().has(section.toLowerCase()), `Settings destination ${section}`);
 });
@@ -117,10 +116,9 @@ test("desktop default shortcuts and native menu actions are registered in GPUI",
   const nativeMenus = production(read("crates/ardia-engine/src/macos/menu.rs"));
   const actions = new Set(matches(nativeMenus, /\bcommand\(\s*(?:&?format!\([^\n]+?\)|&entry\.title|"[^"]+")\s*,\s*"([^"]+)"/g));
   for (const id of matches(nativeMenus, /\bentries\(\s*&context\.\w+\s*,\s*"([^"]+)"/g)) actions.add(id);
-  const rnActions = matches(read(`${desktop}/appMenu.ts`), /\b(?:cmd|entry)\(\s*"([a-zA-Z]+)"/g);
-  requireParity(rnActions, actions, {
-    openBookmark: "GPUI opens bookmarks in its bookmarks view and bookmarks bar",
-  });
+  const menuBridge = production(read(`${app}/menu_bridge.rs`));
+  const appMenuActions = matches(menuBridge, /^\s*"([^"]+)"(?:\s*\|\s*"[^"]+")*\s*=>/gm);
+  requireParity([...actions], new Set([...ids.values(), ...appMenuActions]));
   const expected = tsSpecs.flatMap(([, id, spec]) => matches(spec.split("variants:")[0], /\bkeys:\s*\[([^\]]+)\]/g).flatMap(quoted).map((key) => `${id} ${key}`));
   const macSwitcher = block(rustCatalog, /const SWITCHER: [^=]+=[^\[]*\[([\s\S]*?)\];/, "GPUI tab switcher variants");
   for (const [, variant, keys] of macSwitcher.matchAll(/variant\("([^"]+)", [^\n]+?\.keys\(&\[([^\]]+)\]/g)) {
