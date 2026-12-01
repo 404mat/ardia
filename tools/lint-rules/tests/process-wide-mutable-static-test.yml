@@ -1,0 +1,49 @@
+id: process-wide-mutable-static
+valid:
+  - |
+    static MOUSE: crate::control_scope::PerScope<MouseUp> = crate::control_scope::PerScope::new();
+  - |
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+  - |
+    static NAMES: &[&str] = &["a", "b"];
+  - |
+    static SETTINGS: OnceLock<Settings> = OnceLock::new();
+  - |
+    #[cfg(test)]
+    mod tests {
+        static SERIAL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    }
+  - |
+    #[test]
+    fn serialised() {
+        static SERIAL: Mutex<()> = Mutex::new(());
+    }
+  - |
+    #[cfg(test)]
+    pub(crate) static HOLD_TESTS: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+  - |
+    static AFTER_UPDATES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+  - |
+    static TURN: OnceLock<Mutex<()>> = OnceLock::new();
+  - |
+    #[cfg(test)]
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+invalid:
+  - |
+    static MOUSE: Mutex<MouseUp> = Mutex::new(MouseUp::new());
+  - |
+    static LAST_INPUT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+  - |
+    pub(crate) static DEADLINE: parking_lot::Mutex<Option<Instant>> = parking_lot::Mutex::new(None);
+  - |
+    static CACHE: RwLock<Option<Cache>> = RwLock::new(None);
+  - |
+    #[cfg(not(test))]
+    static LIVE_ONLY: Mutex<Option<Instant>> = Mutex::new(None);
+  - |
+    #[cfg(not(target_os = "linux"))]
+    static PLAYER: Mutex<Option<Running>> = Mutex::new(None);
+  - |
+    static BOOK: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+  - |
+    static SLOT: std::sync::OnceLock<parking_lot::Mutex<Vec<u8>>> = std::sync::OnceLock::new();
