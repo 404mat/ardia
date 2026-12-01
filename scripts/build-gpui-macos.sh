@@ -23,7 +23,7 @@ Options:
   --release            Build with the release profile (default: debug)
   --brand <dev|release>
                        dev (the default) names the app "Ardia Dev" and gives it the old app's
-                       Debug icon (apps/browser/macos/Ardia-macOS/AppIcon-Dev.icon), so a local
+                       Debug icon (crates/ardia-app/resources/AppIcon-Dev.icon), so a local
                        build never looks like the Ardia people install; release keeps "Ardia"
                        and AppIcon (scripts/release/gpui-archive.sh passes it)
   --test-build         Build with the test-build feature, so a scratch copy honours test answers
@@ -398,7 +398,7 @@ fi
 if [[ -n "$engine_match" ]]; then
   run plutil -replace ArdiaEngineMatch -string "$engine_match" "$contents/Info.plist"
 fi
-dev_icon_source="$repo/apps/browser/macos/Ardia-macOS/AppIcon-Dev.icon"
+dev_icon_source="$repo/crates/ardia-app/resources/AppIcon-Dev.icon"
 compile_dev_icon() {
   local into
   into="$(mktemp -d "${TMPDIR:-/tmp}/ardia-dev-icon.XXXXXX")" || return 1
