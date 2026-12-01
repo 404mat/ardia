@@ -121,7 +121,7 @@ def owner(package, target, test):
         return "visual"
     if package == "ardia-app" and target == "ardia_app":
         if test.startswith("race_lab::"):
-            return f"app-race-{1 + hashlib.sha256(test.encode()).digest()[0] % 2}"
+            return f"app-race-{1 + hashlib.sha256(test.encode()).digest()[0] % 4}"
         return "app-unit"
     if (package, target) in MACOS_TARGETS or test == "@harness":
         return "macos"

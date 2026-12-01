@@ -22,6 +22,8 @@ NATIVE = {
     "app-unit": ("ardia-app",),
     "app-race-1": ("ardia-app",),
     "app-race-2": ("ardia-app",),
+    "app-race-3": ("ardia-app",),
+    "app-race-4": ("ardia-app",),
     "app-integration-1": ("ardia-app",),
     "app-integration-2": ("ardia-app",),
     "app-integration-3": ("ardia-app",),
