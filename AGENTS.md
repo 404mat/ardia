@@ -9,6 +9,10 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   mention ("when I wake up in 4 hours") is when they want a progress report, not when the work stops. Report then and
   keep the loop going: fix, measure, re-rate, repeat. Stop only when the target is met or something needs the owner,
   and say which. A perf hillclimb once stopped after one round at the owner's wake-up time, at 4/10 and 5/10.
+  In a perf or rating loop, every fix is measured on the device against its base before it merges (interleaved, 3+
+  runs of its own scenario plus cold start, table in the PR): it merges only when it beats the run-to-run spread and
+  nothing got slower. Re-rate a platform as soon as its top defect's fix lands, not once per full round. On
+  2026-11-30 fifty-odd unchecked merges left Android slower than its baseline, and a 6.5-hour round found it late.
 - **Be thorough in analysis, bold in suggestions.** Read the real code before you judge it, and propose the
   better design even when it means rewriting what exists, not the smallest patch on top of it. Before building
   something big from scratch, look for an open-source project that already does the heavy lifting. When review keeps
@@ -144,6 +148,11 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   comment reopens a PR it closed. Team and collaborator PRs, `vouch:trusted`, `ready`, `pinned` and `keep-open` are
   never touched; add `keep-open` to hold one. A run acts on at most 40 PRs (`max_prs` on dispatch) and stops
   cleanly at a rate limit; dispatch it with `dry_run` to see what it would do.
+- **Add your PR to the merge queue yourself.** Nothing merges unless its author labels it `land`. Add the label only
+  when the PR is truly done: CI green, every review thread resolved, its Codex or Opus round and any real-input check
+  it depends on finished, and no owner decision pending. The queue then merges it once it's green, reviewed by
+  Greptile and conflict-free; `hold` still overrides. A queue that merged everything green once merged #5586 in the
+  middle of its Codex round.
 - **Merging.** The owner's own PRs (`mantrakp04`) may merge on local verification without waiting for GitHub CI,
   when the owner says so or in a full send; run CI's checks for what changed locally first, then watch the merged
   run and fix forward if it fails. Every other PR waits for its CI to pass. Bot review comments (CodeRabbit,
