@@ -47,20 +47,20 @@ if [ "$fresh" = 0 ]; then
   existing="$(ssh "$host" bash -s -- "$base" <<'EOF'
 set -euo pipefail
 base="$HOME/$1"
-latest="$(cd "$base/latest" 2>/dev/null && pwd -P || true)"
-if [ -n "$latest" ] && [ -f "$latest/status" ]; then
-  saved="$(cat "$latest/status" 2>/dev/null || true)"
-  if [ "$saved" = 0 ] || [ "$saved" = 1 ]; then
-    printf 'reuse:%s:%s\n' "$saved" "$latest"
-    exit 0
-  fi
-fi
-running="$(cd "$base/running" 2>/dev/null && pwd -P || true)"
-if [ -n "$running" ] && [ -f "$running/runner.pid" ]; then
-  rpid="$(cat "$running/runner.pid" 2>/dev/null || true)"
-  if [ -n "$rpid" ] && kill -0 "$rpid" 2>/dev/null; then
-    printf 'attach:%s\n' "$running"
-    exit 0
+current="$(cd "$base/current" 2>/dev/null && pwd -P || true)"
+if [ -n "$current" ]; then
+  if [ -f "$current/status" ]; then
+    saved="$(cat "$current/status" 2>/dev/null || true)"
+    if [ "$saved" = 0 ] || [ "$saved" = 1 ]; then
+      printf 'reuse:%s:%s\n' "$saved" "$current"
+      exit 0
+    fi
+  elif [ -f "$current/runner.pid" ]; then
+    rpid="$(cat "$current/runner.pid" 2>/dev/null || true)"
+    if [ -n "$rpid" ] && kill -0 "$rpid" 2>/dev/null; then
+      printf 'attach:%s\n' "$current"
+      exit 0
+    fi
   fi
 fi
 printf 'new\n'
@@ -111,16 +111,13 @@ nohup zsh -lc '
   base="$2"
   previous="${3:-}"
   printf "%s\n" "$$" > "$dir/runner.pid"
-  ln -sfn "$dir" "$base/running"
+  ln -sfn "$dir" "$base/current"
   args=("$dir/candidate.dmg" --out "$dir/gate")
   if [ -n "$previous" ]; then args+=(--previous "$previous"); fi
   "$dir/repo/apps/browser/scripts/perf/quick-gate.sh" "${args[@]}"
   rc=$?
   printf "%s\n" "$rc" > "$dir/status.tmp"
   mv "$dir/status.tmp" "$dir/status"
-  if [ "$rc" = 0 ] || [ "$rc" = 1 ]; then
-    ln -sfn "$dir" "$base/latest"
-  fi
 ' _ "$dir" "$base" "$previous" > "$dir/gate.log" 2>&1 < /dev/null &
 EOF
 fi
