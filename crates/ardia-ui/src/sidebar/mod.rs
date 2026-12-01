@@ -655,7 +655,8 @@ fn rows(
     list: (&str, &gpui::ScrollHandle),
 ) -> AnyElement {
     let clearable = sections.unpinned.len();
-    let pinned = live_folders::pinned_list(c, profile, &sections.pinned, list);
+    let (pinned, pinned_end_inside) = live_folders::pinned_list(c, profile, &sections.pinned, list)
+        .map_or((None, false), |(list, inside)| (Some(list), inside));
     let pinned_rows = pinned.is_some();
     let show_divider = pinned_rows
         || !sections.pinned.is_empty()
@@ -681,7 +682,7 @@ fn rows(
                     .children(pinned),
             )
         })
-        .child(drag::pinned_tail(c))
+        .when(!pinned_end_inside, |this| this.child(drag::pinned_tail(c)))
         .when(show_divider, |this| {
             let lift = tiles_above == Some(true) && !pinned_rows;
             this.child(
