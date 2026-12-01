@@ -16,9 +16,7 @@ use sha2::{Digest, Sha256};
 use super::beneath::Folder;
 use super::folders::{OFFICIAL_PREFIX, PinEntry};
 use super::manifest::{MANIFEST_FILE, is_name};
-use crate::fs_modes::{
-    NO_FOLLOW, NO_WAIT, OpenFlags, UnixMode, mode_of, set_file_mode, set_mode,
-};
+use crate::fs_modes::{NO_FOLLOW, NO_WAIT, OpenFlags, UnixMode, mode_of, set_file_mode, set_mode};
 
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 pub const DEADLINE: Duration = Duration::from_secs(900);
