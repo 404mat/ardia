@@ -90,6 +90,8 @@ class DevelopmentWebViewEngine(
 
     var onNightShadeVerdict: ((NightShadeVerdictUse) -> Unit)? = null
 
+    var onScriptletPage: ((Boolean) -> Unit)? = null
+
     override var isInspectable: Boolean = false
         set(value) {
             if (field == value) return

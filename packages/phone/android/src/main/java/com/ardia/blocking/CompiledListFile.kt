@@ -14,7 +14,7 @@ import java.util.zip.CheckedInputStream
 import java.util.zip.CheckedOutputStream
 
 internal object CompiledListFile {
-    const val FORMAT = 4
+    const val FORMAT = 5
     private const val MAGIC = 0x41524442
     private const val MAX_FILE_BYTES = 96L * 1024 * 1024
     private const val MAX_TEXT_BYTES = 1 shl 20
@@ -117,6 +117,20 @@ internal object CompiledListFile {
         out.writeTexts(list.documentAllows)
         out.writeTexts(list.elemhideAllows)
         out.writeTexts(list.genericHideAllows)
+        val scriptlets = list.scriptlets
+        out.writeInt(scriptlets.bodies.size)
+        scriptlets.bodies.forEach { out.writeTexts(it) }
+        out.writeIndices(scriptlets.hosts)
+        out.writeIndices(scriptlets.exceptions)
+    }
+
+    private fun DataOutputStream.writeIndices(map: Map<String, List<Int>>) {
+        writeInt(map.size)
+        for ((host, indices) in map) {
+            writeText(host)
+            writeInt(indices.size)
+            indices.forEach { writeInt(it) }
+        }
     }
 
     private fun DataOutputStream.writeText(text: String) {
@@ -195,9 +209,11 @@ internal object CompiledListFile {
             val elemhideAllows = texts()
             val genericHideAllows = texts()
             repeat(badfilters.size + documentAllows.size + elemhideAllows.size + genericHideAllows.size) { spend() }
+            val bodies = List(count(budget.maxRulesPerList)) { texts().also { spend() } }
+            val scriptlets = ScriptletTable.restore(bodies, indices(), indices()) ?: return null
             if (consumed != payloadBytes) return null
             return ParsedFilterList(
-                id, converted, skippedLines, network, cosmetic, badfilters, documentAllows, elemhideAllows, genericHideAllows, skipped, units, chars,
+                id, converted, skippedLines, network, cosmetic, badfilters, documentAllows, elemhideAllows, genericHideAllows, skipped, units, chars, scriptlets,
             )
         }
 
@@ -240,6 +256,16 @@ internal object CompiledListFile {
             input.readFully(buffer, 0, size)
             chars += size
             return String(buffer, 0, size, Charsets.UTF_8)
+        }
+
+        fun indices(): Map<String, List<Int>> {
+            val map = LinkedHashMap<String, List<Int>>()
+            repeat(count(budget.maxRulesPerList)) {
+                val host = text()
+                map[host] = List(count(budget.maxRulesPerList)) { int() }
+                spend()
+            }
+            return map
         }
 
         fun texts(): List<String> {

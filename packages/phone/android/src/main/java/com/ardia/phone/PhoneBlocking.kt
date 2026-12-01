@@ -141,4 +141,8 @@ private class EnginePageFilter(
     override fun scriptsAtDocumentStart(pageUrl: String): List<String> = if (isOn()) filter.scriptsAtDocumentStart(pageUrl) else emptyList()
 
     override fun scriptsAtDocumentEnd(pageUrl: String): List<String> = if (isOn()) filter.scriptsAtDocumentEnd(pageUrl) else emptyList()
+
+    override fun scriptletsAtDocumentStart(pageUrl: String): String? = if (isOn()) filter.scriptletsAtDocumentStart(pageUrl) else null
+
+    override fun hasScriptlets(pageUrl: String): Boolean = isOn() && filter.hasScriptlets(pageUrl)
 }

@@ -85,6 +85,7 @@ class ParsedFilterList internal constructor(
     val skipped: Map<SkipReason, Int>,
     internal val ruleUnits: Int = 0,
     internal val textChars: Long = 0,
+    internal val scriptlets: ScriptletTable = ScriptletTable(),
 ) {
     val networkRuleCount: Int get() = network.size
     val cosmeticRuleCount: Int get() = cosmetic.size
@@ -152,6 +153,9 @@ object FilterParser {
         val reasons = HashMap<SkipReason, Int>()
         val seenNetwork = HashSet<String>()
         val seenGeneric = HashSet<String>()
+        val scriptlets = ScriptletTable()
+        val trustsScriptlets = ScriptletTable.trusts(id)
+        val blocks = Preparser.Blocks()
 
         fun skip(reason: SkipReason) {
             skipped++
@@ -170,6 +174,7 @@ object FilterParser {
                 return
             }
             val line = text.substring(start, end).trim()
+            if (blocks.directive(line)) return
             if (line.isEmpty() || line.startsWith("!") || line.startsWith("[")) return
             if (line.startsWith("#") && !line.startsWith("##") && !line.startsWith("#@#") && !line.startsWith("#?#") && !line.startsWith("#$#")) return
             if (isIgnoredHostsLine(line)) return
@@ -184,6 +189,7 @@ object FilterParser {
                 }
                 return
             }
+            if (line.indexOf('#') >= 0 && scriptlet(line)) return
             if (line.indexOf('#') >= 0) {
                 val cosmeticResult = parseCosmetic(line)
                 if (cosmeticResult != null) {
@@ -228,7 +234,10 @@ object FilterParser {
                     converted++
                     spend(result.host.length)
                     when (result.kind) {
-                        HostAllowKind.DOCUMENT -> documentAllows += result.host
+                        HostAllowKind.DOCUMENT -> {
+                            documentAllows += result.host
+                            scriptlets.except(emptyList(), listOf(result.host))
+                        }
                         HostAllowKind.ELEMHIDE -> elemhideAllows += result.host
                         HostAllowKind.GENERICHIDE -> genericHideAllows += result.host
                     }
@@ -236,8 +245,28 @@ object FilterParser {
             }
         }
 
+        fun scriptlet(line: String): Boolean {
+            val filter = ScriptletTable.parse(line, trustsScriptlets) ?: return false
+            if (!blocks.applies) return true
+            when (filter) {
+                ScriptletTable.Filter.Skip -> skip(SkipReason.UNSUPPORTED_COSMETIC)
+                is ScriptletTable.Filter.Run -> {
+                    converted++
+                    spend(filter.body.sumOf { it.length } + filter.hosts.sumOf { it.length } + filter.excluded.sumOf { it.length })
+                    scriptlets.add(filter.body, filter.hosts)
+                    scriptlets.except(filter.body, filter.excluded)
+                }
+                is ScriptletTable.Filter.Exception -> {
+                    converted++
+                    spend(filter.body.sumOf { it.length } + filter.hosts.sumOf { it.length })
+                    scriptlets.except(filter.body, filter.hosts)
+                }
+            }
+            return true
+        }
+
         fun build() = ParsedFilterList(
-            id, converted, skipped, network, cosmetic, badfilters, documentAllows, elemhideAllows, genericHideAllows, reasons, units, chars,
+            id, converted, skipped, network, cosmetic, badfilters, documentAllows, elemhideAllows, genericHideAllows, reasons, units, chars, scriptlets,
         )
     }
 

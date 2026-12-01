@@ -11,7 +11,8 @@
   "import": "a file or browser profile the user chose to import",
   "update": "a release manifest, its signature and the package the browser downloaded for the self-updater, trusted only once the release key's signature verifies",
   "extension": "a Chrome extension the user installed, through its manifest read from its install folder",
-  "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed"
+  "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed",
+  "filter-list": "a filter list the phone downloaded from its publisher's address (uBlock Origin's own lists, the other catalog lists, or one the user added) or read back from its compiled cache, which a mistaken or compromised publisher could fill with any text"
  },
  "customEvents": {
   "ardia:media-element": "Page-world shim names a media element for the isolated world to track; only an HTMLMediaElement is taken, and only its own playback state is read",
@@ -3814,6 +3815,26 @@
     "apps/browser/src/state/omnibox/typedRedirectsStore.ts#updateTypedRedirectLanding",
     "apps/browser/src/state/omnibox/typedRedirects.ts#noteTypedRedirectFavicon",
     "apps/browser/src/hostileInputs.test.mjs"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-blocking:scriptlets",
+   "source": "filter-list",
+   "guard": "Filter-list scriptlet rules (##+js and #@#+js) become script the phones run in every frame at document start, so only a fixed subset is taken: ScriptletTable.parse (Swift and Kotlin, the same cases on both) keeps a rule only with at least one valid dotted host, quoted arguments that close, a name in ScriptletTable.supported (trusted-replace-argument and its alias), a run rule only from a list whose id starts with ublock- (never added lists or My filters, which may only add exceptions), and only argument shapes the runtime carries out exactly (runs: a non-empty chain, a whole-number position, no repl:, add:, json: or object value, extra arguments only as condition pairs); Android also honours !#if blocks for these rules as uBlock on Chromium (Preparser, nesting and length capped). The page never receives rule text as code: the table is serialized as data (BlockingScripts.jsString on Android, JSONEncoder on iPhone) and handed as the one argument of the shared ardia-scriptlets.js, which looks names up in its own map and never evaluates a value. Android's compiled cache is checked again on read (ScriptletTable.restore: indices in range, no duplicate bodies, every run body passes runs). Trusted sites, an off switch or a list's category turned off give a page no scriptlets. The shared hostile list runs through the Kotlin parser, the serializer and the shared script in Node in ScriptletTableTest, with a positive control; iPhone's hostile argument test runs the same script in a WKWebView",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun parse",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun runs",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun trusts",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun restore",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#BlockingScripts.jsString",
+    "packages/phone/android/src/main/java/com/ardia/blocking/Preparser.kt#fun holds",
+    "packages/phone/android/src/main/java/com/ardia/blocking/FilterParser.kt#ScriptletTable.parse(line, trustsScriptlets)",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/ScriptletTable.swift#static func parse",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/ScriptletTable.swift#static func runs",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/Scriptlets/ardia-scriptlets.js#const scriptlets = {",
+    "packages/phone/android/src/test/java/com/ardia/blocking/ScriptletTableTest.kt#everySharedHostileValueStaysDataFromTheListToThePage",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/ScriptletTests.swift#hostileArgumentTextStaysDataInThePageScript"
    ],
    "detected": false
   }

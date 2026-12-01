@@ -79,6 +79,7 @@ internal class WebViewPage(
     private var filterHandler: ScriptHandler? = null
     private var desktopViewportHandler: ScriptHandler? = null
     private var nightShadeHandler: ScriptHandler? = null
+    private val scriptlets = PageScriptlets()
     private var nightShadeSource: String? = null
     private var nightShadeUrl: String? = null
     private var desktopRewritesShown = 0
@@ -623,6 +624,7 @@ internal class WebViewPage(
         filterHandler = null
         desktopViewportHandler = null
         nightShadeHandler = null
+        scriptlets.forget()
         nightShadeSource = null
         nightShadeUrl = null
         blobs.reset()
@@ -647,6 +649,11 @@ internal class WebViewPage(
         filterPageUrl = url
         installNightShade(web, url)
         installFilterScripts(web, url)
+        installScriptlets(web, url)
+    }
+
+    private fun installScriptlets(web: WebView, url: String) {
+        if (engine.supportsDocumentStartScripts) scriptlets.install(web, engine.filterFor(isPrivate)?.scriptletsAtDocumentStart(url))
     }
 
     @SuppressLint("RequiresFeature")
@@ -706,6 +713,8 @@ internal class WebViewPage(
         if (desktopSite) traceDesktop("start ${viewNumbers(web)}")
         installNightShade(web, url)
         val changed = installFilterScripts(web, url)
+        installScriptlets(web, url)
+        if (engine.filterFor(isPrivate)?.hasScriptlets(url) == true) engine.onScriptletPage?.invoke(isPrivate)
         if (!engine.supportsDocumentStartScripts) {
             nightShadeSource?.let { web.evaluateJavascript(it, null) }
             if (desktopSite) web.evaluateJavascript(PageScripts.desktopViewport, null)
