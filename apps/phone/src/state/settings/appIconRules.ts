@@ -18,6 +18,7 @@ export function createAppIconStore(native: AppIconNative, effects: AppIconEffect
   let changing = 0;
   let unsettled = 0;
   let settled = 0;
+  let confirmed = DEFAULT_APP_ICON;
   let turn: Promise<void> = Promise.resolve();
 
   async function load() {
@@ -27,27 +28,28 @@ export function createAppIconStore(native: AppIconNative, effects: AppIconEffect
     try {
       const [choices, current] = await Promise.all([native.choices(), native.current()]);
       if (!fresh()) return;
-      store.setState({ offered: offeredAppIcons(choices), current: knownOr(current, DEFAULT_APP_ICON), loaded: true });
+      confirmed = knownOr(current, DEFAULT_APP_ICON);
+      store.setState({ offered: offeredAppIcons(choices), current: confirmed, loaded: true });
     } catch {
       if (fresh()) store.setState({ offered: [], current: DEFAULT_APP_ICON, loaded: true });
     }
   }
 
-  async function apply(id: string, before: string, attempt: number) {
+  async function apply(id: string, attempt: number) {
     try {
-      const now = knownOr(await native.choose(id), id);
+      confirmed = knownOr(await native.choose(id), id);
       unsettled -= 1;
       settled += 1;
-      if (attempt === changing) store.setState({ current: now });
-      effects.changed(now);
+      if (attempt === changing) store.setState({ current: confirmed });
+      effects.changed(confirmed);
     } catch {
       unsettled -= 1;
       settled += 1;
       effects.failed();
       if (attempt !== changing) return;
-      store.setState({ current: before });
-      const now = await native.current().catch(() => before);
-      if (attempt === changing) store.setState({ current: knownOr(now, before) });
+      store.setState({ current: confirmed });
+      confirmed = knownOr(await native.current().catch(() => confirmed), confirmed);
+      if (attempt === changing) store.setState({ current: confirmed });
     }
   }
 
@@ -58,7 +60,7 @@ export function createAppIconStore(native: AppIconNative, effects: AppIconEffect
     unsettled += 1;
     const attempt = changing;
     store.setState({ current: id });
-    turn = turn.then(() => apply(id, before, attempt));
+    turn = turn.then(() => apply(id, attempt));
     return turn;
   }
 

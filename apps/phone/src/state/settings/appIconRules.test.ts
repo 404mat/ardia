@@ -140,3 +140,14 @@ test("a refresh that starts while a change is being applied doesn't put the old 
   assert.equal(system.inUse(), "plum");
   assert.equal(store.getState().current, "plum");
 });
+
+test("two refused changes and a failed read leave the last icon the system confirmed", async () => {
+  const native = fakeNative("default", ["default", "plum", "ocean"], () => true);
+  const { store, load, choose, calls } = storeFor(native);
+  await load();
+  native.current = () => Promise.reject(new Error("gone"));
+  void choose("plum");
+  await choose("ocean");
+  assert.equal(store.getState().current, "default");
+  assert.equal(calls.failed, 2);
+});
