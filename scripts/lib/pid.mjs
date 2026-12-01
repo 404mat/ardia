@@ -20,6 +20,15 @@ const procHidesSome = () =>
     .split("\n")
     .some((line) => line.split(" ")[4] === "/proc" && /[ ,]hidepid=(?!(0|off)(,|$))/.test(line)));
 
+export function processTableHidden() {
+  if (process.platform !== "linux") return false;
+  try {
+    return procHidesSome();
+  } catch {
+    return true;
+  }
+}
+
 function linuxProcessTable() {
   if (procHidesSome()) return null;
   return readdirSync("/proc").flatMap((name) => {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { groupAlive, isAlive, signalable, signalableFrom, signalState, trySignal } from "./pid.mjs";
+import { groupAlive, isAlive, processTableHidden, signalable, signalableFrom, signalState, trySignal } from "./pid.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const failing = (code) => () => {
@@ -27,7 +27,7 @@ test("isAlive answers for real pids and refuses ones that would signal a group",
   for (const pgid of [0, 1, -5, NaN, null]) assert.equal(groupAlive(pgid), false, String(pgid));
 });
 
-test("groupAlive counts a group whose only members are exited but unreaped as gone, though signal 0 still finds it", { skip: process.platform === "win32" && "no process groups on Windows" }, async (t) => {
+test("groupAlive counts a group whose only members are exited but unreaped as gone, though signal 0 still finds it", { skip: (process.platform === "win32" && "no process groups on Windows") || (processTableHidden() && "/proc hides processes, so groupAlive falls back to signal 0") }, async (t) => {
   const parent = spawn("perl", ["-e", "$| = 1; my $child = fork // die qq(fork: $!\\n); unless ($child) { setpgrp(0, 0); exit 0 } print qq($child\\n); <STDIN>; waitpid $child, 0;"], { stdio: ["pipe", "pipe", "inherit"] });
   t.after(() => parent.stdin.end());
   const zombie = await new Promise((resolve, reject) => {
