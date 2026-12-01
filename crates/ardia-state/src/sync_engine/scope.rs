@@ -801,6 +801,7 @@ pub struct ApplyRecords<'a> {
     held: &'a dyn Fn() -> bool,
     landed: std::cell::RefCell<HashSet<String>>,
     deferred: std::cell::RefCell<HashSet<String>>,
+    local_metadata: std::cell::RefCell<Fields>,
 }
 
 impl<'a> ApplyRecords<'a> {
@@ -820,6 +821,7 @@ impl<'a> ApplyRecords<'a> {
             held,
             landed: Default::default(),
             deferred: Default::default(),
+            local_metadata: Default::default(),
         }
     }
 
@@ -853,6 +855,12 @@ impl<'a> ApplyRecords<'a> {
 
     pub fn deferred_keys(&self) -> HashSet<String> {
         self.deferred.borrow().clone()
+    }
+
+    pub fn set_local_metadata(&self, field: &str, value: Value) {
+        self.local_metadata
+            .borrow_mut()
+            .insert(field.to_owned(), value);
     }
 }
 
@@ -1854,14 +1862,27 @@ fn apply_adapter(
         })
         .clone();
     let rebasing_now = rebasing(state, adapter);
-    let (ok, landed, deferred_here) = if held() {
-        (false, HashSet::new(), HashSet::new())
+    let (ok, landed, deferred_here, local_metadata) = if held() {
+        (false, HashSet::new(), HashSet::new(), Fields::new())
     } else {
         let mut records = ApplyRecords::new(state, now, horizon, mode == "joined", held);
         records.rebasing = rebasing_now;
         let ok = adapter.apply(&view, &mine, &records);
-        (ok, records.landed.borrow().clone(), records.deferred_keys())
+        let landed = records.landed.borrow().clone();
+        (
+            ok,
+            landed,
+            records.deferred_keys(),
+            records.local_metadata.into_inner(),
+        )
     };
+    for (field, value) in local_metadata {
+        if value.is_null() {
+            state.other.shift_remove(&field);
+        } else {
+            state.other.insert(field, value);
+        }
+    }
     for key in deferred_here {
         if mine.contains(&key) {
             deferred.insert(key);
