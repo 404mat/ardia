@@ -427,6 +427,10 @@ impl AppCoordinator {
             book.pending_moves.retain(|tab, _| open(tab));
             book.last_moved.retain(|tab, _| open(tab));
         }
+        page::keep_copied_history(|tab| {
+            state.tab(tab.as_str()).is_some()
+                && tab_engine(state, tab.as_str()) == PageEngine::Webkit
+        });
         self.end_closed_private_sessions(state);
         let shown = webkit_shown_tabs(state);
         for tab in live {

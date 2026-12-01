@@ -1021,14 +1021,15 @@ true"#,
                         && n.can_go_back == back && n.can_go_forward == forward)
             })
         };
-        let _ = page::open(spec(&source, format!("{base}/"), &source_seen));
-        let _ = wait(10, || landed(&source_seen, "/", false, false));
+        let mut in_the_middle = page::open(spec(&source, format!("{base}/"), &source_seen))
+            .is_some()
+            && wait(10, || landed(&source_seen, "/", false, false));
         page::load(&source, &format!("{base}/again"));
-        let _ = wait(10, || landed(&source_seen, "/again", true, false));
+        in_the_middle &= wait(10, || landed(&source_seen, "/again", true, false));
         page::load(&source, &format!("{base}/third"));
-        let _ = wait(10, || landed(&source_seen, "/third", true, false));
+        in_the_middle &= wait(10, || landed(&source_seen, "/third", true, false));
         page::go_back(&source);
-        let in_the_middle = wait(10, || landed(&source_seen, "/again", true, true));
+        in_the_middle &= wait(10, || landed(&source_seen, "/again", true, true));
         let opens_in_the_middle = |copy: &TabId| {
             let copied: Seen = Arc::new(Mutex::new(Vec::new()));
             page::copy_history(copy, &source, "native-test");
@@ -1037,6 +1038,14 @@ true"#,
             page::close(copy);
             opened
         };
+        let _ = std::fs::remove_file(
+            history
+                .join(format!(
+                    "p{}",
+                    ardia_app::webkit::page_text::hex_upper("native-test")
+                ))
+                .join(ardia_app::webkit::page_text::hex_upper(source.as_str())),
+        );
         run.check(
             "a copy of an open page starts with its back and forward history",
             in_the_middle && opens_in_the_middle(&TabId::new("native-copy-of-open")),

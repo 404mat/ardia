@@ -95,3 +95,16 @@ fn the_engine_a_page_made_a_tab_in_lasts_only_as_long_as_that_page() {
         "a move replaces the page"
     );
 }
+
+#[test]
+fn a_copy_runs_in_the_engine_its_source_page_runs_in() {
+    let mut w = World::new();
+    let win = w.open();
+    let tab = w.open_tab(&win, "https://a.test/");
+    w.act(Action::MarkPageMade {
+        tab: tab.clone(),
+        engine: Some(PageEngine::Webkit),
+    });
+    let copy = w.act(Action::DuplicateTab { tab }).tab.expect("a copy");
+    assert_eq!(tab_engine(&w.state, copy.as_str()), PageEngine::Webkit);
+}

@@ -2683,8 +2683,8 @@ pub use stub::*;
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-    capture_history, close_main_pump, copy_history, flush_history, history_saved_by, open_blocked,
-    resolve_external, set_history_dir,
+    capture_history, close_main_pump, copy_history, flush_history, history_saved_by,
+    keep_copied_history, open_blocked, resolve_external, set_history_dir,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -2706,6 +2706,9 @@ pub fn capture_history() {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn copy_history(_: &TabId, _: &TabId, _: &str) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn keep_copied_history(_: impl Fn(&TabId) -> bool) {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn close_main_pump() {}

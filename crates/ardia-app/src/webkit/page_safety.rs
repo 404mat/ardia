@@ -2220,16 +2220,30 @@ fn restorable_snapshot(folder: &std::path::Path, saved: &serde_json::Value) -> b
         })
 }
 
+const MAX_COPIED_HISTORY_BYTES: usize = 32 * 1024 * 1024;
+
+struct CopiedHistory {
+    profile: String,
+    generation: u64,
+    url: String,
+    state: Vec<u8>,
+}
+
+thread_local! {
+    static COPIED_HISTORY: RefCell<HashMap<TabId, CopiedHistory>> = RefCell::new(HashMap::new());
+}
+
 pub fn copy_history(copy: &TabId, source: &TabId, profile: &str) {
     let Some(folder) = history_folder(profile) else {
         return;
     };
     let generation = history_generation(&folder);
     let live = with_page(source, |page| {
-        let current = known_safety(&page.delegate, |s| {
-            !s.private && s.history_generation == generation
-        })
-        .unwrap_or(false);
+        let current = *page.delegate.ivars().profile.borrow() == profile
+            && known_safety(&page.delegate, |s| {
+                !s.private && s.history_generation == generation
+            })
+            .unwrap_or(false);
         current
             .then(|| page.delegate.web())
             .flatten()
@@ -2239,13 +2253,29 @@ pub fn copy_history(copy: &TabId, source: &TabId, profile: &str) {
     let Some((url, state)) = live.or_else(|| saved_history(&folder, source)) else {
         return;
     };
-    let file = folder.join(text::hex_upper(copy.as_str()));
-    let Some(save) = history_save(file, folder, url, state, generation) else {
+    if state.len() > MAX_COPIED_HISTORY_BYTES {
         return;
-    };
-    if let Err(problem) = write_history(save) {
-        log::warn!("[webkit] a duplicated tab's history couldn't be saved: {problem}");
     }
+    let copied = CopiedHistory {
+        profile: profile.to_owned(),
+        generation,
+        url,
+        state,
+    };
+    COPIED_HISTORY.with(|copies| copies.borrow_mut().insert(copy.clone(), copied));
+}
+
+pub fn keep_copied_history(waiting: impl Fn(&TabId) -> bool) {
+    COPIED_HISTORY.with(|copies| copies.borrow_mut().retain(|tab, _| waiting(tab)));
+}
+
+fn take_copied_history(spec: &PageSpec) -> Option<(String, Vec<u8>)> {
+    let copied = COPIED_HISTORY.with(|copies| copies.borrow_mut().remove(&spec.tab))?;
+    let folder = history_folder(&spec.profile)?;
+    let current = copied.profile == spec.profile
+        && copied.generation == history_generation(&folder)
+        && !history_marker(&folder, "forgotten").exists();
+    current.then_some((copied.url, copied.state))
 }
 
 fn saved_history(folder: &std::path::Path, tab: &TabId) -> Option<(String, Vec<u8>)> {
@@ -2271,12 +2301,14 @@ fn saved_history(folder: &std::path::Path, tab: &TabId) -> Option<(String, Vec<u
 }
 
 fn restore_history(web: &WKWebView, delegate: &PageDelegate, spec: &PageSpec) -> bool {
+    let copied = take_copied_history(spec);
     if spec.private || spec.url.is_empty() {
         return false;
     }
-    let Some((url, bytes)) =
-        history_folder(&spec.profile).and_then(|folder| saved_history(&folder, &spec.tab))
-    else {
+    let Some(folder) = history_folder(&spec.profile) else {
+        return false;
+    };
+    let Some((url, bytes)) = copied.or_else(|| saved_history(&folder, &spec.tab)) else {
         return false;
     };
     if !text::same_page(&url, &spec.url) {
@@ -2535,16 +2567,6 @@ fn history_snapshot(delegate: &PageDelegate) -> Option<HistorySave> {
     }
     let (url, bytes) = live_history(&web)?;
     let file = folder.join(text::hex_upper(tab.as_str()));
-    history_save(file, folder, url, bytes, generation)
-}
-
-fn history_save(
-    file: PathBuf,
-    folder: PathBuf,
-    url: String,
-    state: Vec<u8>,
-    generation: u64,
-) -> Option<HistorySave> {
     let body = serde_json::json!({
         "version": 1,
         "url": url,
@@ -2560,7 +2582,7 @@ fn history_save(
         file,
         folder,
         body,
-        state,
+        state: bytes,
         ticket,
         generation,
         epoch,

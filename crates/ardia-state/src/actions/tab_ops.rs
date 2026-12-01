@@ -792,6 +792,8 @@ impl Tx<'_> {
             pin: None,
             ..tab.snapshot()
         };
+        let page_holder = crate::pin_share::holder_of_page(Some(&*tab)).unwrap_or(id);
+        let source_engine = crate::engines::tab_engine(self.s, page_holder.as_str());
         let new = self.new_tab(
             &window,
             NewTab {
@@ -808,6 +810,11 @@ impl Tx<'_> {
                 copied.request(&requested);
                 copied
             };
+        }
+        if crate::engines::tab_engine(self.s, new.as_str()) != source_engine
+            && let Some(t) = self.tab_mut(&new)
+        {
+            t.engine = Some(source_engine);
         }
         self.activate(&new);
         Ok(new)
