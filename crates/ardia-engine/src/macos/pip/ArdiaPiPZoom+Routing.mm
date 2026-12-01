@@ -216,7 +216,10 @@ static long StandInCoverAt(long own, long standIn, long topmost) {
     return NO;
   }
   NSWindow *eventWindow = fromOtherApp ? nil : event.window;
-  const NSPoint pointer = eventWindow ? [eventWindow convertPointToScreen:event.locationInWindow] : PointerOf(event);
+  const CGEventRef backing = event.CGEvent;
+  const NSPoint pointer = backing ? NSPointFromCGPoint(CGEventGetUnflippedLocation(backing))
+                         : eventWindow ? [eventWindow convertPointToScreen:event.locationInWindow]
+                                       : NSEvent.mouseLocation;
   const BOOL usable = ardia_pip_zoom::UsablePointer({pointer.x, pointer.y});
   ardia_pip_zoom::PinchStep next;
   if ([self edgeResizing]) {
