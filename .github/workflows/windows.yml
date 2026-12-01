@@ -189,6 +189,31 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  native-checks:
+    needs: gate
+    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the shell layouts, the WebUI assembly and the installer's refusals
+        shell: pwsh
+        run: scripts/windows/shell-layout.test.ps1
+      - name: Check the pilot's waits, log and types on PowerShell 7
+        shell: pwsh
+        run: scripts/windows/webui-pilot/wait.test.ps1
+      - name: Check the pilot's waits, log and types on Windows PowerShell
+        shell: powershell
+        run: scripts/windows/webui-pilot/wait.test.ps1
+      - name: Check the PE import reader
+        shell: pwsh
+        run: scripts/windows/pe-imports.test.ps1
+      - name: Check the Windows update verifier packaging script
+        shell: pwsh
+        run: scripts/windows/update-verify.test.ps1
+
   webui:
     needs: [gate, identity, desktop-ui]
     if: ${{ !cancelled() && needs.identity.result == 'success' && needs.desktop-ui.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
@@ -207,26 +232,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Check the shell layouts, the WebUI assembly and the installer's refusals
-        if: env.SLUG == 'x64'
-        shell: pwsh
-        run: scripts/windows/shell-layout.test.ps1
-      - name: Check the pilot's waits, log and types on PowerShell 7
-        if: env.SLUG == 'x64'
-        shell: pwsh
-        run: scripts/windows/webui-pilot/wait.test.ps1
-      - name: Check the pilot's waits, log and types on Windows PowerShell
-        if: env.SLUG == 'x64'
-        shell: powershell
-        run: scripts/windows/webui-pilot/wait.test.ps1
-      - name: Check the PE import reader
-        if: env.SLUG == 'x64'
-        shell: pwsh
-        run: scripts/windows/pe-imports.test.ps1
-      - name: Check the Windows update verifier packaging script
-        if: env.SLUG == 'x64'
-        shell: pwsh
-        run: scripts/windows/update-verify.test.ps1
       - name: The desktop UI for Windows, built once on Linux
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:

@@ -186,13 +186,13 @@ jobs:
       - name: Which packages
         id: which
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: |
           set -euo pipefail
           full=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$FULL_CI" != true ]; then
-            if git diff --quiet "$BASE" HEAD -- scripts/linux packages/core-rs/crates/ardia-update-core packages/core-rs/crates/ardia-update-verify \
+            git rev-parse --verify HEAD^2 >/dev/null
+            if git diff --quiet HEAD^1 HEAD -- scripts/linux packages/core-rs/crates/ardia-update-core packages/core-rs/crates/ardia-update-verify \
               .github/workflows/linux.yml .github/actions/linux-setup .github/actions/linux-update-verify; then full=false; fi
           fi
           echo "FULL=$full" >> "$GITHUB_ENV"
@@ -267,10 +267,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dist"
           if python3 -I scripts/release/official-plugins.py published cli linux-x64; then
             python3 -I scripts/release/official-plugins.py linux-cli "$VERSION" "$RUNNER_TEMP/dist/$CLI_NAME"
-            echo "CLI_ARGS=--cli $RUNNER_TEMP/dist/$CLI_NAME" >> "$GITHUB_ENV"
+            echo "CLI_FILE=$RUNNER_TEMP/dist/$CLI_NAME" >> "$GITHUB_ENV"
           else
             echo "::warning::the pinned ardia command isn't published yet (apps/browser/official-plugins.json): packaging without it, so the smoke skips cli-install, cli-control and cli-scripts"
-            echo "CLI_ARGS=" >> "$GITHUB_ENV"
           fi
       - name: Package
         run: |
@@ -279,12 +278,13 @@ jobs:
           update_verify=$(scripts/linux/update-verify.sh)
           formats=(tar.xz)
           extra=()
+          if [ -n "${CLI_FILE:-}" ]; then extra+=(--cli "$CLI_FILE"); fi
           if [ "$FULL" = true ]; then
             formats+=(deb rpm AppImage)
             extra+=(--deb "$RUNNER_TEMP/dist/$PACKAGE_NAME.deb" --rpm "$RUNNER_TEMP/dist/$PACKAGE_NAME.rpm" --appimage "$RUNNER_TEMP/dist/$PACKAGE_NAME.AppImage")
           fi
-          python3 scripts/linux/package.py --out "$ENGINE" --ui apps/desktop/dist/linux --content-blocker "$blocker" \
-            --version "$VERSION" $CLI_ARGS --update-verify "$update_verify" --destination "$RUNNER_TEMP/dist/$PACKAGE_NAME.tar.xz" "${extra[@]}"
+          python3 scripts/linux/package.py --out "$ENGINE" --ui apps/desktop/dist/linux --content-blocker "$blocker" --xz-level 3 \
+            --version "$VERSION" --update-verify "$update_verify" --destination "$RUNNER_TEMP/dist/$PACKAGE_NAME.tar.xz" "${extra[@]}"
           for built in "${formats[@]}"; do
             (cd "$RUNNER_TEMP/dist" && sha256sum "$PACKAGE_NAME.$built" > "$PACKAGE_NAME.$built.sha256")
           done
@@ -325,6 +325,22 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+      - if: env.FULL == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ env.PACKAGE_NAME }}-tarball
+          path: ${{ runner.temp }}/dist/${{ env.PACKAGE_NAME }}.tar.xz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - if: env.FULL == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ env.PACKAGE_NAME }}-rpm
+          path: ${{ runner.temp }}/dist/${{ env.PACKAGE_NAME }}.rpm
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -339,15 +355,31 @@ jobs:
           key: ${{ steps.linux-setup.outputs.apt-cache-key }}
 
   distro-packages:
-    name: distro packages (${{ matrix.format }})
+    name: distro packages (rpm)
     needs: package
     if: ${{ !cancelled() && needs.package.result == 'success' && needs.package.outputs.full == 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        format: [rpm, flatpak]
+    env:
+      PACKAGE_NAME: ${{ needs.package.outputs.package_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ needs.package.outputs.package_name }}-rpm
+          path: ${{ runner.temp }}/package
+      - name: RPM package installs
+        run: scripts/linux/rpm-install-test.sh "$RUNNER_TEMP/package/$PACKAGE_NAME.rpm"
+
+  flatpak-bundle:
+    name: distro packages (flatpak)
+    needs: package
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.package.outputs.full == 'true' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 45
     env:
       PACKAGE_NAME: ${{ needs.package.outputs.package_name }}
       VERSION: ${{ needs.package.outputs.version }}
@@ -358,35 +390,27 @@ jobs:
           sparse-checkout: scripts/linux
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: ${{ needs.package.outputs.package_name }}
+          name: ${{ needs.package.outputs.package_name }}-tarball
           path: ${{ runner.temp }}/package
       - id: apt
-        if: matrix.format == 'flatpak'
         run: |
           echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
           echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
       - id: apt-cache
-        if: matrix.format == 'flatpak'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
           key: apt-v1-ubuntu-24.04-x86_64-distro-flatpak-${{ steps.apt.outputs.week }}
           restore-keys: apt-v1-ubuntu-24.04-x86_64-distro-flatpak-
-      - name: RPM package installs
-        if: matrix.format == 'rpm'
-        run: scripts/linux/rpm-install-test.sh "$RUNNER_TEMP/package/dist/$PACKAGE_NAME.rpm"
       - id: flatpak-tools
         name: Flatpak tools
-        if: matrix.format == 'flatpak'
         run: scripts/linux/apt-install.sh flatpak flatpak-builder elfutils desktop-file-utils binutils git patch unzip xz-utils zstd ca-certificates shared-mime-info hicolor-icon-theme gtk-update-icon-cache
       - name: Flatpak
-        if: matrix.format == 'flatpak'
         run: |
           set -euo pipefail
-          python3 -I scripts/linux/linux_formats.py from-tarball --tarball "$RUNNER_TEMP/package/dist/$PACKAGE_NAME.tar.xz" --version "$VERSION" \
+          python3 -I scripts/linux/linux_formats.py from-tarball --tarball "$RUNNER_TEMP/package/$PACKAGE_NAME.tar.xz" --version "$VERSION" \
             --flatpak "$RUNNER_TEMP/$PACKAGE_NAME.flatpak"
           (cd "$RUNNER_TEMP" && sha256sum "$PACKAGE_NAME.flatpak" > "$PACKAGE_NAME.flatpak.sha256")
-          scripts/linux/flatpak-install-test.sh "$RUNNER_TEMP/$PACKAGE_NAME.flatpak"
       - if: ${{ !cancelled() && steps.flatpak-tools.outcome == 'success' && github.event_name == 'push' && steps.apt-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -397,8 +421,7 @@ jobs:
         with:
           path: ~/.cache/ardia-apt
           key: apt-v1-ubuntu-24.04-x86_64-distro-flatpak-${{ steps.apt.outputs.week }}
-      - if: matrix.format == 'flatpak'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ needs.package.outputs.package_name }}-flatpak
           path: |
@@ -407,3 +430,28 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  flatpak-install:
+    name: Flatpak installs on ${{ matrix.image }}
+    needs: [package, flatpak-bundle]
+    if: ${{ !cancelled() && needs.package.outputs.full == 'true' && needs.flatpak-bundle.result == 'success' }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "fedora:43"]
+    env:
+      PACKAGE_NAME: ${{ needs.package.outputs.package_name }}
+      FLATPAK_IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ needs.package.outputs.package_name }}-flatpak
+          path: ${{ runner.temp }}/package
+      - name: Install and smoke-test the Flatpak
+        run: scripts/linux/flatpak-install-test.sh "$RUNNER_TEMP/package/$PACKAGE_NAME.flatpak" "$FLATPAK_IMAGE"
