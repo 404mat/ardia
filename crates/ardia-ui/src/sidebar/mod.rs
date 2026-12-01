@@ -731,6 +731,8 @@ fn rows(
     viewport_hint: f32,
 ) -> AnyElement {
     let clearable = sections.unpinned.len();
+    let new_tab_shown = new_tab_shown();
+    let new_tab_at_top = new_tab_at_top(c);
     let pinned = live_folders::pinned_list(c, profile, &sections.pinned, list, viewport_hint);
     let pinned_rows = pinned.is_some();
     let show_divider = pinned_rows
@@ -777,17 +779,20 @@ fn rows(
                     c.window.profile_id.as_str(),
                     list_motion::SectionEdge::ListTop,
                 ))
-                .when(
-                    inline_new_tab && new_tab_shown() && new_tab_at_top(c),
-                    |this| this.child(tab_row::new_tab_row(c)),
-                )
+                .when(inline_new_tab && new_tab_shown && new_tab_at_top, |this| {
+                    this.child(tab_row::new_tab_row(c, false))
+                })
                 .when(!sections.unpinned.is_empty(), |this| {
                     this.child(unpinned_rows(c, &sections.unpinned, list, viewport_hint))
                 })
-                .when(
-                    inline_new_tab && new_tab_shown() && !new_tab_at_top(c),
-                    |this| this.child(tab_row::sliding_new_tab_row(c)),
-                ),
+                .when(inline_new_tab && new_tab_shown && !new_tab_at_top, |this| {
+                    this.child(tab_row::sliding_new_tab_row(c))
+                }),
+        )
+        .children(
+            (new_tab_at_top || !new_tab_shown)
+                .then(|| tab_row::list_end_gap(c))
+                .flatten(),
         )
         .children(
             crate::plugins::overlays::mounted_sidebar(&c.window.id)
@@ -1140,7 +1145,7 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
                 div()
                     .flex_none()
                     .py(px(DOCKED_ROW_PAD))
-                    .child(tab_row::new_tab_row(c)),
+                    .child(tab_row::new_tab_row(c, true)),
             )
         })
         .into_any_element()
