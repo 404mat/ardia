@@ -284,8 +284,6 @@ pub fn motion_key(window: &str, profile: &ProfileId, shared: bool) -> String {
     }
 }
 
-const HANDOFF: f32 = 0.001;
-
 fn interpolate(x: f32, from: &[f32], to: &[f32]) -> f32 {
     if x <= from[0] {
         return to[0];
@@ -306,7 +304,7 @@ fn interpolate(x: f32, from: &[f32], to: &[f32]) -> f32 {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stationary {
-    pub opacity: f32,
+    pub visible: bool,
     pub dx: f32,
     pub dy: f32,
 }
@@ -319,29 +317,9 @@ pub fn stationary_player(
     (shift_before, shift_after): (f32, f32),
 ) -> Stationary {
     let s = slot as f32;
-    let before_shown = if before { 0.0 } else { 1.0 };
-    let after_shown = if after { 0.0 } else { 1.0 };
     let across = [s - 1.0, s, s + 1.0];
     Stationary {
-        opacity: interpolate(
-            position,
-            &[
-                s - 1.0,
-                s - 0.5 - HANDOFF,
-                s - 0.5,
-                s + 0.5,
-                s + 0.5 + HANDOFF,
-                s + 1.0,
-            ],
-            &[
-                before_shown,
-                before_shown,
-                1.0,
-                1.0,
-                after_shown,
-                after_shown,
-            ],
-        ),
+        visible: (!before || position >= s - 0.5) && (!after || position < s + 0.5),
         dx: interpolate(
             position,
             &across,
@@ -875,6 +853,18 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
     } else {
         ROW_HEIGHT + GROWTH * p
     };
+    let slot = |body: AnyElement| {
+        div()
+            .flex_none()
+            .relative()
+            .pt(px(SLOT_PAD))
+            .child(player_top_probe(c.window.id.as_str(), profile))
+            .child(body)
+            .into_any_element()
+    };
+    if stationary.is_some_and(|at| !at.visible) {
+        return Some(slot(div().h(px(height)).into_any_element()));
+    }
     let hover_key = motion_key.clone();
     let trailing_key = motion_key;
     let fill = if c.look.glass {
@@ -1025,21 +1015,11 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
             .relative()
             .left(px(at.dx))
             .top(px(at.dy))
-            .opacity(at.opacity)
             .child(body)
             .into_any_element(),
         None => body.into_any_element(),
     };
-    Some(
-        div()
-            .flex_none()
-            .relative()
-            .when(docked, |this| this.pt(px(SLOT_PAD)))
-            .when(!docked, |this| this.pb(px(SLOT_PAD)))
-            .child(player_top_probe(c.window.id.as_str(), profile))
-            .child(placed)
-            .into_any_element(),
-    )
+    Some(slot(placed))
 }
 
 #[cfg(test)]
@@ -1072,30 +1052,19 @@ mod tests {
     }
 
     #[test]
-    fn the_cards_hand_over_at_the_midpoint_never_two_half_faded() {
+    fn only_one_card_draws_throughout_the_swipe_including_its_midpoint() {
         let width = 240.0;
         for step in 0..=1000 {
             let position = 1.0 + step as f32 / 1000.0;
             let outgoing = stationary_player(position, 1, width, (true, true), (0.0, 0.0));
             let incoming = stationary_player(position, 2, width, (true, true), (0.0, 0.0));
-            let shown = [outgoing.opacity, incoming.opacity];
-            let near_middle = (position - 1.5).abs() <= HANDOFF;
-            if !near_middle {
-                assert!(
-                    shown.iter().all(|o| *o == 0.0 || *o == 1.0),
-                    "at {position}: {shown:?}"
-                );
-                assert_eq!(
-                    shown.iter().sum::<f32>(),
-                    1.0,
-                    "at {position}: one card shows"
-                );
-            }
+            assert_ne!(outgoing.visible, incoming.visible, "at {position}");
         }
         let first = stationary_player(0.4, 0, width, (false, true), (0.0, 0.0));
-        assert_eq!(first.opacity, 1.0);
+        assert!(first.visible);
         let banded = stationary_player(-0.3, 0, width, (false, true), (0.0, 0.0));
-        assert_eq!((banded.opacity, banded.dx), (1.0, 0.0));
+        assert!(banded.visible);
+        assert_eq!(banded.dx, 0.0);
     }
 
     #[test]

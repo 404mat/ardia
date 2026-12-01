@@ -69,6 +69,30 @@ fn updater(configured: bool) -> UpdaterState {
 }
 
 #[gpui::test]
+fn settings_lists_both_tab_switcher_shortcuts(cx: &mut TestAppContext) {
+    use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
+    use ardia_state::shortcuts::Platform;
+
+    let handle = settings(cx, MockUiHost::fresh());
+    handle
+        .read_with(cx, |view, _| {
+            let rows = crate::settings::panes::shortcut_entries(view);
+            let platform = Platform::current();
+            let map = view.state.shortcut_map(platform);
+            for (id, title) in [
+                (SWITCHER_FORWARD, "Tab Switcher (forward)"),
+                (SWITCHER_BACKWARD, "Tab Switcher (backward)"),
+            ] {
+                let row = rows.iter().find(|row| row.id == id).expect(title);
+                assert_eq!(row.title, title);
+                let combo = map.primary(id).expect("the runtime binding");
+                assert_eq!(row.shown, combo.format(platform));
+            }
+        })
+        .expect("settings open");
+}
+
+#[gpui::test]
 fn updates_rows_follow_the_old_unconfigured_build(cx: &mut TestAppContext) {
     let host = MockUiHost::fresh();
     host.set_updater(Some(updater(false)));
