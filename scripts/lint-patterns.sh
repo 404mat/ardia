@@ -30,7 +30,15 @@ if [ "$run_tests" -eq 1 ]; then
   rm -f /tmp/lint-patterns-test.$$
 fi
 
-ast-grep scan --json=stream "${paths[@]}" 2>/dev/null | node -e '
+scan_out="$(mktemp "${TMPDIR:-/tmp}/lint-patterns-scan.XXXXXX")"
+trap 'rm -f "$scan_out"' EXIT
+scan_status=0
+ast-grep scan --json=stream "${paths[@]}" >"$scan_out" 2>/dev/null || scan_status=$?
+if [ "$scan_status" -gt 1 ] || { [ "$scan_status" -eq 1 ] && [ ! -s "$scan_out" ]; }; then
+  echo "lint-patterns: ast-grep scan failed (exit $scan_status)" >&2
+  exit 2
+fi
+node -e '
 const fs = require("fs");
 const pending = new Map();
 try {
@@ -62,4 +70,4 @@ for (const line of lines) {
 const summary = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([rule, n]) => `${rule}=${n}`).join(" ");
 console.log(`lint-patterns: ${errors} error(s), ${warnings} warning(s), ${held} pending${summary ? " [" + summary + "]" : ""}`);
 process.exit(errors > 0 ? 1 : 0);
-'
+' <"$scan_out"

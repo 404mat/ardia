@@ -17,6 +17,9 @@ on:
       - "rustfmt.toml"
       - "scripts/build-gpui-macos.sh"
       - "scripts/gpui-checks.sh"
+      - "scripts/lint-patterns.sh"
+      - "sgconfig.yml"
+      - "tools/lint-rules/**"
       - "scripts/agent/deadline"
       - "scripts/ci/metal-toolchain.sh"
       - "engine/chromium/src/chrome/browser/ardia/**"
@@ -104,6 +107,10 @@ jobs:
           scripts/ci/metal-toolchain.sh
       - name: Format
         run: scripts/gpui-checks.sh fmt
+      - name: Pattern lint
+        run: |
+          command -v ast-grep >/dev/null || brew install ast-grep
+          scripts/gpui-checks.sh lint
       - name: Clippy
         run: scripts/gpui-checks.sh clippy
       - name: Test
