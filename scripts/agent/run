@@ -111,12 +111,16 @@ say "$blocked; sending it to CI"
 [[ "$1" == "$top/"* ]] && set -- "${1#"$top/"}" "${@:2}"
 measured_base=""
 if [[ "$(basename "$1")" == gpui-checks.sh ]]; then
-  measured_base=$("$top/scripts/gpui-checks.sh" --print-base 2>/dev/null)
-  [[ "$measured_base" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || measured_base=""
+  touched=""
+  scope_pattern=$'^([0-9a-f]{40}|[0-9a-f]{64})\n([A-Za-z0-9_,-]+)$'
+  if scope=$(GPUI_CHECKS_HERE=1 "$top/scripts/gpui-checks.sh" --print-scope) && [[ "$scope" =~ $scope_pattern ]]; then
+    measured_base=${BASH_REMATCH[1]}
+    touched=${BASH_REMATCH[2]}
+  fi
   args=()
   for arg in "$@"; do
     if [[ $arg == --touched ]]; then
-      args+=(--crates "$("$top/scripts/gpui-checks.sh" --print-touched)")
+      args+=(--crates "${touched:-$(GPUI_CHECKS_HERE=1 "$top/scripts/gpui-checks.sh" --print-touched)}")
     else
       args+=("$arg")
     fi

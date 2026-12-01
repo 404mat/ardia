@@ -1711,9 +1711,10 @@ test("a CI run made on a stacked base still counts once that base is squash-merg
   startLayer(fixture);
   const onLayer = { ...fixture, tree: layer };
   mkdirSync(join(fixture.base, "gh"), { recursive: true });
-  const base = checks(layer, ["--print-base"]).stdout.trim();
+  const [base, crates] = checks(layer, ["--print-scope"]).stdout.trim().split("\n");
   assert.equal(base, rustGit(layer, "rev-parse", "origin/stack-base"));
-  ciRun(onLayer, rustGit(layer, "rev-parse", "HEAD"), { base });
+  assert.equal(crates, "ardia-ui");
+  ciRun(onLayer, rustGit(layer, "rev-parse", "HEAD"), { base, crates });
   assert.equal(pushWithGh(onLayer), "allowed", blockMessageWithGh(onLayer));
   execFileSync("git", ["clone", "-q", origin, other], { env: quietEnv() });
   rustGit(other, "merge", "--squash", "-q", "origin/stack-base");

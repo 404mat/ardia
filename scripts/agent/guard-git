@@ -1018,17 +1018,17 @@ def records_cover(top, inputs, commit, measures, offline=False):
         for base_of, base, pushed in measures:
             if untested(tested, changed_paths(pushed)):
                 continue
-            for run_base in dict.fromkeys(filter(None, (recorded_base, base_of(sha)))):
-                if run_base == recorded_base and not contains_base(top, sha, run_base):
-                    continue
-                if not contains_base(top, commit, run_base):
-                    continue
-                try:
-                    changes = own_changes(top, sha, inputs, run_base)
-                except RuntimeError:
-                    continue
-                if same_own_changes(top, changes, run_base, pushed, base):
-                    return True, False, None
+            if recorded_base and not contains_base(top, sha, recorded_base):
+                continue
+            run_base = recorded_base or base_of(sha)
+            if not run_base or not contains_base(top, commit, run_base):
+                continue
+            try:
+                changes = own_changes(top, sha, inputs, run_base)
+            except RuntimeError:
+                continue
+            if same_own_changes(top, changes, run_base, pushed, base):
+                return True, False, None
     return False, rate_limited, unreachable
 
 
