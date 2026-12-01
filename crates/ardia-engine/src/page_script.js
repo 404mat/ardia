@@ -1864,61 +1864,55 @@
         drmSent = true;
         send("drm", afterStart ? { keySystem, stage, afterStart } : { keySystem, stage });
       };
-      const progressed = (m) => m.readyState >= 2 && m.currentTime > 0;
-      const playing = (m) => !m.paused && !m.ended;
-      const failedSystems = new Set();
-      const keysOf = (m) => (m.mediaKeys ? protectedKeys.get(m.mediaKeys) : undefined);
-      const keysFailed = (m) => {
-        const keys = keysOf(m);
-        return !!keys && failedSystems.has(keys.keySystem);
-      };
-      const started = (m) => {
+      const playedSome = (m) => {
         const played = m.played;
         return !!played && played.length > 0 && played.end(played.length - 1) > 0;
       };
-      const snapshot = (m) => ({ time: m.currentTime, started: started(m), failedKeys: started(m) && keysFailed(m) });
-      const advancedSince = (m, mark) => {
-        if (!mark) return started(m) || progressed(m);
-        if (mark.failedKeys) return !playing(m) || m.currentTime !== mark.time;
-        return mark.started || progressed(m);
-      };
-      const mediaNow = () => [...attempted, ...document.querySelectorAll("video, audio")];
-      const marksNow = () => new Map(mediaNow().map((m) => [m, snapshot(m)]));
-      const anyAdvanced = (marks) => [...new Set([...marks.keys(), ...mediaNow()])].some((m) => advancedSince(m, marks.get(m)));
+      const progressed = (m) => playedSome(m) || (m.readyState >= 2 && m.currentTime > 0);
+      const anyProgressed = () => [...attempted, ...document.querySelectorAll("video, audio")].some(progressed);
       const after = (ms, fn) => setTimeout(guard(fn), ms);
-      const judging = new WeakMap();
-      const judgeAttempt = (m, fresh = false) => {
-        const mark = snapshot(m);
-        const pending = judging.get(m);
-        if (pending && !fresh && (pending.mark.failedKeys || !mark.failedKeys)) return;
-        const turn = { mark };
-        judging.set(m, turn);
-        after(GRACE_MS, () => {
-          if (judging.get(m) !== turn) return;
-          judging.delete(m);
-          if (!refused || !playing(m) || advancedSince(m, mark)) return;
-          const keys = mark.failedKeys ? keysOf(m) : undefined;
-          needsProtectedPlayback(keys ? keys.keySystem : refused, refusedStage, mark.failedKeys);
-        });
+      const stalled = (m) => !m.paused && !m.ended && !progressed(m);
+      const FROZEN_CHECKS = 6;
+      const sessionOwners = new WeakMap();
+      const watchedForFreeze = new WeakSet();
+      const watchForFreeze = (owner, keySystem, stage) => {
+        for (const m of new Set([...attempted, ...document.querySelectorAll("video, audio")])) {
+          if (m.mediaKeys !== owner || watchedForFreeze.has(m) || !playedSome(m) || m.paused || m.ended) continue;
+          watchedForFreeze.add(m);
+          let last = m.currentTime;
+          let checks = 0;
+          const check = () => {
+            if (drmSent || m.mediaKeys !== owner || m.paused || m.ended) return watchedForFreeze.delete(m);
+            if (m.currentTime === last) return needsProtectedPlayback(keySystem, stage, true);
+            last = m.currentTime;
+            checks += 1;
+            if (checks >= FROZEN_CHECKS) return watchedForFreeze.delete(m);
+            after(GRACE_MS, check);
+          };
+          after(GRACE_MS, check);
+        }
       };
+      const judgeAttempt = (m) =>
+        after(GRACE_MS, () => {
+          if (refused && stalled(m)) needsProtectedPlayback(refused, refusedStage);
+        });
       const onAttempt = (m) => {
         if (attempted.size >= 16) attempted.delete(attempted.values().next().value);
         attempted.add(m);
         judgeAttempt(m);
       };
-      const onNeedsKey = (m) => {
-        if (keysFailed(m) && playing(m)) judgeAttempt(m, true);
+      const onNeedsKey = (m) =>
         after(KEYS_GRACE_MS, () => {
           if (!m.mediaKeys && !progressed(m)) needsProtectedPlayback(refused, refusedStage || "access");
         });
-      };
+      const keysOf = (m) => (m.mediaKeys ? protectedKeys.get(m.mediaKeys) : undefined);
       const failedDecrypt = (error) =>
         error.code === MEDIA_ERR_ENCRYPTED || (error.code === MEDIA_ERR_DECODE && typeof error.message === "string" && apply(test, decryptFailure, [error.message]));
       const onMediaError = (m) => {
         if (!m.error) return;
-        if (refused && m.error.code === MEDIA_ERR_DECODE) return needsProtectedPlayback(refused, refusedStage, started(m) && keysFailed(m));
+        if (refused && m.error.code === MEDIA_ERR_DECODE) return needsProtectedPlayback(refused, refusedStage);
         const keys = keysOf(m);
-        if (keys && failedDecrypt(m.error)) needsProtectedPlayback(keys.keySystem, "licence", started(m));
+        if (keys && failedDecrypt(m.error)) needsProtectedPlayback(keys.keySystem, "licence");
       };
       const onDrmMediaEvent = (e) => {
         const m = e.target;
@@ -1932,25 +1926,17 @@
       detachedMediaWatchers.push((m) => {
         for (const type of drmMediaEvents) m.addEventListener(type, guard(onDrmMediaEvent));
       });
-      let activatedJudging = null;
       const onRefused = (keySystem, activated, stage) => {
         if (drmSent) return;
         if (!refused || (refusedStage === "access" && stage !== "access")) {
           refused = keySystem;
           refusedStage = stage;
         }
-        failedSystems.add(keySystem);
-        for (const m of attempted) if (playing(m)) judgeAttempt(m);
-        if (activated && !activatedJudging) {
-          const marks = marksNow();
-          const turn = {};
-          activatedJudging = turn;
+        for (const m of attempted) if (stalled(m)) judgeAttempt(m);
+        if (activated)
           after(GRACE_MS, () => {
-            if (activatedJudging !== turn) return;
-            activatedJudging = null;
-            if (!anyAdvanced(marks)) needsProtectedPlayback(refused || keySystem, refusedStage || stage, [...marks.values()].some((mark) => mark.failedKeys));
+            if (!anyProgressed()) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
           });
-        }
       };
       const wrapped = asNative(requestAccess, (target, self, args) => {
         const result = apply(target, self, args);
@@ -1998,7 +1984,10 @@
         if (typeof createSession === "function" && typeof updateSession === "function") {
           const onSessionFailed = (session, stage) => {
             const keys = protectedSessions.get(session);
-            if (keys) onRefused(keys.keySystem, keys.activated, stage);
+            if (!keys) return;
+            const owner = sessionOwners.get(session);
+            if (owner) watchForFreeze(owner, keys.keySystem, stage);
+            onRefused(keys.keySystem, keys.activated, stage);
           };
           const onKeyStatuses = guard((e) => {
             const session = e.target;
@@ -2014,6 +2003,7 @@
             const keys = protectedKeys.get(self);
             if (keys && session && typeof session === "object") {
               protectedSessions.set(session, keys);
+              sessionOwners.set(session, self);
               if (watchesStatuses) apply(listenOn, session, ["keystatuseschange", onKeyStatuses]);
             }
             return session;

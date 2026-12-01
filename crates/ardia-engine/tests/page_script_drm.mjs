@@ -114,60 +114,87 @@ const verdict = (page) => {
   return JSON.parse(sent[0].data).afterStart ? "reported after start" : "reported";
 };
 const startedAt = (t) => ({ paused: false, readyState: 4, currentTime: t, played: playedUntil(t) });
-const licenceFailsWhilePlaying = (then, activated = true) =>
+const licenceFails = (story, activated = true) =>
   run(async (page, video) => {
-    const keys = await page.keysFor("com.apple.fps.1_0");
-    const v = video({ ...startedAt(3), mediaKeys: keys });
+    const failing = await page.keysFor("com.apple.fps.1_0");
+    const other = await page.keysFor("com.apple.fps.1_0");
+    const v = video({ ...startedAt(3), mediaKeys: failing });
     page.media.push(v);
     page.fire("play", v);
     page.advance(1000);
-    await page.failLicence(keys);
-    page.advance(2000);
-    await then?.(v, page);
-    page.advance(6000);
+    await story(page, v, { failing, other });
     return verdict(page);
   }, activated);
-const probeRefusedWhilePlaying = (setup, then, activated = true) =>
-  run(async (page, video) => {
-    const v = video(await setup(page));
-    if (setup.media !== false) {
-      page.media.push(v);
-      page.fire("play", v);
-    }
-    page.advance(1000);
-    await page.probe("com.widevine.alpha");
-    page.advance(2000);
-    then?.(v);
-    page.advance(6000);
-    return verdict(page);
-  }, activated);
+const failThen = (during) => async (page, v, keys) => {
+  await page.failLicence(keys.failing);
+  page.advance(2000);
+  during?.(v, keys);
+  page.advance(13000);
+};
 const out = {};
-out.frozen_after_start = await licenceFailsWhilePlaying();
-out.still_playing = await licenceFailsWhilePlaying((v) => (v.currentTime = 6));
-out.seeked_back_and_playing = await licenceFailsWhilePlaying((v) => (v.currentTime = 1));
-out.paused_after_refusal = await licenceFailsWhilePlaying((v) => (v.paused = true));
-out.last_frames_then_waiting_for_key = await licenceFailsWhilePlaying(async (v, page) => {
-  v.currentTime = 4;
-  page.fire("waitingforkey", v);
+out.frozen_after_start = await licenceFails(failThen());
+out.frozen_after_start_without_activation = await licenceFails(failThen(), false);
+out.still_playing = await licenceFails(async (page, v, keys) => {
+  await page.failLicence(keys.failing);
+  for (let t = 4; t < 40; t += 1) {
+    v.currentTime = t;
+    page.advance(1000);
+  }
 });
-out.frozen_after_start_without_activation = await licenceFailsWhilePlaying(undefined, false);
-out.clear_video_drained_after_a_refused_probe = await probeRefusedWhilePlaying(async () => startedAt(3), (v) => (v.readyState = 1));
-out.clear_video_drained_without_activation = await probeRefusedWhilePlaying(async () => startedAt(3), (v) => (v.readyState = 1), false);
-out.other_systems_keys_stall_after_a_refused_probe = await probeRefusedWhilePlaying(async (page) => ({ ...startedAt(3), mediaKeys: await page.keysFor("com.apple.fps.1_0") }));
-out.never_started = await probeRefusedWhilePlaying(async () => ({ paused: false, readyState: 1, currentTime: 0 }));
-out.retried_refusals_never_started = await run(async (page, video) => {
+out.seeked_back_and_playing = await licenceFails(async (page, v, keys) => {
+  await page.failLicence(keys.failing);
+  for (let t = 1; t < 30; t += 1) {
+    v.currentTime = t;
+    page.advance(1000);
+  }
+});
+out.paused_after_failure = await licenceFails(failThen((v) => (v.paused = true)));
+out.last_frames_then_frozen = await licenceFails(failThen((v) => (v.currentTime = 4)));
+out.keys_replaced_during_grace = await licenceFails(failThen((v, keys) => (v.mediaKeys = keys.other)));
+out.another_instance_of_the_same_system_fails = await run(async (page, video) => {
+  const failing = await page.keysFor("com.apple.fps.1_0");
+  const mine = await page.keysFor("com.apple.fps.1_0");
+  const v = video({ ...startedAt(3), mediaKeys: mine });
+  page.media.push(v);
+  page.fire("play", v);
+  page.advance(1000);
+  await page.failLicence(failing);
+  page.advance(2000);
+  v.readyState = 1;
+  page.advance(13000);
+  return verdict(page);
+});
+out.other_systems_keys_stall_after_a_refused_probe = await run(async (page, video) => {
+  const v = video({ ...startedAt(3), mediaKeys: await page.keysFor("com.apple.fps.1_0") });
+  page.media.push(v);
+  page.fire("play", v);
+  page.advance(1000);
+  await page.probe("com.widevine.alpha");
+  page.advance(15000);
+  return verdict(page);
+});
+out.never_started = await run(async (page, video) => {
   const v = video({ paused: false, readyState: 1, currentTime: 0 });
   page.media.push(v);
   page.fire("play", v);
-  for (let i = 0; i < 5; i++) {
-    await page.probe("com.widevine.alpha");
-    page.advance(4000);
-  }
-  const first = page.drm().length ? "reported within the retries" : "quiet";
-  return first;
+  page.advance(1000);
+  await page.probe("com.widevine.alpha");
+  page.advance(6000);
+  return verdict(page);
 });
 out.no_media = await run(async (page) => {
   await page.probe("com.widevine.alpha");
+  page.advance(6000);
+  return verdict(page);
+});
+out.clear_video_drained_after_a_refused_probe = await run(async (page, video) => {
+  const v = video(startedAt(3));
+  page.media.push(v);
+  page.fire("play", v);
+  page.advance(1000);
+  await page.probe("com.widevine.alpha");
+  page.advance(2000);
+  v.readyState = 1;
   page.advance(6000);
   return verdict(page);
 });
