@@ -164,7 +164,8 @@ Pages in Ardia can create and use passkeys through Android's Credential Manager,
   sheet shows, and WebView rejects the page's promise within tens of milliseconds: `get()` with `NotAllowedError`,
   `create()` with `NotReadableError` ("An unknown error occurred while talking to the credential manager.", WebView's
   mapping of Credential Manager's `TYPE_NO_CREATE_OPTIONS`). The page stays usable, so its other sign-in options work.
-  Seen on the POCO F4 (Android 14, WebView 157) on 2026-12-01 in a normal and an Incognito page: Google Password
+  Seen on the POCO F4 (Android 14, WebView 157) on 2026-12-01 in a normal and an Incognito page, and in a normal page
+  on an Android 16 emulator (WebView 133): Google Password
   Manager logged `rejecting asserted origin from app 'com.ardia.browser.android.dev'` and WebView's `CredManHelper`
   logged the failure.
 - **Google Password Manager** uses Google's public list (`https://www.gstatic.com/gpm-passkeys-privileged-apps/apps.json`,
@@ -198,7 +199,8 @@ Pages in Ardia can create and use passkeys through Android's Credential Manager,
   caller and the origin `getOrigin` returned. Turn it off and uninstall the test app afterwards. On the POCO F4 on
   2026-12-01, webauthn.io's server accepted the registration ("Success! Now try to authenticate...") and the sign-in
   ("You're logged in!") in a normal and an Incognito tab, with the system sheet titled "Create passkey for
-  webauthn.io?" and the provider logging `origin=https://webauthn.io/`.
+  webauthn.io?" and the provider logging `origin=https://webauthn.io/`; the same held in a normal tab on an Android 16
+  emulator (`sdk_gphone64_arm64`, WebView 133).
 
 ## Sync on Android
 
