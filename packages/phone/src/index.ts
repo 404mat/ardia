@@ -2,6 +2,7 @@ export { blocking } from "./blocking";
 export { browseForMe, BrowseForMeSettings, type BrowseForMeEvent, type BrowseForMeOutcome, type ChatGPTAccountState, type ChatGPTModelChoice } from "./browseForMe";
 export { defaultBrowser, type DefaultBrowserStatus } from "./defaultBrowser";
 export { downloads } from "./downloads";
+export { logins, loginsStateOf, type LoginsState } from "./logins";
 export { isRefusedSnapshot } from "./pageTypes";
 export type { DownloadedFile, DownloadedFileKind } from "./downloads";
 export {
