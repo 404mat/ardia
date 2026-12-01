@@ -87,6 +87,7 @@ impl LittleArdiaWindowView {
     ) -> Self {
         let state = host.store().snapshot();
         crate::scale::sync(&state, cx);
+        host.note_system_dark(crate::look::system_dark(window.appearance()));
         let look = Look::new(&state, window_id.as_str(), window.appearance());
         let panel = CommandPanel::new(cx);
         let rename = cx.new(|cx| TextInput::new("", cx).labelled("Name"));
@@ -102,7 +103,9 @@ impl LittleArdiaWindowView {
             cx.subscribe_in(&little_find.input, window, Self::on_find_input),
             cx.subscribe_in(&little_find.replace, window, Self::on_replace_input),
             cx.observe_window_appearance(window, |this, window, cx| {
-                this.sync(Topics::ALL, window, cx)
+                this.host
+                    .note_system_dark(crate::look::system_dark(window.appearance()));
+                this.sync(Topics::ALL, window, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.sync(Topics::ALL, window, cx)
