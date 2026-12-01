@@ -964,6 +964,8 @@ mod launch_session_counts {
             scratch: true,
             engine: crate::cli::EngineChoice::Mock,
             background: true,
+            allow_audio: false,
+            allow_occlusion: false,
             remote_debugging_port: None,
             open_urls: Vec::new(),
             switches: Vec::new(),
