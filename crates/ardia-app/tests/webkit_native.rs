@@ -17,7 +17,10 @@ mod macos {
 
     use ardia_app::webkit::page::{self, PageSpec};
     use ardia_app::webkit::page_events::PageEvent;
-    use ardia_app::webkit::{WebKitEvent, content_rules, downloads, services, site_settings};
+    use ardia_app::webkit::{
+        WebKitEvent, content_rules, downloads, file_panel, services, site_settings,
+    };
+    use ardia_engine::ArmedPanel;
     use ardia_state::TabId;
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
@@ -33,6 +36,9 @@ mod macos {
 <img src="/blocked-by-rules.png"><img src="/allowed.png">
 <script>setTimeout(() => window.open("/popup"), 50);</script>
 </body></html>"#;
+
+    const UPLOAD: &str = r#"<!doctype html><title>upload</title><input id="one" type="file" accept="image/*,.txt"><input id="many" type="file" multiple>
+<script>for (const field of document.querySelectorAll("input")) field.addEventListener("change", () => { document.body.dataset[field.id] = [...field.files].map((f) => f.name).join(","); });</script>"#;
 
     struct Server {
         port: u16,
@@ -104,6 +110,7 @@ mod macos {
                 "",
                 b"<title>popper</title><script>window.open(\"/popup\");</script>".to_vec(),
             ),
+            "/upload" | "/upload?again" => ("200 OK", "text/html", "", UPLOAD.as_bytes().to_vec()),
             "/popup" | "/allowed-popup" => ("200 OK", "text/html", "", b"<title>popup</title>".to_vec()),
             "/cookie-popper" => (
                 "200 OK",
@@ -248,6 +255,174 @@ mod macos {
                 _ => None,
             })
         })
+    }
+
+    fn evaluated_on(tab: &TabId, script: &str) -> Option<String> {
+        let answer: Arc<Mutex<Option<Option<String>>>> = Arc::new(Mutex::new(None));
+        let slot = answer.clone();
+        page::evaluate(
+            tab,
+            script,
+            Box::new(move |value| {
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = Some(value);
+                }
+            }),
+        );
+        wait(5, || answer.lock().is_ok_and(|a| a.is_some()));
+        answer.lock().ok().and_then(|a| a.clone()).flatten()
+    }
+
+    type Asks = Arc<Mutex<Vec<file_panel::UploadAsk>>>;
+    type Answers = Arc<Mutex<std::collections::VecDeque<ArmedPanel>>>;
+
+    fn picked_names(tab: &TabId, field: &str) -> Option<String> {
+        evaluated_on(
+            tab,
+            &format!("post(\"result\", JSON.stringify(document.body.dataset.{field} || \"\"))"),
+        )
+        .and_then(|json| serde_json::from_str::<String>(&json).ok())
+    }
+
+    fn click_field(tab: &TabId, field: &str) {
+        let _ = evaluated_on(
+            tab,
+            &format!(
+                "document.body.dataset.{field} = \"\"; document.getElementById(\"{field}\").click(); post(\"result\", \"1\")"
+            ),
+        );
+    }
+
+    fn host_in_window(tab: &TabId) -> Option<objc2::rc::Retained<AnyObject>> {
+        let view = page::view(tab)?;
+        unsafe {
+            let view: *mut AnyObject = view.0.cast();
+            let frame = objc2_foundation::NSRect::new(
+                objc2_foundation::NSPoint::new(-20000.0, -20000.0),
+                objc2_foundation::NSSize::new(800.0, 600.0),
+            );
+            let window: *mut AnyObject = msg_send![class!(NSWindow), alloc];
+            let window: *mut AnyObject = msg_send![
+                window,
+                initWithContentRect: frame,
+                styleMask: 0usize,
+                backing: 2usize,
+                defer: objc2::runtime::Bool::YES
+            ];
+            let window = objc2::rc::Retained::from_raw(window)?;
+            let _: () = msg_send![&*window, setReleasedWhenClosed: objc2::runtime::Bool::NO];
+            let content: *mut AnyObject = msg_send![&*window, contentView];
+            let _: () = msg_send![content, addSubview: view];
+            let _: () = msg_send![view, setFrame: frame];
+            let _: () = msg_send![&*window, orderBack: std::ptr::null::<AnyObject>()];
+            Some(window)
+        }
+    }
+
+    fn uploads_reach_the_page(run: &mut Run, tab: &TabId, dir: &Path, base: &str, seen: &Seen) {
+        let asks: Asks = Arc::new(Mutex::new(Vec::new()));
+        let answers: Answers = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let (seen_asks, queued) = (asks.clone(), answers.clone());
+        file_panel::install(Arc::new(move |_tab, ask| {
+            if let Ok(mut seen) = seen_asks.lock() {
+                seen.push(*ask);
+            }
+            queued
+                .lock()
+                .ok()
+                .and_then(|mut q| q.pop_front())
+                .unwrap_or(ArmedPanel::Cancel)
+        }));
+        let files: Vec<String> = ["a.txt", "b.txt"]
+            .iter()
+            .map(|name| {
+                let path = dir.join(name);
+                let _ = std::fs::write(&path, name.as_bytes());
+                path.to_string_lossy().into_owned()
+            })
+            .collect();
+        let answer = |panel: ArmedPanel| {
+            if let Ok(mut q) = answers.lock() {
+                q.push_back(panel);
+            }
+        };
+        let asked = || asks.lock().map(|a| a.clone()).unwrap_or_default();
+
+        click_field(tab, "many");
+        pump(Duration::from_millis(500));
+        run.check(
+            "a file field on a page outside any window is never offered a panel",
+            asked().is_empty() && picked_names(tab, "many").as_deref() == Some(""),
+        );
+
+        let Some(window) = host_in_window(tab) else {
+            run.check("the page hosts in a window for the upload checks", false);
+            return;
+        };
+        answer(ArmedPanel::Chose(files.clone()));
+        click_field(tab, "many");
+        run.check(
+            "a multiple file field receives every chosen file through the WebKit panel",
+            wait(5, || {
+                picked_names(tab, "many").as_deref() == Some("a.txt,b.txt")
+            }) && asked().last().is_some_and(|a| a.multiple && !a.directories),
+        );
+        answer(ArmedPanel::Chose(files.clone()));
+        click_field(tab, "one");
+        run.check(
+            "a single file field receives only the first chosen file",
+            wait(5, || picked_names(tab, "one").as_deref() == Some("a.txt"))
+                && asked().last().is_some_and(|a| !a.multiple),
+        );
+        answer(ArmedPanel::Cancel);
+        click_field(tab, "one");
+        pump(Duration::from_millis(500));
+        let cancelled_quietly = picked_names(tab, "one").as_deref() == Some("");
+        answer(ArmedPanel::Chose(vec![files[1].clone()]));
+        click_field(tab, "one");
+        run.check(
+            "a cancelled panel leaves the field empty and the next pick still lands",
+            cancelled_quietly
+                && wait(5, || picked_names(tab, "one").as_deref() == Some("b.txt"))
+                && asked().len() == 4,
+        );
+        answer(ArmedPanel::NotArmed);
+        click_field(tab, "one");
+        let sheet_up = wait(5, || {
+            let sheet: Option<objc2::rc::Retained<AnyObject>> =
+                unsafe { msg_send![&*window, attachedSheet] };
+            sheet.is_some_and(|sheet| unsafe {
+                let open: objc2::runtime::Bool =
+                    msg_send![&*sheet, isKindOfClass: class!(NSOpenPanel)];
+                open.as_bool()
+            })
+        });
+        let before = seen.lock().map(|events| events.len()).unwrap_or(0);
+        page::load(tab, &format!("{base}/upload?again"));
+        let sheet_gone = wait(5, || {
+            let sheet: Option<objc2::rc::Retained<AnyObject>> =
+                unsafe { msg_send![&*window, attachedSheet] };
+            sheet.is_none()
+        });
+        run.check(
+            "an unarmed chooser shows the open panel as a sheet, and leaving the page takes it away",
+            sheet_up
+                && sheet_gone
+                && wait(10, || {
+                    seen.lock().is_ok_and(|events| {
+                        events.iter().skip(before).any(|(_, e)| {
+                            matches!(e, WebKitEvent::Navigation(n) if n.url.ends_with("/upload?again") && !n.loading)
+                        })
+                    })
+                }),
+        );
+        unsafe {
+            let view: *mut AnyObject = page::view(tab).map_or(std::ptr::null_mut(), |v| v.0.cast());
+            if !view.is_null() {
+                let _: () = msg_send![view, removeFromSuperview];
+            }
+            let _: () = msg_send![&*window, close];
+        }
     }
 
     fn titled<'a>(seen: &'a Seen, title: &'static str) -> impl FnMut() -> bool + 'a {
@@ -715,6 +890,13 @@ mod macos {
             wait(10, titled(&seen, "dialogs")),
         );
 
+        page::load(&tab, &format!("{base}/upload"));
+        if wait(10, titled(&seen, "upload")) {
+            uploads_reach_the_page(&mut run, &tab, &scratch, &base, &seen);
+        } else {
+            run.check("the upload page loads", false);
+        }
+
         page::load(&tab, &format!("{base}/download"));
         run.check(
             "an attachment becomes a finished download",
@@ -737,6 +919,32 @@ mod macos {
                     matches!(e, WebKitEvent::Navigation(n) if n.url.starts_with("http://127.0.0.1:1") && !n.loading && !n.title.is_empty())
                 })
             }),
+        );
+
+        page::load(&tab, &format!("{base}/media"));
+        let media_ready = wait(10, titled(&seen, "media"));
+        let call_actions = serde_json::json!(["togglemicrophone", "togglecamera", "hangup"]);
+        services::run(
+            &tab,
+            None,
+            r#"navigator.mediaSession.playbackState = "playing";
+const audio = document.querySelector("audio");
+audio.dispatchEvent(new Event("play", { bubbles: true }));
+document.dispatchEvent(new CustomEvent("ardia:media-session", {
+  detail: JSON.stringify({ actions: ["togglemicrophone", "togglecamera", "hangup", "unsupported"] }),
+}));
+true"#,
+            None,
+        );
+        run.check(
+            "the WebKit media reporter forwards only known call actions",
+            media_ready
+                && wait(5, || {
+                    any(&seen, |e| {
+                        matches!(e, WebKitEvent::Message(m)
+                        if m.kind == "nowPlaying" && m.data.get("actions") == Some(&call_actions))
+                    })
+                }),
         );
 
         for _ in 0..3 {

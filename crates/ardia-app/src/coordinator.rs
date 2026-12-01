@@ -199,7 +199,6 @@ pub struct Bridge {
     pub(crate) link_peeks: HashMap<TabId, std::time::Instant>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
-    pub(crate) live_hub: Option<std::sync::Weak<crate::live::LiveHub>>,
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
     pub engine_active: HashMap<WindowId, EngineTabId>,
@@ -215,6 +214,7 @@ pub struct Bridge {
     pub open_when_done: HashSet<String>,
     pub history_loaded: HashSet<ProfileId>,
     pub downloads_watched: HashSet<String>,
+    pub(crate) downloads_relist_pending: HashMap<String, crate::counted::Counted<()>>,
     pub bookmark_sync: crate::bookmark_engine::BookmarkSync,
     pub sync_engine: Option<Arc<crate::sync_engine::SyncEngine>>,
     pub sync_init: crate::sync_engine::ui_bridge::SyncInit,
@@ -244,6 +244,7 @@ pub struct Bridge {
     pub extension_lists: HashMap<ProfileId, Vec<(ExtensionItem, bool)>>,
     pub password_app_asks: crate::password_app_pairing::Asks,
     pub extension_loading: HashSet<ProfileId>,
+    pub extension_reload: HashSet<ProfileId>,
     pub extension_watched: HashSet<ProfileId>,
     pub action_states: HashMap<TabId, ardia_engine::ExtensionActionStates>,
     pub toolbar_snapshots: HashMap<WindowId, (Option<TabId>, ExtensionList)>,
@@ -835,38 +836,7 @@ impl AppCoordinator {
         report
     }
 
-    fn hand_sign_in_redirect_over(&self, action: Action) -> Option<Action> {
-        if let Action::RecordVisit { url, .. } = &action
-            && crate::live::oauth::is_google_redirect(url)
-        {
-            return None;
-        }
-        let Action::UpdatePage { tab, mut update } = action else {
-            return Some(action);
-        };
-        let redirect = update
-            .url
-            .as_deref()
-            .filter(|url| crate::live::oauth::is_google_redirect(url));
-        if let Some(url) = redirect {
-            let hub = self
-                .bridge
-                .lock()
-                .live_hub
-                .as_ref()
-                .and_then(std::sync::Weak::upgrade);
-            if hub.is_some_and(|hub| hub.takes_google_redirect(&tab, url)) {
-                update.url = None;
-                if update == PageUpdate::default() {
-                    return None;
-                }
-            }
-        }
-        Some(Action::UpdatePage { tab, update })
-    }
-
     pub(crate) fn dispatch_quietly(&self, action: Action) -> Option<Outcome> {
-        let action = self.hand_sign_in_redirect_over(action)?;
         let name = action_name(&action);
         match self.store.dispatch(action) {
             Ok(outcome) => {
@@ -909,9 +879,6 @@ impl AppCoordinator {
     }
 
     pub fn dispatch_action(&self, action: Action) -> Result<Outcome, ActionError> {
-        let Some(action) = self.hand_sign_in_redirect_over(action) else {
-            return Ok(Outcome::default());
-        };
         if let Action::ActivateTab { tab } = &action
             && self.hands_off_pin(tab)
         {
@@ -3104,6 +3071,27 @@ impl UiHost for AppCoordinator {
 
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView> {
         self.tab_views(&tab_id)
+    }
+
+    fn devtools_layout(
+        &self,
+        tab_id: TabId,
+        size: [f32; 2],
+    ) -> Option<ardia_engine::DevToolsLayout> {
+        if !self.devtools_open(&tab_id) {
+            return None;
+        }
+        let engine_tab = self.engine_tab(&tab_id)?;
+        let engine = self.engine()?;
+        engine
+            .devtools_layout(
+                engine_tab,
+                ardia_engine::Size {
+                    width: f64::from(size[0]),
+                    height: f64::from(size[1]),
+                },
+            )
+            .ok()
     }
 
     fn page_frame(&self, tab_id: &TabId) -> Option<ardia_engine::PageFrame> {

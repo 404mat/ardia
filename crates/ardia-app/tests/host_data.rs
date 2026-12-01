@@ -101,7 +101,7 @@ fn extensions_engine(engine: &MockBrowserEngine) {
     engine.set_service_handler("ac_extensions_list", move |_, _| {
         Ok(json!({"extensions": [
             {"id": "alpha", "name": "Alpha", "enabled": true, "pinned": true, "pinnedIndex": 0,
-             "icon": "data:image/png;base64,iVBORw0KGgo=", "hasAction": true},
+             "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "hasAction": true},
             {"id": "bravo", "name": "Bravo", "enabled": true, "pinned": *listed.lock(), "hasAction": true},
             {"id": "off", "name": "Off", "enabled": false}
         ]}))
@@ -895,4 +895,180 @@ fn a_suggestion_request_nobody_waits_for_stops_its_engine_fetch() {
         futures::executor::block_on(kept).is_ok(),
         "the kept request still gets its answer"
     );
+}
+
+#[test]
+fn extensions_action_registry_event_refetches_pinned_extensions_and_updates_toolbar() {
+    let pinned = Arc::new(parking_lot::Mutex::new(false));
+    let listed = Arc::clone(&pinned);
+    let h = Harness::new(CoordinatorConfig::default(), move |engine| {
+        engine.set_service_handler("ac_extensions_list", move |_, _| {
+            let is_pinned = *listed.lock();
+            Ok(json!({"extensions": [
+                {"id": "alpha", "name": "Alpha", "enabled": true, "pinned": is_pinned,
+                 "pinnedIndex": is_pinned.then_some(0), "hasAction": true}
+            ]}))
+        });
+        engine.set_service_handler("ac_extensions_watch_actions", |_, _| {
+            Ok(json!({"ok": true}))
+        });
+    });
+    let window = h.window();
+    let initial = loaded_list(&h, &window);
+    assert!(initial.toolbar().is_empty());
+
+    let before_action = h.service_calls("ac_extensions_list").len();
+    h.engine.emit(EngineEvent::Service(ServiceEvent {
+        topic: "extensions.action".into(),
+        profile: None,
+        off_the_record: false,
+        payload: json!({"id": "alpha", "kind": "action"}),
+    }));
+    h.app.pump();
+    assert_eq!(
+        h.service_calls("ac_extensions_list").len(),
+        before_action,
+        "a plain action update does not refetch the list"
+    );
+
+    *pinned.lock() = true;
+    h.engine.emit(EngineEvent::Service(ServiceEvent {
+        topic: "extensions.action".into(),
+        profile: None,
+        off_the_record: false,
+        payload: json!({"id": "", "kind": "registry"}),
+    }));
+    h.pump_until(|app| !app.extensions(&window).toolbar().is_empty());
+    let updated = h.app.extensions(&window);
+    let ids: Vec<&str> = updated.toolbar().iter().map(|x| x.id.as_str()).collect();
+    assert_eq!(ids, ["alpha"]);
+}
+
+#[test]
+fn pinning_from_settings_refreshes_the_toolbar_extension_list() {
+    use ardia_ui::settings::data::SettingsCall;
+    let pinned = Arc::new(parking_lot::Mutex::new(false));
+    let listed = Arc::clone(&pinned);
+    let configured = Arc::clone(&pinned);
+    let h = Harness::new(CoordinatorConfig::default(), move |engine| {
+        engine.set_service_handler("ac_extensions_list", move |_, _| {
+            let is_pinned = *listed.lock();
+            Ok(json!({"extensions": [
+                {"id": "alpha", "name": "Alpha", "enabled": true, "pinned": is_pinned,
+                 "pinnedIndex": is_pinned.then_some(0), "hasAction": true}
+            ]}))
+        });
+        engine.set_service_handler("ac_extensions_configure", move |_, args| {
+            if let Some(value) = args["options"]["pinned"].as_bool() {
+                *configured.lock() = value;
+            }
+            Ok(json!({"ok": true}))
+        });
+        engine.set_service_handler("ac_extensions_watch_actions", |_, _| {
+            Ok(json!({"ok": true}))
+        });
+    });
+    let window = h.window();
+    let profile = ProfileId::from(h.app.store().snapshot().settings.default_profile_id.clone());
+    assert!(loaded_list(&h, &window).toolbar().is_empty());
+
+    let reply = h.app.settings_call(SettingsCall::ConfigureExtension {
+        profile,
+        id: "alpha".into(),
+        options: json!({"pinned": true}),
+    });
+    h.pump_until(|app| !app.extensions(&window).toolbar().is_empty());
+    assert!(futures::executor::block_on(reply).is_ok());
+    let updated = h.app.extensions(&window);
+    let ids: Vec<&str> = updated.toolbar().iter().map(|x| x.id.as_str()).collect();
+    assert_eq!(ids, ["alpha"]);
+}
+
+#[test]
+fn a_registry_change_while_listing_schedules_one_more_fetch() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let listed = Arc::clone(&calls);
+    let h = Harness::new(CoordinatorConfig::default(), move |engine| {
+        engine.set_service_handler("ac_extensions_list", move |_, _| {
+            let n = listed.fetch_add(1, Ordering::SeqCst);
+            let pinned = n >= 1;
+            Ok(json!({"extensions": [
+                {"id": "alpha", "name": "Alpha", "enabled": true, "pinned": pinned,
+                 "pinnedIndex": pinned.then_some(0), "hasAction": true}
+            ]}))
+        });
+        engine.set_service_handler("ac_extensions_watch_actions", |_, _| {
+            Ok(json!({"ok": true}))
+        });
+    });
+    let queued: std::rc::Rc<std::cell::RefCell<Vec<ardia_app::coordinator::LocalTask>>> =
+        std::rc::Rc::default();
+    let sink = std::rc::Rc::clone(&queued);
+    h.app
+        .attach_spawner(move |task| sink.borrow_mut().push(task));
+    let window = h.window();
+
+    let _ = h.app.extensions(&window);
+    h.app.pump();
+    assert!(
+        !queued.borrow().is_empty(),
+        "initial extension list fetch is in flight"
+    );
+
+    h.engine.emit(EngineEvent::Service(ServiceEvent {
+        topic: "extensions.action".into(),
+        profile: None,
+        off_the_record: false,
+        payload: json!({"id": "", "kind": "registry"}),
+    }));
+    h.app.pump();
+
+    let waker = futures::task::noop_waker();
+    let mut context = std::task::Context::from_waker(&waker);
+    for _ in 0..8 {
+        let batch: Vec<_> = queued.borrow_mut().drain(..).collect();
+        if batch.is_empty() {
+            break;
+        }
+        for mut task in batch {
+            let _ = task.as_mut().poll(&mut context);
+        }
+        h.app.pump();
+    }
+    assert!(
+        calls.load(Ordering::SeqCst) >= 2,
+        "a registry event during the initial fetch triggers a follow-up fetch"
+    );
+    let updated = h.app.extensions(&window);
+    let ids: Vec<&str> = updated.toolbar().iter().map(|x| x.id.as_str()).collect();
+    assert_eq!(ids, ["alpha"]);
+}
+
+#[test]
+fn devtools_changed_notifies_page_topic_and_reports_engine_layout() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let tab = h.active();
+    let engine_tab = h.app.engine_tab(&tab).expect("engine tab");
+    let (hits, _subscription) = h.counter(HostTopics::PAGE);
+    assert!(
+        h.app
+            .devtools_layout(tab.clone(), [1000.0, 600.0])
+            .is_none()
+    );
+
+    h.engine
+        .tab_command(engine_tab, TabCommand::ShowDevTools)
+        .expect("show devtools");
+    h.app.pump();
+    assert!(
+        hits.load(Ordering::SeqCst) >= 1,
+        "DevToolsChanged notifies PAGE topic"
+    );
+    let layout = h
+        .app
+        .devtools_layout(tab, [1000.0, 600.0])
+        .expect("devtools layout when open");
+    assert_eq!(layout.devtools.height, 200.0);
+    assert_eq!(layout.page.y, 200.0);
+    assert_eq!(layout.page.height, 400.0);
 }

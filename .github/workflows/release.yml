@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       gpui_ref:
-        description: The full 40-character commit SHA of the Mac app (crates/ardia-app) to build, the dispatched commit when empty. This repository's gpui.yml must have passed on it and no check on it may have failed. Use the same SHA for the dry run and the release.
+        description: The full 40-character commit SHA of the Mac app (crates/ardia-app) to build, the dispatched commit when empty. A full GPUI run from a main or release-tag push must have passed on it and no check on it may have failed. Use the same SHA for the dry run and the release.
         type: string
         default: ""
       iphone:
@@ -70,10 +70,10 @@ jobs:
           channel=$(channel_of "$VERSION") || fail "$VERSION is neither <major>.<minor>.<patch> nor <next stable>-nightly.<n>"
           GPUI_REF="${GPUI_REF:-$GITHUB_SHA}"
           [[ "$GPUI_REF" =~ ^[0-9a-f]{40}$ ]] || fail "gpui_ref is '$GPUI_REF': give the port's full 40-character commit SHA, so the dry run and the release build the same code"
-          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/gpui.yml/runs?head_sha=$GPUI_REF&status=success&per_page=50" \
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/gpui.yml/runs?head_sha=$GPUI_REF&event=push&status=success&per_page=50" \
             --jq "[.workflow_runs[] | select(.head_sha == \"$GPUI_REF\" and .path == \".github/workflows/gpui.yml\" and .conclusion == \"success\" and .head_repository.full_name == \"$GITHUB_REPOSITORY\") | .id] | length" 2>&1) \
             || fail "couldn't read the gpui.yml runs of the port commit $GPUI_REF: $passed"
-          [ "$passed" -ge 1 ] 2>/dev/null || fail "this repository's gpui.yml has no successful run on the port commit $GPUI_REF (its build, clippy and tests of the GPUI crates)"
+          [ "$passed" -ge 1 ] 2>/dev/null || fail "the port commit $GPUI_REF has no successful full GPUI run from a main or release-tag push"
           runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GPUI_REF/check-runs" -q '.check_runs[] | "\(.status) \(.conclusion) \(.name)"' 2>&1) \
             || fail "couldn't read the checks of the port commit $GPUI_REF: $runs"
           unfinished=$(grep -v '^completed ' <<<"$runs" || true)

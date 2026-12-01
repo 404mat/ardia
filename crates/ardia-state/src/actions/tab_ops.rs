@@ -614,6 +614,14 @@ impl Tx<'_> {
         update: PageUpdate,
     ) -> Result<(), ActionError> {
         let tab = self.require_tab(id)?;
+        let filled_blank_little = tab.url.is_empty()
+            && update.url.as_deref().is_some_and(|u| !u.is_empty())
+            && self.s.windows.get(&tab.window_id).is_some_and(|w| {
+                w.kind == WindowKind::LittleArdia
+                    && w.chrome.command_bar.open
+                    && w.chrome.command_bar.initial_text.is_empty()
+            });
+        let window_id = tab.window_id.clone();
         if !tab.live.peek && update.url.as_ref().is_some_and(|u| !same_page(u, &tab.url)) {
             self.settle_peeks(&HashSet::from([id.clone()]));
         }
@@ -689,6 +697,11 @@ impl Tx<'_> {
                 live.fullscreen = v;
             }
         })?;
+        if filled_blank_little {
+            self.edit_window(&window_id, Topics::CHROME, |w| {
+                w.chrome.command_bar.open = false;
+            })?;
+        }
         if self.out.changes.tabs.len() <= 1 && self.out.changes.windows.is_empty() {
             let after = self.require_tab(id)?;
             self.out.changes.page_details_only = only_page_details_changed(&tab, &after);
