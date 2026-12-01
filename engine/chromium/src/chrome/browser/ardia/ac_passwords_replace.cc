@@ -1,7 +1,6 @@
 // Copyright 2026 Ardia. Apache-2.0.
 
 #include <algorithm>
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,11 +20,11 @@
 #include "base/types/expected.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/ardia/ac_password_login_revision.h"
+#include "chrome/browser/ardia/ac_passwords_replace_args.h"
 #include "chrome/browser/password_manager/factories/account_password_store_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/password_manager/core/browser/features/password_features.h"
-#include "components/password_manager/core/browser/password_manager_util.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_built_in_backend.h"
 #include "components/password_manager/core/browser/password_store/password_store_consumer.h"
@@ -43,29 +42,9 @@ using password_manager::PasswordStoreBuiltInBackend;
 using password_manager::PasswordStoreInterface;
 using password_manager::StoredCredential;
 using Credentials = std::vector<StoredCredential>;
-using PartialRevisions = std::map<std::string, password_manager::PasswordString>;
 using CredentialsOrError = base::expected<Credentials, PasswordStoreBackendError>;
 
-constexpr size_t kMaxReplaceArgsBytes = 256 * 1024;
 constexpr base::TimeDelta kReplaceTimeout = base::Seconds(30);
-
-struct Login {
-  std::string realm;
-  GURL url;
-  std::u16string username;
-};
-
-std::optional<Login> LoginAt(const std::string& origin, const std::string& username) {
-  const GURL url(origin);
-  if (!url.is_valid()) {
-    return std::nullopt;
-  }
-  std::string realm = password_manager_util::GetSignonRealm(url);
-  if (realm != origin + "/") {
-    return std::nullopt;
-  }
-  return Login{std::move(realm), url, base::UTF8ToUTF16(username)};
-}
 
 bool SameLogin(const StoredCredential& credential, const Login& login) {
   std::string_view origin(login.realm);
@@ -119,35 +98,6 @@ void Forget(Credentials& credentials) {
   for (StoredCredential& credential : credentials) {
     credential.password_value.clear();
   }
-}
-
-password_manager::PasswordString StoredPassword(const std::u16string& password) {
-  std::u16string copy = password;
-  password_manager::PasswordString stored(std::move(copy));
-  Cleanse(copy);
-  return stored;
-}
-
-std::optional<PartialRevisions> ReadPartialRevisions(const Call& call) {
-  PartialRevisions revisions;
-  const auto* entry = call.args().Find("partialRevisions");
-  if (!entry) {
-    return revisions;
-  }
-  const auto* dict = entry->GetIfDict();
-  if (!dict) {
-    return std::nullopt;
-  }
-  for (auto [revision, value] : *dict) {
-    const std::string* password = value.GetIfString();
-    if (revision.empty() || !password || password->empty()) {
-      return std::nullopt;
-    }
-    std::u16string plaintext = base::UTF8ToUTF16(*password);
-    revisions.emplace(revision, StoredPassword(plaintext));
-    Cleanse(plaintext);
-  }
-  return revisions;
 }
 
 class ReplacesState;
@@ -490,14 +440,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
 
   void ReplyError(std::string_view error) {
     if (report_partial_ && !committed_revisions_.empty()) {
-      std::string partial = "{\"partial\":[";
-      for (const std::string& revision : committed_revisions_) {
-        if (partial.back() != '[') {
-          partial += ',';
-        }
-        partial += "\"" + revision + "\"";
-      }
-      partial += "]}";
+      std::string partial = PartialRevisionsJson(committed_revisions_);
       reply_.SendSecretJSON(partial);
     } else {
       reply_.Error(error);
