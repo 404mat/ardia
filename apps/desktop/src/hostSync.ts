@@ -151,7 +151,7 @@ export function watchLockedSync(store: LockedSyncStore, tick: () => void, ms: nu
 }
 
 export const HELD_LOGINS_DOCUMENT = "sync-held-logins.nns";
-const SYNC_DOCUMENTS = ["sync.json", "sync-state.nns", "sync-journal.nns", HELD_LOGINS_DOCUMENT] as const;
+const SYNC_DOCUMENTS = ["sync.json", "sync-state.nns", "sync-journal.nns", "sync-extensions.json", HELD_LOGINS_DOCUMENT] as const;
 
 type HeldLogin = { origin: string; username: string; sealed: string; replaced: string | null };
 type HeldByProfile = Record<string, Record<string, HeldLogin>>;
