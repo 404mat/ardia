@@ -461,3 +461,9 @@ test("PRs sharing a head on different sweep pages are judged together", async ()
   await gate.sweep(github, REPO, null, { dispatch: async (head) => dispatched.push(head) });
   assert.deepEqual(dispatched, [sha(9)]);
 });
+
+test("Linked issue runs on every new head, since the gate waits for it there", () => {
+  const text = fs.readFileSync(path.join(WORKFLOWS, "linked-issue.yml"), "utf8");
+  assert.match(text, /pull_request_target:\n {4}types: \[[^\]]*\bsynchronize\b[^\]]*\]/);
+  assert.equal(workflowName(text), "Linked issue");
+});
