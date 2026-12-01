@@ -28,6 +28,12 @@ struct ShownDialog {
     sheet: Option<Retained<AnyObject>>,
 }
 
+struct FilePanelSlot {
+    id: u64,
+    answer: crate::webkit::answer::SharedAnswer<Option<Vec<String>>>,
+    panel: Option<Retained<AnyObject>>,
+}
+
 struct HeldBlocked {
     id: String,
     url: String,
@@ -40,6 +46,7 @@ struct Safety {
     private: bool,
     waiting: VecDeque<DialogRequest>,
     shown: Option<ShownDialog>,
+    file_panel: Option<FilePanelSlot>,
     script_dialogs: usize,
     suppressed: bool,
     retry_queued: bool,
@@ -58,7 +65,7 @@ struct Safety {
 }
 
 type ExternalGrant = (String, String, String);
-type PendingExternal = (String, Option<ExternalGrant>);
+type PendingExternal = (String, Option<ExternalGrant>, Option<TabId>);
 
 thread_local! {
     static SAFETY: RefCell<HashMap<usize, Safety>> = RefCell::new(HashMap::new());
@@ -66,20 +73,63 @@ thread_local! {
     static EXTERNAL_GRANTS: RefCell<HashSet<ExternalGrant>> = RefCell::new(HashSet::new());
     static NEXT_EXTERNAL: Cell<u64> = const { Cell::new(0) };
     static NEXT_TRUST: Cell<u64> = const { Cell::new(0) };
+    static FILE_PANEL_SEQ: Cell<u64> = const { Cell::new(0) };
     static HISTORY_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-    static PUMP: RefCell<Option<Retained<MainPump>>> = const { RefCell::new(None) };
+    static CHALLENGES: RefCell<HashMap<u64, crate::counted::Counted<ChallengeAnswer>>> = RefCell::new(HashMap::new());
+    static NEXT_CHALLENGE: Cell<u64> = const { Cell::new(0) };
 }
 
 type MainJob = Box<dyn FnOnce() + Send>;
 
-fn main_jobs() -> &'static SafetyMutex<Vec<MainJob>> {
-    static JOBS: SafetyOnce<SafetyMutex<Vec<MainJob>>> = SafetyOnce::new();
+type QueuedJob = crate::counted::Counted<MainJob>;
+
+fn main_jobs() -> &'static SafetyMutex<Vec<QueuedJob>> {
+    static JOBS: SafetyOnce<SafetyMutex<Vec<QueuedJob>>> = SafetyOnce::new();
     JOBS.get_or_init(|| SafetyMutex::new(Vec::new()))
 }
 
-fn pump_pointer() -> &'static SafetyMutex<usize> {
-    static POINTER: SafetyOnce<SafetyMutex<usize>> = SafetyOnce::new();
-    POINTER.get_or_init(|| SafetyMutex::new(0))
+pub const MAIN_JOBS_DROPPED: &str = "webkit_main_jobs_dropped_after_close";
+
+struct PumpSlot<P> {
+    pump: Option<P>,
+    closed: bool,
+}
+
+impl<P> PumpSlot<P> {
+    const fn new() -> Self {
+        Self {
+            pump: None,
+            closed: false,
+        }
+    }
+
+    fn open_with(&mut self, make: impl FnOnce() -> P) -> bool {
+        if self.closed {
+            return false;
+        }
+        if self.pump.is_none() {
+            self.pump = Some(make());
+        }
+        true
+    }
+
+    fn current(&self) -> Option<&P> {
+        self.pump.as_ref()
+    }
+
+    fn close(&mut self) -> Option<P> {
+        self.closed = true;
+        self.pump.take()
+    }
+}
+
+struct SentPump(Retained<MainPump>);
+
+unsafe impl Send for SentPump {}
+
+fn pump_slot() -> &'static SafetyMutex<PumpSlot<SentPump>> {
+    static SLOT: SafetyMutex<PumpSlot<SentPump>> = SafetyMutex::new(PumpSlot::new());
+    &SLOT
 }
 
 define_class!(
@@ -93,54 +143,159 @@ define_class!(
     impl MainPump {
         #[unsafe(method(ardiaRunJobs))]
         fn run_jobs(&self) {
-            let jobs: Vec<MainJob> = main_jobs()
+            let jobs: Vec<QueuedJob> = main_jobs()
                 .lock()
                 .map(|mut jobs| std::mem::take(&mut *jobs))
                 .unwrap_or_default();
             for job in jobs {
-                job();
+                let _counting = job.enter();
+                job.into_inner()();
             }
         }
     }
 );
 
-fn ensure_pump() {
+fn ensure_pump() -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
-        return;
+        return false;
     };
-    PUMP.with(|pump| {
-        let mut pump = pump.borrow_mut();
-        if pump.is_none() {
-            let this = MainPump::alloc(mtm).set_ivars(());
-            let made: Retained<MainPump> = unsafe { msg_send![super(this), init] };
-            if let Ok(mut pointer) = pump_pointer().lock() {
-                *pointer = Retained::as_ptr(&made) as usize;
-            }
-            *pump = Some(made);
-        }
-    });
+    let Ok(mut slot) = pump_slot().lock() else {
+        return false;
+    };
+    slot.open_with(|| {
+        let this = MainPump::alloc(mtm).set_ivars(());
+        SentPump(unsafe { msg_send![super(this), init] })
+    })
+}
+
+pub fn close_main_pump() {
+    let closed = pump_slot().lock().ok().and_then(|mut slot| slot.close());
+    let waiting: Vec<QueuedJob> = main_jobs()
+        .lock()
+        .map(|mut jobs| std::mem::take(&mut *jobs))
+        .unwrap_or_default();
+    for job in waiting {
+        let _counting = job.enter();
+        count_dropped_job();
+        drop(job.into_inner());
+    }
+    answer_parked_challenges();
+    crate::webkit::downloads::answer_waiting_destinations();
+    drop(closed);
+}
+
+fn count_dropped_job() {
+    ardia_telemetry::counts::count(MAIN_JOBS_DROPPED);
 }
 
 fn on_main(job: MainJob) {
-    let pointer = pump_pointer().lock().map(|p| *p).unwrap_or(0);
-    if pointer == 0 {
+    let Ok(slot) = pump_slot().lock() else {
+        count_dropped_job();
         return;
-    }
-    let carried = crate::counted::carried();
+    };
+    let Some(pump) = slot.current() else {
+        drop(slot);
+        count_dropped_job();
+        return;
+    };
     if let Ok(mut jobs) = main_jobs().lock() {
-        jobs.push(Box::new(move || {
-            let _counting = carried.enter();
-            job()
-        }));
+        jobs.push(crate::counted::Counted::new(job));
     }
-    let target = pointer as *const AnyObject;
     unsafe {
         let _: () = msg_send![
-            &*target,
+            &*pump.0,
             performSelectorOnMainThread: sel!(ardiaRunJobs),
             withObject: None::<&AnyObject>,
             waitUntilDone: false
         ];
+    }
+}
+
+type ChallengeAnswer = crate::webkit::answer::Answer<Option<HeldTrust>>;
+
+struct HeldTrust(*const OpaqueSecTrust);
+
+unsafe impl Send for HeldTrust {}
+
+impl HeldTrust {
+    unsafe fn retain(trust: *const OpaqueSecTrust) -> Self {
+        Self(unsafe { security::CFRetain(trust.cast()) }.cast())
+    }
+
+    #[cfg(test)]
+    unsafe fn adopt(retained: *const c_void) -> Self {
+        Self(retained.cast())
+    }
+
+    fn trust(&self) -> *const OpaqueSecTrust {
+        self.0
+    }
+
+    fn address(&self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl Drop for HeldTrust {
+    fn drop(&mut self) {
+        unsafe { security::CFRelease(self.0.cast()) };
+    }
+}
+
+fn park_challenge(answer: ChallengeAnswer) -> u64 {
+    let id = NEXT_CHALLENGE.with(|next| {
+        let id = next.get() + 1;
+        next.set(id);
+        id
+    });
+    CHALLENGES.with(|parked| {
+        parked
+            .borrow_mut()
+            .insert(id, crate::counted::Counted::new(answer))
+    });
+    id
+}
+
+fn take_challenge(id: u64) -> Option<ChallengeAnswer> {
+    CHALLENGES
+        .with(|parked| parked.borrow_mut().remove(&id))
+        .map(crate::counted::Counted::into_inner)
+}
+
+fn answer_parked_challenges() {
+    let parked = CHALLENGES.with(|parked| std::mem::take(&mut *parked.borrow_mut()));
+    for (_, answer) in parked {
+        let _counting = answer.enter();
+        drop(answer.into_inner());
+    }
+}
+
+fn check_challenge_off_main(
+    answer: ChallengeAnswer,
+    trust: HeldTrust,
+    evaluate: impl FnOnce(&HeldTrust) -> Vec<String> + Send + 'static,
+    allows: impl FnOnce(&[String]) -> bool + Send + 'static,
+    spawn: impl FnOnce(MainJob) -> std::io::Result<()>,
+    post: impl FnOnce(MainJob) + Send + 'static,
+) {
+    let id = park_challenge(answer);
+    let work: MainJob = Box::new(move || {
+        let errors = evaluate(&trust);
+        post(Box::new(move || {
+            let Some(answer) = take_challenge(id) else {
+                return;
+            };
+            if allows(&errors) {
+                answer.give(Some(trust));
+            } else {
+                answer.give(None);
+            }
+        }));
+    });
+    if spawn(work).is_err()
+        && let Some(answer) = take_challenge(id)
+    {
+        answer.give(None);
     }
 }
 
@@ -181,7 +336,7 @@ fn foremost_window(delegate: &PageDelegate) -> Option<Retained<AnyObject>> {
     if delegate.ivars().tab.borrow().is_none() {
         return None;
     }
-    let hidden: bool = unsafe { msg_send![&*web, isHidden] };
+    let hidden: bool = unsafe { msg_send![&*web, isHiddenOrHasHiddenAncestor] };
     if hidden {
         return None;
     }
@@ -330,9 +485,19 @@ fn show_next_dialog(delegate: &PageDelegate) {
 }
 
 fn cancel_dialogs(delegate: &PageDelegate) {
-    let (dropped, shown) = with_safety(delegate, |s| {
-        (std::mem::take(&mut s.waiting), s.shown.take())
+    let (dropped, shown, file_panel) = with_safety(delegate, |s| {
+        (
+            std::mem::take(&mut s.waiting),
+            s.shown.take(),
+            s.file_panel.take(),
+        )
     });
+    if let Some(slot) = file_panel {
+        slot.answer.give(None);
+        if let Some(panel) = &slot.panel {
+            crate::webkit::file_panel::mac::dismiss(panel);
+        }
+    }
     for request in dropped {
         (request.cancelled)();
     }
@@ -470,6 +635,92 @@ fn script_prompt(
     );
 }
 
+fn run_open_panel(
+    delegate: &PageDelegate,
+    parameters: &AnyObject,
+    handler: RcBlock<dyn Fn(*mut AnyObject)>,
+) {
+    use crate::webkit::file_panel::{self, mac as panels};
+    let answer =
+        crate::webkit::answer::Answer::new(None, move |paths: Option<Vec<String>>| match paths {
+            Some(paths) => {
+                let urls = panels::file_urls(&paths);
+                handler.call((Retained::as_ptr(&urls).cast::<AnyObject>().cast_mut(),));
+            }
+            None => handler.call((std::ptr::null_mut(),)),
+        })
+        .shared();
+    let tab = delegate.ivars().tab.borrow().clone();
+    let live = tab.as_ref().is_some_and(|tab| {
+        with_page(tab, |page| std::ptr::eq(&*page.delegate, delegate)).unwrap_or(false)
+    });
+    let (Some(tab), Some(window), true) = (tab, foremost_window(delegate), live) else {
+        return answer.give(None);
+    };
+    if with_safety(delegate, |s| s.file_panel.is_some()) {
+        return answer.give(None);
+    }
+    let ask = panels::ask_of(parameters);
+    crate::webkit::telemetry::note_webkit_count("filePanel");
+    match file_panel::armed(&tab, &ask) {
+        ArmedPanel::Chose(paths) => return answer.give(file_panel::picks(paths, ask.multiple)),
+        ArmedPanel::Cancel => return answer.give(None),
+        ArmedPanel::NotArmed => {}
+    }
+    if background() {
+        log::info!("[webkit] file panel (background mode, not shown)");
+        return answer.give(None);
+    }
+    let id = FILE_PANEL_SEQ.with(|seq| {
+        seq.set(seq.get() + 1);
+        seq.get()
+    });
+    with_safety(delegate, |s| {
+        s.file_panel = Some(FilePanelSlot {
+            id,
+            answer: answer.clone(),
+            panel: None,
+        })
+    });
+    let key = key(delegate);
+    let release = move || {
+        SAFETY.with(|map| {
+            if let Some(s) = map.borrow_mut().get_mut(&key)
+                && s.file_panel.as_ref().is_some_and(|slot| slot.id == id)
+            {
+                s.file_panel = None;
+            }
+        });
+    };
+    let picked = answer.clone();
+    let shown = panels::show(
+        &window,
+        ask,
+        parameters,
+        Box::new(move |paths| {
+            release();
+            picked.give(paths);
+        }),
+    );
+    match shown {
+        Some(panel) => with_safety(delegate, |s| {
+            if let Some(slot) = s.file_panel.as_mut().filter(|slot| slot.id == id) {
+                slot.panel = Some(panel);
+            }
+        }),
+        None => {
+            SAFETY.with(|map| {
+                if let Some(s) = map.borrow_mut().get_mut(&key)
+                    && s.file_panel.as_ref().is_some_and(|slot| slot.id == id)
+                {
+                    s.file_panel = None;
+                }
+            });
+            answer.give(None);
+        }
+    }
+}
+
 fn origin_of_frame(frame: &WKFrameInfo) -> Option<String> {
     let origin = unsafe { frame.securityOrigin() };
     let host = unsafe { origin.host() }.to_string();
@@ -528,17 +779,23 @@ fn icon_data_url(app_path: &str) -> Option<String> {
     }
 }
 
-fn open_external(url: &str) {
+fn open_external(url: &str, from: Option<TabId>) {
     if background() {
         log::info!("[webkit] external URL (background mode, not opened)");
+        if crate::little_handoff::is_app_link(url) {
+            crate::little_handoff::app_link_opened_from(from);
+        }
         return;
     }
     let Some(target) = NSURL::URLWithString(&ns(url)) else {
         return;
     };
-    unsafe {
+    let opened: bool = unsafe {
         let workspace: Retained<AnyObject> = msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
-        let _: bool = msg_send![&*workspace, openURL: &*target];
+        msg_send![&*workspace, openURL: &*target]
+    };
+    if opened && crate::little_handoff::is_app_link(url) {
+        crate::little_handoff::app_link_opened_from(from);
     }
 }
 
@@ -552,6 +809,7 @@ fn external_request(delegate: &PageDelegate, url: &NSURL, text_url: &str, origin
         return;
     }
     let app = app_for(url);
+    let from = delegate.ivars().tab.borrow().clone();
     let (store, private) = store_key(delegate);
     let trusted = origin.as_deref().is_some_and(text::is_trustworthy);
     let rememberable = match (&app, &origin) {
@@ -566,7 +824,7 @@ fn external_request(delegate: &PageDelegate, url: &NSURL, text_url: &str, origin
                 .contains(&(store.clone(), origin.clone(), scheme.clone()))
         })
     {
-        open_external(text_url);
+        open_external(text_url, from);
         return;
     }
     let id = NEXT_EXTERNAL.with(|n| {
@@ -585,6 +843,7 @@ fn external_request(delegate: &PageDelegate, url: &NSURL, text_url: &str, origin
                 (
                     text_url.to_owned(),
                     rememberable.clone().map(|(s, o, k, _)| (s, o, k)),
+                    from,
                 ),
             );
         });
@@ -604,7 +863,8 @@ fn external_request(delegate: &PageDelegate, url: &NSURL, text_url: &str, origin
 }
 
 pub fn resolve_external(id: &str, open: bool, remember: bool) {
-    let Some((url, rememberable)) = PENDING_EXTERNAL.with(|p| p.borrow_mut().remove(id)) else {
+    let Some((url, rememberable, from)) = PENDING_EXTERNAL.with(|p| p.borrow_mut().remove(id))
+    else {
         return;
     };
     if !open {
@@ -613,7 +873,7 @@ pub fn resolve_external(id: &str, open: bool, remember: bool) {
     if remember && let Some(grant) = rememberable {
         EXTERNAL_GRANTS.with(|g| g.borrow_mut().insert(grant));
     }
-    open_external(&url);
+    open_external(&url, from);
 }
 
 fn current_item(web: &WKWebView) -> usize {
@@ -748,7 +1008,7 @@ fn error_parts(error: &NSError) -> (String, i64, Option<String>) {
     (domain, code, failing)
 }
 
-fn peer_trust(error: &NSError) -> Option<usize> {
+fn peer_trust(error: &NSError) -> Option<HeldTrust> {
     unsafe {
         let info: Retained<AnyObject> = msg_send![error, userInfo];
         let trust: *mut AnyObject =
@@ -758,7 +1018,7 @@ fn peer_trust(error: &NSError) -> Option<usize> {
         {
             return None;
         }
-        Some(security::CFRetain(trust as *const c_void) as usize)
+        Some(HeldTrust::retain(trust as *const OpaqueSecTrust))
     }
 }
 
@@ -813,7 +1073,6 @@ fn show_certificate_interstitial(
         s.showing_error = true;
     });
     let Some(tab) = delegate.ivars().tab.borrow().clone() else {
-        unsafe { security::CFRelease(trust as *const c_void) };
         return false;
     };
     let failing = failing.to_owned();
@@ -823,9 +1082,10 @@ fn show_certificate_interstitial(
         .name("ardia-webkit-trust".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let evaluated = security::evaluate(trust);
-            let certificate = security::certificate_info(trust);
-            let fingerprint = security::fingerprint(trust);
+            let evaluated = security::evaluate(trust.address());
+            let certificate = security::certificate_info(trust.address());
+            let fingerprint = security::fingerprint(trust.address());
+            drop(trust);
             on_main(Box::new(move || {
                 let page = with_page(&tab, |p| (p.web.clone(), p.delegate.clone()));
                 let Some((web, delegate)) = page else {
@@ -860,7 +1120,6 @@ fn show_certificate_interstitial(
                     certificate,
                 );
             }));
-            unsafe { security::CFRelease(trust as *const c_void) };
         });
     spawned.is_ok()
 }
@@ -1312,70 +1571,83 @@ fn answer_challenge(
     challenge: &AnyObject,
     handler: RcBlock<dyn Fn(isize, *mut AnyObject)>,
 ) {
-    let default =
-        |handler: &RcBlock<dyn Fn(isize, *mut AnyObject)>| handler.call((1, std::ptr::null_mut()));
+    let answer = ChallengeAnswer::new(None, move |reply: Option<HeldTrust>| match reply {
+        Some(trust) => unsafe {
+            let credential: Retained<AnyObject> = msg_send![
+                objc2::class!(NSURLCredential),
+                credentialForTrust: trust.trust()
+            ];
+            handler.call((0, Retained::as_ptr(&credential).cast_mut()));
+        },
+        None => handler.call((1, std::ptr::null_mut())),
+    });
+    let Some(check) = (unsafe { exception_check(delegate, challenge) }) else {
+        return answer.give(None);
+    };
+    if !ensure_pump() {
+        return answer.give(None);
+    }
+    let ExceptionCheck {
+        trust,
+        store,
+        private,
+        host,
+        print,
+    } = check;
+    let carried = crate::counted::carried();
+    check_challenge_off_main(
+        answer,
+        trust,
+        |trust| security::evaluate(trust.address()),
+        move |errors| !errors.is_empty() && certs::allows(&store, private, &host, &print, errors),
+        |work| {
+            std::thread::Builder::new()
+                .name("ardia-webkit-trust".into())
+                .spawn(move || {
+                    let _counting = carried.enter();
+                    work()
+                })
+                .map(drop)
+        },
+        on_main,
+    );
+}
+
+struct ExceptionCheck {
+    trust: HeldTrust,
+    store: String,
+    private: bool,
+    host: String,
+    print: String,
+}
+
+unsafe fn exception_check(delegate: &PageDelegate, challenge: &AnyObject) -> Option<ExceptionCheck> {
     unsafe {
         let space: Option<Retained<AnyObject>> =
             msg_send![challenge, performSelector: sel!(protectionSpace)];
-        let Some(space) = space else {
-            return default(&handler);
-        };
+        let space = space?;
         let method: Retained<NSString> = msg_send![&*space, authenticationMethod];
         if method.to_string() != "NSURLAuthenticationMethodServerTrust" {
-            return default(&handler);
+            return None;
         }
         let trust: *const OpaqueSecTrust = msg_send![&*space, serverTrust];
+        if trust.is_null() {
+            return None;
+        }
         let host: Retained<NSString> = msg_send![&*space, host];
         let host = host.to_string();
         let (store, private) = store_key(delegate);
-        let print = (!trust.is_null())
-            .then(|| security::fingerprint(trust as usize))
-            .flatten();
-        let (false, Some(print)) = (trust.is_null(), print) else {
-            return default(&handler);
-        };
+        let print = security::fingerprint(trust as usize)?;
         if !certs::has_exception(&store, private, &host) {
-            return default(&handler);
+            return None;
         }
-        let retained = security::CFRetain(trust.cast()) as usize;
-        let fallback = handler.clone();
-        let holder = ThreadBound(handler);
-        let carried = crate::counted::carried();
-        let spawned = std::thread::Builder::new()
-            .name("ardia-webkit-trust".into())
-            .spawn(move || {
-                let _counting = carried.enter();
-                let errors = security::evaluate(retained);
-                on_main(Box::new(move || {
-                    let handler = holder.into_inner();
-                    let allowed = !errors.is_empty()
-                        && certs::allows(&store, private, &host, &print, &errors);
-                    if allowed {
-                        let credential: Retained<AnyObject> = msg_send![
-                            objc2::class!(NSURLCredential),
-                            credentialForTrust: retained as *const OpaqueSecTrust
-                        ];
-                        handler.call((0, Retained::as_ptr(&credential).cast_mut()));
-                    } else {
-                        handler.call((1, std::ptr::null_mut()));
-                    }
-                    security::CFRelease(retained as *const c_void);
-                }));
-            });
-        if spawned.is_err() {
-            security::CFRelease(trust.cast());
-            default(&fallback);
-        }
-    }
-}
-
-struct ThreadBound<T>(T);
-
-unsafe impl<T> Send for ThreadBound<T> {}
-
-impl<T> ThreadBound<T> {
-    fn into_inner(self) -> T {
-        self.0
+        Some(ExceptionCheck {
+            trust: HeldTrust::retain(trust),
+            store,
+            private,
+            host,
+            print,
+        })
     }
 }
 
@@ -3133,5 +3405,166 @@ mod history_tests {
             linked_folder_kept,
             "a clear followed a linked profile history folder"
         );
+    }
+}
+
+#[cfg(test)]
+mod challenge_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFDataCreate(allocator: *const c_void, bytes: *const u8, length: isize) -> *const c_void;
+        fn CFGetRetainCount(value: *const c_void) -> isize;
+    }
+
+    struct Watched(*const c_void);
+
+    impl Watched {
+        fn new() -> Self {
+            Self(unsafe { CFDataCreate(std::ptr::null(), [7u8].as_ptr(), 1) })
+        }
+
+        fn held(&self) -> HeldTrust {
+            unsafe { HeldTrust::adopt(security::CFRetain(self.0)) }
+        }
+
+        fn extra_holds(&self) -> isize {
+            unsafe { CFGetRetainCount(self.0) - 1 }
+        }
+    }
+
+    impl Drop for Watched {
+        fn drop(&mut self) {
+            unsafe { security::CFRelease(self.0) };
+        }
+    }
+
+    type Replies = Rc<RefCell<Vec<Option<usize>>>>;
+
+    fn recorded() -> (Replies, ChallengeAnswer) {
+        let replies: Replies = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&replies);
+        let answer = ChallengeAnswer::new(None, move |reply: Option<HeldTrust>| {
+            seen.borrow_mut().push(reply.as_ref().map(HeldTrust::address));
+        });
+        (replies, answer)
+    }
+
+    fn inline(work: MainJob) -> std::io::Result<()> {
+        work();
+        Ok(())
+    }
+
+    #[test]
+    fn a_trust_check_that_cannot_start_answers_with_default_handling_and_releases_the_trust() {
+        let watched = Watched::new();
+        let (replies, answer) = recorded();
+        check_challenge_off_main(
+            answer,
+            watched.held(),
+            |_| vec!["expired".into()],
+            |_| true,
+            |work| {
+                drop(work);
+                Err(std::io::Error::other("no threads left"))
+            },
+            |job: MainJob| job(),
+        );
+        assert_eq!(*replies.borrow(), vec![None]);
+        assert_eq!(watched.extra_holds(), 0, "the trust is released");
+    }
+
+    #[test]
+    fn a_trust_result_that_never_reaches_the_main_thread_is_answered_when_the_pump_closes() {
+        let watched = Watched::new();
+        let (replies, answer) = recorded();
+        check_challenge_off_main(
+            answer,
+            watched.held(),
+            |_| vec!["expired".into()],
+            |_| true,
+            inline,
+            drop,
+        );
+        assert_eq!(watched.extra_holds(), 0, "the dropped job released the trust");
+        assert!(
+            replies.borrow().is_empty(),
+            "the handler stays on the main thread, parked, instead of going with the job"
+        );
+        answer_parked_challenges();
+        assert_eq!(*replies.borrow(), vec![None]);
+        answer_parked_challenges();
+        assert_eq!(replies.borrow().len(), 1, "it is answered once");
+    }
+
+    #[test]
+    fn an_allowed_trust_replies_with_that_trust_and_releases_it_after() {
+        let watched = Watched::new();
+        let (replies, answer) = recorded();
+        let checked = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&checked);
+        check_challenge_off_main(
+            answer,
+            watched.held(),
+            |_| vec!["self-signed".into()],
+            move |errors| {
+                seen.fetch_add(errors.len(), Ordering::SeqCst);
+                true
+            },
+            inline,
+            |job: MainJob| job(),
+        );
+        assert_eq!(checked.load(Ordering::SeqCst), 1);
+        assert_eq!(*replies.borrow(), vec![Some(watched.0 as usize)]);
+        assert_eq!(watched.extra_holds(), 0);
+        answer_parked_challenges();
+        assert_eq!(replies.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_refused_trust_replies_with_default_handling() {
+        let watched = Watched::new();
+        let (replies, answer) = recorded();
+        check_challenge_off_main(
+            answer,
+            watched.held(),
+            |_| Vec::new(),
+            |errors| !errors.is_empty(),
+            inline,
+            |job: MainJob| job(),
+        );
+        assert_eq!(*replies.borrow(), vec![None]);
+        assert_eq!(watched.extra_holds(), 0);
+    }
+
+    #[test]
+    fn a_closed_pump_slot_hands_back_its_pump_and_never_opens_again() {
+        let pump = Arc::new(());
+        let mut slot = PumpSlot::new();
+        assert!(slot.open_with(|| Arc::clone(&pump)));
+        assert!(slot.open_with(|| unreachable!("an open slot keeps its pump")));
+        assert_eq!(Arc::strong_count(&pump), 2);
+        drop(slot.close());
+        assert_eq!(Arc::strong_count(&pump), 1, "closing lets the pump go");
+        assert!(!slot.open_with(|| Arc::clone(&pump)));
+        assert!(slot.current().is_none());
+        assert_eq!(Arc::strong_count(&pump), 1);
+    }
+
+    #[test]
+    fn a_job_sent_with_no_pump_is_dropped_and_lets_its_trust_go() {
+        let watched = Watched::new();
+        let trust = watched.held();
+        let ran = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&ran);
+        on_main(Box::new(move || {
+            let _ = trust.address();
+            counted.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+        assert_eq!(watched.extra_holds(), 0);
     }
 }

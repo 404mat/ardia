@@ -368,6 +368,13 @@ impl AppCoordinator {
                     ardia_telemetry::counts::count("close_tab_closed_peek");
                     return act(Action::ClosePeek { window });
                 }
+                if state
+                    .window(window.as_str())
+                    .is_some_and(|w| w.kind == WindowKind::LittleArdia)
+                {
+                    self.request_window_close(window);
+                    return ran;
+                }
                 let tab = need_tab()?;
                 let leaves_empty = crate::close_warnings::leaves_empty_window(&state, &tab);
                 if leaves_empty {
