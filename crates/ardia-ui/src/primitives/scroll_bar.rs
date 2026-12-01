@@ -285,11 +285,13 @@ fn watch(
     state: Entity<ScrollBarState>,
     handle: ScrollHandle,
     insets: Insets,
-    drawn: Track,
+    (drawn, drawn_offset): (Track, f32),
 ) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
-            if insets.track(&handle).differs(&drawn) {
+            if insets.track(&handle).differs(&drawn)
+                || (scrolled(&handle) - drawn_offset).abs() > MOVED_SLACK
+            {
                 window.request_animation_frame();
             }
             window.insert_hitbox(bounds, HitboxBehavior::Normal)
@@ -517,7 +519,12 @@ impl RenderOnce for ScrollBar {
                         }),
                 )
             })
-            .child(watch(state.clone(), self.handle.clone(), insets, track))
+            .child(watch(
+                state.clone(),
+                self.handle.clone(),
+                insets,
+                (track, offset),
+            ))
             .when(dragging, |this| {
                 this.child(drag_tracker(state.clone(), self.handle.clone(), insets))
             })
@@ -631,6 +638,75 @@ mod tests {
         assert!(reveal.fading(false, start + Duration::from_millis(20), FADE));
         reveal.end_hold(start + HOLD * 3);
         assert_eq!(reveal.until, Some(start + Duration::from_millis(10)));
+    }
+
+    struct ScrolledByCode {
+        handle: ScrollHandle,
+        p: Palette,
+    }
+
+    impl gpui::Render for ScrolledByCode {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .w(gpui::px(200.))
+                .h(gpui::px(300.))
+                .relative()
+                .child(
+                    div()
+                        .id("scrolled-by-code")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.handle)
+                        .children((0..40).map(|row| {
+                            div()
+                                .flex_none()
+                                .h(gpui::px(30.))
+                                .child(SharedString::from(format!("row {row}")))
+                        })),
+                )
+                .child(scroll_bar("scrolled-by-code", &self.handle, &self.p))
+        }
+    }
+
+    #[gpui::test]
+    fn a_scroll_applied_during_layout_still_shows_the_bar_where_the_list_went(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let handle = ScrollHandle::new();
+        let p = crate::look::Look::new(
+            &crate::mock::fresh_state(),
+            "w",
+            gpui::WindowAppearance::Light,
+        )
+        .p;
+        let shown = handle.clone();
+        let (view, visual) = cx.add_window_view(move |_, _| ScrolledByCode { handle: shown, p });
+        motion_clock::step_by_hand();
+        visual.run_until_parked();
+        let hidden = visual
+            .debug_bounds("scroll-bar-thumb:scrolled-by-code")
+            .is_none();
+        visual.update(|_, cx| {
+            handle.scroll_to_item(30);
+            view.update(cx, |_, cx| cx.notify());
+        });
+        visual.run_until_parked();
+        let went = scrolled(&handle);
+        let asked = visual.update(|window, cx| window.simulate_next_frame(cx));
+        visual.run_until_parked();
+        let thumb = visual.debug_bounds("scroll-bar-thumb:scrolled-by-code");
+        motion_clock::run_freely();
+        assert!(hidden, "an untouched list shows no bar");
+        assert!(went > 0.0, "the list scrolled to the row");
+        assert!(
+            asked > 0,
+            "the bar asked for a frame after layout moved the list"
+        );
+        let thumb = thumb.expect("the bar shows once the list has moved, on the next frame");
+        assert!(
+            f32::from(thumb.top()) > 0.0,
+            "the thumb sits where the list went: {thumb:?}"
+        );
     }
 
     #[test]

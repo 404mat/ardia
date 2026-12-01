@@ -35,9 +35,14 @@ pub const BADGE_GLYPH: f32 = 9.5;
 pub const PANEL_FROM_SCALE: f32 = 0.92;
 pub const PANEL_LABEL: f32 = 26.0;
 
-pub fn panel_cap(sidebar_height: f32, top: f32) -> f32 {
+pub fn panel_fit(sidebar_height: f32, top: f32) -> (f32, f32) {
     let least = 2.0 * PANEL_PAD + PANEL_LABEL + sidebar::row_height();
-    (sidebar_height - top - PANEL_GAP).max(least)
+    let room = sidebar_height - top - PANEL_GAP;
+    if room >= least {
+        return (top, room);
+    }
+    let lifted = (sidebar_height - PANEL_GAP - least).max(PANEL_GAP).min(top);
+    (lifted, (sidebar_height - lifted - PANEL_GAP).max(0.0))
 }
 
 pub fn panel_scroll_key(window: &WindowId) -> String {
@@ -511,11 +516,11 @@ pub fn folder_panel(c: &Chrome, tiles: &[Arc<Tab>], grid_top: f32) -> FolderPane
                 {
                     away.push(folder.id.clone());
                 }
-                let top = panel_top(index, count, inner, grid_top);
+                let (top, cap) = panel_fit(height, panel_top(index, count, inner, grid_top));
                 Some((
                     folder.id.clone(),
                     top,
-                    panel_body(c, folder, members, (inner, panel_cap(height, top))),
+                    panel_body(c, folder, members, (inner, cap)),
                 ))
             }
             TileCell::Tab(_) => None,
@@ -660,10 +665,34 @@ mod tests {
     #[test]
     fn a_tall_panel_ends_above_the_sidebar_bottom_with_its_top_gap() {
         let top = panel_top(0, 5, 172.0, 100.0);
-        assert_eq!(panel_cap(800.0, top), 800.0 - top - PANEL_GAP);
-        assert_eq!(panel_cap(500.0, top) + top + PANEL_GAP, 500.0);
+        assert_eq!(panel_fit(800.0, top), (top, 800.0 - top - PANEL_GAP));
+        let (kept, cap) = panel_fit(500.0, top);
+        assert_eq!((kept, cap + top + PANEL_GAP), (top, 500.0));
         let least = 2.0 * PANEL_PAD + PANEL_LABEL + sidebar::row_height();
-        assert_eq!(panel_cap(100.0, top), least);
+        for height in [
+            top + PANEL_GAP + least - 1.0,
+            500.0 - 20.0,
+            top + 14.0,
+            least,
+            40.0,
+        ] {
+            let (lifted, cap) = panel_fit(height, top);
+            assert!(
+                lifted <= top,
+                "a panel is only ever lifted, never pushed down"
+            );
+            assert!(
+                lifted >= PANEL_GAP.min(top),
+                "it stays below the sidebar's top"
+            );
+            assert!(
+                lifted + cap + PANEL_GAP <= height + 0.01,
+                "at {height} pt the panel ends inside the sidebar"
+            );
+            if height >= least + 2.0 * PANEL_GAP {
+                assert!(cap >= least - 0.01, "at {height} pt it still shows a row");
+            }
+        }
         assert_eq!(
             panel_scroll_key(&WindowId::new("w")),
             "w:folder-panel".to_owned()
