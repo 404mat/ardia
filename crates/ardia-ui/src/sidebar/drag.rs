@@ -873,6 +873,7 @@ pub fn row_snapshot(
                 pinned_section: matches!(pin, Some(TabPin::Row)),
                 splits: !folded,
                 panes,
+                opens_group: heads.get(&id).is_some_and(|head| head.open),
                 tab: id,
                 top,
                 left,
@@ -910,7 +911,7 @@ fn lift(window: &str, s: &mut DragState) {
     let rows: Vec<_> = placed
         .into_iter()
         .filter(|(id, ..)| !in_block(id))
-        .filter(|(id, ..)| s.folder.is_none() || lanes.3.get(id).is_none_or(|head| !head.open))
+        .filter(|(id, ..)| s.folder.is_none() || !lanes.3.contains_key(id))
         .filter(|(id, top, ..)| {
             folded_group_id(id).is_none()
                 || block_top.is_none_or(|block| *top < block || *top >= block + height)
@@ -2117,9 +2118,7 @@ impl DropContext {
                         if rank(id) < rank(first) {
                             *first = id.clone();
                         }
-                        if rank(id) >= rank(last) {
-                            *last = id.clone();
-                        }
+                        *last = id.clone();
                     }
                     None => {
                         let shown = state.groups.get(group.as_str());
@@ -4275,6 +4274,7 @@ mod tests {
             pinned_section: pinned,
             splits: true,
             panes: 1,
+            opens_group: false,
         }
     }
 
@@ -4387,6 +4387,7 @@ mod tests {
                 pinned_section: false,
                 splits: false,
                 panes: 1,
+                opens_group: false,
             }]),
             scroll: Some(old_scroll),
             ..DragState::default()

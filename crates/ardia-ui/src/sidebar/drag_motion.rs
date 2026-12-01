@@ -171,6 +171,7 @@ pub struct RowFrame {
     pub pinned_section: bool,
     pub splits: bool,
     pub panes: usize,
+    pub opens_group: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -270,11 +271,12 @@ fn aim_among(
     let below = among[at];
     if at > 0 {
         let above = among[at - 1];
-        let heads_below = below
-            .lane
-            .group
-            .as_ref()
-            .is_some_and(|group| group_row_key(group) == above.tab);
+        let heads_below = above.opens_group
+            && below
+                .lane
+                .group
+                .as_ref()
+                .is_some_and(|group| group_row_key(group) == above.tab);
         if above.lane != below.lane && !heads_below {
             let held_above_head = crate::sidebar::drag::folded_group_id(&below.tab).is_some()
                 && matches!(gap, Some(DropSpot::BeforeRow(t)) if *t == below.tab);
@@ -819,6 +821,7 @@ mod tests {
             pinned_section: pinned,
             splits: !pinned,
             panes: 1,
+            opens_group: false,
         }
     }
 
