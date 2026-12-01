@@ -109,6 +109,7 @@ pub struct PromptBook {
     requests: HashMap<String, (TabId, RequestKind)>,
     popups: HashMap<TabId, Vec<BlockedPopup>>,
     others: Vec<(PromptKey, EngineEvent)>,
+    unbound_ask_consent: HashMap<PromptKey, crate::counted::Carried>,
     answered_downloads: Vec<u64>,
 }
 
@@ -312,6 +313,14 @@ impl PromptBook {
         self.others.push((key, event));
     }
 
+    pub(crate) fn hold_unbound_ask(&mut self, event: EngineEvent) {
+        if let Some(key) = event.prompt() {
+            self.unbound_ask_consent
+                .insert(key, crate::counted::carried());
+        }
+        self.hold(event);
+    }
+
     pub fn holds(&self, key: &PromptKey) -> bool {
         self.others.iter().any(|(known, _)| known == key)
     }
@@ -359,12 +368,29 @@ impl PromptBook {
             }
             false
         });
+        let others = &self.others;
+        self.unbound_ask_consent
+            .retain(|key, _| others.iter().any(|(held, _)| held == key));
         dropped
     }
 
-    pub fn take_unbound_asks(&mut self, tab: EngineTabId) -> Vec<EngineEvent> {
+    pub fn external_app_ids(&self, tab: &TabId) -> Vec<String> {
+        self.entries(tab)
+            .iter()
+            .filter_map(|entry| match entry {
+                PromptEntry::ExternalApp { request_id, .. } => Some(request_id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn take_unbound_asks(
+        &mut self,
+        tab: EngineTabId,
+    ) -> Vec<(EngineEvent, Option<crate::counted::Carried>)> {
         let mut taken = Vec::new();
-        self.others.retain(|(_, event)| {
+        let consent = &mut self.unbound_ask_consent;
+        self.others.retain(|(key, event)| {
             let unbound_ask = event.tab() == Some(tab)
                 && matches!(
                     event,
@@ -372,7 +398,7 @@ impl PromptBook {
                         | EngineEvent::ExternalAppRequest { .. }
                 );
             if unbound_ask {
-                taken.push(event.clone());
+                taken.push((event.clone(), consent.remove(key)));
             }
             !unbound_ask
         });
@@ -387,6 +413,7 @@ impl PromptBook {
         self.requests.clear();
         self.others
             .retain(|(key, _)| matches!(key, PromptKey::CloseWithDownloads(_)));
+        self.unbound_ask_consent.clear();
         tabs
     }
 }

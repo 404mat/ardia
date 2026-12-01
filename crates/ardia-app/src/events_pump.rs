@@ -407,7 +407,7 @@ impl AppCoordinator {
                 }
             }
             EngineEvent::UrlChanged { url, .. } => PageUpdate {
-                url: Some(url.clone()),
+                url: Some(self.shown_url_of_page_tab(event.tab()?, url)),
                 ..PageUpdate::default()
             },
             EngineEvent::LoadingChanged { loading, .. } => PageUpdate {
@@ -655,7 +655,7 @@ impl AppCoordinator {
                             },
                         );
                     }
-                    None => self.bridge.lock().prompts.hold(event.clone()),
+                    None => self.bridge.lock().prompts.hold_unbound_ask(event.clone()),
                 }
             }
             EngineEvent::PermissionDismissed { request_id } => {
@@ -691,7 +691,7 @@ impl AppCoordinator {
                             self.publish_prompts(&tab);
                         }
                     }
-                    None => self.bridge.lock().prompts.hold(event.clone()),
+                    None => self.bridge.lock().prompts.hold_unbound_ask(event.clone()),
                 }
             }
             EngineEvent::DeviceChooser { tab, ref chooser } => {
@@ -1036,13 +1036,28 @@ impl AppCoordinator {
         }
     }
 
+    fn shown_url_of_page_tab(&self, engine_tab: EngineTabId, url: &str) -> String {
+        let page_tab_lost_its_address = url.is_empty()
+            && self.state_tab(engine_tab).is_some_and(|tab| {
+                self.store
+                    .snapshot()
+                    .tab(tab.as_str())
+                    .is_some_and(|listed| listed.opener_id.is_some() && !listed.url.is_empty())
+            });
+        if page_tab_lost_its_address {
+            return "about:blank".to_owned();
+        }
+        url.to_owned()
+    }
+
     pub(crate) fn replay_asks_held_for(&self, engine_tab: EngineTabId) {
         let held = self.bridge.lock().prompts.take_unbound_asks(engine_tab);
-        for event in held {
+        for (event, consent) in held {
+            let _counting = consent.as_ref().map(crate::counted::Carried::enter);
             match event {
                 EngineEvent::ExternalAppRequest { ref request, .. } => {
                     let Some(tab) = self.state_tab(engine_tab) else {
-                        self.bridge.lock().prompts.hold(event.clone());
+                        self.bridge.lock().prompts.hold_unbound_ask(event.clone());
                         continue;
                     };
                     ardia_telemetry::counts::count("external_app_prompts_after_listing");

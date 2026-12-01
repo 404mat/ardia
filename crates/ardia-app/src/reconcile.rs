@@ -453,7 +453,9 @@ impl AppCoordinator {
             .into_iter()
             .filter(|tab| state.tab(tab.as_str()).is_none())
             .collect();
+        let mut unanswered_app_links = Vec::new();
         for tab in &stale {
+            unanswered_app_links.extend(bridge.prompts.external_app_ids(tab));
             bridge.prompts.forget_tab(tab);
             bridge.site.forget_tab(tab);
         }
@@ -463,6 +465,11 @@ impl AppCoordinator {
         drop(bridge);
         if !ended.is_empty() {
             self.cancel_translations(ended);
+        }
+        for request_id in &unanswered_app_links {
+            if let Err(problem) = engine.resolve_external_app(request_id, false, false) {
+                log::debug!("the app link a closed tab asked about was already gone: {problem}");
+            }
         }
     }
 

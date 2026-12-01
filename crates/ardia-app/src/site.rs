@@ -282,12 +282,12 @@ impl AppCoordinator {
                         permissions,
                     })
                 }
-                PromptEntry::ExternalApp { request, .. } => {
+                PromptEntry::ExternalApp { request, .. } if page.external_app.is_none() => {
                     page.external_app = external_app_ask(&request)
                 }
                 PromptEntry::Password { prompt, .. } => page.password = Some(password_ask(&prompt)),
                 PromptEntry::Autofill { prompt, .. } => page.autofill = Some(autofill_ask(&prompt)),
-                PromptEntry::Permission { .. } => {}
+                PromptEntry::Permission { .. } | PromptEntry::ExternalApp { .. } => {}
             }
         }
         page.device = self.chooser_for(tab).map(|chooser| device_ask(&chooser));
