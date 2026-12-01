@@ -664,6 +664,7 @@ struct MacWindowState {
     drawable_parking: drawable_parking::DrawableParking,
     first_frame: first_frame::FirstFrame,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+    draws_with_next_commit: bool,
     input_latency_callback: Option<Box<dyn FnMut(InputLatencySample)>>,
     input_latency_delivery: Option<InputLatencyDelivery>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
@@ -679,7 +680,7 @@ struct MacWindowState {
     close_callback: Option<Box<dyn FnOnce()>>,
     appearance_changed_callback: Option<Box<dyn FnMut()>>,
     input_handler: Option<PlatformInputHandler>,
-    last_key_equivalent: Option<KeyDownEvent>,
+    last_key_equivalent: Option<SeenKeyEquivalent>,
     last_left_mouse_down_event: Option<Retained<AnyObject>>,
     synthetic_drag_counter: usize,
     traffic_light_position: Option<Point<Pixels>>,
@@ -1293,6 +1294,7 @@ impl MacWindow {
                 drawable_parking: drawable_parking::DrawableParking::from_env(),
                 first_frame: first_frame::FirstFrame::from_env(),
                 request_frame_callback: None,
+                draws_with_next_commit: false,
                 input_latency_callback: None,
                 input_latency_delivery: None,
                 event_callback: None,
@@ -1548,6 +1550,7 @@ impl MacWindow {
     fn draw_scene(&self, scene: &gpui::Scene) -> bool {
         if self.0.lock().keeps_drawables_parked() {
             let mut this = self.0.lock();
+            this.unpresented_frames = 0;
             let places_every_view = !this.deferred_presents.is_empty();
             let native_view_layout =
                 native_views::plan_layout(&this, scene, places_every_view, &[]);
@@ -2659,6 +2662,15 @@ impl PlatformWindow for MacWindow {
         }
     }
 
+    fn draw_with_next_commit(&self) {
+        let mut lock = self.0.lock();
+        lock.draws_with_next_commit = true;
+        let view = lock.native_view.as_ptr();
+        drop(lock);
+        let view = unsafe { &*view.cast::<NSView>() };
+        view.setNeedsDisplay(true);
+    }
+
     fn awaits_presentation(&self) -> bool {
         (1..=PRESENT_RETRIES).contains(&self.0.lock().unpresented_frames)
     }
@@ -3376,7 +3388,12 @@ extern "C" fn handle_key_equivalent(
     if native_views::is_routing_key_equivalent(&unsafe { get_window_state(this) }) {
         return Bool::NO;
     }
-    handle_key_event(this, native_event, true)
+    let handled = handle_key_event(this, native_event, true);
+    if handled.as_bool() {
+        let window_state = unsafe { get_window_state(this) };
+        window_state.lock().last_key_equivalent = None;
+    }
+    handled
 }
 
 extern "C" fn handle_key_down(this: &AnyObject, _: Sel, native_event: *mut AnyObject) {
@@ -3451,6 +3468,17 @@ unsafe fn is_ime_input_source_active() -> bool {
     }
 }
 
+unsafe fn holds_keyboard_input(view: &AnyObject) -> bool {
+    unsafe {
+        let window: *mut AnyObject = msg_send![view, window];
+        if window.is_null() {
+            return true;
+        }
+        let first_responder: *mut AnyObject = msg_send![window, firstResponder];
+        ptr::eq(first_responder, view)
+    }
+}
+
 extern "C" fn handle_key_event(
     this: &AnyObject,
     native_event: *mut AnyObject,
@@ -3484,12 +3512,49 @@ extern "C" fn handle_key_event(
             // makes no distinction between these two types of events, so we need to ignore
             // the "key down" event if we've already just processed its "key equivalent" version.
             if key_equivalent {
-                lock.last_key_equivalent = Some(key_down_event.clone());
-            } else if lock.last_key_equivalent.take().as_ref() == Some(&key_down_event) {
-                return Bool::NO;
+                lock.last_key_equivalent = Some(SeenKeyEquivalent {
+                    key_down: key_down_event.clone(),
+                    event: native_event as usize,
+                    asked_input_method: false,
+                });
+            } else if let Some(seen) = lock.last_key_equivalent.take()
+                && seen.event == native_event as usize
+                && seen.key_down == key_down_event
+            {
+                let modifiers = key_down_event.keystroke.modifiers;
+                if modifiers.platform || modifiers.control || seen.asked_input_method {
+                    return Bool::NO;
+                }
+                lock.keystroke_for_do_command = DoCommandKeystroke::LeftToCommands;
+                lock.do_command_handled.take();
+                drop(lock);
+                let handled: Bool = unsafe {
+                    let input_context: *mut AnyObject = msg_send![this, inputContext];
+                    if input_context.is_null() {
+                        Bool::NO
+                    } else {
+                        msg_send![input_context, handleEvent: native_event]
+                    }
+                };
+                let mut lock = window_state.as_ref().lock();
+                lock.keystroke_for_do_command = DoCommandKeystroke::Idle;
+                return lock.do_command_handled.take().map_or(handled, Bool::new);
             }
 
             drop(lock);
+
+            if key_equivalent && !unsafe { holds_keyboard_input(this) } {
+                let window: *mut AnyObject = unsafe { msg_send![this, window] };
+                let a_native_view_has_input = !window.is_null()
+                    && unsafe {
+                        native_views::native_view_with_keyboard_input(&window_state, &*window)
+                    }
+                    .is_some();
+                if a_native_view_has_input {
+                    return Bool::NO;
+                }
+                return run_callback(PlatformInput::KeyDown(key_down_event));
+            }
 
             let is_composing =
                 with_input_handler(this, |input_handler| input_handler.marked_text_range())
@@ -3538,6 +3603,9 @@ extern "C" fn handle_key_event(
             {
                 {
                     let mut lock = window_state.as_ref().lock();
+                    if key_equivalent && let Some(seen) = lock.last_key_equivalent.as_mut() {
+                        seen.asked_input_method = true;
+                    }
                     lock.keystroke_for_do_command = if owned_by_composition {
                         DoCommandKeystroke::Composing
                     } else {
@@ -4163,6 +4231,7 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
+    let requested = std::mem::take(&mut lock.draws_with_next_commit);
     if let Some(mut callback) = lock.request_frame_callback.take() {
         lock.renderer.set_presents_with_transaction(true);
         lock.stop_display_link();
@@ -4170,6 +4239,7 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
         callback(RequestFrameOptions {
             signal_at,
             signal_source: FrameRequestSource::NativeCallback,
+            require_presentation: requested,
             ..Default::default()
         });
 
@@ -4516,6 +4586,13 @@ extern "C" fn do_command_by_selector(this: &AnyObject, _: Sel, selector: Sel) {
     if let Some(handled) = handled {
         lock.do_command_handled = Some(handled);
     }
+}
+
+#[derive(Debug)]
+struct SeenKeyEquivalent {
+    key_down: KeyDownEvent,
+    event: usize,
+    asked_input_method: bool,
 }
 
 #[derive(Debug, Default, PartialEq)]

@@ -9,6 +9,10 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   mention ("when I wake up in 4 hours") is when they want a progress report, not when the work stops. Report then and
   keep the loop going: fix, measure, re-rate, repeat. Stop only when the target is met or something needs the owner,
   and say which. A perf hillclimb once stopped after one round at the owner's wake-up time, at 4/10 and 5/10.
+  In a perf or rating loop, every fix is measured on the device against its base before it merges (interleaved, 3+
+  runs of its own scenario plus cold start, table in the PR): it merges only when it beats the run-to-run spread and
+  nothing got slower. Re-rate a platform as soon as its top defect's fix lands, not once per full round. On
+  2026-11-30 fifty-odd unchecked merges left Android slower than its baseline, and a 6.5-hour round found it late.
 - **Be thorough in analysis, bold in suggestions.** Read the real code before you judge it, and propose the
   better design even when it means rewriting what exists, not the smallest patch on top of it. Before building
   something big from scratch, look for an open-source project that already does the heavy lifting. When review keeps
@@ -144,6 +148,11 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   comment reopens a PR it closed. Team and collaborator PRs, `vouch:trusted`, `ready`, `pinned` and `keep-open` are
   never touched; add `keep-open` to hold one. A run acts on at most 40 PRs (`max_prs` on dispatch) and stops
   cleanly at a rate limit; dispatch it with `dry_run` to see what it would do.
+- **Add your PR to the merge queue yourself.** Nothing merges unless its author labels it `land`. Add the label only
+  when the PR is truly done: CI green, every review thread resolved, its Codex or Opus round and any real-input check
+  it depends on finished, and no owner decision pending. The queue then merges it once it's green, reviewed by
+  Greptile and conflict-free; `hold` still overrides. A queue that merged everything green once merged #5586 in the
+  middle of its Codex round.
 - **Merging.** The owner's own PRs (`mantrakp04`) may merge on local verification without waiting for GitHub CI,
   when the owner says so or in a full send; run CI's checks for what changed locally first, then watch the merged
   run and fix forward if it fails. Every other PR waits for its CI to pass. Bot review comments (CodeRabbit,
@@ -170,6 +179,9 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   - **Never wait on a busy Mac.** If local is blocked (every cargo slot busy for 60 s, on battery, under 30 GB free, or
     the Mac unreachable), run it on CI: `scripts/agent/run` does that by itself (`--ci` forces it, `--artifact` brings a
     build back) on the Agent check workflow, which only reads caches, and a passing CI `gpui-checks` run counts for the push guard.
+  - **Read CI from the cache, never poll GitHub.** Every agent on a Mac shares one GitHub token (5,000 REST calls an hour),
+    and per-agent polling ran it dry three times on 2026-11-30. `scripts/agent/ci-status <pr>`, `--wait <pr> --until green`
+    and `--run <id> --wait` read one cache that a single poller per Mac refreshes every minute (#5454).
   - **`mbp1` is also the owner's working Mac.** Build and test there too while it's on AC power (not on battery),
     but anything of yours that makes their Ardia lag stops at once and moves to `mbp2` or `mini`.
 - **Coordinate compute across running threads.** When blocked on compute (a busy Chromium tree or builder, a loaded
@@ -268,6 +280,9 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   Never close an interaction bug as "works" or "the reference does the same" from reading code or from synthetic
   input alone. Drive the same gesture with real input in both apps (the `cua-driver` skill on an unlocked Mac) and
   compare what each one does. A pin-drag bug the owner reported was once dismissed that way, and it was real.
+  Use cua-driver from the start, not as a last resort: reproduce every UI, focus, keyboard, mouse or gesture bug with
+  it before fixing, verify the fix with it, and take the before/after from those runs. The ⌃Tab switcher passed its
+  synthetic tests while real keys left it stuck open.
   A check proves only the configurations it ran in. Run visual, motion and input checks across the layouts and
   modes (vertical and horizontal tabs, docked and floating sidebar, minimalism on and off, light and dark, nested
   groups), with a covering subset when the full matrix is too big, and report a default-only result as "checked in
@@ -328,8 +343,9 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   anything else isn't guaranteed, so add its row by hand.
 - **Verify before you call it done.** Typecheck, build, and exercise the feature in a hidden instance
   (dev harness, CDP, window snapshots).
-  - The screen is often locked, and then WindowServer captures fail. Use the in-process snapshots
-    (`docs/agent-brief.md`) and say exactly what still needs a visual check.
+  - The screen is often locked, and then WindowServer captures fail. Use the old app's in-process snapshots
+    (`docs/agent-brief.md`); the GPUI app has none, so capture it as `docs/agent-brief.md` › Driving a hidden GPUI
+    build says, and say exactly what still needs a visual check.
   - Verify in proportion. A JS-only change needs no app build (Metro reloads it); run the checks for what
     you changed, each once before and once after, plus one final pass of the nearby checks. The full suite
     and Codex are for engine, native lifetime, focus, quit or security changes, and run once at the end.

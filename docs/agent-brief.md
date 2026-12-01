@@ -55,7 +55,21 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   runtime is prepared on the JS thread only, 364f5f7e).
 
 ## The engine
-- ArdiaCore is built outside the repo in `~/chromium-build` (the tree and its patches: `engine/patches`,
+- **Which tree.** Main's Mac engine is built from **`mbp2:~/chromium-build-158-88`** (Chromium 158.0.8127.88, the
+  version `engine/patches/build/env.sh` pins); every `~/chromium-build` on the Macs is still 158.0.8127.36 and builds a
+  stale engine. Name the tree on each engine command rather than exporting it, since `AC_LOCK_ROOT` moves every lock
+  `scripts/agent/locked` takes, cargo's and xcodebuild's included:
+  `T=~/chromium-build-158-88; AC_CHROMIUM_BUILD=$T CHROMIUM_SRC=$T/chromium_git/chromium/src AC_SERIES_BASE=$T/series-base AC_LOCK_ROOT=$T/lock scripts/agent/engine-build --as <you>`.
+  Build the app against what it made from a copy taken under that tree's lock, so a rebuild can't change it mid-copy:
+  `C=$(mktemp -d); AC_LOCK_ROOT=$T/lock scripts/agent/locked chromium --as <you> -- ditto "$T/chromium_git/chromium/src/out/Release_GN_arm64/Chromium Framework.framework" "$C/Chromium Framework.framework"`,
+  then `ARDIACORE_FRAMEWORK="$C/Chromium Framework.framework" scripts/agent/build-app --as <you>` (its cargo and
+  xcodebuild locks stay in the shared root). Without it the app build takes `~/chromium-build`'s framework. Before building, run `series.py check` with the same
+  variables: it compares only the paths the series touches and lists the ones that differ. Check `env.sh` against the
+  tree's `chrome/VERSION` before trusting this line.
+  Linux x64 and Windows x64 engines, and an engine change you can push, build on CI ([engine-ci.md](engine-ci.md): a
+  dispatch of Engine CI on your branch), except a change to what a tree is seeded from, which Engine CI leaves out until
+  the tree is reseeded. Windows arm64 is seeded on CI; until main publishes it there (#5616), it's built on `mini`.
+- ArdiaCore is built outside the repo in that tree (the tree and its patches: `engine/patches`,
   `docs/engine-build.md` › "Rebuilding"; `engine/chromium/apply.sh` and `engine/ardiacore/apply.sh` copy our code in).
   Fresh Mac Chromium builds (full rebuilds and version bumps) run on `mbp1` (MacBook M5 Pro, when plugged in) and are
   synced to `mbp2` and `mini`; incremental builds run on whichever Mac has resources free, prioritizing plugged-in
@@ -64,13 +78,15 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   (`packages/ardiacore/scripts/stage-framework.sh`: copied and signed once per engine build into
   `apps/browser/build-ardiacore/staged`, then cloned into each build's own derived data, `ARDIACORE_STAGE_DIR`), links it
   and embeds it (`embed.sh`), so every agent's next build picks up a new framework.
-- One agent at a time edits or builds `~/chromium-build`: hold the chromium lock for the whole edit → build cycle
-  (`scripts/agent/locked chromium --take <you>`, then each command as `scripts/agent/locked chromium --as <you> --
-  …`, and `--release <you>` at the end; an unreleased take expires after 60 min, so renew it by running commands
+- One agent at a time edits or builds a tree: hold its chromium lock for the whole edit → build cycle
+  (`AC_LOCK_ROOT=$T/lock scripts/agent/locked chromium --take <you>`, then each command as
+  `AC_LOCK_ROOT=$T/lock scripts/agent/locked chromium --as <you> -- …`, and `--release <you>` with the same
+  `AC_LOCK_ROOT` at the end: every agent on a tree uses that tree's lock root, on every command; an unreleased take expires after 60 min, so renew it by running commands
   with `--as`). Builds are incremental only: `scripts/agent/engine-build [--as <you>] [target…]` (default
   `chrome_framework`; `--help`) runs both `apply.sh` and their checks, then autoninja, under the chromium lock; run it
   with `run_in_background`. By hand, after both `apply.sh`:
-  `cd ~/chromium-build/chromium_git/chromium/src && PATH=$HOME/chromium-build/depot_tools:$PATH DEPOT_TOOLS_UPDATE=0 ~/Documents/ardia/scripts/agent/locked chromium [--as <you>] -- autoninja -C out/Release_GN_arm64 chrome_framework`.
+  `T=~/chromium-build-158-88; cd "$T/chromium_git/chromium/src" && PATH=$T/depot_tools:$PATH DEPOT_TOOLS_UPDATE=0 AC_LOCK_ROOT=$T/lock ~/Documents/ardia/scripts/agent/locked chromium [--as <you>] -- autoninja -C out/Release_GN_arm64 chrome_framework`
+  (the tree named on the command, as above).
   `apply.sh` copies the whole working tree, so other agents' uncommitted engine files get compiled too.
   A new framework changes every agent's next build, so say so in your report. To try one privately, build the app with
   `ARDIACORE_FRAMEWORK=<framework> scripts/agent/build-app --as <you>` (it stages into your own derived data).
@@ -205,6 +221,19 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   changes against that same merge base until the record holds exactly those changes and covers the touched crates'
   tests (every crate's when `Cargo.toml`, `Cargo.lock` or `third_party/gpui` changed). Changes that arrive by merging
   or rebasing on origin/main are CI's and need no new run; an edit that was checked but not pushed voids the record. `--touched` tests only those crates.
+  **Opening a stacked PR** (one whose base is another branch, not main), run once in its checkout:
+  `git config branch.<your branch>.ardiaBase <base branch>`. The guard and `gpui-checks.sh` then measure against the
+  merge base with `origin/<base branch>`, so the base's commits (and a merge of its new tip) need no new run, provided
+  that merge base is on origin/main, carries no Rust change of its own, is covered by this checkout's record or a CI
+  run already confirmed in the run caches, or is a commit the guard let through on this Mac before. Each commit the
+  guard lets through (never one the owner's skip passed) is listed in `gpui-checks-verified` in the git common dir, so
+  pushing the base from any worktree here makes it count for every other worktree. Otherwise both fall back to
+  origin/main and say why: the base missing from origin, or its commit with no run recorded here. No GitHub call.
+  Merge main into the base branch first, then the base into the stack: main's changes merged straight into a stacked
+  branch count as its own, since nothing else has checked them on top of the base. A record counts only for a commit
+  that contains the base it was made on, and a verified line only for the same `--inputs` list. These records are
+  local files the guard trusts: they catch a forgotten run, not someone who writes them by hand. The guard and the
+  script ignore git replacement refs and grafts, so what they judge is what the push sends.
   On a Mac it runs through `scripts/agent/run`: a free cargo slot (`scripts/agent/locked cargo --who`), else the Agent
   check workflow on CI, whose passing run (recorded in `gpui-checks-ci`, verified against GitHub) the guard accepts too;
   `GPUI_CHECKS_CI=1` sends it to CI on purpose, for a test that fails only because of this Mac (FSEvents under load).
@@ -218,8 +247,7 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
 - **A push that leaves a generated copy stale is refused.** `GENERATED_COPIES` in `scripts/agent/guard-git` lists each
   checked-in copy CI rebuilds with `--check`: the meadow in `packages/shaders/ios/Meadow` and
   `packages/shaders/windows/meadow/page.ts` (`packages/shaders/scripts/meadow.mjs`), the iPhone app's shared bundles
-  (`apps/phone/scripts/bundle-shared.mjs`) and the Linux host's pinned page operations
-  (`apps/desktop/scripts/page-operations.mjs`). When the pushed commits change an entry's inputs against the merge base
+  (`apps/phone/scripts/bundle-shared.mjs`). When the pushed commits change an entry's inputs against the merge base
   with origin/main, the guard runs its check on the pushed commit (a scratch copy when the working tree differs) and
   refuses with the command that regenerates it. The checks need `node_modules`: `scripts/agent/worktree-setup <dir>`.
   A new generator whose output is checked in gets a row there. `scripts/telemetry/old-app-fields.mjs` stays out (a
@@ -246,9 +274,8 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
     while its installed lockfile matches. Links can't serve it: React Native's and Expo's `pod install` resolve
     packages by real path, so links put the shared tree's paths into `Podfile.lock` and the Xcode project, and pod
     install writes into expo-sqlite, expo-modules-jsi and React Native's headers. In a worktree set up before #4751,
-    run the setup again. Then the phone's checks run from `apps/phone` (`node_modules/.bin/tsrs -p .`, `node --test …`,
-    `node_modules/.bin/jest`) and `apps/phone/scripts/build-sim-app` works (checked on a fresh worktree: 212 s, no
-    tracked file changed).
+    run the setup again. Then the phone's checks run from `apps/phone` (`node_modules/.bin/tsrs -p .`, `node --test …`)
+    and `apps/phone/scripts/build-sim-app` works (checked on a fresh worktree: 212 s, no tracked file changed).
   - In a linked worktree, never `pnpm install`: its `.pnpmfile.cjs` refuses, and the read-only tree stops a bypass.
     `pnpm run` and `pnpm exec` print the refusal and still run, but calling tools directly is quieter:
     `node_modules/.bin/tsrs -p .`, `node --import ./src/test-loader.mjs --test …` in `apps/browser`, or
@@ -385,7 +412,7 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   - Native UI: `screencapture -l <windowID> -o` (find the id with CGWindowList by owner PID; a test window's layer is negative). It captures the
     window's own content even while the owner's windows cover it, which a test window's always may. Wrap every capture in `timeout 20`: with the screen locked they can hang instead of failing.
     For the New Tab intro, launch with `--test shadersKeyWindow` (it only plays in a key window).
-  - The user's screen may be locked: screen captures then fail or deliver no frames. Fall back to
+  - The user's screen may be locked: screen captures then fail or deliver no frames. For the old app, fall back to
     `ac.shell.devSnapshotWindow(windowId, path)` (`false` means it failed; the window's layers at 2x; Metal views
     render blank; text opacity is applied twice, so a label at α reads 1 − (1 − α)², don't match colours on it; the
     traffic lights and other window chrome are missing, so PR and owner-facing media use `screencapture -l` whenever the
@@ -409,6 +436,29 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   Keep files cohesive; new features go in new files where sensible.
 - Dia fidelity: when you build UI, match Dia, and check it with numbers against a Dia capture
   (same crop, same state) before calling it a match (`docs/dia-spec.md`, `docs/dia-feature-parity.md`).
+
+## Driving a hidden GPUI build
+
+The GPUI app (`scripts/build-gpui-macos.sh`) has none of the old app's in-process snapshots or `ac.*` dev hooks.
+Drive and capture a hidden instance of it this way:
+
+- **Keep it drawing.** A covered window stops drawing, so `screencapture -l <windowID> -o` returns its last frame
+  (old chrome over moved pages). Launch with `ARDIA_FRAME_TAP=<scratch dir>` beside `ARDIA_BACKGROUND=1` (the tap is
+  ignored without it) and the window keeps drawing while covered; `screencapture -l` against it then shows the
+  current frame. A locked screen still blocks the capture: say what needs a visual check.
+- **Seed state before launch.** Write the data dir's `session.json` (settings, windows, tabs) before the app starts,
+  as `scripts/agent/config_matrix/live.py`'s `seed` does. A background instance refuses `eval_command` (use the
+  dedicated socket methods: `apply`, `tabs.*`, `peek.*`, `settings.set`, …), and a shortcut sent through the input
+  socket may not reach the browser, so set layout and settings by seeding rather than by keys where you can.
+- **Real input.** Launch with `ARDIA_TEST_INPUT=1` and send `{"method": "input", "params": {"actions": [...]}}` on
+  the control socket: `move`, `click` and `key` (`"key": "cmd-s"`), in window points from the top left. `"native":
+  true` on a click or key makes it an AppKit event sent to the window; nothing moves the real pointer.
+- **Keep the data dir short and under `~`.** The control socket is refused when `<data dir>/ArdiaControl.sock` is
+  over 100 bytes (`MAX_SOCKET_PATH`, `crates/ardia-app/src/ipc.rs`), which leaves about 82 bytes for
+  `ARDIA_DATA_DIR`; the app then starts without a socket, with only a warning in the log. A data folder writable by
+  others, such as one made straight in `/tmp`, is refused too, so use a short private dir under `~`.
+- **Metal Toolchain.** A Mac without it fails every GPUI build with `cannot execute tool 'metal' due to missing Metal
+  Toolchain`. Run `xcodebuild -downloadComponent MetalToolchain` once per Mac.
 
 ## Launch variables
 
