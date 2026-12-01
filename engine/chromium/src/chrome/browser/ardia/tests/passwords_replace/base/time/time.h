@@ -24,6 +24,7 @@ class Time {
     return time;
   }
   bool is_null() const { return value_ == 0; }
+  double InMillisecondsFSinceUnixEpoch() const { return static_cast<double>(value_); }
   bool operator==(const Time&) const = default;
   auto operator<=>(const Time&) const = default;
 

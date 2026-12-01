@@ -433,6 +433,40 @@ void NewerCopyEditedAfterTheReadRemainsNewest() {
   }
 }
 
+void TiedCopiesKeepTheProfileStoreFirst() {
+  for (bool profile_edited : {true, false}) {
+    World world;
+    world.profile_store->Seed({{"https://a.test/", u"me", profile_edited ? u"edited" : u"old"}});
+    world.account_store->Seed({{"https://a.test/", u"me", profile_edited ? u"old" : u"edited"}});
+    const base::Time tied = base::Time::Now();
+    world.profile_store->rows.front().date_password_modified = tied;
+    world.account_store->rows.front().date_password_modified = tied;
+
+    auto reply = Replace(world, "https://a.test", "me", "synced", "old");
+    if (profile_edited) {
+      Failed(reply, "The login changed while it was being saved");
+      assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"edited");
+      assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"old");
+    } else {
+      Ok(reply);
+      assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"synced");
+      assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"edited");
+    }
+  }
+}
+
+void ANewerEmptyPasswordDoesNotBlockAReplacement() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.account_store->Seed({{"https://a.test/", u"me", u""}});
+  world.profile_store->rows.front().date_created = base::Time::Now();
+  world.account_store->rows.front().date_created = base::Time::Now();
+
+  Ok(Replace(world, "https://a.test", "me", "synced", "old"));
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"synced");
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me").empty());
+}
+
 void LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone() {
   World world;
   world.profile_store->Seed({{"https://a.test/", u"me", u"edited"}});
@@ -785,6 +819,8 @@ int main(int argc, char** argv) {
       {"SameLoginInBothStoresChangesInBoth", &SameLoginInBothStoresChangesInBoth},
       {"DivergentPasswordsKeepTheOneThatWasNotSynced", &DivergentPasswordsKeepTheOneThatWasNotSynced},
       {"NewerCopyEditedAfterTheReadRemainsNewest", &NewerCopyEditedAfterTheReadRemainsNewest},
+      {"TiedCopiesKeepTheProfileStoreFirst", &TiedCopiesKeepTheProfileStoreFirst},
+      {"ANewerEmptyPasswordDoesNotBlockAReplacement", &ANewerEmptyPasswordDoesNotBlockAReplacement},
       {"LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone", &LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone},
       {"NewLoginThatIsAlreadyHereIsLeftAlone", &NewLoginThatIsAlreadyHereIsLeftAlone},
       {"NewLoginAlreadyHereWithTheSamePasswordWritesNothing", &NewLoginAlreadyHereWithTheSamePasswordWritesNothing},
