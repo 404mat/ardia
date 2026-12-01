@@ -192,6 +192,7 @@ export function Surfaces() {
   const voiceSeen = useLatch(voice);
   const onboardingSeen = useLatch(onboarding);
   const sheetProgress = useSharedValue(0);
+  const settingsWarm = useWarmAfterLaunch();
   const libraryOpen = useLibrary((s) => s.open);
   const libraryCovers = material && libraryOpen;
   const systemSheet = SYSTEM_SHEETS && (settingsOpen || libraryOpen || sheet === "archive" || sheet === "spaces");
@@ -256,7 +257,7 @@ export function Surfaces() {
         </SheetBackground>
       </DesignProvider>
       <Layer covered={onboarding || voice}>
-        <FullSheet sheet={front} fullScreenSheet="settings" dragEnabled={settings !== "filters"} progress={sheetProgress} onDismiss={front === "settings" ? closeSettings : front === "library" ? closeLibrary : closeArchive}>
+        <FullSheet sheet={front} fullScreenSheet="settings" warm={settingsWarm && !SYSTEM_SHEETS && !material ? "settings" : null} dragEnabled={settings !== "filters"} progress={sheetProgress} onDismiss={front === "settings" ? closeSettings : front === "library" ? closeLibrary : closeArchive}>
           {(shown) => (shown === "settings" ? <SettingsView /> : shown === "library" ? <LibraryView /> : shown === "archive" ? <ArchiveView /> : <SpacesView />)}
         </FullSheet>
       </Layer>
@@ -328,6 +329,15 @@ function useDeckStandby(surface: Surface, pageSettled: boolean, pageId: string |
     }, tabsMotion.deckStandby, tabsMotion.deckStandbyIdle);
   }, [pageSettled, pageId, standby]);
   return surface !== "start" && (standby || surface === "deck");
+}
+
+const SETTINGS_WARM_AFTER_MS = 1500;
+const SETTINGS_WARM_IDLE_MS = 3000;
+
+function useWarmAfterLaunch() {
+  const [warm, setWarm] = useState(false);
+  useEffect(() => whenIdle(() => startTransition(() => setWarm(true)), SETTINGS_WARM_AFTER_MS, SETTINGS_WARM_IDLE_MS), []);
+  return warm;
 }
 
 function LayerInk({ light }: { light: boolean }) {
