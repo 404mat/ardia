@@ -1753,3 +1753,31 @@ test("the verified list counts only lines made for the same Rust inputs, and an 
   assert.match(result.stdout, /touched crates: ardia-state ardia-ui\n/);
   assert.equal(push(layer), "allowed", blockMessage(layer));
 });
+
+test("a CI run started with --crates=list names those crates", () => {
+  const fixture = rustFixture();
+  commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn equals_form() {}\n");
+  const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
+  ciRun(fixture, pushed, { crates: "ardia-ui --crates=ardia-state", steps: "fmt clippy test" });
+  assert.equal(pushWithGh(fixture), "blocked");
+  ciRun(fixture, pushed, { crates: "ardia-state --crates=ardia-ui", steps: "fmt clippy test" });
+  assert.equal(pushWithGh(fixture), "allowed");
+});
+
+test("a graft never makes an unchecked stacked base look like part of origin/main", () => {
+  const fixture = rustFixture();
+  const { tree } = fixture;
+  mainMovesOn(fixture, "before_graft");
+  rustGit(tree, "switch", "-q", "-c", "unchecked-base", "origin/main~1");
+  commitFile(tree, "crates/ardia-state/src/lib.rs", "pub fn never_checked() {}\n");
+  rustGit(tree, "push", "-q", "-u", "origin", "unchecked-base");
+  const unchecked = rustGit(tree, "rev-parse", "HEAD");
+  rustGit(tree, "switch", "-q", "-c", "layer");
+  rustGit(tree, "config", "branch.layer.ardiaBase", "unchecked-base");
+  commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn grafted_layer() {}\n");
+  const main = rustGit(tree, "rev-parse", "origin/main");
+  write(join(commonOf(tree), "info"), "grafts", `${main} ${rustGit(tree, "rev-parse", "origin/main^")} ${unchecked}\n`);
+  const blob = rustGit(tree, "rev-parse", "HEAD:crates/ardia-ui/src/lib.rs");
+  writeFileSync(markerOf(tree), `head ${rustGit(tree, "rev-parse", "HEAD")}\nsteps fmt clippy test\ntested ardia-ui\nbase ${unchecked}\nchange ${blob} crates/ardia-ui/src/lib.rs\n`);
+  assert.equal(push(tree), "blocked");
+});

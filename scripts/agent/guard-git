@@ -2,6 +2,7 @@
 import difflib, fcntl, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 
 os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
+os.environ["GIT_GRAFT_FILE"] = os.devnull
 
 PRE_PUSH = sys.argv[1:2] == ["--pre-push"]
 CHANGE_BASE = sys.argv[1:2] == ["--change-base"]
@@ -673,7 +674,7 @@ def checked_marker(directory):
 
 
 CI_WORKFLOW = ".github/workflows/agent-check.yml"
-CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) [A-Za-z0-9._-]+: (?:\./)?scripts/gpui-checks\.sh((?: (?:[A-Za-z0-9_-]|\\?,)+)*)$")
+CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) [A-Za-z0-9._-]+: (?:\./)?scripts/gpui-checks\.sh((?: (?:[A-Za-z0-9_=-]|\\?,)+)*)$")
 
 
 CI_RUNS_CACHE = "gpui-checks-ci-runs.json"
@@ -823,6 +824,9 @@ def ci_run_scope(words):
         if words[index] == "--crates" and index + 1 < len(words):
             crates = words[index + 1]
             index += 2
+        elif words[index].startswith("--crates="):
+            crates = words[index][len("--crates=") :]
+            index += 1
         elif words[index] == "--touched":
             crates = None
             index += 1
@@ -1050,8 +1054,8 @@ def stacked_base(top, branch, commit, inputs):
     if not base_checked(top, meeting, inputs):
         return None, (
             f"{said} origin/{name} at {meeting[:10]}, where this commit meets it, has no passing gpui-checks run this Mac "
-            f"can confirm (in an agent session here, run `git push origin {shlex.quote(name)}` from a checkout of that "
-            "commit whose gpui-checks run is recorded; the guard records it even when origin already has it)"
+            f"can confirm. In an agent session here, record a run on a checkout of origin/{name}'s tip and push that "
+            f"branch (the guard records it even when origin already has it), then merge origin/{name} into this branch"
         )
     return {"name": name, "tip": tip, "base": meeting}, None
 
@@ -1327,7 +1331,7 @@ def stacking_note(against):
         return ""
     if unstacked:
         return f"It is measured against origin/main because {unstacked}. "
-    setting = f"branch.{branch}.{STACKED_BASE_KEY}" if branch else f"branch.<branch>.{STACKED_BASE_KEY}"
+    setting = shlex.quote(f"branch.{branch}.{STACKED_BASE_KEY}") if branch else f"branch.<branch>.{STACKED_BASE_KEY}"
     return (
         f"On a stacked PR, run `git config {setting} <base branch>` once: commits the base branch already brought, "
         "with its tip's passing run recorded on this Mac, then need no new run. "
