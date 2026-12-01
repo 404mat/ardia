@@ -77,13 +77,17 @@ def plan(packages, paths, full=False):
     if missing := set(names) - routed:
         raise ValueError(f"GPUI test lanes are missing crates: {', '.join(sorted(missing))}")
     portable = [{"lane": lane, "cache": lane, "crates": ",".join(p for p in names if p in members),
-                 "runner": "blacksmith-16vcpu-ubuntu-2404" if lane == "ui" else "blacksmith-8vcpu-ubuntu-2404"}
+                 "runner": "blacksmith-16vcpu-ubuntu-2404" if lane == "ui" else "blacksmith-4vcpu-ubuntu-2404"}
                 for lane, members in PORTABLE.items() if set(names) & set(members)]
-    native = [{"lane": lane, "cache": "app-unit" if lane.startswith("app-race-") else lane, "crates": ",".join(p for p in names if p in members)}
+    native = [{"lane": lane, "cache": "app-unit" if lane.startswith("app-race-") else lane,
+               "crates": ",".join(p for p in names if p in members)}
               for lane, members in NATIVE.items() if set(names) & set(members)]
     if names:
         native.append({"lane": "docs", "cache": "docs", "crates": ",".join(names)})
     native.append({"lane": "attached", "cache": "attached", "crates": "gpui_platform"})
+    for job in native:
+        cores = 12 if job["lane"].startswith("app-") or job["lane"] == "visual" else 6
+        job["runner"] = f"blacksmith-{cores}vcpu-macos-27"
     return {
         "native": {"include": native},
         "portable": {"include": portable},

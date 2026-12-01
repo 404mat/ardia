@@ -111,7 +111,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.native) }}
-    runs-on: blacksmith-12vcpu-macos-27
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     env: &test-env
       CARGO_TERM_COLOR: never
