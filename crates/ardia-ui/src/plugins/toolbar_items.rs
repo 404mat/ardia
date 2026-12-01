@@ -217,6 +217,25 @@ pub fn toolbar_items(
     )
 }
 
+fn toolbar_icon_button(
+    key: &str,
+    glyph: &str,
+    button: f32,
+    role: Option<Hsla>,
+    active: bool,
+    tooltip: String,
+    p: &Palette,
+) -> IconButton {
+    IconButton::new(SharedString::from(key.to_owned()), icon_named(glyph), p)
+        .symbol_name(glyph.to_owned())
+        .square(button, ardia_theme::tokens::radius::toolbar())
+        .glyph(toolbar_item::GLYPH)
+        .color(role.unwrap_or(p.icon))
+        .fills(p.toolbar_hover, p.toolbar_pressed)
+        .toggled(active.then_some(p.toolbar_pressed))
+        .tooltip(tooltip, p)
+}
+
 fn item_button(
     plugins: &Arc<dyn PluginHost>,
     window: &WindowId,
@@ -261,13 +280,7 @@ fn item_button(
             div()
                 .relative()
                 .child(
-                    IconButton::new(SharedString::from(key.clone()), icon_named(&glyph), p)
-                        .square(place.button, ardia_theme::tokens::radius::toolbar())
-                        .glyph(toolbar_item::GLYPH)
-                        .color(role.unwrap_or(p.icon))
-                        .fills(p.toolbar_hover, p.toolbar_pressed)
-                        .toggled(active.then_some(p.toolbar_pressed))
-                        .tooltip(tooltip, p)
+                    toolbar_icon_button(&key, &glyph, place.button, role, active, tooltip, p)
                         .on_click(move |_, _, _| press()),
                 )
                 .when_some(badge, |this, badge| match badge_text(&badge) {
@@ -391,5 +404,17 @@ mod tests {
         let anchors = anchors(&[entry(None), entry(None)], &place);
         assert_eq!(anchors[0].x, 1000.0 - 100.0 - 64.0 + 6.0);
         assert_eq!(anchors[1].x, anchors[0].x + 30.0);
+    }
+
+    #[test]
+    fn toolbar_items_keep_sf_symbol_names_instead_of_collapsing_to_puzzle() {
+        let state = ardia_state::BrowserState::from_session(
+            ardia_state::persistence::session::SessionData::fresh(Default::default()),
+            0,
+        );
+        let p = crate::look::Look::new(&state, "missing", gpui::WindowAppearance::Light).p;
+        let button =
+            toolbar_icon_button("p:send", "paperplane", 28.0, None, false, "Send".into(), &p);
+        assert_eq!(button.drawn_symbol(), Some("paperplane"));
     }
 }

@@ -192,8 +192,12 @@ impl BrowserWindowView {
                 Outcome::Stay
             }
             InputEvent::Tab => {
+                let before = (self.panel.scope.clone(), self.panel.typed.clone());
                 self.panel
                     .tab_key(&state, &self.window_id, false, Self::now(), cx);
+                if self.panel.scope != before.0 || self.panel.typed != before.1 {
+                    self.request_providers(window, cx);
+                }
                 Outcome::Stay
             }
         };
@@ -226,8 +230,12 @@ impl BrowserWindowView {
                 Outcome::Stay
             }
             PanelMsg::Key(PanelKey::Tab) => {
+                let before = (self.panel.scope.clone(), self.panel.typed.clone());
                 self.panel
                     .tab_key(&state, &self.window_id, false, Self::now(), cx);
+                if self.panel.scope != before.0 || self.panel.typed != before.1 {
+                    self.request_providers(window, cx);
+                }
                 Outcome::Stay
             }
             PanelMsg::Key(PanelKey::LeaveScope) => {
