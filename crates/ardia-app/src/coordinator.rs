@@ -2169,7 +2169,7 @@ impl Intent {
         match action {
             Action::Navigate { tab, .. } => Intent::Navigate(tab.clone()),
             Action::SetPinnedUrl { url: Some(_), .. } => Intent::NavigateIfMoved,
-            Action::DuplicateTab { tab } => Intent::Duplicate(tab.clone()),
+            Action::DuplicateTab { tab, .. } => Intent::Duplicate(tab.clone()),
             Action::DeleteProfile { profile } => {
                 Intent::DeleteProfile(coordinator.engine_profile(profile))
             }

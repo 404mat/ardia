@@ -1101,7 +1101,14 @@ impl BrowserWindowView {
             }
             Command::DuplicateTab => {
                 if let Some(tab) = tab {
-                    self.dispatch(Action::DuplicateTab { tab }, window, cx);
+                    self.dispatch(
+                        Action::DuplicateTab {
+                            tab,
+                            background: false,
+                        },
+                        window,
+                        cx,
+                    );
                 }
             }
             Command::BookmarkPage

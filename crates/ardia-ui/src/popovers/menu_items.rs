@@ -1066,6 +1066,7 @@ pub fn tab_menu_full(
             .icon(Icon::Copy)
             .msg(store(Action::DuplicateTab {
                 tab: tab.id.clone(),
+                background: false,
             }))
             .entry(),
     );
@@ -1226,7 +1227,12 @@ pub fn multi_tab_menu(
             with_msgs(
                 MenuItem::new("duplicate", format!("Duplicate {n} Tabs")).icon(Icon::Copy),
                 ids.iter()
-                    .map(|tab| store(Action::DuplicateTab { tab: tab.clone() }))
+                    .map(|tab| {
+                        store(Action::DuplicateTab {
+                            tab: tab.clone(),
+                            background: false,
+                        })
+                    })
                     .collect(),
             ),
         ],

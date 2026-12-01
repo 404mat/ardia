@@ -253,6 +253,7 @@ pub enum Action {
     },
     DuplicateTab {
         tab: TabId,
+        background: bool,
     },
     SelectTabs {
         window: WindowId,

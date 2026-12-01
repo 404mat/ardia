@@ -1114,8 +1114,9 @@ impl AppCoordinator {
         let (Some(listed), Some(engine)) = (state.tab(copy.as_str()), self.engine()) else {
             return;
         };
+        let live = ardia_state::pin_share::live_page_of(&state, source);
         let (Some(source_tab), Some(engine_window), Some(profile)) = (
-            self.engine_tab(source),
+            self.engine_tab(&live),
             self.engine_window(&listed.window_id),
             self.engine_profile(&listed.profile_id),
         ) else {
