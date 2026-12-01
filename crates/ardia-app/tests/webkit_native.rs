@@ -39,6 +39,20 @@ mod macos {
 
     const UPLOAD: &str = r#"<!doctype html><title>upload</title><input id="one" type="file" accept="image/*,.txt"><input id="many" type="file" multiple>
 <script>for (const field of document.querySelectorAll("input")) field.addEventListener("change", () => { document.body.dataset[field.id] = [...field.files].map((f) => f.name).join(","); });</script>"#;
+    const PICKER: &str = include_str!("../assets/content_blocker/element_picker.js");
+
+    fn picker_page() -> String {
+        let nested = |depth: usize, inner: &str| {
+            format!("{}{inner}{}", "<div>".repeat(depth), "</div>".repeat(depth))
+        };
+        format!(
+            "<!doctype html><title>picker</title><body style=\"margin:0\"><main><div id=\"plain\">plain id</div><div class=\"card\">first card</div>{}{}{}{}<p>tail</p></main></body>",
+            nested(14, "<span class=\"leaf-x\">deep leaf</span>"),
+            nested(14, "<span>deep anonymous</span>"),
+            nested(40, "<span>too deep</span>"),
+            nested(40, "<span>too deep</span>"),
+        )
+    }
 
     struct Server {
         port: u16,
@@ -111,6 +125,7 @@ mod macos {
                 b"<title>popper</title><script>window.open(\"/popup\");</script>".to_vec(),
             ),
             "/upload" | "/upload?again" => ("200 OK", "text/html", "", UPLOAD.as_bytes().to_vec()),
+            "/picker" => ("200 OK", "text/html", "", picker_page().into_bytes()),
             "/popup" | "/allowed-popup" => ("200 OK", "text/html", "", b"<title>popup</title>".to_vec()),
             "/cookie-popper" => (
                 "200 OK",
@@ -255,6 +270,60 @@ mod macos {
                 _ => None,
             })
         })
+    }
+
+    fn pick_rule(tab: &TabId, text: &str) -> Option<Value> {
+        let script = format!(
+            r#"const el = [...document.querySelectorAll("main *")].find((n) => n.childElementCount === 0 && n.textContent === {text});
+const box = el.getBoundingClientRect();
+const x = box.left + 4;
+const y = box.top + box.height / 2;
+const picker = window[Symbol.for("ardia.elementPicker")];
+picker.start([x, y]).then((r) => {{
+  const found = r && r.selector ? [...document.querySelectorAll(r.selector)] : [];
+  const allShown = [...document.querySelectorAll("main *")].every((node) => getComputedStyle(node).display !== "none");
+  if (r && r.selector) picker.unhide([r.selector]);
+  post("result", JSON.stringify({{ selector: (r && r.selector) || null, refused: !!(r && r.refused), notUnique: !!(r && r.notUnique), matches: found.length, own: found.includes(el), allShown }}));
+}});
+document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y }}));"#,
+            text = serde_json::to_string(text).ok()?,
+        );
+        evaluated_on(tab, &script).and_then(|json| serde_json::from_str(&json).ok())
+    }
+
+    fn picked_rules_find_only_the_picked_element(run: &mut Run, tab: &TabId) {
+        let installed = evaluated_on(tab, &format!("{PICKER}\npost(\"result\", \"1\")"));
+        if installed.as_deref() != Some("1") {
+            run.check("the element picker installs in the page", false);
+            return;
+        }
+        for text in ["plain id", "first card", "deep leaf", "deep anonymous"] {
+            let picked = pick_rule(tab, text);
+            let only = picked.as_ref().is_some_and(|p| {
+                p["matches"] == 1 && p["own"] == true && p["selector"].is_string()
+            });
+            if !only {
+                eprintln!("picked {text}: {picked:?}");
+            }
+            run.check(
+                &format!("Hide Element's rule for \"{text}\" finds only the picked element"),
+                only,
+            );
+        }
+        let refused = pick_rule(tab, "too deep");
+        let turned_down = refused.as_ref().is_some_and(|p| {
+            p["refused"] == true
+                && p["notUnique"] == true
+                && p["selector"].is_null()
+                && p["allShown"] == true
+        });
+        if !turned_down {
+            eprintln!("picked too deep: {refused:?}");
+        }
+        run.check(
+            "Hide Element turns down a pick no rule can single out, and hides nothing",
+            turned_down,
+        );
     }
 
     fn evaluated_on(tab: &TabId, script: &str) -> Option<String> {
@@ -899,6 +968,13 @@ mod macos {
         page::set_visible(&tab, true);
         page::focus(&tab);
 
+        page::load(&tab, &format!("{base}/picker"));
+        if wait(10, titled(&seen, "picker")) {
+            picked_rules_find_only_the_picked_element(&mut run, &tab);
+        } else {
+            run.check("the picker page loads", false);
+        }
+
         page::load(&tab, &format!("{base}/hsts"));
         run.check(
             "a page with an HSTS header loads",
@@ -1403,6 +1479,82 @@ true"#,
             run.check(
                 "fullscreen_window_of with non-zero fullscreenState never allocates a window and only matches a fullscreen window",
                 active_fs_checked,
+            );
+
+            let esc_seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let esc_tab = TabId::new("esc-native");
+            let esc_handle = page::open(spec(&esc_tab, format!("{base}/"), &esc_seen));
+            let esc_loaded = wait(5, || {
+                any(
+                    &esc_seen,
+                    |e| matches!(e, WebKitEvent::Navigation(n) if !n.loading && n.title == "Native test"),
+                )
+            });
+            let (plain_emitted, shift_ignored, cmd_dot_ignored) = if let Some(handle) = esc_handle {
+                let web = handle.0.cast::<AnyObject>();
+                unsafe {
+                    let esc_chars = objc2_foundation::NSString::from_str("\u{1b}");
+                    let shift_ev: Retained<AnyObject> = msg_send![
+                        class!(NSEvent),
+                        keyEventWithType: objc2_app_kit::NSEventType::KeyDown,
+                        location: NSPoint::new(0.0, 0.0),
+                        modifierFlags: objc2_app_kit::NSEventModifierFlags::Shift,
+                        timestamp: 0.0f64,
+                        windowNumber: 0isize,
+                        context: std::ptr::null::<AnyObject>(),
+                        characters: &*esc_chars,
+                        charactersIgnoringModifiers: &*esc_chars,
+                        isARepeat: false,
+                        keyCode: 53u16
+                    ];
+                    let _: () = msg_send![web, keyDown: &*shift_ev];
+                    let _: () = msg_send![web, cancelOperation: std::ptr::null::<AnyObject>()];
+                    let after_shift = any(&esc_seen, |e| matches!(e, WebKitEvent::UnclaimedEscape));
+
+                    let dot = objc2_foundation::NSString::from_str(".");
+                    let cmd_dot: Retained<AnyObject> = msg_send![
+                        class!(NSEvent),
+                        keyEventWithType: objc2_app_kit::NSEventType::KeyDown,
+                        location: NSPoint::new(0.0, 0.0),
+                        modifierFlags: objc2_app_kit::NSEventModifierFlags::Command,
+                        timestamp: 0.0f64,
+                        windowNumber: 0isize,
+                        context: std::ptr::null::<AnyObject>(),
+                        characters: &*dot,
+                        charactersIgnoringModifiers: &*dot,
+                        isARepeat: false,
+                        keyCode: 47u16
+                    ];
+                    let _: objc2::runtime::Bool = msg_send![web, performKeyEquivalent: &*cmd_dot];
+                    let _: () = msg_send![web, cancelOperation: std::ptr::null::<AnyObject>()];
+                    let after_cmd_dot =
+                        any(&esc_seen, |e| matches!(e, WebKitEvent::UnclaimedEscape));
+
+                    let plain_ev: Retained<AnyObject> = msg_send![
+                        class!(NSEvent),
+                        keyEventWithType: objc2_app_kit::NSEventType::KeyDown,
+                        location: NSPoint::new(0.0, 0.0),
+                        modifierFlags: objc2_app_kit::NSEventModifierFlags::empty(),
+                        timestamp: 0.0f64,
+                        windowNumber: 0isize,
+                        context: std::ptr::null::<AnyObject>(),
+                        characters: &*esc_chars,
+                        charactersIgnoringModifiers: &*esc_chars,
+                        isARepeat: false,
+                        keyCode: 53u16
+                    ];
+                    let _: () = msg_send![web, keyDown: &*plain_ev];
+                    let _: () = msg_send![web, cancelOperation: std::ptr::null::<AnyObject>()];
+                    let after_plain = any(&esc_seen, |e| matches!(e, WebKitEvent::UnclaimedEscape));
+                    (after_plain, !after_shift, !after_cmd_dot)
+                }
+            } else {
+                (false, false, false)
+            };
+            page::close(&esc_tab);
+            run.check(
+                "ArdiaWKWebView emits UnclaimedEscape only for unmodified Escape, not Shift+Escape or Cmd+.",
+                esc_loaded && plain_emitted && shift_ignored && cmd_dot_ignored,
             );
         }
 

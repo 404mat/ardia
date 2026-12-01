@@ -843,13 +843,23 @@ impl AppCoordinator {
                         }
                     }
                     (_, tab) => {
-                        let profile = tab.and_then(|id| {
+                        let profile = tab.as_ref().and_then(|id| {
                             self.store
                                 .snapshot()
                                 .tab(id.as_str())
                                 .map(|t| t.profile_id.clone())
                         });
-                        self.open_app_url(&url, profile);
+                        if !self.open_app_url(&url, profile)
+                            && matches!(
+                                ardia_state::omnibox::url::app_url_route(&url),
+                                Some(ardia_state::omnibox::url::AppRoute::Engine(_))
+                            )
+                            && let Some(tab) = tab
+                            && let Err(problem) =
+                                self.dispatch_action(Action::Navigate { tab, input: url })
+                        {
+                            log::debug!("an engine app page didn't open: {problem}");
+                        }
                     }
                 }
             }
@@ -1839,7 +1849,8 @@ impl AppCoordinator {
                 && let Some(engine) = self.engine()
             {
                 crate::control_events::skip_commit_of(&routed, &original);
-                let _ = engine.load_url(tab, target, false);
+                let target = ardia_state::omnibox::url::to_engine_url(target);
+                let _ = engine.load_url(tab, &target, false);
             }
             return;
         }
@@ -1852,7 +1863,8 @@ impl AppCoordinator {
         if let Some(target) = &rewrite
             && let Some(engine) = self.engine()
         {
-            let _ = engine.load_url(tab, target, false);
+            let target = ardia_state::omnibox::url::to_engine_url(target);
+            let _ = engine.load_url(tab, &target, false);
         }
         if rewrite.is_some() {
             crate::control_events::skip_commit_of(&created, &original);
@@ -2443,12 +2455,12 @@ impl AppCoordinator {
         });
     }
 
-    fn open_app_url(&self, url: &str, profile: Option<ardia_state::ProfileId>) {
+    fn open_app_url(&self, url: &str, profile: Option<ardia_state::ProfileId>) -> bool {
         if let Some(destination) =
             ardia_ui::settings::SettingsDestination::from_app_url(url, profile)
         {
             self.effect(ShellEffect::OpenSettings(destination));
-            return;
+            return true;
         }
         let page = url
             .strip_prefix("ardia://")
@@ -2460,9 +2472,10 @@ impl AppCoordinator {
             "settings" => ardia_ui::UtilityWindowKind::Settings,
             "import" => ardia_ui::UtilityWindowKind::Import,
             "onboarding" | "welcome" => ardia_ui::UtilityWindowKind::Onboarding,
-            _ => return,
+            _ => return false,
         };
         self.effect(ShellEffect::OpenUtility(kind));
+        true
     }
 
     pub(crate) fn resync(&self) {

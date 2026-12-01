@@ -801,6 +801,9 @@ impl AppCoordinator {
                 });
             }
             WebKitEvent::Menu(command) => self.on_webkit_menu(&listed, command),
+            WebKitEvent::UnclaimedEscape => {
+                self.handle_unclaimed_escape_in_window(listed.window_id.clone());
+            }
             WebKitEvent::ProtectedMedia { .. } | WebKitEvent::Unsaved(_) => {}
         }
     }

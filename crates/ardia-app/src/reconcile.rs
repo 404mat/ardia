@@ -1,9 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ardia_engine::{
-    Adoption, BrowserEngine, EngineError, EngineEvent, EngineProfileId, EngineTabId,
-    EngineWindowId, OpenTab, Rect, Reply,
+    Adoption, BrowserEngine, EngineBackend, EngineError, EngineEvent, EngineProfileId, EngineTabId,
+    EngineWindowId, OpenTab, Rect, Reply, Rgba, TabCommand,
 };
 use ardia_state::actions::{Action, PageUpdate};
 use ardia_state::model::PageKind;
@@ -24,6 +24,33 @@ pub(crate) enum ExpectedProfile {
         original_engine: EngineProfileId,
         expected_folder: String,
     },
+}
+
+fn contents_background(state: &BrowserState, window: &WindowId, system_dark: bool) -> Rgba {
+    let treatment = state.theme(window.as_str(), system_dark, false).treatment();
+    let base = if treatment.dark {
+        ardia_theme::RgbaColor::rgb8(36, 36, 36)
+    } else {
+        ardia_theme::RgbaColor::WHITE
+    };
+    let color = treatment
+        .content_fill
+        .over(treatment.composite(0.5, 0.5, base));
+    Rgba {
+        r: f64::from(color.r),
+        g: f64::from(color.g),
+        b: f64::from(color.b),
+        a: 1.0,
+    }
+}
+
+fn apply_contents_background(engine: &dyn BrowserEngine, tab: EngineTabId, color: Rgba) -> bool {
+    engine
+        .tab_command(
+            tab,
+            TabCommand::SetContentsBackgroundColor { color: Some(color) },
+        )
+        .is_ok()
 }
 
 fn frame_rect(window: &BrowserWindow, fallback: Rect) -> Rect {
@@ -969,7 +996,7 @@ impl AppCoordinator {
         let url = if internal.is_some() || plugin_page.is_some() {
             String::new()
         } else {
-            url
+            ardia_state::omnibox::url::to_engine_url(&url)
         };
         match engine.open_tab(
             engine_window,
@@ -1073,10 +1100,11 @@ impl AppCoordinator {
         }
         let engine_tab = match restored {
             Some(engine_tab) => {
-                if let Some(url) = navigation.as_deref()
-                    && let Err(problem) = engine.load_url(engine_tab, url, true)
-                {
-                    log::warn!("{tab} couldn't load {url} after it was restored: {problem}");
+                if let Some(url) = navigation.as_deref() {
+                    let target = ardia_state::omnibox::url::to_engine_url(url);
+                    if let Err(problem) = engine.load_url(engine_tab, &target, true) {
+                        log::warn!("{tab} couldn't load {url} after it was restored: {problem}");
+                    }
                 }
                 Some(engine_tab)
             }
@@ -1085,7 +1113,9 @@ impl AppCoordinator {
                     engine_window,
                     OpenTab {
                         url: match (&internal, &plugin_page) {
-                            (None, None) => navigation.unwrap_or_else(|| listed.url.clone()),
+                            (None, None) => ardia_state::omnibox::url::to_engine_url(
+                                &navigation.unwrap_or_else(|| listed.url.clone()),
+                            ),
                             _ => String::new(),
                         },
                         profile,
@@ -1203,6 +1233,7 @@ impl AppCoordinator {
         window: &WindowId,
         known_profile: Option<EngineProfileId>,
     ) {
+        let state = self.store().snapshot();
         let profile = known_profile
             .or_else(|| {
                 self.engine()
@@ -1210,12 +1241,8 @@ impl AppCoordinator {
                     .and_then(|info| info.profile)
             })
             .or_else(|| {
-                let listed_profile = self
-                    .store()
-                    .snapshot()
-                    .tab(tab.as_str())
-                    .map(|listed| listed.profile_id.clone())?;
-                self.bridge.lock().profiles.engine_of(&listed_profile)
+                let listed_profile = &state.tab(tab.as_str())?.profile_id;
+                self.bridge.lock().profiles.engine_of(listed_profile)
             });
         let replaced = {
             let mut bridge = self.bridge.lock();
@@ -1234,10 +1261,17 @@ impl AppCoordinator {
             self.end_upload_arms_for_unbound_tab(tab);
         }
         if let Some(engine) = self.engine() {
-            let _ = engine.tab_command(
-                engine_tab,
-                ardia_engine::TabCommand::DeliverHeldPageMessages,
-            );
+            if self.backend() == EngineBackend::Mac {
+                let color = contents_background(&state, window, self.system_dark());
+                let applied = apply_contents_background(engine.as_ref(), engine_tab, color);
+                if let Some(settings) = self.bridge.lock().applied.get_mut(tab) {
+                    settings.contents_background = applied.then_some(color);
+                }
+                if applied {
+                    ardia_telemetry::counts::count("tab_loading_backdrops_applied");
+                }
+            }
+            let _ = engine.tab_command(engine_tab, TabCommand::DeliverHeldPageMessages);
         }
         self.note_tab_had_page(tab);
         self.dispatch_quietly(Action::UpdatePage {
@@ -1345,11 +1379,23 @@ impl AppCoordinator {
             .flatten()
             .cloned()
             .collect();
+        let system_dark = self.system_dark();
+        let mut backgrounds = HashMap::new();
         for (tab, engine_tab, applied) in mapped {
             let Some(listed) = state.tab(tab.as_str()) else {
                 continue;
             };
             let mut next = applied;
+            if self.backend() == EngineBackend::Mac {
+                let color = *backgrounds
+                    .entry(&listed.window_id)
+                    .or_insert_with(|| contents_background(state, &listed.window_id, system_dark));
+                if applied.contents_background != Some(color)
+                    && apply_contents_background(engine.as_ref(), engine_tab, color)
+                {
+                    next.contents_background = Some(color);
+                }
+            }
             let silenced = ardia_state::mute::silenced(state, listed);
             if silenced != applied.muted && engine.set_muted(engine_tab, silenced).is_ok() {
                 next.muted = silenced;
@@ -1462,6 +1508,12 @@ mod little_frame_tests {
     }
 
     fn coordinator_with_mock() -> (Arc<AppCoordinator>, Arc<ardia_engine::MockBrowserEngine>) {
+        coordinator_with_backend(EngineBackend::Mock)
+    }
+
+    fn coordinator_with_backend(
+        backend: EngineBackend,
+    ) -> (Arc<AppCoordinator>, Arc<ardia_engine::MockBrowserEngine>) {
         let store = Arc::new(ardia_state::BrowserStore::in_memory(
             BrowserState::from_session(
                 ardia_state::persistence::session::SessionData::fresh(Default::default()),
@@ -1469,7 +1521,7 @@ mod little_frame_tests {
             ),
             ardia_state::ids::IdGen::with_launch("reconcile"),
         ));
-        let engine = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let engine = Arc::new(ardia_engine::MockBrowserEngine::started().reporting(backend));
         let app = AppCoordinator::new(
             store,
             engine.clone(),
@@ -1486,6 +1538,62 @@ mod little_frame_tests {
             }
         }
         (app, engine)
+    }
+
+    #[test]
+    fn an_existing_chromium_tab_refreshes_its_loading_color_after_appearance_changes() {
+        use ardia_engine::mock::MockCall;
+        use ardia_state::settings::SettingsPatch;
+
+        let (app, engine) = coordinator_with_backend(EngineBackend::Mac);
+        let window = app.store().snapshot().window_order[0].clone();
+        let set_appearance = |appearance| {
+            app.dispatch_action(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("appearance", appearance),
+                from_sync: false,
+            })
+            .unwrap();
+            app.pump();
+        };
+        set_appearance("light");
+        let tab = app
+            .dispatch_action(Action::NewTab {
+                window,
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://page.example/".into()),
+                    ..Default::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        app.pump();
+        let bound = app
+            .engine_tab(&tab)
+            .expect("tab is bound before the switch");
+        let colors = || {
+            engine
+                .calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    MockCall::Tab(id, TabCommand::SetContentsBackgroundColor { color })
+                        if id == bound =>
+                    {
+                        color
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let light = colors();
+        assert_eq!(light.len(), 1);
+        set_appearance("dark");
+        let dark = colors();
+        assert_eq!(dark.len(), 2);
+        assert_eq!(app.engine_tab(&tab), Some(bound));
+        assert!(dark[1].r < light[0].r);
+        app.reconcile();
+        assert_eq!(colors(), dark);
     }
 
     #[test]
