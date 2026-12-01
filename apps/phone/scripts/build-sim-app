@@ -88,10 +88,15 @@ hashBefore="$(nativeHash)"
 stateBefore="$(nativeState)"
 cachedApp="$cache/Ardia.app"
 cachedHermesc="$cache/hermesc"
+cachedHermescHash="$cache/hermesc.hash"
 podsHermesc="$root/apps/phone/ios/Pods/hermes-engine/destroot/bin/hermesc"
 cacheHermesc() {
   cp "$podsHermesc" "$cachedHermesc.partial"
   mv "$cachedHermesc.partial" "$cachedHermesc"
+  echo "$hashBefore" > "$cachedHermescHash"
+}
+cachedHermescCurrent() {
+  [ -x "$cachedHermesc" ] && [ "$(cat "$cachedHermescHash" 2>/dev/null)" = "$hashBefore" ]
 }
 native=reused
 if [ ! -d "$cachedApp" ] || [ "$(cat "$cache/native.hash" 2>/dev/null)" != "$hashBefore" ]; then
@@ -115,17 +120,17 @@ if [ ! -d "$cachedApp" ] || [ "$(cat "$cache/native.hash" 2>/dev/null)" != "$has
     cp "$work/xcodebuild.log" "$out/$name.xcodebuild.log"
     exit 1
   }
-  rm -rf "$cachedApp" "$cache/native.hash" "$cachedHermesc"
+  rm -rf "$cachedApp" "$cache/native.hash" "$cachedHermesc" "$cachedHermescHash"
   cp -R "$cache/dd/Build/Products/Release-iphonesimulator/Ardia.app" "$cachedApp"
   rm -f "$cachedApp/main.jsbundle"
   cacheHermesc
   echo "$hashBefore" > "$cache/native.hash"
 else
   echo "native inputs $hashBefore match the cached build: reusing it"
-  if [ ! -x "$cachedHermesc" ] && [ -x "$podsHermesc" ] && cmp -s "$root/apps/phone/ios/Podfile.lock" "$root/apps/phone/ios/Pods/Manifest.lock"; then
+  if ! cachedHermescCurrent && [ -x "$podsHermesc" ] && cmp -s "$root/apps/phone/ios/Podfile.lock" "$root/apps/phone/ios/Pods/Manifest.lock"; then
     cacheHermesc
   fi
-  [ -x "$cachedHermesc" ] || { echo "no hermesc at $cachedHermesc, and no Pods matching Podfile.lock to take it from: run pod install for apps/phone/ios" >&2; exit 1; }
+  cachedHermescCurrent || { echo "no hermesc at $cachedHermesc for native inputs $hashBefore, and no Pods matching Podfile.lock to take it from: run pod install for apps/phone/ios" >&2; exit 1; }
 fi
 built="$out/$name.building.app"
 rm -rf "$built"

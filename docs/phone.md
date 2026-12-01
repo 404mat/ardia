@@ -4711,7 +4711,9 @@ Watch your own frames before you hand a change on. The loop, for any agent:
    - When those didn't change, only the bundle is rebuilt into a copy of the cached app, which is then re-signed ad
      hoc: about 25 seconds, against about 2 to 2.5 minutes for a full native build (504a9db41).
    - The Pods' `hermesc` is cached beside the app, so a fresh worktree with no `Pods` reuses the cached build too
-     (#5757). A cache made before that gets its copy on the next run from a worktree whose `Pods` match `Podfile.lock`.
+     (#5757). It is stamped with the native hash it was copied for. A cache whose stamp is missing or older (made, or
+     rebuilt, by an earlier `build-sim-app`) gets its copy on the next run from a worktree whose `Pods` match
+     `Podfile.lock`.
    - When `packages/phone/ios` gained or lost a Swift file since the last `pod install`, it runs `pod install` under
      the pod lock first (`apps/phone/scripts/pod-sources-current`): the Pods project lists the pod's files by name, and
      a deleted file failed the build with "Build input file cannot be found" (#4751).
