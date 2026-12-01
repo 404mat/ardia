@@ -258,16 +258,23 @@ mod macos {
         }
     }
 
+    fn shown(window: *mut AnyObject) -> *mut AnyObject {
+        unsafe {
+            let _: () = msg_send![window, orderFront: std::ptr::null::<AnyObject>()];
+        }
+        window
+    }
+
     fn window_manager_roles(run: &mut Run) {
         use ardia_app::window_roles::{
             STANDARD_SUBROLE, WindowRole, browser_role, float_for_window_managers, subrole_of,
             utility_role,
         };
         use ardia_ui::UtilityWindowKind;
-        let main = window(0.0, 0.0, 700.0, 500.0, TITLED);
-        let settings = window(0.0, 0.0, 820.0, 640.0, UTILITY);
+        let main = shown(window(0.0, 0.0, 700.0, 500.0, TITLED));
+        let settings = shown(window(0.0, 0.0, 820.0, 640.0, TITLED));
         run.check(
-            "a plain window starts as AXStandardWindow",
+            "a shown Settings window starts as AXStandardWindow, the subrole tiling window managers tile",
             subrole_of(handle(settings)).as_deref() == Some(STANDARD_SUBROLE),
         );
         float_for_window_managers(handle(settings), utility_role(UtilityWindowKind::Settings));
@@ -280,8 +287,8 @@ mod macos {
             subrole_of(handle(main)).as_deref() == Some(STANDARD_SUBROLE),
         );
         let answering = standard_only_class();
-        let little = window_of(answering);
-        let other = window_of(answering);
+        let little = shown(window_of(answering));
+        let other = shown(window_of(answering));
         float_for_window_managers(
             handle(little),
             browser_role(WindowKind::LittleArdia).unwrap_or(WindowRole::Floating),
