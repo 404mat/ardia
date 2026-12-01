@@ -121,6 +121,11 @@ androidComponents {
 
 android {
   namespace "com.ardia.browser"
+  sourceSets {
+    main {
+      resources.srcDir "${repository}/packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/Scriptlets"
+    }
+  }
   defaultConfig {
     versionCode 1
     versionName "0.0.0"
@@ -213,4 +218,5 @@ dependencies {
   androidTestImplementation "androidx.test:runner:1.7.0"
   androidTestImplementation "androidx.test:core:1.7.0"
   androidTestImplementation "androidx.test.ext:junit:1.3.0"
+  androidTestImplementation "androidx.credentials:credentials:1.6.0"
 }

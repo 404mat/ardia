@@ -19,7 +19,8 @@
 #                                                                   under the tree (the ciopfs toolchain), so neither
 #                                                                   the seal nor the sticky disk's commit sees them
 #
-# Platforms: linux-x64 and win-x64 (Linux runners, sticky disk), mac-arm64 (macOS runner, Actions cache).
+# Platforms: linux-x64 and win-x64 (Linux runners, sticky disk), mac-arm64 and win-arm64 (macOS runners, Actions
+# artifacts; a Mac host builds V8's arm64 snapshot natively, which an x64 host can't).
 # gn gen runs every build (about a minute): unchanged inputs leave every command line, so nothing rebuilds, and changed
 # graph inputs are picked up even when args.gn's bytes stay the same.
 set -euo pipefail
@@ -54,6 +55,8 @@ case "$platform" in
     export AC_TARGET_OS=linux AC_TARGET_CPU=x64 ;;
   win-x64) os=win base=$root/series-base key_platform=win out=out/Release_GN_win_x64
     export WIN_CPU=x64 ;;
+  win-arm64) os=win base=$root/series-base key_platform=win out=out/Release_GN_win_arm64
+    export WIN_CPU=arm64 ;;
   mac-arm64) os=mac base=$root/series-base key_platform=macos out=out/Release_GN_arm64
     export AC_TARGET_OS=mac AC_TARGET_CPU=arm64 ;;
   *) echo "tree.sh: unknown platform $platform" >&2; exit 64 ;;
@@ -117,28 +120,14 @@ bounded() {
 }
 
 metal_toolchain() {
-  xcrun metal --version >/dev/null 2>&1 && return 0
-  local attempt
-  for attempt in 1 2 3 4; do
-    xcodebuild -downloadComponent MetalToolchain >&2 && break
-    [ "$attempt" != 4 ] || { echo "tree.sh: Apple's catalog didn't serve the Metal toolchain after 4 tries" >&2; exit 1; }
-    sleep $((attempt * 20))
-  done
-  for attempt in 1 2 3 4 5 6; do
-    xcodebuild -showComponent MetalToolchain >&2 || true
-    xcrun metal --version >/dev/null 2>&1 && return 0
-    sleep 5
-  done
-  xcrun metal --version >&2 && return 0
-  echo "tree.sh: the Metal toolchain didn't mount for Xcode $(xcodebuild -version | awk '/Build version/ { print $3 }')" >&2
-  exit 1
+  "$repo/scripts/ci/metal-toolchain.sh" || exit 1
 }
 [ "$platform" != mac-arm64 ] || case "$cmd" in seed | build | package) metal_toolchain ;; esac
 
 win_packages() {
   local package missing=0
   for package in msitools librsvg2-bin python3-pil fuse3 libfuse2t64; do
-    dpkg-query -W -f '${Status}\n' "$package" 2>/dev/null | grep -qx 'install ok installed' || missing=1
+    dpkg-query -W -f '${Status}\n' "$package" 2>/dev/null | grep -x 'install ok installed' >/dev/null || missing=1
   done
   [ "$missing" = 1 ] || return 0
   sudo apt-get update -qq

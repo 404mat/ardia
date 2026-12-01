@@ -152,7 +152,7 @@ fn settle_wake(
             window
                 .spawn(cx, async move |cx| {
                     cx.background_executor()
-                        .timer(until.saturating_duration_since(Instant::now()))
+                        .timer(until.saturating_duration_since(crate::sidebar::motion_clock::now()))
                         .await;
                     let _ = cx.update(|window, cx| {
                         if row
@@ -178,6 +178,45 @@ fn page_key(c: &Chrome) -> String {
     format!("{}:{profile}", c.window.id)
 }
 
+pub fn active_on_page(c: &Chrome, slot_key: &str, active: Option<&TabId>) -> bool {
+    let now = crate::sidebar::motion_clock::now();
+    let (shown, leaving, quiet) = PILLS.with(|cell| {
+        let pills = cell.borrow();
+        let Some(state) = pills.get(slot_key) else {
+            return (false, false, false);
+        };
+        let leaving = state.leaving.as_ref().is_some_and(|(_, _, at)| {
+            crate::sidebar::motion_clock::since(*at) < Duration::from_millis(EXIT_MS)
+        });
+        let selected_changed = state.selected.is_some() && state.selected.as_ref() != active;
+        let quiet = selected_changed || state.quiet_until.is_some_and(|until| now < until);
+        (state.shown.is_some(), leaving, quiet)
+    });
+    if shown || leaving {
+        return true;
+    }
+    if quiet {
+        return false;
+    }
+    let Some(active) = active else {
+        return false;
+    };
+    let handle = scroll_edge::handle(slot_key);
+    let view = handle.bounds();
+    let scale = crate::scale::current();
+    let row = listed_row(c.state, c.window.id.as_str(), active);
+    let Some(top) = list_motion::row_top(c.window.id.as_str(), &row) else {
+        return false;
+    };
+    row_away(
+        top,
+        sidebar::row_height() * scale,
+        f32::from(view.origin.y),
+        f32::from(view.bottom()),
+    )
+    .is_some()
+}
+
 pub fn selected_row_pill(c: &Chrome) -> Option<AnyElement> {
     let window_key = c.window.id.as_str().to_owned();
     let pill_key = page_key(c);
@@ -185,7 +224,7 @@ pub fn selected_row_pill(c: &Chrome) -> Option<AnyElement> {
     let view = handle.bounds();
     let scale = crate::scale::current();
     let active = c.active.map(|t| t.id.clone());
-    let now = Instant::now();
+    let now = crate::sidebar::motion_clock::now();
     let listed = active
         .as_ref()
         .map(|tab| listed_row(c.state, &window_key, tab));
@@ -225,11 +264,9 @@ pub fn selected_row_pill(c: &Chrome) -> Option<AnyElement> {
             }
             (None, None) => {}
         }
-        if state
-            .leaving
-            .as_ref()
-            .is_some_and(|(_, _, at)| at.elapsed() >= Duration::from_millis(EXIT_MS))
-        {
+        if state.leaving.as_ref().is_some_and(|(_, _, at)| {
+            crate::sidebar::motion_clock::since(*at) >= Duration::from_millis(EXIT_MS)
+        }) {
             state.leaving = None;
         }
         (state.shown.clone(), state.leaving.clone())
@@ -249,8 +286,16 @@ pub fn selected_row_pill(c: &Chrome) -> Option<AnyElement> {
             return quiet_wake;
         }
     };
+    let still = crate::sidebar::motion_clock::still();
+    if still && !entering {
+        return quiet_wake;
+    }
     let tab = c.state.tab(tab.as_str())?.clone();
-    let elapsed = since.elapsed().as_secs_f32() * 1000.0;
+    let elapsed = if still {
+        f32::INFINITY
+    } else {
+        crate::sidebar::motion_clock::since(since).as_secs_f32() * 1000.0
+    };
     let (opacity, travel, scale_now, running) = if entering {
         let t = elapsed / ENTER_MS as f32;
         let (o, rest) = enter_progress(t);

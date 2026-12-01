@@ -1,5 +1,4 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -92,6 +91,22 @@ impl ChromeProps {
             toast_focus: self.toast_focus.as_ref(),
         }
     }
+
+    pub fn with_window<R>(
+        &self,
+        window: &mut Window,
+        f: impl FnOnce(&Chrome<'_>, &mut Window) -> R,
+    ) -> R {
+        let mut ui = self.ui.clone();
+        ui.scale_bits = window.scale_factor().to_bits();
+        ui.snapshot_epoch = window.scene_snapshot_epoch();
+        ui.a11y_active = window.is_a11y_active();
+        let chrome = Chrome {
+            ui: &ui,
+            ..self.chrome()
+        };
+        f(&chrome, window)
+    }
 }
 
 pub trait PaneSpec: PartialEq + Clone + 'static {}
@@ -136,7 +151,9 @@ impl<S: PaneSpec> Render for Pane<S> {
         let body = drawing_in(pane, || {
             self.props.as_ref().map(|(props, spec)| {
                 crate::window::parts::building_in(pane, props, stamp, || {
-                    (self.draw)(&props.chrome(), spec, window, cx)
+                    props.with_window(window, |chrome, window| {
+                        (self.draw)(chrome, spec, window, cx)
+                    })
                 })
             })
         });
@@ -331,45 +348,6 @@ impl Redraw {
             }
             (None, None) => window.refresh(),
         }
-    }
-}
-
-thread_local! {
-    static HEARTBEATS: RefCell<HashMap<gpui::WindowId, EntityId>> = RefCell::new(HashMap::new());
-}
-
-pub struct Heartbeat {
-    view: Entity<gpui::EmptyView>,
-    window: gpui::WindowId,
-}
-
-impl Heartbeat {
-    pub fn new<V: 'static>(window: &Window, cx: &mut Context<V>) -> Self {
-        let view = cx.new(|_| gpui::EmptyView);
-        let window = window.window_handle().window_id();
-        HEARTBEATS.with(|beats| beats.borrow_mut().insert(window, view.entity_id()));
-        Heartbeat { view, window }
-    }
-
-    pub fn element(&self) -> Entity<gpui::EmptyView> {
-        self.view.clone()
-    }
-
-    pub fn forget(&self) {
-        HEARTBEATS.with(|beats| {
-            let mut beats = beats.borrow_mut();
-            if beats.get(&self.window) == Some(&self.view.entity_id()) {
-                beats.remove(&self.window);
-            }
-        });
-    }
-}
-
-pub fn keep_alive(window: &mut Window, cx: &mut App) {
-    let id = window.window_handle().window_id();
-    match HEARTBEATS.with(|beats| beats.borrow().get(&id).copied()) {
-        Some(view) => cx.notify(view),
-        None => window.refresh(),
     }
 }
 

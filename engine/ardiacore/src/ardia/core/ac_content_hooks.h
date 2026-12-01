@@ -150,8 +150,10 @@ class ArdiaDevToolsTokenClient {
 
 extern std::unique_ptr<ArdiaDevToolsTokenClient> (*g_ardia_devtools_token_client)(
     const content::DevToolsSocketFactory* factory,
+    std::string_view token,
     content::DevToolsAgentHostClient* client,
-    content::DevToolsAgentHost* host);
+    content::DevToolsAgentHost* host,
+    base::RepeatingClosure close);
 
 extern bool (*g_ardia_devtools_may_attach)(
     content::DevToolsAgentHostClient* root_client,

@@ -60,6 +60,13 @@ pub trait UiHost: Send + Sync + 'static {
     fn show_cast(&self, tab_id: TabId);
     fn share_tab(&self, tab_id: TabId);
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView>;
+    fn devtools_layout(
+        &self,
+        _tab_id: TabId,
+        _size: [f32; 2],
+    ) -> Option<ardia_engine::DevToolsLayout> {
+        None
+    }
     fn icon_theme_for(&self, tab_id: TabId) -> Option<IconTheme>;
     fn download_command(&self, download_id: String, command: DownloadCommand);
     fn reveal_path(&self, path: String);
@@ -80,6 +87,16 @@ pub trait UiHost: Send + Sync + 'static {
         username: Option<String>,
         password: Option<String>,
     );
+    fn resolve_shown_password_prompt(
+        &self,
+        tab_id: TabId,
+        _generation: u64,
+        action: String,
+        username: Option<String>,
+        password: Option<String>,
+    ) {
+        self.resolve_password_prompt(tab_id, action, username, password);
+    }
     fn resolve_autofill_prompt(&self, tab_id: TabId, prompt_id: i64, action: String);
     fn execute_extension_action(&self, tab_id: TabId, extension_id: String);
     fn open_little_ardia_in_main(&self, window_id: WindowId);
@@ -252,6 +269,10 @@ pub trait UiHost: Send + Sync + 'static {
     fn share_instead(&self, _capturer: TabId, _tab_id: TabId) {}
 
     fn dismiss_share_bar(&self, _capturer: TabId, _tab_id: TabId) {}
+
+    fn pip_window_is_key(&self) -> bool {
+        false
+    }
 
     fn toggle_media_pip(&self, tab_id: TabId) {
         self.enter_pip(tab_id);
@@ -426,6 +447,11 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = (tab_id, cover, fade);
     }
 
+    fn page_frame(&self, tab_id: &TabId) -> Option<ardia_engine::PageFrame> {
+        let _ = tab_id;
+        None
+    }
+
     fn page_draw_state(
         &self,
         tab_id: TabId,
@@ -571,6 +597,10 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn open_path(&self, path: String) {
         let _ = path;
+    }
+
+    fn open_download(&self, path: String) {
+        self.open_path(path);
     }
 
     fn move_to_trash(
@@ -731,6 +761,20 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn frozen_picture(&self, _window_id: &WindowId) -> Option<Arc<Image>> {
         None
+    }
+
+    fn tab_picture(&self, _tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
+        None
+    }
+
+    fn remember_tab_picture(&self, _tab_id: &TabId) {}
+
+    fn switcher_keys_held(&self) -> bool {
+        true
+    }
+
+    fn video_tour(&self) -> bool {
+        false
     }
 
     fn page_overlay(&self, tab_id: &TabId) -> crate::window::page_overlays::PageOverlay {
