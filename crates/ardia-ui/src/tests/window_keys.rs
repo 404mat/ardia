@@ -914,3 +914,60 @@ fn a_find_aimed_at_a_background_tab_opens_there_and_leaves_the_front_tab_alone(
         "the field still shows the front tab's find"
     );
 }
+
+#[gpui::test]
+fn a_blank_little_ardia_opens_with_its_search_bar_focused_and_escape_closes_it(
+    cx: &mut TestAppContext,
+) {
+    cx.update(crate::bind_global_keybindings);
+    let host = MockUiHost::fresh();
+    let id = host
+        .open_window(WindowKind::LittleArdia, None)
+        .expect("a blank little window");
+    let shared: Arc<dyn UiHost> = host.clone();
+    let handle = cx
+        .update(|cx| {
+            open_little_ardia_window(
+                shared,
+                OpenWindowTarget {
+                    window_id: id.clone(),
+                    ..OpenWindowTarget::default()
+                },
+                cx,
+            )
+        })
+        .expect("little ardia opens")
+        .downcast::<LittleArdiaWindowView>()
+        .expect("a little ardia window");
+    handle
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("open");
+    cx.run_until_parked();
+    let (panel_open, input_focused) = handle
+        .update(cx, |view, window, cx| {
+            (
+                view.panel().is_open(),
+                view.panel().input.focus_handle(cx).is_focused(window),
+            )
+        })
+        .expect("open");
+    assert!(panel_open, "blank Little Ardia opens its search bar");
+    assert!(
+        input_focused,
+        "blank Little Ardia focuses its search bar on open"
+    );
+    cx.simulate_keystrokes(handle.into(), "hello");
+    cx.run_until_parked();
+    let typed = handle
+        .update(cx, |view, _, cx| {
+            view.panel().input.read(cx).text().to_owned()
+        })
+        .expect("open");
+    assert_eq!(typed, "hello");
+    cx.simulate_keystrokes(handle.into(), "escape");
+    cx.run_until_parked();
+    assert!(
+        host.store().snapshot().window(id.as_str()).is_none(),
+        "Escape closes a blank Little Ardia window"
+    );
+}
