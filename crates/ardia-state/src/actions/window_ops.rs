@@ -569,6 +569,8 @@ impl Tx<'_> {
         url: Option<String>,
         frame: Option<Frame>,
     ) -> Result<WindowId, ActionError> {
+        let blank_little =
+            kind == WindowKind::LittleArdia && url.as_deref().is_none_or(str::is_empty);
         let (id, profile_id) = self.open_bare_window(kind, profile, frame);
         if kind.has_tabs() {
             let tab = self.new_tab(
@@ -580,6 +582,16 @@ impl Tx<'_> {
                 },
             )?;
             self.activate(&tab);
+        }
+        if blank_little {
+            self.edit_window(&id, Topics::WINDOWS, |w| {
+                w.chrome.command_bar = CommandBarState {
+                    open: true,
+                    initial_text: String::new(),
+                    new_tab: None,
+                    placement: crate::windows::CommandBarPlacementState::Field,
+                };
+            })?;
         }
         self.out.window = Some(id.clone());
         Ok(id)
