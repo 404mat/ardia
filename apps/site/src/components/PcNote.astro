@@ -19,7 +19,8 @@ const windowsLink = (arch: "x64" | "arm64") => ({
 
 <div class="pc-note pc-only" data-meadow-keep-out="copy">
   <p class="windows-only">
-    A nightly, and not signed yet, so Windows asks first: <span class="path">More info › Run anyway</span>.
+    A nightly, and not signed yet, so Windows asks first: <span class="path">More info › Run anyway</span>. Smart App Control has no Run
+    anyway: until signed builds ship, turn it off under <span class="path">Windows Security › App &amp; browser control</span>.
   </p>
   <p class="linux-only">
     {LINUX_NIGHTLY ? "A nightly" : `Ardia ${LINUX_VERSION}`} for x86-64, Wayland or X11. Unpack it, then{" "}

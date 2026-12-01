@@ -433,6 +433,8 @@ $about
 - Snapdragon or other ARM PC: [Ardia-Setup-arm64.exe]($published/Ardia-Setup-arm64.exe)
 
 The installer is not signed yet, so Windows shows "Windows protected your PC": choose More info, then Run anyway.
+Windows 11's Smart App Control blocks an unsigned app with no Run anyway. Until signed builds ship, turn it off in
+Windows Security, App & browser control.
 It installs for your user only, with no admin prompt. Once installed, Ardia checks this page for newer builds:
 Settings, General, Updates, Check Now.
 

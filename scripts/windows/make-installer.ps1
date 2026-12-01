@@ -7,6 +7,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "shell-layout.ps1")
+. (Join-Path $PSScriptRoot "signing.ps1")
 
 $compiler = @{
   Version = "6.7.4"
@@ -52,6 +53,7 @@ $outRoot = (Resolve-Path -LiteralPath $Out).Path
 if (-not $Version) { $Version = & (Join-Path $PSScriptRoot "project-version.ps1") }
 $icon = Join-Path $repository "apps\browser\windows\Ardia\Ardia.ico"
 $script = Join-Path $PSScriptRoot "installer\Ardia.iss"
+$signing = Get-SigningConfig
 
 $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ("ardia-installer-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $scratch | Out-Null
@@ -71,10 +73,19 @@ try {
   $manifest = Join-Path $scratch (Get-ShellManifestName $shellKind)
   Write-ShellManifest $sourceRoot $shellKind $manifest
   Write-Host "make-installer: the $shellKind shell ships $(@(Get-Content -LiteralPath $manifest | Where-Object { $_ }).Count) files of its own, listed in $(Get-ShellManifestName $shellKind)"
-  & $iscc "/Q" "/DSource=$sourceRoot" "/DOut=$outRoot" "/DCpu=$Cpu" "/DAllowed=$($allowed[$Cpu])" "/DVersion=$Version" "/DIcon=$icon" "/DRetiredList=$retired" "/DKeptList=$kept" "/DShellManifest=$manifest" $script
+  $signArguments = @()
+  if ($signing) {
+    $signTool = Get-SigningTool $signing $scratch
+    $signArguments = @("/DSign=1", "/Sardiasign=$(Get-InnoSignCommand $signTool)")
+    Write-Host "make-installer: signing the setup and the uninstaller with $($signTool.Path)"
+  } else {
+    Write-Host "make-installer: no signing credentials in this run, so the setup stays unsigned"
+  }
+  & $iscc "/Q" "/DSource=$sourceRoot" "/DOut=$outRoot" "/DCpu=$Cpu" "/DAllowed=$($allowed[$Cpu])" "/DVersion=$Version" "/DIcon=$icon" "/DRetiredList=$retired" "/DKeptList=$kept" "/DShellManifest=$manifest" @signArguments $script
   if ($LASTEXITCODE -ne 0) { throw "ISCC exited with $LASTEXITCODE" }
   $setup = Join-Path $outRoot "Ardia-Setup-$Cpu.exe"
   if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "ISCC wrote no $setup" }
+  if ($signing) { Assert-Signed $setup }
   $size = [Math]::Round((Get-Item -LiteralPath $setup).Length / 1MB)
   Write-Host "make-installer: Ardia $Version for $Cpu ($shellKind shell) is $setup ($size MB)"
 } finally {

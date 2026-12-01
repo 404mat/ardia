@@ -590,6 +590,39 @@ Windows skips this version and ships with the next release. When only `windows-u
 the release already: re-run that job alone (its re-run touches nothing else), or run the last line above on its
 `windows-release-*` artifacts, flattened into one folder as above.
 
+## Code signing (#2109)
+
+Windows 11's Smart App Control blocks a program it can't vouch for unless it carries a valid Authenticode signature,
+checks every program Windows loads (not only the installer) and has no "Run anyway". Nothing Ardia ships was signed, so
+with Smart App Control on, Ardia would not start. `windows.yml` now signs the build when the repository has the
+signing account's secrets, and does nothing different when it doesn't:
+
+- **The account.** Microsoft Artifact Signing (public trust), which the repository's owner buys and sets up. Six
+  repository secrets turn signing on: `ARDIA_SIGN_ENDPOINT`, `ARDIA_SIGN_ACCOUNT`, `ARDIA_SIGN_PROFILE`,
+  `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`. With none set (a fork's pull request, or this
+  repository before the account exists) the build is unsigned and every check still passes. With only some set the
+  run fails, so a run meant to sign never ships unsigned. `release.yml` passes them on with `secrets: inherit`.
+- **The programs.** After `assemble-webui.ps1` (which stamps `Ardia.exe`, and an edit after signing would break the
+  signature), the "Sign every program the WebUI build ships" step runs `scripts/windows/sign-build.ps1` on the
+  assembled folder. It signs each `.exe`, `.dll` and `.node` that has no signature, with SHA-256 and an RFC 3161
+  timestamp, leaves the ones Microsoft already signed (the Visual C++ runtime DLLs, `d3dcompiler_47.dll`) as they
+  are, and fails unless every program in the folder ends up valid.
+- **The installer.** `make-installer.ps1` gives Inno Setup the same signing command (`SignTool=ardiasign` and
+  `SignedUninstaller=yes` in `Ardia.iss`, under `#ifdef Sign`), so `Ardia-Setup-<cpu>.exe` and `unins000.exe` are
+  signed, and fails unless the setup is valid.
+- **The check.** With the secrets set, `installer-check.ps1 -RequireSigned` also fails unless the setup, the installed
+  `Ardia.exe`, `chrome.dll` and `unins000.exe` are valid. The secrets reach only those steps, never the build or the
+  tour. The signing client is the `Microsoft.ArtifactSigning.Client` NuGet package, pinned by version and SHA-256 in
+  `scripts/windows/signing.ps1`.
+- **The tests.** `scripts/ci/windows-signing.test.mjs` reads the workflow and scripts (so the order of the steps, where
+  the secrets reach and the pins can't drift), and `scripts/windows/signing.test.ps1` runs the helpers, without a
+  certificate, in the Windows job.
+
+The in-app updater is unchanged: it still checks `windows-update.json` against the Ed25519 key, and that check
+stays on top of the Authenticode signature. Until the secrets exist, the downloads page, the alpha's release notes and
+the `RUN.txt` of the engine archive tell people that Smart App Control blocks Ardia and can be turned off under
+Windows Security › App & browser control. Remove that note when the first signed release ships.
+
 ## Test instances
 
 Whether a launch is a test instance is decided once, by the engine, before Chromium starts (`DecideTestGate` in
@@ -605,8 +638,8 @@ A test instance needs all of:
   React Native app's `%LOCALAPPDATA%\Ardia` and `%APPDATA%\Ardia` an upgraded install may still hold);
 - a test build: an `Ardia.test-build` file beside `Ardia.exe`.
 
-Windows builds are not signed yet, and the alpha publishes the exact installer CI built and tested, so no build flag
-can tell a published build from a tested one. The marker does instead: CI's tour step writes it into a copy of the
+Windows builds are signed in CI only when the signing secrets exist (Code signing, above), and the alpha publishes the
+exact installer CI built and tested, so no build flag can tell a published build from a tested one. The marker does instead: CI's tour step writes it into a copy of the
 assembled build before `tour-webui.ps1` runs it, `assemble-webui.ps1` writes it only with `-TestBuild` and refuses it
 with `-Shippable`, `make-installer.ps1` refuses a folder that holds it and `installer-check.ps1` fails when an install
 carries it. So a build installed from the alpha, or updated to by the
@@ -618,7 +651,8 @@ What it guards: the unmodified build people install can't be switched into test 
 and a test instance never runs on the real profile folders by mistake. What it doesn't: code already running as the
 user, which can plant the marker, race the folder check with a junction, or hard-link a scratch file to a real one.
 That code can also decrypt the real profile's DPAPI secrets directly, without Ardia; the Mac's keychain ties its items
-to the signed app, and Windows has nothing like it until builds are signed or installed per machine. A scratch folder
+to the signed app, and Windows has nothing like it: a signature doesn't tie DPAPI secrets to Ardia, and a build is
+still installed per user. A scratch folder
 that can't be resolved on a local volume doesn't count.
 
 Secrets stay apart the way the Mac's mock keychain keeps them: Chromium's key sits in the data folder's `Local State`,

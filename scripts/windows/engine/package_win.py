@@ -18,8 +18,9 @@ import zipfile
 RUN_TXT = """Ardia's engine for Windows ({cpu})
 
 Chromium {chromium} with Helium {helium} and Ardia's patches, cross-built on {host} on {date}.
-Not an official build (no ThinLTO, no PGO). Nothing in it is signed: Windows SmartScreen and Smart App Control may
-warn or block it, and there is no Authenticode signature to check.{emulated}
+Not an official build (no ThinLTO, no PGO). Nothing in it is signed: Windows SmartScreen may warn, and Smart App Control
+blocks it with no Run anyway (turn it off under Windows Security > App & browser control). There is no Authenticode
+signature to check.{emulated}
 
 1. Unblock the download before unzipping (files from the internet carry Mark of the Web), in PowerShell:
      Unblock-File .\\{zip_name}

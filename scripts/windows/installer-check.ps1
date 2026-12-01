@@ -1,9 +1,11 @@
 param(
-  [Parameter(Mandatory = $true)][string]$Setup
+  [Parameter(Mandatory = $true)][string]$Setup,
+  [switch]$RequireSigned
 )
 
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "shell-layout.ps1")
+. (Join-Path $PSScriptRoot "signing.ps1")
 
 $entry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{47A92F18-32B0-4548-A1EF-72C217FE1836}_is1"
 $folder = Join-Path $env:LOCALAPPDATA "Programs\Ardia"
@@ -86,6 +88,7 @@ try {
     Write-RegistryValue $loginItems $unrelatedLoginItem String $loginSeed.UnrelatedCommand
     Write-RegistryValue $loginApprovals $loginSeed.Retired Binary $loginSeed.Approval
   }
+  if ($RequireSigned) { Assert-Signed (Resolve-Path -LiteralPath $Setup).Path }
   Invoke-Quietly (Resolve-Path -LiteralPath $Setup).Path "the installer"
   $installedByCheck = $true
   $shellKind = Resolve-ShellLayout $folder "webui"
@@ -95,6 +98,7 @@ try {
   if (Get-ChildItem -LiteralPath $folder -Recurse -File -Force -Filter "Ardia.test-build" | Select-Object -First 1) { throw "the install in $folder carries an Ardia.test-build marker: a build people install must ignore test keys" }
   $layoutProblems = Get-ShellLayoutProblems $folder $shellKind
   if ($layoutProblems.Count) { throw "the $shellKind install in $folder is wrong: $($layoutProblems -join '; ')" }
+  if ($RequireSigned) { Assert-Signed ("Ardia.exe", "chrome.dll", "unins000.exe" | ForEach-Object { Join-Path $folder $_ }) }
   if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf)) { throw "no Start Menu shortcut at $shortcut" }
   $installed = Get-ItemProperty -LiteralPath $entry
   if ($installed.DisplayName -ne "Ardia") { throw "the uninstall entry is named '$($installed.DisplayName)'" }
