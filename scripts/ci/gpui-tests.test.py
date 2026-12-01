@@ -126,6 +126,7 @@ class ScopeTest(unittest.TestCase):
     def test_app_only_and_macos_only(self):
         scope = self.plan("crates/ardia-app/src/webkit/pane.rs")
         self.assertEqual(scope["crates"], ["ardia-app"])
+        self.assertFalse(scope["full"])
         self.assertFalse(scope["desktop"])
         self.assertFalse(scope["bundle"])
 
@@ -152,6 +153,7 @@ class ScopeTest(unittest.TestCase):
         self.assertTrue(scope["desktop"])
         for scope in (self.plan("Cargo.lock"), self.plan(full=True)):
             self.assertEqual(len(scope["crates"]), 3)
+            self.assertTrue(scope["full"])
             self.assertTrue(scope["bundle"])
             self.assertTrue(scope["desktop"])
 

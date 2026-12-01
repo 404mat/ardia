@@ -198,10 +198,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          sparse-checkout: |
-            apps/browser/windows
-            packages/core-rs
-            scripts/windows
       - name: Check the shell layouts, the WebUI assembly and the installer's refusals
         shell: pwsh
         run: scripts/windows/shell-layout.test.ps1
