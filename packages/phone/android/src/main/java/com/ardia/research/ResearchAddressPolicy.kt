@@ -101,20 +101,14 @@ object ResearchAddressPolicy {
         val leadingZeros = (0 until 10).all { byte(it) == 0 }
         return when {
             leadingZeros && byte(10) == 0xff && byte(11) == 0xff -> isPublicV4(embedded(12))
-            leadingZeros && byte(10) == 0 && byte(11) == 0 -> false
             byte(0) == 0x00 && byte(1) == 0x64 && byte(2) == 0xff && byte(3) == 0x9b && (4 until 12).all { byte(it) == 0 } -> isPublicV4(embedded(12))
-            byte(0) == 0x00 && byte(1) == 0x64 && byte(2) == 0xff && byte(3) == 0x9b -> false
-            byte(0) == 0x01 && byte(1) == 0x00 && (2 until 8).all { byte(it) == 0 } -> false
+            (byte(0) and 0xe0) != 0x20 -> false
             byte(0) == 0x20 && byte(1) == 0x02 -> isPublicV4(embedded(2))
             byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x00 && byte(3) == 0x00 -> false
             byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x0d && byte(3) == 0xb8 -> false
             byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x00 && byte(3) == 0x02 && byte(4) == 0 && byte(5) == 0 -> false
+            byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x00 && ((byte(3) and 0xf0) == 0x10 || (byte(3) and 0xf0) == 0x20) -> false
             byte(0) == 0x3f && byte(1) == 0xff && (byte(2) and 0xf0) == 0x00 -> false
-            byte(0) == 0x5f && byte(1) == 0x00 -> false
-            (byte(0) and 0xfe) == 0xfc -> false
-            byte(0) == 0xfe && (byte(1) and 0xc0) == 0x80 -> false
-            byte(0) == 0xfe && (byte(1) and 0xc0) == 0xc0 -> false
-            byte(0) == 0xff -> false
             else -> true
         }
     }

@@ -97,6 +97,7 @@ final class ResearchSession: Identifiable {
   func cancel() {
     task?.cancel()
     task = nil
+    loader.finish()
   }
 
   func source(_ number: Int) -> ResearchSource? {
@@ -108,10 +109,12 @@ final class ResearchSession: Identifiable {
       links = try await loader.searchLinks(for: query)
       try Task.checkCancellation()
       guard !links.isEmpty else {
+        loader.finish()
         phase = .failed(String(localized: "Couldn’t find pages for this search."))
         return settle()
       }
       sources = try await readSources(links)
+      loader.finish()
       guard !sources.isEmpty else {
         phase = .failed(String(localized: "Couldn’t read any of the pages for this search."))
         return settle()
@@ -122,7 +125,9 @@ final class ResearchSession: Identifiable {
       finish()
       settle()
     } catch is CancellationError {
+      loader.finish()
     } catch {
+      loader.finish()
       phase = .failed(String(localized: "Couldn’t reach the web. Check your connection and try again."))
       settle()
     }

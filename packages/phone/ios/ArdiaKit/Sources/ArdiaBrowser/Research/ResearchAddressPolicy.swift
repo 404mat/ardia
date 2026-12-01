@@ -107,19 +107,15 @@ public enum ResearchAddressPolicy {
     let leadingZeros = address[0..<10].allSatisfy { $0 == 0 }
     let embedded = { (from: Int) in Array(address[from..<(from + 4)]) }
     if leadingZeros, address[10] == 0xff, address[11] == 0xff { return isPublicV4(embedded(12)) }
-    if leadingZeros, address[10] == 0, address[11] == 0 { return false }
     if address[0...3] == [0x00, 0x64, 0xff, 0x9b] {
       return address[4..<12].allSatisfy { $0 == 0 } ? isPublicV4(embedded(12)) : false
     }
-    if address[0] == 0x01, address[1] == 0x00, address[2..<8].allSatisfy({ $0 == 0 }) { return false }
+    guard address[0] & 0xe0 == 0x20 else { return false }
     if address[0] == 0x20, address[1] == 0x02 { return isPublicV4(embedded(2)) }
     if address[0...3] == [0x20, 0x01, 0x00, 0x00] || address[0...3] == [0x20, 0x01, 0x0d, 0xb8] { return false }
     if address[0...5] == [0x20, 0x01, 0x00, 0x02, 0x00, 0x00] { return false }
+    if address[0...2] == [0x20, 0x01, 0x00], address[3] & 0xf0 == 0x10 || address[3] & 0xf0 == 0x20 { return false }
     if address[0] == 0x3f, address[1] == 0xff, address[2] & 0xf0 == 0x00 { return false }
-    if address[0] == 0x5f, address[1] == 0x00 { return false }
-    if address[0] & 0xfe == 0xfc { return false }
-    if address[0] == 0xfe, address[1] & 0xc0 == 0x80 || address[1] & 0xc0 == 0xc0 { return false }
-    if address[0] == 0xff { return false }
     return true
   }
 }

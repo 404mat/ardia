@@ -6,19 +6,33 @@ public final class ResearchProxy: @unchecked Sendable {
   public typealias Route = @Sendable ([UInt8], UInt16) -> NWEndpoint
 
   static let headLimit = 16 * 1024
-  static let connectTimeout: TimeInterval = 8
+  static let headTimeout: TimeInterval = 5
+  public static let defaultConnectTimeout: TimeInterval = 8
+  static let username = "ardia"
 
+  public let secret: String
+  let authorizationHeader: String
   private let queue = DispatchQueue(label: "ardia.research.proxy")
   private let resolve: Resolve
   private let route: Route
+  private let connectTimeout: TimeInterval
   private let onRefused: @Sendable () -> Void
   private var listener: NWListener?
   private var stopped = false
   private var connections: [ObjectIdentifier: NWConnection] = [:]
 
-  public init(resolve: @escaping Resolve = ResearchProxy.systemResolve, route: @escaping Route = ResearchProxy.directRoute, onRefused: @escaping @Sendable () -> Void = {}) {
+  public init(
+    resolve: @escaping Resolve = ResearchProxy.systemResolve,
+    route: @escaping Route = ResearchProxy.directRoute,
+    connectTimeout: TimeInterval = ResearchProxy.defaultConnectTimeout,
+    onRefused: @escaping @Sendable () -> Void = {}
+  ) {
+    let secret = UUID().uuidString.replacingOccurrences(of: "-", with: "") + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    self.secret = secret
+    self.authorizationHeader = "Basic " + Data("\(Self.username):\(secret)".utf8).base64EncodedString()
     self.resolve = resolve
     self.route = route
+    self.connectTimeout = connectTimeout
     self.onRefused = onRefused
   }
 
@@ -78,33 +92,42 @@ public final class ResearchProxy: @unchecked Sendable {
 
   private func accept(_ client: NWConnection) {
     track(client)
+    let headDone = Once()
     client.stateUpdateHandler = { [weak self] state in
       switch state {
-      case .failed, .cancelled: self?.queue.async { self?.forget(client) }
+      case .failed, .cancelled:
+        _ = headDone.take()
+        self?.queue.async { self?.forget(client) }
       default: break
       }
     }
     client.start(queue: queue)
-    readHead(client, buffered: Data())
+    queue.asyncAfter(deadline: .now() + Self.headTimeout) { [weak self, weak client] in
+      guard let self, let client, headDone.take() else { return }
+      self.forget(client)
+    }
+    readHead(client, buffered: Data(), headDone: headDone)
   }
 
-  private func readHead(_ client: NWConnection, buffered: Data) {
+  private func readHead(_ client: NWConnection, buffered: Data, headDone: Once) {
     client.receive(minimumIncompleteLength: 1, maximumLength: Self.headLimit) { [weak self] data, _, complete, error in
       guard let self else { return }
       var head = buffered
       if let data { head.append(data) }
       if let end = head.range(of: Data("\r\n\r\n".utf8)) {
+        guard headDone.take() else { return }
         self.serve(client, head: head[..<end.upperBound], rest: head[end.upperBound...])
       } else if error != nil || complete || head.count > Self.headLimit {
+        _ = headDone.take()
         self.forget(client)
       } else {
-        self.readHead(client, buffered: head)
+        self.readHead(client, buffered: head, headDone: headDone)
       }
     }
   }
 
   private func serve(_ client: NWConnection, head: Data, rest: Data) {
-    guard !stopped, let request = ProxyRequest(head: head) else { return refuse(client, counted: false) }
+    guard !stopped, let request = ProxyRequest(head: head, expectedAuth: authorizationHeader) else { return refuse(client, counted: false) }
     let portAllowed = request.isTunnel ? (request.port == 443 || request.port == 80) : request.port == 80
     guard portAllowed, ResearchAddressPolicy.allowsHost(request.host) else { return refuse(client) }
     let resolve = resolve
@@ -116,7 +139,7 @@ public final class ResearchProxy: @unchecked Sendable {
         guard !self.stopped else { return self.forget(client) }
         guard !addresses.isEmpty else { return self.refuse(client, counted: false) }
         guard checked, !addresses.isEmpty else { return self.refuse(client) }
-        self.connect(client, trying: addresses, index: 0, deadline: .now() + Self.connectTimeout, request: request, rest: rest)
+        self.connect(client, trying: addresses, index: 0, deadline: .now() + self.connectTimeout, request: request, rest: rest)
       }
     }
   }
@@ -135,7 +158,7 @@ public final class ResearchProxy: @unchecked Sendable {
     let parameters = NWParameters.tcp
     if let options = parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
       let seconds = max(1, Int(ceil(Double(attemptNanos) / 1_000_000_000)))
-      options.connectionTimeout = min(Int(Self.connectTimeout), seconds)
+      options.connectionTimeout = min(max(1, Int(ceil(connectTimeout))), seconds)
     }
     parameters.preferNoProxies = true
     let upstream = NWConnection(to: endpoint, using: parameters)
@@ -257,11 +280,16 @@ struct ProxyRequest {
   let isTunnel: Bool
   let originHead: Data
 
-  init?(head: Data) {
+  init?(head: Data, expectedAuth: String? = nil) {
     guard let text = String(data: head, encoding: .isoLatin1) else { return nil }
     var lines = text.components(separatedBy: "\r\n")
     let parts = lines.first?.split(separator: " ", omittingEmptySubsequences: false) ?? []
     guard parts.count == 3, parts[2].hasPrefix("HTTP/1.") else { return nil }
+    if let expectedAuth {
+      let auth = lines.dropFirst().first { $0.lowercased().hasPrefix("proxy-authorization:") }
+        .map { String($0.dropFirst("proxy-authorization:".count)).trimmingCharacters(in: .whitespaces) }
+      guard auth == expectedAuth else { return nil }
+    }
     let method = String(parts[0])
     let target = String(parts[1])
     if method == "CONNECT" {
@@ -272,6 +300,7 @@ struct ProxyRequest {
       originHead = Data()
       return
     }
+    guard method == "GET" else { return nil }
     guard let url = URL(string: target), url.scheme?.lowercased() == "http", let host = url.host(percentEncoded: false), url.user == nil, url.password == nil else { return nil }
     self.host = host
     port = UInt16(exactly: url.port ?? 80) ?? 0

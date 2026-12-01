@@ -22,18 +22,25 @@ public final class ResearchPageLoader {
 
   public convenience init(blocker: ContentBlocker?) {
     let refusals = Refusals()
-    self.init(blocker: blocker, refusals: refusals, proxy: ResearchProxy(onRefused: { refusals.record() }))
+    self.init(blocker: blocker, refusals: refusals, makeProxy: { ResearchProxy(onRefused: { refusals.record() }) })
   }
 
-  convenience init(blocker: ContentBlocker?, resolve: @escaping ResearchProxy.Resolve, route: @escaping ResearchProxy.Route) {
+  convenience init(
+    blocker: ContentBlocker?,
+    resolve: @escaping ResearchProxy.Resolve,
+    route: @escaping ResearchProxy.Route,
+    connectTimeout: TimeInterval = ResearchProxy.defaultConnectTimeout
+  ) {
     let refusals = Refusals()
-    self.init(blocker: blocker, refusals: refusals, proxy: ResearchProxy(resolve: resolve, route: route, onRefused: { refusals.record() }))
+    self.init(blocker: blocker, refusals: refusals, makeProxy: {
+      ResearchProxy(resolve: resolve, route: route, connectTimeout: connectTimeout, onRefused: { refusals.record() })
+    })
   }
 
-  private init(blocker: ContentBlocker?, refusals: Refusals, proxy: ResearchProxy) {
+  private init(blocker: ContentBlocker?, refusals: Refusals, makeProxy: @escaping @Sendable () -> ResearchProxy) {
     self.blocker = blocker
     self.refusals = refusals
-    fetcher = ResearchPageFetcher(proxy: proxy, onRefused: { refusals.record() })
+    fetcher = ResearchPageFetcher(makeProxy: makeProxy, onRefused: { refusals.record() })
   }
 
   deinit {

@@ -68,6 +68,7 @@ internal class ResearchSession(context: Context, val query: String, val forcesEx
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val loader = ResearchPageLoader(context, filter)
     private var task: Job? = null
+    private var settledOnce = false
 
     val isFinished: Boolean get() = phase is Phase.Done || phase is Phase.Failed
 
@@ -80,6 +81,7 @@ internal class ResearchSession(context: Context, val query: String, val forcesEx
     fun retry() {
         task?.cancel()
         task = null
+        settledOnce = false
         rewroteAfterGeminiNanoDownload = false
         phase = Phase.Searching
         links = emptyList()
@@ -100,7 +102,7 @@ internal class ResearchSession(context: Context, val query: String, val forcesEx
         task = scope.launch {
             write()
             finish()
-            settle(includeRefusals = false)
+            settle(includeRefusals = !settledOnce)
         }
     }
 
@@ -145,6 +147,7 @@ internal class ResearchSession(context: Context, val query: String, val forcesEx
 
     private fun settle(includeRefusals: Boolean = true) {
         if (isFinished) {
+            settledOnce = true
             refusedPrivateAddress = if (includeRefusals) loader.takeRefusedPrivateAddress() else false
             onSettled?.invoke(this)
         }

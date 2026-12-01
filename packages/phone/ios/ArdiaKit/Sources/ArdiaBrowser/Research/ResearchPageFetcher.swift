@@ -12,24 +12,37 @@ final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @unchecked Se
   static let proxyStartTimeout: Duration = .seconds(3)
   static let crossOriginDropped = ["Authorization", "Cookie", "Proxy-Authorization"]
 
-  private let proxy: ResearchProxy
+  private struct RunningRoute: Sendable {
+    let proxy: ResearchProxy
+    let endpoint: NWEndpoint
+    let session: URLSession
+  }
+
+  fileprivate struct RawResponse: Sendable {
+    let statusCode: Int
+    let headers: [String: String]
+    let body: Data
+  }
+
+  private let makeProxy: @Sendable () -> ResearchProxy
   private let onRefused: @Sendable () -> Void
   private let lock = NSLock()
-  private var session: URLSession?
-  private var starting: Task<URLSession?, Never>?
+  private var running: RunningRoute?
+  private var starting: Task<RunningRoute?, Never>?
 
-  init(proxy: ResearchProxy, onRefused: @escaping @Sendable () -> Void) {
-    self.proxy = proxy
+  init(makeProxy: @escaping @Sendable () -> ResearchProxy, onRefused: @escaping @Sendable () -> Void) {
+    self.makeProxy = makeProxy
     self.onRefused = onRefused
   }
 
   func stop() {
-    let session = lock.withLock {
-      defer { self.session = nil; self.starting = nil }
-      return self.session
+    let (route, pending) = lock.withLock {
+      defer { self.running = nil; self.starting = nil }
+      return (self.running, self.starting)
     }
-    session?.invalidateAndCancel()
-    proxy.stop()
+    pending?.cancel()
+    route?.session.invalidateAndCancel()
+    route?.proxy.stop()
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? {
@@ -37,7 +50,7 @@ final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @unchecked Se
   }
 
   func fetch(_ url: URL, userAgent: String, languages: String, timeout: Duration, allowsHost: @Sendable (String) async -> Bool) async throws -> ResearchPage? {
-    guard let session = await routedSession() else { return nil }
+    guard let route = await routedSession() else { return nil }
     let deadline = ContinuousClock.now + timeout
     var current = url
     var headers = ["User-Agent": userAgent, "Accept-Language": languages, "Accept": "text/html,application/xhtml+xml"]
@@ -49,11 +62,23 @@ final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @unchecked Se
       guard let host = current.host(percentEncoded: false), await allowsHost(host) else { return nil }
       let remaining = deadline - ContinuousClock.now
       guard remaining > .zero else { return nil }
+      if current.scheme?.lowercased() == "http" {
+        guard let response = await fetchPlainHTTP(current, headers: headers, route: route, deadline: deadline) else { return nil }
+        if [301, 302, 303, 307, 308].contains(response.statusCode), let location = response.headers["location"] {
+          guard let next = URL(string: location, relativeTo: current)?.absoluteURL else { return nil }
+          if !Self.sameOrigin(current, next) { for name in Self.crossOriginDropped { headers[name] = nil } }
+          current = next
+          continue
+        }
+        let contentType = (response.headers["content-type"] ?? "").lowercased()
+        guard (200...299).contains(response.statusCode), contentType.isEmpty || contentType.contains("html") else { return nil }
+        return ResearchPage(url: current, html: Self.decode(response.body, charset: Self.charset(from: contentType)))
+      }
       var request = URLRequest(url: current, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: remaining.timeInterval)
       request.httpMethod = "GET"
       request.httpShouldHandleCookies = false
       for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-      let (bytes, response) = try await session.bytes(for: request)
+      let (bytes, response) = try await route.session.bytes(for: request)
       guard let http = response as? HTTPURLResponse else { return nil }
       if [301, 302, 303, 307, 308].contains(http.statusCode), let location = http.value(forHTTPHeaderField: "Location") {
         bytes.task.cancel()
@@ -90,22 +115,143 @@ final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @unchecked Se
     return String(decoding: data, as: UTF8.self)
   }
 
+  static func charset(from contentType: String) -> String? {
+    for part in contentType.split(separator: ";").dropFirst() {
+      let trimmed = part.trimmingCharacters(in: .whitespaces)
+      if trimmed.lowercased().hasPrefix("charset=") {
+        let value = trimmed.dropFirst("charset=".count).trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+        if !value.isEmpty { return value }
+      }
+    }
+    return nil
+  }
+
   static func sameOrigin(_ first: URL, _ second: URL) -> Bool {
     first.scheme?.lowercased() == second.scheme?.lowercased() && first.host()?.lowercased() == second.host()?.lowercased() && first.port == second.port
   }
 
-  private func routedSession() async -> URLSession? {
-    let task: Task<URLSession?, Never> = lock.withLock {
+  private func fetchPlainHTTP(_ url: URL, headers: [String: String], route: RunningRoute, deadline: ContinuousClock.Instant) async -> RawResponse? {
+    guard let host = url.host(percentEncoded: true) else { return nil }
+    let remaining = deadline - ContinuousClock.now
+    guard remaining > .zero else { return nil }
+    var requestLines = [
+      "GET \(url.absoluteString) HTTP/1.1",
+      "Host: \(host)",
+      "Proxy-Authorization: \(route.proxy.authorizationHeader)",
+      "Accept-Encoding: identity",
+      "Connection: close",
+    ]
+    for (name, value) in headers {
+      let lower = name.lowercased()
+      if lower == "host" || lower == "connection" || lower == "proxy-authorization" || lower == "accept-encoding" { continue }
+      requestLines.append("\(name): \(value)")
+    }
+    let payload = Data((requestLines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
+    let parameters = NWParameters.tcp
+    parameters.preferNoProxies = true
+    let connection = NWConnection(to: route.endpoint, using: parameters)
+    let queue = DispatchQueue(label: "ardia.research.http")
+    let timeoutSeconds = max(0.05, remaining.timeInterval)
+    return await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        let state = HTTPReadState(continuation: continuation)
+        queue.asyncAfter(deadline: .now() + timeoutSeconds) {
+          state.finish(nil, connection: connection)
+        }
+        connection.stateUpdateHandler = { connState in
+          switch connState {
+          case .ready:
+            connection.send(content: payload, completion: .contentProcessed { error in
+              if error != nil { return state.finish(nil, connection: connection) }
+              Self.receiveHTTP(connection, state: state)
+            })
+          case .failed, .cancelled:
+            state.finish(nil, connection: connection)
+          default: break
+          }
+        }
+        connection.start(queue: queue)
+      }
+    } onCancel: {
+      connection.cancel()
+    }
+  }
+
+  private static func receiveHTTP(_ connection: NWConnection, state: HTTPReadState) {
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, complete, error in
+      if let data, !data.isEmpty { state.append(data) }
+      if state.done {
+        state.finish(Self.parseHTTPResponse(state.buffer), connection: connection)
+        return
+      }
+      if complete || error != nil {
+        state.finish(Self.parseHTTPResponse(state.buffer), connection: connection)
+        return
+      }
+      Self.receiveHTTP(connection, state: state)
+    }
+  }
+
+  private static func parseHTTPResponse(_ raw: Data) -> RawResponse? {
+    guard let split = raw.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+    guard let headText = String(data: raw[..<split.lowerBound], encoding: .isoLatin1) else { return nil }
+    let lines = headText.components(separatedBy: "\r\n")
+    guard let statusLine = lines.first else { return nil }
+    let statusParts = statusLine.split(separator: " ", maxSplits: 2)
+    guard statusParts.count >= 2, statusParts[0].hasPrefix("HTTP/1."), let statusCode = Int(statusParts[1]) else { return nil }
+    var headers: [String: String] = [:]
+    for line in lines.dropFirst() {
+      guard let colon = line.firstIndex(of: ":") else { continue }
+      let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+      let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+      if headers[name] == nil { headers[name] = value }
+    }
+    let bodyData = Data(raw[split.upperBound...])
+    let body: Data
+    if headers["transfer-encoding"]?.lowercased().contains("chunked") == true {
+      body = decodeChunked(bodyData, limit: Self.maximumBytes)
+    } else if let lengthText = headers["content-length"], let length = Int(lengthText), length >= 0 {
+      body = Data(bodyData.prefix(min(length, Self.maximumBytes)))
+    } else {
+      body = Data(bodyData.prefix(Self.maximumBytes))
+    }
+    return RawResponse(statusCode: statusCode, headers: headers, body: body)
+  }
+
+  private static func decodeChunked(_ data: Data, limit: Int) -> Data {
+    var result = Data()
+    var cursor = data.startIndex
+    let crlf = Data("\r\n".utf8)
+    while cursor < data.endIndex, result.count < limit {
+      guard let lineEnd = data[cursor...].range(of: crlf) else { break }
+      guard let sizeLine = String(data: data[cursor..<lineEnd.lowerBound], encoding: .ascii) else { break }
+      let hex = sizeLine.split(separator: ";", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces) ?? ""
+      guard let chunkSize = Int(hex, radix: 16), chunkSize >= 0 else { break }
+      if chunkSize == 0 { break }
+      let chunkStart = lineEnd.upperBound
+      let chunkEnd = data.index(chunkStart, offsetBy: min(chunkSize, data.distance(from: chunkStart, to: data.endIndex)))
+      let remaining = limit - result.count
+      result.append(data[chunkStart..<data.index(chunkStart, offsetBy: min(remaining, data.distance(from: chunkStart, to: chunkEnd)))])
+      cursor = chunkEnd
+      if data[cursor...].starts(with: crlf) { cursor = data.index(cursor, offsetBy: 2) } else { break }
+    }
+    return result
+  }
+
+  private func routedSession() async -> RunningRoute? {
+    let task: Task<RunningRoute?, Never> = lock.withLock {
       if let starting { return starting }
-      let proxy = proxy
-      let made = Task { [weak self] () -> URLSession? in
+      let makeProxy = makeProxy
+      let made = Task { [weak self] () -> RunningRoute? in
+        let proxy = makeProxy()
         let endpoint = try? await proxy.start(timeout: Self.proxyStartTimeout)
-        guard let endpoint, let self else {
+        guard let endpoint, let self, !Task.isCancelled else {
           proxy.stop()
           return nil
         }
         let configuration = URLSessionConfiguration.ephemeral
         var route = ProxyConfiguration(httpCONNECTProxy: endpoint)
+        route.applyCredential(username: ResearchProxy.username, password: proxy.secret)
         route.allowFailover = false
         configuration.proxyConfigurations = [route]
         configuration.httpCookieAcceptPolicy = .never
@@ -115,13 +261,62 @@ final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @unchecked Se
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
-        self.lock.withLock { self.session = session }
-        return session
+        let running = RunningRoute(proxy: proxy, endpoint: endpoint, session: session)
+        let kept = self.lock.withLock { () -> Bool in
+          guard self.starting != nil else { return false }
+          self.running = running
+          return true
+        }
+        if !kept {
+          session.invalidateAndCancel()
+          proxy.stop()
+          return nil
+        }
+        return running
       }
       starting = made
       return made
     }
     return await task.value
+  }
+}
+
+private final class HTTPReadState: @unchecked Sendable {
+  private let lock = NSLock()
+  private var continuation: CheckedContinuation<ResearchPageFetcher.RawResponse?, Never>?
+  private var data = Data()
+  private var finished = false
+
+  init(continuation: CheckedContinuation<ResearchPageFetcher.RawResponse?, Never>) {
+    self.continuation = continuation
+  }
+
+  var buffer: Data { lock.withLock { data } }
+
+  var done: Bool {
+    lock.withLock { data.count >= ResearchPageFetcher.maximumBytes + ResearchProxy.headLimit }
+  }
+
+  func append(_ chunk: Data) {
+    lock.withLock {
+      let cap = ResearchPageFetcher.maximumBytes + ResearchProxy.headLimit
+      if data.count < cap {
+        data.append(chunk.prefix(cap - data.count))
+      }
+    }
+  }
+
+  func finish(_ response: ResearchPageFetcher.RawResponse?, connection: NWConnection) {
+    let continuation: CheckedContinuation<ResearchPageFetcher.RawResponse?, Never>? = lock.withLock {
+      guard !finished else { return nil }
+      finished = true
+      defer { self.continuation = nil }
+      return self.continuation
+    }
+    if let continuation {
+      connection.cancel()
+      continuation.resume(returning: response)
+    }
   }
 }
 

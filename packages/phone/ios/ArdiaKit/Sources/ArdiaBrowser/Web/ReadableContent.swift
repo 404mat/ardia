@@ -239,7 +239,9 @@ public struct ReadableContent: Codable, Equatable, Sendable {
   });
   let blocks = kept.filter((e) => e.kind !== "image").map((e) => e.text);
   if (blocks.join(" ").split(/\s+/).length < 60) {
-    const fallback = (document.body ? document.body.innerText || "" : "").split(/\n\s*\n/).map(clean).filter((t) => t.length > 30 && !seen.has(t.toLowerCase()));
+    const fallbackBody = document.body ? document.body.cloneNode(true) : null;
+    if (fallbackBody) fallbackBody.querySelectorAll("script, style, noscript, template, svg").forEach((n) => n.remove());
+    const fallback = (fallbackBody ? fallbackBody.innerText || fallbackBody.textContent || "" : "").split(/\n\s*\n/).map(clean).filter((t) => t.length > 30 && !seen.has(t.toLowerCase()));
     if (fallback.join(" ").length > blocks.join(" ").length * 2) {
       blocks = fallback.slice(0, 400);
       kept.length = 0;

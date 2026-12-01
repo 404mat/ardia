@@ -61,12 +61,16 @@ import WebKit
   }
 
   @Test func proxyRequestsParseTunnelsAndAbsoluteForms() throws {
-    let tunnel = try #require(ProxyRequest(head: Data("CONNECT [::1]:443 HTTP/1.1\r\nHost: [::1]:443\r\n\r\n".utf8)))
+    let auth = "Basic YXJkaWE6c2VjcmV0"
+    let tunnel = try #require(ProxyRequest(head: Data("CONNECT [::1]:443 HTTP/1.1\r\nHost: [::1]:443\r\nProxy-Authorization: \(auth)\r\n\r\n".utf8), expectedAuth: auth))
     #expect(tunnel.host == "::1" && tunnel.port == 443 && tunnel.isTunnel)
-    let plain = try #require(ProxyRequest(head: Data("GET http://public.example/a?b=1 HTTP/1.1\r\nHost: public.example\r\nProxy-Connection: keep-alive\r\n\r\n".utf8)))
+    let plain = try #require(ProxyRequest(head: Data("GET http://public.example/a?b=1 HTTP/1.1\r\nHost: public.example\r\nProxy-Connection: keep-alive\r\nProxy-Authorization: \(auth)\r\n\r\n".utf8), expectedAuth: auth))
     #expect(plain.host == "public.example" && plain.port == 80 && !plain.isTunnel)
     #expect(String(decoding: plain.originHead, as: UTF8.self) == "GET /a?b=1 HTTP/1.1\r\nHost: public.example\r\nConnection: close\r\n\r\n")
-    #expect(ProxyRequest(head: Data("GET /relative HTTP/1.1\r\n\r\n".utf8)) == nil)
+    #expect(ProxyRequest(head: Data("GET /relative HTTP/1.1\r\nProxy-Authorization: \(auth)\r\n\r\n".utf8), expectedAuth: auth) == nil)
+    #expect(ProxyRequest(head: Data("POST http://public.example/a HTTP/1.1\r\nHost: public.example\r\nProxy-Authorization: \(auth)\r\n\r\n".utf8), expectedAuth: auth) == nil)
+    #expect(ProxyRequest(head: Data("GET http://public.example/a HTTP/1.1\r\nHost: public.example\r\n\r\n".utf8), expectedAuth: auth) == nil)
+    #expect(ProxyRequest(head: Data("CONNECT [::1]:443 HTTP/1.1\r\nHost: [::1]:443\r\n\r\n".utf8), expectedAuth: auth) == nil)
   }
 }
 
@@ -125,6 +129,10 @@ final class FakeWeb: @unchecked Sendable {
   func page(_ hostAndPath: String, _ text: String) {
     let body = "<!doctype html><html><head><title>\(text)</title></head><body><article><h1>\(text)</h1>" + String(repeating: "<p>\(text) is described here in enough words to count as a readable paragraph for the reader view.</p>", count: 6) + "</article></body></html>"
     routes.withLock { $0[hostAndPath] = Self.response("200 OK", "Content-Type: text/html; charset=utf-8", body) }
+  }
+
+  func raw(_ hostAndPath: String, _ html: String) {
+    routes.withLock { $0[hostAndPath] = Self.response("200 OK", "Content-Type: text/html; charset=utf-8", html) }
   }
 
   func redirect(_ hostAndPath: String, to location: String) {
@@ -209,5 +217,89 @@ final class FakeWeb: @unchecked Sendable {
     #expect(await loader.read(ResearchLink(url: URL(string: "http://127.0.0.1/secret")!, title: "x")) == nil)
     #expect(loader.takeRefusedPrivateAddress())
     #expect(!loader.takeRefusedPrivateAddress())
+  }
+
+  @Test func inertReaderDoesNotCountInlineScriptAsArticleText() async throws {
+    let web = try await FakeWeb()
+    let scriptBody = String(repeating: "window.__APP_DATA__ = { items: [1, 2, 3, 4, 5] }; ", count: 16)
+    web.raw("public.example/spa", "<!doctype html><html><head><title>App</title></head><body><div id=\"root\"></div><script>\(scriptBody)</script><style>body { color: red; \(String(repeating: ".a { display: block; } ", count: 20)) }</style></body></html>")
+    let loader = ResearchPageLoader(blocker: nil, resolve: FakeWeb.names, route: web.route)
+    let content = await loader.read(ResearchLink(url: URL(string: "http://public.example/spa")!, title: "App"))
+    #expect(content == nil || !content!.text.contains("__APP_DATA__"))
+    #expect(content == nil || !content!.text.contains("display: block"))
+  }
+
+  @Test func authenticatedConnectTunnelForwardsToCheckedRouteAndRejectsUnauthenticated() async throws {
+    let web = try await FakeWeb()
+    web.page("public.example/tunnel", "Belem tower")
+    let proxy = ResearchProxy(resolve: FakeWeb.names, route: web.route)
+    let endpoint = try await proxy.start()
+    defer { proxy.stop() }
+    let unauthReply = try await Self.rawRoundTrip(to: endpoint, send: "CONNECT public.example:443 HTTP/1.1\r\nHost: public.example:443\r\n\r\n")
+    #expect(unauthReply.hasPrefix("HTTP/1.1 403"))
+    let authPayload = "CONNECT public.example:443 HTTP/1.1\r\nHost: public.example:443\r\nProxy-Authorization: \(proxy.authorizationHeader)\r\n\r\nGET /tunnel HTTP/1.1\r\nHost: public.example\r\nConnection: close\r\n\r\n"
+    let tunnelReply = try await Self.rawRoundTrip(to: endpoint, send: authPayload)
+    #expect(tunnelReply.contains("HTTP/1.1 200 Connection Established"))
+    #expect(tunnelReply.contains("Belem tower"))
+  }
+
+  private static func rawRoundTrip(to endpoint: NWEndpoint, send text: String) async throws -> String {
+    let queue = DispatchQueue(label: "ardia.research.test.tunnel")
+    let connection = NWConnection(to: endpoint, using: .tcp)
+    return try await withCheckedThrowingContinuation { continuation in
+      let reader = RawRoundTripReader(connection: connection, continuation: continuation)
+      queue.asyncAfter(deadline: .now() + 3) { reader.finishWithBuffer() }
+      connection.stateUpdateHandler = { state in
+        switch state {
+        case .ready:
+          connection.send(content: Data(text.utf8), completion: .contentProcessed { error in
+            if let error { return reader.finish(.failure(error)) }
+            reader.readMore()
+          })
+        case .failed(let error): reader.finish(.failure(error))
+        default: break
+        }
+      }
+      connection.start(queue: queue)
+    }
+  }
+}
+
+private final class RawRoundTripReader: @unchecked Sendable {
+  private let connection: NWConnection
+  private let lock = NSLock()
+  private var continuation: CheckedContinuation<String, Error>?
+  private var buffer = Data()
+
+  init(connection: NWConnection, continuation: CheckedContinuation<String, Error>) {
+    self.connection = connection
+    self.continuation = continuation
+  }
+
+  func readMore() {
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [self] data, _, complete, error in
+      if let data { lock.withLock { buffer.append(data) } }
+      if complete || error != nil {
+        finishWithBuffer()
+      } else {
+        readMore()
+      }
+    }
+  }
+
+  func finishWithBuffer() {
+    let reply = String(decoding: lock.withLock { buffer }, as: UTF8.self)
+    finish(.success(reply))
+  }
+
+  func finish(_ result: Result<String, Error>) {
+    let continuation: CheckedContinuation<String, Error>? = lock.withLock {
+      defer { self.continuation = nil }
+      return self.continuation
+    }
+    if let continuation {
+      connection.cancel()
+      continuation.resume(with: result)
+    }
   }
 }
