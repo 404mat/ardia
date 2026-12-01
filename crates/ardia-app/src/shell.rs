@@ -1325,7 +1325,7 @@ mod tests {
 
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
 
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_isolated(true);
         let store = Arc::new(ardia_state::BrowserStore::in_memory(
             ardia_state::BrowserState::from_session(
                 ardia_state::persistence::session::SessionData::fresh(
