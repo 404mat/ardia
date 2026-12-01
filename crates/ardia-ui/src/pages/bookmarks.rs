@@ -92,6 +92,7 @@ pub struct BookmarksUi {
     pub undo: Option<Undo>,
     pub generation: u64,
     pub focus: FocusHandle,
+    cover: CoverProbe,
     listing: Option<Rc<Listing>>,
     search_index: Option<Rc<SearchIndex>>,
     tree_rows: Option<Rc<TreeRows>>,
@@ -158,6 +159,7 @@ impl BookmarksUi {
             undo: None,
             generation: 0,
             focus: cx.focus_handle(),
+            cover: CoverProbe::default(),
             listing: None,
             search_index: None,
             tree_rows: None,
@@ -768,6 +770,10 @@ impl RenderOnce for BookmarksPage {
             _ => None,
         };
         let menu = state.menu.clone();
+        let cover = state.cover.clone();
+        if state.drop.is_some() {
+            watch_cover(ctx.clone(), cover.clone(), window);
+        }
         let undo_count = state.undo.as_ref().map(|u| u.count);
 
         let header = header(&ctx, &search, selected_count, &listing.ids);
@@ -800,23 +806,7 @@ impl RenderOnce for BookmarksPage {
             .overflow_hidden()
             .on_drop::<BookmarkDrag>({
                 let ctx = ctx.clone();
-                move |drag, _, cx| {
-                    let drop = ctx.ui.update(cx, |ui, cx| {
-                        cx.notify();
-                        ui.drop.take()
-                    });
-                    let Some(drop) = drop else {
-                        return;
-                    };
-                    let query = ctx.search.read(cx).text().to_owned();
-                    let folder = ctx.ui.read(cx).folder.clone();
-                    let listed = ctx
-                        .tree()
-                        .map(|tree| model::listed(&tree, folder.as_ref(), &query))
-                        .unwrap_or_default();
-                    let moving = drag.ids.get(cx).to_vec();
-                    ctx.move_to(&moving, &drop, &listed);
-                }
+                move |drag, _, cx| land_drop(&ctx, drag, cx)
             })
             .child(header)
             .child(
@@ -830,6 +820,7 @@ impl RenderOnce for BookmarksPage {
                     .child(tree_view)
                     .child(list),
             )
+            .child(cover.marker())
             .when_some(undo_count, |this, count| {
                 this.child(undo_toast(&ctx, count))
             })
@@ -1004,12 +995,8 @@ fn folder_tree(
                             },
                         ))
                         .id(("bookmarks-tree-target", index))
-                        .on_drag_move::<BookmarkDrag>(move |event, window, cx| {
-                            let at = event.event.position;
-                            let uncovered =
-                                !event.bounds.contains(&at) || probe.uncovered_at(at, window);
-                            track_drop(&mover, &target, event, uncovered, cx);
-                        })
+                        .relative()
+                        .map(|this| aims_drops(this, &mover, target, &probe))
                         .child(marker)
                         .into_any_element()
                 }),
@@ -1105,18 +1092,83 @@ pub fn tree_row(
         .into_any_element()
 }
 
+fn aims_drops(
+    row: gpui::Stateful<gpui::Div>,
+    ctx: &PageCtx,
+    target: Target,
+    probe: &CoverProbe,
+) -> gpui::Stateful<gpui::Div> {
+    let (mover, aim, moving_probe) = (ctx.clone(), target.clone(), probe.clone());
+    let (lander, landing_probe) = (ctx.clone(), probe.clone());
+    row.on_drag_move::<BookmarkDrag>(move |event, window, cx| {
+        let at = event.event.position;
+        let inside = event.bounds.contains(&at) && moving_probe.uncovered_at(at, window);
+        let dragging = event.drag(cx).ids.get(cx).to_vec();
+        track_drop(&mover, &aim, event.bounds, at, inside, dragging, cx);
+    })
+    .on_drop::<BookmarkDrag>(move |drag, window, cx| {
+        if let Some(bounds) = landing_probe.bounds() {
+            let at = window.mouse_position();
+            let dragging = drag.ids.get(cx).to_vec();
+            track_drop(
+                &lander,
+                &target,
+                bounds,
+                at,
+                bounds.contains(&at),
+                dragging,
+                cx,
+            );
+        }
+        land_drop(&lander, drag, cx);
+    })
+}
+
+fn watch_cover(ctx: PageCtx, cover: CoverProbe, window: &Window) {
+    window.on_next_frame(move |window, cx| {
+        if !cx.has_active_drag() || ctx.ui.read(cx).drop.is_none() {
+            return;
+        }
+        if cover.uncovered_at(window.mouse_position(), window) {
+            watch_cover(ctx, cover, window);
+        } else {
+            ctx.ui.update(cx, |ui, cx| {
+                ui.drop = None;
+                cx.notify();
+            });
+        }
+    });
+}
+
+fn land_drop(ctx: &PageCtx, drag: &BookmarkDrag, cx: &mut App) {
+    let drop = ctx.ui.update(cx, |ui, cx| {
+        cx.notify();
+        ui.drop.take()
+    });
+    let Some(drop) = drop else {
+        return;
+    };
+    let query = ctx.search.read(cx).text().to_owned();
+    let folder = ctx.ui.read(cx).folder.clone();
+    let listed = ctx
+        .tree()
+        .map(|tree| model::listed(&tree, folder.as_ref(), &query))
+        .unwrap_or_default();
+    let moving = drag.ids.get(cx).to_vec();
+    ctx.move_to(&moving, &drop, &listed);
+}
+
 fn track_drop(
     ctx: &PageCtx,
     target: &Target,
-    event: &gpui::DragMoveEvent<BookmarkDrag>,
-    uncovered: bool,
+    bounds: gpui::Bounds<gpui::Pixels>,
+    at: gpui::Point<gpui::Pixels>,
+    inside: bool,
+    dragging: Vec<BookmarkId>,
     cx: &mut App,
 ) {
-    let inside = uncovered && event.bounds.contains(&event.event.position);
-    let height = f32::from(event.bounds.size.height).max(1.0);
-    let fraction =
-        (f32::from(event.event.position.y - event.bounds.origin.y) / height).clamp(0.0, 1.0);
-    let dragging = event.drag(cx).ids.get(cx).to_vec();
+    let height = f32::from(bounds.size.height).max(1.0);
+    let fraction = (f32::from(at.y - bounds.origin.y) / height).clamp(0.0, 1.0);
     let query = ctx.search.read(cx).text().to_owned();
     ctx.ui.update(cx, |ui, cx| {
         let mine = |drop: &Drop| match (drop, target) {
@@ -1450,14 +1502,7 @@ fn bookmark_row(
             right.open_row_menu(&right_id, selected, &right_list, event.position, window, cx);
         })
         .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-        .on_drag_move::<BookmarkDrag>({
-            let probe = probe.clone();
-            move |event, window, cx| {
-                let at = event.event.position;
-                let uncovered = !event.bounds.contains(&at) || probe.uncovered_at(at, window);
-                track_drop(&mover, &target, event, uncovered, cx)
-            }
-        })
+        .map(|this| aims_drops(this, &mover, target, &probe))
         .child(glyph)
         .child(
             div()

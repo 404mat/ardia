@@ -112,6 +112,15 @@ pub fn cancel(window: &mut Window, cx: &mut App) -> bool {
     true
 }
 
+pub fn forget_window(key: WindowId, cx: &mut App) {
+    if cx.has_global::<PaneDrags>() {
+        let drags = cx.global_mut::<PaneDrags>();
+        drags.drags.remove(&key);
+        drags.pictures.remove(&key);
+        drags.clicks_ignored_until.remove(&key);
+    }
+}
+
 pub fn forget_unless_shown(shown: &[TabId], window: &mut Window, cx: &mut App) {
     let key = window_key(window);
     let stale = cx
