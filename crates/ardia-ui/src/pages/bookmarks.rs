@@ -1005,7 +1005,9 @@ fn folder_tree(
                         ))
                         .id(("bookmarks-tree-target", index))
                         .on_drag_move::<BookmarkDrag>(move |event, window, cx| {
-                            let uncovered = probe.uncovered_at(event.event.position, window);
+                            let at = event.event.position;
+                            let uncovered =
+                                !event.bounds.contains(&at) || probe.uncovered_at(at, window);
                             track_drop(&mover, &target, event, uncovered, cx);
                         })
                         .child(marker)
@@ -1451,7 +1453,8 @@ fn bookmark_row(
         .on_drag_move::<BookmarkDrag>({
             let probe = probe.clone();
             move |event, window, cx| {
-                let uncovered = probe.uncovered_at(event.event.position, window);
+                let at = event.event.position;
+                let uncovered = !event.bounds.contains(&at) || probe.uncovered_at(at, window);
                 track_drop(&mover, &target, event, uncovered, cx)
             }
         })

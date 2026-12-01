@@ -40,13 +40,13 @@ pub struct PaneDrag {
     pub look: PaneButtonLook,
     pub landing: crate::content::split_view::LandingPresence,
     pub card: crate::content::drag_card::CardMotion,
+    pub layer: Option<HitboxLayer>,
 }
 
 #[derive(Default)]
 pub struct PaneDrags {
     drags: HashMap<WindowId, PaneDrag>,
     pictures: HashMap<WindowId, std::sync::Arc<gpui::RenderImage>>,
-    layers: HashMap<WindowId, HitboxLayer>,
     clicks_ignored_until: HashMap<WindowId, Instant>,
 }
 
@@ -69,9 +69,7 @@ pub fn press(
 ) {
     let (x, y) = crate::scale::logical_point(event.position);
     let key = window_key(window);
-    let drags = cx.default_global::<PaneDrags>();
-    drags.layers.remove(&key);
-    drags.drags.insert(
+    cx.default_global::<PaneDrags>().drags.insert(
         key,
         PaneDrag {
             tab,
@@ -81,6 +79,7 @@ pub fn press(
             look,
             landing: Default::default(),
             card: Default::default(),
+            layer: None,
         },
     );
     window.refresh();
@@ -125,6 +124,12 @@ pub fn forget_unless_shown(shown: &[TabId], window: &mut Window, cx: &mut App) {
         drags.drags.remove(&key);
         drags.pictures.remove(&key);
     }
+}
+
+fn pointer_uncovered(drag: &PaneDrag, window: &Window) -> bool {
+    let pointer = gpui::point(px(drag.at[0]), px(drag.at[1]));
+    drag.layer
+        .is_none_or(|layer| layer.is_hovered_at(pointer, window))
 }
 
 pub fn current(window: &Window, cx: &App) -> Option<PaneDrag> {
@@ -193,11 +198,16 @@ impl RenderOnce for PaneDragLayer {
             return div().id("pane-drag-layer");
         }
         let now = crate::sidebar::motion_clock::now();
-        let pointer = gpui::point(px(drag.at[0]), px(drag.at[1]));
-        let uncovered = cx
-            .try_global::<PaneDrags>()
-            .and_then(|drags| drags.layers.get(&window_key(window)))
-            .is_none_or(|layer| layer.is_hovered_at(pointer, window));
+        let uncovered = pointer_uncovered(&drag, window);
+        if drag.moving {
+            window.on_next_frame(move |window, cx| {
+                let changed = current(window, cx)
+                    .is_some_and(|now| now.moving && pointer_uncovered(&now, window) != uncovered);
+                if changed {
+                    window.refresh();
+                }
+            });
+        }
         let target = landing(&self.ctx, &self.panes, self.page, &drag).filter(|_| uncovered);
         let wanted = target.as_ref().and_then(|target| {
             let pane = self.panes.iter().find(|(t, _)| *t == target.tab)?.1;
@@ -337,9 +347,13 @@ impl RenderOnce for PaneDragLayer {
                 gpui::canvas(
                     |_, window, cx| {
                         let layer = window.hitbox_layer();
-                        cx.default_global::<PaneDrags>()
-                            .layers
-                            .insert(window_key(window), layer);
+                        if let Some(drag) = cx
+                            .default_global::<PaneDrags>()
+                            .drags
+                            .get_mut(&window_key(window))
+                        {
+                            drag.layer = Some(layer);
+                        }
                     },
                     |_, _, window, _| {
                         window.on_mouse_event(|event: &MouseMoveEvent, phase, window, cx| {
@@ -386,6 +400,7 @@ mod tests {
             moving,
             landing: Default::default(),
             card: Default::default(),
+            layer: None,
             look: PaneButtonLook {
                 size: 30.0,
                 radius: 7.0,

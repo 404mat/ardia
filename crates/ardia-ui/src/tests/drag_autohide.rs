@@ -156,11 +156,11 @@ fn a_pane_dragged_over_the_floating_sidebar_aims_no_pane_under_it(cx: &mut TestA
     browser.act(
         cx,
         ardia_state::Action::SplitTabs {
-            tabs: vec![left.clone(), right],
+            tabs: vec![left, right.clone()],
             orientation: ardia_state::model::Orientation::Horizontal,
         },
     );
-    browser.act(cx, ardia_state::Action::ActivateTab { tab: left.clone() });
+    browser.act(cx, ardia_state::Action::ActivateTab { tab: right.clone() });
     reveal_floating_sidebar(&browser, cx);
     let page = browser.bounds(cx, "split-view").expect("the split");
     let sidebar = browser
@@ -179,7 +179,12 @@ fn a_pane_dragged_over_the_floating_sidebar_aims_no_pane_under_it(cx: &mut TestA
         fill: gpui::black(),
         ink: gpui::white(),
     };
-    let start = point(page.center().x, page.center().y);
+    let start = point(page.right() - px(200.), page.center().y);
+    let left_pane_uncovered = point(page.center().x - px(30.), page.center().y);
+    assert!(
+        left_pane_uncovered.x > sidebar.right(),
+        "the left pane shows beside the floating sidebar"
+    );
     browser
         .handle
         .update(cx, |_, window, cx| {
@@ -190,7 +195,7 @@ fn a_pane_dragged_over_the_floating_sidebar_aims_no_pane_under_it(cx: &mut TestA
                 click_count: 1,
                 first_mouse: false,
             };
-            crate::content::pane_drag::press(left.clone(), look, &down, window, cx);
+            crate::content::pane_drag::press(right.clone(), look, &down, window, cx);
         })
         .expect("open");
     let mut preview_after_move = |to| {
@@ -203,8 +208,8 @@ fn a_pane_dragged_over_the_floating_sidebar_aims_no_pane_under_it(cx: &mut TestA
         visual.debug_bounds("pane-drop-preview").is_some()
     };
     assert!(
-        preview_after_move(point(page.right() - px(20.), page.center().y)),
-        "a pane dragged to the right edge aims the right pane"
+        preview_after_move(left_pane_uncovered),
+        "a pane dragged onto the uncovered part of its neighbour aims it"
     );
     assert!(
         !preview_after_move(over_sidebar),
