@@ -8,10 +8,12 @@ const TRUSTED = "vouch:trusted";
 const GREPTILE_APP = "greptile-apps";
 const GREPTILE_CHECK = "Greptile Review";
 const HOLD = "hold";
+const LAND = "land";
 const GREPTILE_WAIVED = "greptile-waived";
 const UNVOUCHED = "vouch:unvouched";
 const DENOUNCED = "vouch:denounced";
 const LABEL_SPECS = [
+  { name: LAND, color: "0e8a16", description: "The author says this PR is done: the Land gate may pass and auto-merge may land it" },
   { name: HOLD, color: "d93f0b", description: "Don't merge yet: the Land gate fails while this label is on" },
   { name: GREPTILE_WAIVED, color: "ededed", description: "Land without a Greptile review of the head" },
 ];
@@ -160,6 +162,7 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
   const failures = [];
   const waits = [];
   if (names.has(HOLD)) failures.push(`On hold: remove the \`${HOLD}\` label to land`);
+  if (!names.has(LAND)) failures.push(`Not in the merge queue: its author adds the \`${LAND}\` label (\`scripts/agent/land <pr>\`) once it's done`);
   if (names.has(DENOUNCED)) failures.push("The author is denounced");
   if (names.has(UNVOUCHED)) failures.push("An unvouched author's PR lands only by a maintainer's hand");
   else if (!names.has(TRUSTED) && !names.has(DENOUNCED)) waits.push("Vouch hasn't labelled the author yet");
@@ -462,6 +465,7 @@ module.exports = {
   GREPTILE_APP,
   GREPTILE_CHECK,
   HOLD,
+  LAND,
   GREPTILE_WAIVED,
   LABEL_SPECS,
   SWEEP_DAYS,

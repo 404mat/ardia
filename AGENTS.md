@@ -179,9 +179,15 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   - **Never wait on a busy Mac.** If local is blocked (every cargo slot busy for 60 s, on battery, under 30 GB free, or
     the Mac unreachable), run it on CI: `scripts/agent/run` does that by itself (`--ci` forces it, `--artifact` brings a
     build back) on the Agent check workflow, which only reads caches, and a passing CI `gpui-checks` run counts for the push guard.
-  - **Read CI from the cache, never poll GitHub.** Every agent on a Mac shares one GitHub token (5,000 REST calls an hour),
-    and per-agent polling ran it dry three times on 2026-11-30. `scripts/agent/ci-status <pr>`, `--wait <pr> --until green`
-    and `--run <id> --wait` read one cache that a single poller per Mac refreshes every minute (#5454).
+  - **Land with auto-merge, read PRs from the board, never poll GitHub.** Every agent shares one GitHub token (5,000 REST
+    calls an hour), and per-agent polling ran it dry four times on 2026-11-30, blocking every push, merge and reply.
+    Once a PR is truly done (the bar in "Add your PR to the merge queue yourself"), run `scripts/agent/land <pr>`: it
+    adds the `land` label and queues auto-merge, and GitHub merges it server-side when its Land gate is green and its
+    threads are resolved. Then run `scripts/agent/land --watch <pr> --deadline 3600` with `run_in_background` instead
+    of ending the turn "waiting on CI". It reads the PR board (the `pr-board` branch, no API quota) and exits when the
+    PR lands or needs you, saying why. A hold is the `hold` label, never a list on a Mac (`docs/landing.md`).
+    `scripts/agent/ci-status --run <id> --wait` still covers one Actions run (#5454). `scripts/agent/gh-app-token` gives
+    agents their own token once the ardia-agents App exists (#5613).
   - **`mbp1` is also the owner's working Mac.** Build and test there too while it's on AC power (not on battery),
     but anything of yours that makes their Ardia lag stops at once and moves to `mbp2` or `mini`.
 - **Coordinate compute across running threads.** When blocked on compute (a busy Chromium tree or builder, a loaded

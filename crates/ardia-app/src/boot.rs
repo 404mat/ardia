@@ -571,6 +571,7 @@ fn run_standalone(
     {
         let coordinator = coordinator.clone();
         app.on_open_urls(move |urls| {
+            crate::link_activation::link_arrived(&urls);
             crate::link_sources::remember(&urls, &crate::link_sources::current_sender());
             coordinator.queue_urls(urls)
         });
@@ -964,6 +965,8 @@ mod launch_session_counts {
             scratch: true,
             engine: crate::cli::EngineChoice::Mock,
             background: true,
+            allow_audio: false,
+            allow_occlusion: false,
             remote_debugging_port: None,
             open_urls: Vec::new(),
             switches: Vec::new(),
