@@ -13,7 +13,6 @@ use ardia_engine::{
     PermissionResult, Rect, Services,
 };
 use ardia_state::actions::{Action, ActionError, Outcome, PageUpdate};
-use ardia_state::model::PageKind;
 use ardia_state::tabs::FindState;
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserStore, Interest, ProfileId, TabId, Topics, Update, WindowId};
@@ -895,9 +894,11 @@ impl AppCoordinator {
 
     pub(crate) fn dispatch_quietly(&self, action: Action) -> Option<Outcome> {
         let name = action_name(&action);
+        let closing = self.pages_closed_by(&action);
         match self.store.dispatch(action) {
             Ok(outcome) => {
                 self.cancel_ended_downloads(&outcome);
+                self.retire_unloaded(&closing.unloaded);
                 Some(outcome)
             }
             Err(problem) => {
@@ -1087,10 +1088,7 @@ impl AppCoordinator {
         for (id, before) in state.tabs.iter() {
             match next.tabs.get(id) {
                 None => pages.removed.push(id.clone()),
-                Some(after)
-                    if before.page.kind != PageKind::Asleep
-                        && after.page.kind == PageKind::Asleep =>
-                {
+                Some(after) if !before.is_unloaded() && after.is_unloaded() => {
                     pages.unloaded.push(id.clone())
                 }
                 Some(_) => {}
@@ -1377,13 +1375,19 @@ impl AppCoordinator {
         if tabs.is_empty() {
             return;
         }
-        let Some(engine) = self.engine() else {
-            return;
-        };
+        let engine = self.engine();
         let state = self.store.snapshot();
-        for tab in tabs.iter().filter(|tab| state.tab(tab.as_str()).is_some()) {
-            if let Some(engine_tab) = self.engine_tab(tab) {
-                self.retire_engine_tab(tab, engine_tab, &engine);
+        for tab in tabs
+            .iter()
+            .filter(|tab| state.tab(tab.as_str()).is_some_and(|t| t.is_unloaded()))
+        {
+            if let Some(engine) = &engine
+                && let Some(engine_tab) = self.engine_tab(tab)
+            {
+                self.retire_engine_tab(tab, engine_tab, engine);
+            }
+            if crate::webkit::page::has(tab) {
+                self.close_webkit_page(tab);
             }
         }
     }

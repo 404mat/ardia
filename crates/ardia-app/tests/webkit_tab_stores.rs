@@ -503,6 +503,58 @@ mod macos {
         page::close(&tab);
     }
 
+    fn an_audible_pinned_webkit_tab_retires_when_closed(run: &mut Run) {
+        for quiet in [false, true] {
+            let h = Harness::new();
+            let tab = h.new_tab(PINNED);
+            let other = h.new_tab(SITE);
+            h.act(Action::PinTabs {
+                tabs: vec![tab.clone()],
+                pin: Some(ardia_state::model::TabPin::Row),
+            });
+            h.act(Action::ActivateTab { tab: tab.clone() });
+            h.act(Action::UpdatePage {
+                tab: tab.clone(),
+                update: ardia_state::actions::PageUpdate {
+                    audible: Some(true),
+                    ..Default::default()
+                },
+            });
+            h.pump();
+            let old_web = page::web_of(&tab);
+            let close = Action::CloseTabs {
+                tabs: vec![tab.clone()],
+                last_closes_window: false,
+            };
+            if quiet {
+                futures::executor::block_on(ardia_app::scripting::run(
+                    &h.app,
+                    ardia_app::scripting::ScriptRequest::CloseTab {
+                        tab: tab.to_string(),
+                    },
+                ))
+                .expect("script close");
+                h.pump();
+            } else {
+                h.act(close);
+            }
+            let state = h.state();
+            let listed = state.tab(tab.as_str()).expect("tab");
+            run.check(
+                if quiet {
+                    "quiet close retires an audible pinned WebKit tab and keeps it asleep"
+                } else {
+                    "close retires an audible pinned WebKit tab and keeps it asleep"
+                },
+                listed.page.kind == PageKind::Asleep
+                    && !page::has(&tab)
+                    && old_web.as_deref().is_some_and(closed),
+            );
+            drop(old_web);
+            page::close(&other);
+        }
+    }
+
     pub fn run() -> i32 {
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -514,6 +566,7 @@ mod macos {
         };
         a_moved_tab_reopens_in_the_new_profiles_store(&mut run);
         an_unloaded_pinned_tab_closes_its_page_and_reopens_at_its_pinned_url(&mut run);
+        an_audible_pinned_webkit_tab_retires_when_closed(&mut run);
         an_event_from_the_page_before_a_move_is_not_applied_after_it(&mut run);
         a_popup_held_in_another_profiles_store_opens_fresh_in_the_tabs_store(&mut run);
         a_close_the_webkit_page_queued_before_a_switch_to_chromium_leaves_the_tab_open(&mut run);
