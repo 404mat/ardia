@@ -233,7 +233,7 @@ pub struct Bridge {
     pub sync_engine: Option<Arc<crate::sync_engine::SyncEngine>>,
     pub sync_init: crate::sync_engine::ui_bridge::SyncInit,
     pub shared_folders: Option<Arc<crate::shared_folders::SharedFolders>>,
-    pub page_icons: HashMap<String, Option<Arc<gpui::Image>>>,
+    pub(crate) page_icons: HashMap<String, Option<crate::page_icons::PageIcon>>,
     pub page_icon_queue: HashMap<ProfileId, Vec<String>>,
     pub file_icons: crate::library_actions::FileIcons,
     pub page_overlays: crate::page_overlays::PageOverlayBook,
@@ -4052,6 +4052,20 @@ impl UiHost for AppCoordinator {
 
     fn media_pip_open(&self, tab_id: &TabId) -> bool {
         self.media_pip_open_for(tab_id)
+    }
+
+    fn pip_window_is_key(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            unsafe extern "C" {
+                fn ardia_pip_window_is_key() -> bool;
+            }
+            unsafe { ardia_pip_window_is_key() }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
     }
 
     fn toggle_media_pip(&self, tab_id: TabId) {
