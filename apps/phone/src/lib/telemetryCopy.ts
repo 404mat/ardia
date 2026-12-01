@@ -266,7 +266,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["page_menu_site_settings_opened", "site_settings_zoom_changed", "site_settings_night_shade_changed", "site_settings_desktop_site_changed", "deck_menu_history_opened", "deck_menu_bookmarks_opened", "deck_menu_downloads_opened"],
       },
       {
-        text: "In the same daily counts: how often you changed the app icon in Settings › Appearance › App Icon, and how often the phone refused the change. Counts only, never which icon",
+        text: "In the same daily counts: how often you chose a new app icon in Settings › Appearance › App Icon, and how often the phone refused the change. Counts only, never which icon",
         fields: ["app_icons_changed", "app_icon_changes_failed"],
       },
       {

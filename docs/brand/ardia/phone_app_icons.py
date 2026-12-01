@@ -4,7 +4,7 @@
   python3 docs/brand/ardia/phone_app_icons.py            write every file
   python3 docs/brand/ardia/phone_app_icons.py --report   only print how closely each icon matches the Mac's render
 
-Reads the Mac's finished 512 px choices (apps/browser/macos/Ardia-macOS/Assets.xcassets/AppIcon-<id>.imageset) and the
+Reads the Mac's finished 512 px choices (crates/ardia-app/resources/app-icons/<id>.png) and the
 iPhone icon's 1024 px painted layers (apps/phone/ios/App/AppIcon.icon/Assets). A painted choice is those layers with
 the colour map that turns the default painting into the Mac's render of that choice, on that render's plate gradient.
 A minimal choice is the Mac flat render's three shapes, traced at 1024 px, in that render's colours.
@@ -22,7 +22,7 @@ from PIL import Image
 from scipy import ndimage
 
 ROOT = Path(__file__).resolve().parents[3]
-MAC_SETS = ROOT / "apps/browser/macos/Ardia-macOS/Assets.xcassets"
+MAC_CHOICES = ROOT / "crates/ardia-app/resources/app-icons"
 MAC_DEFAULT = ROOT / "apps/browser/assets/app-icon.png"
 LAYERS = ROOT / "apps/phone/ios/App/AppIcon.icon/Assets"
 IOS_SETS = ROOT / "apps/phone/ios/App/Assets.xcassets"
@@ -68,7 +68,7 @@ def scaled(image, size):
 
 
 def mac_tile(name):
-    path = MAC_DEFAULT if name == "default" else MAC_SETS / f"AppIcon-{name}.imageset/icon.png"
+    path = MAC_DEFAULT if name == "default" else MAC_CHOICES / f"{name}.png"
     return rgba(path)[TILE_AT : TILE_AT + TILE, TILE_AT : TILE_AT + TILE, :3]
 
 
@@ -285,16 +285,16 @@ def write_android(name, top, bottom, layers, lossless):
 
 
 def main():
-    if "--help" in sys.argv[1:]:
+    if sys.argv[1:] not in ([], ["--report"]):
         print(__doc__)
-        return
-    report_only = "--report" in sys.argv[1:]
+        sys.exit(0 if sys.argv[1:] == ["--help"] else 2)
+    report_only = bool(sys.argv[1:])
     painting = Painting()
     tracing = Tracing()
     for name in PAINTED + MINIMAL:
         source = tracing if name in MINIMAL else painting
         top, bottom, layers = source.choice(name)
-        print(f"{name:14s} matches the Mac's render within {match(name, top, bottom, layers) * 255:.1f} of 255 (rms)")
+        print(f"{name:14s} matches the Mac's render within {match(name, top, bottom, layers) * 255:.1f} of 255 (rms, square picture)")
         if report_only:
             continue
         write_picture(name, top, bottom, layers)
@@ -304,6 +304,7 @@ def main():
             continue
         write_iphone(name, top, bottom, layers)
         write_android(name, top, bottom, layers, lossless=name in MINIMAL)
+    print("On Android a minimal icon other than Default then takes its painted twin's plate.")
 
 
 main()
