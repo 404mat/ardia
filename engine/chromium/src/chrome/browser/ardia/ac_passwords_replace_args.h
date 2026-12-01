@@ -9,6 +9,7 @@
 
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_password_login_revision.h"
 #include "components/password_manager/core/browser/password_manager_util.h"
 #include "components/password_manager/core/browser/password_string.h"
 #include "url/gurl.h"
@@ -35,6 +36,54 @@ inline std::optional<Login> LoginAt(const std::string& origin, const std::string
   }
   return Login{std::move(realm), url, base::UTF8ToUTF16(username)};
 }
+
+inline bool SameLogin(const password_manager::StoredCredential& credential, const Login& login) {
+  std::string_view origin(login.realm);
+  origin.remove_suffix(1);
+  return credential.username_value == login.username &&
+         (credential.signon_realm == login.realm || credential.signon_realm == origin);
+}
+
+inline base::Time PasswordModified(const password_manager::StoredCredential& credential) {
+  return credential.date_password_modified.is_null() ? credential.date_created
+                                                     : credential.date_password_modified;
+}
+
+inline bool Replaceable(const password_manager::StoredCredential& credential, const Login& login) {
+  return SameLogin(credential, login) && !credential.blocked_by_user &&
+         !credential.federation_origin.IsValid();
+}
+
+inline bool HoldsKeyOf(const password_manager::StoredCredential& credential, const Login& login) {
+  return SameLogin(credential, login) && credential.url == login.url &&
+         credential.username_element.empty() && credential.password_element.empty();
+}
+
+struct Written {
+  bool account;
+  GURL url;
+  std::string signon_realm;
+  std::u16string username_element;
+  std::u16string username_value;
+  std::u16string password_element;
+  std::string revision;
+
+  static Written Of(const password_manager::StoredCredential& credential, bool account) {
+    return Written{account,
+                   credential.url,
+                   credential.signon_realm,
+                   credential.username_element,
+                   credential.username_value,
+                   credential.password_element,
+                   PasswordLoginRevision(credential, account)};
+  }
+
+  bool IsFormOf(const password_manager::StoredCredential& credential) const {
+    return credential.url == url && credential.signon_realm == signon_realm &&
+           credential.username_element == username_element && credential.username_value == username_value &&
+           credential.password_element == password_element;
+  }
+};
 
 inline password_manager::PasswordString StoredPassword(const std::u16string& password) {
   std::u16string copy = password;

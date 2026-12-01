@@ -7,6 +7,7 @@ use ardia_state::sync_engine::scope::{
 };
 use ardia_state::sync_engine::sync_core::SyncKeys;
 use ardia_state::sync_engine::{IndexMap, IndexSet};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeroize::Zeroize;
 
@@ -33,7 +34,14 @@ pub struct SealedLogin {
     receipt_only: bool,
 }
 
-type RevisionSecrets = IndexMap<String, String>;
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct PartialRevision {
+    sealed: String,
+    stamp: String,
+    continuing: bool,
+}
+
+type RevisionSecrets = IndexMap<String, PartialRevision>;
 type PartialRevisions = IndexMap<String, RevisionSecrets>;
 
 enum SaveResult {
@@ -116,7 +124,7 @@ fn read_logins(
                     let secret = seal(candidate.password, &origin, username);
                     if let Some(revision) = candidate.revision
                         && let Some(written) = receipts.and_then(|receipts| receipts.get(revision))
-                        && (secret.is_none() || secret.as_ref() == Some(written))
+                        && (secret.is_none() || secret.as_deref() == Some(written.sealed.as_str()))
                     {
                         all_verified &= secret.is_some();
                         retained
@@ -219,8 +227,11 @@ fn revision_args(
     let secrets = revisions
         .into_iter()
         .flatten()
-        .map(|(revision, sealed)| {
-            Some((revision, keys.open_password(sealed, origin, username).ok()?))
+        .map(|(revision, proof)| {
+            Some((
+                revision,
+                keys.open_password(&proof.sealed, origin, username).ok()?,
+            ))
         })
         .collect::<Option<Vec<_>>>()?;
     Some(Value::Object(
@@ -304,6 +315,7 @@ impl PasswordsAdapter {
         sealed: &str,
         replacing: Option<&str>,
         revisions: Option<&RevisionSecrets>,
+        replace_receipts: bool,
     ) -> SaveResult {
         let Some(keys) = self.cx.keys.clone() else {
             return SaveResult::Failed;
@@ -342,6 +354,7 @@ impl PasswordsAdapter {
                 return SaveResult::Failed;
             };
             args["partialRevisions"] = revisions;
+            args["replaceReceipts"] = Value::Bool(replace_receipts);
             args["expected"] = Value::String(expected.as_str().to_owned());
             args["reportPartial"] = Value::Bool(true);
         }
@@ -475,27 +488,30 @@ impl Adapter for PasswordsAdapter {
                     return false;
                 }
                 let base = password_value(records.base(key).as_ref());
-                if blocked.contains(key) {
-                    if receipt_only.contains(key)
-                        && records.record(key).is_some_and(|record| record.v.is_null())
-                        && let Some((origin, username, sealed)) = base.as_ref()
-                    {
-                        let deleted = self.remove(origin, username, sealed, partial.get(key));
-                        if deleted {
-                            records.landed(key);
-                        }
-                        ok = deleted && ok;
-                    } else {
-                        records.defer(key);
-                        deferred.insert(key);
-                    }
-                    continue;
-                }
-                let known = base.as_ref().map(|(_, _, secret)| secret);
+                let record = records.record(key);
                 let value = password_value(visible.get(key));
                 if visible.contains_key(key) && value.is_none() {
                     return false;
                 }
+                let target_receipts = receipt_only.contains(key)
+                    && base.is_some()
+                    && record.is_some_and(|record| {
+                        record.v.is_null()
+                            || (record.o.0 != self.cx.device_id
+                                && partial.get(key).is_some_and(|revisions| {
+                                    revisions.values().all(|proof| {
+                                        proof.stamp < record.h
+                                            || (proof.continuing && proof.stamp == record.h)
+                                    })
+                                }))
+                    });
+                if blocked.contains(key) && !target_receipts {
+                    records.defer(key);
+                    deferred.insert(key);
+                    continue;
+                }
+                let known = base.as_ref().map(|(_, _, secret)| secret);
+                let verified_base = base.as_ref().filter(|_| target_receipts);
                 let have = local.get(key);
                 if let Some(have) = have
                     && known != Some(&have.sealed)
@@ -515,13 +531,29 @@ impl Adapter for PasswordsAdapter {
                             &o,
                             &u,
                             &s,
-                            have.map(|h| h.sealed.as_str()),
+                            have.map(|h| h.sealed.as_str())
+                                .or_else(|| verified_base.map(|(_, _, sealed)| sealed.as_str())),
                             partial.get(key),
+                            target_receipts,
                         ) {
-                            SaveResult::Saved => records.landed(key),
+                            SaveResult::Saved => {
+                                if target_receipts {
+                                    partial.shift_remove(key);
+                                }
+                                records.landed(key);
+                            }
                             SaveResult::Partial(revisions) => {
+                                let stamp =
+                                    record.map(|record| record.h.clone()).unwrap_or_default();
+                                let proof = PartialRevision {
+                                    sealed: s,
+                                    stamp,
+                                    continuing: target_receipts,
+                                };
                                 partial.entry(key.clone()).or_default().extend(
-                                    revisions.into_iter().map(|revision| (revision, s.clone())),
+                                    revisions
+                                        .into_iter()
+                                        .map(|revision| (revision, proof.clone())),
                                 );
                                 records.defer(key);
                                 deferred.insert(key);
@@ -530,19 +562,21 @@ impl Adapter for PasswordsAdapter {
                             SaveResult::Failed => ok = false,
                         }
                     }
-                    (None, Some(have)) => {
-                        let deleted = self.remove(
-                            &have.origin,
-                            &have.username,
-                            &have.sealed,
-                            partial.get(key),
-                        );
-                        if deleted {
-                            records.landed(key);
+                    (None, have) => {
+                        let from = have
+                            .map(|h| (h.origin.as_str(), h.username.as_str(), h.sealed.as_str()))
+                            .or_else(|| {
+                                verified_base.map(|(o, u, s)| (o.as_str(), u.as_str(), s.as_str()))
+                            });
+                        if let Some((origin, username, sealed)) = from {
+                            let deleted = self.remove(origin, username, sealed, partial.get(key));
+                            if deleted {
+                                partial.shift_remove(key);
+                                records.landed(key);
+                            }
+                            ok = deleted && ok;
                         }
-                        ok = deleted && ok;
                     }
-                    (None, None) => {}
                 }
             }
             let landed = |now: &LoginRead, key: &str| match visible.get(key) {
@@ -725,9 +759,25 @@ mod tests {
                             Some(json!({"partial": ["a:1:1054"]}))
                         }
                         ("local edit", "new download") => {
+                            assert_eq!(args["replaceReceipts"], false);
                             assert_eq!(args["partialRevisions"], json!({"a:1:1054": "remote"}));
                             stored.0 = Some("new download".into());
                             Some(json!({"ok": true}))
+                        }
+                        ("new download", "receipt-only download") => {
+                            assert!(stored.0.is_none());
+                            assert_eq!(args["replaceReceipts"], true);
+                            if stored.2 == "a:1:2000" {
+                                assert_eq!(
+                                    args["partialRevisions"],
+                                    json!({"a:1:2000": "receipt-only download"})
+                                );
+                                return Some(json!({"ok": true}));
+                            }
+                            assert_eq!(args["partialRevisions"], json!({"a:1:1054": "remote"}));
+                            stored.1 = "receipt-only download".into();
+                            stored.2 = "a:1:2000".into();
+                            Some(json!({"partial": ["a:1:2000"]}))
                         }
                         _ => panic!("unexpected password write"),
                     }
@@ -744,12 +794,12 @@ mod tests {
         });
         let profile = ProfileId::from("default");
         let transport = MemoryTransport::default();
-        let apply = |state: &mut ScopeState| {
+        let apply = |state: &mut ScopeState, transport: &MemoryTransport| {
             let mut clock = Clock::new("AAAA", state.records.get(&key).map(|r| r.h.as_str()));
             sync_scope(SyncScopeArgs {
                 scope: "p:x",
                 state,
-                transport: &transport,
+                transport,
                 device: "AAAA",
                 adapters: &mut [adapter(&cx, &profile, true)],
                 clock: &mut clock,
@@ -762,15 +812,21 @@ mod tests {
             .unwrap()
         };
         transport.inject_at("p:x", "BBBB", 1054, vec![(&key, value(remote.clone()))]);
-        apply(&mut state);
+        apply(&mut state, &transport);
         let mut state: ScopeState =
             serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
-        assert_eq!(partial_revisions(&state)[&key]["a:1:1054"], remote);
+        assert_eq!(partial_revisions(&state)[&key]["a:1:1054"].sealed, remote);
+        let saved = copies.lock().clone();
+        copies.lock().0 = None;
+        apply(&mut state, &transport);
+        assert!(state.unapplied.contains(&key));
+        assert_eq!(copies.lock().1, "remote");
+        *copies.lock() = saved;
         transport.inject_at("p:x", "BBBB", 1056, vec![(&key, value(update.clone()))]);
         run_cycle(&transport, "p:x", &mut state, "AAAA", Vec::new());
         assert_eq!(state.records[&key].v["s"], update);
         for _ in 0..3 {
-            apply(&mut state);
+            apply(&mut state, &transport);
         }
         assert_eq!(
             *copies.lock(),
@@ -789,7 +845,7 @@ mod tests {
             ardia_state::store::now_ms() + 100,
             vec![(&key, value(downloaded.clone()))],
         );
-        apply(&mut state);
+        apply(&mut state, &transport);
         assert_eq!(state.records[&key].v["s"], downloaded);
         assert_eq!(
             *copies.lock(),
@@ -801,7 +857,7 @@ mod tests {
         );
 
         copies.lock().0 = None;
-        apply(&mut state);
+        apply(&mut state, &transport);
         assert_eq!(state.records[&key].v["s"], downloaded);
         assert!(
             transport
@@ -819,14 +875,33 @@ mod tests {
             2
         );
 
+        let saved = copies.lock().clone();
+        let mut receipt_only_state = state.clone();
+        let new_transport = transport.copy();
+        let newer = seal("receipt-only download");
+        new_transport.inject_at(
+            "p:x",
+            "BBBB",
+            ardia_state::store::now_ms() + 200,
+            vec![(&key, value(newer.clone()))],
+        );
+        apply(&mut receipt_only_state, &new_transport);
+        assert!(receipt_only_state.unapplied.contains(&key));
+        apply(&mut receipt_only_state, &new_transport);
+        assert!(receipt_only_state.unapplied.is_empty());
+        assert!(partial_revisions(&receipt_only_state).is_empty());
+        assert_eq!(receipt_only_state.records[&key].v["s"], newer);
+        assert_eq!(copies.lock().1, "receipt-only download");
+        *copies.lock() = saved;
+
         transport.inject_at(
             "p:x",
             "BBBB",
             ardia_state::store::now_ms() + 200,
             vec![(&key, Value::Null)],
         );
-        apply(&mut state);
-        apply(&mut state);
+        apply(&mut state, &transport);
+        apply(&mut state, &transport);
         assert!(state.records[&key].v.is_null());
         assert!(state.unapplied.is_empty());
         assert_eq!(
@@ -844,7 +919,7 @@ mod tests {
             stored.1 = "remote".into();
             stored.2 = "a:2:1054".into();
         }
-        apply(&mut state);
+        apply(&mut state, &transport);
         assert_eq!(state.records[&key].v["s"], remote);
     }
 

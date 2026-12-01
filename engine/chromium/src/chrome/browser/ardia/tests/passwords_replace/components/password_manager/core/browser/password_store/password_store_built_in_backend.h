@@ -9,7 +9,8 @@ class PasswordStoreBuiltInBackend {
  public:
   virtual ~PasswordStoreBuiltInBackend() = default;
   static PasswordStoreBuiltInBackend* FromStore(PasswordStoreInterface* store);
-  virtual void UpdateLoginsIfPasswordIsAsync(std::vector<StoredCredential> creds, PasswordString expected,
+  virtual void UpdateLoginsIfUnchangedAsync(std::vector<StoredCredential> creds,
+                                             std::vector<StoredCredential> previous,
                                              base::OnceCallback<void(bool)> callback) = 0;
   virtual void AddLoginIfAbsentAsync(StoredCredential cred, base::OnceCallback<void(bool)> callback) = 0;
   virtual void RemoveLoginsIfUnchangedAsync(std::vector<StoredCredential> creds,

@@ -46,54 +46,6 @@ using CredentialsOrError = base::expected<Credentials, PasswordStoreBackendError
 
 constexpr base::TimeDelta kReplaceTimeout = base::Seconds(30);
 
-bool SameLogin(const StoredCredential& credential, const Login& login) {
-  std::string_view origin(login.realm);
-  origin.remove_suffix(1);
-  return credential.username_value == login.username &&
-         (credential.signon_realm == login.realm || credential.signon_realm == origin);
-}
-
-base::Time PasswordModified(const StoredCredential& credential) {
-  return credential.date_password_modified.is_null() ? credential.date_created
-                                                     : credential.date_password_modified;
-}
-
-bool Replaceable(const StoredCredential& credential, const Login& login) {
-  return SameLogin(credential, login) && !credential.blocked_by_user &&
-         !credential.federation_origin.IsValid();
-}
-
-bool HoldsKeyOf(const StoredCredential& credential, const Login& login) {
-  return SameLogin(credential, login) && credential.url == login.url &&
-         credential.username_element.empty() && credential.password_element.empty();
-}
-
-struct Written {
-  bool account;
-  GURL url;
-  std::string signon_realm;
-  std::u16string username_element;
-  std::u16string username_value;
-  std::u16string password_element;
-  std::string revision;
-
-  static Written Of(const StoredCredential& credential, bool account) {
-    return Written{account,
-                   credential.url,
-                   credential.signon_realm,
-                   credential.username_element,
-                   credential.username_value,
-                   credential.password_element,
-                   PasswordLoginRevision(credential, account)};
-  }
-
-  bool IsFormOf(const StoredCredential& credential) const {
-    return credential.url == url && credential.signon_realm == signon_realm &&
-           credential.username_element == username_element && credential.username_value == username_value &&
-           credential.password_element == password_element;
-  }
-};
-
 void Forget(Credentials& credentials) {
   for (StoredCredential& credential : credentials) {
     credential.password_value.clear();
@@ -106,6 +58,7 @@ struct Step {
   bool account = false;
   enum class Kind { kUpdate, kAdd, kRemove } kind = Kind::kUpdate;
   Credentials written;
+  Credentials previous;
 };
 
 class Replace : public password_manager::PasswordStoreConsumer {
@@ -118,7 +71,8 @@ class Replace : public password_manager::PasswordStoreConsumer {
           std::optional<std::u16string> password,
           std::optional<std::u16string> expected,
           PartialRevisions partial_revisions,
-          bool report_partial)
+          bool report_partial,
+          bool replace_receipts)
       : owner_(owner),
         reply_(std::move(reply)),
         profile_store_(std::move(profile_store)),
@@ -126,6 +80,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
         login_(std::move(login)),
         removing_(!password),
         report_partial_(report_partial),
+        replace_receipts_(replace_receipts),
         password_(password.value_or(std::u16string())),
         expected_(std::move(expected)),
         partial_revisions_(std::move(partial_revisions)) {
@@ -203,6 +158,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
   void ForgetSteps() {
     for (Step& step : steps_) {
       Forget(step.written);
+      Forget(step.previous);
     }
   }
 
@@ -219,21 +175,35 @@ class Replace : public password_manager::PasswordStoreConsumer {
     return Replaceable(credential, login_) && (!expected_ || credential.password_value == *expected_);
   }
 
+  bool Eligible(const StoredCredential& credential, bool account) const {
+    const bool covered = IsPartialRevision(credential, account);
+    return replace_receipts_ ? covered && Replaceable(credential, login_)
+                             : !covered && Expected(credential);
+  }
+
   bool Changes(Credentials& credentials, Step& step) {
     bool found = false;
     for (StoredCredential& credential : credentials) {
-      if (!Expected(credential) || IsPartialRevision(credential, step.account)) {
+      if (!Eligible(credential, step.account)) {
         continue;
       }
       found = true;
       if (credential.password_value == password_) {
         continue;
       }
-      credential.password_value = StoredPassword(password_);
-      credential.date_password_modified = read_at_;
-      credential.password_issues.clear();
-      written_.push_back(Written::Of(credential, step.account));
-      step.written.push_back(std::move(credential));
+      StoredCredential update;
+      update.scheme = credential.scheme;
+      update.primary_key = credential.primary_key;
+      update.signon_realm = credential.signon_realm;
+      update.url = credential.url;
+      update.username_element = credential.username_element;
+      update.username_value = credential.username_value;
+      update.password_element = credential.password_element;
+      update.password_value = StoredPassword(password_);
+      update.date_password_modified = read_at_;
+      written_.push_back(Written::Of(update, step.account));
+      step.written.push_back(std::move(update));
+      step.previous.push_back(std::move(credential));
     }
     return found;
   }
@@ -285,7 +255,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
           continue;
         }
         const bool will_replace = view == LoginView::kAfterReplacement &&
-                                  Expected(credential) && credential.password_value != password_;
+                                  Eligible(credential, store == &*account_) && credential.password_value != password_;
         const base::Time edited = will_replace ? read_at_ : PasswordModified(credential);
         const double modified = edited.is_null() ? 0.0 : edited.InMillisecondsFSinceUnixEpoch();
         if (!newest || modified > newest_modified) {
@@ -298,13 +268,23 @@ class Replace : public password_manager::PasswordStoreConsumer {
   }
 
   void WriteOver() {
-    const StoredCredential* newest = NewestLogin();
-    if (!newest || (newest->password_value != *expected_ && newest->password_value != password_)) {
-      return Finish(kChanged);
-    }
-    const StoredCredential* after = NewestLogin(LoginView::kAfterReplacement);
-    if (after && !Expected(*after) && after->password_value != password_) {
-      return Finish(kChanged);
+    if (replace_receipts_) {
+      for (const Credentials* store : {&*profile_, &*account_}) {
+        if (std::ranges::any_of(*store, [&](const StoredCredential& row) {
+              return Replaceable(row, login_) && !IsPartialRevision(row, store == &*account_);
+            })) {
+          return Finish(kChanged);
+        }
+      }
+    } else {
+      const StoredCredential* newest = NewestLogin();
+      if (!newest || (newest->password_value != *expected_ && newest->password_value != password_)) {
+        return Finish(kChanged);
+      }
+      const StoredCredential* after = NewestLogin(LoginView::kAfterReplacement);
+      if (after && !Expected(*after) && after->password_value != password_) {
+        return Finish(kChanged);
+      }
     }
     Step account;
     account.account = true;
@@ -374,7 +354,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
       case Step::Kind::kRemove:
         return backend->RemoveLoginsIfUnchangedAsync(std::move(written), std::move(applied));
       case Step::Kind::kUpdate:
-        return backend->UpdateLoginsIfPasswordIsAsync(std::move(written), StoredPassword(*expected_),
+        return backend->UpdateLoginsIfUnchangedAsync(std::move(written), std::move(step.previous),
                                                       std::move(applied));
     }
   }
@@ -409,6 +389,21 @@ class Replace : public password_manager::PasswordStoreConsumer {
         return written.IsFormOf(credential) && credential.password_value == password_;
       });
     });
+    if (replace_receipts_) {
+      bool found = false;
+      for (const Credentials* read : {&*profile_, &*account_}) {
+        for (const StoredCredential& row : *read) {
+          if (!Replaceable(row, login_)) {
+            continue;
+          }
+          if (row.password_value != password_) {
+            return Finish(kChanged);
+          }
+          found = true;
+        }
+      }
+      return Finish(landed && found ? std::string_view() : kChanged);
+    }
     bool stale = false;
     for (const Credentials* read : {&*profile_, &*account_}) {
       stale = stale || std::ranges::any_of(*read, [this, read](const StoredCredential& credential) {
@@ -458,6 +453,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
   const Login login_;
   const bool removing_;
   const bool report_partial_;
+  const bool replace_receipts_;
   std::u16string password_;
   std::optional<std::u16string> expected_;
   const PartialRevisions partial_revisions_;
@@ -483,11 +479,12 @@ class ReplacesState : public ProfileState {
              std::optional<std::u16string> password,
              std::optional<std::u16string> expected,
              PartialRevisions partial_revisions,
-             bool report_partial = false) {
+             bool report_partial = false,
+             bool replace_receipts = false) {
     replaces_.push_back(std::make_unique<Replace>(*this, std::move(reply), std::move(profile_store),
                                                   std::move(account_store), std::move(login),
                                                   std::move(password), std::move(expected),
-                                                  std::move(partial_revisions), report_partial));
+                                                  std::move(partial_revisions), report_partial, replace_receipts));
     replaces_.back()->Start();
   }
 
@@ -554,7 +551,8 @@ AC_PROFILE_CALL(ac_passwords_replace, ardia::Sensitive{ardia::kMaxReplaceArgsByt
   }
   ardia::StateFor<ardia::ReplacesState>(call.profile())
       .Start(call.TakeReply(), std::move(profile_store), std::move(account_store), std::move(*login), password16,
-             expected16, std::move(*partial_revisions), call.Bool("reportPartial"));
+             expected16, std::move(*partial_revisions), call.Bool("reportPartial"),
+             expected16.has_value() && call.Bool("replaceReceipts"));
   ardia::Cleanse(password16);
   if (expected16) {
     ardia::Cleanse(*expected16);

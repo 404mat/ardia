@@ -152,14 +152,19 @@ class FakeStore : public password_manager::PasswordStoreInterface,
     }), std::move(completion));
   }
 
-  void UpdateLoginsIfPasswordIsAsync(std::vector<StoredCredential> forms, PasswordString expected,
-                                     base::OnceCallback<void(bool)> completion) override {
+  void UpdateLoginsIfUnchangedAsync(std::vector<StoredCredential> forms,
+                                    std::vector<StoredCredential> previous,
+                                    base::OnceCallback<void(bool)> completion) override {
     ++updates;
-    Checked(base::OnceCallback<bool()>([this, forms = std::move(forms), expected = std::move(expected)]() mutable {
-      for (const StoredCredential& form : forms) {
+    Checked(base::OnceCallback<bool()>([this, forms = std::move(forms), previous = std::move(previous)]() mutable {
+      if (forms.size() != previous.size()) {
+        return false;
+      }
+      for (const StoredCredential& original : previous) {
         if (!std::ranges::any_of(rows, [&](const StoredCredential& row) {
-              return SameKey(row, form) && row.primary_key == form.primary_key &&
-                     row.password_value == expected.value();
+              return SameKey(row, original) && row.primary_key == original.primary_key &&
+                     row.date_password_modified == original.date_password_modified &&
+                     row.password_value == original.password_value.value();
             })) {
           return false;
         }
@@ -267,10 +272,11 @@ struct World {
 ardia::Outcome Replace(World& world, const std::string& origin, const std::string& username,
                        std::optional<std::string> password, std::optional<std::string> expected = std::nullopt,
                        bool run = true, bool report_partial = false,
-                       std::map<std::string, std::string> revisions = {}) {
+                       std::map<std::string, std::string> revisions = {}, bool replace_receipts = false) {
   ardia::Outcome outcome;
   ardia::Call call(&world.profile, {{"origin", origin}, {"username", username},
-                                    {"reportPartial", report_partial ? "true" : "false"}}, std::move(password), &outcome,
+                                    {"reportPartial", report_partial ? "true" : "false"},
+                                    {"replaceReceipts", replace_receipts ? "true" : "false"}}, std::move(password), &outcome,
                    std::move(expected), std::move(revisions));
   ac_passwords_replace(call);
   if (run) Runner().RunAll();
@@ -729,6 +735,32 @@ ardia::Outcome RemoveSynced(World& world, const std::string& origin, const std::
   return outcome;
 }
 
+void ANewDownloadCanReplaceOnlyTheConfirmedRemainingRow() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.account_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.profile_store->before_write = [](FakeStore& store) { store.rows.clear(); };
+  const auto outcome = Replace(world, "https://a.test", "me", "partial", "old", true, true);
+  Ok(outcome);
+  const std::string revision = ardia::PasswordLoginRevision(world.account_store->rows.front(), true);
+  assert(outcome.json.find(revision) != std::string::npos);
+  const std::map<std::string, std::string> revisions{{revision, "partial"}};
+
+  Failed(Replace(world, "https://a.test", "me", "new", "old", true, false, revisions),
+         "The login changed while it was being saved");
+  world.account_store->before_write = [](FakeStore& store) {
+    store.rows.front().primary_key = StoredCredential::PrimaryKey{2};
+  };
+  Failed(Replace(world, "https://a.test", "me", "new", "old", true, false, revisions, true),
+         "The login changed while it was being saved");
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"partial");
+
+  world.account_store->rows.front().primary_key = StoredCredential::PrimaryKey{1};
+  Ok(Replace(world, "https://a.test", "me", "new", "old", true, true, revisions, true));
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"new");
+  assert(world.profile_store->rows.empty());
+}
+
 void LaterDownloadsUseOnlyTheReceivedPartialRevision() {
   World world;
   world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
@@ -963,6 +995,7 @@ int main(int argc, char** argv) {
       {"ProfileRefusalLeavesTheLocalEditNewest", &ProfileRefusalLeavesTheLocalEditNewest},
       {"EditsMadeDuringTheWriteStay", &EditsMadeDuringTheWriteStay},
       {"LoginAddedToTheAccountStoreDuringTheAddIsReported", &LoginAddedToTheAccountStoreDuringTheAddIsReported},
+      {"ANewDownloadCanReplaceOnlyTheConfirmedRemainingRow", &ANewDownloadCanReplaceOnlyTheConfirmedRemainingRow},
       {"LaterDownloadsUseOnlyTheReceivedPartialRevision", &LaterDownloadsUseOnlyTheReceivedPartialRevision},
       {"SyncedDeletionRemovesEveryCopyHoldingTheSyncedPassword", &SyncedDeletionRemovesEveryCopyHoldingTheSyncedPassword},
       {"SyncedDeletionLeavesALocalEdit", &SyncedDeletionLeavesALocalEdit},
