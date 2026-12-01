@@ -3280,7 +3280,25 @@ fn web_store_extension_install_prompt_renders_for_its_window_without_deadlocking
 #[test]
 fn extension_install_prompt_without_tab_falls_back_to_focused_window() {
     let h = Harness::new();
-    let window = h.window();
+    let first = h.window();
+    let second = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://second.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("second window");
+    h.app
+        .dispatch_action(Action::FocusWindow {
+            window: second.clone(),
+        })
+        .unwrap();
+    h.pump();
+    assert_eq!(h.state().focus_order.first(), Some(&second));
     h.engine.emit(EngineEvent::ExtensionInstallPrompt {
         profile: None,
         tab: None,
@@ -3298,10 +3316,204 @@ fn extension_install_prompt_without_tab_falls_back_to_focused_window() {
     h.pump();
     let view = h
         .app
-        .extension_install(&window)
+        .extension_install(&second)
         .expect("prompt without a tab targets the focused window");
     assert_eq!(view.request_id, "install2");
     assert_eq!(view.name, "Dropped Extension");
+    assert!(
+        h.app.extension_install(&first).is_none(),
+        "an unfocused window does not receive a tabless install prompt"
+    );
     h.app.resolve_extension_install("install2".into(), false);
-    assert!(h.app.extension_install(&window).is_none());
+    assert!(h.app.extension_install(&second).is_none());
+}
+
+#[test]
+fn closing_install_prompt_source_tab_clears_prompt_instead_of_moving_it_to_focused_window() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(
+        &window,
+        "https://chromewebstore.google.com/detail/ublock/cjpalhdlnbpafiamejdnhcphjbkeiagm",
+    );
+    let engine_tab = h.live(&tab);
+    let other = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://other.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("second window");
+    h.pump();
+    assert_eq!(h.state().focus_order.first(), Some(&other));
+
+    h.engine.emit(EngineEvent::ExtensionInstallPrompt {
+        profile: None,
+        tab: Some(engine_tab),
+        prompt: ardia_engine::ExtensionInstallPrompt {
+            request_id: "install3".into(),
+            id: "cjpalhdlnbpafiamejdnhcphjbkeiagm".into(),
+            name: "uBlock Origin".into(),
+            version: "1.0.0".into(),
+            kind: "install".into(),
+            icon: String::new(),
+            permissions: vec![],
+            ..Default::default()
+        },
+    });
+    h.pump();
+    assert!(h.app.extension_install(&window).is_some());
+    assert!(h.app.extension_install(&other).is_none());
+
+    h.engine.emit(EngineEvent::TabWillClose { tab: engine_tab });
+    h.pump();
+    assert!(
+        h.app.extension_install(&window).is_none(),
+        "closing the source tab clears the prompt on its window"
+    );
+    assert!(
+        h.app.extension_install(&other).is_none(),
+        "closing the source tab must never move the prompt to another focused window"
+    );
+    assert!(
+        h.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(ardia_engine::GlobalCommand::ResolveExtensionInstall {
+                request_id,
+                accepted: false,
+            }) if request_id == "install3"
+        )),
+        "closing the source tab cancels the pending install prompt in the engine"
+    );
+}
+
+#[test]
+fn closing_install_prompt_source_window_without_tab_will_close_cancels_prompt() {
+    let h = Harness::new();
+    let window = h.window();
+    let engine_window = h.app.engine_window(&window).expect("engine window");
+    let tab = h.open(
+        &window,
+        "https://chromewebstore.google.com/detail/ublock/cjpalhdlnbpafiamejdnhcphjbkeiagm",
+    );
+    let engine_tab = h.live(&tab);
+    let other = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://other.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("second window");
+    h.pump();
+    assert_eq!(h.state().focus_order.first(), Some(&other));
+
+    h.engine.emit(EngineEvent::ExtensionInstallPrompt {
+        profile: None,
+        tab: Some(engine_tab),
+        prompt: ardia_engine::ExtensionInstallPrompt {
+            request_id: "install4".into(),
+            id: "cjpalhdlnbpafiamejdnhcphjbkeiagm".into(),
+            name: "uBlock Origin".into(),
+            version: "1.0.0".into(),
+            kind: "install".into(),
+            icon: String::new(),
+            permissions: vec![],
+            ..Default::default()
+        },
+    });
+    h.pump();
+    assert!(h.app.extension_install(&window).is_some());
+    assert!(h.app.extension_install(&other).is_none());
+
+    h.engine.emit(EngineEvent::WindowClosed {
+        window: engine_window,
+    });
+    h.pump();
+    assert!(
+        h.app.extension_install(&window).is_none(),
+        "closing the source window clears the held install prompt"
+    );
+    assert!(
+        h.app.extension_install(&other).is_none(),
+        "closing the source window must never move the prompt to another focused window"
+    );
+    assert!(
+        h.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(ardia_engine::GlobalCommand::ResolveExtensionInstall {
+                request_id,
+                accepted: false,
+            }) if request_id == "install4"
+        )),
+        "closing the source window cancels the pending install prompt in the engine"
+    );
+}
+
+#[test]
+fn late_install_prompt_for_closed_tab_is_cancelled_immediately() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(
+        &window,
+        "https://chromewebstore.google.com/detail/ublock/cjpalhdlnbpafiamejdnhcphjbkeiagm",
+    );
+    let engine_tab = h.live(&tab);
+    let other = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://other.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("second window");
+    h.pump();
+    assert_eq!(h.state().focus_order.first(), Some(&other));
+
+    h.engine.emit(EngineEvent::TabWillClose { tab: engine_tab });
+    h.pump();
+
+    h.engine.emit(EngineEvent::ExtensionInstallPrompt {
+        profile: None,
+        tab: Some(engine_tab),
+        prompt: ardia_engine::ExtensionInstallPrompt {
+            request_id: "install5".into(),
+            id: "cjpalhdlnbpafiamejdnhcphjbkeiagm".into(),
+            name: "uBlock Origin".into(),
+            version: "1.0.0".into(),
+            kind: "install".into(),
+            icon: String::new(),
+            permissions: vec![],
+            ..Default::default()
+        },
+    });
+    h.pump();
+    assert!(
+        h.app.extension_install(&window).is_none(),
+        "a late install prompt for a closed tab must not be held"
+    );
+    assert!(
+        h.app.extension_install(&other).is_none(),
+        "a late install prompt for a closed tab must not appear on another window"
+    );
+    assert!(
+        h.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(ardia_engine::GlobalCommand::ResolveExtensionInstall {
+                request_id,
+                accepted: false,
+            }) if request_id == "install5"
+        )),
+        "a late install prompt for a closed tab is cancelled immediately in the engine"
+    );
 }
