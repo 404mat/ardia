@@ -110,7 +110,7 @@ class PageLoginsWorldTest {
             web.settings.javaScriptEnabled = true
             web.webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
-                    val body = pages[request.url.toString()] ?: ""
+                    val body = pages[request.url.toString().substringBefore('?')] ?: ""
                     return WebResourceResponse("text/html", "utf-8", if (body.isEmpty()) 404 else 200, if (body.isEmpty()) "Not Found" else "OK", emptyMap(), body.byteInputStream())
                 }
             }
@@ -222,17 +222,17 @@ class PageLoginsWorldTest {
             "document.getElementById('p').type = 'text'",
             "document.getElementById('other').appendChild(document.getElementById('p'))",
             "document.getElementById('p').blur(); document.getElementById('decoy').focus()",
-        )) {
-            load("https://shop.example/login")
+        ).withIndex()) {
+            load("https://shop.example/login?case=${change.index}")
             focus("p")
             val report = nextReport()
-            main(change)
+            main(change.value)
             quiet(300)
             fill(report)
             val answers = quiet(2_000).map { it.data }
-            assertFalse(change, answers.any { it?.startsWith(LoginFields.FILLED) == true })
-            assertEquals(change, "" to "", fields())
-            assertTrue(change, leaks().none { it.contains(password) })
+            assertFalse(change.value, answers.any { it?.startsWith(LoginFields.FILLED) == true })
+            assertEquals(change.value, "" to "", fields())
+            assertTrue(change.value, leaks().none { it.contains(password) })
         }
     }
 
