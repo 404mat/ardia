@@ -100,7 +100,7 @@ function SiteIcon({ chosen, loads, pageUrl, size, corner, onFailed }: SiteIconPr
       importantForAccessibility="no-hide-descendants"
       style={[styles.icon, { width: size, height: size, borderRadius: corner, backgroundColor: plate ?? undefined, padding: inset }]}
     >
-      {missedCache && !loads ? null : (
+      {coveredByMonogram && !loads ? null : (
         <Image
           key={cacheOnly ? "cached" : "fetched"}
           source={{ uri: chosen.url, headers: { "User-Agent": FAVICON_USER_AGENT, Accept: "image/*" }, cache: cacheOnly ? "only-if-cached" : undefined }}
