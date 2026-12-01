@@ -55,9 +55,11 @@ async function openGlassPage() {
   const covers = (box) => !!box && box.y < field.y + field.height && box.y + box.height > field.y && box.x < field.x + field.width && box.x + box.width > field.x;
   const retakeWhileOpenThenClose = async () => {
     const fade = await page.locator("#fade").boundingBox();
-    const faded = page.evaluate(() => new Promise((done) => document.getElementById("fade").addEventListener("transitionend", () => done(), { once: true })));
+    await page.evaluate(() => {
+      window.faded = new Promise((done) => document.getElementById("fade").addEventListener("transitionend", () => done(), { once: true }));
+    });
     await page.mouse.move(fade.x + fade.width / 2, fade.y + fade.height / 2, { steps: 6 });
-    await faded;
+    await page.evaluate(() => window.faded);
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     await page.keyboard.press("Escape");
     await page.waitForTimeout(400);
