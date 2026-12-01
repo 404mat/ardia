@@ -28,7 +28,33 @@ mod windows_host {
     use windows::{
         Win32::{
             Foundation::*,
-            Graphics::Gdi::MapWindowPoints,
+            Graphics::Gdi::{
+                BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, ClientToScreen,
+                CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DIB_RGB_COLORS, DeleteDC,
+                DeleteObject, GdiFlush, GetDC, HBRUSH, HDC, MapWindowPoints, RDW_ALLCHILDREN,
+                RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY,
+                SelectObject,
+            },
+            Graphics::{
+                Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP},
+                Direct3D11::{
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+                    ID3D11Device, ID3D11Texture2D,
+                },
+                DirectComposition::{
+                    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget,
+                    IDCompositionVisual,
+                },
+                Dxgi::{
+                    Common::{
+                        DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+                    },
+                    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT,
+                    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISwapChain1,
+                },
+            },
+            Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
             System::LibraryLoader::GetModuleHandleW,
             UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
         },
@@ -88,6 +114,7 @@ mod windows_host {
         page_follows_the_scene_and_takes_routed_input(&platform, page, 1);
         page_survives_its_window(&platform, page);
         closing_a_window_hands_its_page_and_host_popups_back(&platform);
+        gpui_draws_over_pages(&platform);
         quit_asks_the_host(&platform, &quit_requested);
         drop(platform);
         let next = WindowsPlatform::new_attached(|| {});
@@ -764,5 +791,594 @@ mod windows_host {
             !wm_quit.as_bool(),
             "quitting never posts WM_QUIT into the host's loop"
         );
+    }
+
+    const PAGE_COLOR: [u8; 3] = [30, 200, 60];
+    const UNDER_PAGE_COLOR: [u8; 3] = [230, 20, 20];
+    const PAGE_BACKGROUND: [u8; 3] = [250, 190, 40];
+    const POPOVER: [f32; 4] = [60., 60., 220., 120.];
+    const UNDER_PAGE: [f32; 4] = [300., 200., 60., 60.];
+    const COLOR_TOLERANCE: i32 = 6;
+
+    struct Look {
+        name: &'static str,
+        geometry_scale: f32,
+        background: Option<[u8; 3]>,
+        popover: [u8; 3],
+    }
+
+    #[derive(Clone, Copy)]
+    enum Expect {
+        Is([u8; 3]),
+        IsNot([u8; 3]),
+    }
+
+    const LOOKS: [Look; 6] = [
+        Look {
+            name: "light-100",
+            geometry_scale: 1.,
+            background: Some([246, 246, 246]),
+            popover: [200, 40, 200],
+        },
+        Look {
+            name: "dark-100",
+            geometry_scale: 1.,
+            background: Some([28, 28, 32]),
+            popover: [120, 90, 250],
+        },
+        Look {
+            name: "light-150",
+            geometry_scale: 1.5,
+            background: Some([246, 246, 246]),
+            popover: [200, 40, 200],
+        },
+        Look {
+            name: "dark-150",
+            geometry_scale: 1.5,
+            background: Some([28, 28, 32]),
+            popover: [120, 90, 250],
+        },
+        Look {
+            name: "light-137",
+            geometry_scale: 1.37,
+            background: Some([246, 246, 246]),
+            popover: [200, 40, 200],
+        },
+        Look {
+            name: "clear-100",
+            geometry_scale: 1.,
+            background: None,
+            popover: [200, 40, 200],
+        },
+    ];
+
+    struct Capture {
+        width: i32,
+        height: i32,
+        bgra: Vec<u8>,
+    }
+
+    impl Capture {
+        fn rgb(&self, x: i32, y: i32) -> [u8; 3] {
+            assert!(
+                x >= 0 && y >= 0 && x < self.width && y < self.height,
+                "pixel ({x}, {y}) inside the {}x{} capture",
+                self.width,
+                self.height
+            );
+            let index = ((y * self.width + x) * 4) as usize;
+            [self.bgra[index + 2], self.bgra[index + 1], self.bgra[index]]
+        }
+
+        fn is_blank(&self) -> bool {
+            self.bgra
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[..3] == self.bgra[..3])
+        }
+
+        fn save_png(&self, path: &std::path::Path) {
+            let mut rgba = self.bgra.clone();
+            for pixel in rgba.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+                pixel[3] = 255;
+            }
+            image::RgbaImage::from_raw(self.width as u32, self.height as u32, rgba)
+                .expect("a capture buffer of its own size")
+                .save(path)
+                .expect("saving a capture");
+        }
+    }
+
+    fn rgb_brush(color: [u8; 3]) -> HBRUSH {
+        let colorref = COLORREF(color[0] as u32 | (color[1] as u32) << 8 | (color[2] as u32) << 16);
+        unsafe { CreateSolidBrush(colorref) }
+    }
+
+    fn create_colored_page(kind: PageKind) -> HWND {
+        let instance = unsafe { GetModuleHandleW(None) }.expect("the test's module");
+        let (class_name, color) = match kind {
+            PageKind::Gdi => (w!("GpuiAttachedTestGdiPage"), PAGE_COLOR),
+            PageKind::Composition => (w!("GpuiAttachedTestCompositionPage"), [0, 0, 0]),
+        };
+        let mut registered = WNDCLASSW::default();
+        if unsafe { GetClassInfoW(Some(instance.into()), class_name, &mut registered) }.is_err() {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(page_procedure),
+                hInstance: instance.into(),
+                hbrBackground: rgb_brush(color),
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            unsafe { RegisterClassW(&class) };
+        }
+        unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class_name,
+                w!("colored page"),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                Some(instance.into()),
+                None,
+            )
+        }
+        .expect("a colored page window")
+    }
+
+    fn hsla(color: [u8; 3]) -> Hsla {
+        gpui::Rgba {
+            r: color[0] as f32 / 255.,
+            g: color[1] as f32 / 255.,
+            b: color[2] as f32 / 255.,
+            a: 1.,
+        }
+        .into()
+    }
+
+    fn quad(bounds: Bounds<ScaledPixels>, color: [u8; 3], radius: f32) -> gpui::Quad {
+        gpui::Quad {
+            bounds,
+            content_mask: ContentMask { bounds },
+            background: hsla(color).into(),
+            corner_radii: gpui::Corners::all(ScaledPixels(radius)),
+            ..Default::default()
+        }
+    }
+
+    fn overlay_scene(id: NativeViewId, look: &Look, scale: f32, client: [i32; 2]) -> Scene {
+        let window_bounds = Bounds {
+            origin: point(ScaledPixels(0.), ScaledPixels(0.)),
+            size: size(
+                ScaledPixels(client[0] as f32),
+                ScaledPixels(client[1] as f32),
+            ),
+        };
+        let mut scene = Scene::default();
+        if let Some(background) = look.background {
+            scene.insert_primitive(quad(window_bounds, background, 0.));
+        }
+        scene.insert_primitive(quad(scaled(UNDER_PAGE, scale), UNDER_PAGE_COLOR, 0.));
+        scene.insert_primitive(PaintNativeView::new(
+            id,
+            HitboxId::placeholder(),
+            scaled(PAGE, scale),
+            ContentMask {
+                bounds: window_bounds,
+            },
+            hsla(PAGE_BACKGROUND),
+        ));
+        scene.insert_primitive(quad(scaled(POPOVER, scale), look.popover, 8. * scale));
+        scene.finish();
+        scene
+    }
+
+    fn capture_bitmap(width: i32, height: i32, fill: impl FnOnce(HDC)) -> Capture {
+        unsafe {
+            let screen = GetDC(None);
+            let memory = CreateCompatibleDC(Some(screen));
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+                .expect("a capture bitmap");
+            let previous = SelectObject(memory, bitmap.into());
+            fill(memory);
+            GdiFlush().ok().ok();
+            let length = (width * height * 4) as usize;
+            let bgra = std::slice::from_raw_parts(bits as *const u8, length).to_vec();
+            SelectObject(memory, previous);
+            DeleteObject(bitmap.into()).ok().ok();
+            DeleteDC(memory).ok().ok();
+            ReleaseDC(None, screen);
+            Capture {
+                width,
+                height,
+                bgra,
+            }
+        }
+    }
+
+    fn client_size(hwnd: HWND) -> [i32; 2] {
+        let mut rect = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut rect).expect("a client rect") };
+        [rect.right - rect.left, rect.bottom - rect.top]
+    }
+
+    fn capture_screen_client(hwnd: HWND) -> Capture {
+        let [width, height] = client_size(hwnd);
+        let mut origin = POINT::default();
+        unsafe { ClientToScreen(hwnd, &mut origin).ok().ok() };
+        capture_bitmap(width, height, |memory| unsafe {
+            let screen = GetDC(None);
+            BitBlt(
+                memory,
+                0,
+                0,
+                width,
+                height,
+                Some(screen),
+                origin.x,
+                origin.y,
+                SRCCOPY | CAPTUREBLT,
+            )
+            .expect("copying the composed screen");
+            ReleaseDC(None, screen);
+        })
+    }
+
+    fn capture_print_window(hwnd: HWND) -> Capture {
+        let [width, height] = client_size(hwnd);
+        capture_bitmap(width, height, |memory| unsafe {
+            let flags = PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT | 1);
+            if !PrintWindow(hwnd, memory, flags).as_bool() {
+                eprintln!("attached_windows: PrintWindow could not render the window");
+            }
+        })
+    }
+
+    fn close_to(actual: [u8; 3], expected: [u8; 3]) -> bool {
+        actual
+            .iter()
+            .zip(expected)
+            .all(|(actual, expected)| (*actual as i32 - expected as i32).abs() <= COLOR_TOLERANCE)
+    }
+
+    fn center(rect: [f32; 4], scale: f32) -> [i32; 2] {
+        [
+            ((rect[0] + rect[2] / 2.) * scale).round() as i32,
+            ((rect[1] + rect[3] / 2.) * scale).round() as i32,
+        ]
+    }
+
+    fn at(x: f32, y: f32, scale: f32) -> [i32; 2] {
+        [(x * scale).round() as i32, (y * scale).round() as i32]
+    }
+
+    fn capture_dir() -> std::path::PathBuf {
+        let dir = std::env::var_os("GPUI_ATTACHED_CAPTURE_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("gpui-attached-captures"));
+        std::fs::create_dir_all(&dir).expect("a capture folder");
+        dir
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum PageKind {
+        Gdi,
+        Composition,
+    }
+
+    impl PageKind {
+        fn name(self) -> &'static str {
+            match self {
+                PageKind::Gdi => "gdi",
+                PageKind::Composition => "dcomp",
+            }
+        }
+    }
+
+    struct CompositionPage {
+        _device: IDCompositionDevice,
+        _target: IDCompositionTarget,
+        _visual: IDCompositionVisual,
+        _swap_chain: IDXGISwapChain1,
+    }
+
+    fn d3d_device() -> ID3D11Device {
+        for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+            let mut device = None;
+            let created = unsafe {
+                D3D11CreateDevice(
+                    None,
+                    driver,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    None,
+                )
+            };
+            if created.is_ok()
+                && let Some(device) = device
+            {
+                return device;
+            }
+        }
+        panic!("a Direct3D 11 device for the composition page");
+    }
+
+    fn paint_with_composition(page: HWND, size: [i32; 2], color: [u8; 3]) -> CompositionPage {
+        let device = d3d_device();
+        let dxgi_device: IDXGIDevice = device.cast().expect("a DXGI device");
+        let factory: IDXGIFactory2 =
+            unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }.expect("a DXGI factory");
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: size[0].max(1) as u32,
+            Height: size[1].max(1) as u32,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+            ..Default::default()
+        };
+        let swap_chain = unsafe { factory.CreateSwapChainForComposition(&device, &desc, None) }
+            .expect("a composition swap chain");
+        let buffer: ID3D11Texture2D =
+            unsafe { swap_chain.GetBuffer(0) }.expect("the swap chain's buffer");
+        let mut view = None;
+        unsafe { device.CreateRenderTargetView(&buffer, None, Some(&mut view)) }
+            .expect("a render target view");
+        let view = view.expect("a render target view");
+        let context = unsafe { device.GetImmediateContext() }.expect("an immediate context");
+        let rgba = [
+            color[0] as f32 / 255.,
+            color[1] as f32 / 255.,
+            color[2] as f32 / 255.,
+            1.,
+        ];
+        unsafe {
+            context.ClearRenderTargetView(&view, &rgba);
+            swap_chain
+                .Present(0, DXGI_PRESENT(0))
+                .ok()
+                .expect("presenting the page");
+        }
+        let composition: IDCompositionDevice =
+            unsafe { DCompositionCreateDevice(&dxgi_device) }.expect("a composition device");
+        let target = unsafe { composition.CreateTargetForHwnd(page, true) }
+            .expect("a composition target for the page");
+        let visual = unsafe { composition.CreateVisual() }.expect("a visual");
+        unsafe {
+            visual.SetContent(&swap_chain).expect("the page's content");
+            target.SetRoot(&visual).expect("the page's root");
+            composition.Commit().expect("committing the page");
+        }
+        CompositionPage {
+            _device: composition,
+            _target: target,
+            _visual: visual,
+            _swap_chain: swap_chain,
+        }
+    }
+
+    fn gpui_draws_over_pages(platform: &Rc<dyn Platform>) {
+        let dir = capture_dir();
+        let mut failures = Vec::new();
+        let mut window_id = 20;
+        for kind in [PageKind::Composition, PageKind::Gdi] {
+            for look in &LOOKS {
+                window_id += 1;
+                failures.extend(gpui_draws_over_the_page(
+                    platform, look, kind, window_id, &dir,
+                ));
+            }
+        }
+        eprintln!("attached_windows: captures in {}", dir.display());
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    fn gpui_draws_over_the_page(
+        platform: &Rc<dyn Platform>,
+        look: &Look,
+        kind: PageKind,
+        window_id: u64,
+        dir: &std::path::Path,
+    ) -> Vec<String> {
+        let name = format!("{}-{}", kind.name(), look.name);
+        let (window, hwnd) = open_window(platform, window_id);
+        pump_until(
+            || unsafe { IsWindowVisible(hwnd) }.as_bool(),
+            "the GPUI window to show",
+        );
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            )
+            .ok();
+            SetForegroundWindow(hwnd).ok().ok();
+        }
+        if look.background.is_none() {
+            window.set_background_appearance(gpui::WindowBackgroundAppearance::Transparent);
+        }
+        let scale = window.scale_factor() * look.geometry_scale;
+        let page_device = device(PAGE, scale);
+        let edge = |value: f32| (value * scale).round() as i32;
+        let page_left = edge(PAGE[0]);
+        let page_bottom = edge(PAGE[1] + PAGE[3]);
+        let page_middle_y = edge(PAGE[1] + PAGE[3] / 2.);
+        let page_middle_x = edge(PAGE[0] + PAGE[2] / 2.);
+        let page = create_colored_page(kind);
+        let composition = (kind == PageKind::Composition).then(|| {
+            let size = [
+                edge(PAGE[0] + PAGE[2]) - edge(PAGE[0]),
+                edge(PAGE[1] + PAGE[3]) - edge(PAGE[1]),
+            ];
+            paint_with_composition(page, size, PAGE_COLOR)
+        });
+        let page_id = NativeViewId::for_test(window_id);
+        let attachment =
+            unsafe { window.attach_native_view(page_id, NonNull::new(page.0).unwrap()) }
+                .expect("a colored page attaches");
+        let client = client_size(hwnd);
+        let scene = overlay_scene(page_id, look, scale, client);
+        window.draw(&scene);
+        unsafe {
+            RedrawWindow(
+                Some(hwnd),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+            )
+            .ok()
+            .ok()
+        };
+        pump_for(Duration::from_millis(400));
+        window.draw(&scene);
+        pump_for(Duration::from_millis(400));
+
+        let screen = capture_screen_client(hwnd);
+        let printed = capture_print_window(hwnd);
+        screen.save_png(&dir.join(format!("{name}-screen.png")));
+        printed.save_png(&dir.join(format!("{name}-printwindow.png")));
+        let (capture, source) = if screen.is_blank() {
+            eprintln!(
+                "attached_windows: {name}: the screen copy is blank (no interactive desktop), so PrintWindow is checked"
+            );
+            (&printed, "PrintWindow")
+        } else {
+            (&screen, "screen")
+        };
+
+        let page_shows = match kind {
+            PageKind::Composition => PAGE_COLOR,
+            PageKind::Gdi => PAGE_BACKGROUND,
+        };
+        let outside = match look.background {
+            Some(background) => Expect::Is(background),
+            None => Expect::IsNot(PAGE_BACKGROUND),
+        };
+        let checks = [
+            (
+                "uncovered page",
+                at_device(center([320., 300., 120., 60.], 1.), scale),
+                Expect::Is(page_shows),
+            ),
+            (
+                "GPUI drawn under the page",
+                at_device(center(UNDER_PAGE, 1.), scale),
+                Expect::Is(page_shows),
+            ),
+            (
+                "popover over the page",
+                at_device(center([110., 90., 160., 80.], 1.), scale),
+                Expect::Is(look.popover),
+            ),
+            (
+                "popover outside the page",
+                at_device([70, 70], scale),
+                Expect::Is(look.popover),
+            ),
+            ("window background", at_device([40, 300], scale), outside),
+            (
+                "window background right of the page",
+                at_device([520, 200], scale),
+                outside,
+            ),
+            (
+                "page's first column",
+                [page_left, page_middle_y],
+                Expect::Is(page_shows),
+            ),
+            (
+                "column left of the page",
+                [page_left - 1, page_middle_y],
+                outside,
+            ),
+            (
+                "page's last row",
+                [page_middle_x, page_bottom - 1],
+                Expect::Is(page_shows),
+            ),
+            ("row below the page", [page_middle_x, page_bottom], outside),
+            (
+                "page corner inside",
+                [page_device[0] + 2, page_bottom - 3],
+                Expect::Is(page_shows),
+            ),
+            (
+                "page corner outside",
+                [page_left - 3, page_bottom + 2],
+                outside,
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (what, [x, y], expected) in checks {
+            let actual = capture.rgb(x, y);
+            let (passed, wanted) = match expected {
+                Expect::Is(color) => (close_to(actual, color), format!("{color:?}")),
+                Expect::IsNot(color) => (!close_to(actual, color), format!("not {color:?}")),
+            };
+            let verdict = if passed {
+                "ok"
+            } else {
+                failures.push(format!(
+                    "{name} ({source} capture, scale {scale}): {what} at ({x}, {y}) is {actual:?}, expected {wanted}"
+                ));
+                "WRONG"
+            };
+            eprintln!(
+                "attached_windows: {name}: {what} at ({x}, {y}) {actual:?} expected {wanted}: {verdict}"
+            );
+        }
+        if failures.is_empty() {
+            eprintln!(
+                "attached_windows: {name}: GPUI draws over the page ({source} capture, scale {scale})"
+            );
+        }
+
+        drop(attachment);
+        drop(window);
+        pump_until(
+            || !unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+            "the window to close",
+        );
+        drop(composition);
+        unsafe { DestroyWindow(page).ok() };
+        failures
+    }
+
+    fn at_device(logical: [i32; 2], scale: f32) -> [i32; 2] {
+        at(logical[0] as f32, logical[1] as f32, scale)
     }
 }

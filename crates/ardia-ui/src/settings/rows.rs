@@ -398,7 +398,7 @@ pub const SIDEBAR_SIDES: Options = &[("left", "Left"), ("right", "Right")];
 pub const SLEEPING_LOOKS: Options = &[
     ("normal", "Look normal"),
     ("fade", "Fade icon"),
-    ("strike", "Strike through"),
+    ("strike", "Dim title"),
     ("both", "Both"),
 ];
 pub const NEW_TAB_OPENS: Options = &[("page", "New Tab page"), ("commandBar", "Command bar")];

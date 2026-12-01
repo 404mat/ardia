@@ -1218,6 +1218,7 @@ fn imports_land_in_ardias_bookmarks() {
 #[cfg(unix)]
 #[test]
 fn the_control_socket_speaks_json_lines() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
@@ -1320,6 +1321,7 @@ fn the_control_socket_speaks_json_lines() {
 #[cfg(unix)]
 #[test]
 fn the_socket_aliases_take_only_what_tabs_navigate_takes() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
@@ -1799,6 +1801,7 @@ fn a_private_page_that_lands_in_a_regular_window_moves_to_a_private_one() {
 #[cfg(unix)]
 #[test]
 fn a_second_launch_hands_its_links_to_the_running_one() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let held = match ardia_app::instance::claim(dir.path()).unwrap() {
@@ -1885,6 +1888,7 @@ fn a_navigation_made_while_a_restore_is_pending_wins() {
 #[cfg(unix)]
 #[test]
 fn the_control_socket_never_deletes_a_regular_file_or_hangs_on_drop() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ArdiaControl.sock");
@@ -1894,9 +1898,14 @@ fn the_control_socket_never_deletes_a_regular_file_or_hangs_on_drop() {
     std::fs::remove_file(&path).unwrap();
     let server = ardia_app::ipc::socket::ControlServer::start(path.clone(), &h.app).unwrap();
     std::fs::remove_file(&path).unwrap();
+    h.app
+        .answer_control("subscribe", &json!({ "events": ["tab.navigated"] }))
+        .expect("subscribed in the test's scope");
+    assert!(ardia_app::control_events::subscribed(0));
     let (done, finished) = std::sync::mpsc::channel();
+    let scope = ardia_app::control_scope::ControlScope::current();
     std::thread::spawn(move || {
-        drop(server);
+        scope.run(|| drop(server));
         let _ = done.send(());
     });
     assert!(
@@ -1905,11 +1914,13 @@ fn the_control_socket_never_deletes_a_regular_file_or_hangs_on_drop() {
             .is_ok(),
         "dropping the server returns even when its socket file is gone"
     );
+    assert!(!ardia_app::control_events::subscribed(0));
 }
 
 #[cfg(unix)]
 #[test]
 fn a_second_launch_waits_for_a_first_one_that_is_still_starting() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("ArdiaControl.sock");
@@ -1942,6 +1953,7 @@ fn a_second_launch_waits_for_a_first_one_that_is_still_starting() {
 #[cfg(unix)]
 #[test]
 fn the_control_socket_leaves_a_file_that_replaced_it() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ArdiaControl.sock");
@@ -2143,6 +2155,7 @@ fn an_engine_private_window_belongs_to_the_profile_that_owns_its_folder() {
 #[cfg(unix)]
 #[test]
 fn the_control_socket_stops_listening_even_after_its_file_is_gone() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ArdiaControl.sock");
@@ -2834,6 +2847,7 @@ fn run_follows_the_command_policy_and_its_target() {
 #[cfg(unix)]
 #[test]
 fn the_devtools_endpoint_is_read_from_the_engines_own_file() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
@@ -3198,4 +3212,425 @@ fn a_quit_that_can_still_be_cancelled_leaves_the_update_retries_running() {
         !ardia_app::updater::retries_stopped(),
         "only the engine's committed shutdown stops the channel switch's retries"
     );
+}
+
+#[test]
+fn web_store_extension_install_prompt_renders_for_its_window_without_deadlocking() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(
+        &window,
+        "https://chromewebstore.google.com/detail/ublock/cjpalhdlnbpafiamejdnhcphjbkeiagm",
+    );
+    let engine_tab = h.live(&tab);
+    let other = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://other.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("second window");
+    h.pump();
+    assert_eq!(
+        h.state().focus_order.first(),
+        Some(&other),
+        "the second window is focused so tab ownership must route the prompt back to the first"
+    );
+    h.engine.emit(EngineEvent::ExtensionInstallPrompt {
+        profile: None,
+        tab: Some(engine_tab),
+        prompt: ardia_engine::ExtensionInstallPrompt {
+            request_id: "install1".into(),
+            id: "cjpalhdlnbpafiamejdnhcphjbkeiagm".into(),
+            name: "uBlock Origin".into(),
+            version: "1.0.0".into(),
+            kind: "install".into(),
+            icon: String::new(),
+            permissions: vec!["Read and change all your data".into()],
+            ..Default::default()
+        },
+    });
+    h.pump();
+
+    let app = Arc::clone(&h.app);
+    let query_window = window.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mine = app.extension_install(&query_window);
+        let theirs = app.extension_install(&other);
+        let _ = tx.send((mine, theirs));
+    });
+    let (mine, theirs) = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("UiHost::extension_install deadlocked on the bridge mutex");
+    let view = mine.expect("install prompt belongs to the tab's window");
+    assert_eq!(view.request_id, "install1");
+    assert_eq!(view.name, "uBlock Origin");
+    assert_eq!(view.kind, "install");
+    assert_eq!(view.permissions, vec!["Read and change all your data"]);
+    assert!(
+        theirs.is_none(),
+        "an unfocused window's install prompt must not appear on another window"
+    );
+
+    h.app.resolve_extension_install("install1".into(), true);
+    assert!(h.app.extension_install(&window).is_none());
+    assert!(
+        h.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(ardia_engine::GlobalCommand::ResolveExtensionInstall {
+                request_id,
+                accepted: true,
+            }) if request_id == "install1"
+        )),
+        "accepting forwards ResolveExtensionInstall to the engine"
+    );
+}
+
+#[test]
+fn extension_install_prompt_without_tab_falls_back_to_focused_window() {
+    let h = Harness::new();
+    let first = h.window();
+    let second = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://second.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("second window");
+    h.app
+        .dispatch_action(Action::FocusWindow {
+            window: second.clone(),
+        })
+        .unwrap();
+    h.pump();
+    assert_eq!(h.state().focus_order.first(), Some(&second));
+    h.engine.emit(EngineEvent::ExtensionInstallPrompt {
+        profile: None,
+        tab: None,
+        prompt: ardia_engine::ExtensionInstallPrompt {
+            request_id: "install2".into(),
+            id: "abcdefghijklmnopabcdefghijklmnop".into(),
+            name: "Dropped Extension".into(),
+            version: "2.0.0".into(),
+            kind: "install".into(),
+            icon: String::new(),
+            permissions: vec![],
+            ..Default::default()
+        },
+    });
+    h.pump();
+    let view = h
+        .app
+        .extension_install(&second)
+        .expect("prompt without a tab targets the focused window");
+    assert_eq!(view.request_id, "install2");
+    assert_eq!(view.name, "Dropped Extension");
+    assert!(
+        h.app.extension_install(&first).is_none(),
+        "an unfocused window does not receive a tabless install prompt"
+    );
+    h.app.resolve_extension_install("install2".into(), false);
+    assert!(h.app.extension_install(&second).is_none());
+}
+
+#[test]
+fn closing_install_prompt_source_tab_clears_prompt_instead_of_moving_it_to_focused_window() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(
+        &window,
+        "https://chromewebstore.google.com/detail/ublock/cjpalhdlnbpafiamejdnhcphjbkeiagm",
+    );
+    let engine_tab = h.live(&tab);
+    let other = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://other.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("second window");
+    h.pump();
+    assert_eq!(h.state().focus_order.first(), Some(&other));
+
+    h.engine.emit(EngineEvent::ExtensionInstallPrompt {
+        profile: None,
+        tab: Some(engine_tab),
+        prompt: ardia_engine::ExtensionInstallPrompt {
+            request_id: "install3".into(),
+            id: "cjpalhdlnbpafiamejdnhcphjbkeiagm".into(),
+            name: "uBlock Origin".into(),
+            version: "1.0.0".into(),
+            kind: "install".into(),
+            icon: String::new(),
+            permissions: vec![],
+            ..Default::default()
+        },
+    });
+    h.pump();
+    assert!(h.app.extension_install(&window).is_some());
+    assert!(h.app.extension_install(&other).is_none());
+
+    h.engine.emit(EngineEvent::TabWillClose { tab: engine_tab });
+    h.pump();
+    assert!(
+        h.app.extension_install(&window).is_none(),
+        "closing the source tab clears the prompt on its window"
+    );
+    assert!(
+        h.app.extension_install(&other).is_none(),
+        "closing the source tab must never move the prompt to another focused window"
+    );
+    assert!(
+        h.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(ardia_engine::GlobalCommand::ResolveExtensionInstall {
+                request_id,
+                accepted: false,
+            }) if request_id == "install3"
+        )),
+        "closing the source tab cancels the pending install prompt in the engine"
+    );
+}
+
+#[test]
+fn closing_install_prompt_source_window_without_tab_will_close_cancels_prompt() {
+    let h = Harness::new();
+    let window = h.window();
+    let engine_window = h.app.engine_window(&window).expect("engine window");
+    let tab = h.open(
+        &window,
+        "https://chromewebstore.google.com/detail/ublock/cjpalhdlnbpafiamejdnhcphjbkeiagm",
+    );
+    let engine_tab = h.live(&tab);
+    let other = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://other.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("second window");
+    h.pump();
+    assert_eq!(h.state().focus_order.first(), Some(&other));
+
+    h.engine.emit(EngineEvent::ExtensionInstallPrompt {
+        profile: None,
+        tab: Some(engine_tab),
+        prompt: ardia_engine::ExtensionInstallPrompt {
+            request_id: "install4".into(),
+            id: "cjpalhdlnbpafiamejdnhcphjbkeiagm".into(),
+            name: "uBlock Origin".into(),
+            version: "1.0.0".into(),
+            kind: "install".into(),
+            icon: String::new(),
+            permissions: vec![],
+            ..Default::default()
+        },
+    });
+    h.pump();
+    assert!(h.app.extension_install(&window).is_some());
+    assert!(h.app.extension_install(&other).is_none());
+
+    h.engine.emit(EngineEvent::WindowClosed {
+        window: engine_window,
+    });
+    h.pump();
+    assert!(
+        h.app.extension_install(&window).is_none(),
+        "closing the source window clears the held install prompt"
+    );
+    assert!(
+        h.app.extension_install(&other).is_none(),
+        "closing the source window must never move the prompt to another focused window"
+    );
+    assert!(
+        h.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(ardia_engine::GlobalCommand::ResolveExtensionInstall {
+                request_id,
+                accepted: false,
+            }) if request_id == "install4"
+        )),
+        "closing the source window cancels the pending install prompt in the engine"
+    );
+}
+
+#[test]
+fn late_install_prompt_for_closed_tab_is_cancelled_immediately() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(
+        &window,
+        "https://chromewebstore.google.com/detail/ublock/cjpalhdlnbpafiamejdnhcphjbkeiagm",
+    );
+    let engine_tab = h.live(&tab);
+    let other = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://other.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("second window");
+    h.pump();
+    assert_eq!(h.state().focus_order.first(), Some(&other));
+
+    h.engine.emit(EngineEvent::TabWillClose { tab: engine_tab });
+    h.pump();
+
+    h.engine.emit(EngineEvent::ExtensionInstallPrompt {
+        profile: None,
+        tab: Some(engine_tab),
+        prompt: ardia_engine::ExtensionInstallPrompt {
+            request_id: "install5".into(),
+            id: "cjpalhdlnbpafiamejdnhcphjbkeiagm".into(),
+            name: "uBlock Origin".into(),
+            version: "1.0.0".into(),
+            kind: "install".into(),
+            icon: String::new(),
+            permissions: vec![],
+            ..Default::default()
+        },
+    });
+    h.pump();
+    assert!(
+        h.app.extension_install(&window).is_none(),
+        "a late install prompt for a closed tab must not be held"
+    );
+    assert!(
+        h.app.extension_install(&other).is_none(),
+        "a late install prompt for a closed tab must not appear on another window"
+    );
+    assert!(
+        h.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(ardia_engine::GlobalCommand::ResolveExtensionInstall {
+                request_id,
+                accepted: false,
+            }) if request_id == "install5"
+        )),
+        "a late install prompt for a closed tab is cancelled immediately in the engine"
+    );
+}
+
+#[test]
+fn downloads_list_reports_normalized_profile_names_for_raw_engine_paths() {
+    let h = Harness::new();
+    let window = h.window();
+    let default = h
+        .state()
+        .window(window.as_str())
+        .unwrap()
+        .profile_id
+        .clone();
+    let shared = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Shared".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    h.app
+        .dispatch_action(Action::ShareProfileData {
+            profile: shared.clone(),
+            with: default,
+        })
+        .unwrap();
+    let raw = "/Users/me/Library/Application Support/com.ardia.browser/Chromium/Default";
+    let download: ardia_state::downloads::Download = serde_json::from_value(json!({
+        "id": "dl-raw-1",
+        "url": "https://dl.example/archive.zip",
+        "filename": "archive.zip",
+        "path": "/tmp/archive.zip",
+        "state": "downloading",
+        "received": 100,
+        "total": 200,
+        "profile": raw,
+    }))
+    .unwrap();
+    h.app
+        .dispatch_action(Action::UpsertDownload {
+            download: Box::new(download),
+        })
+        .unwrap();
+    let listed = h
+        .app
+        .answer_control("downloads.list", &json!({ "profile": shared.as_str() }))
+        .unwrap();
+    let items = listed["items"].as_array().expect("items array");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["profile"], json!(""));
+
+    let work = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    let work_key = h.state().engine_profile(&work);
+    let restored: ardia_state::downloads::Download = serde_json::from_value(json!({
+        "id": "dl-restored-work",
+        "url": "https://dl.example/report.pdf",
+        "filename": "report.pdf",
+        "path": "/tmp/report.pdf",
+        "state": "finished",
+        "received": 100,
+        "total": 100,
+        "profile": format!("Profile {work_key}"),
+    }))
+    .unwrap();
+    h.app
+        .dispatch_action(Action::UpsertDownload {
+            download: Box::new(restored),
+        })
+        .unwrap();
+    let default_without_profile: ardia_state::downloads::Download = serde_json::from_value(json!({
+        "id": "dl-default-none",
+        "url": "https://dl.example/readme.txt",
+        "filename": "readme.txt",
+        "path": "/tmp/readme.txt",
+        "state": "finished",
+        "received": 10,
+        "total": 10,
+    }))
+    .unwrap();
+    h.app
+        .dispatch_action(Action::UpsertDownload {
+            download: Box::new(default_without_profile),
+        })
+        .unwrap();
+    let work_listed = h
+        .app
+        .answer_control("downloads.list", &json!({ "profile": work.as_str() }))
+        .unwrap();
+    let work_items = work_listed["items"].as_array().expect("work items array");
+    assert_eq!(work_items.len(), 1);
+    assert_eq!(work_items[0]["id"], json!("dl-restored-work"));
+    assert_eq!(work_items[0]["profile"], json!(work_key));
 }

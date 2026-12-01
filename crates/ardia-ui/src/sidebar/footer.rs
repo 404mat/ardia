@@ -243,7 +243,7 @@ fn shifted(state: &mut FooterState, id: &ProfileId, target: f32, now: Instant) -
 }
 
 fn tooltip_above(c: &Chrome, name: SharedString, cell: f32, key: String) -> AnyElement {
-    let p = *c.p;
+    let p = *c.surface().p;
     let delay = TOOLTIP_DELAY.as_secs_f32();
     let total = delay + TOOLTIP_FADE.as_secs_f32();
     div()

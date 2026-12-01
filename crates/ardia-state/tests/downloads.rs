@@ -228,14 +228,35 @@ fn downloads_the_engine_reports_by_profile_folder_show_in_that_profiles_windows(
 
 #[test]
 fn a_profile_folder_names_the_engine_profile_the_old_app_did() {
-    use ardia_state::downloads::engine_profile_of_folder;
+    use ardia_state::downloads::{DownloadList, engine_profile_of_folder};
     assert_eq!(engine_profile_of_folder("/data/Chromium/Default"), "");
     assert_eq!(engine_profile_of_folder("/data/Chromium/Default/"), "");
     assert_eq!(
         engine_profile_of_folder("/data/Chromium/Profile p-7"),
         "p-7"
     );
+    assert_eq!(
+        engine_profile_of_folder(r"C:\Users\me\AppData\Local\Ardia\Chromium\Default"),
+        ""
+    );
+    assert_eq!(
+        engine_profile_of_folder(r"C:\Users\me\AppData\Local\Ardia\Chromium\Profile p-7\"),
+        "p-7"
+    );
     assert_eq!(engine_profile_of_folder("/mock/work"), "work");
+    assert_eq!(engine_profile_of_folder("Default"), "");
+    assert_eq!(engine_profile_of_folder("Profile work"), "work");
     assert_eq!(engine_profile_of_folder(""), "");
     assert_eq!(engine_profile_of_folder("p-7"), "p-7");
+
+    let mut a = download("one", Some("/data/Chromium/Default"), None, "finished");
+    let mut b = download("two", Some(""), None, "finished");
+    a.url = "https://dl.example/same".into();
+    b.url = "https://dl.example/same".into();
+    a.path = "/tmp/same.bin".into();
+    b.path = "/tmp/same.bin".into();
+    a.start_time = Some(42.0);
+    b.start_time = Some(42.0);
+    let list = DownloadList::from_saved(vec![a, b]);
+    assert_eq!(list.len(), 1);
 }

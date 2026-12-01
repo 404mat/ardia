@@ -486,9 +486,10 @@ impl AppCoordinator {
 
     pub(crate) fn extension_list(&self, window: &WindowId) -> ExtensionList {
         let shown = self.shown_tab(window);
+        let profile = self.extension_profile(window).map(|(profile, _)| profile);
         let cached = self.bridge.lock().toolbar_snapshots.get(window).cloned();
         match cached {
-            Some((tab, list)) if tab == shown && list.loaded => list,
+            Some((tab, list)) if tab == shown && list.loaded && list.profile == profile => list,
             Some((_, list)) => {
                 self.schedule_snapshot(window);
                 list
@@ -496,7 +497,7 @@ impl AppCoordinator {
             None => {
                 self.schedule_snapshot(window);
                 ExtensionList {
-                    profile: self.extension_profile(window).map(|(profile, _)| profile),
+                    profile,
                     loaded: false,
                     items: Arc::default(),
                 }
@@ -684,20 +685,27 @@ impl AppCoordinator {
                     Vec::new()
                 }
             };
-            {
+            let reload = {
                 let mut bridge = me.bridge.lock();
                 bridge.extension_loading.remove(&profile);
-                bridge.extension_lists.insert(profile, items);
-            }
+                bridge.extension_lists.insert(profile.clone(), items);
+                bridge.action_states.clear();
+                bridge.extension_reload.remove(&profile)
+            };
             me.password_app_lists_changed();
             me.refresh_snapshots();
+            if reload {
+                me.fetch_extensions(&profile);
+            }
         });
     }
 
-    pub(crate) fn extensions_changed(&self) {
+    pub(crate) fn refresh_toolbar_extensions(&self) {
         let stale: Vec<ProfileId> = {
             let mut bridge = self.bridge.lock();
             bridge.action_states.clear();
+            let loading: Vec<ProfileId> = bridge.extension_loading.iter().cloned().collect();
+            bridge.extension_reload.extend(loading);
             bridge
                 .extension_lists
                 .drain()
@@ -707,8 +715,12 @@ impl AppCoordinator {
         for profile in stale {
             self.fetch_extensions(&profile);
         }
-        self.refresh_extension_settings();
         self.refresh_snapshots();
+    }
+
+    pub(crate) fn extensions_changed(&self) {
+        self.refresh_toolbar_extensions();
+        self.refresh_extension_settings();
     }
 
     pub(crate) fn extension_actions_changed(&self) {
@@ -1360,17 +1372,14 @@ impl AppCoordinator {
         window: &WindowId,
     ) -> Option<ardia_ui::host_data::ExtensionInstallView> {
         let focused = self.store.snapshot().focus_order.first().cloned();
-        self.bridge
-            .lock()
-            .prompts
-            .held()
+        self.held_prompts()
             .into_iter()
             .find_map(|event| match event {
                 ardia_engine::EngineEvent::ExtensionInstallPrompt { tab, prompt, .. } => {
-                    let owner = tab
-                        .and_then(|tab| self.state_tab(tab))
-                        .and_then(|tab| self.window_of(&tab))
-                        .or_else(|| focused.clone());
+                    let owner = match tab {
+                        Some(tab) => self.state_tab(tab).and_then(|tab| self.window_of(&tab)),
+                        None => focused.clone(),
+                    };
                     (owner.as_ref() == Some(window)).then(|| {
                         ardia_ui::host_data::ExtensionInstallView {
                             request_id: prompt.request_id.clone(),
@@ -1383,6 +1392,28 @@ impl AppCoordinator {
                 }
                 _ => None,
             })
+    }
+
+    pub(crate) fn drop_tab_held_prompts(&self, tab: EngineTabId) {
+        let dropped = self.bridge.lock().prompts.forget_engine_tab(tab);
+        if !dropped.installs.is_empty() {
+            if let Some(engine) = self.engine() {
+                for request_id in &dropped.installs {
+                    if let Err(problem) = engine.resolve_extension_install(request_id, false) {
+                        log::debug!(
+                            "the cancelled extension install prompt was already gone: {problem}"
+                        );
+                    }
+                }
+            }
+            self.signal.emit(HostTopics::EXTENSIONS);
+        }
+        if dropped.cast {
+            self.signal.emit(HostTopics::CAST);
+        }
+        if dropped.page {
+            self.signal.emit(HostTopics::PAGE);
+        }
     }
 
     pub(crate) fn install_dropped_crx(&self, window: &WindowId, path: &str) {
@@ -2261,7 +2292,7 @@ mod tests {
     fn lists_parse_leniently_and_keep_private_windows_to_allowed_extensions() {
         let reply = json!({"extensions": [
             {"id": "a", "name": "Alpha", "enabled": true, "pinned": true, "pinnedIndex": 2, "incognito": true,
-             "icon": "data:image/png;base64,iVBORw0KGgo="},
+             "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="},
             {"id": "b", "enabled": false, "pinned": "yes"},
             {"name": "no id"},
             "garbage"

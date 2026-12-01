@@ -217,6 +217,25 @@ pub fn toolbar_items(
     )
 }
 
+fn toolbar_icon_button(
+    key: &str,
+    glyph: &str,
+    button: f32,
+    role: Option<Hsla>,
+    active: bool,
+    tooltip: String,
+    p: &Palette,
+) -> IconButton {
+    IconButton::new(SharedString::from(key.to_owned()), icon_named(glyph), p)
+        .symbol_name(glyph.to_owned())
+        .square(button, ardia_theme::tokens::radius::toolbar())
+        .glyph(toolbar_item::GLYPH)
+        .color(role.unwrap_or(p.icon))
+        .fills(p.toolbar_hover, p.toolbar_pressed)
+        .toggled(active.then_some(p.toolbar_pressed))
+        .tooltip(tooltip, p)
+}
+
 fn item_button(
     plugins: &Arc<dyn PluginHost>,
     window: &WindowId,
@@ -261,13 +280,7 @@ fn item_button(
             div()
                 .relative()
                 .child(
-                    IconButton::new(SharedString::from(key.clone()), icon_named(&glyph), p)
-                        .square(place.button, ardia_theme::tokens::radius::toolbar())
-                        .glyph(toolbar_item::GLYPH)
-                        .color(role.unwrap_or(p.icon))
-                        .fills(p.toolbar_hover, p.toolbar_pressed)
-                        .toggled(active.then_some(p.toolbar_pressed))
-                        .tooltip(tooltip, p)
+                    toolbar_icon_button(&key, &glyph, place.button, role, active, tooltip, p)
                         .on_click(move |_, _, _| press()),
                 )
                 .when_some(badge, |this, badge| match badge_text(&badge) {

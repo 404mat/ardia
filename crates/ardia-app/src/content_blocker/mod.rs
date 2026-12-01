@@ -346,17 +346,7 @@ pub fn savable_picked_selector(selector: &str) -> Option<String> {
 }
 
 pub fn delay(duration: Duration) -> oneshot::Receiver<()> {
-    let (done, wait) = oneshot::channel();
-    let spawned = std::thread::Builder::new()
-        .name("ardia-blocker-timer".into())
-        .spawn(move || {
-            std::thread::sleep(duration);
-            let _ = done.send(());
-        });
-    if spawned.is_err() {
-        log::debug!("a content blocker timer didn't start");
-    }
-    wait
+    crate::counted::sleep_under("ardia-blocker-timer", duration)
 }
 
 fn upgrade(me: &Weak<AppCoordinator>) -> Result<Arc<AppCoordinator>, String> {
