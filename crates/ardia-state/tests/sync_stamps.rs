@@ -619,7 +619,7 @@ fn a_known_file_left_out_of_a_partial_listing_keeps_the_rescan_open_and_compacti
     let good = format_hlc(fixed_now() - 5_000, 0, "GOOD");
     let folder = Folder::with(&[log("GOOD", 1, &[("kv:e", &good)])]);
     let mut here = Device::new(Clock::with_now("HERE", None, fixed_now));
-    cycle_compacting(&mut here, &folder);
+    here.cycle(&folder);
     let ids: Vec<String> = folder.files.borrow().keys().cloned().collect();
     let log_id = ids
         .iter()
