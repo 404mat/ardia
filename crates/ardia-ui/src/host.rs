@@ -60,6 +60,13 @@ pub trait UiHost: Send + Sync + 'static {
     fn show_cast(&self, tab_id: TabId);
     fn share_tab(&self, tab_id: TabId);
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView>;
+    fn devtools_layout(
+        &self,
+        _tab_id: TabId,
+        _size: [f32; 2],
+    ) -> Option<ardia_engine::DevToolsLayout> {
+        None
+    }
     fn icon_theme_for(&self, tab_id: TabId) -> Option<IconTheme>;
     fn download_command(&self, download_id: String, command: DownloadCommand);
     fn reveal_path(&self, path: String);
@@ -262,6 +269,10 @@ pub trait UiHost: Send + Sync + 'static {
     fn share_instead(&self, _capturer: TabId, _tab_id: TabId) {}
 
     fn dismiss_share_bar(&self, _capturer: TabId, _tab_id: TabId) {}
+
+    fn pip_window_is_key(&self) -> bool {
+        false
+    }
 
     fn toggle_media_pip(&self, tab_id: TabId) {
         self.enter_pip(tab_id);

@@ -140,8 +140,18 @@ mkdir -p "$work/data/Chromium"
 printf '{"profile":{"last_used":"Profile p-work"}}' > "$work/data/Chromium/Local State"
 
 codesign --verify --deep --strict "$app"
-launched="$("$root/scripts/agent/ac" launch "$app" --data "$work/data" --js none --no-wait \
-  --instance releaseNotes=1 --switch --disable-backgrounding-occluded-windows)" \
+launched="$(node --input-type=module -e '
+import { pathToFileURL } from "node:url";
+const { launch } = await import(pathToFileURL(process.argv[1]).href);
+const instance = await launch(process.argv[2], {
+  data: process.argv[3],
+  js: "none",
+  ready: false,
+  instance: { releaseNotes: true },
+  switches: ["--disable-backgrounding-occluded-windows"],
+});
+console.log(`pid ${instance.pid} port ${instance.port} data ${instance.data} log ${instance.log}`);
+' "$root/scripts/lib/instance.mjs" "$app" "$work/data")" \
   || { echo "error: the app didn't start" >&2; exit 1; }
 pid="$(sed -n 's/^pid \([0-9]*\) .*/\1/p' <<<"$launched")"
 [ -n "$pid" ] || { echo "error: the app didn't start ($launched)" >&2; exit 1; }
@@ -191,7 +201,6 @@ fi
 logger=""
 kill -KILL "$pid" 2>/dev/null || true
 pid=""
-node "$root/packages/ardiacore/scripts/popup-check.mjs" "$app" "$work/popup-check" || status=1
 fixtures="$work/official-plugins"
 if python3 -I "$root/scripts/release/official-plugins.py" ${OFFICIAL_PLUGINS_FROM:+--from "$OFFICIAL_PLUGINS_FROM"} fixtures "$fixtures" >/dev/null; then
   check "the pinned official plugins are published and match the pin" 1

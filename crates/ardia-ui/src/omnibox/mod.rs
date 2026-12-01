@@ -1335,7 +1335,8 @@ impl CommandPanel {
 
     pub fn provider_requests(&self) -> Vec<(String, String, ProviderQuery)> {
         let query = self.typed.trim();
-        if query.is_empty() || query.chars().count() > PROVIDER_MAX_QUERY {
+        let scoped = self.scope.as_ref().is_some_and(|s| s.provider_id.is_some());
+        if (!scoped && query.is_empty()) || query.chars().count() > PROVIDER_MAX_QUERY {
             return Vec::new();
         }
         self.provider_targets()
@@ -1348,7 +1349,7 @@ impl CommandPanel {
                     config,
                     remote: true,
                 } => {
-                    if config.global && looks_like_address(query) {
+                    if query.is_empty() || (config.global && looks_like_address(query)) {
                         return None;
                     }
                     let url = fill_provider_template(config.suggest.as_deref()?, query)?;

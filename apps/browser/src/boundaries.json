@@ -11,7 +11,8 @@
   "import": "a file or browser profile the user chose to import",
   "update": "a release manifest, its signature and the package the browser downloaded for the self-updater, trusted only once the release key's signature verifies",
   "extension": "a Chrome extension the user installed, through its manifest read from its install folder",
-  "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed"
+  "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed",
+  "filter-list": "a filter list the phone downloaded from its publisher's address (uBlock Origin's own lists, the other catalog lists, or one the user added) or read back from its compiled cache, which a mistaken or compromised publisher could fill with any text"
  },
  "customEvents": {
   "ardia:media-element": "Page-world shim names a media element for the isolated world to track; only an HTMLMediaElement is taken, and only its own playback state is read",
@@ -336,6 +337,21 @@
    "source": "page",
    "guard": "crates/ardia-engine/src/page_script.js: trusted events only; sends one boolean, read through Document.prototype.hasFocus saved before page code runs",
    "detected": false
+  },
+  {
+   "id": "gpui-file-chooser:armedFileChooser",
+   "source": "frame",
+   "guard": "ArdiaCore's ACWebContentsDelegate::RunFileChooser asks the host only for an active, non-fenced frame in the tab's primary page (checked with ChromeSelectFilePolicy), sending the tab, native window, the frame's committed origin (empty when opaque) and the tab's main-frame document count; FileChooserAsk::from_question takes open, openMultiple and folder choosers with a document count; GPUI's FileArms::answer_chooser (for both Chromium choosers and WebKit file panels via answer_armed_webkit_panel) hands staged copies only to the upload arm of that very tab, confirming its native window, engine tab, main-frame document count and top-level origin, refusing folder choosers, and ending the arm when the tab navigates or moves to another window; a window's open panel is never answered",
+   "detected": false,
+   "checks": [
+    "engine/ardiacore/src/ardia/core/ac_web_contents_delegate.mm#AnswerFileChooserFromHost",
+    "crates/ardia-engine/src/policy.rs#pub fn from_question",
+    "crates/ardia-app/src/file_arms/mod.rs#pub fn answer_chooser",
+    "crates/ardia-app/src/control_ops/files.rs#pub fn answer_armed_webkit_panel",
+    "crates/ardia-app/tests/control_areas.rs#files_arm_upload_answers_only_the_armed_tabs_own_document",
+    "crates/ardia-app/tests/control_areas.rs#files_arm_upload_ends_when_its_tab_leaves_the_armed_document",
+    "crates/ardia-app/tests/control_areas.rs#a_webkit_upload_arm_answers_only_its_own_tabs_file_chooser"
+   ]
   },
   {
    "id": "gpui-page-message:fullscreenRefused",
@@ -1242,6 +1258,17 @@
    ]
   },
   {
+   "id": "gpui-renderer-result:pageHeaderDrag",
+   "source": "page",
+   "guard": "The Chromium renderer returns a typed boolean after native DOM listener and shadow tree checks. The Objective-C bridge decodes a boolean. The shell revalidates the original document, tab, view and frame after the renderer reply and requires native left-mouse travel before moving.",
+   "checks": [
+    "crates/ardia-engine/src/macos/mod.rs#page_window_drag_eligible",
+    "crates/ardia-engine/src/macos/mod.rs#page_window_drag_requires_a_boolean_renderer_reply",
+    "crates/ardia-app/src/page_window_drag.rs#finish_probe"
+   ],
+   "detected": false
+  },
+  {
    "id": "external-url:admitIncomingUrl",
    "source": "other-app",
    "guard": "Web, file, about:blank and listed ardia: routes only; unsafe characters refused; JavaScript only behind allowJavaScriptFromAppleEvents",
@@ -1380,23 +1407,31 @@
   {
    "id": "control-socket:devtools-endpoint",
    "source": "socket",
-   "guard": "control.devtoolsEndpoint hands the engine's DevTools port, token and generation only to a connection the control socket admitted (peer UID, then on macOS the bundled ardia, Team-signed code or a doorbell approval; same-user test instances as for every method). Native checks again on the socket queue, before and after reading, that the connection is still open and its approval live (ControlSocket.admits), drops any reply to a connection whose approval ran out (ControlSocket.reply), and checks the approval again before the writer starts each line (ControlConnection mayWrite), so a line queued behind a slow reader never starts after the approval ends. The token is read from the engine's dedicated ac_cli_devtools_endpoint call when the engine has it (callForSecretReply, bytes wiped), never from the shared ac_cli_control status, else from ArdiaControl.json opened O_NOFOLLOW, required a regular file of the user's with no group or other bits and no access list letting others in (PrivateFolder.privateFile), at most 64 KiB, whose port, generation and pid match the running server (DevtoolsEndpoint.read); it must be 16 to 256 base64url characters. Refused while control is off, at arrival and again after the read; turning control off cuts native off synchronously (ControlSocket.cutOff, one lock shared by the writer, replies, admission and the token read) before the asynchronous stop; where the socket has no doorbell (Linux, Windows) the method is unlisted and answers unknown_method. In JS it is a Secret of kind devtoolsToken from the moment it arrives (platform/automation.ts) and is revealed only on that one reply line (socketDevtools.devtoolsEndpointLine). Swift tests in packages/shell/controlpeer-tests, JS in socketDevtools.test.mjs (the shared hostile-input corpus as params, param names, own prototype keys and request ids, checked at the native read and the reply line) and secretContainment.test.mjs",
+   "guard": "control.devtoolsEndpoint hands the engine's DevTools port, token and generation only to a connection the control socket admitted (peer UID, then on macOS the bundled ardia, Team-signed code or a doorbell approval; same-user test instances as for every method). Native checks again on the socket queue, before and after reading, that the connection is still open and its approval live (ControlSocket.admits), drops any reply to a connection whose approval ran out (ControlSocket.reply), and checks the approval again before the writer starts each line (ControlConnection mayWrite), so a line queued behind a slow reader never starts after the approval ends. The token is read from the engine's dedicated ac_cli_devtools_endpoint call when the engine has it (callForSecretReply, bytes wiped), never from the shared ac_cli_control status, else from ArdiaControl.json opened O_NOFOLLOW, required a regular file of the user's with no group or other bits and no access list letting others in (PrivateFolder.privateFile), at most 64 KiB, whose port, generation and pid match the running server (DevtoolsEndpoint.read); it must be 16 to 256 base64url characters. Refused while control is off, at arrival and again after the read; turning control off cuts native off synchronously (ControlSocket.cutOff, one lock shared by the writer, replies, admission and the token read) before the asynchronous stop; where the socket has no doorbell (Linux, Windows) the method is unlisted and answers unknown_method. In JS it is a Secret of kind devtoolsToken from the moment it arrives (platform/automation.ts) and is revealed only on that one reply line (socketDevtools.devtoolsEndpointLine). Swift tests in packages/shell/controlpeer-tests, JS in socketDevtools.test.mjs (the shared hostile-input corpus as params, param names, own prototype keys and request ids, checked at the native read and the reply line) and secretContainment.test.mjs The GPUI app asks the engine (ac_cli_devtools_endpoint) for a token bound to the connection's approval: the server's own token only for Ardia's own code and same-user test instances, a token per saved approval (with its 30-minute deadline) for a doorbell-approved program, and a token per connection for Allow Once; a granted connection never falls back to ArdiaControl.json. Removing the approval or closing an Allow Once connection revokes the token in the engine (ac_cli_token_revoke), which refuses it and closes its open DevTools connections; a deadline that passes does the same in the engine (TokenGrants). Tests in crates/ardia-app/tests/control_doorbell.rs and engine/chromium/src/chrome/browser/ardia/tests/test_token_grants.py.",
    "checks": [
     "apps/browser/src/state/automation/socketDevtools.ts#devtoolsEndpointMethod",
-    "apps/browser/src/platform/automation.ts#controlDevtoolsEndpoint"
+    "apps/browser/src/platform/automation.ts#controlDevtoolsEndpoint",
+    "crates/ardia-app/src/ipc.rs#read_devtools_endpoint",
+    "crates/ardia-app/src/control_doorbell.rs#control_token_scope",
+    "crates/ardia-app/src/control_doorbell.rs#revoke_devtools_grant",
+    "engine/chromium/src/chrome/browser/ardia/ac_cli_token_grants.cc#GrantFor"
    ],
    "detected": false
   },
   {
    "id": "engine-token-connection:ardia-browse",
    "source": "socket",
-   "guard": "Engine token server: loopback only; before the token is read, anything a browser sends (Origin, Sec-Fetch-Site, Sec-Fetch-Dest) or a Host other than 127.0.0.1:<port> or localhost:<port> is refused (ArdiaRequestIsFromProgram), so no page, extension, service worker or DNS-rebound name in a browser that sends Fetch Metadata (Chromium, Firefox 90+, Safari 16.4+) reaches it, and an older Safari top-level GET still needs the token and can't read the answer; a 32-byte token compared in constant time (ControlServer::Accepts) from the 0600 ArdiaControl.json, published through one open descriptor of a folder no other user owns or can write, with no macOS access list naming anyone but you and not on a volume that ignores ownership (UnsafeControlFolder), the file stripped of inherited ACLs and checked 0600 (OnlyOwnerCanRead); RemoteDebuggingAllowed policy; then a full DevTools client by the owner's decision (#2807). TokenClient::FilterCommand keeps only framing: a JSON object with an integer id and string method, params an object, a known sessionId, one command per (session, id), 4096 waiting replies at most",
+   "guard": "Engine token server: loopback only; before the token is read, anything a browser sends (Origin, Sec-Fetch-Site, Sec-Fetch-Dest) or a Host other than 127.0.0.1:<port> or localhost:<port> is refused (ArdiaRequestIsFromProgram), so no page, extension, service worker or DNS-rebound name in a browser that sends Fetch Metadata (Chromium, Firefox 90+, Safari 16.4+) reaches it, and an older Safari top-level GET still needs the token and can't read the answer; a 32-byte token compared in constant time (ControlServer::Accepts) from the 0600 ArdiaControl.json, published through one open descriptor of a folder no other user owns or can write, with no macOS access list naming anyone but you and not on a volume that ignores ownership (UnsafeControlFolder), the file stripped of inherited ACLs and checked 0600 (OnlyOwnerCanRead); RemoteDebuggingAllowed policy; then a full DevTools client by the owner's decision (#2807). TokenClient::FilterCommand keeps only framing: a JSON object with an integer id and string method, params an object, a known sessionId, one command per (session, id), 4096 waiting replies at most Private profiles and Ardia's own pages stay out, as for devtools.attach: a target in an off-the-record profile, a WebUI page, a chrome://, chrome-untrusted://, devtools://, chrome-search:// or ardia:// address, or one the DevTools availability policy blocks is refused at attach for every path (page socket, attachToTarget, auto-attach: g_ardia_devtools_may_attach, TokenClientMayAttach), at navigation and per frame (MayAttachToURL, MayAttachToRenderFrameHost), left out of getTargets, getTargetInfo and the targetCreated/targetInfoChanged/targetDestroyed/targetCrashed/attachedToTarget events, and any Target command naming it is refused; Tracing.start, and Fetch.enable on the browser target, are refused while a private profile exists. A per-approval token (TokenGrants) is accepted only while its approval lasts.",
    "checks": [
     "engine/chromium/src/chrome/browser/ardia/ac_cli_control.cc#Accepts",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_control_file.cc#UnsafeControlFolder",
     "engine/chromium/src/chrome/browser/ardia/ac_cli_control_file.cc#OnlyOwnerCanRead",
     "engine/patches/chromium-devtools-control-token.patch#ArdiaRequestIsFromProgram",
-    "engine/chromium/src/chrome/browser/ardia/ac_cli_token_policy.cc#FilterCommand"
+    "engine/chromium/src/chrome/browser/ardia/ac_cli_token_policy.cc#FilterCommand",
+    "engine/chromium/src/chrome/browser/ardia/ac_cli_token_policy.cc#TokenTargetRefused",
+    "engine/chromium/src/chrome/browser/ardia/ac_cli_token_policy.cc#Refusal",
+    "engine/chromium/src/chrome/browser/ardia/ac_cli_token_policy_events.cc#FilterTargetEvent",
+    "engine/chromium/src/chrome/browser/ardia/ac_cli_control.cc#MatchFor"
    ],
    "detected": false
   },
@@ -1958,15 +1993,6 @@
    "detected": false
   },
   {
-   "id": "pasteboard:addressFieldPaste",
-   "source": "other-app",
-   "guard": "The address and command bar field editor pastes only text: the pasteboard's plain string or URL, else the first item's file: URL (any other scheme under public.file-url is ignored) or the plain text of its RTFD, RTF or HTML with attachment characters removed; RCTUISingleLinePastedText folds every line terminator (CR, LF, VT, FF, NEL, U+2028, U+2029) into one line before the text reaches the field, an image alone beeps, and nothing is opened until the user presses Return through the omnibox's own resolve",
-   "checks": [
-    "apps/browser/src/hostileInputs.test.mjs#a clipboard another app filled reaches the address field"
-   ],
-   "detected": false
-  },
-  {
    "id": "phone-update:findUpdate",
    "source": "release-list",
    "guard": "Android release builds only, in the front; a 10 s deadline and a 1,000,000-character cap on each answer; tags must be refs/tags/android-v<release version> (androidRelease.ts, the parser the release script uses) on the installed build's channel and newer than it, at most 3 looked up a check; a release is offered only when draft is false, its tag_name is that tag, published_at is a real UTC time and an asset in state uploaded named Ardia-<version>.apk has exactly the download URL the app builds itself; stored memory (next check, offered versions, unpublished tags) is re-validated on read; the download request is rebuilt from that URL (updateDownloadRequest) and AppUpdateHandoff.kt checks it again before the DownloadManager or another browser gets it. The shared hostile list runs through every guard and the download request in apps/phone/src/lib/appUpdate.test.ts; the install reads the release's Ardia-<version>.apk.sha256 asset (required for an offer, at the URL the app builds) only as one sha256sum line for that file name, and AppUpdateHandoff.kt installs only a cache copy whose SHA-256 matches it, deleting the download otherwise; GitHub's asset digest is taken only as sha256:<64 lowercase hex> and must agree with the checksum file, standing in for it only when the file can't be reached; the install streams that copy into a PackageInstaller session for Ardia's own package, hashing it again and abandoning the session on a mismatch, and takes the status only from Ardia's own unexported receiver; installer callbacks are taken only for EXTRA_SESSION_ID values Ardia recorded before commit, and the ready notification's install request only with the one-time token it carried",
@@ -1988,6 +2014,23 @@
     "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateInstaller.kt#install",
     "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateInstaller.kt#report",
     "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateHandoff.kt#noteInstallRequest"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-research:pageAddresses",
+   "source": "page",
+   "guard": "Browse for Me's page readers on iPhone and Android fetch every DuckDuckGo search result and redirect hop directly through the app's own checked GET-only client, then extract readable text from the fetched HTML bytes in an inert page view with zero network access. Only http and https on default ports without userinfo are allowed; IP literals in any form (dotted, short, hex, octal, decimal, IPv4-mapped, compatible, NAT64 or 6to4 IPv6) are decoded and refused unless public, and loopback, unspecified, RFC 1918, CGNAT 100.64/10, link-local, ULA, multicast, documentation and benchmark ranges are never public; dotless names and localhost/.local/.internal/.lan/.home/.home.arpa suffixes are refused (ResearchAddressPolicy in Kotlin and Swift, verified against shared packages/phone/research-addresses.json). Names are resolved once, every address must be public, connections go only to checked addresses, redirects are followed manually (max 10 hops) with credential headers dropped cross-origin, and citation chips never issue unchecked favicon fetches. On Android, ResearchFetch uses OkHttp with ResearchDns, NO_COOKIES, NO_PROXY and manual redirects, and ResearchPageLoader extracts HTML via DOMParser inside an inert WebView (blockNetworkLoads=true, every request blocked); on iPhone, ResearchPageFetcher uses an ephemeral URLSession routed solely through ResearchProxy (allowFailover=false, trying all checked public addresses within the connect deadline), and ResearchPageLoader extracts HTML via DOMParser inside a non-persistent WKWebView with a block-all content rule list and InertPageWaiter cancelling all non-about navigations. A refused page returns no source text, and the initial search settled event reports refusedPrivateAddress once for browse_pages_refused",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/research/ResearchAddressPolicy.kt#fun allowsUrl",
+    "packages/phone/android/src/main/java/com/ardia/research/ResearchFetch.kt#class ResearchDns",
+    "packages/phone/android/src/main/java/com/ardia/phone/ResearchPageLoader.kt#private suspend fun extractInert",
+    "packages/phone/android/src/test/java/com/ardia/research/ResearchAddressPolicyTest.kt#redirectHopsToPrivateAddressesReturnNoText",
+    "packages/phone/android/src/test/java/com/ardia/research/ResearchAddressPolicyTest.kt#crossOriginRedirectDropsCredentialHeaders",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Research/ResearchAddressPolicy.swift#public static func allows",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Research/ResearchProxy.swift#private func serve",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Research/ResearchPageFetcher.swift#func fetch",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/ResearchAddressPolicyTests.swift#redirectsToPrivateServicesReturnNoSourceText"
    ],
    "detected": false
   },
@@ -2129,8 +2172,9 @@
   {
    "id": "rust-external-drop:ardia-ui/src/window/browser_window.rs",
    "source": "other-app",
-   "guard": "Files dropped on a regular window: crx_paths installs only when every dropped path is an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window; on a worker thread stage_dropped_crx opens each file once, checks that descriptor is a regular file of at most 1 GiB and copies from it into a new folder made relative to the DroppedExtensions folder's descriptor, which must be ours, 0700 and not a link; leftovers are reclaimed at launch, and only that staged copy reaches the engine's CrxInstaller, which always shows its install prompt",
+   "guard": "Files dropped on a regular window or on a page owned by a regular profile: crx_paths installs only when every dropped path is an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window; on a worker thread stage_dropped_crx opens each file once, checks that descriptor is a regular file of at most 1 GiB and copies from it into a new folder made relative to the DroppedExtensions folder's descriptor, which must be ours, 0700 and not a link; leftovers are reclaimed at launch, and only that staged copy reaches the engine's CrxInstaller, which always shows its install prompt",
    "checks": [
+    "crates/ardia-app/src/extensions.rs#pub(crate) fn install_crx_dropped_on_page",
     "crates/ardia-ui/src/host_data.rs#pub fn crx_paths",
     "crates/ardia-app/src/extensions.rs#pub(crate) fn install_dropped_crx",
     "crates/ardia-ui/src/tests/media.rs#a_drop_installs_nothing_unless_every_file_is_a_crx_on_disk",
@@ -2922,6 +2966,38 @@
     "apps/browser/src/state/omnibox/typedRedirectsStore.ts#updateTypedRedirectLanding",
     "apps/browser/src/state/omnibox/typedRedirects.ts#noteTypedRedirectFavicon",
     "apps/browser/src/hostileInputs.test.mjs"
+   ],
+   "detected": false
+  },
+  {
+   "id": "rust-webkit-open-panel:ardia-app/src/webkit/file_panel.rs",
+   "source": "page",
+   "guard": "A WebKit page's file chooser: only the tab in front whose live page owns the delegate is answered, one panel at a time; the page's accept list is read through respondsToSelector, taken only if it is an NSArray, and only its NSString items, which accepted() trims, lowercases and maps to UTType; an automation arm answers only the eligible non-Peek, non-private tab it was staged for, and never a folder chooser",
+   "checks": [
+    "crates/ardia-app/src/webkit/file_panel.rs#pub fn accepted",
+    "crates/ardia-app/src/webkit/page_safety.rs#fn run_open_panel",
+    "crates/ardia-app/src/control_ops/files.rs#pub fn answer_armed_webkit_panel"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-blocking:scriptlets",
+   "source": "filter-list",
+   "guard": "Filter-list scriptlet rules (##+js and #@#+js) become script the phones run in every frame at document start, so only a fixed subset is taken: ScriptletTable.parse (Swift and Kotlin, the same cases on both) keeps a rule only with at least one valid dotted host, quoted arguments that close, a name in ScriptletTable.supported (trusted-replace-argument and its alias), a run rule only from a list whose id starts with ublock- (never added lists or My filters, which may only add exceptions), and only argument shapes the runtime carries out exactly (runs: a non-empty chain, a whole-number position, no repl:, add:, json: or object value, extra arguments only as condition pairs); Android also honours !#if blocks for these rules and their document exceptions as uBlock on Chromium (Preparser: expression length and nesting capped, blocks deeper than 64 kept off with their ends still matched, a directive found after up to 256 characters of indent before the line-length cap). The page never receives rule text as code: the table is serialized as data (BlockingScripts.jsString on Android, JSONEncoder on iPhone) and handed as the one argument of the shared ardia-scriptlets.js, which looks names up in its own map and never evaluates a value. Android's compiled cache is checked again on read: it must name the list it is read for, a list whose id is not ublock- may bring no scriptlets, and ScriptletTable.restore wants indices in range, no duplicate bodies and every run body passing runs; the parser and the reader count the rule budget the same way. Trusted sites, an off switch or a list's category turned off give a page no scriptlets. Each shared hostile value is parsed on its own in four positions (condition, chain, host, exception) in ScriptletReviewTest and is either refused or reaches the shared script in Node as data, checked at the sink with a positive control on every page; iPhone's hostile argument test runs the same script in a WKWebView",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun parse",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun runs",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun trusts",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun restore",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#BlockingScripts.jsString",
+    "packages/phone/android/src/main/java/com/ardia/blocking/Preparser.kt#fun holds",
+    "packages/phone/android/src/main/java/com/ardia/blocking/FilterParser.kt#ScriptletTable.parse(line, trustsScriptlets)",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/ScriptletTable.swift#static func parse",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/ScriptletTable.swift#static func runs",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/Scriptlets/ardia-scriptlets.js#const scriptlets = {",
+    "packages/phone/android/src/test/java/com/ardia/blocking/ScriptletReviewTest.kt#eachSharedHostileValueIsRefusedOrReachesThePageAsData",
+    "packages/phone/android/src/main/java/com/ardia/blocking/CompiledListFile.kt#if (id != expectedId) return null",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/ScriptletTests.swift#hostileArgumentTextStaysDataInThePageScript"
    ],
    "detected": false
   }

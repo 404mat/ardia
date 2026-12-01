@@ -246,6 +246,10 @@ impl Adapter for PasswordsAdapter {
             .filter(|c| *c != 0)
     }
 
+    fn apply_waits(&self) -> bool {
+        !data_engine::profile_open(&self.cx, &self.profile)
+    }
+
     fn apply(
         &mut self,
         visible: &IndexMap<String, Value>,
