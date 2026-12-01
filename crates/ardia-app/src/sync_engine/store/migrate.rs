@@ -11,7 +11,7 @@ use ardia_telemetry::{Consent, counts};
 use base64::Engine;
 use serde_json::{Map, Value, json};
 
-use super::durable::{Barrier, Durable, MAX_READ, flush_dir_barrier, write_atomic};
+use super::durable::{Barrier, Copied, Durable, MAX_READ, flush_dir_barrier, write_atomic};
 use super::model::{
     CommitError, Effect, Generation, HeadId, OpenError, Scopes, Txn, new_setup, new_sgen,
 };
@@ -1196,55 +1196,52 @@ fn is_stub(bytes: &[u8]) -> bool {
     parse_legacy_doc(bytes) == LegacyDoc::Stub
 }
 
-type SourceHash<'a> = &'a dyn Fn() -> io::Result<Option<String>>;
-type CopyTo<'a> = &'a dyn Fn(&Path) -> io::Result<bool>;
+type CopyTo<'a> = &'a dyn Fn(&Path) -> io::Result<Option<Copied>>;
 
 fn keep_aside(
     fs: &dyn Durable,
     aside: &Path,
     name: &str,
-    source: SourceHash<'_>,
     copy: CopyTo<'_>,
-) -> io::Result<Option<String>> {
-    let renamed = match fs.hash_regular(&aside.join(name))? {
-        None => None,
-        Some(earlier) => {
-            let Some(hash) = source()? else {
-                return Ok(None);
-            };
-            if earlier == hash {
-                return Ok(Some(name.to_owned()));
-            }
-            let other = format!("{name}.{}", &hash[..12]);
-            if fs.hash_regular(&aside.join(&other))?.as_deref() == Some(hash.as_str()) {
-                return Ok(Some(other));
-            }
-            Some((other, hash))
-        }
-    };
-    let target = renamed.as_ref().map_or(name, |(other, _)| other.as_str());
-    let temp = aside.join(super::durable::tmp_name(target));
-    let copied = copy(&temp).and_then(|copied| match (copied, &renamed) {
-        (false, None) => Ok(false),
-        (true, None) => Ok(true),
-        (true, Some((_, hash))) if fs.hash_regular(&temp)?.as_deref() == Some(hash.as_str()) => {
-            Ok(true)
-        }
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{target} changed while it was copied aside"),
-        )),
-    });
-    if let Ok(false) = copied {
-        return Ok(None);
-    }
-    let placed = copied
-        .and_then(|_| fs.fsync(&temp))
-        .and_then(|()| fs.rename(&temp, &aside.join(target)));
-    if placed.is_err() {
+) -> io::Result<Option<(String, u64)>> {
+    let temp = aside.join(super::durable::tmp_name(name));
+    let placed = place_aside(fs, aside, name, &temp, copy);
+    if let Err(problem) = &placed
+        && problem.kind() != io::ErrorKind::AlreadyExists
+    {
         let _ = fs.remove(&temp);
     }
-    placed.map(|()| Some(target.to_owned()))
+    placed
+}
+
+fn place_aside(
+    fs: &dyn Durable,
+    aside: &Path,
+    name: &str,
+    temp: &Path,
+    copy: CopyTo<'_>,
+) -> io::Result<Option<(String, u64)>> {
+    let Some(copied) = copy(temp)? else {
+        return Ok(None);
+    };
+    let target = match fs.hash_regular(&aside.join(name))? {
+        None => name.to_owned(),
+        Some(earlier) if earlier == copied.hash => {
+            let _ = fs.remove(temp);
+            return Ok(Some((name.to_owned(), copied.len)));
+        }
+        Some(_) => {
+            let other = format!("{name}.{}", &copied.hash[..12]);
+            if fs.hash_regular(&aside.join(&other))?.as_deref() == Some(copied.hash.as_str()) {
+                let _ = fs.remove(temp);
+                return Ok(Some((other, copied.len)));
+            }
+            other
+        }
+    };
+    fs.fsync(temp)?;
+    fs.rename(temp, &aside.join(&target))?;
+    Ok(Some((target, copied.len)))
 }
 
 fn parse_folded(bytes: &[u8]) -> Option<HashSet<String>> {
@@ -1612,38 +1609,30 @@ fn retire_legacy(
     let present: HashSet<String> = fs.list(data_dir)?.into_iter().collect();
     let mut root = None;
     let mut archived = Vec::new();
-    let mut keep = |name: &str, source: SourceHash<'_>, copy: CopyTo<'_>| -> io::Result<bool> {
+    let mut keep = |name: &str, copy: CopyTo<'_>| -> io::Result<Option<u64>> {
         if root.is_none() {
             fs.create_dir(&aside)?;
             root = Some(flush_dir_barrier(fs, &store_root(data_dir))?);
-            for stale in fs.list(&aside).unwrap_or_default() {
-                if super::durable::is_tmp_name(&stale) {
-                    let _ = fs.remove(&aside.join(stale));
-                }
-            }
         }
-        let Some(stored) = keep_aside(fs, &aside, name, source, copy)? else {
-            return Ok(false);
+        let Some((stored, len)) = keep_aside(fs, &aside, name, copy)? else {
+            return Ok(None);
         };
         if sealed_name(&stored) && folded.contains(name) {
             archived.push(stored);
         }
-        Ok(true)
+        Ok(Some(len))
     };
     if let Some(bytes) = doc.filter(|_| !stubbed && replace_doc) {
-        keep(
-            LEGACY_DOC,
-            &|| Ok(Some(super::codec::hash_hex(&bytes))),
-            &|temp| fs.write_tmp(temp, &bytes).map(|()| true),
-        )?;
+        keep(LEGACY_DOC, &|temp| {
+            fs.write_tmp(temp, &bytes)
+                .map(|()| Some(Copied::of(&bytes)))
+        })?;
     }
     let mut leftovers = Vec::new();
     for name in [LEGACY_STATE, LEGACY_JOURNAL] {
         if present.contains(name) {
             let source = data_dir.join(name);
-            keep(name, &|| fs.hash_regular(&source), &|temp| {
-                fs.copy_regular(&source, temp)
-            })?;
+            keep(name, &|temp| fs.copy_regular(&source, temp))?;
             leftovers.push(name.to_owned());
         }
     }
@@ -1651,15 +1640,9 @@ fn retire_legacy(
     while present.contains(&legacy_part(n)) {
         let name = legacy_part(n);
         let source = data_dir.join(&name);
-        let Some(len) = fs.len_regular(&source)? else {
+        let Some(len) = keep(&name, &|temp| fs.copy_regular(&source, temp))? else {
             break;
         };
-        let stored = keep(&name, &|| fs.hash_regular(&source), &|temp| {
-            fs.copy_regular(&source, temp)
-        })?;
-        if !stored {
-            break;
-        }
         leftovers.push(name);
         if len == 0 {
             break;
@@ -1670,9 +1653,7 @@ fn retire_legacy(
     copies.sort();
     for name in copies {
         let source = data_dir.join(name);
-        keep(name, &|| fs.hash_regular(&source), &|temp| {
-            fs.copy_regular(&source, temp)
-        })?;
+        keep(name, &|temp| fs.copy_regular(&source, temp))?;
         leftovers.push(name.clone());
     }
     let mut kept = Barrier::Strong;
