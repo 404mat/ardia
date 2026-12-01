@@ -29,15 +29,20 @@ object SharedHostileInputs {
         var root: File? = File("").absoluteFile
         while (root != null && !File(root, "scripts/security/hostile-inputs.mjs").exists()) root = root.parentFile
         val module = File(root ?: error("the repo root was not found"), "scripts/security/hostile-inputs.mjs")
-        val process = ProcessBuilder(
+        val builder = ProcessBuilder(
             "node",
             "--input-type=module",
             "-e",
             "const m = await import(process.argv[1]); console.log(JSON.stringify($expression))",
             module.toURI().toString(),
-        ).redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader().readText()
-        assertTrue("node finished", process.waitFor(30, TimeUnit.SECONDS))
+        )
+        val captured = File.createTempFile("hostile-inputs", ".json").apply { deleteOnExit() }
+        val process = builder.redirectErrorStream(true).redirectOutput(captured).start()
+        val finished = process.waitFor(30, TimeUnit.SECONDS)
+        if (!finished) process.destroyForcibly()
+        val output = captured.readText()
+        captured.delete()
+        assertTrue("node finished", finished)
         assertEquals(output, 0, process.exitValue())
         val rows = JSONArray(output.trim())
         return (0 until rows.length()).map { rows.getJSONArray(it).let { row -> row.getString(0) to row.getString(1) } }

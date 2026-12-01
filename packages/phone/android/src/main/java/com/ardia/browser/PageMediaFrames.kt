@@ -57,6 +57,8 @@ class PageMediaFrames<R : Any> {
         return true
     }
 
+    fun holds(owner: R): Boolean = owner in frames
+
     private fun remember(owner: R, token: String) {
         if (known[owner] != token) {
             frames.remove(owner)
@@ -64,7 +66,14 @@ class PageMediaFrames<R : Any> {
         }
         known.remove(owner)
         known[owner] = token
-        while (known.size > KNOWN_FRAMES) forget(known.keys.first())
+        while (known.size > KNOWN_FRAMES) forget(leastNeeded(owner))
+    }
+
+    private fun leastNeeded(keeping: R): R {
+        val others = known.keys.filter { it != keeping }
+        return others.firstOrNull { it !in frames }
+            ?: others.firstOrNull { frames[it]?.report?.state != PageMediaState.Playing }
+            ?: others.first()
     }
 
     private fun forget(owner: R) {

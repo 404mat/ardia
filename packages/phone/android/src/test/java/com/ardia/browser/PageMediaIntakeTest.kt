@@ -83,7 +83,53 @@ class PageMediaIntakeTest {
         intake.offer("top", report("paused", 1), 20, 20.0)
         intake.offer("top", report("playing", 2), 30, 30.0)
         intake.drain(intake.drainAt!!, 110.0)
-        assertEquals(110L, intake.frames.best()!!.startedAt)
+        assertEquals(20L, intake.frames.best()!!.startedAt)
+    }
+
+    @Test
+    fun idleFramesAnnouncingThemselvesNeverPushOutThePlayer() {
+        val intake = PageMediaIntake<String>()
+        intake.offer("player", report("playing", 1), 10, 10.0)
+        for (index in 0 until 20) intake.offer("ad$index", PageMediaScript.PREFIX + """{"type":"hello","token":"ad${index.toString().padStart(6, '0')}"}""", 20L + index, 20.0 + index)
+        intake.drain(intake.drainAt!!, 110.0)
+        for (index in 20 until 40) intake.offer("ad$index", PageMediaScript.PREFIX + """{"type":"hello","token":"ad${index.toString().padStart(6, '0')}"}""", 120L + index, 120.0 + index)
+        intake.drain(intake.drainAt!!, 210.0)
+        assertEquals("player", intake.frames.best()?.reply)
+    }
+
+    @Test
+    fun aFirstReportIsTakenEvenWhenIdleFramesFillTheGate() {
+        val intake = PageMediaIntake<String>()
+        intake.offer("first", PageMediaScript.PREFIX + """{"type":"hello","token":"ffffffff"}""", 0, 0.0)
+        for (index in 0 until 20) intake.offer("ad$index", PageMediaScript.PREFIX + """{"type":"hello","token":"ad${index.toString().padStart(6, '0')}"}""", 10L + index, 10.0 + index)
+        intake.offer("player", report("playing", 1), 50, 50.0)
+        intake.drain(intake.drainAt!!, 100.0)
+        assertEquals("player", intake.frames.best()?.reply)
+    }
+
+    @Test
+    fun twoFramesStartingInOneBatchKeepTheirOrder() {
+        val intake = PageMediaIntake<String>()
+        intake.offer("quiet", PageMediaScript.PREFIX + """{"type":"hello","token":"qqqqqqqq"}""", 0, 0.0)
+        intake.offer("a", PageMediaScript.PREFIX + """{"type":"media","token":"aaaaaaa1","state":"playing","plays":1,"duration":900,"position":1}""", 10, 10.0)
+        intake.offer("b", PageMediaScript.PREFIX + """{"type":"media","token":"bbbbbbb1","state":"playing","plays":1,"duration":900,"position":1}""", 20, 20.0)
+        intake.drain(intake.drainAt!!, 100.0)
+        assertEquals("b", intake.frames.best()?.reply)
+        assertEquals("pause", org.json.JSONObject(intake.frames.order("pause", null)!!.message.removePrefix(PageMediaScript.PREFIX)).getString("name"))
+        assertEquals("b", intake.frames.order("pause", null)!!.reply)
+    }
+
+    @Test
+    fun aRenewedClaimThatHadLapsedAsksForTheSettleThatParksIt() {
+        val keeper = PageMediaKeeper()
+        val intake = PageMediaIntake<String>()
+        assertTrue(keeper.take("video", intake.offer("player", report("playing", 1), 0, 0.0)!!, 0))
+        val lapsed = PageMediaKeeper.CLAIM_LIFETIME_MS + 1
+        assertFalse(keeper.parks("video", lapsed))
+        val renewal = intake.offer("player", report("playing", 1), lapsed, lapsed.toDouble())!!
+        assertFalse(renewal.publish)
+        assertTrue(keeper.take("video", renewal, lapsed))
+        assertTrue(keeper.parks("video", lapsed))
     }
 
     @Test

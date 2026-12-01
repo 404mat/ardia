@@ -1,7 +1,13 @@
 package com.ardia.browser
 
-class PageMediaGate<R : Any>(private val intervalMs: Long = INTERVAL_MS, private val senders: Int = PageMediaFrames.KNOWN_FRAMES) {
-    private val waiting = LinkedHashMap<R, String>()
+class PageMediaGate<R : Any>(
+    private val intervalMs: Long = INTERVAL_MS,
+    private val senders: Int = PageMediaFrames.KNOWN_FRAMES,
+    private val holdsMedia: (R) -> Boolean = { false },
+) {
+    data class Waiting<R>(val sender: R, val data: String, val at: Long)
+
+    private val waiting = LinkedHashMap<R, Waiting<R>>()
     private var lastPass = Long.MIN_VALUE / 2
 
     val drainAt: Long? get() = if (waiting.isEmpty()) null else lastPass + intervalMs
@@ -11,16 +17,19 @@ class PageMediaGate<R : Any>(private val intervalMs: Long = INTERVAL_MS, private
             lastPass = now
             return true
         }
-        if (sender !in waiting && waiting.size >= senders) return false
-        waiting.remove(sender)
-        waiting[sender] = data
+        val earlier = waiting[sender]
+        if (earlier == null && waiting.size >= senders) {
+            val idle = waiting.keys.firstOrNull { !holdsMedia(it) } ?: return false
+            waiting.remove(idle)
+        }
+        waiting[sender] = Waiting(sender, data, earlier?.at ?: now)
         return false
     }
 
-    fun drain(now: Long): List<Pair<R, String>> {
+    fun drain(now: Long): List<Waiting<R>> {
         if (waiting.isEmpty() || now < lastPass + intervalMs) return emptyList()
         lastPass = now
-        val due = waiting.toList()
+        val due = waiting.values.sortedBy { it.at }
         waiting.clear()
         return due
     }

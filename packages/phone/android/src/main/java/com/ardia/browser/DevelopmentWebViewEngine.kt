@@ -241,9 +241,9 @@ class DevelopmentWebViewEngine(
     )
 
     internal fun mediaHeard(pageId: String, heard: PageMediaIntake.Heard<*>, payload: Map<String, Any?>?) {
-        mediaKeeper.take(pageId, heard, android.os.SystemClock.uptimeMillis())
+        val settles = mediaKeeper.take(pageId, heard, android.os.SystemClock.uptimeMillis())
         payload?.let { onPageMedia?.invoke(it) }
-        if (heard.publish) mediaSettleSoon()
+        if (settles) mediaSettleSoon()
     }
 
     internal fun mediaSettleSoon() {
