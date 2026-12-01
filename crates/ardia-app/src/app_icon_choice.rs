@@ -291,7 +291,7 @@ mod platform {
 
     fn default_icon() -> Option<Retained<AnyObject>> {
         let path = bundle_path()?;
-        if crate::bundle_icon::has_custom_icon(&path) {
+        if crate::bundle_icon::fork(&path) != Fork::Absent {
             return resource_icon();
         }
         let workspace: Retained<AnyObject> =
@@ -581,7 +581,7 @@ mod platform {
     pub fn note_launch() {
         if let Some(path) = bundle_path() {
             LAUNCHED_WITH_CUSTOM_ICON.store(
-                crate::bundle_icon::has_custom_icon(&path),
+                crate::bundle_icon::fork(&path) != Fork::Absent,
                 Ordering::Relaxed,
             );
         }
