@@ -659,6 +659,12 @@ fn authoritative_webkit_sites(before: Vec<String>, after: Vec<String>) -> Vec<St
     before.into_iter().filter(|s| after.contains(s)).collect()
 }
 
+fn has_newly_authoritative_site(domains: &[String], at_read: &[String], now: &[String]) -> bool {
+    domains
+        .iter()
+        .any(|d| now.contains(d) && !at_read.contains(d))
+}
+
 fn cookie_site_of(key: &str, fallback: &str) -> String {
     let resolved = site_of_host(domain_of_key(key));
     if resolved.is_empty() {
@@ -1678,6 +1684,7 @@ struct CarryWrite {
     storage_merges: Vec<(String, Base, Merged<String>)>,
     conflicts: u64,
     writing: bool,
+    had_blocked_cookies: bool,
     present: Vec<PageCookie>,
     still: Option<StillWanted>,
     carrying: Option<Rc<CarryClaim>>,
@@ -2446,12 +2453,11 @@ impl AppCoordinator {
             (chromium, webkit, authority)
         };
         let turn = enter_commit_lane(profile).await;
-        let newly_authoritative = from == PageEngine::Webkit && {
-            let now_sites = shown::sites_in_webkit(&self.store().snapshot(), profile);
-            domains
-                .iter()
-                .any(|d| now_sites.contains(d) && !webkit_sites_at_read.contains(d))
-        };
+        let newly_authoritative = has_newly_authoritative_site(
+            &domains,
+            &webkit_sites_at_read,
+            &shown::sites_in_webkit(&self.store().snapshot(), profile),
+        );
         if committed_since(profile, seen, &domains, &origins) || newly_authoritative {
             if from == PageEngine::Webkit {
                 let (fresh_webkit, authority) = self
@@ -2631,9 +2637,8 @@ impl AppCoordinator {
             |key| to == PageEngine::Chromium || (!webkit_truncated && cookie_drops(key)),
             |key| to == PageEngine::Webkit && !cookie_drops(key),
         );
-        if to == PageEngine::Webkit {
-            self.filter_blocked_reverse_cookies(profile, site, &cookie_base, &mut cookies);
-        }
+        let had_blocked_cookies = to == PageEngine::Webkit
+            && self.filter_blocked_reverse_cookies(profile, site, &cookie_base, &mut cookies);
         let mut conflicts = cookies.conflicts;
         let mut held = cookies.held;
         let mut storage: BTreeMap<String, StorageChange> = BTreeMap::new();
@@ -2718,6 +2723,7 @@ impl AppCoordinator {
             storage_merges,
             conflicts,
             writing,
+            had_blocked_cookies,
             present: chromium.cookies.clone(),
             still: still.clone(),
             carrying: Some(carrying),
@@ -2748,11 +2754,11 @@ impl AppCoordinator {
         site: &str,
         cookie_base: &Base,
         cookies: &mut Merged<PageCookie>,
-    ) {
+    ) -> bool {
         let state = self.store().snapshot();
         let blocked_sites = shown::reverse_blocked_sites(&state, profile);
         if blocked_sites.is_empty() {
-            return;
+            return false;
         }
         let mut blocked = Vec::new();
         cookies.put.retain(|(key, _)| {
@@ -2771,6 +2777,7 @@ impl AppCoordinator {
                 true
             }
         });
+        let filtered = !blocked.is_empty();
         for key in blocked {
             cookies.restored.remove(&key);
             match cookie_base.get(&key) {
@@ -2782,6 +2789,7 @@ impl AppCoordinator {
                 }
             }
         }
+        filtered
     }
 
     async fn write_carry(self: Arc<Self>, plan: CarryWrite, claim: WriteClaim) -> SiteDataCarry {
@@ -2813,6 +2821,7 @@ impl AppCoordinator {
             storage_merges,
             conflicts,
             writing,
+            had_blocked_cookies,
             present,
             still,
             carrying,
@@ -2951,6 +2960,11 @@ impl AppCoordinator {
         let cookies_landed = written_cookies + skipped_restore_cookies.len() as u64
             >= put.len() as u64
             && written_removed + skipped_remove_cookies.len() as u64 >= drop.len() as u64;
+        let all_cookies_written = !had_blocked_cookies
+            && skipped_restore_cookies.is_empty()
+            && skipped_remove_cookies.is_empty()
+            && written_cookies >= put.len() as u64
+            && written_removed >= drop.len() as u64;
         let moved: Vec<String> = cookies
             .put
             .iter()
@@ -3012,7 +3026,10 @@ impl AppCoordinator {
                 }
                 p.storage.insert(o.clone(), next_storage);
             }
-            if cookies_landed && storage.keys().all(|o| landed.contains(o)) {
+            if all_cookies_written
+                && storage.keys().all(|o| landed.contains(o))
+                && skipped_restore_storage.values().all(HashSet::is_empty)
+            {
                 site_entry(ledger, profile, site).carried.set(to, now_ms());
             }
             if let Some(p) = ledger.get_mut(profile) {
@@ -3414,6 +3431,7 @@ mod tests {
             storage_merges: Vec::new(),
             conflicts: 0,
             writing: true,
+            had_blocked_cookies: false,
             present: chromium,
             still,
             carrying: None,
@@ -3496,6 +3514,7 @@ mod tests {
             storage_merges: Vec::new(),
             conflicts: 0,
             writing: true,
+            had_blocked_cookies: false,
             present: Vec::new(),
             still,
             carrying,
@@ -5475,6 +5494,7 @@ mod tests {
             storage_merges: Vec::new(),
             conflicts: 0,
             writing: true,
+            had_blocked_cookies: false,
             present: Vec::new(),
             still: None,
             carrying: None,
@@ -5951,6 +5971,141 @@ mod tests {
             "leaving to a different site still records a real departure"
         );
         shown::forget_webkit_shown_tab_at(&tab, t0 + Duration::from_secs(10));
+    }
+
+    #[test]
+    fn newly_authoritative_webkit_site_triggers_reread_in_both_directions() {
+        let domains = vec!["auth-reread.test".into(), "hop-reread.test".into()];
+        let at_read = Vec::new();
+        assert!(
+            !has_newly_authoritative_site(&domains, &at_read, &[]),
+            "unshown purge remains non-authoritative without a spurious reread"
+        );
+        assert!(
+            has_newly_authoritative_site(&domains, &at_read, &["auth-reread.test".into()]),
+            "a site that becomes authoritative during a read triggers a reread before restoring"
+        );
+        assert!(
+            has_newly_authoritative_site(&domains, &at_read, &["hop-reread.test".into()]),
+            "a hop site that becomes authoritative during a read also triggers a reread"
+        );
+        assert!(
+            !has_newly_authoritative_site(
+                &domains,
+                &["auth-reread.test".into()],
+                &["auth-reread.test".into()]
+            ),
+            "already-authoritative sites do not trigger an extra reread"
+        );
+    }
+
+    #[test]
+    fn blocked_hop_cookies_leave_site_carry_time_unset_for_retry() {
+        let (app, mock, profile, page) = carry_app("blocked-retry-4979");
+        chromium_accepts(&mock, &[]);
+        remember_domain("retry-primary.test", "retry-primary.test");
+        remember_domain("retry-hop.test", "retry-hop.test");
+        let state = app.store().snapshot();
+        let tab = state
+            .tabs
+            .values()
+            .find(|t| state.engine_profile(&t.profile_id) == profile && t.page.has_page())
+            .map(|t| t.id.clone())
+            .expect("tab");
+        app.dispatch_quietly(ardia_state::Action::SetEngine {
+            tab: tab.clone(),
+            engine: Some(PageEngine::Webkit),
+        });
+        let state = app.store().snapshot();
+        let _loading = shown::begin_loading_into_webkit(&profile, "retry-hop.test");
+        shown::note_webkit_shown(&state, &tab, "https://retry-hop.test/auth");
+
+        let primary_cookie = PageCookie {
+            name: "app_sid".into(),
+            value: "new".into(),
+            domain: ".retry-primary.test".into(),
+            path: "/".into(),
+            session: true,
+            ..PageCookie::default()
+        };
+        let hop_cookie = PageCookie {
+            name: "hop_sid".into(),
+            value: "pending".into(),
+            domain: ".retry-hop.test".into(),
+            path: "/".into(),
+            session: true,
+            ..PageCookie::default()
+        };
+        let primary_key = cookie_key(&primary_cookie);
+        let hop_key = cookie_key(&hop_cookie);
+        let base: Base = [(hop_key.clone(), "before-hop".into())].into();
+        let mut merged = Merged {
+            put: vec![
+                (primary_key.clone(), primary_cookie.clone()),
+                (hop_key.clone(), hop_cookie),
+            ],
+            restored: HashSet::new(),
+            drop: Vec::new(),
+            base: [
+                (primary_key.clone(), "after-primary".into()),
+                (hop_key.clone(), "after-hop".into()),
+            ]
+            .into(),
+            conflicts: 0,
+            held: 0,
+        };
+        let filtered =
+            app.filter_blocked_reverse_cookies(&profile, "retry-primary.test", &base, &mut merged);
+        assert!(filtered, "blocking a hop cookie reports filtered = true");
+
+        let epoch = clear_epoch(&profile);
+        let claim = claim_write(&profile, epoch).expect("claim");
+        let plan = CarryWrite {
+            profile: profile.clone(),
+            site: "retry-primary.test".into(),
+            to: PageEngine::Chromium,
+            epoch,
+            data_dir: None,
+            put: vec![primary_cookie],
+            drop: Vec::new(),
+            storage: BTreeMap::new(),
+            page: Some(page),
+            cookie_base: base,
+            cookies: merged,
+            storage_merges: Vec::new(),
+            conflicts: 0,
+            writing: true,
+            had_blocked_cookies: filtered,
+            present: Vec::new(),
+            still: None,
+            carrying: None,
+            turn: None,
+            domains: vec!["retry-primary.test".into(), "retry-hop.test".into()],
+            origins: Vec::new(),
+        };
+        let carried = futures::executor::block_on(Arc::clone(&app).write_carry_now(plan, claim));
+        assert_eq!(carried.cookies, 1);
+        with_ledger(None, |ledger| {
+            let p = ledger.get(&profile).expect("profile ledger");
+            assert_eq!(
+                p.cookies.get(&primary_key).map(String::as_str),
+                Some("after-primary"),
+                "landed primary cookies still advance their ledger base"
+            );
+            assert_eq!(
+                p.cookies.get(&hop_key).map(String::as_str),
+                Some("before-hop"),
+                "blocked hop cookies keep their prior ledger base"
+            );
+            assert_eq!(
+                p.sites
+                    .get("retry-primary.test")
+                    .and_then(|e| e.carried.get(PageEngine::Chromium)),
+                None,
+                "blocked hop cookies keep the site carry time unset so later sweeps retry"
+            );
+        });
+        shown::forget_webkit_shown_tab(&tab);
     }
 
     #[test]
