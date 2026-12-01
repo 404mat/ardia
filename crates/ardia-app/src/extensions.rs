@@ -1372,17 +1372,14 @@ impl AppCoordinator {
         window: &WindowId,
     ) -> Option<ardia_ui::host_data::ExtensionInstallView> {
         let focused = self.store.snapshot().focus_order.first().cloned();
-        self.bridge
-            .lock()
-            .prompts
-            .held()
+        self.held_prompts()
             .into_iter()
             .find_map(|event| match event {
                 ardia_engine::EngineEvent::ExtensionInstallPrompt { tab, prompt, .. } => {
-                    let owner = tab
-                        .and_then(|tab| self.state_tab(tab))
-                        .and_then(|tab| self.window_of(&tab))
-                        .or_else(|| focused.clone());
+                    let owner = match tab {
+                        Some(tab) => self.state_tab(tab).and_then(|tab| self.window_of(&tab)),
+                        None => focused.clone(),
+                    };
                     (owner.as_ref() == Some(window)).then(|| {
                         ardia_ui::host_data::ExtensionInstallView {
                             request_id: prompt.request_id.clone(),
@@ -1395,6 +1392,28 @@ impl AppCoordinator {
                 }
                 _ => None,
             })
+    }
+
+    pub(crate) fn drop_tab_held_prompts(&self, tab: EngineTabId) {
+        let dropped = self.bridge.lock().prompts.forget_engine_tab(tab);
+        if !dropped.installs.is_empty() {
+            if let Some(engine) = self.engine() {
+                for request_id in &dropped.installs {
+                    if let Err(problem) = engine.resolve_extension_install(request_id, false) {
+                        log::debug!(
+                            "the cancelled extension install prompt was already gone: {problem}"
+                        );
+                    }
+                }
+            }
+            self.signal.emit(HostTopics::EXTENSIONS);
+        }
+        if dropped.cast {
+            self.signal.emit(HostTopics::CAST);
+        }
+        if dropped.page {
+            self.signal.emit(HostTopics::PAGE);
+        }
     }
 
     pub(crate) fn install_dropped_crx(&self, window: &WindowId, path: &str) {
