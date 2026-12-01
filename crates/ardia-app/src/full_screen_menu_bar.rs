@@ -50,10 +50,14 @@ mod platform {
         });
     }
 
-    extern "C" fn menu_bar_moved(_: *mut c_void, _: *mut c_void, _: *mut c_void) -> i32 {
+    fn changed_without_unwinding() {
         if std::panic::catch_unwind(changed).is_err() {
             log::error!("full screen: a menu bar listener panicked");
         }
+    }
+
+    extern "C" fn menu_bar_moved(_: *mut c_void, _: *mut c_void, _: *mut c_void) -> i32 {
+        changed_without_unwinding();
         NOT_HANDLED
     }
 
@@ -98,7 +102,7 @@ mod platform {
             let (Some(center), Some(queue)) = (center, queue) else {
                 return;
             };
-            let block = RcBlock::new(|_: NonNull<AnyObject>| changed());
+            let block = RcBlock::new(|_: NonNull<AnyObject>| changed_without_unwinding());
             let name = NSString::from_str("NSWorkspaceActiveSpaceDidChangeNotification");
             let nothing: *const AnyObject = std::ptr::null();
             let observer: Option<Retained<AnyObject>> = msg_send![
@@ -147,11 +151,11 @@ mod platform {
         }
         let visible: Bool = unsafe { msg_send![class!(NSMenu), menuBarVisible] };
         let pointer: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
-        visible.as_bool()
-            && pointer.x >= screen_frame.origin.x
+        let pointer_on_screen = pointer.x >= screen_frame.origin.x
             && pointer.x < screen_frame.origin.x + screen_frame.size.width
             && pointer.y >= screen_frame.origin.y
-            && pointer.y <= screen_top
+            && pointer.y <= screen_top;
+        visible.as_bool() && (pointer_on_screen || safe_area.top > 0.0)
     }
 }
 

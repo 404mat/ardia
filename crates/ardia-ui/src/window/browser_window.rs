@@ -3110,16 +3110,20 @@ impl BrowserWindowView {
             && self.host.menu_bar_shown_over(window)
     }
 
-    fn menu_bar_keeps_frame(&self, window: &Window) -> bool {
-        if !window.is_fullscreen() {
-            return false;
+    fn remove_in_full_screen(&self, window: &Window) -> (bool, bool) {
+        let id = self.window_id.as_str();
+        if !window.is_fullscreen()
+            || self.full_screen_page().is_some()
+            || self.state.page_frame_inset_in(id, false) <= 0.0
+            || self.state.page_frame_inset_in(id, true) > 0.0
+        {
+            return (false, false);
         }
-        let full_screen = self.window_full_screen(window);
-        self.inset(window) > 0.0
-            && self
-                .state
-                .page_frame_inset_in(self.window_id.as_str(), full_screen)
-                == 0.0
+        let menu_bar_shown = self.host.menu_bar_shown_over(window);
+        let inset = self
+            .state
+            .page_frame_inset_under_menu_bar(id, true, menu_bar_shown);
+        (inset <= 0.0, inset > 0.0)
     }
 
     fn compute_layout(&mut self, window: &Window, now: Instant) -> ChromeLayout {
@@ -3697,11 +3701,11 @@ impl BrowserWindowView {
         let window_full = self.window_full_screen(window);
         let page_full = self.full_screen_page().is_some();
         let mut layout = self.compute_layout(window, now);
-        if self.frame_removed_in_full_screen && self.menu_bar_keeps_frame(window) {
+        let (removed, kept_by_menu_bar) = self.remove_in_full_screen(window);
+        if kept_by_menu_bar && self.frame_removed_in_full_screen {
             ardia_telemetry::counts::count("full_screen_menu_bar_frames_kept");
         }
-        self.frame_removed_in_full_screen =
-            self.window_full_screen(window) && self.inset(window) == 0.0;
+        self.frame_removed_in_full_screen = removed;
         crate::sidebar::drag::note_sidebar_shown(
             self.window_id.as_str(),
             layout.sidebar.or(layout.peek).map(|rect| (rect.x, rect.w)),
