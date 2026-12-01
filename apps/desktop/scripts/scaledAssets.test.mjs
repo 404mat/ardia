@@ -125,7 +125,7 @@ test("emitted names follow the strictest WebUI host rules, so mark@2x ships as m
   assert.ok(nested.endsWith("/mark.png"));
   assert.ok(hostServesPath(`assets/${nested}-Ab_9xyz1.png`) && `assets/${nested}-Ab_9xyz1.png`.length <= HOST_PATH_LIMIT);
 });
-for (const mode of ["mac", "linux", "win"]) {
+for (const mode of ["linux", "win"]) {
   test(`the ${mode} build bundles the Retina siblings instead of the 1x PNGs`, { timeout: 120_000 }, async () => {
     const { holds, fileNames } = await bundledImages(root, { mode });
     const refused = fileNames.filter((name) => !hostServesPath(name));

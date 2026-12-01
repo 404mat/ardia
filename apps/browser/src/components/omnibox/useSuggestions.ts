@@ -26,6 +26,7 @@ import { currentBarActions } from "../../state/omnibox/barActions";
 import { useBangs } from "../../state/omnibox/bangs";
 import { useBarExtensions } from "./extensions";
 import { historyHosts } from "../../state/omnibox/knownHosts";
+import { useTypedRedirects } from "../../state/omnibox/typedRedirects";
 import { useProviderSections } from "./useProviderSections";
 import { barFieldMarks } from "../../state/omnibox/barMarks";
 import { browserSuggestFetch, remoteSuggestionsAllowed, suggestProfileKey } from "../../state/omnibox/suggestTransport";
@@ -87,6 +88,8 @@ export function useSuggestions({
   const allTabs = useTabs((tabs) => tabs);
   const historyOn = useSettings((st) => st.commandBarHistory);
   const history = useSuggestionHistory(historyOn ? profileId : null);
+  const redirects = useTypedRedirects(historyOn ? profileId : null);
+  const suggestionHistory = useMemo(() => (redirects.length ? [...history, ...redirects] : history), [history, redirects]);
   const bookmarks = useBookmarks((b) => b);
   const bookmarkEngine = useBookmarkEngine(windowId);
   const engines = useSettings((st) => searchEngines(st));
@@ -99,7 +102,7 @@ export function useSuggestions({
   const tabs = useMemo(() => Object.values(allTabs).filter((t) => t.profileId === profileId), [allTabs, profileId]);
   const showBookmarks = useBookmarksShown();
   const bookmarkRows = useMemo(() => (showBookmarks ? engineBookmarks(bookmarks, bookmarkEngine) : NO_BOOKMARKS), [showBookmarks, bookmarks, bookmarkEngine]);
-  const source = useMemo(() => ({ tabs, history, bookmarks: bookmarkRows }), [tabs, history, bookmarkRows]);
+  const source = useMemo(() => ({ tabs, history: suggestionHistory, bookmarks: bookmarkRows }), [tabs, suggestionHistory, bookmarkRows]);
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;

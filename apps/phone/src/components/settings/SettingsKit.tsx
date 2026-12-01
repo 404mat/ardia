@@ -5,9 +5,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { isSettingsOpening, rememberSettingsScroll, settingsScroll, useSettingsNav } from "../../state/settings/nav";
 import { MenuTrigger } from "../ui/MenuTrigger";
 import { MaterialBarButton, MaterialButtonRow, MaterialEmptyState, MaterialGroup, MaterialIconTile, MaterialMediumTitle, MaterialNavRow, MaterialPickerRow, MaterialSettingsAppBar, MaterialToggleRow, MaterialValueRow, materialMediumTitleHeight, materialSettingsListStyles } from "./MaterialSettingsKit";
-import { duration, LookBackdrop, settingsMotion, useSheetFrame, font, ink, settingsLayout, space, Symbol, tabsLayout, rolesFor, ToggleRow as SharedToggleRow, Tappable, smoothCorners, slotAround, controlSize, useDesign, useTheme, type MenuItem, type SymbolName } from "../ui";
+import { duration, LookBackdrop, settingsBarInk, settingsMotion, useSheetFrame, font, ink, settingsLayout, space, Symbol, tabsLayout, rolesFor, ToggleRow as SharedToggleRow, Tappable, smoothCorners, slotAround, useDesign, useTheme, type MenuItem, type SymbolName } from "../ui";
 import { useMaterialTheme } from "../ui/materialTheme";
 import { revealInList, type SettingsReveal } from "./settingsReveal";
+import { SettingsPageOpenedContext } from "./settingsOpened";
 import { NoticeDot, withUpdateWords } from "./UpdateDot";
 
 export const SettingsHostedContext = createContext(false);
@@ -24,7 +25,8 @@ export function SettingsPage({ title, onBack, onClose, leading, trailing, childr
   const insets = useSafeAreaInsets();
   const { fontScale } = useWindowDimensions();
   const mediumTitleHeight = materialMediumTitleHeight(fontScale);
-  const [generation] = useState(() => useSettingsNav.getState().generation);
+  const generation = useSettingsNav((s) => s.generation);
+  const opened = useContext(SettingsPageOpenedContext);
   const [startOffset] = useState(() => ({ x: 0, y: settingsScroll(title) }));
   const frame = useSheetFrame();
   const [refreshing, setRefreshing] = useState(false);
@@ -42,6 +44,15 @@ export function SettingsPage({ title, onBack, onClose, leading, trailing, childr
   useImperativeHandle(revealRef, () => reveal, [reveal]);
   const [offset, setOffset] = useState(startOffset.y);
   useEffect(() => setOffset(lastY.current), [mediumTitleHeight]);
+  useEffect(() => {
+    if (!opened) return;
+    const y = settingsScroll(title);
+    if (Math.abs(lastY.current - y) < 1) return;
+    list.current?.scrollTo({ y, animated: false });
+    lastY.current = y;
+    setOffset(y);
+    setScrolled(y > 0);
+  }, [opened, generation]);
   const collapsed = offset >= mediumTitleHeight;
   const [scrolled, setScrolled] = useState(startOffset.y > 0);
   const [heroAway, setHeroAway] = useState(false);
@@ -77,11 +88,13 @@ export function SettingsPage({ title, onBack, onClose, leading, trailing, childr
           </View>
         ) : null
       ) : (
-        <View style={[styles.top, { paddingTop: frame ? 0 : insets.top }]}>
+        <View testID="settingsTopBar" style={[styles.top, { paddingTop: (frame ? 0 : insets.top) + settingsLayout.barTop, minHeight: (frame ? 0 : insets.top) + settingsLayout.barTop + settingsLayout.barControl }]}>
           <View style={styles.topSide}>
             {onBack ? (
               <Tappable kind="icon" label="Back" onPress={onBack} style={styles.back}>
-                <Symbol name="chevronLeft" size={22} color={form?.label ?? theme.formAccent} />
+                <BarGlass circle>
+                  <Symbol name="chevronLeft" size={settingsLayout.barGlyph} color={barInk(theme.dark).glyph} />
+                </BarGlass>
               </Tappable>
             ) : null}
             {leading}
@@ -170,12 +183,25 @@ export function CrossfadeText({ text, style, testID }: { text: string; style: St
   );
 }
 
+const barInk = (dark: boolean) => (dark ? settingsBarInk.dark : settingsBarInk.light);
+
+function BarGlass({ circle = false, children }: { circle?: boolean; children: ReactNode }) {
+  const paint = barInk(useTheme().dark);
+  return (
+    <View testID={circle ? "settingsBarCircle" : "settingsBarCapsule"} style={[circle ? styles.barCircle : styles.barCapsule, { backgroundColor: paint.fill, borderColor: paint.rim, boxShadow: paint.shadow }]}>
+      {children}
+    </View>
+  );
+}
+
 function ClassicBarButton({ title, onPress, emphasized, enabled = true }: { title: string; onPress: () => void; emphasized?: boolean; enabled?: boolean }) {
   const theme = useTheme();
-  const accent = useContext(SettingsFormColorsContext)?.formAccent ?? theme.formAccent;
+  const paint = barInk(theme.dark);
   return (
     <Tappable kind="text" label={title} disabled={!enabled} onPress={onPress} style={styles.barButton}>
-      <Text style={[font.body, emphasized ? styles.bold : null, { color: enabled ? accent : theme.tertiaryLabel }]}>{title}</Text>
+      <BarGlass>
+        <Text style={[font.body, emphasized ? styles.bold : styles.barLabel, { color: enabled ? paint.tint : theme.tertiaryLabel }]}>{title}</Text>
+      </BarGlass>
     </Tappable>
   );
 }
@@ -186,7 +212,7 @@ function ClassicGroup({ header, footer, children }: { header?: string; footer?: 
   return (
     <View style={styles.groupOuter}>
       {header ? (
-        <Text accessibilityRole="header" style={[font.footnote, styles.groupHeader, { color: theme.secondaryLabel }]}>
+        <Text accessibilityRole="header" style={[font.body, styles.groupHeader, { color: theme.secondaryLabel }]}>
           {header}
         </Text>
       ) : null}
@@ -367,14 +393,17 @@ export function PickerRow<T extends string>(props: PickerProps<T>) {
 
 const styles = StyleSheet.create({
   hostedActions: { flexDirection: "row", justifyContent: "space-between", paddingHorizontal: space.s },
-  top: { flexDirection: "row", alignItems: "center", minHeight: settingsLayout.topBar, paddingHorizontal: space.s },
+  top: { flexDirection: "row", alignItems: "center", paddingHorizontal: settingsLayout.barSide },
   topSide: { flex: 1, flexDirection: "row", alignItems: "center" },
   end: { justifyContent: "flex-end" },
   title: { maxWidth: settingsLayout.titleWidth, textAlign: "center" },
-  back: slotAround(controlSize.hitTarget),
-  barButton: { minHeight: controlSize.hitTarget, justifyContent: "center", paddingHorizontal: space.s },
+  back: slotAround(settingsLayout.barControl),
+  barButton: { minHeight: settingsLayout.barControl, justifyContent: "center" },
+  barCapsule: { height: settingsLayout.barControl, minWidth: settingsLayout.barControl, borderRadius: settingsLayout.barControl / 2, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: settingsLayout.barCapsuleSide, alignItems: "center", justifyContent: "center" },
+  barCircle: { width: settingsLayout.barControl, height: settingsLayout.barControl, borderRadius: settingsLayout.barControl / 2, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
+  barLabel: { fontWeight: "600" },
   bold: { fontWeight: "600" },
-  content: { paddingTop: space.m },
+  content: { paddingTop: settingsLayout.firstGroupGap },
   sections: { gap: space.xxl },
   fill: { flex: 1 },
   groupOuter: { paddingHorizontal: space.l },

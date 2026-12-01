@@ -1,5 +1,4 @@
 import { faviconLayout, font, space, tabsMotion, type ActionSize, type ActionVariant } from "../ui";
-import { iPhoneOr } from "../ui/motion";
 
 const PLACEHOLDER_ICON = 44;
 
@@ -21,7 +20,7 @@ export const loadingPlaceholderLayout = {
 } as const;
 
 export const failureRetry = {
-  variant: iPhoneOr<ActionVariant>("filled", "outlined"),
-  size: iPhoneOr<ActionSize>("regular", "compact"),
-  iconBox: iPhoneOr((36 * 24) / 20, 36),
+  variant: "filled" as ActionVariant,
+  size: "regular" as ActionSize,
+  iconBox: (36 * 24) / 20,
 } as const;

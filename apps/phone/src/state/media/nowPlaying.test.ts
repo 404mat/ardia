@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PageMediaEvent } from "@ardia/phone-native";
-import { controlsThatFit, frontMedia, frontMediaOnSide, mediaFromEvent, withPending, miniPlayerLines, miniPlayerShows, positionAt, sessionsAfter, shelve, skipControls, withOptimisticState, withSession, type MiniPlayerScene, type PlayingMedia } from "./nowPlaying.ts";
+import { controlsThatFit, frontMedia, frontMediaOnSide, mediaFromEvent, withPending, miniPlayerLines, titleWithoutArtist, miniPlayerShows, positionAt, sessionsAfter, shelve, skipControls, withOptimisticState, withSession, type MiniPlayerScene, type PlayingMedia } from "./nowPlaying.ts";
 
 const event = (pageId: string, fields: Partial<PageMediaEvent> = {}): PageMediaEvent => ({
   name: "pages.media",
@@ -26,7 +26,7 @@ const event = (pageId: string, fields: Partial<PageMediaEvent> = {}): PageMediaE
 
 const media = (pageId: string, fields: Partial<PageMediaEvent> = {}) => mediaFromEvent(event(pageId, fields))!;
 
-const scene = (fields: Partial<MiniPlayerScene> = {}): MiniPlayerScene => ({ enabled: true, surface: "browsing", selectedId: "other", covered: false, incognito: false, tabExists: true, dismissed: {}, ...fields });
+const scene = (fields: Partial<MiniPlayerScene> = {}): MiniPlayerScene => ({ enabled: true, selectedId: "other", covered: false, incognito: false, tabExists: true, dismissed: {}, ...fields });
 
 test("a page that stops reporting media leaves the shelf, and one that never reported is left alone", () => {
   const shelf = shelve({}, event("a"));
@@ -58,12 +58,18 @@ test("each side picks its own media: a newer Incognito play never hides the norm
   assert.equal(frontMediaOnSide({ secret: shelf.secret }, false), null);
 });
 
-test("the mini player shows when the playing tab is not the one on screen", () => {
+test("the mini player shows for media in another tab, and on the start page once a new tab took the selection", () => {
   const playing = media("a");
   assert.equal(miniPlayerShows(playing, scene()), true);
-  assert.equal(miniPlayerShows(playing, scene({ surface: "deck", selectedId: "a" })), true);
-  assert.equal(miniPlayerShows(playing, scene({ surface: "start", selectedId: "a" })), true);
-  assert.equal(miniPlayerShows(playing, scene({ selectedId: "a" })), false);
+  assert.equal(miniPlayerShows(playing, scene({ selectedId: "new" })), true);
+  assert.equal(miniPlayerShows(playing, scene({ selectedId: null })), true);
+});
+
+test("the mini player never shows for media in the selected tab: on its page, its deck card, the start page or a paused, floated or Incognito copy", () => {
+  assert.equal(miniPlayerShows(media("a"), scene({ selectedId: "a" })), false);
+  assert.equal(miniPlayerShows(media("a", { state: "paused" }), scene({ selectedId: "a" })), false);
+  assert.equal(miniPlayerShows(media("a", { inPictureInPicture: true }), scene({ selectedId: "a" })), false);
+  assert.equal(miniPlayerShows(media("p", { isPrivate: true }), scene({ selectedId: "p", incognito: true })), false);
 });
 
 test("it stays away while search, a menu or a sheet covers the screen, with the setting off, or once the tab is gone", () => {
@@ -111,8 +117,19 @@ test("a press answers at once: the button flips before the page reports back", (
 test("the lines show the media title and artist, falling back to the tab title and the site", () => {
   assert.deepEqual(miniPlayerLines({ title: "Song", artist: "Band" }, "Tab", "music.example.com"), { title: "Song", detail: "Band" });
   assert.deepEqual(miniPlayerLines({ title: "", artist: "" }, "Tab title", "m.youtube.com"), { title: "Tab title", detail: "m.youtube.com" });
-  assert.deepEqual(miniPlayerLines({ title: "", artist: "" }, "  ", "m.youtube.com"), { title: "m.youtube.com", detail: "m.youtube.com" });
+  assert.deepEqual(miniPlayerLines({ title: "", artist: "" }, "  ", "m.youtube.com"), { title: "m.youtube.com", detail: "" });
   assert.deepEqual(miniPlayerLines({ title: "Same", artist: "Same" }, "Tab", "site.com"), { title: "Same", detail: "site.com" });
+  assert.deepEqual(miniPlayerLines({ title: "same", artist: "Same" }, "Tab", "SAME"), { title: "same", detail: "" });
+});
+
+test("a title that starts or ends with the channel name keeps the rest on top and the channel below", () => {
+  assert.deepEqual(miniPlayerLines({ title: "Varun Mayya Livestream - AMA", artist: "Varun Mayya" }, "Tab", "m.youtube.com"), { title: "Livestream - AMA", detail: "Varun Mayya" });
+  assert.deepEqual(miniPlayerLines({ title: "Band – Song", artist: "Band" }, "Tab", "site.com"), { title: "Song", detail: "Band" });
+  assert.deepEqual(miniPlayerLines({ title: "Song | Band", artist: "band" }, "Tab", "site.com"), { title: "Song", detail: "band" });
+  assert.deepEqual(miniPlayerLines({ title: "Bandwagon live", artist: "Band" }, "Tab", "site.com"), { title: "Bandwagon live", detail: "Band" });
+  assert.deepEqual(miniPlayerLines({ title: "Band -", artist: "Band" }, "Tab", "site.com"), { title: "Band -", detail: "Band" });
+  assert.equal(titleWithoutArtist("Band: ", "Band"), "Band: ");
+  assert.equal(titleWithoutArtist("Song", ""), "Song");
 });
 
 test("PlayingMedia never carries a page address", () => {
@@ -143,8 +160,8 @@ test("closing one page's player leaves another page's close in place, on either 
   const a = media("a", { startedAt: 500 });
   const b = media("b", { startedAt: 700, isPrivate: true });
   const dismissed = withSession(withSession({}, a), b);
-  assert.equal(miniPlayerShows(a, scene({ surface: "deck", dismissed })), false);
-  assert.equal(miniPlayerShows(b, scene({ surface: "deck", incognito: true, dismissed })), false);
+  assert.equal(miniPlayerShows(a, scene({ dismissed })), false);
+  assert.equal(miniPlayerShows(b, scene({ incognito: true, dismissed })), false);
   assert.equal(withSession(dismissed, a), dismissed);
 });
 

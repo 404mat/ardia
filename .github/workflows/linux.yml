@@ -12,7 +12,7 @@ on:
       - "apps/browser/tsconfig.json"
       - "apps/browser/official-plugins.json"
       - "apps/browser/official-plugins.d.json.ts"
-      - "apps/browser/macos/Ardia.xcodeproj/project.pbxproj"
+      - "version.env"
       - "apps/site/src/scripts/meadow/**"
       - "apps/cli/install.sh"
       - "packages/core/src/**"
@@ -24,23 +24,20 @@ on:
       - "packages/*/package.json"
       - "packages/*/tsconfig.json"
       - "packages/ardiacore/scripts/**"
-      - "packages/ardiacore/ios/ArdiaLittleFitMath.h"
-      - "packages/ardiacore/ios/ArdiaWindowController.mm"
+      - "crates/ardia-app/src/content_blocker/scripts.rs"
       - "packages/ardiacore/ios/page_script.js"
-      - "packages/shell/ios/BangListFetch.swift"
-      - "packages/shell/ios/CrashReports.swift"
-      - "packages/shell/ios/ReportFiles.swift"
-      - "packages/shell/ios/ReportUploader.swift"
-      - "packages/shell/ios/ShellModule.swift"
-      - "packages/shell/ios/ShellNative.swift"
-      - "packages/shell/ios/SystemModule.swift"
-      - "packages/shell/ios/WindowManager.swift"
       - "packages/sync/ios/Core/Wordlist.swift"
       - "packages/sync/tests/fixtures/**"
       - "packages/core-rs/**"
+      - "packages/demo/src/shims/web/**"
+      - "packages/demo/src/styles.css"
+      - "packages/demo/vite.config.ts"
+      - "packages/demo/scripts/liquid-glass-overlay.test.mjs"
+      - "packages/demo/tests/liquid-glass-overlay.*"
+      - "third_party/liquid-glass/**"
       - "packages/ardiacore/prebuilt-engines-linux.tsv"
       - "packages/ardiacore/tests/ubo-scriptlets.test.mjs"
-      - "packages/shaders/ios/Meadow/**"
+      - "packages/shaders/assets/meadow/**"
       - "packages/shaders/windows/**"
       - "engine/ardiacore-linux/**"
       - "engine/ardiacore-desktop/**"
@@ -138,7 +135,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/linux-setup
+      - id: linux-setup
+        uses: ./.github/actions/linux-setup
       - name: The Rust sync core the host tests link
         if: matrix.part == 'engine'
         run: |
@@ -161,6 +159,11 @@ jobs:
           path: ${{ runner.temp }}/checks
           if-no-files-found: ignore
           retention-days: 14
+      - if: ${{ !cancelled() && steps.linux-setup.outcome == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.linux-setup.outputs.apt-cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: ${{ steps.linux-setup.outputs.apt-cache-key }}
 
   package:
     needs: gate
@@ -202,14 +205,16 @@ jobs:
       - name: Version
         run: |
           set -euo pipefail
-          version=$(sed -n 's/.*MARKETING_VERSION = "\{0,1\}\([^";]*\)"\{0,1\};/\1/p' apps/browser/macos/Ardia.xcodeproj/project.pbxproj | sort -u)
+          version=$(sed -n 's/^ARDIA_VERSION=//p' version.env | sort -u)
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]]; then
-            echo "::error::MARKETING_VERSION isn't one version: '$version'"
+            echo "::error::version.env's ARDIA_VERSION isn't one version: '$version'"
             exit 1
           fi
           { echo "VERSION=$version"; echo "CLI_NAME=ardia-cli-$version-linux-x64.tar.gz"; } >> "$GITHUB_ENV"
-      - uses: ./.github/actions/linux-setup
+      - id: linux-setup
+        uses: ./.github/actions/linux-setup
         with:
+          cache-key: packaging-${{ env.FULL }}
           packages: >-
             libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 libdbus-1-3
             libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 libxkbcommon0
@@ -251,9 +256,10 @@ jobs:
         run: |
           echo "package_name=$PACKAGE_NAME" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-      - name: Packaging tools
+      - id: packaging-tools
+        name: Packaging tools
         if: env.FULL == 'true'
-        run: sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq rpm cpio
+        run: scripts/linux/apt-install.sh rpm cpio
       - run: pnpm --filter @ardia/desktop build
       - name: ardia command (pinned)
         run: |
@@ -326,6 +332,11 @@ jobs:
           path: ${{ runner.temp }}/smoke
           if-no-files-found: ignore
           retention-days: 14
+      - if: ${{ !cancelled() && steps.linux-setup.outcome == 'success' && (env.FULL != 'true' || steps.packaging-tools.outcome == 'success') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.linux-setup.outputs.apt-cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: ${{ steps.linux-setup.outputs.apt-cache-key }}
 
   distro-packages:
     name: distro packages (${{ matrix.format }})
@@ -349,19 +360,43 @@ jobs:
         with:
           name: ${{ needs.package.outputs.package_name }}
           path: ${{ runner.temp }}/package
+      - id: apt
+        if: matrix.format == 'flatpak'
+        run: |
+          echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+          echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
+      - id: apt-cache
+        if: matrix.format == 'flatpak'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: apt-v1-ubuntu-24.04-x86_64-distro-flatpak-${{ steps.apt.outputs.week }}
+          restore-keys: apt-v1-ubuntu-24.04-x86_64-distro-flatpak-
       - name: RPM package installs
         if: matrix.format == 'rpm'
         run: scripts/linux/rpm-install-test.sh "$RUNNER_TEMP/package/dist/$PACKAGE_NAME.rpm"
+      - id: flatpak-tools
+        name: Flatpak tools
+        if: matrix.format == 'flatpak'
+        run: scripts/linux/apt-install.sh flatpak flatpak-builder elfutils desktop-file-utils binutils git patch unzip xz-utils zstd ca-certificates shared-mime-info hicolor-icon-theme gtk-update-icon-cache
       - name: Flatpak
         if: matrix.format == 'flatpak'
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq flatpak flatpak-builder
           python3 -I scripts/linux/linux_formats.py from-tarball --tarball "$RUNNER_TEMP/package/dist/$PACKAGE_NAME.tar.xz" --version "$VERSION" \
             --flatpak "$RUNNER_TEMP/$PACKAGE_NAME.flatpak"
           (cd "$RUNNER_TEMP" && sha256sum "$PACKAGE_NAME.flatpak" > "$PACKAGE_NAME.flatpak.sha256")
           scripts/linux/flatpak-install-test.sh "$RUNNER_TEMP/$PACKAGE_NAME.flatpak"
+      - if: ${{ !cancelled() && steps.flatpak-tools.outcome == 'success' && github.event_name == 'push' && steps.apt-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: apt-v1-ubuntu-24.04-x86_64-distro-flatpak-${{ steps.apt.outputs.week }}
+      - if: ${{ !cancelled() && steps.flatpak-tools.outcome == 'success' && github.event_name == 'workflow_dispatch' && steps.apt-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: apt-v1-ubuntu-24.04-x86_64-distro-flatpak-${{ steps.apt.outputs.week }}
       - if: matrix.format == 'flatpak'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

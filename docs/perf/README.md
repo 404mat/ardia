@@ -147,6 +147,34 @@ the control stays `dist/<previous stable>/export/Ardia.app` however many nightli
      So they stay. Don't shorten one without a run-by-run comparison like that.
 7. **Clean up.** Afterwards, run `scripts/agent/unregister-builds` and delete your out dir (keep
    `dist/<v>/bench/`: the next gate's control bundle and templates).
+8. **The GPUI app on either side.** native-bench tells the GPUI app by `ArdiaMacApp = gpui` in its Info.plist
+   (`gpui-driver.mjs`) and drives it through its control socket instead of the JS bench channel, so the same rows
+   mean the same user-visible thing on both apps:
+   - Its data folder gets `cliControl` on, an approval for the node running the bench
+     (`ArdiaControlApprovals.json`, the key the app shows for that binary) and an Air Traffic rule that opens links
+     containing `bench-window` in a new window. It launches with `ARDIA_TEST_INPUT=1`, which only lets the socket's
+     `input` method close the bench's extra windows (⌘⇧W): background instances refuse `run`.
+   - Command rows start at `Date.now()` just before the socket request (the React Native app's start inside its JS):
+     tab switch is `activate_tab`, new tab is `new_tab` with the URL, new window is `open_url` routed by the rule,
+     a link from another app opening in a new window. The socket's round trip counts against the GPUI app.
+   - "with its content" is acmark's `AC_MARK_METAL`: the first `-[CAMetalLayer nextDrawable]` of each window and the
+     Core Animation commit after it, as the React Native app's is its first React content and that commit.
+   - GPUI runs the phases `GPUI_PHASES` in `gpui-driver.mjs` lists (launch, session and its parts, windows,
+     throttle, churn, sample, prepare). native-bench refuses any other phase against it before it prepares or
+     launches anything, and every phase writes `results.json` as it ends, so a phase that fails later never
+     loses the earlier timings. `--seed big` gets the same GPUI setup as the one-tab template.
+   - "launch → JS running" and the JS heap rows are n/a: the GPUI app runs no JavaScript. `gate-verdict.mjs` prints
+     n/a for that row and doesn't judge it.
+   - The idle windows close the socket (the React Native app pauses its channel); "after an idle minute: command
+     answered" is a new connection's `hello` and `status`.
+   - A React Native control needs `--control-bundle`: there's no candidate bundle to borrow, and a shipped
+     `main.jsbundle` has no bench channel. Build it in a worktree of the control's tag with a real
+     `pnpm install --frozen-lockfile` (Metro can't bundle through `worktree-setup`'s linked folders), then
+     `react-native-macos/scripts/bundle.js bundle --entry-file scripts/perf/bench-entry.js --platform macos --dev false`
+     and `hermesc -emit-binary -O`, as `buildBundle` does.
+   - Signing the copies needs the login keychain unlocked: over ssh it is locked (`errSecInternalComponent`), so make
+     the copies where it is (`prepareApp` from `scripts/lib/app-copy.mjs`, with `INJECTION_ENTITLEMENTS`, plus a
+     `prepared.json`), copy them to the bench Mac and run the rounds with `--prepared`.
 
 ```sh
 scripts/release.sh 0.2.49 --rc
@@ -205,6 +233,44 @@ bundle, so `--control-bundle` was a bundle built from 0.2.17's own tree with the
 window with its content, to first page painted), first launch after an install (`--fresh-copy`), tab switch, new tab,
 new window, idle CPU and wakeups at 1 and 20 tabs, memory. Not on 0.2.17 (kept in the table as "–"): the J2 and J4 journeys
 (`newtabkey`, `navigate`), the frame rig, the js-bench and ratchet counts.
+
+## The quick nightly gate
+
+Every nightly is timed against the previous published nightly before it publishes, in about 15 minutes on mini
+(`.claude/skills/release/SKILL.md` › The nightly loop):
+
+```sh
+.claude/skills/release/scripts/nightly-gate.sh <version> <dry-run id>          # from the release Mac: CI's candidate
+apps/browser/scripts/perf/quick-gate.sh <Ardia.app|.dmg|.zip> [--previous <v>]  # on the bench Mac itself
+```
+
+`quick-gate.sh` downloads the previous nightly's DMG (`--previous` names one; `--control` takes any app instead),
+makes ad-hoc signed bench copies of both (scratch launches use Chromium's mock keychain, so nothing reads the login
+keychain and it runs over ssh), seeds both templates with two profiles, then runs two rounds of
+`native-bench --quick` under the perflab lock and reads them with `gate-verdict.mjs --quick`. A quick round is, per
+side, interleaved: 4 launches, then one instance that settles 15 s, idles 20 s at 1 tab, opens 9 tabs, switches 8
+times, swipes between the two profiles 6 times on the sidebar and opens 4 new windows.
+
+| Row | Measures |
+|---|---|
+| launch → window shown with its content | as in the stable gate (acmark) |
+| tab switch → shown | `activate_tab` → the page visible and 2 frames drawn, median of 8 |
+| idle wakeups 1 tab, browser | the browser process's wakeups/s over the 20 s idle window |
+| profile swipe → main-thread turn p99 | the main thread's run-loop turns that start inside the 700 ms after each of the 6 swipes (acmark `AC_BENCH_TURNS`, dumped on SIGUSR1), read as a p99 over the 252 frames 60 Hz would draw in those windows: the 3rd slowest turn. A hidden window never presents a frame, so the profiler's frame times stay empty in a bench instance; each frame's work runs inside a turn, so its turns stand for its frames. The denominator is the nominal frame count, not the turn count, because an app that also turns over idly (an idle redraw loop) adds many tiny turns that would pull a plain p99 down and make the build that removes them look worse. A round where a swipe didn't switch the profile is invalid |
+| new window → on screen | `open_url` routed into a new window → the window on screen, median of 4 |
+
+Two more rows come from an `energy` run per side, with a visible window (launched with `open -g` and no background
+mode, so it's on screen but never takes focus): 3 loaded tabs idle for 60 s, then a looping local H.264 video for
+30 s. They read the process tree's billed energy (`ri_billed_energy`, as mW), CPU and wakeups, plus the GPUI app's
+presented frames per second. A window only gets display-link frames on an awake, unlocked screen, so these rows count
+only runs where `acperf display` said so, and video power only when the video played; otherwise they print "not
+measured" and don't make the round invalid. mini's screen is usually locked, so on mini they need the owner to
+unlock it first.
+
+A quick row fails only when it's worse in both rounds and its pooled median moved by more than its limit (the larger
+of a share of the control's median and an absolute floor, `QUICK_GATE_ROWS` in `gate-verdict.mjs`). With one session
+a side a round, the stable gate's separated-ranges rule fails a build against itself about one row in six. Exit 0
+pass, 1 a row fails, 2 a round is invalid; the publish waits for 0 unless the owner overrides.
 
 ## The ratchet
 
@@ -589,6 +655,93 @@ Going back to an unloaded profile is a load, not a switch, which is why the sett
 build the same return took 0.93 to 1.14 s in three rounds, 0.8 to 1.0 s of it the navigation hold until that profile's
 uBlock Origin rulesets are ready; the page came back at its URL, scroll position and back/forward list, with its
 cookies (session cookies too) and local storage.
+
+## GPUI app profiler (`crates/ardia-profile`)
+
+The GPUI app profiles itself all the time, in release too. Every number lives in fixed atomic log-bucket histograms
+(140 buckets, each at most a quarter as wide as its start, so p50/p90/p99 land within about 12%), about 48 KB in all;
+recording a sample is four relaxed atomics, never an allocation or a lock held across a frame. A presented frame costs
+about 26 ns of bookkeeping and an input sample about 6 ns, 0.0003% of an 8.3 ms frame (release, M4 mini:
+`cargo test --release -p ardia-profile -- --ignored --nocapture`).
+
+What it measures:
+- **Frames**, per window kind (`main`, `settings`, `onboarding`, `little`), from GPUI's `Window::on_frame_presented`
+  (subscribed once per window when it opens, dropped with it): `layout` (render + request layout), `prepaint` and
+  `paint` straight from GPUI's draw phases, `draw` (all of `Window::draw`), `handoff` (draw end until the platform
+  accepted the frame) and `frame` (draw start to hand-off); frames drawn, late and dropped. When the platform gives a
+  target presentation time (macOS 14+ `CAMetalDisplayLink`), a frame is late when it was handed off after its target
+  and drops are refreshes missed inside a run of frames, counted against the display's refresh as the targets show it
+  (the shortest of the last 8 target intervals, so 120 Hz and 60 Hz both read right); without one, late is a frame
+  over 16.7 ms and drops count 16.7 ms refreshes between hand-offs. `input_to_frame` runs from a click, scroll or key
+  reaching the window to the hand-off of the next frame (samples over 250 ms are left out: those inputs changed
+  nothing). Strict mode's 8 ms check reads the same `frame` time.
+- **Input to present** (macOS 14+), per window kind and input (`scroll`, `momentum`, `magnify`), from GPUI's
+  `Window::on_input_latency`: the platform's own time from the input event to the frame showing it reaching the
+  display, with how many came late against their target and how many fell under 17 ms, 17–33, 33–50, 50–100 and
+  over 100 ms.
+- **Main thread**: every run-loop turn (CFRunLoop observers); a turn of 250 ms or more is a stall, named after the
+  slowest span, frame, command or keyboard action that ran in it (`unattributed` when nothing measured did).
+- **Spans**: `window.open.*` and `window.first_frame.*` (settings, main, onboarding, Little Ardia), `omnibox.query`,
+  `session.restore`, `session.save`, `sync.cycle`, `sync.save`, `engine.reply` (every Chromium request to its reply),
+  `webkit.reply`, `control.request` and `control.handler`, `favicon.decode`, `image.decode`, `settings.query`,
+  `command` (menu and shortcut commands, named) and `action.key` (key bindings, named after the action).
+
+Locally:
+- `ARDIA_PROFILE=1` logs a summary every 10 s (target `ardia::profile`): frames per window with p50/p90/p99 of each
+  phase, input to present per window and input kind, the 10 slowest spans by p99, stalls with what was running, and
+  the slowest actions.
+- `ARDIA_PROFILE=trace` also keeps the last 16,384 spans, frames (with their draw phases and hand-off), input-to-present
+  samples and stalls in a ring (640 KB) and writes them every
+  5 s and at quit to `<data>/profile-<unix seconds>.json`, a Chrome trace: open it in Perfetto (ui.perfetto.dev) or
+  `chrome://tracing`.
+- The control socket's read-only `profile` method returns everything as JSON, from any hidden instance, even while its
+  main thread hangs (it is answered on the socket's thread):
+
+      printf '%s\n' '{"id":1,"method":"profile"}' | nc -U <data>/ArdiaControl.sock | jq '.result.spans["window.first_frame.settings"]'
+
+In the field (sharing on only): `perf_gpui` once an hour with each span's and frame phase's count and p50/p95/p99/max
+in ms for that hour, `input_<window>_<scroll|momentum|magnify>_count`, `_late` and the five band counts
+(`_under_17ms`, `_17_33ms`, `_33_50ms`, `_50_100ms`, `_over_100ms`; counts only), and the old app's `main_stall_*` fields; `perf_omnibox` with the old fields (`samples`, `p50_ms`,
+`p95_ms`, `max_ms`); and `app_freeze` for a stall of 0.4 s or more (at most 5 a session) with `freeze_duration`,
+`freeze_ms`, `uptime` and `activity`, the name of what was running. Nothing from before sharing was turned on is sent.
+
+To build without it, turn off `ardia-profile`'s default `enabled` feature; every call then compiles to nothing.
+
+## GPUI strict mode (debug builds)
+
+Debug builds of the GPUI app also check themselves while they run (`crates/ardia-profile/src/strict.rs`). It is on by
+default in debug and `ARDIA_STRICT=0` silences it: each finding is logged once per call site (frames once per window,
+again only when one is 1.5 times worse), so a normal session logs a handful of lines, and a check that has to be
+switched on is a check nobody runs. Release builds compile it out: the only strict code left in a release
+`ardia-profile` is the `profile` reply's stub (`strict::snapshot_json`, 860 bytes of text, answering
+`{"compiled": false}`); every hook is an empty `#[inline(always)]` function and the counting allocator isn't built
+(measured with `nm` and `size` on release `libardia_profile.rlib` with and without the module).
+
+What it reports (target `ardia::strict`):
+- **Main-thread blocking**, from wrappers at the app's own chokepoints rather than libc interposition: file reads and
+  writes through `DataDir` (`read`, `read_json`, `write_atomic`, `create_new`), the keychain and the secrets file
+  (`SecretStore::get/set/delete`, plus waits on its lock), HTTP through `net::HttpTransport::send` and the control
+  socket's wait for the main thread's answer, engine replies waited on synchronously (`Reply::block`), favicon cache
+  reads (`favicons::read_cached`) and image and favicon decodes (any `Span::ImageDecode` or `Span::FaviconDecode` span
+  opened on the main thread). A call on the main thread is logged with its caller's file and line
+  (`#[track_caller]`), the span it ran inside and a captured backtrace. Lock waits count only past 2 ms
+  (`strict::lock(|| mutex.lock())`); the two locks the main thread takes most, the coordinator's `bridge` and the
+  store's state, are `ardia_profile::strict::Mutex` and `strict::RwLock`, parking_lot locks whose `lock`, `read` and
+  `write` time the wait (every other parking_lot method passes straight through).
+  New chokepoints call `ardia_profile::strict::blocking(Blocking::File)` (or
+  `Network`, `Ipc`, `Keychain`).
+- **Frames over 8 ms**, from the same frame records as the profiler (`ProfiledRoot`): the window kind, the phase that
+  took longest (layout, prepaint or paint) and the three slowest spans that ran during the frame.
+- **Allocation-heavy frames**: a counting global allocator (debug only, in `ardia-app`'s `main.rs`) counts main-thread
+  allocations; a frame making more than 5,000 is logged with its window kind and slowest phase.
+
+The socket's read-only `profile` method gains a `strict` section: `compiled`, `enabled`, the limits, `findings` (kind,
+`site` as file:line, count, worst wait, the span it ran inside) and `frames` (per window kind: slow frames, the worst
+one's time, phase, spans and allocations, and allocation-heavy frames):
+
+    printf '%s\n' '{"id":1,"method":"profile"}' | nc -U <data>/ArdiaControl.sock | jq '.result.strict'
+
+The static checks that catch the same problems before a run are in [GPUI fast checks](../gpui-checks.md).
 
 ## Freeze monitoring (#2479)
 

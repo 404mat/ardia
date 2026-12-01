@@ -10,12 +10,7 @@ app="$dist/export/Ardia.app"
 dmg="$dist/Ardia-$version.dmg"
 
 echo "==> Package"
-legacy_app="$("$root/scripts/lib/legacy-name.sh" appFileName)"
-update_dir="$dist/update"
-rm -rf "$update_dir" && mkdir -p "$update_dir"
-ditto "$app" "$update_dir/$legacy_app"
-ditto -c -k --keepParent "$update_dir/$legacy_app" "$dist/Ardia-$version.zip"
-rm -rf "$update_dir"
+ditto -c -k --keepParent "$app" "$dist/Ardia-$version.zip"
 staging="$dist/dmg"
 mkdir -p "$staging"
 ditto "$app" "$staging/Ardia.app"
@@ -30,7 +25,7 @@ hdiutil create -volname Ardia -srcfolder "$staging" -format UDRW -ov "$dmg_rw" >
 rm -rf "$staging"
 hdiutil attach "$dmg_rw" -nobrowse -noautoopen -noverify -mountpoint "$dmg_mnt" >/dev/null
 SetFile -a C "$dmg_mnt" || { hdiutil detach "$dmg_mnt" -force >/dev/null; die "couldn't flag the volume's icon"; }
-dmg_mounted() { mount | grep -qF " on $(cd "$dmg_mnt" && pwd -P) ("; }
+dmg_mounted() { mount | grep -F " on $(cd "$dmg_mnt" && pwd -P) (" >/dev/null; }
 for attempt in 1 2 3 4 5; do
   hdiutil detach "$dmg_mnt" >/dev/null 2>&1
   dmg_mounted || break

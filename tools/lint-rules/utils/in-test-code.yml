@@ -1,0 +1,35 @@
+id: in-test-code
+language: rust
+rule:
+  any:
+    - inside:
+        stopBy: end
+        any:
+          - kind: mod_item
+          - kind: function_item
+          - kind: impl_item
+        follows:
+          stopBy:
+            not:
+              any:
+                - kind: attribute_item
+                - kind: line_comment
+          kind: attribute_item
+          regex: ^#\[cfg\(\s*(test\b|all\(\s*([^()]*,\s*)?test\b)
+    - inside:
+        stopBy: end
+        kind: function_item
+        follows:
+          stopBy:
+            not:
+              any:
+                - kind: attribute_item
+                - kind: line_comment
+          kind: attribute_item
+          regex: ^#\[(\w+::)?test\b
+    - inside:
+        stopBy: end
+        kind: mod_item
+        has:
+          field: name
+          regex: ^tests?$

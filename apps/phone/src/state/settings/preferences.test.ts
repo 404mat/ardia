@@ -110,3 +110,10 @@ test("setting Glass Clarity clamps as loading does, and a missing or broken valu
   assert.equal(clampGlassClarity(null), 0.5);
   assert.equal(clampGlassClarity(undefined), 0.5);
 });
+
+test("the phone's interface style is Glass by default, a saved Match My Mac from before reads as Glass, and Classic stays a choice", () => {
+  assert.equal(defaultPreferences().interfaceStyle, "glass");
+  assert.equal(parsePreferences({ "settings.interfaceStyle": "matchMac" }).interfaceStyle, "glass");
+  assert.equal(parsePreferences({ "settings.interfaceStyle": "classic" }).interfaceStyle, "classic");
+  assert.equal(acceptsPreference("interfaceStyle", "matchMac"), false);
+});

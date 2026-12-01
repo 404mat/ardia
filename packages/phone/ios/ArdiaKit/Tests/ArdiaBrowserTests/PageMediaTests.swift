@@ -164,13 +164,12 @@ struct PictureInPictureReturnTests {
     #expect(rule.becameActive(at: 40) == nil)
   }
 
-  @Test func inTheAppOnlyAPlayOnReturns() {
+  @Test func inTheAppAnyEndReturnsPausedOrPlaying() {
     var rule = PictureInPictureReturn()
     #expect(rule.becameActive(at: 0) == nil)
-    #expect(rule.pictureInPictureEnded("tab", at: 20) == nil)
-    #expect(rule.playedOnAfterEnding("other", at: 20.2) == nil)
-    #expect(rule.playedOnAfterEnding("tab", at: 20.3) == "tab")
-    #expect(rule.playedOnAfterEnding("tab", at: 20.4) == nil)
+    #expect(rule.pictureInPictureEnded("tab", at: 20) == "tab", "the back button or the X on a paused video, inside the app, goes back to its tab")
+    #expect(rule.playedOnAfterEnding("tab", at: 20.3) == nil, "it went back once")
+    #expect(rule.pictureInPictureEnded("tab", at: 600) == "tab", "long after the app came to the front too")
   }
 
   @Test func aClosedTabIsForgotten() {
@@ -1174,5 +1173,26 @@ final class HeldResponses: NSObject, WKURLSchemeHandler {
     task.didReceive(response)
     task.didReceive(Data("released".utf8))
     task.didFinish()
+  }
+}
+
+struct BlankPageRecoveryTests {
+  @Test func aPageThatDrewBeforeAndComesBackBlankIsHostedAgainThenReloaded() {
+    #expect(BlankPageRecovery.next(after: .none, drewThisDocumentBefore: true) == .rehost)
+    #expect(BlankPageRecovery.next(after: .rehost, drewThisDocumentBefore: true) == .reload)
+    #expect(BlankPageRecovery.next(after: .reload, drewThisDocumentBefore: true) == .none, "one reload, then it stops")
+  }
+
+  @Test func aPageThatIsBlankByDesignIsLeftAlone() {
+    #expect(BlankPageRecovery.next(after: .none, drewThisDocumentBefore: false) == .none)
+  }
+
+  @Test func aDrawCountsOnlyWhereItsSnapshotWasTaken() {
+    let drewAtTop = BlankPageRecovery.DrawnPlace(document: 4, offset: .zero)
+    let blankAfterAScroll = BlankPageRecovery.DrawnPlace(document: 4, offset: CGPoint(x: 0, y: 640))
+    #expect(drewAtTop != blankAfterAScroll, "a page scrolled while its probe was classified never drew where it went blank")
+    #expect(BlankPageRecovery.next(after: .none, drewThisDocumentBefore: drewAtTop == blankAfterAScroll) == .none)
+    #expect(BlankPageRecovery.DrawnPlace(document: 4, offset: CGPoint(x: 0.4, y: 639.6)) == blankAfterAScroll, "sub-point jitter is the same place")
+    #expect(BlankPageRecovery.DrawnPlace(document: 5, offset: .zero) != drewAtTop, "another document never drew")
   }
 }
