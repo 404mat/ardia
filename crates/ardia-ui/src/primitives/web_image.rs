@@ -7,7 +7,45 @@ pub fn thumbnail(bytes: &[u8], max_side: u32) -> Option<RgbaImage> {
     if bytes.is_empty() || max_side == 0 {
         return None;
     }
-    platform::thumbnail(bytes, max_side.min(MAX_SOURCE_SIDE))
+    let max_side = max_side.min(MAX_SOURCE_SIDE);
+    if image::guess_format(bytes).ok() == Some(image::ImageFormat::Bmp) {
+        return through_crate(bytes, max_side, &[image::ImageFormat::Bmp]);
+    }
+    platform::thumbnail(bytes, max_side)
+}
+
+fn through_crate(bytes: &[u8], max_side: u32, allowed: &[image::ImageFormat]) -> Option<RgbaImage> {
+    use std::io::Cursor;
+    let reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    if !reader
+        .format()
+        .is_some_and(|format| allowed.contains(&format))
+    {
+        return None;
+    }
+    let (width, height) = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    if !fits_source(width, height) {
+        return over_budget();
+    }
+    let mut reader = reader;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SOURCE_SIDE);
+    limits.max_image_height = Some(MAX_SOURCE_SIDE);
+    limits.max_alloc = Some(u64::from(width) * u64::from(height) * 8 + (1 << 20));
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?;
+    let shown = if decoded.width() > max_side || decoded.height() > max_side {
+        decoded.thumbnail(max_side, max_side)
+    } else {
+        decoded
+    };
+    Some(shown.to_rgba8())
 }
 
 fn over_budget() -> Option<RgbaImage> {
@@ -232,48 +270,16 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    use std::io::Cursor;
-
     use image::RgbaImage;
 
-    const DECODED: [image::ImageFormat; 4] = [
+    const DECODED: [image::ImageFormat; 3] = [
         image::ImageFormat::Png,
         image::ImageFormat::Jpeg,
         image::ImageFormat::Gif,
-        image::ImageFormat::Bmp,
     ];
 
     pub fn thumbnail(bytes: &[u8], max_side: u32) -> Option<RgbaImage> {
-        let reader = image::ImageReader::new(Cursor::new(bytes))
-            .with_guessed_format()
-            .ok()?;
-        if !reader
-            .format()
-            .is_some_and(|format| DECODED.contains(&format))
-        {
-            return None;
-        }
-        let (width, height) = image::ImageReader::new(Cursor::new(bytes))
-            .with_guessed_format()
-            .ok()?
-            .into_dimensions()
-            .ok()?;
-        if !super::fits_source(width, height) {
-            return super::over_budget();
-        }
-        let mut reader = reader;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(super::MAX_SOURCE_SIDE);
-        limits.max_image_height = Some(super::MAX_SOURCE_SIDE);
-        limits.max_alloc = Some(u64::from(width) * u64::from(height) * 8 + (1 << 20));
-        reader.limits(limits);
-        let decoded = reader.decode().ok()?;
-        let shown = if decoded.width() > max_side || decoded.height() > max_side {
-            decoded.thumbnail(max_side, max_side)
-        } else {
-            decoded
-        };
-        Some(shown.to_rgba8())
+        super::through_crate(bytes, max_side, &DECODED)
     }
 }
 
@@ -305,6 +311,8 @@ mod tests {
         assert_eq!(wide.width().max(wide.height()), 64);
         let jpeg = thumbnail(&encoded(300, 300, image::ImageFormat::Jpeg), 32).expect("decoded");
         assert_eq!(jpeg.dimensions(), (32, 32));
+        let bmp = thumbnail(&encoded(100, 50, image::ImageFormat::Bmp), 20).expect("decoded");
+        assert_eq!(bmp.dimensions(), (20, 10));
     }
 
     #[test]

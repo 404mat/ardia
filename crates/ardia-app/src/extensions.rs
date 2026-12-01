@@ -2261,7 +2261,7 @@ mod tests {
     fn lists_parse_leniently_and_keep_private_windows_to_allowed_extensions() {
         let reply = json!({"extensions": [
             {"id": "a", "name": "Alpha", "enabled": true, "pinned": true, "pinnedIndex": 2, "incognito": true,
-             "icon": "data:image/png;base64,iVBORw0KGgo="},
+             "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="},
             {"id": "b", "enabled": false, "pinned": "yes"},
             {"name": "no id"},
             "garbage"
