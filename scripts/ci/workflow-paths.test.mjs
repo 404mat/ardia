@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
@@ -9,6 +10,25 @@ import { LOCK, parseLock } from "./promises.mjs";
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const workflow = (name) => readFileSync(join(REPO, ".github/workflows", name), "utf8").replace(/\r\n/g, "\n");
+
+test("GPUI release smoke records failed extraction and returns its failure status", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "gpui-ux-setup-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const step = workflow("release.yml").match(/- name: GPUI UI, navigation and idle invariants\n +run: \|\n((?:          [^\n]*\n)+)/)?.[1];
+  assert.ok(step, "the release workflow has a GPUI UX step");
+  const setup = [
+    'mktemp() { command mktemp -d "$RUNNER_TEMP/fixture.XXXXXX"; }',
+    'ditto() { printf "%s\\n" "fixture extraction failed" >&2; return 42; }',
+    'node() { printf "%s\\n" "unexpected harness invocation"; }',
+  ].join("\n");
+  const run = spawnSync("bash", ["-c", `${setup}\n${step}`], {
+    encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, VERSION: "test" },
+  });
+  assert.equal(run.error, undefined);
+  assert.equal(run.status, 42, run.stdout + run.stderr);
+  assert.equal(readFileSync(join(dir, "gpui-ux.log"), "utf8"), "fixture extraction failed\n");
+  assert.deepEqual(readdirSync(dir), ["gpui-ux.log"]);
+});
 
 function listAfter(lines, start) {
   const indent = lines[start + 1].match(/^ */)[0];

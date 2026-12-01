@@ -1783,6 +1783,31 @@ impl SettingsWindowView {
                     cx.notify();
                 }
             }
+            other if other.starts_with(panes::OPEN_URL_COMMAND) => {
+                let url = other[panes::OPEN_URL_COMMAND.len()..].to_owned();
+                match self.state.main_window_for(None).cloned() {
+                    Some(main) => {
+                        self.host.dispatch(Action::NewTab {
+                            window: main.clone(),
+                            tab: ardia_state::actions::NewTab {
+                                url: Some(url),
+                                ..ardia_state::actions::NewTab::default()
+                            },
+                        });
+                        if let Some(handle) = crate::window::WindowRegistry::get(&main, cx) {
+                            let _ = handle.update(cx, |_, window, _| window.activate_window());
+                        }
+                    }
+                    None => {
+                        self.host.dispatch(Action::OpenWindow {
+                            kind: ardia_state::windows::WindowKind::Main,
+                            profile: None,
+                            url: Some(url),
+                            frame: None,
+                        });
+                    }
+                }
+            }
             other if other.starts_with(subpages::COMMAND) => {
                 subpages::run(self, other, window, cx);
             }

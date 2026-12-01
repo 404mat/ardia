@@ -86,6 +86,9 @@ pub fn surface_of(variant: Variant) -> Surface {
 }
 
 pub fn spec_of(variant: Variant) -> Spec {
+    if variant == Variant::Floating {
+        return CURRENT;
+    }
     let spec = spec_for(surface_of(variant));
     if variant.hero() {
         Spec {
@@ -399,14 +402,14 @@ pub fn panel_layer(
 ) -> Option<AnyElement> {
     let open = panel.is_open();
     let key = c.window.id.as_str().to_owned();
-    let tracked = PANELS.with(|p| p.borrow().contains_key(&key));
     let variant = if open {
         panel.variant
     } else {
         PANELS.with(|p| p.borrow().get(&key).map(|m| m.variant))?
     };
     let spec = spec_of(variant);
-    if spec == CURRENT && !tracked {
+    if spec == CURRENT {
+        PANELS.with(|panels| panels.borrow_mut().remove(&key));
         return open.then(|| view::command_panel(c, panel));
     }
     let now = motion_clock::now();
@@ -571,6 +574,11 @@ mod tests {
             last = v;
         }
         assert_eq!(f.value(mid + Duration::from_millis(400)), 120.0);
+    }
+
+    #[test]
+    fn the_floating_command_bar_opens_at_full_size() {
+        assert_eq!(spec_of(Variant::Floating), CURRENT);
     }
 
     #[test]
