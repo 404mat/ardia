@@ -137,10 +137,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: gpui-v3-${{ matrix.lane }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-${{ github.sha }}
+          key: gpui-v3-${{ matrix.cache }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-${{ github.sha }}
           restore-keys: |
-            gpui-v3-${{ matrix.lane }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-
-            gpui-v3-${{ matrix.lane }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-main-
+            gpui-v3-${{ matrix.cache }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-
+            gpui-v3-${{ matrix.cache }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-main-
       - &rust
         name: Rust toolchain
         run: |
@@ -183,10 +183,10 @@ jobs:
           retention-days: 7
       - &record-checkout
         name: Record cached source timestamps
-        if: ${{ success() && steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        if: ${{ success() && matrix.cache == matrix.lane && steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         run: python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" target/gpui-source-times.json
       - &save-test-cache
-        if: ${{ success() && steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        if: ${{ success() && matrix.cache == matrix.lane && steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: *rust-cache
@@ -356,8 +356,17 @@ jobs:
           restore-keys: gpui-attached-linux-
       - name: System packages
         run: |
-          sudo apt-get update -qq -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
-          sudo apt-get install -y -qq --no-install-recommends xvfb xauth libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers pkg-config
+          apt_options=(-o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
+          libraries=(xvfb xauth libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+            libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers pkg-config)
+          if ! sudo apt-get "${apt_options[@]}" install -y -qq --no-install-recommends "${libraries[@]}"; then
+            if [ -r /etc/apt/sources.list.d/ubuntu.sources ]; then
+              sudo apt-get "${apt_options[@]}" -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update -qq
+            else
+              sudo apt-get "${apt_options[@]}" update -qq
+            fi
+            sudo apt-get "${apt_options[@]}" install -y -qq --no-install-recommends "${libraries[@]}"
+          fi
       - name: Toolchain
         run: |
           command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }

@@ -6,9 +6,9 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-FULL = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "clippy.toml",
+FULL = ("Cargo.toml", "Cargo.lock", "*/Cargo.toml", "*/Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "clippy.toml",
         "third_party/*", ".github/workflows/*", "scripts/ci/gpui-*", "scripts/gpui-checks.sh")
-BUNDLE = ("Cargo.toml", "Cargo.lock", "third_party/gpui/*", "scripts/build-gpui-macos*",
+BUNDLE = ("Cargo.toml", "Cargo.lock", "*/Cargo.toml", "*/Cargo.lock", "third_party/gpui/*", "scripts/build-gpui-macos*",
           "scripts/release/gpui-*", "resources/*", "*/resources/*", "*/icons/*", "*.icns",
           "*.xcassets/*")
 MAC_ONLY = ("crates/ardia-app/src/webkit/*", "crates/ardia-app/swift/*", "*.mm", "*.swift",
@@ -71,14 +71,17 @@ def plan(packages, paths, full=False):
     else:
         selected = reverse_closure(packages, touched)
     names = sorted(packages[path]["name"] for path in selected)
-    portable = [{"lane": lane, "crates": ",".join(p for p in names if p in members),
+    routed = {name for lanes in (NATIVE, PORTABLE) for members in lanes.values() for name in members}
+    if missing := set(names) - routed:
+        raise ValueError(f"GPUI test lanes are missing crates: {', '.join(sorted(missing))}")
+    portable = [{"lane": lane, "cache": lane, "crates": ",".join(p for p in names if p in members),
                  "runner": "blacksmith-16vcpu-ubuntu-2404" if lane == "ui" else "blacksmith-8vcpu-ubuntu-2404"}
                 for lane, members in PORTABLE.items() if set(names) & set(members)]
-    native = [{"lane": lane, "crates": ",".join(p for p in names if p in members)}
+    native = [{"lane": lane, "cache": "app-unit" if lane.startswith("app-race-") else lane, "crates": ",".join(p for p in names if p in members)}
               for lane, members in NATIVE.items() if set(names) & set(members)]
     if names:
-        native.append({"lane": "docs", "crates": ",".join(names)})
-    native.append({"lane": "attached", "crates": "gpui_platform"})
+        native.append({"lane": "docs", "cache": "docs", "crates": ",".join(names)})
+    native.append({"lane": "attached", "cache": "attached", "crates": "gpui_platform"})
     return {
         "native": {"include": native},
         "portable": {"include": portable},

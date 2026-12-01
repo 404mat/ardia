@@ -106,6 +106,11 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(self.plan("crates/ardia-ui/src/lib.rs")["crates"], ["ardia-app", "ardia-ui"])
         self.assertEqual(len(self.plan("crates/ardia-state/src/lib.rs")["crates"]), 3)
 
+    def test_a_new_crate_must_have_a_test_lane(self):
+        self.packages["crates/ardia-new"] = {"name": "ardia-new", "dependencies": []}
+        with self.assertRaisesRegex(ValueError, "missing crates: ardia-new"):
+            self.plan("crates/ardia-new/src/lib.rs")
+
     def test_packaging_and_full_matrix(self):
         scope = self.plan("crates/ardia-app/resources/logo.icns")
         self.assertTrue(scope["bundle"])

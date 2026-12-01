@@ -204,14 +204,15 @@ def integration_targets(package, *, custom=True):
     manifest = REPO / "crates" / package / "Cargo.toml"
     with manifest.open("rb") as stream:
         config = tomllib.load(stream)
-    paths = manifest.parent / "tests"
-    targets = {file.stem for file in paths.glob("*.rs")}
-    targets |= {file.parent.name for file in paths.glob("*/main.rs")}
-    for target in config.get("test", []):
-        if not custom and target.get("harness") is False:
-            targets.discard(target["name"])
-        else:
-            targets.add(target["name"])
+    metadata = json.loads(capture(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1",
+                                   "--manifest-path", str(manifest)]))
+    targets = {
+        target["name"]
+        for item in metadata["packages"] if item["name"] == package
+        for target in item["targets"] if "test" in target["kind"] and target["test"]
+    }
+    if not custom:
+        targets -= {target["name"] for target in config.get("test", []) if target.get("harness") is False}
     return sorted(targets)
 
 
