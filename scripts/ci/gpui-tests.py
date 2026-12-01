@@ -120,6 +120,8 @@ def owner(package, target, test):
         return "macos-race"
     if (package, target) in MACOS_TARGETS or test == "@harness":
         return "macos"
+    if package == "ardia-engine" and test.startswith("macos::"):
+        return "macos"
     if test in MACOS_CASES.get((package, target), ()):
         return "macos"
     for lane, packages in PORTABLE.items():

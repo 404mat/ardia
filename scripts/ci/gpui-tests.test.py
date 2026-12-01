@@ -44,6 +44,12 @@ class CoverageTest(unittest.TestCase):
             "macos",
         )
 
+    def test_macos_engine_module_cases_are_preserved(self):
+        macos = "macos::hosted::tests::hooks_install_only_on_the_main_thread"
+        portable = "loader::tests::desktop_candidates_sit_next_to_the_executable"
+        self.assertEqual(gpui.owner("ardia-engine", "ardia_engine", macos), "macos")
+        self.assertEqual(gpui.owner("ardia-engine", "ardia_engine", portable), "support")
+
     def test_macos_keyboard_cases_are_preserved(self):
         macos = "tests::menus::holding_option_in_the_profiles_menu_opens_a_profile_in_a_new_window"
         portable = "tests::menus::an_open_reload_menu_follows_the_content_blocker"
