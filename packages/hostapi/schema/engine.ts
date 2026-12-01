@@ -266,6 +266,12 @@ export const engine = defineDomain({
       mac: "custom",
       windows: "absent",
     },
+    pageDropTypesChanged: {
+      payload: '{ change: "unregistered" | "reregistered"; epoch: string }',
+      desktop: "absent",
+      mac: "custom",
+      windows: "absent",
+    },
     cursorRestored: {
       payload: "CursorRestore",
       desktop: "absent",

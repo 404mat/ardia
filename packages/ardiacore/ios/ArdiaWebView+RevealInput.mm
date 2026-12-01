@@ -205,7 +205,7 @@ static BOOL InTabPage(id responder) {
 
 - (void)acceptDropsIfShown {
   const BOOL accept = _visible && (_standalone || ![ArdiaWebView revealGapIn:self.window]);
-  for (NSView *sub in self.subviews) AcceptDrops(sub, accept);
+  AcceptDropsInViews(self.subviews, accept);
 }
 
 static BOOL AnyRegisteredDragTypes(NSView *root) {

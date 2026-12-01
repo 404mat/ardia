@@ -112,17 +112,36 @@ void NoteEvent(int browserId, NSString *name, NSDictionary *payload) {
 #endif
 }
 
-void AcceptDrops(NSView *root, BOOL accept) {
-  if (!root) return;
+static NSUInteger FlipDragTypes(NSView *root, BOOL accept) {
+  if (!root) return 0;
+  NSUInteger flipped = 0;
   NSArray<NSPasteboardType> *held = objc_getAssociatedObject(root, &kDropTypesKey);
   if (accept && held) {
     objc_setAssociatedObject(root, &kDropTypesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [root registerForDraggedTypes:held];
+    flipped++;
   } else if (!accept && !held && root.registeredDraggedTypes.count) {
     objc_setAssociatedObject(root, &kDropTypesKey, root.registeredDraggedTypes, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [root unregisterDraggedTypes];
+    flipped++;
   }
-  for (NSView *sub in root.subviews) AcceptDrops(sub, accept);
+  for (NSView *sub in root.subviews) flipped += FlipDragTypes(sub, accept);
+  return flipped;
+}
+
+static void NoteDragTypesFlipped(NSUInteger flipped, BOOL accept) {
+  if (!flipped) return;
+  [ArdiaEvents emit:@"engine.pageDropTypesChanged" data:[ArdiaConsentStamp.begin onto:@{@"change" : accept ? @"reregistered" : @"unregistered"}]];
+}
+
+void AcceptDrops(NSView *root, BOOL accept) {
+  NoteDragTypesFlipped(FlipDragTypes(root, accept), accept);
+}
+
+void AcceptDropsInViews(NSArray<NSView *> *roots, BOOL accept) {
+  NSUInteger flipped = 0;
+  for (NSView *root in roots) flipped += FlipDragTypes(root, accept);
+  NoteDragTypesFlipped(flipped, accept);
 }
 }
 

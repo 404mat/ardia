@@ -39,3 +39,25 @@ test("the read never registers or unregisters a drag type, and only looks at reg
   assert.match(read, /root\.registeredDraggedTypes\.count/);
   assert.match(read, /for \(NSView \*sub in root\.subviews\)/, "the whole subtree is looked through");
 });
+
+const page = read("../ios/ArdiaWebView.mm");
+const internal = read("../ios/ArdiaWebViewInternal.h");
+
+test("a page's views changing whether they take drags is counted once, and only when something changed", () => {
+  const flip = body(page, "static NSUInteger FlipDragTypes(NSView *root, BOOL accept) {");
+  assert.match(flip, /if \(accept && held\) \{\s*objc_setAssociatedObject\(root, &kDropTypesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC\);\s*\[root registerForDraggedTypes:held\];\s*flipped\+\+;\s*\} else if \(!accept && !held && root\.registeredDraggedTypes\.count\) \{\s*objc_setAssociatedObject\(root, &kDropTypesKey, root\.registeredDraggedTypes, OBJC_ASSOCIATION_RETAIN_NONATOMIC\);\s*\[root unregisterDraggedTypes\];\s*flipped\+\+;\s*\}/, "the same registrations as before, each counted where it happens");
+  assert.match(flip, /for \(NSView \*sub in root\.subviews\) flipped \+= FlipDragTypes\(sub, accept\);/);
+  const note = body(page, "static void NoteDragTypesFlipped(NSUInteger flipped, BOOL accept) {");
+  assert.ok(note.indexOf("if (!flipped) return;") > 0 && note.indexOf("if (!flipped) return;") < note.indexOf("emit:"), "a call that changed nothing sends nothing");
+  assert.match(note, /\[ArdiaEvents emit:@"engine\.pageDropTypesChanged" data:\[ArdiaConsentStamp\.begin onto:@\{@"change" : accept \? @"reregistered" : @"unregistered"\}\]\];/, "the change is one of two words, stamped with the consent epoch");
+  assert.doesNotMatch(note, /@"url"|@"origin"|@"title"|tabId|browserId/, "nothing about the page goes with it");
+  assert.match(body(page, "void AcceptDrops(NSView *root, BOOL accept) {"), /NoteDragTypesFlipped\(FlipDragTypes\(root, accept\), accept\);/);
+  assert.match(body(page, "void AcceptDropsInViews(NSArray<NSView *> *roots, BOOL accept) {"), /for \(NSView \*root in roots\) flipped \+= FlipDragTypes\(root, accept\);\s*NoteDragTypesFlipped\(flipped, accept\);/, "the views of one page are counted together");
+  assert.match(internal, /void AcceptDropsInViews\(NSArray<NSView \*> \*roots, BOOL accept\);/);
+});
+
+test("acceptDropsIfShown counts the page's views together, so a page with several views is one change", () => {
+  const accept = body(input, "- (void)acceptDropsIfShown {");
+  assert.match(accept, /AcceptDropsInViews\(self\.subviews, accept\);/);
+  assert.doesNotMatch(accept, /for \(NSView \*sub in self\.subviews\) AcceptDrops/, "one event per view would count a page several times");
+});

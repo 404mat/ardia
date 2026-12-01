@@ -45,7 +45,7 @@ test("a WebKit page reclaimed after full screen is counted with the stamp taken 
 
 const IOS = new URL("../ios/", import.meta.url);
 const sources = () => readdirSync(IOS).filter((name) => /\.(mm|swift)$/.test(name)).map((name) => [name, readFileSync(new URL(name, IOS), "utf8")]);
-const STAMPED = ["engine.devToolsKeyKept", "engine.hoverLost", "engine.pressLoopLong", "engine.windowUnpainted", "engine.cursorRestored", "engine.popupProtectedMedia", "pictureInPictureDragged", "pictureInPictureResized", "pictureInPictureSkip", "autoPictureInPictureKept"];
+const STAMPED = ["engine.devToolsKeyKept", "engine.hoverLost", "engine.pressLoopLong", "engine.windowUnpainted", "engine.cursorRestored", "engine.popupProtectedMedia", "engine.pageDropTypesChanged", "pictureInPictureDragged", "pictureInPictureResized", "pictureInPictureSkip", "autoPictureInPictureKept"];
 
 test("ArdiaConsentStamp takes the epoch once, when an episode begins, and puts it on the payload sent later", () => {
   const header = read("../ios/ArdiaEvents.h");

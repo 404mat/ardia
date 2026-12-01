@@ -1,4 +1,5 @@
 import { onAppEvent } from "../../platform/app";
+import { onPageDropTypesChanged } from "../../platform/performance";
 import { counted } from "./client";
 import { nativeConsent } from "./nativeConsent";
 
@@ -29,6 +30,16 @@ onAppEvent((e) => {
   counted(nativeConsent(e), () => void (page ? counts[page]++ : unknownPage++));
 });
 
+const transitions = { unregistered: 0, reregistered: 0, other: 0 };
+
+onPageDropTypesChanged((e) =>
+  counted(nativeConsent(e), () => {
+    const change: unknown = e.change;
+    if (change === "unregistered" || change === "reregistered") transitions[change]++;
+    else transitions.other++;
+  }),
+);
+
 export function takeFileDropCounts() {
   const taken = {
     file_drops_refused_no_page: counts.no_page,
@@ -37,7 +48,11 @@ export function takeFileDropCounts() {
     file_drops_refused_page_stripped_reveal_gap: counts.page_stripped_reveal_gap,
     file_drops_refused_page_stripped_other: counts.page_stripped_other,
     file_drops_refused_other: unknownPage,
+    page_drop_types_unregistered: transitions.unregistered,
+    page_drop_types_reregistered: transitions.reregistered,
+    page_drop_types_other: transitions.other,
   };
   counts.no_page = counts.page_registered = counts.page_stripped_visible_off = counts.page_stripped_reveal_gap = counts.page_stripped_other = unknownPage = 0;
+  transitions.unregistered = transitions.reregistered = transitions.other = 0;
   return taken;
 }

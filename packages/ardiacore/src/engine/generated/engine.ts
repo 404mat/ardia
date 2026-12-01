@@ -43,6 +43,7 @@ export type EngineEvents = {
   "engine.hoverLost": HoverLostEpisode;
   "engine.popupProtectedMedia": PopupProtectedMedia;
   "engine.devToolsKeyKept": { epoch: string };
+  "engine.pageDropTypesChanged": { change: "unregistered" | "reregistered"; epoch: string };
   "engine.cursorRestored": CursorRestore;
   "engine.windowUnpainted": WindowUnpaintedRecord;
   "engine.pressLoopLong": PressLoopLongReport;

@@ -438,6 +438,12 @@
           "desktop": "absent",
           "windows": "absent"
         },
+        "pageDropTypesChanged": {
+          "topic": "engine.pageDropTypesChanged",
+          "mac": "custom",
+          "desktop": "absent",
+          "windows": "absent"
+        },
         "cursorRestored": {
           "topic": "engine.cursorRestored",
           "mac": "custom",

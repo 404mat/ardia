@@ -405,6 +405,7 @@ NSDictionary *_Nullable FieldProviderFor(NSString *_Nullable profile);
 NSString *FieldProviderJSON(NSString *_Nullable profile);
 void NoteEvent(int browserId, NSString *name, NSDictionary *payload);
 void AcceptDrops(NSView *root, BOOL accept);
+void AcceptDropsInViews(NSArray<NSView *> *roots, BOOL accept);
 NSView *PaneUnder(NSView *view, NSView *ancestor);
 NSView *SharedAncestor(NSView *a, NSView *b);
 NSView *HitInWindow(NSEvent *event);
