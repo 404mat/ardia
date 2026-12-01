@@ -1730,30 +1730,51 @@ fn copy_local(
     limits: &Limits,
 ) -> Result<(), FetchFailure> {
     let path = folder.join(file);
-    let meta = std::fs::symlink_metadata(&path)
-        .ok()
-        .filter(|m| m.is_file())
-        .ok_or_else(|| {
-            failed(
-                FetchCode::Offline,
-                FetchCause::Network,
-                format!("{file} isn't in {}", folder.display()),
-            )
-        })?;
-    if meta.len() > limits.download {
-        return Err(failed(
-            FetchCode::Verify,
-            FetchCause::Mismatch,
-            format!("{file} is over {} MB", limits.download >> 20),
-        ));
-    }
-    std::fs::copy(&path, archive).map(|_| ()).map_err(|e| {
+    let missing = || {
+        failed(
+            FetchCode::Offline,
+            FetchCause::Network,
+            format!("{file} isn't in {}", folder.display()),
+        )
+    };
+    let copy_failed = |e: std::io::Error| {
         failed(
             FetchCode::Failed,
             FetchCause::of_file(&e),
             format!("{file} couldn't be copied ({e})"),
         )
-    })
+    };
+    let (source, meta) = match crate::opened_file::open(&path, crate::opened_file::Links::Refuse) {
+        crate::opened_file::Opened::File(source, meta) => (source, meta),
+        crate::opened_file::Opened::Missing => return Err(missing()),
+        crate::opened_file::Opened::Failed(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(missing());
+        }
+        crate::opened_file::Opened::Failed(e) => return Err(copy_failed(e)),
+    };
+    if !meta.is_file() {
+        return Err(missing());
+    }
+    let too_big = || {
+        failed(
+            FetchCode::Verify,
+            FetchCause::Mismatch,
+            format!("{file} is over {} MB", limits.download >> 20),
+        )
+    };
+    if meta.len() > limits.download {
+        return Err(too_big());
+    }
+    let mut out = std::fs::File::create(archive).map_err(copy_failed)?;
+    let copied = std::io::copy(
+        &mut std::io::Read::take(source, limits.download.saturating_add(1)),
+        &mut out,
+    )
+    .map_err(copy_failed)?;
+    if copied > limits.download {
+        return Err(too_big());
+    }
+    Ok(())
 }
 
 pub fn verify_and_publish(

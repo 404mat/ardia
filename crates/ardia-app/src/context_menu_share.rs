@@ -247,7 +247,6 @@ pub fn save_image(own: &Path, staged: &Path, mime: &str, source: Option<&str>) -
 }
 
 fn move_into(own: &Path, staged: &Path, mime: &str, source: Option<&str>) -> Option<PathBuf> {
-    use std::os::unix::fs::OpenOptionsExt;
     if !private_dir(own) {
         return None;
     }
@@ -257,22 +256,43 @@ fn move_into(own: &Path, staged: &Path, mime: &str, source: Option<&str>) -> Opt
         return None;
     }
     let file = folder.join(image_name(source, mime));
-    let moved = std::fs::rename(staged, &file).is_ok() || {
-        let copied = std::fs::File::open(staged).and_then(|mut from| {
-            let mut out = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&file)?;
-            std::io::copy(&mut from, &mut out)
-        });
-        copied.is_ok()
+    let limit = LARGEST_SHARED_IMAGE as u64;
+    let renamed = std::fs::rename(staged, &file).is_ok();
+    let moved = if renamed {
+        std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file() && meta.len() <= limit)
+    } else {
+        copy_staged(staged, &file, limit)
     };
     if !moved {
         remove_share_folder(&folder);
         return None;
     }
     Some(file)
+}
+
+fn copy_staged(staged: &Path, file: &Path, limit: u64) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    let crate::opened_file::Opened::File(from, meta) =
+        crate::opened_file::open(staged, crate::opened_file::Links::Refuse)
+    else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() > limit {
+        return false;
+    }
+    let Ok(mut out) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(file)
+    else {
+        return false;
+    };
+    std::io::copy(
+        &mut std::io::Read::take(from, limit.saturating_add(1)),
+        &mut out,
+    )
+    .is_ok_and(|copied| copied <= limit)
 }
 
 fn remove_shared_file(file: &Path) {
