@@ -14,6 +14,7 @@ struct Owned {
     window: WindowId,
     view: NativeView,
     corners: Option<Corners<Pixels>>,
+    hole: Corners<Pixels>,
 }
 
 #[derive(Default)]
@@ -211,6 +212,7 @@ impl NativeViews {
                 window: me,
                 view: view.clone(),
                 corners: None,
+                hole: Corners::default(),
             },
         );
         self.slots.insert(slot, pointer);
@@ -243,6 +245,41 @@ impl NativeViews {
                 owned.corners = Some(corners);
             }
         }
+    }
+
+    pub fn hole(
+        &mut self,
+        tab: &TabId,
+        corners: Corners<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(pointer) = self.slots.get(&(tab.clone(), false)).copied() else {
+            return;
+        };
+        let me = window.window_handle().window_id();
+        let Some(owners) = cx.try_global::<NativeOwners>() else {
+            return;
+        };
+        let needs = owners
+            .views
+            .get(&pointer)
+            .is_some_and(|owned| owned.window == me && owned.hole != corners);
+        if needs {
+            let owners = cx.global_mut::<NativeOwners>();
+            if let Some(owned) = owners.views.get_mut(&pointer) {
+                window.set_native_view_hole_radius(&owned.view, corners);
+                owned.hole = corners;
+            }
+        }
+    }
+
+    pub fn hole_of(&self, tab: &TabId, cx: &App) -> Option<Corners<Pixels>> {
+        let pointer = self.slots.get(&(tab.clone(), false))?;
+        cx.try_global::<NativeOwners>()?
+            .views
+            .get(pointer)
+            .map(|owned| owned.hole)
     }
 
     pub fn focus_handle(&self, tab: &TabId, cx: &App) -> Option<FocusHandle> {

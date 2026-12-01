@@ -10,7 +10,7 @@ use crate::omnibox::{CommandPanel, view};
 use crate::primitives::tokens::Curve;
 use crate::sidebar::motion_clock;
 use crate::window::chrome::Chrome;
-use crate::window::layout::{ARC_FIELD_ROW, Rect};
+use crate::window::layout::Rect;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Drive {
@@ -307,10 +307,13 @@ fn ghost_of(snapshot: Snapshot, cx: &mut App) -> CommandPanel {
 }
 
 fn field_source(c: &Chrome, variant: Variant, frame: Frame) -> Rect {
-    match (variant, view::sidebar_field_anchor(c)) {
-        (Variant::Dropdown, Some(anchor)) => {
-            Rect::new(anchor.left, anchor.top, anchor.width, ARC_FIELD_ROW)
-        }
+    match (variant, view::dropdown_anchor(c)) {
+        (Variant::Dropdown, Some(anchor)) => Rect::new(
+            anchor.left,
+            anchor.top,
+            anchor.width,
+            view::dropdown_field_row(c),
+        ),
         _ => Rect::new(
             frame.left,
             frame.top,
