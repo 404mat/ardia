@@ -42,6 +42,7 @@ ardia_sources = [
   "ac_extensions_sync_approval.cc",
   "ac_extensions_sync_installers.cc",
   "ac_extensions_sync_internal.h",
+  "ac_favicon_touch_throttle.h",
   "ac_favicons.cc",
   "ac_history.cc",
   "ac_memory.cc",
@@ -60,7 +61,6 @@ ardia_sources = [
   "ac_sensitive_args.cc",
   "ac_sensitive_args.h",
   "ac_site_settings.cc",
-  "ac_storage_clears.h",
   "ac_tab_restore.cc",
   "ac_tab_restore.h",
   "ac_tab_restore_history.cc",
@@ -114,7 +114,6 @@ if (!is_win) {
     "ac_extension_storage.cc",
     "ac_local_storage.cc",
     "ac_passwords_page.cc",
-    "ac_registrable_domains.cc",
   ]
 }
 
@@ -185,6 +184,7 @@ source_set("ardia") {
     "//components/device_reauth",
     "//components/download/content/public",
     "//components/download/public/common:public",
+    "//components/dom_distiller/core",
     "//components/favicon/core",
     "//components/favicon_base",
     "//components/history/core/browser",

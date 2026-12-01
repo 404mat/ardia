@@ -1,0 +1,35 @@
+name: Scratch series base repack
+on:
+  push:
+    branches: [t3/series-base-repack4]
+permissions:
+  contents: read
+jobs:
+  pack:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, pack: linux, runner: blacksmith-32vcpu-ubuntu-2404, base: series-base-linux-x64 }
+          - { platform: mac-arm64, pack: mac, runner: blacksmith-12vcpu-macos-27, base: series-base }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: df -h "$RUNNER_TEMP" | tail -1
+      - run: scripts/engine/ci/tree.sh seed --platform "${{ matrix.platform }}" --root "$RUNNER_TEMP/cb" --generation repack
+      - run: |
+          export AC_CHROMIUM_BUILD="$RUNNER_TEMP/cb" PATH="$RUNNER_TEMP/cb/depot_tools:$PATH"
+          python3 scripts/engine/series-base-pack.py pack --platform "${{ matrix.pack }}" --base "$RUNNER_TEMP/cb/${{ matrix.base }}" \
+            --src "$RUNNER_TEMP/cb/chromium_git/chromium/src" --dest "$RUNNER_TEMP/pack" 2>&1 | tee "$RUNNER_TEMP/pack.log"
+          ls -la "$RUNNER_TEMP/pack"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: series-base-${{ matrix.pack }}
+          path: ${{ runner.temp }}/pack
+          retention-days: 14
+          if-no-files-found: warn
