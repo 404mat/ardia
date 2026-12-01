@@ -2162,10 +2162,8 @@ mod tests {
             .status()
             .unwrap();
         assert!(copied.success(), "copying sleep as Ardia: {copied}");
-        let mut other = std::process::Command::new(&executable)
-            .arg("30")
-            .spawn()
-            .unwrap();
+        let mut other =
+            crate::spawn::spawn(std::process::Command::new(&executable).arg("30")).unwrap();
         let host = this_host().unwrap();
         std::os::unix::fs::symlink(
             format!("{host}-{}", other.id()),

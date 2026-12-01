@@ -165,6 +165,7 @@ pub mod sidebar_edge;
 pub mod site;
 #[cfg(test)]
 pub(crate) mod sparse_files;
+pub mod spawn;
 pub mod strip_follow;
 pub mod symbols;
 pub mod sync_engine;
