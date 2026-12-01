@@ -1038,6 +1038,7 @@ impl BrowserWindowView {
                         {
                             self.host.remember_tab_picture(tab);
                         }
+                        self.take_keyboard_for_switcher(window, cx);
                         cx.notify()
                     }
                     _ => cx.notify(),
