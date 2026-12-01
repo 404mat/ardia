@@ -160,7 +160,7 @@ const grid = StyleSheet.create({
 
 const classic = StyleSheet.create({
   track: { flexDirection: "row", marginHorizontal: settingsLayout.rowInset, marginTop: space.m, padding: space.tight, borderRadius: capsule(appIconPickerLayout.segmentHeight) },
-  slot: { flex: 1, height: CLASSIC_SEGMENT, alignItems: "center", justifyContent: "center" },
+  slot: { flex: 1, minHeight: CLASSIC_SEGMENT, alignItems: "center", justifyContent: "center" },
   thumb: { borderRadius: capsule(concentricRadius(appIconPickerLayout.segmentHeight, space.tight * 2)) },
   selectedLabel: { fontWeight: "600" },
 });
