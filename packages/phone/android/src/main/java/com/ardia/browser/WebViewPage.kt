@@ -21,6 +21,7 @@ import android.webkit.MimeTypeMap
 import android.webkit.URLUtil
 import android.webkit.WebSettings
 import android.webkit.WebView
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ScriptHandler
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
@@ -96,6 +97,11 @@ internal class WebViewPage(
     private var isNavigatingHistory = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val blobs = PageBlobs({ mainHandler.post(it) })
+    private val sound = PageSound<JavaScriptReplyProxy>({ frame, text -> frame.postMessage(text) }) { engine.soundChanged() }
+
+    internal val isSounding: Boolean get() = sound.isSounding
+
+    internal fun pauseSound() = sound.pause()
     private val clearHistoryNavigationRunnable = Runnable {
         isNavigatingHistory = false
         webView?.let {
@@ -529,12 +535,14 @@ internal class WebViewPage(
         if (engine.supportsDocumentStartScripts && engine.supportsMessageListener) {
             WebViewCompat.addDocumentStartJavaScript(web, TouchScrollers.script, setOf("*"))
             WebViewCompat.addDocumentStartJavaScript(web, PageBlobs.script, setOf("*"))
+            WebViewCompat.addDocumentStartJavaScript(web, PageSound.script, setOf("*"))
         }
         if (engine.supportsMessageListener) {
             WebViewCompat.addWebMessageListener(web, PageScripts.BRIDGE_NAME, setOf("*")) { _, message, origin, isMainFrame, reply ->
                 val data = message.data
                 when {
                     blobs.heard(data, origin.toString(), isMainFrame, reply) { reply.postMessage(it) } -> Unit
+                    sound.heard(data, reply) -> Unit
                     data == PageScripts.NIGHT_SHADE_MESSAGE -> {
                         val host = BrowserUrl.host(origin.toString())
                         val sites = engine.sitePreferences
@@ -626,6 +634,7 @@ internal class WebViewPage(
         nightShadeSource = null
         nightShadeUrl = null
         blobs.reset()
+        sound.reset()
         installedStart = null
         installedEnd = null
         installedBundle = null

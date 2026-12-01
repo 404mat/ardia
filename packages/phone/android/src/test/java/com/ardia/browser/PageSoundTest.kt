@@ -1,0 +1,78 @@
+package com.ardia.browser
+
+import java.io.File
+import java.util.concurrent.TimeUnit
+import org.json.JSONArray
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PageSoundTest {
+    private val told = mutableListOf<Pair<String, String>>()
+    private var changes = 0
+    private val sound = PageSound<String>({ frame, text -> told += frame to text }) { changes++ }
+
+    @Test
+    fun aPageSoundsWhileAnyOfItsFramesSaysItPlays() {
+        assertTrue(sound.heard("sound:1", "top"))
+        assertTrue(sound.heard("sound:1", "ad"))
+        assertTrue(sound.isSounding)
+        assertTrue(sound.heard("sound:0", "top"))
+        assertTrue(sound.isSounding)
+        assertTrue(sound.heard("sound:0", "ad"))
+        assertFalse(sound.isSounding)
+        assertEquals(2, changes)
+    }
+
+    @Test
+    fun pauseIsToldOnlyToFramesThatPlay() {
+        sound.heard("sound:1", "top")
+        sound.heard("sound:1", "ad")
+        sound.heard("sound:0", "ad")
+        sound.pause()
+        assertEquals(listOf("top" to "sound:pause"), told)
+    }
+
+    @Test
+    fun aClosedPageForgetsItsFramesAndSaysSoOnce() {
+        sound.heard("sound:1", "top")
+        sound.reset()
+        sound.reset()
+        assertFalse(sound.isSounding)
+        assertEquals(2, changes)
+    }
+
+    @Test
+    fun everySharedHostileValueLeavesThePageQuiet() {
+        val hostile = sharedHostileStrings()
+        assertTrue("the shared list loaded", hostile.size > 50)
+        for ((id, value) in hostile) {
+            sound.heard(value, id)
+            sound.heard("sound:$value", id)
+            sound.heard("sound:1$value", id)
+        }
+        assertFalse(sound.isSounding)
+        assertEquals(0, changes)
+        assertFalse(sound.heard("blob:1", "top"))
+        assertFalse(sound.heard(null, "top"))
+    }
+
+    private fun sharedHostileStrings(): List<Pair<String, String>> {
+        var root: File? = File("").absoluteFile
+        while (root != null && !File(root, "scripts/security/hostile-inputs.mjs").exists()) root = root.parentFile
+        val module = File(root ?: error("the repo root was not found"), "scripts/security/hostile-inputs.mjs")
+        val process = ProcessBuilder(
+            "node",
+            "--input-type=module",
+            "-e",
+            "const m = await import(process.argv[1]); console.log(JSON.stringify(m.HOSTILE_STRINGS.map((v) => [v.id, v.value])))",
+            module.toURI().toString(),
+        ).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().readText()
+        assertTrue("node finished", process.waitFor(30, TimeUnit.SECONDS))
+        assertEquals(output, 0, process.exitValue())
+        val rows = JSONArray(output.trim())
+        return (0 until rows.length()).map { rows.getJSONArray(it).let { row -> row.getString(0) to row.getString(1) } }
+    }
+}

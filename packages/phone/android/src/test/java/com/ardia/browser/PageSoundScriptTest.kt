@@ -1,0 +1,139 @@
+package com.ardia.browser
+
+import java.io.File
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
+import org.junit.Test
+
+class PageSoundScriptTest {
+    companion object {
+        private lateinit var seen: JSONObject
+
+        private val driver = """
+const vm = require("vm");
+const fs = require("fs");
+const posted = [];
+const bridgeListeners = [];
+const documentListeners = {};
+const windowListeners = {};
+const intervals = new Map();
+let intervalIds = 0;
+class HTMLMediaElement {
+  constructor(attached) { this.attached = attached; this.paused = true; this.ended = false; this.muted = false; this.volume = 1; this.listeners = {}; }
+  addEventListener(type, listener) { (this.listeners[type] = this.listeners[type] || []).push(listener); }
+  fire(type) {
+    const event = { type, target: this };
+    if (this.attached) for (const listener of documentListeners[type] || []) listener(event);
+    for (const listener of this.listeners[type] || []) listener(event);
+  }
+  play() { this.paused = false; this.fire("play"); this.fire("playing"); return Promise.resolve(); }
+  pause() { this.paused = true; this.fire("pause"); }
+}
+const context = {
+  ardiaPage: { postMessage: (text) => posted.push(text), addEventListener: (type, listener) => bridgeListeners.push(listener) },
+  HTMLMediaElement,
+  document: { addEventListener: (type, listener) => { (documentListeners[type] = documentListeners[type] || []).push(listener); } },
+  addEventListener: (type, listener) => { windowListeners[type] = listener; },
+  setInterval: (run) => { intervals.set(++intervalIds, run); return intervalIds; },
+  clearInterval: (id) => { intervals.delete(id); },
+};
+context.window = context;
+vm.createContext(context);
+const source = fs.readFileSync(process.argv[2], "utf8");
+vm.runInContext(source, context);
+vm.runInContext(source, context);
+const tell = (text) => bridgeListeners.forEach((listener) => listener({ data: text }));
+const tick = () => { for (const run of [...intervals.values()]) run(); };
+const seen = {};
+const page = new HTMLMediaElement(true);
+const autoplayed = new HTMLMediaElement(true);
+const detached = new HTMLMediaElement(false);
+const quiet = new HTMLMediaElement(true);
+quiet.muted = true;
+context.HTMLMediaElement.prototype.play.call(quiet);
+seen.mutedSaid = posted.length;
+context.HTMLMediaElement.prototype.play.call(page);
+seen.afterPlay = posted.slice();
+context.HTMLMediaElement.prototype.play.call(detached);
+seen.secondPlayerSaid = posted.length;
+page.pause();
+seen.oneStillPlays = posted.length;
+detached.pause();
+seen.afterBothPaused = posted.slice();
+autoplayed.paused = false;
+autoplayed.fire("playing");
+seen.autoplayHeard = posted[posted.length - 1];
+tell("sound:pause");
+seen.pausedByNative = autoplayed.paused;
+seen.afterNativePause = posted[posted.length - 1];
+context.HTMLMediaElement.prototype.play.call(page);
+seen.recheckRunning = intervals.size;
+page.paused = true;
+tick();
+seen.staleCleared = posted[posted.length - 1];
+seen.recheckStopped = intervals.size;
+context.HTMLMediaElement.prototype.play.call(page);
+windowListeners.pagehide();
+seen.hideSaid = posted[posted.length - 1];
+seen.total = posted.length;
+console.log(JSON.stringify(seen));
+""".trimIndent()
+
+        @BeforeClass
+        @JvmStatic
+        fun runScript() {
+            val folder = kotlin.io.path.createTempDirectory("page-sound-script").toFile()
+            try {
+                val script = File(folder, "script.js").apply { writeText(PageSound.script) }
+                val drive = File(folder, "drive.js").apply { writeText(driver) }
+                val process = ProcessBuilder("node", drive.absolutePath, script.absolutePath).redirectErrorStream(true).start()
+                val output = process.inputStream.bufferedReader().readText()
+                assertTrue("node finished", process.waitFor(30, TimeUnit.SECONDS))
+                assertEquals(output, 0, process.exitValue())
+                seen = JSONObject(output.trim().lines().last())
+            } finally {
+                folder.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
+    fun aMutedPlayerIsNotSound() {
+        assertEquals(0, seen.getInt("mutedSaid"))
+    }
+
+    @Test
+    fun thePageSaysOnceWhenSoundStartsAndOnceWhenTheLastPlayerStops() {
+        assertEquals("[\"sound:1\"]", seen.getJSONArray("afterPlay").toString())
+        assertEquals(1, seen.getInt("secondPlayerSaid"))
+        assertEquals(1, seen.getInt("oneStillPlays"))
+        assertEquals("[\"sound:1\",\"sound:0\"]", seen.getJSONArray("afterBothPaused").toString())
+    }
+
+    @Test
+    fun anAutoplayedPlayerInThePageIsHeardWithoutCallingPlay() {
+        assertEquals("sound:1", seen.getString("autoplayHeard"))
+    }
+
+    @Test
+    fun nativePausesWhatPlaysAndHearsItStop() {
+        assertTrue(seen.getBoolean("pausedByNative"))
+        assertEquals("sound:0", seen.getString("afterNativePause"))
+    }
+
+    @Test
+    fun aPlayerThatStoppedSilentlyIsDroppedOnTheNextRecheck() {
+        assertEquals(1, seen.getInt("recheckRunning"))
+        assertEquals("sound:0", seen.getString("staleCleared"))
+        assertEquals(0, seen.getInt("recheckStopped"))
+    }
+
+    @Test
+    fun leavingThePageSaysItIsQuiet() {
+        assertEquals("sound:0", seen.getString("hideSaid"))
+        assertEquals(8, seen.getInt("total"))
+    }
+}
