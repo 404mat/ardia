@@ -253,6 +253,7 @@ const QUEUE_REASONS: &[&str] = &[
 const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("control_doorbell.rs queued", "token-captured"),
     ("control_events.rs queues", "data"),
+    ("control_ops/devtools.rs CLOSED_UNSEEN", "data"),
     ("control_ops/devtools.rs HeldEvents", "data"),
     ("control_ops/logpoints.rs HELD", "data"),
     ("coordinator.rs events_ahead", "data"),
