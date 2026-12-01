@@ -46,29 +46,38 @@ fn trash_the_downloaded_file(
         ardia_telemetry::counts::count("download_trash_skipped_changed");
         return false;
     }
-    let landed = move_to_trash(request.path());
+    let trashed = move_to_trash(request.path());
     drop(opened);
-    let Some(landed) = landed else {
+    let crate::native_ui::Trashed::Moved { landed } = trashed else {
         return false;
     };
-    let moved_ours =
-        FileIdentity::without_following(&landed).is_some_and(|entry| entry.same_file(&downloaded));
-    if moved_ours {
+    let Some((landed, seen)) = landed.and_then(|landed| {
+        let seen = FileIdentity::without_following(&landed)?;
+        Some((landed, seen))
+    }) else {
+        ardia_telemetry::counts::count(TRASH_LANDING_UNKNOWN);
+        return true;
+    };
+    if seen.same_file(&downloaded) {
         return true;
     }
-    ardia_telemetry::counts::count(TRASH_PUT_BACK_SWAPPED);
-    log::warn!(
-        "another file took the download's place as it moved to the Trash, so it was put back"
-    );
-    if !put_back(&landed, request.path()) {
+    ardia_telemetry::counts::count(TRASH_SWAP_SEEN);
+    if put_back(&landed, seen, request.path()) {
+        log::warn!(
+            "another file took the download's place as it moved to the Trash, so it was put back"
+        );
+    } else {
         ardia_telemetry::counts::count(TRASH_PUT_BACK_FAILED);
-        log::warn!("the file moved to the Trash in the download's place couldn't be put back");
+        log::warn!(
+            "another file took the download's place as it moved to the Trash and couldn't be put back"
+        );
     }
     false
 }
 
-pub const TRASH_PUT_BACK_SWAPPED: &str = "download_trash_put_back_swapped";
+pub const TRASH_SWAP_SEEN: &str = "download_trash_swap_seen";
 pub const TRASH_PUT_BACK_FAILED: &str = "download_trash_put_back_failed";
+pub const TRASH_LANDING_UNKNOWN: &str = "download_trash_landing_unknown";
 
 fn downloaded_file(shown: Option<&Download>, download: &Download) -> Option<FileIdentity> {
     if download.state != DownloadState::Finished {
@@ -82,19 +91,28 @@ fn downloaded_file(shown: Option<&Download>, download: &Download) -> Option<File
 }
 
 #[cfg(unix)]
-fn put_back(from: &str, to: &str) -> bool {
+pub(crate) fn put_back(landed: &str, seen: FileIdentity, to: &str) -> bool {
     use std::os::unix::ffi::OsStrExt;
-    let (Ok(from), Ok(to)) = (
-        std::ffi::CString::new(std::path::Path::new(from).as_os_str().as_bytes()),
-        std::ffi::CString::new(std::path::Path::new(to).as_os_str().as_bytes()),
-    ) else {
+    let held = format!("{landed}.ardia-{}", uuid::Uuid::new_v4().simple());
+    let c_path =
+        |path: &str| std::ffi::CString::new(std::path::Path::new(path).as_os_str().as_bytes());
+    let (Ok(c_landed), Ok(c_held), Ok(c_to)) = (c_path(landed), c_path(&held), c_path(to)) else {
         return false;
     };
-    exclusive_rename(&from, &to)
+    if !exclusive_rename(&c_landed, &c_held) {
+        return false;
+    }
+    let still_seen =
+        FileIdentity::without_following(&held).is_some_and(|entry| entry.same_file(&seen));
+    if still_seen && exclusive_rename(&c_held, &c_to) {
+        return true;
+    }
+    let _ = exclusive_rename(&c_held, &c_landed);
+    false
 }
 
 #[cfg(not(unix))]
-fn put_back(_: &str, _: &str) -> bool {
+pub(crate) fn put_back(_: &str, _: FileIdentity, _: &str) -> bool {
     false
 }
 
@@ -132,7 +150,7 @@ fn trash_by_path(
         return false;
     }
     ardia_telemetry::counts::count("download_trash_unrecorded_by_path");
-    move_to_trash(request.path()).is_some()
+    move_to_trash(request.path()).moved()
 }
 
 const ARCHIVE_ENDINGS: [&str; 13] = [

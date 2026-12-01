@@ -168,8 +168,9 @@
  ],
  "port_only": {
   "usage_counts.plugin_start_ms": "Milliseconds starting plugins took on the main thread at launch, including the first plugin listing that checks official plugin copies against their pinned archives",
-  "usage_counts.download_trash_put_back_failed": "Times a file moved to the Trash in a download's place couldn't be put back where it was",
-  "usage_counts.download_trash_put_back_swapped": "Times Move to Trash found that another file had taken the download's place at the last moment, and put that file back instead of leaving it in the Trash",
+  "usage_counts.download_trash_put_back_failed": "Times Move to Trash found another file had taken the download's place at the last moment and couldn't put that file back, because its old path was taken again or the item in the Trash changed",
+  "usage_counts.download_trash_swap_seen": "Times Move to Trash found that another file had taken the download's place at the last moment and tried to put that file back instead of leaving it in the Trash",
+  "usage_counts.download_trash_landing_unknown": "Times the Trash took a download but its new place in the Trash couldn't be read, so the move couldn't be checked",
   "usage_counts.app_icon_alert_helper_refresh_failures": "Times LaunchServices refused to register the engine's notification helper again after its icon was written, so notifications may keep the old icon",
   "usage_counts.app_icon_alert_helper_write_failures": "Times writing the picked app icon onto the engine's notification helper bundle failed",
   "usage_counts.app_icon_alert_helper_writes": "Times the picked app icon (or Default) was written onto the engine's notification helper bundle so web notifications show it",
