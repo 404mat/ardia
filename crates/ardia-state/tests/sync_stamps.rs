@@ -67,7 +67,11 @@ impl Transport for Folder {
                 .cloned()
                 .collect(),
             damaged: Vec::new(),
-            present: files.keys().cloned().collect(),
+            present: files
+                .keys()
+                .filter(|id| !unlisted.contains(*id))
+                .cloned()
+                .collect(),
         })
     }
 

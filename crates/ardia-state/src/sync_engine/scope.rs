@@ -1656,9 +1656,7 @@ pub fn pull(
     state.files.retain(|id, _| present.contains(id));
     state.held_files.retain(|id, _| present.contains(id));
     let read_now: HashSet<&String> = parsed.iter().map(|(id, _, _)| id).collect();
-    let recheck_missed = rechecking
-        .iter()
-        .any(|id| present.contains(id) && !read_now.contains(id));
+    let recheck_missed = rechecking.iter().any(|id| !read_now.contains(id));
     state.refusals_checked = !recheck_missed;
     unreadable.retain(|id| !rechecking.contains(id));
     let read: Vec<String> = parsed
