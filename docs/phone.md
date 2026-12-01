@@ -4734,9 +4734,11 @@ titles and phrases that post links instead.
     TalkBack, at the page's size), where it stays visible to Chromium and plays; it is released when the media pauses
     or ends or its claim lapses, a play from the mini player parks it for at most 3 s unless a playing report confirms
     it, and a page view coming back takes its WebView back. Moving the WebView (into the holder or back) hides it for a
-    few milliseconds, and Chromium pauses and resumes the video; a pause reported within 600 ms of a move is held, and
-    a resume in that time continues the same playing session, so a closed mini player stays closed and
-    `mini_player_shown` isn't counted again. Every
+    few milliseconds, and Chromium pauses and resumes the video. Native decides the session from its own state, not from the
+    page's messages: when the move begins it notes which frame was playing and since when, and a playing report from that
+    frame within 600 ms keeps that session whatever was reported in between, so a closed mini player stays closed and
+    `mini_player_shown` isn't counted again. A pause still standing when the 600 ms end ends the session. A real pause
+    and play inside those 600 ms also counts as the same session; that is accepted. Every
     other background page stays detached and hidden as before, and leaving Ardia still pauses every WebView (#5571).
   - The System WebView has no Media Session API, so the mini player shows the tab's title and host, and no track
     buttons. Its buttons draw Material Symbols Rounded (`materialMiniPlayerGlyph`); Material has no 15 s skip glyph,

@@ -16,9 +16,12 @@ class PageMediaFrames<R : Any> {
 
     private class Held(val report: PageMediaReport, val at: Long, val wallMs: Double)
 
+    private class Continuing(val token: String, val startedAt: Long, val startedWallMs: Double, val until: Long)
+
     private val frames = LinkedHashMap<R, Frame<R>>()
     private val known = LinkedHashMap<R, String>()
     private val held = LinkedHashMap<R, Held>()
+    private val continuing = LinkedHashMap<R, Continuing>()
     private var transferUntil = Long.MIN_VALUE
 
     val reporting: Int get() = frames.size
@@ -27,6 +30,10 @@ class PageMediaFrames<R : Any> {
 
     fun transferring(until: Long) {
         transferUntil = maxOf(transferUntil, until)
+        for ((owner, frame) in frames) {
+            if (frame.report.state != PageMediaState.Playing) continue
+            continuing[owner] = Continuing(frame.report.token, frame.startedAt, frame.startedWallMs, transferUntil)
+        }
     }
 
     fun heard(message: PageMediaMessage, owner: R, now: Long, wallMs: Double) {
@@ -42,6 +49,7 @@ class PageMediaFrames<R : Any> {
     }
 
     fun settle(now: Long): Boolean {
+        if (now >= transferUntil) continuing.entries.removeAll { it.value.until <= now }
         if (held.isEmpty() || now < transferUntil) return false
         val due = held.toList()
         held.clear()
@@ -60,6 +68,7 @@ class PageMediaFrames<R : Any> {
     }
 
     private fun forget(owner: R) {
+        continuing.remove(owner)
         known.remove(owner)
         frames.remove(owner)
         held.remove(owner)
@@ -81,16 +90,17 @@ class PageMediaFrames<R : Any> {
 
     private fun store(owner: R, report: PageMediaReport, now: Long, wallMs: Double) {
         val previous = frames[owner]
-        val resumed = held.remove(owner) != null && report.state == PageMediaState.Playing && previous?.report?.state == PageMediaState.Playing
-        val started = report.state == PageMediaState.Playing && !resumed && (previous?.let { it.report.plays < report.plays } ?: true)
+        held.remove(owner)
+        val carried = continuing[owner]?.takeIf { report.state == PageMediaState.Playing && now < it.until && it.token == report.token }
+        val started = report.state == PageMediaState.Playing && carried == null && (previous?.let { it.report.plays < report.plays } ?: true)
         val pausedAt = if (report.state == PageMediaState.Playing) null else (previous?.takeIf { it.report.state == report.state }?.pausedAt ?: now)
         frames.remove(owner)
         frames[owner] = Frame(
             report = report,
             reply = owner,
             updatedAt = now,
-            startedAt = if (started) now else previous?.startedAt ?: now,
-            startedWallMs = if (started) wallMs else previous?.startedWallMs ?: wallMs,
+            startedAt = carried?.startedAt ?: if (started) now else previous?.startedAt ?: now,
+            startedWallMs = carried?.startedWallMs ?: if (started) wallMs else previous?.startedWallMs ?: wallMs,
             pausedAt = pausedAt,
         )
         while (frames.size > REPORTING_FRAMES) {
@@ -130,6 +140,7 @@ class PageMediaFrames<R : Any> {
         frames.clear()
         known.clear()
         held.clear()
+        continuing.clear()
         transferUntil = Long.MIN_VALUE
     }
 

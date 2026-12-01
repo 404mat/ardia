@@ -35,6 +35,48 @@ class PageMediaIntakeTest {
     }
 
     @Test
+    fun manyTurnsQueuedDuringAMoveKeepTheSession() {
+        val intake = PageMediaIntake<String>()
+        intake.offer("top", report("playing", 1), 10, 10.0)
+        intake.frames.transferring(610)
+        listOf("paused" to 1, "playing" to 2, "paused" to 2, "playing" to 3, "paused" to 3).forEachIndexed { index, (state, plays) ->
+            intake.offer("top", report(state, plays), 20L + index * 10, 20.0 + index * 10)
+        }
+        intake.drain(intake.drainAt!!, 110.0)
+        assertEquals(10L, intake.frames.best()!!.startedAt)
+        intake.offer("top", report("playing", 4), 300, 300.0)
+        assertEquals(PageMediaState.Playing, intake.frames.best()!!.report.state)
+        assertEquals(10L, intake.frames.best()!!.startedAt)
+        assertEquals(10.0, intake.frames.best()!!.startedWallMs, 0.0)
+    }
+
+    @Test
+    fun spacedKeysQueuedDuringAMoveKeepTheSession() {
+        val intake = PageMediaIntake<String>()
+        intake.offer("top", report("playing", 1), 10, 10.0)
+        intake.frames.transferring(610)
+        intake.offer("top", PageMediaScript.PREFIX + """{"type":"media","token":"aaaaaaaa","state": "paused","plays":1,"duration":900,"position":5,"hasVideo":true}""", 20, 20.0)
+        intake.offer("top", PageMediaScript.PREFIX + """{"type":"media","token":"aaaaaaaa","state": "playing","plays":2,"duration":900,"position":5,"hasVideo":true}""", 30, 30.0)
+        intake.drain(intake.drainAt!!, 110.0)
+        assertEquals(PageMediaState.Playing, intake.frames.best()!!.report.state)
+        assertEquals(10L, intake.frames.best()!!.startedAt)
+    }
+
+    @Test
+    fun aPauseThatOutlastsTheMoveEndsTheSessionThroughTheGate() {
+        val intake = PageMediaIntake<String>()
+        intake.offer("top", report("playing", 1), 10, 10.0)
+        intake.frames.transferring(610)
+        intake.offer("top", report("paused", 1), 20, 20.0)
+        intake.drain(intake.drainAt!!, 110.0)
+        assertEquals(PageMediaState.Playing, intake.frames.best()!!.report.state)
+        assertNotNull(intake.settle(610))
+        assertEquals(PageMediaState.Paused, intake.frames.best()!!.report.state)
+        intake.offer("top", report("playing", 2), 700, 700.0)
+        assertEquals(700L, intake.frames.best()!!.startedAt)
+    }
+
+    @Test
     fun aPauseOutsideAMoveStillEndsTheSessionThroughTheGate() {
         val intake = PageMediaIntake<String>()
         intake.offer("top", report("playing", 1), 10, 10.0)
