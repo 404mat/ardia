@@ -31,7 +31,7 @@ esac
 chmodSync(join(bin, "gh"), 0o755);
 
 const counts = (pairs) => pairs.map(([state, count]) => ({ state, count }));
-function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS", null]], threads = [], more = false, moreThreads = false, title = `PR ${number}` } = {}) {
+function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS", null]], threads = [], more = false, moreThreads = false, title = `PR ${number}`, head = `${number}`.padEnd(40, "a") } = {}) {
   const nodes = checks.map(([name, status, conclusion, at = "2026-11-30T20:00:00Z", workflow = "CI"]) => ({
     __typename: "CheckRun",
     name,
@@ -51,7 +51,7 @@ function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS", null
     number,
     title,
     headRefName: `branch-${number}`,
-    headRefOid: `${number}`.padEnd(40, "a"),
+    headRefOid: head,
     mergeStateStatus: "UNKNOWN",
     updatedAt: "2026-11-30T20:00:00Z",
     statusCheckRollup: { state, contexts: { checkRunCountsByState: counts(Object.entries(tally)), statusContextCountsByState: [], pageInfo: { hasNextPage: more }, nodes } },
@@ -87,7 +87,7 @@ function fixture(t) {
     );
   const setPrs = (...prs) => setPrsIn(env.FAKE_GRAPHQL, prs);
   const setRuns = (...runs) => writeFileSync(env.FAKE_RUNS, JSON.stringify({ workflow_runs: runs }));
-  const run = (args, extra = {}) => spawnSync(ciStatus, args, { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000 });
+  const run = (args, extra = {}, cwd = undefined) => spawnSync(ciStatus, args, { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000, cwd });
   const calls = () => (existsSync(env.FAKE_GH_LOG) ? readFileSync(env.FAKE_GH_LOG, "utf8").split("\n").filter(Boolean) : []);
   t.after(() => rmSync(env.AC_CI_CACHE, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
   setPrs(pr(7));
@@ -312,6 +312,41 @@ test("a REST limit hit on one older run's lookup is ridden out, not answered wit
   const { run } = fixture(t);
   const waited = run(["--run", "123", "--wait", "--deadline", "8"], { FAKE_GH_RUN_LIMIT: "1" });
   assert.equal(waited.status, 124, `a wait rides out the limit to its deadline, not exit 2: ${waited.stderr}`);
+});
+
+test("a wait on the PR checked out here waits for this checkout's HEAD, never the previous head's result", async (t) => {
+  const { env, dir, setPrs, run } = fixture(t);
+  const checkout = join(dir, "checkout");
+  mkdirSync(checkout);
+  const git = (...args) => spawnSync("git", ["-C", checkout, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).stdout.trim();
+  git("init", "-q", "-b", "branch-7");
+  git("commit", "-q", "--allow-empty", "-m", "pushed");
+  const pushed = git("rev-parse", "HEAD");
+  setPrs(pr(7, { state: "SUCCESS", checks: [["build", "COMPLETED", "SUCCESS"]] }));
+  const early = run(["--wait", "7", "--until", "green", "--deadline", "4"], {}, checkout);
+  assert.equal(early.status, 124, "the old head's green result is not an answer");
+  assert.match(early.stderr, /not the head waited for/);
+  const waiter = spawn(ciStatus, ["--wait", "7", "--until", "green", "--deadline", "30"], { env, cwd: checkout, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  waiter.stdout.on("data", (chunk) => (out += chunk));
+  const exited = new Promise((resolve) => waiter.on("exit", resolve));
+  setPrs(pr(7, { state: "PENDING", head: pushed, checks: [["build", "IN_PROGRESS", null]] }));
+  await until(() => readFileSync(join(env.AC_CI_CACHE, "example--repo", "status.json"), "utf8").includes(pushed), 15_000, "the poller to see the pushed head");
+  setPrs(pr(7, { state: "SUCCESS", head: pushed, checks: [["build", "COMPLETED", "SUCCESS"]] }));
+  assert.equal(await exited, 0);
+  assert.match(out, new RegExp(`head ${pushed.slice(0, 12)}`));
+});
+
+test("a wait on a PR not checked out here trusts only checks fetched after it started", (t) => {
+  const { env, setPrs, run } = fixture(t);
+  const cache = join(env.AC_CI_CACHE, "example--repo");
+  mkdirSync(cache, { recursive: true });
+  const now = Date.now() / 1000;
+  writeFileSync(join(cache, "status.json"), JSON.stringify({ repo: "example/repo", fetched_at: now, errors: [], failed: [], poll: 1, runs: {}, prs: { 7: { number: 7, branch: "branch-7", head: pr(7).headRefOid, rollup: "SUCCESS", counts: { success: 1 }, checks: [{ workflow: "CI", name: "build", state: "SUCCESS", at: "" }], detailed_at: now - 1, fetched_at: now } } }));
+  setPrs(pr(7, { state: "FAILURE", checks: [["build", "COMPLETED", "FAILURE"]] }));
+  const result = run(["--wait", "7", "--until", "green", "--deadline", "30"]);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /, red, /);
 });
 
 test("one --deadline covers the first read too", (t) => {

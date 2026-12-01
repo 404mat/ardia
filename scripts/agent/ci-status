@@ -18,7 +18,9 @@ every agent on the Mac together, instead of one polling loop each.
 
 A PR is green when the latest result of every check (per workflow and check name) passed, red when one failed or was
 cancelled with nothing after it, and pending otherwise; a PR with more than 100 checks is never called green from a
-partial list. --head waits for that head commit. One --deadline (default 540 s) covers the whole call.
+partial list. A wait never answers for another head: --head names the commit; without it, when the PR's branch is
+the one checked out here (or its upstream), the wait is for this checkout's HEAD, and otherwise it trusts only
+checks fetched after it started, so the result from before a push is never returned. One --deadline (default 540 s) covers the whole call.
 
 While one of GitHub's API limits is spent (GraphQL for PRs, REST for runs), the poller stops calling that API until it
 resets and keeps polling the other; it pauses entirely only when both are spent. A wait that needs the spent API keeps
@@ -473,6 +475,20 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
     return record, 124
 
 
+def checkout_head():
+    def git(*args):
+        done = subprocess.run(["git", *args], capture_output=True, text=True)
+        return done.stdout.strip() if done.returncode == 0 else ""
+
+    branches = {git("rev-parse", "--abbrev-ref", "HEAD")}
+    upstream = git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
+    if "/" in upstream:
+        branches.add(upstream.split("/", 1)[1])
+    branches.discard("")
+    branches.discard("HEAD")
+    return git("rev-parse", "HEAD"), branches
+
+
 def main():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("pr", nargs="?", type=int)
@@ -522,7 +538,24 @@ def main():
         entry = status.get("prs", {}).get(key)
         return entry if entry and entry.get("detailed_at") and time.time() - entry["detailed_at"] < STALE_AFTER else None
 
-    entry, code = follow(paths, f"pr-{key}", detailed_entry, lambda current: pr_verdict(current, args.head), args.until, deadline_at, waiting, f"#{key}")
+    local_head, local_branches = checkout_head()
+    wait_started = time.time()
+
+    def awaited_head(entry):
+        if args.head:
+            return args.head
+        return local_head if waiting and entry.get("branch") in local_branches else None
+
+    def wait_verdict(entry):
+        head = awaited_head(entry)
+        if head is None and waiting and entry.get("detailed_at", 0) < wait_started:
+            return "pending"
+        return pr_verdict(entry, head)
+
+    entry, code = follow(paths, f"pr-{key}", detailed_entry, wait_verdict, args.until, deadline_at, waiting, f"#{key}")
+    head = awaited_head(entry) if entry else None
+    if code == 124 and entry is not None and head and not (entry.get("head") or "").startswith(head):
+        print(f"ci-status: #{key} is still at {(entry.get('head') or '')[:12]}, not the head waited for ({head[:12]}); push it, or pass --head", file=sys.stderr)
     if code == 124 and entry is None:
         print(f"ci-status: #{key} never showed up within {args.deadline:.0f}s", file=sys.stderr)
     elif code in (0, 1, 124) and entry is not None:
