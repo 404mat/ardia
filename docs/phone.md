@@ -5242,6 +5242,14 @@ the Info.plist key come from that one setting, and the two entitlement files dif
   entitlements (ArdiaKit `SignedEntitlements`: the simulator's `__TEXT,__entitlements` section, else the code
   signature's entitlements blob), not from a build setting. A release build reporting `false` means the profile lost
   the key.
+- **Checking it.** The simulator doesn't enforce this key: on iOS 27.0 a simulator build without it (origin/main at
+  2743a6038) registered and signed in on webauthn.io just like one with it, so a simulator run proves the flow, never
+  the entitlement. Check the key instead: a simulator app carries it in `__TEXT,__entitlements`
+  (`xcrun segedit <app>/Ardia -extract __TEXT __entitlements -`; `codesign -d --entitlements -` shows nothing for an
+  ad hoc simulator signature), a device build in its signature, which `release-ios` checks against the default browser
+  switch. Page Lab › Telemetry shows `Daily facts: passkey_entitled true` from the running app. A simulator passkey
+  needs Face ID enrolled (Features › Face ID, or `notifyutil` on `com.apple.BiometricKit.enrollmentChanged`) and no
+  iCloud account.
 
 #### Settings on Expo UI: main's SwiftUI screens, the checklist
 
