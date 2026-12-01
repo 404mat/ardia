@@ -54,6 +54,7 @@ StoredCredential Make(const Row& row) {
 
 StoredCredential Copy(const StoredCredential& from) {
   StoredCredential to;
+  to.primary_key = from.primary_key;
   to.scheme = from.scheme;
   to.signon_realm = from.signon_realm;
   to.url = from.url;
@@ -103,7 +104,11 @@ class FakeStore : public password_manager::PasswordStoreInterface,
   std::function<void(FakeStore&)> before_write;
 
   void Seed(const std::vector<Row>& seeded) {
-    for (const Row& row : seeded) rows.push_back(Make(row));
+    for (const Row& row : seeded) {
+      auto credential = Make(row);
+      credential.primary_key = StoredCredential::PrimaryKey{static_cast<int>(rows.size()) + 1};
+      rows.push_back(std::move(credential));
+    }
   }
 
   void GetAllLogins(base::WeakPtr<PasswordStoreConsumer> consumer) override {
@@ -152,7 +157,8 @@ class FakeStore : public password_manager::PasswordStoreInterface,
     Checked(base::OnceCallback<bool()>([this, forms = std::move(forms), expected = std::move(expected)]() mutable {
       for (const StoredCredential& form : forms) {
         if (!std::ranges::any_of(rows, [&](const StoredCredential& row) {
-              return SameKey(row, form) && row.password_value == expected.value();
+              return SameKey(row, form) && row.primary_key == form.primary_key &&
+                     row.password_value == expected.value();
             })) {
           return false;
         }
@@ -522,7 +528,8 @@ void ClockRollbackLeavesConcurrentProfileEditAheadOfPartialWrite() {
 
   const auto outcome = Replace(world, "https://a.test", "me", "synced", "old", true, true);
   Ok(outcome);
-  assert(outcome.json == "{\"partial\":true}");
+  assert(outcome.json.starts_with("{\"partial\":[\"a:1:"));
+  assert(outcome.json.find("p:") == std::string::npos);
   assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"synced");
   assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"local");
   assert(world.profile_store->rows.front().date_password_modified >

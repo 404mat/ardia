@@ -19,6 +19,7 @@
 #include "base/timer/timer.h"
 #include "base/types/expected.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_password_login_revision.h"
 #include "chrome/browser/password_manager/factories/account_password_store_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "components/keyed_service/core/service_access_type.h"
@@ -93,6 +94,7 @@ struct Written {
   std::u16string username_element;
   std::u16string username_value;
   std::u16string password_element;
+  std::string revision;
 
   static Written Of(const StoredCredential& credential, bool account) {
     return Written{account,
@@ -100,7 +102,8 @@ struct Written {
                    credential.signon_realm,
                    credential.username_element,
                    credential.username_value,
-                   credential.password_element};
+                   credential.password_element,
+                   PasswordLoginRevision(credential, account)};
   }
 
   bool IsFormOf(const StoredCredential& credential) const {
@@ -406,8 +409,13 @@ class Replace : public password_manager::PasswordStoreConsumer {
     if (!applied) {
       return Finish(kChanged);
     }
-    if (steps_[next_ - 1].kind == Step::Kind::kUpdate) {
-      replacement_landed_ = true;
+    const Step& completed = steps_[next_ - 1];
+    if (completed.kind == Step::Kind::kUpdate) {
+      for (const Written& write : written_) {
+        if (write.account == completed.account && !write.revision.empty()) {
+          committed_revisions_.push_back(write.revision);
+        }
+      }
     }
     Next();
   }
@@ -456,8 +464,15 @@ class Replace : public password_manager::PasswordStoreConsumer {
   void Finish(std::string_view error);
 
   void ReplyError(std::string_view error) {
-    if (report_partial_ && replacement_landed_) {
-      std::string partial = "{\"partial\":true}";
+    if (report_partial_ && !committed_revisions_.empty()) {
+      std::string partial = "{\"partial\":[";
+      for (const std::string& revision : committed_revisions_) {
+        if (partial.back() != '[') {
+          partial += ',';
+        }
+        partial += "\"" + revision + "\"";
+      }
+      partial += "]}";
       reply_.SendSecretJSON(partial);
     } else {
       reply_.Error(error);
@@ -469,7 +484,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
   const raw_ref<ReplacesState> owner_;
   Reply reply_;
   bool settled_ = false;
-  bool replacement_landed_ = false;
+  std::vector<std::string> committed_revisions_;
   scoped_refptr<PasswordStoreInterface> profile_store_;
   scoped_refptr<PasswordStoreInterface> account_store_;
   const Login login_;

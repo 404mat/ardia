@@ -4,6 +4,7 @@ namespace base {
 class TimeDelta {
  public:
   constexpr TimeDelta() = default;
+  constexpr int64_t InMicroseconds() const { return ms_ * 1000; }
   static constexpr TimeDelta FromMs(int64_t ms) {
     TimeDelta delta;
     delta.ms_ = ms;
@@ -25,6 +26,7 @@ class Time {
   }
   bool is_null() const { return value_ == 0; }
   double InMillisecondsFSinceUnixEpoch() const { return static_cast<double>(value_); }
+  constexpr TimeDelta ToDeltaSinceWindowsEpoch() const { return TimeDelta::FromMs(value_); }
   bool operator==(const Time&) const = default;
   auto operator<=>(const Time&) const = default;
 
