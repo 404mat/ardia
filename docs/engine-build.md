@@ -600,9 +600,11 @@ Engine CI builds engine changes incrementally on Blacksmith and publishes main's
 
 Everything lives outside the repo in a tree like `~/chromium-build`, which carries `.metadata_never_index`. **Main's
 Mac tree today is `mbp2:~/chromium-build-158-88`** (Chromium 158.0.8127.88); the `~/chromium-build` trees on the Macs
-are still 158.0.8127.36. Build in the current tree by setting `AC_CHROMIUM_BUILD`, `CHROMIUM_SRC`, `AC_SERIES_BASE` and
-`AC_LOCK_ROOT` to it (below, "A second tree"), and check `engine/patches/build/env.sh`'s `CHROMIUM_VERSION` against its
-`chrome/VERSION` first. Linux x64 and Windows engines are built on CI only ([engine-ci.md](engine-ci.md)).
+are still 158.0.8127.36. Build in the current tree by naming it on each command (`AC_CHROMIUM_BUILD`, `CHROMIUM_SRC`,
+`AC_SERIES_BASE`, and `AC_LOCK_ROOT=~/chromium-build-158-88/lock`, the one lock root every agent uses for that tree; the
+exact command is in `docs/agent-brief.md` › The engine), and check `engine/patches/build/env.sh`'s `CHROMIUM_VERSION`
+against its `chrome/VERSION` first. Linux x64 and Windows x64 engines are built on CI ([engine-ci.md](engine-ci.md)),
+and Windows arm64 on `mini` until main publishes it from CI (#5616).
 Fresh Mac Chromium builds (clean rebuilds and Chromium version bumps) run on **`mbp1`** (MacBook M5 Pro, 18 cores,
 48 GB RAM, on AC power) and are synced over to **`mbp2`** and **`mini`** (holding the destination's chromium lock while
 syncing). Incremental builds run on whichever Mac (`mbp1`, `mbp2`, `mini`) has free CPU, RAM and disk, prioritizing
@@ -621,8 +623,8 @@ Helium's checkouts are
 
 A second tree can live beside the live one (the move to Chromium 158 was built in `~/chromium-build-158` while main
 kept building 157 from `~/chromium-build`): set `AC_CHROMIUM_BUILD` to its root, `CHROMIUM_SRC` to its
-`chromium_git/chromium/src` and `AC_LOCK_ROOT` to a directory of its own, so its chromium lock is separate from the
-live tree's. Every step script, `series.py`, both `apply.sh` and `engine-build` follow those three. `03-helium.py`
+`chromium_git/chromium/src` and `AC_LOCK_ROOT` to a directory of its own (`<root>/lock`, the same for every agent, so
+they share that tree's lock), so its chromium lock is separate from the live tree's. Every step script, `series.py`, both `apply.sh` and `engine-build` follow those three. `03-helium.py`
 then needs `--work`, `--domsub-cache` and `--report` pointed inside that root (its defaults for a tree that isn't the
 live one are in a temp dir). Seed it with copy-on-write clones of `depot_tools` and `src/.git` from the live tree
 (`cp -c -R`; reading the live tree needs no lock) and fresh clones of Helium's repos, then run step 1: it fetches the

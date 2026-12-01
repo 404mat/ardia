@@ -57,12 +57,17 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
 ## The engine
 - **Which tree.** Main's Mac engine is built from **`mbp2:~/chromium-build-158-88`** (Chromium 158.0.8127.88, the
   version `engine/patches/build/env.sh` pins); every `~/chromium-build` on the Macs is still 158.0.8127.36 and builds a
-  stale engine. Point every step at that tree: `AC_CHROMIUM_BUILD=~/chromium-build-158-88`,
-  `CHROMIUM_SRC=~/chromium-build-158-88/chromium_git/chromium/src`, `AC_SERIES_BASE=~/chromium-build-158-88/series-base`
-  and `AC_LOCK_ROOT=~/chromium-build-158-88/lock` (its own chromium lock). Before building, check the tree matches main
-  with `series.py check` (it lists only your change's files when it does). Linux x64 and Windows engines, and any engine
-  change you can push, build on CI instead ([engine-ci.md](engine-ci.md): a dispatch of Engine CI on your branch).
-  Check `engine/patches/build/env.sh` against the tree's `chrome/VERSION` before trusting this line.
+  stale engine. Name the tree on each engine command rather than exporting it, since `AC_LOCK_ROOT` moves every lock
+  `scripts/agent/locked` takes, cargo's and xcodebuild's included:
+  `T=~/chromium-build-158-88; AC_CHROMIUM_BUILD=$T CHROMIUM_SRC=$T/chromium_git/chromium/src AC_SERIES_BASE=$T/series-base AC_LOCK_ROOT=$T/lock scripts/agent/engine-build --as <you>`.
+  Build the app against what it made with
+  `ARDIACORE_FRAMEWORK="$T/chromium_git/chromium/src/out/Release_GN_arm64/Chromium Framework.framework" scripts/agent/build-app --as <you>`;
+  without it the app build takes `~/chromium-build`'s framework. Before building, run `series.py check` with the same
+  variables: it compares only the paths the series touches and lists the ones that differ. Check `env.sh` against the
+  tree's `chrome/VERSION` before trusting this line.
+  Linux x64 and Windows x64 engines, and an engine change you can push, build on CI ([engine-ci.md](engine-ci.md): a
+  dispatch of Engine CI on your branch), except a change to what a tree is seeded from, which Engine CI leaves out until
+  the tree is reseeded. Windows arm64 is seeded on CI; until main publishes it there (#5616), it's built on `mini`.
 - ArdiaCore is built outside the repo in that tree (the tree and its patches: `engine/patches`,
   `docs/engine-build.md` › "Rebuilding"; `engine/chromium/apply.sh` and `engine/ardiacore/apply.sh` copy our code in).
   Fresh Mac Chromium builds (full rebuilds and version bumps) run on `mbp1` (MacBook M5 Pro, when plugged in) and are
