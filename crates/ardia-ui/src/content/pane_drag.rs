@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 use crate::scale::px;
 use ardia_state::TabId;
 use gpui::{
-    AnyElement, App, Global, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, RenderOnce, Styled, Window, WindowId, div, prelude::*,
+    AnyElement, App, DispatchPhase, Global, HitboxLayer, Hsla, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, RenderOnce, Styled, Window,
+    WindowId, div, prelude::*,
 };
 
 use crate::content::drag_card::{CardFrame, card_frame, drag_card};
@@ -45,6 +46,7 @@ pub struct PaneDrag {
 pub struct PaneDrags {
     drags: HashMap<WindowId, PaneDrag>,
     pictures: HashMap<WindowId, std::sync::Arc<gpui::RenderImage>>,
+    layers: HashMap<WindowId, HitboxLayer>,
     clicks_ignored_until: HashMap<WindowId, Instant>,
 }
 
@@ -67,7 +69,9 @@ pub fn press(
 ) {
     let (x, y) = crate::scale::logical_point(event.position);
     let key = window_key(window);
-    cx.default_global::<PaneDrags>().drags.insert(
+    let drags = cx.default_global::<PaneDrags>();
+    drags.layers.remove(&key);
+    drags.drags.insert(
         key,
         PaneDrag {
             tab,
@@ -189,7 +193,12 @@ impl RenderOnce for PaneDragLayer {
             return div().id("pane-drag-layer");
         }
         let now = crate::sidebar::motion_clock::now();
-        let target = landing(&self.ctx, &self.panes, self.page, &drag);
+        let pointer = gpui::point(px(drag.at[0]), px(drag.at[1]));
+        let uncovered = cx
+            .try_global::<PaneDrags>()
+            .and_then(|drags| drags.layers.get(&window_key(window)))
+            .is_none_or(|layer| layer.is_hovered_at(pointer, window));
+        let target = landing(&self.ctx, &self.panes, self.page, &drag).filter(|_| uncovered);
         let wanted = target.as_ref().and_then(|target| {
             let pane = self.panes.iter().find(|(t, _)| *t == target.tab)?.1;
             let from = self
@@ -204,6 +213,7 @@ impl RenderOnce for PaneDragLayer {
             ))
         });
         let on_page = drag.moving
+            && uncovered
             && drag.at[0] >= self.page.x
             && drag.at[1] >= self.page.y
             && drag.at[0] <= self.page.right()
@@ -282,7 +292,6 @@ impl RenderOnce for PaneDragLayer {
             .top(px(-page.y))
             .w(px(self.viewport[0]))
             .h(px(self.viewport[1]))
-            .on_mouse_move(track)
             .on_mouse_up_out(MouseButton::Left, |_: &MouseUpEvent, window, cx| {
                 cancel(window, cx);
             })
@@ -324,6 +333,25 @@ impl RenderOnce for PaneDragLayer {
                 )
             })
             .children(ghost)
+            .child(
+                gpui::canvas(
+                    |_, window, cx| {
+                        let layer = window.hitbox_layer();
+                        cx.default_global::<PaneDrags>()
+                            .layers
+                            .insert(window_key(window), layer);
+                    },
+                    |_, _, window, _| {
+                        window.on_mouse_event(|event: &MouseMoveEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                track(event, window, cx);
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0(),
+            )
     }
 }
 

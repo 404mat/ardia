@@ -29,6 +29,7 @@ use crate::host::{UiHost, UtilityWindowKind};
 use crate::look::Palette;
 use crate::msg::Emit;
 use crate::primitives::controls::{ButtonKind, IconButton, PushButton};
+use crate::primitives::cover_probe::CoverProbe;
 use crate::primitives::favicon::render_favicon;
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::text_input::TextInput;
@@ -978,6 +979,8 @@ fn folder_tree(
                     let target = Target::Folder(id.clone());
                     let toggled = id.clone();
                     let picked = id;
+                    let probe = CoverProbe::default();
+                    let marker = probe.marker();
                     div()
                         .flex_none()
                         .rounded(px(radius::control()))
@@ -1001,9 +1004,11 @@ fn folder_tree(
                             },
                         ))
                         .id(("bookmarks-tree-target", index))
-                        .on_drag_move::<BookmarkDrag>(move |event, _, cx| {
-                            track_drop(&mover, &target, event, cx);
+                        .on_drag_move::<BookmarkDrag>(move |event, window, cx| {
+                            let uncovered = probe.uncovered_at(event.event.position, window);
+                            track_drop(&mover, &target, event, uncovered, cx);
                         })
+                        .child(marker)
                         .into_any_element()
                 }),
         )
@@ -1102,9 +1107,10 @@ fn track_drop(
     ctx: &PageCtx,
     target: &Target,
     event: &gpui::DragMoveEvent<BookmarkDrag>,
+    uncovered: bool,
     cx: &mut App,
 ) {
-    let inside = event.bounds.contains(&event.event.position);
+    let inside = uncovered && event.bounds.contains(&event.event.position);
     let height = f32::from(event.bounds.size.height).max(1.0);
     let fraction =
         (f32::from(event.event.position.y - event.bounds.origin.y) / height).clamp(0.0, 1.0);
@@ -1378,6 +1384,7 @@ fn bookmark_row(
     let right = ctx.clone();
     let more = ctx.clone();
     let mover = ctx.clone();
+    let probe = CoverProbe::default();
     let (id, folder, url, selected) = (row.id.clone(), row.folder, row.url.clone(), row.selected);
     let (middle_url, more_id, right_id) = (row.url.clone(), row.id.clone(), row.id.clone());
     let (click_list, right_list, more_list) =
@@ -1441,7 +1448,13 @@ fn bookmark_row(
             right.open_row_menu(&right_id, selected, &right_list, event.position, window, cx);
         })
         .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-        .on_drag_move::<BookmarkDrag>(move |event, _, cx| track_drop(&mover, &target, event, cx))
+        .on_drag_move::<BookmarkDrag>({
+            let probe = probe.clone();
+            move |event, window, cx| {
+                let uncovered = probe.uncovered_at(event.event.position, window);
+                track_drop(&mover, &target, event, uncovered, cx)
+            }
+        })
         .child(glyph)
         .child(
             div()
@@ -1477,6 +1490,7 @@ fn bookmark_row(
         )
         .when(row.line_above, |this| this.child(line(true)))
         .when(row.line_below, |this| this.child(line(false)))
+        .child(probe.marker())
         .into_any_element()
 }
 
