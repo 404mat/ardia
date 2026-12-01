@@ -7,11 +7,11 @@ const gate = require("./gate.cjs");
 const WORKFLOWS = path.resolve(__dirname, "..", "workflows");
 let nextId = 1000;
 
-function run(workflow, name, { app = "github-actions", status = "COMPLETED", conclusion = "SUCCESS", id = (nextId += 1), title = "" } = {}) {
-  return { kind: "check", id, app, workflow, name, status, conclusion, title };
+function run(workflow, name, { app = "github-actions", status = "COMPLETED", conclusion = "SUCCESS", id = (nextId += 1), title = "", suiteId = id, event = workflow ? "pull_request" : "", runId = 0 } = {}) {
+  return { kind: "check", id, suiteId, app, workflow, event, runId, name, status, conclusion, title };
 }
 
-const conventions = () => run("Conventions", "conventions across the repository");
+const conventions = (options = {}) => run("Conventions", "conventions across the repository", options);
 const greptile = (options = {}) => run("", gate.GREPTILE_CHECK, { app: gate.GREPTILE_APP, ...options });
 const green = () => [conventions(), greptile(), run("Checks", "repository, vouch and stale tests")];
 
@@ -30,10 +30,13 @@ test("a Greptile review check from another app doesn't count", () => {
   assert.equal(verdict.state, "pending");
 });
 
-test("a skipped Greptile review blocks until it reviews or the PR is waived", () => {
+test("a Greptile review that didn't pass blocks until it reviews or the PR is waived", () => {
+  for (const conclusion of ["SKIPPED", "NEUTRAL", ""]) {
+    const contexts = [conventions(), greptile({ conclusion })];
+    assert.equal(gate.evaluate({ contexts }).state, "failure", conclusion);
+    assert.equal(gate.evaluate({ contexts, labels: [gate.GREPTILE_WAIVED] }).state, "success", conclusion);
+  }
   const skipped = [conventions(), greptile({ conclusion: "SKIPPED" })];
-  assert.equal(gate.evaluate({ contexts: skipped }).state, "failure");
-  assert.equal(gate.evaluate({ contexts: skipped, labels: [gate.GREPTILE_WAIVED] }).state, "success");
   assert.equal(gate.evaluate({ contexts: [conventions()], labels: [gate.GREPTILE_WAIVED] }).state, "success");
 });
 
@@ -47,10 +50,33 @@ test("a hold label fails the gate, so auto-merge waits without a local list", ()
   assert.match(verdict.reasons[0], /hold/);
 });
 
-test("an unvouched author waits for run-ci, a denounced one never lands", () => {
+test("an unvouched author's PR never lands on its own, even after run-ci, whose skipped builds would read as passed", () => {
   assert.equal(gate.evaluate({ contexts: green(), labels: ["vouch:unvouched"] }).state, "failure");
-  assert.equal(gate.evaluate({ contexts: green(), labels: ["vouch:unvouched", "run-ci"] }).state, "success");
+  assert.equal(gate.evaluate({ contexts: green(), labels: ["vouch:unvouched", "run-ci"] }).state, "failure");
   assert.equal(gate.evaluate({ contexts: green(), labels: ["vouch:denounced", "run-ci"] }).state, "failure");
+});
+
+test("a workflow whose jobs haven't all appeared yet keeps the gate waiting", () => {
+  const suites = [{ id: 1, status: "IN_PROGRESS", app: "github-actions", workflow: "Checks", event: "pull_request", hasRun: true }];
+  const verdict = gate.evaluate({ contexts: green(), suites });
+  assert.equal(verdict.state, "pending");
+  assert.match(verdict.reasons.join("\n"), /Checks \(starting\)/);
+  const ignored = [
+    { id: 2, status: "QUEUED", app: "greptile-apps", workflow: "", hasRun: false },
+    { id: 3, status: "IN_PROGRESS", app: "github-actions", workflow: "Land", hasRun: true },
+    { id: 4, status: "QUEUED", app: "github-actions", workflow: "", hasRun: false },
+  ];
+  assert.equal(gate.evaluate({ contexts: green(), suites: ignored }).state, "success");
+  assert.equal(gate.evaluate({ contexts: green(), suitesComplete: false }).state, "pending");
+});
+
+test("Conventions counts only from a pull_request run", () => {
+  assert.equal(gate.evaluate({ contexts: [conventions({ event: "push" }), greptile()] }).state, "pending");
+  assert.equal(gate.evaluate({ contexts: [run("Other", "x"), greptile(), { ...conventions(), workflow: "Conventions lookalike" }] }).state, "pending");
+});
+
+test("labels that couldn't all be read never read as green", () => {
+  assert.equal(gate.evaluate({ contexts: green(), labelsComplete: false }).state, "pending");
 });
 
 test("a draft waits", () => {
@@ -86,6 +112,13 @@ test("only the latest run of a check counts, so a re-run that passed clears an o
   const passed = run("GPUI", "GPUI crates", { conclusion: "SUCCESS", id: 11 });
   assert.equal(gate.evaluate({ contexts: [...green(), passed, failed] }).state, "success");
   assert.equal(gate.evaluate({ contexts: [...green(), { ...failed, id: 12 }, passed] }).state, "failure");
+});
+
+test("jobs sharing a name inside one run all count, so a matrix leg's failure isn't hidden", () => {
+  const legs = [run("Checks", "browser tests, share ${{ matrix.shard }} of 6", { id: 60, suiteId: 9, conclusion: "FAILURE" }), run("Checks", "browser tests, share ${{ matrix.shard }} of 6", { id: 61, suiteId: 9 })];
+  assert.equal(gate.evaluate({ contexts: [...green(), ...legs] }).state, "failure");
+  const rerun = run("Checks", "browser tests, share ${{ matrix.shard }} of 6", { id: 70, suiteId: 10 });
+  assert.equal(gate.evaluate({ contexts: [...green(), ...legs, rerun] }).state, "success");
 });
 
 test("checks with the same name in different workflows are kept apart", () => {
@@ -144,125 +177,10 @@ test("GraphQL nodes normalize to contexts", () => {
     title: null,
     checkSuite: { app: { slug: "github-actions" }, workflowRun: { workflow: { name: "GPUI" } } },
   });
-  assert.deepEqual(check, { kind: "check", id: 4, app: "github-actions", workflow: "GPUI", name: "GPUI crates", status: "COMPLETED", conclusion: "SUCCESS", title: "" });
+  assert.deepEqual(check, { kind: "check", id: 4, suiteId: 0, app: "github-actions", workflow: "GPUI", event: "", runId: 0, name: "GPUI crates", status: "COMPLETED", conclusion: "SUCCESS", title: "" });
   assert.deepEqual(gate.normalizeContext({ __typename: "StatusContext", context: "bug-fix-only", state: "SUCCESS" }), { kind: "status", name: "bug-fix-only", state: "SUCCESS" });
   assert.equal(gate.normalizeContext({ __typename: "Other" }), null);
   assert.equal(gate.normalizeContext(null), null);
-});
-
-test("events map to the pull requests they touch", () => {
-  assert.deepEqual(gate.eventTargets("pull_request_target", { pull_request: { number: 5 } }), { numbers: [5] });
-  assert.deepEqual(gate.eventTargets("workflow_run", { workflow_run: { head_sha: "abc", pull_requests: [] } }), { sha: "abc", listed: [] });
-  assert.deepEqual(gate.eventTargets("check_run", { check_run: { head_sha: "def", pull_requests: [{ number: 2 }] } }), { sha: "def", listed: [{ number: 2 }] });
-  assert.deepEqual(gate.eventTargets("schedule", {}), { sweep: true });
-  assert.deepEqual(gate.eventTargets("workflow_dispatch", {}), { sweep: true });
-});
-
-function graphNode({ number = 1, state = "OPEN", isDraft = false, head = "h1", labels = [], contexts = [], hasNextPage = false, oid, updatedAt = new Date().toISOString() } = {}) {
-  return {
-    number,
-    updatedAt,
-    state,
-    isDraft,
-    headRefOid: head,
-    labels: { nodes: labels.map((name) => ({ name })) },
-    commits: { nodes: [{ commit: { oid: oid || head, statusCheckRollup: { contexts: { pageInfo: { hasNextPage, endCursor: "c" }, nodes: contexts } } } }] },
-  };
-}
-
-const greptileNode = { __typename: "CheckRun", databaseId: 2, name: gate.GREPTILE_CHECK, status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { app: { slug: gate.GREPTILE_APP }, workflowRun: null } };
-const conventionsNode = { __typename: "CheckRun", databaseId: 3, name: "conventions", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { app: { slug: "github-actions" }, workflowRun: { workflow: { name: "Conventions" } } } };
-const gateNode = (status, conclusion, title, id = 9) => ({ __typename: "CheckRun", databaseId: id, name: gate.GATE, status, conclusion, title, checkSuite: { app: { slug: "github-actions" }, workflowRun: null } });
-
-function fakeGithub(responses) {
-  const calls = [];
-  return {
-    calls,
-    graphql: async (query, variables) => {
-      calls.push({ kind: "graphql", variables });
-      const next = responses.shift();
-      if (!next) throw new Error("unexpected query");
-      return typeof next === "function" ? next(query, variables) : next;
-    },
-    rest: {
-      checks: {
-        create: async (params) => calls.push({ kind: "create", params }),
-        update: async (params) => calls.push({ kind: "update", params }),
-      },
-      issues: {
-        getLabel: async () => ({}),
-        createLabel: async (params) => calls.push({ kind: "label", params }),
-      },
-    },
-  };
-}
-
-const REPO = { owner: "o", repo: "r" };
-
-test("a pull request event writes the gate on its head", async () => {
-  const github = fakeGithub([{ repository: { pullRequest: graphNode({ number: 5, head: "abc", contexts: [greptileNode, conventionsNode] }) } }]);
-  await gate.run({ github, context: { repo: REPO, eventName: "pull_request_target", payload: { pull_request: { number: 5 } } }, core: null });
-  const create = github.calls.find((call) => call.kind === "create");
-  assert.equal(create.params.head_sha, "abc");
-  assert.equal(create.params.name, "Land gate");
-  assert.equal(create.params.conclusion, "success");
-});
-
-test("a pending verdict updates the open gate run instead of adding one", async () => {
-  const github = fakeGithub([{ repository: { pullRequest: graphNode({ contexts: [conventionsNode, gateNode("IN_PROGRESS", null, "Waiting: x", 77)] }) } }]);
-  await gate.gatePull(github, REPO, await gate.readPull(github, REPO, 1), null);
-  const update = github.calls.find((call) => call.kind === "update");
-  assert.equal(update.params.check_run_id, 77);
-  assert.equal(update.params.status, "in_progress");
-  assert.equal(update.params.conclusion, undefined);
-});
-
-test("an unchanged verdict writes nothing, which keeps the token's budget", async () => {
-  const github = fakeGithub([{ repository: { pullRequest: graphNode({ contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }) } }]);
-  await gate.gatePull(github, REPO, await gate.readPull(github, REPO, 1), null);
-  assert.equal(github.calls.filter((call) => call.kind !== "graphql").length, 0);
-});
-
-test("a closed pull request is left alone", async () => {
-  const github = fakeGithub([{ repository: { pullRequest: graphNode({ state: "MERGED", contexts: [conventionsNode] }) } }]);
-  await gate.gatePull(github, REPO, await gate.readPull(github, REPO, 1), null);
-  assert.equal(github.calls.filter((call) => call.kind !== "graphql").length, 0);
-});
-
-test("checks past the first page are read before judging", async () => {
-  const failed = { ...conventionsNode, databaseId: 30, name: "late", workflowRun: null, conclusion: "FAILURE", checkSuite: { app: { slug: "github-actions" }, workflowRun: { workflow: { name: "Mac" } } } };
-  const github = fakeGithub([
-    { repository: { pullRequest: graphNode({ contexts: [conventionsNode, greptileNode], hasNextPage: true }) } },
-    (query, variables) => {
-      assert.equal(variables.after, "c");
-      return { repository: { pullRequest: graphNode({ contexts: [failed] }) } };
-    },
-  ]);
-  const pull = await gate.readPull(github, REPO, 1);
-  assert.equal(gate.evaluate(pull).state, "failure");
-});
-
-test("a head that moved between pages is never read as complete", async () => {
-  const github = fakeGithub([{ repository: { pullRequest: graphNode({ head: "new", oid: "old", contexts: [conventionsNode, greptileNode] }) } }]);
-  const pull = await gate.readPull(github, REPO, 1);
-  assert.equal(pull.complete, false);
-  assert.equal(gate.evaluate(pull).state, "pending");
-});
-
-test("a fork's run, which lists no pull requests, is found by its head", async () => {
-  const github = fakeGithub([{ repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes: [{ number: 3, headRefOid: "x" }, { number: 4, headRefOid: "sha" }] } } }]);
-  assert.deepEqual(await gate.pullsForHead(github, REPO, "sha", []), [4]);
-  assert.deepEqual(await gate.pullsForHead(fakeGithub([]), REPO, "sha", [{ number: 9, head: { sha: "sha" } }, { number: 8, head: { sha: "other" } }]), [9]);
-});
-
-test("the sweep gates every open pull request and re-reads one with too many checks", async () => {
-  const github = fakeGithub([
-    { repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes: [graphNode({ number: 1, contexts: [conventionsNode, greptileNode] }), graphNode({ number: 2, hasNextPage: true })] } } },
-    { repository: { pullRequest: graphNode({ number: 2, head: "h2", contexts: [conventionsNode] }) } },
-  ]);
-  await gate.sweep(github, REPO, null);
-  const writes = github.calls.filter((call) => call.kind === "create").map((call) => [call.params.head_sha, call.params.status]);
-  assert.deepEqual(writes, [["h1", "completed"], ["h2", "in_progress"]]);
 });
 
 function workflowName(text) {
@@ -302,29 +220,178 @@ test("the Land workflow never checks out or runs pull request code", () => {
 
 test("the labels the gate reads are the ones that re-run it", () => {
   const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
-  for (const name of [gate.HOLD, gate.GREPTILE_WAIVED, "run-ci", "vouch:unvouched", "vouch:denounced"]) assert.ok(land.includes(`"${name}"`), name);
+  for (const name of [gate.HOLD, gate.GREPTILE_WAIVED, "vouch:trusted", "vouch:unvouched", "vouch:denounced"]) assert.ok(land.includes(`"${name}"`), name);
 });
 
-test("one pull request the sweep can't write doesn't stop the rest, and the run still fails", async () => {
-  const github = fakeGithub([
-    { repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes: [graphNode({ number: 1, head: "h1", contexts: [conventionsNode] }), graphNode({ number: 2, head: "h2", contexts: [conventionsNode] })] } } },
-  ]);
+
+test("events map to the head and the pull requests they name", () => {
+  assert.deepEqual(gate.eventTargets("pull_request_target", { pull_request: { number: 5, head: { sha: "s5" } } }), { sha: "s5", numbers: [5] });
+  assert.deepEqual(gate.eventTargets("workflow_run", { workflow_run: { head_sha: "abc", pull_requests: [] } }), { sha: "abc", numbers: [] });
+  assert.deepEqual(gate.eventTargets("check_run", { check_run: { head_sha: "def", pull_requests: [{ number: 2, head: { sha: "def" } }, { number: 3, head: { sha: "old" } }] } }), { sha: "def", numbers: [2] });
+  assert.deepEqual(gate.eventTargets("schedule", {}), { sweep: true });
+  assert.deepEqual(gate.eventTargets("workflow_dispatch", {}), { sweep: true });
+});
+
+const sha = (n) => String(n).repeat(40).slice(0, 40);
+const conventionsNode = { __typename: "CheckRun", databaseId: 3, name: "conventions", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 30, app: { slug: "github-actions" }, workflowRun: { databaseId: 300, event: "pull_request", workflow: { name: "Conventions" } } } };
+const greptileNode = { __typename: "CheckRun", databaseId: 2, name: gate.GREPTILE_CHECK, status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 20, app: { slug: gate.GREPTILE_APP }, workflowRun: null } };
+const failedNode = { __typename: "CheckRun", databaseId: 40, name: "late", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { databaseId: 41, app: { slug: "github-actions" }, workflowRun: { databaseId: 400, event: "pull_request", workflow: { name: "Mac" } } } };
+const gateNode = (status, conclusion, title, id = 9) => ({ __typename: "CheckRun", databaseId: id, name: gate.GATE, status, conclusion, title, checkSuite: { databaseId: 90, app: { slug: "github-actions" }, workflowRun: null } });
+
+function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(number), labels = [], contexts = [conventionsNode, greptileNode], hasNextPage = false, oid, updatedAt = new Date().toISOString(), suites = [], autoMerge = false } = {}) {
+  return {
+    number,
+    updatedAt,
+    state,
+    isDraft,
+    headRefOid: head,
+    autoMergeRequest: autoMerge ? { enabledAt: updatedAt } : null,
+    labels: { totalCount: labels.length, nodes: labels.map((name) => ({ name })) },
+    commits: { nodes: [{ commit: { oid: oid || head, checkSuites: { totalCount: suites.length, nodes: suites }, statusCheckRollup: { contexts: { pageInfo: { hasNextPage, endCursor: "c" }, nodes: contexts } } } }] },
+  };
+}
+
+function fakeGithub({ pulls = {}, search = {}, sweepPages = [], listPages = [[]], pages = {} } = {}) {
+  const calls = [];
+  const sweepQueue = [...sweepPages];
+  const listQueue = [...listPages];
+  return {
+    calls,
+    graphql: async (query, variables) => {
+      calls.push({ kind: "graphql", query, variables });
+      if (query.includes("search(")) {
+        const head = variables.search.split(" ").pop();
+        return { search: { nodes: (search[head] || []).map((number) => ({ number, headRefOid: head })) } };
+      }
+      if (query.includes("pullRequest(number")) {
+        if (variables.after && pages[variables.number]) return { repository: { pullRequest: pages[variables.number] } };
+        return { repository: { pullRequest: pulls[variables.number] || null } };
+      }
+      if (query.includes("autoMergeRequest { enabledAt } }")) {
+        const nodes = listQueue.shift() || [];
+        return { repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes } } };
+      }
+      const page = sweepQueue.shift();
+      if (!page) throw new Error("unexpected sweep query");
+      return { repository: { pullRequests: { pageInfo: { hasNextPage: page.more || false, endCursor: "p" }, nodes: page.nodes } } };
+    },
+    rest: {
+      checks: {
+        create: async (params) => calls.push({ kind: "create", params }),
+        update: async (params) => calls.push({ kind: "update", params }),
+      },
+      issues: {
+        getLabel: async () => ({}),
+        createLabel: async (params) => calls.push({ kind: "label", params }),
+      },
+    },
+  };
+}
+
+const REPO = { owner: "o", repo: "r" };
+const writes = (github) => github.calls.filter((call) => call.kind === "create" || call.kind === "update");
+
+test("a pull request event writes the gate on its head", async () => {
+  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5 }) } });
+  await gate.run({ github, context: { repo: REPO, eventName: "pull_request_target", payload: { pull_request: { number: 5, head: { sha: sha(5) } } } }, core: null });
+  const [create] = writes(github);
+  assert.equal(create.params.head_sha, sha(5));
+  assert.equal(create.params.name, "Land gate");
+  assert.equal(create.params.conclusion, "success");
+});
+
+test("two open PRs on one head share the strictest verdict, so a hold on either holds both", async () => {
+  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, head: sha(7) }), 6: graphNode({ number: 6, head: sha(7), labels: ["hold"] }) }, search: { [sha(7)]: [5, 6] } });
+  await gate.gateHead(github, REPO, sha(7), [5], null);
+  const [create] = writes(github);
+  assert.equal(create.params.conclusion, "failure");
+  assert.match(create.params.output.summary, /#6: On hold/);
+});
+
+test("an event re-reads the PR, so a verdict is never written for a head the PR left", async () => {
+  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, head: sha(8) }) } });
+  await gate.gateHead(github, REPO, sha(5), [5], null);
+  assert.deepEqual(writes(github), []);
+});
+
+test("a pending verdict updates the open gate run instead of adding one", async () => {
+  const github = fakeGithub({ pulls: { 1: graphNode({ contexts: [conventionsNode, gateNode("IN_PROGRESS", null, "Waiting: x", 77)] }) } });
+  await gate.gateHead(github, REPO, sha(1), [1], null);
+  const [update] = writes(github);
+  assert.equal(update.kind, "update");
+  assert.equal(update.params.check_run_id, 77);
+  assert.equal(update.params.status, "in_progress");
+  assert.equal(update.params.conclusion, undefined);
+});
+
+test("an unchanged verdict writes nothing, which keeps the token's budget", async () => {
+  const github = fakeGithub({ pulls: { 1: graphNode({ contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }) } });
+  await gate.gateHead(github, REPO, sha(1), [1], null);
+  assert.deepEqual(writes(github), []);
+});
+
+test("a closed pull request is left alone", async () => {
+  const github = fakeGithub({ pulls: { 1: graphNode({ state: "MERGED" }) } });
+  await gate.gateHead(github, REPO, sha(1), [1], null);
+  assert.deepEqual(writes(github), []);
+});
+
+test("checks past the first page are read before judging", async () => {
+  const github = fakeGithub({ pulls: { 1: graphNode({ hasNextPage: true }) }, pages: { 1: graphNode({ contexts: [failedNode] }) } });
+  const pull = await gate.readPull(github, REPO, 1);
+  assert.equal(gate.evaluate(pull).state, "failure");
+  assert.equal(github.calls.filter((call) => call.kind === "graphql")[1].variables.after, "c");
+});
+
+test("a head that moved between pages is never read as complete", async () => {
+  const moved = fakeGithub({ pulls: { 1: graphNode({ head: sha(2), oid: sha(3) }) } });
+  assert.equal((await gate.readPull(moved, REPO, 1)).complete, false);
+  const mid = fakeGithub({ pulls: { 1: graphNode({ hasNextPage: true }) }, pages: { 1: graphNode({ head: sha(4) }) } });
+  assert.equal((await gate.readPull(mid, REPO, 1)).complete, false);
+});
+
+test("a fork's run, which lists no pull requests, is found by its head", async () => {
+  const github = fakeGithub({ search: { [sha(4)]: [4] } });
+  assert.deepEqual(await gate.openPullsAtHead(github, REPO, sha(4)), [4]);
+  assert.match(github.calls[0].variables.search, /^repo:o\/r is:pr is:open 4{40}$/);
+  assert.deepEqual(await gate.openPullsAtHead(github, REPO, "not-a-sha"), []);
+});
+
+test("the sweep writes only what changed, from a fresh read", async () => {
+  const github = fakeGithub({
+    sweepPages: [{ nodes: [graphNode({ number: 1, contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }), graphNode({ number: 2, labels: ["hold"] }), graphNode({ number: 3, hasNextPage: true })] }],
+    pulls: { 2: graphNode({ number: 2, labels: ["hold"] }), 3: graphNode({ number: 3, contexts: [conventionsNode] }) },
+  });
+  await gate.sweep(github, REPO, null);
+  assert.deepEqual(writes(github).map((call) => [call.params.head_sha, call.params.status]), [[sha(2), "completed"], [sha(3), "in_progress"]]);
+  assert.ok(!github.calls.some((call) => call.kind === "graphql" && call.variables.number === 1), "an unchanged PR isn't re-read");
+});
+
+test("the sweep reads a sweep row's rollup only when it belongs to the head", () => {
+  assert.equal(gate.pullFromSweepNode(graphNode({ head: sha(1), oid: sha(2) })), null);
+  assert.equal(gate.pullFromSweepNode(graphNode({ hasNextPage: true })), null);
+  assert.equal(gate.pullFromSweepNode(graphNode()).complete, true);
+});
+
+test("one head the sweep can't write doesn't stop the rest, and the run still fails", async () => {
+  const github = fakeGithub({ sweepPages: [{ nodes: [graphNode({ number: 1, labels: ["hold"] }), graphNode({ number: 2, labels: ["hold"] })] }], pulls: { 1: graphNode({ number: 1, labels: ["hold"] }), 2: graphNode({ number: 2, labels: ["hold"] }) } });
   const create = github.rest.checks.create;
   github.rest.checks.create = async (params) => {
-    if (params.head_sha === "h1") throw new Error("boom");
+    if (params.head_sha === sha(1)) throw new Error("boom");
     return create(params);
   };
   await assert.rejects(gate.sweep(github, REPO, null), /#1: boom/);
-  assert.deepEqual(github.calls.filter((call) => call.kind === "create").map((call) => call.params.head_sha), ["h2"]);
+  assert.deepEqual(writes(github).map((call) => call.params.head_sha), [sha(2)]);
 });
 
-test("the sweep heals recent pull requests and stops at the first one quiet for days", async () => {
+test("the sweep stops at PRs quiet for days but still gates any with auto-merge on", async () => {
   const now = Date.parse("2026-11-30T12:00:00Z");
   const old = new Date(now - (gate.SWEEP_DAYS + 1) * 24 * 60 * 60 * 1000).toISOString();
-  const github = fakeGithub([
-    { repository: { pullRequests: { pageInfo: { hasNextPage: true, endCursor: "p2" }, nodes: [graphNode({ number: 1, head: "h1", updatedAt: new Date(now).toISOString() }), graphNode({ number: 2, head: "h2", updatedAt: old }), graphNode({ number: 3, head: "h3" })] } } },
-  ]);
+  const github = fakeGithub({
+    sweepPages: [{ more: true, nodes: [graphNode({ number: 1, labels: ["hold"], updatedAt: new Date(now).toISOString() }), graphNode({ number: 2, labels: ["hold"], updatedAt: old })] }],
+    listPages: [[{ number: 1, headRefOid: sha(1), autoMergeRequest: { enabledAt: old } }, { number: 2, headRefOid: sha(2), autoMergeRequest: null }, { number: 6, headRefOid: sha(6), autoMergeRequest: { enabledAt: old } }]],
+    pulls: { 1: graphNode({ number: 1, labels: ["hold"] }), 6: graphNode({ number: 6, labels: ["hold"], updatedAt: old }) },
+  });
   await gate.sweep(github, REPO, null, now);
-  assert.deepEqual(github.calls.filter((call) => call.kind === "create").map((call) => call.params.head_sha), ["h1"]);
-  assert.equal(github.calls.filter((call) => call.kind === "graphql").length, 1);
+  assert.deepEqual(writes(github).map((call) => call.params.head_sha), [sha(1), sha(6)]);
 });

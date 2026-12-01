@@ -43,7 +43,7 @@ jobs:
     if: >-
       (github.event_name != 'pull_request_target' ||
        (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
-       contains(fromJSON('["hold","greptile-waived","run-ci","vouch:trusted","vouch:unvouched","vouch:denounced"]'), github.event.label.name)) &&
+       contains(fromJSON('["hold","greptile-waived","vouch:trusted","vouch:unvouched","vouch:denounced"]'), github.event.label.name)) &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_target')) &&
       (github.event_name != 'check_run' ||
