@@ -37,6 +37,7 @@ struct Loaded {
 struct RuleSlot {
     loaded: Mutex<Option<Loaded>>,
     refreshing: AtomicBool,
+    notices: Mutex<crate::approval_notices::Notices>,
 }
 
 type RuleSlots = std::collections::HashMap<(PathBuf, PathBuf), std::sync::Arc<RuleSlot>>;
@@ -53,7 +54,19 @@ fn slot_for(config: &Path, data: &Path) -> std::sync::Arc<RuleSlot> {
 }
 
 fn refresh_in_background(slot: std::sync::Arc<RuleSlot>, config: PathBuf, data: PathBuf) {
+    refresh_in_background_then(slot, config, data, None);
+}
+
+fn refresh_in_background_then(
+    slot: std::sync::Arc<RuleSlot>,
+    config: PathBuf,
+    data: PathBuf,
+    then: Option<Box<dyn FnOnce() + Send>>,
+) {
     if slot.refreshing.swap(true, Ordering::AcqRel) {
+        if let Some(then) = then {
+            then();
+        }
         return;
     }
     let running = slot.clone();
@@ -66,6 +79,9 @@ fn refresh_in_background(slot: std::sync::Arc<RuleSlot>, config: PathBuf, data: 
             let _scope = scope.enter();
             refresh_detached(&running.loaded, &config, &data);
             running.refreshing.store(false, Ordering::Release);
+            if let Some(then) = then {
+                then();
+            }
         });
     if spawned.is_err() {
         slot.refreshing.store(false, Ordering::Release);
@@ -128,9 +144,33 @@ fn stamp_of(path: &Path) -> Stamp {
     Some((meta.modified().ok()?, meta.len()))
 }
 
+fn read_text(path: &Path, limit: u64) -> Result<String, String> {
+    match crate::opened_file::open(path, crate::opened_file::Links::Follow) {
+        crate::opened_file::Opened::File(file, meta) => {
+            if !meta.is_file() {
+                return Err("notAFile".into());
+            }
+            if meta.len() > limit {
+                return Err("tooLarge".into());
+            }
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(
+                &mut std::io::Read::take(file, limit.saturating_add(1)),
+                &mut bytes,
+            )
+            .map_err(|error| error.to_string())?;
+            if bytes.len() as u64 > limit {
+                return Err("tooLarge".into());
+            }
+            String::from_utf8(bytes).map_err(|_| "notText".into())
+        }
+        crate::opened_file::Opened::Missing => Err("missing".into()),
+        crate::opened_file::Opened::Failed(error) => Err(error.to_string()),
+    }
+}
+
 fn read_approvals(path: &Path) -> Approvals {
-    std::fs::read(path)
-        .ok()
+    crate::opened_file::read_regular(path, u64::MAX, crate::opened_file::Links::Follow)
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .map(|doc| Approvals::from_value(&doc))
         .unwrap_or_default()
@@ -152,7 +192,7 @@ fn refresh(loaded: &mut Loaded, config_dir: &Path, data_dir: &Path) {
             Some((_, len)) if len > MAX_HOOKS_BYTES => {
                 loaded.problems = vec![format!("{HOOKS_FILE} can't be read (tooLarge)")];
             }
-            Some(_) => match std::fs::read_to_string(&hooks_path) {
+            Some(_) => match read_text(&hooks_path, MAX_HOOKS_BYTES) {
                 Ok(text) => {
                     let parsed = parse_hooks_text(&text);
                     if parsed.problems.is_empty() {
@@ -242,7 +282,7 @@ fn now_ms() -> f64 {
 }
 
 impl AppCoordinator {
-    fn rule_dirs(&self) -> Option<(PathBuf, PathBuf)> {
+    pub(crate) fn rule_dirs(&self) -> Option<(PathBuf, PathBuf)> {
         let data = self.config.data_dir.clone()?;
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let config =
@@ -299,9 +339,34 @@ impl AppCoordinator {
             return;
         };
         let slot = slot_for(&config, &data);
+        let weak = self.weak();
+        let notice: Box<dyn FnOnce() + Send> = Box::new(move || {
+            if let Some(c) = weak.upgrade() {
+                c.post(|c| c.check_approval_notices(true));
+            }
+        });
         if slot.loaded.lock().is_none() {
-            refresh_in_background(slot, config, data);
+            refresh_in_background_then(slot, config, data, Some(notice));
+        } else {
+            notice();
         }
+    }
+
+    pub(crate) fn with_rule_notices<R>(
+        &self,
+        run: impl FnOnce(&[HookSpec], &Approvals, &mut crate::approval_notices::Notices) -> R,
+    ) -> Option<R> {
+        let (config, data) = self.rule_dirs()?;
+        let (hooks, approvals) =
+            self.with_rules(|loaded| (loaded.hooks.clone(), loaded.approvals.clone()))?;
+        let slot = slot_for(&config, &data);
+        let mut notices = slot.notices.lock();
+        Some(run(&hooks, &approvals, &mut notices))
+    }
+
+    pub(crate) fn rule_notices_waiting(&self) -> bool {
+        self.rule_dirs()
+            .is_some_and(|(config, data)| slot_for(&config, &data).notices.lock().waiting_release())
     }
 
     fn offered_rules(&self, loaded: &Loaded) -> Vec<ApprovalRule> {

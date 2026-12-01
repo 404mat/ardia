@@ -88,16 +88,33 @@ internal object LookPaint {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ThemeMeshKey, Bitmap>?): Boolean = size > 4
     }
 
+    @Volatile
+    var cacheGeneration = 0L
+        private set
+
     fun forgetCaches() {
-        synchronized(meshes) { meshes.clear() }
+        synchronized(meshes) {
+            meshes.clear()
+            cacheGeneration += 1
+        }
         synchronized(themeMeshes) { themeMeshes.clear() }
         grains.clear()
         grainsOver.clear()
         ThemeTextures.forgetCaches()
     }
 
-    fun mesh(look: ProfileLook, dark: Boolean): Bitmap = synchronized(meshes) {
-        meshes.getOrPut(look to dark) { Bitmap.createBitmap(DeckMesh.pixels(look, dark), DeckMesh.WIDTH, DeckMesh.HEIGHT, Bitmap.Config.ARGB_8888) }
+    fun mesh(look: ProfileLook, dark: Boolean): Bitmap {
+        synchronized(meshes) { meshes[look to dark] }?.let { return it }
+        val made = Bitmap.createBitmap(DeckMesh.pixels(look, dark), DeckMesh.WIDTH, DeckMesh.HEIGHT, Bitmap.Config.ARGB_8888)
+        return synchronized(meshes) { meshes.getOrPut(look to dark) { made } }
+    }
+
+    fun hasMesh(look: ProfileLook, dark: Boolean): Boolean = synchronized(meshes) { meshes.containsKey(look to dark) }
+
+    fun warmMesh(look: ProfileLook, dark: Boolean, generation: Long) {
+        if (synchronized(meshes) { generation != cacheGeneration || meshes.containsKey(look to dark) }) return
+        val made = Bitmap.createBitmap(DeckMesh.pixels(look, dark), DeckMesh.WIDTH, DeckMesh.HEIGHT, Bitmap.Config.ARGB_8888)
+        synchronized(meshes) { if (generation == cacheGeneration) meshes.getOrPut(look to dark) { made } }
     }
 
     fun themeMesh(art: ThemeArt, width: Int, height: Int): Bitmap = synchronized(themeMeshes) {
@@ -269,6 +286,8 @@ internal object LookActivity {
     var tickNanos = 0L
     @Volatile
     var deckParks = 0L
+    @Volatile
+    var parkedDraws = 0L
     @Volatile
     var sceneWorkerNanos = 0L
     @Volatile
@@ -632,6 +651,20 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
     private fun park() {
         markParked()
         stopMotion()
+    }
+
+    private val meshesWarming = HashSet<Pair<ProfileLook, Boolean>>()
+
+    private fun warmMeshOffMain(look: ProfileLook, dark: Boolean) {
+        val key = look to dark
+        if (key in meshesWarming || themeLook != null || lookIsOff || LookPaint.hasMesh(look, dark)) return
+        meshesWarming += key
+        val generation = LookPaint.cacheGeneration
+        val work = SceneWork.current
+        work.render(NamedRunnable("deck mesh warm-up") {
+            runCatching { LookPaint.warmMesh(look, dark, generation) }
+            work.toMain(NamedRunnable("deck mesh warmed") { meshesWarming -= key })
+        })
     }
 
     private fun parkAfterDraw() {
@@ -1121,6 +1154,12 @@ class DeckBackdropView(context: Context, appContext: AppContext) : LookView(cont
                 android.util.Log.i("PAGELAB", "PAGELAB look deck draws $drawn (asked $asked${if (lookOrNull?.isAlwaysDark == true) ", this look is always dark" else ""})")
             }
         }
+        if (isAttachedToWindow && !onScreen()) {
+            parkAfterDraw()
+            warmMeshOffMain(look, dark)
+            LookActivity.parkedDraws += 1
+            return
+        }
         if (frames == 0L) {
             firstFrameAt = SystemClock.uptimeMillis()
             if (PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB look deck first frame ${width}x$height ${if (dark) "dark" else "light"} ${if (still) "still" else "moving"}")
@@ -1511,8 +1550,13 @@ internal object FrostSources {
 
 internal object FrostHold {
     const val REASON = "held solid for a hand-over until its cover hides"
+    const val COVER_WAIT_MS = 500L
 
     fun held(fill: Int?, coverShown: Boolean?): Int? = if (fill == null || coverShown == false) null else fill
+
+    fun coverHolds(shown: Boolean, seen: Boolean, waitedMs: Long): Boolean = shown || (!seen && waitedMs < COVER_WAIT_MS)
+
+    fun coverWaitLeft(waitedMs: Long): Long = (COVER_WAIT_MS - waitedMs).coerceIn(0L, COVER_WAIT_MS)
 
     fun coverShown(cover: View?): Boolean = cover != null && cover.isAttachedToWindow && cover.visibility == View.VISIBLE
 }
@@ -1532,11 +1576,25 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
             if (field == value) return
             field = value
             heldCover = null
+            coverSeen = false
+            coverNamedAt = now()
+            scheduleCoverWait()
             heldChanged()
         }
 
     private var heldCover: java.lang.ref.WeakReference<View>? = null
     private var heldDrawn: Int? = null
+    private var coverSeen = false
+    private var coverNamedAt = 0L
+    private val coverWaitOver = Runnable { if (recheckHold()) invalidate() }
+
+    private fun scheduleCoverWait() {
+        removeCallbacks(coverWaitOver)
+        if (heldUntil == null || coverSeen || !isAttachedToWindow) return
+        postDelayed(coverWaitOver, FrostHold.coverWaitLeft(now() - coverNamedAt))
+    }
+
+    internal var now: () -> Long = android.os.SystemClock::uptimeMillis
 
     internal var findCover: (String) -> View? = { id -> com.facebook.react.uimanager.util.ReactFindViewUtil.findView(rootView, id) }
 
@@ -1544,7 +1602,12 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
         val until = heldUntil ?: return FrostHold.held(heldFill, null)
         if (heldFill == null) return null
         val cover = heldCover?.get()?.takeIf { it.isAttachedToWindow } ?: findCover(until)?.also { heldCover = java.lang.ref.WeakReference(it) }
-        return FrostHold.held(heldFill, FrostHold.coverShown(cover))
+        val shown = FrostHold.coverShown(cover)
+        if (cover != null && cover.isAttachedToWindow && !coverSeen) {
+            coverSeen = true
+            removeCallbacks(coverWaitOver)
+        }
+        return FrostHold.held(heldFill, FrostHold.coverHolds(shown, coverSeen, now() - coverNamedAt))
     }
 
     internal fun recheckHold(): Boolean {
@@ -1695,9 +1758,12 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
     internal val stripConsumers: Int get() = strips.values.sumOf { it.consumers.size }
 
     private var stripsBehind = false
+    private val seen = Rect()
+
+    private fun onScreen(): Boolean = isAttachedToWindow && isShown && width > 0 && height > 0 && getGlobalVisibleRect(seen)
 
     private val beforeDraw = ViewTreeObserver.OnPreDrawListener {
-        if (stripsBehind) refreshStrips()
+        if (stripsBehind && onScreen()) refreshStrips()
         if (heldFill != null || heldDrawn != null) recheckHold()
         true
     }
@@ -1781,11 +1847,13 @@ class FrostSourceView(context: Context, appContext: AppContext) : ExpoView(conte
         sourceId?.let { FrostSources.register(it, this) }
         viewTreeObserver.addOnGlobalLayoutListener(laidOut)
         viewTreeObserver.addOnPreDrawListener(beforeDraw)
+        scheduleCoverWait()
     }
 
     override fun onDetachedFromWindow() {
         viewTreeObserver.removeOnGlobalLayoutListener(laidOut)
         viewTreeObserver.removeOnPreDrawListener(beforeDraw)
+        removeCallbacks(coverWaitOver)
         sourceId?.let { FrostSources.unregister(it, this) }
         stopRecording()
         super.onDetachedFromWindow()
