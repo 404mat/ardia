@@ -4,10 +4,10 @@ import { useMedia } from "../media/media";
 import { consentToken, counted, queueLog, type ConsentToken } from "../telemetry/client";
 import { switchingPress } from "./tabReveal";
 
-const BOUNCE_WINDOW_MS = 2000;
+export const BOUNCE_WINDOW_MS = 2000;
 const TRIGGERS = ["activate", "insert", "remove", "attach", "observer", "closed", "unknown"] as const satisfies readonly (StripTrigger | "unknown")[];
 
-type Switch = { from: string; to: string; at: number; nativePress: boolean; consent: ConsentToken | null };
+type Switch = { from: string; to: string; at: number; nativePress: boolean; consent: ConsentToken | null; acked: boolean; judged: boolean };
 
 export type StripNote = {
   trigger: StripTrigger | "unknown";
@@ -27,7 +27,7 @@ const UNKNOWN_NOTE: StripNote = {
 
 const lastSwitch = new Map<string, Switch>();
 const byTrigger = () => Object.fromEntries(TRIGGERS.map((t) => [t, 0])) as Record<(typeof TRIGGERS)[number], number>;
-const empty = () => ({ back: 0, backWithPictureInPicture: 0, backAfterNativePress: 0, backDeferred: 0, backActiveFallback: 0, backBy: byTrigger(), elsewhere: 0 });
+const empty = () => ({ back: 0, backHeld: 0, backWithPictureInPicture: 0, backAfterNativePress: 0, backDeferred: 0, backActiveFallback: 0, backBy: byTrigger(), elsewhere: 0 });
 let counts = empty();
 
 const selectedIn = (s: BrowserState, windowId: string): string | undefined => {
@@ -49,7 +49,8 @@ function changedSelections(prev: BrowserState, s: BrowserState): [string, string
 export const switchedWindows = (prev: BrowserState, s: BrowserState) => changedSelections(prev, s).map(([windowId]) => windowId);
 
 export function recordSelectionByApp(prev: BrowserState, s: BrowserState, consent: ConsentToken | null, now = Date.now()) {
-  for (const [windowId, from, to] of changedSelections(prev, s)) lastSwitch.set(windowId, { from, to, at: now, nativePress: switchingPress() > 0, consent });
+  for (const [windowId, from, to] of changedSelections(prev, s))
+    lastSwitch.set(windowId, { from, to, at: now, nativePress: switchingPress() > 0, consent, acked: false, judged: false });
 }
 
 export const recordAppSelection = (prev: BrowserState, s: BrowserState) => recordSelectionByApp(prev, s, consentToken());
@@ -57,26 +58,52 @@ export const recordAppSelection = (prev: BrowserState, s: BrowserState) => recor
 export function judgeStripSelection(prev: BrowserState, s: BrowserState, now = Date.now(), notes: ReadonlyMap<string, StripNote> = new Map()) {
   for (const [windowId, from, to] of changedSelections(prev, s)) {
     const last = lastSwitch.get(windowId);
-    lastSwitch.delete(windowId);
-    if (!last || from !== last.to || now - last.at > BOUNCE_WINDOW_MS) continue;
-    const back = to === last.from;
-    const pictureInPicture = back && !!useMedia.getState().pipOpen[to];
-    const tile = s.tabs[to]?.pin?.as === "tile";
-    const note = notes.get(windowId) ?? UNKNOWN_NOTE;
-    const { consent } = last;
-    counted(consent, () => {
-      if (!back) return void counts.elsewhere++;
-      counts.back++;
-      counts.backBy[note.trigger]++;
-      if (pictureInPicture) counts.backWithPictureInPicture++;
-      if (last.nativePress) counts.backAfterNativePress++;
-      if (note.deferred) counts.backDeferred++;
-      if (note.activeFallback) counts.backActiveFallback++;
-    });
-    queueLog("warn", back ? "Chromium's tab strip selected the tab the user had just left" : "Chromium's tab strip selected another tab right after a switch", {
-      ms: now - last.at, nativePress: last.nativePress, pictureInPicture, tile, ...note,
-    }, consent);
+    if (!last || last.judged) continue;
+    last.judged = true;
+    if (from !== last.to || now - last.at > BOUNCE_WINDOW_MS) continue;
+    noteBounce(s, last, to, now, notes.get(windowId) ?? UNKNOWN_NOTE, false);
   }
+}
+
+export function noteChoiceAcked(s: BrowserState, chosen: string) {
+  const tab = s.tabs[chosen];
+  const last = tab && lastSwitch.get(tab.windowId);
+  if (last && last.to === chosen) last.acked = true;
+}
+
+export function heldChoice(s: BrowserState, reported: string | undefined, now = Date.now()): string | null {
+  const tab = reported ? s.tabs[reported] : undefined;
+  const last = tab && lastSwitch.get(tab.windowId);
+  if (!tab || !last || !last.acked || last.nativePress || last.from !== reported || now - last.at > BOUNCE_WINDOW_MS) return null;
+  if (!s.tabs[last.to] || selectedIn(s, tab.windowId) !== last.to || useMedia.getState().pipOpen[last.from]) return null;
+  return last.to;
+}
+
+export function judgeHeldSelection(s: BrowserState, chosen: string, left: string, now = Date.now(), note: StripNote = UNKNOWN_NOTE) {
+  const last = lastSwitch.get(s.tabs[chosen]?.windowId ?? "");
+  if (!last || last.judged || last.to !== chosen || last.from !== left || now - last.at > BOUNCE_WINDOW_MS) return;
+  last.judged = true;
+  noteBounce(s, last, left, now, note, true);
+}
+
+function noteBounce(s: BrowserState, last: Switch, to: string, now: number, note: StripNote, held: boolean) {
+  const back = to === last.from;
+  const pictureInPicture = back && !!useMedia.getState().pipOpen[to];
+  const tile = s.tabs[to]?.pin?.as === "tile";
+  const { consent } = last;
+  counted(consent, () => {
+    if (!back) return void counts.elsewhere++;
+    counts.back++;
+    if (held) counts.backHeld++;
+    counts.backBy[note.trigger]++;
+    if (pictureInPicture) counts.backWithPictureInPicture++;
+    if (last.nativePress) counts.backAfterNativePress++;
+    if (note.deferred) counts.backDeferred++;
+    if (note.activeFallback) counts.backActiveFallback++;
+  });
+  queueLog("warn", back ? "Chromium's tab strip selected the tab the user had just left" : "Chromium's tab strip selected another tab right after a switch", {
+    ms: now - last.at, nativePress: last.nativePress, pictureInPicture, tile, held, ...note,
+  }, consent);
 }
 
 export function takeStripBounceCounts() {
@@ -84,6 +111,7 @@ export function takeStripBounceCounts() {
   counts = empty();
   return {
     strip_bounces_back: taken.back,
+    strip_bounces_back_held: taken.backHeld,
     strip_bounces_back_pip: taken.backWithPictureInPicture,
     strip_bounces_back_native_press: taken.backAfterNativePress,
     strip_bounces_back_deferred: taken.backDeferred,

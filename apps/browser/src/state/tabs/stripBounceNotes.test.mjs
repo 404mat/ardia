@@ -60,10 +60,15 @@ const client = await import("../telemetry/client.ts");
 const { useBrowser } = await import("../browser/store.ts");
 const { startChromeTabs } = await import("./chromeTabs.ts");
 const { takeStripBounceCounts } = await import("./stripBounce.ts");
+const { useMedia } = await import("../media/media.ts");
 
 const S = () => useBrowser.getState();
 const tick = () => new Promise((r) => setImmediate(r));
 const shownIn = (w) => S().windows[w].activeTabIds[S().windows[w].profileId];
+
+const realNow = Date.now;
+let skew = 0;
+Date.now = () => realNow() + skew;
 
 client.loadChoice();
 client.setSharing(true, "onboarding");
@@ -107,7 +112,18 @@ await settle();
 takeStripBounceCounts();
 after(() => client.setSharing(false, "settings"));
 
+async function showing(key) {
+  if (shownIn(w) !== key) {
+    S().activate(key);
+    await settle();
+  }
+  takeStripBounceCounts();
+}
+
+const browserOf = (key) => chrome.tabs.find((t) => t.key === key).browser;
+
 test("a late deferred activation that names the tab just left is logged with its trigger, the deferral and where it came from", async () => {
+  await showing(a);
   assert.equal(shownIn(w), a);
   await switchAndAck(b);
   assert.equal(shownIn(w), b);
@@ -130,6 +146,7 @@ test("a late deferred activation that names the tab just left is logged with its
 });
 
 test("a deferral asked for by the switch Chromium just answered reads as lastAck, and a first-tab stand-in as activeFallback", async () => {
+  await showing(a);
   const ack = await switchAndAck(b);
   chrome.select(a);
   chrome.emit(null, { trigger: "attach", activeFallback: true, deferredCmd: ack });
@@ -145,6 +162,7 @@ test("a deferral asked for by the switch Chromium just answered reads as lastAck
 });
 
 test("a report from an older native build without a trigger still counts, as unknown", async () => {
+  await showing(a);
   await switchAndAck(b);
   chrome.select(a);
   chrome.emit(null);
@@ -188,3 +206,118 @@ async function postponedSwitchAcrossOptIn(optInBeforeDelivery) {
 test("an answer Chromium gave while sharing was off never reaches a warning sent after sharing is turned on", () => postponedSwitchAcrossOptIn(false));
 
 test("an answer Chromium sent while sharing was off but that arrived after sharing was turned on is not used either", () => postponedSwitchAcrossOptIn(true));
+
+test("a late report that names the tab just left does not undo the switch: the sidebar stays on the new tab and Chromium is asked for it again", async () => {
+  await showing(a);
+  await switchAndAck(b);
+  assert.equal(shownIn(w), b);
+  chrome.select(a);
+  chrome.emit(null, { trigger: "insert" });
+  chrome.deliver();
+  await tick();
+  assert.equal(shownIn(w), b, "the sidebar keeps the tab the person clicked");
+  assert.deepEqual(
+    chrome.commands.map((c) => [c.command.op, c.command.key]),
+    [["activate", b]],
+    "Chromium is asked for the tab the person clicked again",
+  );
+  await settle();
+  assert.equal(chrome.active, browserOf(b), "Chromium ends on the tab the person clicked");
+  assert.equal(shownIn(w), b);
+  const counts = takeStripBounceCounts();
+  assert.equal(counts.strip_bounces_back, 1, "the stale report is still counted");
+  assert.equal(counts.strip_bounces_back_held, 1, "and counted as held");
+  assert.equal(counts.strip_bounces_back_insert, 1);
+  const log = JSON.stringify((await bounceLogs()).at(-1));
+  assert.match(log, /"held"[^}]*true/);
+  assert.match(log, /"trigger"[^}]*"insert"/);
+});
+
+test("the hold needs no telemetry consent: with sharing off the sidebar still stays on the new tab", async () => {
+  await showing(a);
+  await client.setSharing(false, "settings");
+  try {
+    await switchAndAck(b);
+    chrome.select(a);
+    chrome.emit(null, { trigger: "observer" });
+    chrome.deliver();
+    await tick();
+    assert.equal(shownIn(w), b);
+    await settle();
+    assert.equal(chrome.active, browserOf(b));
+  } finally {
+    await client.setSharing(true, "settings");
+  }
+  assert.equal(takeStripBounceCounts().strip_bounces_back_held, 0, "nothing is counted without consent");
+});
+
+test("a report that names the tab just left, two seconds after the switch, is Chromium's own choice and is followed", async () => {
+  await showing(a);
+  await switchAndAck(b);
+  skew += 2500;
+  chrome.select(a);
+  chrome.emit(null, { trigger: "observer" });
+  chrome.deliver();
+  await tick();
+  assert.equal(shownIn(w), a);
+  const counts = takeStripBounceCounts();
+  assert.equal(counts.strip_bounces_back, 0, "past the judged window it is no bounce");
+  assert.equal(counts.strip_bounces_back_held, 0);
+  await settle();
+});
+
+test("asking Chromium again does not start a new hold: the window runs from the person's click", async () => {
+  await showing(a);
+  await switchAndAck(b);
+  skew += 1500;
+  chrome.select(a);
+  chrome.emit(null, { trigger: "insert" });
+  chrome.deliver();
+  await tick();
+  assert.equal(shownIn(w), b);
+  await settle();
+  assert.equal(chrome.active, browserOf(b));
+  skew += 1000;
+  chrome.select(a);
+  chrome.emit(null, { trigger: "insert" });
+  chrome.deliver();
+  await tick();
+  assert.equal(shownIn(w), a, "2.5 s after the click Chromium's report is followed, however often it was asked");
+  await settle();
+});
+
+test("a tab Chromium shows that the person neither left nor chose is followed", async () => {
+  await showing(a);
+  const c = S().newTab(w, { url: "c.com", background: true });
+  chrome.tabs = S().windows[w].tabIds.map((key, i) => ({ key, browser: i + 1 }));
+  chrome.emit(-1, { trigger: "insert" });
+  chrome.deliver();
+  await settle();
+  await switchAndAck(b);
+  chrome.select(c);
+  chrome.emit(null, { trigger: "activate" });
+  chrome.deliver();
+  await tick();
+  assert.equal(shownIn(w), c, "an extension's pick of another tab reaches the sidebar");
+  assert.equal(takeStripBounceCounts().strip_bounces_elsewhere, 1);
+  await settle();
+});
+
+test("the tab Back to Tab returns to is followed, not held", async () => {
+  await showing(a);
+  useMedia.setState({ pipOpen: { [a]: "video" } });
+  try {
+    await switchAndAck(b);
+    chrome.select(a);
+    chrome.emit(null, { trigger: "activate" });
+    chrome.deliver();
+    await tick();
+    assert.equal(shownIn(w), a, "the picture-in-picture source tab is shown again");
+    const counts = takeStripBounceCounts();
+    assert.equal(counts.strip_bounces_back_pip, 1);
+    assert.equal(counts.strip_bounces_back_held, 0);
+    await settle();
+  } finally {
+    useMedia.setState({ pipOpen: {} });
+  }
+});

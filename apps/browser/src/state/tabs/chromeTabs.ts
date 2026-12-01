@@ -13,7 +13,7 @@ import { consentToken, stillValid, type ConsentToken } from "../telemetry/client
 import { noteTabStripCommandRefused } from "../telemetry/tabStripCounts";
 import { changedIds } from "../browser/changes";
 import { chromeChanged, groupStep, stripActual, stripPlan, type GroupBindings } from "./liveTabs";
-import { recordAppSelection, judgeStripSelection, switchedWindows, type StripNote } from "./stripBounce";
+import { recordAppSelection, judgeStripSelection, judgeHeldSelection, heldChoice, noteChoiceAcked, switchedWindows, type StripNote } from "./stripBounce";
 
 let started = false;
 const mirror = new Map<number, StripState>();
@@ -22,7 +22,7 @@ let early: TabStripTransaction[] = [];
 const seen = new Set<string>();
 const KINDS = ["arrange", "activate", "group"] as const;
 type Kind = (typeof KINDS)[number];
-const inflight = new Map<number, { kind: Kind; cmd: number; keys?: string[]; makes?: string; successor?: boolean; moves?: boolean }>();
+const inflight = new Map<number, { kind: Kind; cmd: number; keys?: string[]; chose?: string; makes?: string; successor?: boolean; moves?: boolean }>();
 const groups: GroupBindings = new Map();
 const tried = new Map<string, { sig: string; since: number }>();
 const changedAt = new Map<number, number>();
@@ -98,15 +98,17 @@ function placed(s: BrowserState, prev: BrowserState) {
 function receive(tx: TabStripTransaction) {
   if (tx.rev <= lastRev) return;
   lastRev = tx.rev;
+  const start = useBrowser.getState();
   for (const [strip, f] of inflight) {
     if (f.cmd !== tx.cmd) continue;
     inflight.delete(strip);
     const made = f.makes && tx.strips.find((x) => x.strip === strip)?.tabs.find((t) => t.key === f.keys?.[0])?.group;
     if (made && f.makes) groups.set(made, f.makes);
+    if (f.chose && !f.successor) noteChoiceAcked(start, f.chose);
   }
-  const start = useBrowser.getState();
   const now = Date.now();
   const notes = new Map<string, StripNote>();
+  const held: [chosen: string, left: string, note: StripNote][] = [];
   let s = start;
   for (const strip of tx.strips) {
     const before = mirror.get(strip.strip);
@@ -124,6 +126,10 @@ function receive(tx: TabStripTransaction) {
       const made = strip.tabs.find((t) => t.active && !t.key && !before?.tabs.some((b) => b.browser === t.browser));
       if (made) madeInFront.set(strip.strip, { browser: made.browser, over: stripPlan(s, strip)?.active ?? null });
       const unchanged = s;
+      const guarded = waiting?.kind === "activate" && !waiting.successor;
+      const left = strip.tabs.find((t) => t.active)?.key;
+      const chosen = guarded || !left ? null : heldChoice(s, left, now);
+      if (chosen && left) held.push([chosen, left, noteFor(tx, strip.strip, waiting, siblings.length > 0, now)]);
       s = chromeChanged(s, before, strip, {
         seen,
         siblings,
@@ -132,7 +138,7 @@ function receive(tx: TabStripTransaction) {
           arranged: new Set(waiting?.kind === "arrange" ? waiting.keys : []),
           regrouped: new Set(waiting?.kind === "group" && waiting.moves ? waiting.keys : []),
           grouped: new Set(waiting?.kind === "group" ? waiting.keys : []),
-          active: waiting?.kind === "activate" && !waiting.successor,
+          active: guarded || !!chosen,
         },
       });
       if (s !== unchanged) for (const windowId of switchedWindows(unchanged, s)) notes.set(windowId, noteFor(tx, strip.strip, waiting, siblings.length > 0, now));
@@ -149,6 +155,7 @@ function receive(tx: TabStripTransaction) {
       applyingStrip = false;
     }
   }
+  for (const [chosen, left, note] of held) judgeHeldSelection(s, chosen, left, now, note);
   scheduleProject();
 }
 
@@ -205,5 +212,12 @@ function sentAlready(strip: number, kind: Kind, sig: string) {
 function send(strip: number, kind: Kind, sig: string, command: TabStripCommand, makes?: string, successor?: boolean, moves?: boolean) {
   if (sentAlready(strip, kind, sig)) return;
   tried.set(`${strip}:${kind}`, { sig, since: changedAt.get(strip) ?? 0 });
-  inflight.set(strip, { kind, cmd: sendTabStripCommand(command, stripCommandRefused(strip, consentToken())), ...(command.op !== "activate" ? { keys: command.keys } : {}), makes, successor, moves });
+  inflight.set(strip, {
+    kind,
+    cmd: sendTabStripCommand(command, stripCommandRefused(strip, consentToken())),
+    ...(command.op !== "activate" ? { keys: command.keys } : { chose: command.key }),
+    makes,
+    successor,
+    moves,
+  });
 }

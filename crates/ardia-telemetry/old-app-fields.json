@@ -1425,6 +1425,7 @@
    "strip_bounces_back_attach",
    "strip_bounces_back_closed",
    "strip_bounces_back_deferred",
+   "strip_bounces_back_held",
    "strip_bounces_back_insert",
    "strip_bounces_back_native_press",
    "strip_bounces_back_observer",
