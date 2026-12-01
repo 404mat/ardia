@@ -79,8 +79,9 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   `apps/browser/build-ardiacore/staged`, then cloned into each build's own derived data, `ARDIACORE_STAGE_DIR`), links it
   and embeds it (`embed.sh`), so every agent's next build picks up a new framework.
 - One agent at a time edits or builds a tree: hold its chromium lock for the whole edit → build cycle
-  (`scripts/agent/locked chromium --take <you>`, then each command as `scripts/agent/locked chromium --as <you> --
-  …`, and `--release <you>` at the end; an unreleased take expires after 60 min, so renew it by running commands
+  (`AC_LOCK_ROOT=$T/lock scripts/agent/locked chromium --take <you>`, then each command as
+  `AC_LOCK_ROOT=$T/lock scripts/agent/locked chromium --as <you> -- …`, and `--release <you>` with the same
+  `AC_LOCK_ROOT` at the end: every agent on a tree uses that tree's lock root, on every command; an unreleased take expires after 60 min, so renew it by running commands
   with `--as`). Builds are incremental only: `scripts/agent/engine-build [--as <you>] [target…]` (default
   `chrome_framework`; `--help`) runs both `apply.sh` and their checks, then autoninja, under the chromium lock; run it
   with `run_in_background`. By hand, after both `apply.sh`:
