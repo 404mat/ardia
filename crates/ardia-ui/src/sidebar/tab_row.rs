@@ -380,7 +380,12 @@ fn icon_face(c: &Chrome, tab: &Tab, active: bool, favicon: &Favicon) -> AnyEleme
         .when(marks.icon_dimmed(), |this| {
             this.opacity(row_look::SLEEPING_ICON_OPACITY)
         })
-        .child(render_favicon(favicon, size, c.p))
+        .child(crate::media::tab_badges::with_badges(
+            c,
+            tab,
+            size,
+            render_favicon(favicon, size, c.p),
+        ))
         .children(
             row_look::marked_engine(c, tab, size)
                 .map(|engine| row_look::engine_mark(c, engine, size)),

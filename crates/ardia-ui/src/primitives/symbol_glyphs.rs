@@ -274,13 +274,13 @@ type PngMaskCache = HashMap<usize, Option<Arc<SymbolMask>>>;
 type PngImageCache = HashMap<(usize, u32), Arc<RenderImage>>;
 
 fn png_masks() -> &'static Mutex<PngMaskCache> {
-    static CACHE: OnceLock<Mutex<PngMaskCache>> = OnceLock::new();
-    CACHE.get_or_init(Default::default)
+    static PNG_MASKS: OnceLock<Mutex<PngMaskCache>> = OnceLock::new();
+    PNG_MASKS.get_or_init(Default::default)
 }
 
 fn png_images() -> &'static Mutex<PngImageCache> {
-    static CACHE: OnceLock<Mutex<PngImageCache>> = OnceLock::new();
-    CACHE.get_or_init(Default::default)
+    static PNG_IMAGES: OnceLock<Mutex<PngImageCache>> = OnceLock::new();
+    PNG_IMAGES.get_or_init(Default::default)
 }
 
 fn png_mask(png: &'static [u8]) -> Option<Arc<SymbolMask>> {

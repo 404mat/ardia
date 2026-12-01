@@ -558,6 +558,36 @@ mod tests {
         include_bytes!("../resources/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
     const LILEX_REGULAR: &[u8] = include_bytes!("../resources/fonts/lilex/Lilex-Regular.ttf");
 
+    #[cfg(unix)]
+    #[test]
+    fn an_svg_never_reads_a_file_its_image_names() {
+        let dir = std::env::temp_dir().join(format!("gpui-svg-href-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pipe = dir.join("pipe.png");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><image width="4" height="4" href="{}"/></svg>"#,
+            pipe.display()
+        );
+        let (sent, parsed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let renderer = SvgRenderer::new(Arc::new(()));
+            let _ = sent.send(renderer.parse_svg(svg.as_bytes()).is_ok());
+        });
+        let answered = parsed.recv_timeout(std::time::Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            answered,
+            Ok(true),
+            "the parse waited on the file its image names"
+        );
+    }
+
     #[test]
     fn an_svg_never_decodes_an_image_it_embeds_or_links() {
         fn has_image(group: &usvg::Group) -> bool {

@@ -702,37 +702,40 @@ fn tab_chip_tucked(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> An
                 FAVICON,
                 render_favicon(&c.favicon(tab), FAVICON, c.p),
             ))
-            .when(compact && sound, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .right(px(-AUDIO_BADGE / 2.0 + 2.0))
-                        .bottom(px(-AUDIO_BADGE / 2.0 + 2.0))
-                        .size(px(AUDIO_BADGE))
-                        .rounded_full()
-                        .bg(hsla(c.look.theme.window_tint[0]))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            crate::primitives::icons::symbol_icon(
-                                if mute.is_some() {
-                                    "speaker.slash.fill"
-                                } else {
-                                    "speaker.wave.2.fill"
-                                },
-                                if mute.is_some() {
-                                    Icon::SpeakerSlash
-                                } else {
-                                    Icon::Speaker
-                                },
-                                7.,
-                                p.text_tab,
-                            )
-                            .fit_within(AUDIO_BADGE - 2.0, AUDIO_BADGE - 2.0),
-                        ),
-                )
-            }),
+            .when(
+                compact && sound && c.host.tab_capture(&tab.id).is_none(),
+                |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .right(px(-AUDIO_BADGE / 2.0 + 2.0))
+                            .bottom(px(-AUDIO_BADGE / 2.0 + 2.0))
+                            .size(px(AUDIO_BADGE))
+                            .rounded_full()
+                            .bg(hsla(c.look.theme.window_tint[0]))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                crate::primitives::icons::symbol_icon(
+                                    if mute.is_some() {
+                                        "speaker.slash.fill"
+                                    } else {
+                                        "speaker.wave.2.fill"
+                                    },
+                                    if mute.is_some() {
+                                        Icon::SpeakerSlash
+                                    } else {
+                                        Icon::Speaker
+                                    },
+                                    7.,
+                                    p.text_tab,
+                                )
+                                .fit_within(AUDIO_BADGE - 2.0, AUDIO_BADGE - 2.0),
+                            ),
+                    )
+                },
+            ),
     )
     .when(!compact && sound, |this| {
         let muted = mute.is_some();
