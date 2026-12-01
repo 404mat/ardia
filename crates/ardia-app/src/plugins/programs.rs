@@ -532,6 +532,7 @@ pub fn link_problem(
     link_problem_adopting(program, plugin, places, bin, None)
 }
 
+#[cfg(unix)]
 fn link_problem_adopting(
     program: &Program,
     plugin: &str,
@@ -1085,6 +1086,7 @@ pub fn install(
     )
 }
 
+#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 pub fn install_adopting(
     plugin: &str,
@@ -1427,6 +1429,39 @@ pub fn install(
         plugin, folder, folder_id, approved, version, programs, places,
     );
     Err("putting plugin programs on PATH needs Ardia on macOS or Linux for now".to_owned())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn pinned_copy_of(
+    folder: &Path,
+    folder_id: &str,
+) -> Result<Option<std::sync::Arc<Pinned>>, String> {
+    let _ = (folder, folder_id);
+    Err("plugin programs need Ardia on macOS or Linux for now".to_owned())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn still_pinned(version_folder: &Path, pinned: &Pinned) -> bool {
+    let _ = (version_folder, pinned);
+    false
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::too_many_arguments)]
+pub fn install_adopting(
+    plugin: &str,
+    folder: &Path,
+    folder_id: &str,
+    approved: &str,
+    version: Option<&str>,
+    programs: &[Program],
+    places: &Places,
+    adoption: Option<&LegacyInstall>,
+) -> Result<Linked, String> {
+    let _ = adoption;
+    install(
+        plugin, folder, folder_id, approved, version, programs, places,
+    )
 }
 
 #[cfg(not(unix))]

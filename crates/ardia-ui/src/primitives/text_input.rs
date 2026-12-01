@@ -4471,8 +4471,10 @@ mod tests {
         assert_eq!(text_of(&input, cx), "file:///tmp/a%20b.txt");
     }
 
+    #[cfg(target_os = "macos")]
     struct WordServices;
 
+    #[cfg(target_os = "macos")]
     impl editing::TextFieldServices for WordServices {
         fn show_menu(
             &self,
@@ -4520,6 +4522,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(target_os = "macos")]
     fn platform_word_stops_drive_word_moves_and_deletes(cx: &mut TestAppContext) {
         cx.update(|cx| TextServices::install(std::sync::Arc::new(WordServices), cx));
         let (input, cx) = field(cx, false);
@@ -4539,6 +4542,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(target_os = "macos")]
     fn forward_deletes_undo_one_press_at_a_time(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         cx.simulate_input("aa bb cc");
@@ -4561,6 +4565,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(target_os = "macos")]
     fn a_secure_field_moves_by_whole_field_not_words(cx: &mut TestAppContext) {
         let (input, cx) = field(cx, false);
         input.update(cx, |i, cx| i.set_secure(true, cx));

@@ -1,3 +1,7 @@
+#[cfg(unix)]
+pub mod after_update;
+#[cfg(not(unix))]
+#[path = "after_update_unsupported.rs"]
 pub mod after_update;
 #[cfg(unix)]
 pub mod beneath;
