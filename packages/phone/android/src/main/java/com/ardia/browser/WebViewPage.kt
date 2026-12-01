@@ -79,6 +79,8 @@ internal class WebViewPage(
     private var filterHandler: ScriptHandler? = null
     private var desktopViewportHandler: ScriptHandler? = null
     private var nightShadeHandler: ScriptHandler? = null
+    private val textZoomHosts = HashSet<String>()
+    private var appliedInitialScale = 0
     private var nightShadeSource: String? = null
     private var nightShadeUrl: String? = null
     private var desktopRewritesShown = 0
@@ -152,7 +154,7 @@ internal class WebViewPage(
         mutableView.value = web
         viewMoved()
         val zoom = engine.sitePreferences.pageZoom(mutableState.value.host, isPrivate) ?: 1.0
-        applyZoomLayout(web, zoom)
+        applyZoomLayout(web, zoom, mutableState.value.host)
         update { it.copy(isLive = true, pageZoom = zoom, isDesktopSite = desktopSite) }
         processRecovery.reloadStarted()
         val popup = popup
@@ -624,6 +626,7 @@ internal class WebViewPage(
         desktopViewportHandler = null
         nightShadeHandler = null
         nightShadeSource = null
+        appliedInitialScale = 0
         nightShadeUrl = null
         blobs.reset()
         installedStart = null
@@ -645,7 +648,8 @@ internal class WebViewPage(
 
     internal fun prepareNavigation(web: WebView, url: String) {
         filterPageUrl = url
-        applyZoomLayout(web, engine.sitePreferences.pageZoom(BrowserUrl.host(url), isPrivate) ?: 1.0)
+        val host = BrowserUrl.host(url)
+        applyZoomLayout(web, engine.sitePreferences.pageZoom(host, isPrivate) ?: 1.0, host)
         installNightShade(web, url)
         installFilterScripts(web, url)
     }
@@ -730,7 +734,7 @@ internal class WebViewPage(
         }
         scrollSource = ROOT_SCROLLER
         val zoom = engine.sitePreferences.pageZoom(host, isPrivate) ?: 1.0
-        applyZoomLayout(web, zoom)
+        applyZoomLayout(web, zoom, host)
         val keepsFailure = failedUrl != null && BrowserUrl.withoutFragment(failedUrl!!) == BrowserUrl.withoutFragment(url)
         if (!keepsFailure) failedUrl = null
         update {
@@ -756,6 +760,8 @@ internal class WebViewPage(
     internal fun pageFinished(web: WebView, url: String) {
         if (web !== webView) return
         processRecovery.loadFinished(SystemClock.elapsedRealtime())?.let { mutableEvents.tryEmit(PageEvent.ProcessEnded(it)) }
+        keepTextZoomIfWide(web, url)
+        engine.mainHandler.postDelayed({ keepTextZoomIfWide(web, url) }, WIDE_PAGE_RECHECK_MILLIS)
         engine.mainHandler.postDelayed({ zoomSpikeLog(web, "finished+1.5s") }, 1500)
         progressThrottle.reset()
         answeredSignIns.clear()
@@ -1181,15 +1187,29 @@ internal class WebViewPage(
         if (lost) web.scrollTo(web.scrollX, atDiscard)
     }
 
-    private fun applyZoomLayout(web: WebView, zoom: Double) {
-        val layout = PageZoomLayout.of(zoom, desktopSite, web.resources.displayMetrics.density)
-        web.settings.useWideViewPort = layout.usesWideViewPort
+    private fun applyZoomLayout(web: WebView, zoom: Double, host: String?) {
+        val layout = PageZoomLayout.of(zoom, desktopSite || (host != null && host in textZoomHosts), web.resources.displayMetrics.density)
+        val settings = web.settings
         web.setInitialScale(layout.initialScalePercent)
-        web.settings.textZoom = layout.textZoomPercent
+        if (layout.initialScalePercent != appliedInitialScale && settings.useWideViewPort == layout.usesWideViewPort) settings.useWideViewPort = !layout.usesWideViewPort
+        settings.useWideViewPort = layout.usesWideViewPort
+        settings.textZoom = layout.textZoomPercent
+        appliedInitialScale = layout.initialScalePercent
+    }
+
+    private fun keepTextZoomIfWide(web: WebView, url: String) {
+        if (web !== webView || web.settings.useWideViewPort || web.url != url || !web.canScrollHorizontally(1)) return
+        val host = BrowserUrl.host(url) ?: return
+        textZoomHosts += host
+        applyZoomLayout(web, engine.sitePreferences.pageZoom(host, isPrivate) ?: 1.0, host)
     }
 
     private fun applyZoom(zoom: Double) {
-        webView?.let { applyZoomLayout(it, zoom) }
+        webView?.let { web ->
+            val url = web.url
+            applyZoomLayout(web, zoom, mutableState.value.host)
+            if (url != null) engine.mainHandler.postDelayed({ keepTextZoomIfWide(web, url) }, WIDE_PAGE_RECHECK_MILLIS)
+        }
         viewMoved()
         if (mutableState.value.pageZoom != zoom) update { it.copy(pageZoom = zoom) }
     }
@@ -1216,6 +1236,7 @@ internal class WebViewPage(
 
     companion object {
         private const val ROOT_SCROLLER = "root"
+        private const val WIDE_PAGE_RECHECK_MILLIS = 1_000L
         private const val SAVED_STATE_LIMIT = 512 * 1024
         private const val LOG_TAG = "ArdiaPages"
         private const val DESKTOP_SITE_KEY = "ardia.desktopSite"

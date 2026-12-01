@@ -233,4 +233,14 @@ class PageMotionTest {
         assertEquals(3.0, PageZoom.clamp(9.0), 0.0)
         assertEquals(0.5, PageZoom.clamp(0.1), 0.0)
     }
+
+    @Test
+    fun aZoomedPageNarrowsWebViewsLayoutWhileTextZoomStaysForDesktopSiteAndOneHundredPercent() {
+        assertEquals(PageZoomLayout(usesWideViewPort = false, initialScalePercent = 394, textZoomPercent = 100), PageZoomLayout.of(1.5, desktopSite = false, density = 2.625f))
+        assertEquals(PageZoomLayout(usesWideViewPort = false, initialScalePercent = 131, textZoomPercent = 100), PageZoomLayout.of(0.5, desktopSite = false, density = 2.625f))
+        assertEquals(PageZoomLayout(usesWideViewPort = true, initialScalePercent = 0, textZoomPercent = 100), PageZoomLayout.of(1.0, desktopSite = false, density = 2.625f))
+        assertEquals(PageZoomLayout(usesWideViewPort = true, initialScalePercent = 0, textZoomPercent = 150), PageZoomLayout.of(1.5, desktopSite = true, density = 2.625f))
+        assertEquals(PageZoomLayout(usesWideViewPort = false, initialScalePercent = 788, textZoomPercent = 100), PageZoomLayout.of(9.0, desktopSite = false, density = 2.625f))
+        assertEquals(PageZoomLayout(usesWideViewPort = true, initialScalePercent = 0, textZoomPercent = 150), PageZoomLayout.of(1.5, desktopSite = false, density = Float.NaN))
+    }
 }
