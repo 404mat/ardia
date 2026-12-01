@@ -656,6 +656,9 @@ pub fn peek_opened_from<'a>(state: &'a BrowserState, source: &TabId) -> Option<&
 }
 
 pub fn peek_mark(c: &Chrome, source: &TabId, size: f32) -> Option<AnyElement> {
+    if c.host.tab_capture(source).is_some() {
+        return None;
+    }
     let peeked = peek_opened_from(c.state, source)?;
     let glyph = (size * PEEK_MARK_SCALE).round();
     let side = glyph + 2.0 * PEEK_MARK_PLATE;
