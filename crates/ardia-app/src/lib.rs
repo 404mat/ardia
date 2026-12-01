@@ -152,6 +152,7 @@ pub mod sync_status;
 pub mod system_contrast;
 pub mod system_permissions;
 pub mod system_probe;
+pub mod system_quit;
 pub mod system_setup;
 pub mod system_state;
 pub mod tab_lifecycle;
