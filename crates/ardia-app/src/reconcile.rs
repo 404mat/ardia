@@ -1217,8 +1217,9 @@ impl AppCoordinator {
                     .map(|listed| listed.profile_id.clone())?;
                 self.bridge.lock().profiles.engine_of(&listed_profile)
             });
-        {
+        let replaced = {
             let mut bridge = self.bridge.lock();
+            let prev = bridge.tabs.by_left(tab).copied();
             bridge.tabs.insert(tab.clone(), engine_tab);
             bridge.tab_homes.insert(tab.clone(), window.clone());
             match profile {
@@ -1227,6 +1228,10 @@ impl AppCoordinator {
             };
             bridge.applied.entry(tab.clone()).or_default();
             bridge.pending_tabs.remove(tab);
+            prev.is_some_and(|old| old != engine_tab)
+        };
+        if replaced {
+            self.end_upload_arms_for_unbound_tab(tab);
         }
         if let Some(engine) = self.engine() {
             let _ = engine.tab_command(
@@ -1280,6 +1285,9 @@ impl AppCoordinator {
                 };
                 drop((view, devtools));
             }
+        }
+        if engine_tab.is_some() {
+            self.end_upload_arms_for_unbound_tab(tab);
         }
         if engine_tab.is_some() && self.store().snapshot().tab(tab.as_str()).is_some() {
             self.dispatch_quietly(Action::UpdatePage {

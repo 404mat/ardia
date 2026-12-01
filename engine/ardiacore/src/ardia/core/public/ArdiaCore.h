@@ -281,6 +281,8 @@ ARDIACORE_EXPORT
 - (void)tabBecameUnresponsive:(ArdiaCoreTab*)tab;
 - (void)tabBecameResponsive:(ArdiaCoreTab*)tab;
 - (void)tab:(ArdiaCoreTab*)tab didChangeMediaAccess:(NSDictionary<NSString*, NSNumber*>*)access;
+- (nullable NSArray<NSString*>*)tab:(ArdiaCoreTab*)tab
+                  answerFileChooser:(NSDictionary<NSString*, id>*)chooser;
 @end
 
 ARDIACORE_EXPORT
@@ -315,6 +317,7 @@ ARDIACORE_EXPORT
 @property(nonatomic) BOOL muted;
 @property(readonly) int browserId;
 @property(readonly, nullable) NSString* committedOrigin;
+@property(readonly, nullable) NSString* documentOrigin;
 + (nullable NSString*)originForURL:(NSString*)url;
 @property(readonly) BOOL initialDocumentAccessed;
 @property(readonly) BOOL committedInitial;

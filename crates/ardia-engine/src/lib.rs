@@ -38,7 +38,9 @@ pub use events::{
 };
 pub use launch::{LaunchOptions, is_background, merge_feature_lists};
 pub use mock::MockBrowserEngine;
-pub use policy::{ArmedPanel, DefaultPolicy, FilePanelAsk, HostPolicy, NewBrowserWindow};
+pub use policy::{
+    ArmedPanel, DefaultPolicy, FileChooserAsk, FilePanelAsk, HostPolicy, NewBrowserWindow,
+};
 pub use reply::{Reply, Responder};
 pub use services::{DownloadCommand, SecretValue, ServiceName, Services};
 pub use types::*;

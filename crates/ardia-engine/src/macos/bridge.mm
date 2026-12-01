@@ -1684,6 +1684,31 @@ static void EmitTitle(ArdiaCoreTab *tab, NSString *event) {
   return [answer isKindOfClass:NSDictionary.class] ? answer : nil;
 }
 
+static uint64_t OwnerWindowIdent(ArdiaCoreTab *tab) {
+  ArdiaCoreProfile *profile = tab.profile;
+  if (!profile) return 0;
+  for (ArdiaCoreWindow *core in [Windows() liveObjects])
+    if ([[core tabsForProfile:profile] containsObject:tab]) return WindowIdent(core);
+  return 0;
+}
+
+- (NSArray<NSString *> *)tab:(ArdiaCoreTab *)tab answerFileChooser:(NSDictionary<NSString *, id> *)chooser {
+  if (![chooser isKindOfClass:NSDictionary.class]) return nil;
+  NSMutableDictionary *question = [chooser mutableCopy];
+  question[@"question"] = @"armedFileChooser";
+  question[@"tab"] = @(TabIdent(tab));
+  const uint64_t window = OwnerWindowIdent(tab);
+  if (window) question[@"window"] = @(window);
+  id answer = Answer(question);
+  if (![answer isKindOfClass:NSDictionary.class] || ![answer[@"handled"] isEqual:@YES]) return nil;
+  NSMutableArray<NSString *> *picks = [NSMutableArray array];
+  for (id path in [answer[@"paths"] isKindOfClass:NSArray.class] ? answer[@"paths"] : @[])
+    if ([path isKindOfClass:NSString.class] && [path length]) [picks addObject:path];
+  NSLog(@"[ardia-engine] file chooser answered for the ardia command: %@",
+        picks.count ? [NSString stringWithFormat:@"chose %lu", (unsigned long)picks.count] : @"cancelled");
+  return picks;
+}
+
 - (void)tab:(ArdiaCoreTab *)tab navigationBecameDownload:(NSString *)url {
   Emit(@{@"event" : @"becameDownload", @"tab" : @(TabIdent(tab)), @"url" : url ?: @""});
 }
@@ -2408,6 +2433,7 @@ NSDictionary *TabInfo(ArdiaCoreTab *tab) {
     @"faviconUrl" : tab.faviconURL ?: NSNull.null,
     @"themeColor" : tab.themeColor ?: NSNull.null,
     @"committedOrigin" : tab.committedOrigin ?: NSNull.null,
+    @"documentOrigin" : tab.documentOrigin ?: NSNull.null,
     @"committedHttpStatus" : @(tab.committedHTTPStatus),
     @"committedDocumentCount" : @(tab.committedDocumentCount),
     @"initialDocumentAccessed" : @(tab.initialDocumentAccessed),
@@ -3135,14 +3161,13 @@ bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response) {
   if (gOwnPanels > 0 || !parent || !Hosted()) return false;
   const uint64_t window = ParentIdent(parent);
   if (!window || !FromChromium()) return false;
-  const bool open = [panel isKindOfClass:NSOpenPanel.class];
-  NSOpenPanel *openPanel = open ? (NSOpenPanel *)panel : nil;
+  if ([panel isKindOfClass:NSOpenPanel.class]) return false;
   id answer = Answer(@{
     @"question" : @"armedFilePanel",
     @"window" : @(window),
-    @"save" : @(!open),
-    @"multiple" : @(openPanel.allowsMultipleSelection),
-    @"files" : @(!open || openPanel.canChooseFiles),
+    @"save" : @YES,
+    @"multiple" : @NO,
+    @"files" : @YES,
     @"message" : @(panel.message.length > 0),
     @"accessory" : @(panel.accessoryView != nil),
     @"name" : panel.nameFieldStringValue ?: @"",
@@ -3151,7 +3176,7 @@ bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response) {
   NSMutableArray<NSURL *> *picks = [NSMutableArray array];
   for (id path in [answer[@"paths"] isKindOfClass:NSArray.class] ? answer[@"paths"] : @[])
     if ([path isKindOfClass:NSString.class] && [path length]) [picks addObject:[NSURL fileURLWithPath:path isDirectory:NO]];
-  NSLog(@"[ardia-engine] %@ panel answered for the ardia command: %@", open ? @"open" : @"save",
+  NSLog(@"[ardia-engine] save panel answered for the ardia command: %@",
         picks.count ? [NSString stringWithFormat:@"chose %lu", (unsigned long)picks.count] : @"cancelled");
   if (picks.count) ReturnPicks(panel, picks);
   *response = picks.count ? NSModalResponseOK : NSModalResponseCancel;
@@ -3175,7 +3200,6 @@ void Install() {
   static bool installed = false;
   if (installed) return;
   installed = true;
-  Hook(NSOpenPanel.class);
   Hook(NSSavePanel.class);
 }
 

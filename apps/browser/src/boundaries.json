@@ -338,6 +338,21 @@
    "detected": false
   },
   {
+   "id": "gpui-file-chooser:armedFileChooser",
+   "source": "frame",
+   "guard": "ArdiaCore's ACWebContentsDelegate::RunFileChooser asks the host only for an active, non-fenced frame in the tab's primary page (checked with ChromeSelectFilePolicy), sending the tab, native window, the frame's committed origin (empty when opaque) and the tab's main-frame document count; FileChooserAsk::from_question takes open, openMultiple and folder choosers with a document count; GPUI's FileArms::answer_chooser (for both Chromium choosers and WebKit file panels via answer_armed_webkit_panel) hands staged copies only to the upload arm of that very tab, confirming its native window, engine tab, main-frame document count and top-level origin, refusing folder choosers, and ending the arm when the tab navigates or moves to another window; a window's open panel is never answered",
+   "detected": false,
+   "checks": [
+    "engine/ardiacore/src/ardia/core/ac_web_contents_delegate.mm#AnswerFileChooserFromHost",
+    "crates/ardia-engine/src/policy.rs#pub fn from_question",
+    "crates/ardia-app/src/file_arms/mod.rs#pub fn answer_chooser",
+    "crates/ardia-app/src/control_ops/files.rs#pub fn answer_armed_webkit_panel",
+    "crates/ardia-app/tests/control_areas.rs#files_arm_upload_answers_only_the_armed_tabs_own_document",
+    "crates/ardia-app/tests/control_areas.rs#files_arm_upload_ends_when_its_tab_leaves_the_armed_document",
+    "crates/ardia-app/tests/control_areas.rs#a_webkit_upload_arm_answers_only_its_own_tabs_file_chooser"
+   ]
+  },
+  {
    "id": "gpui-page-message:fullscreenRefused",
    "source": "frame",
    "guard": "Counted only when the data is an object whose focused is a boolean; anything else is dropped before the per-tab once-a-second limit; counts only, no privilege",

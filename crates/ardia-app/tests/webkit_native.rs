@@ -325,7 +325,7 @@ mod macos {
         let (seen_asks, queued) = (asks.clone(), answers.clone());
         file_panel::install(Arc::new(move |_tab, ask| {
             if let Ok(mut seen) = seen_asks.lock() {
-                seen.push(*ask);
+                seen.push(ask.clone());
             }
             queued
                 .lock()
@@ -415,6 +415,27 @@ mod macos {
                         })
                     })
                 }),
+        );
+        let committed = page::committed_document(tab);
+        let expected_origin = site_settings::origin_of(base);
+        let stalled = TcpListener::bind("127.0.0.1:0").ok();
+        let pending_kept_committed = if let Some(listener) = stalled.as_ref() {
+            let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+            page::load(tab, &format!("http://127.0.0.1:{port}/pending"));
+            pump(Duration::from_millis(250));
+            let during_pending = page::committed_document(tab);
+            page::stop(tab);
+            pump(Duration::from_millis(100));
+            during_pending == committed
+        } else {
+            false
+        };
+        drop(stalled);
+        run.check(
+            "a pending navigation keeps the committed document count and origin paired",
+            committed.as_ref().is_some_and(|(count, origin)| {
+                *count > 0 && Some(origin.as_str()) == expected_origin.as_deref()
+            }) && pending_kept_committed,
         );
         unsafe {
             let view: *mut AnyObject = page::view(tab).map_or(std::ptr::null_mut(), |v| v.0.cast());

@@ -197,6 +197,10 @@ fn answer_json(shared: &MacShared, question: &Value) -> Option<Value> {
         .and_then(Value::as_u64)
         .and_then(EngineTabId::from_raw)?;
     match question.get("question")?.as_str()? {
+        "armedFileChooser" => {
+            let ask = crate::policy::FileChooserAsk::from_question(question)?;
+            Some(policy.armed_file_chooser(tab, &ask).to_answer())
+        }
         "contextMenuItems" => {
             let value = question
                 .get("value")
