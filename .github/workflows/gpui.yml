@@ -351,8 +351,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: gpui-attached-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: gpui-attached-linux-
+          key: gpui-attachment-v2-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-${{ github.sha }}
+          restore-keys: |
+            gpui-attachment-v2-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-
+            gpui-attachment-v2-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-main-
+            gpui-attached-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - id: packages
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -371,17 +374,18 @@ jobs:
           command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
           rustup toolchain install
           rustc --version && cargo --version
+      - name: Reuse Cargo artifacts for unchanged sources
+        run: python3 -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" target/gpui-source-times.json
       - name: Attached harness
         run: scripts/gpui-checks.sh attached
-      - if: ${{ success() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
+      - name: Record cached source timestamps
+        if: ${{ success() && steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" target/gpui-source-times.json
+      - if: ${{ success() && steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: gpui-attached-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          path: *rust-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   attached-windows:
     name: GPUI attached (Windows x64)
@@ -407,20 +411,27 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: gpui-attached-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: gpui-attached-windows-
+          key: gpui-attachment-v2-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-${{ github.sha }}
+          restore-keys: |
+            gpui-attachment-v2-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-
+            gpui-attachment-v2-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-main-
+            gpui-attached-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: Toolchain
         run: |
           rustup toolchain install
           rustc --version && cargo --version
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Reuse Cargo artifacts for unchanged sources
+        run: python -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" target/gpui-source-times.json
       - name: Attached harness
         run: scripts/gpui-checks.sh attached
-      - if: ${{ success() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
+      - name: Record cached source timestamps
+        if: ${{ success() && steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: python -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" target/gpui-source-times.json
+      - if: ${{ success() && steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: gpui-attached-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          path: *rust-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
