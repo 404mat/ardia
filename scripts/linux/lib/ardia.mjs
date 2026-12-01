@@ -297,7 +297,7 @@ export class ArdiaApp {
     }
     if (this.child.pid) {
       try { process.kill(-this.child.pid, "SIGKILL"); } catch {}
-      for (const end = Date.now() + 3000; Date.now() < end && groupAlive(this.child.pid); ) await delay(50);
+      for (const end = performance.now() + 3000; performance.now() < end && groupAlive(this.child.pid); ) await delay(50);
     }
     return this.exited;
   }
