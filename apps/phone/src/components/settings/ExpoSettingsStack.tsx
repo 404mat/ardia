@@ -3,6 +3,7 @@ import { StyleSheet, View } from "react-native";
 import { BottomSheet, Host, NavigationDestination, NavigationStack, RNHostView, VStack } from "@expo/ui/swift-ui";
 import { accessibilityHidden, ignoreSafeArea, navigationBarTitleDisplayMode, navigationTitle } from "@expo/ui/swift-ui/modifiers";
 import { refreshSettings } from "../../state/settings/actions";
+import { useAppIconOffered } from "../../state/settings/appIcon";
 import { useSettingsNav } from "../../state/settings/hooks";
 import { closeSettingsFrom, followSettingsPath, settingsDestinationKeys, settingsPath, settingsRouteFromKey, type SettingsRoute } from "../../state/settings/nav";
 import { nativeLookColors } from "../../lib/profileLook";
@@ -132,6 +133,7 @@ export function SettingsNavigation() {
   const dark = useTheme().dark;
   const glass = useNativeChromeUsesGlass();
   const generation = useSettingsNav((s) => s.generation);
+  useAppIconOffered();
   const kept = useRef({ stack, generation });
   if (open && stack.length) kept.current = { stack, generation };
   const shown = open ? stack : kept.current.stack;

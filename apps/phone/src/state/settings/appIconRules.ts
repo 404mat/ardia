@@ -31,7 +31,7 @@ export function createAppIconStore(native: AppIconNative, effects: AppIconEffect
       confirmed = knownOr(current, DEFAULT_APP_ICON);
       store.setState({ offered: offeredAppIcons(choices), current: confirmed, loaded: true });
     } catch {
-      if (fresh()) store.setState({ offered: [], current: DEFAULT_APP_ICON, loaded: true });
+      if (fresh()) store.setState({ loaded: true });
     }
   }
 

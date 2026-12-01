@@ -151,3 +151,16 @@ test("two refused changes and a failed read leave the last icon the system confi
   assert.equal(store.getState().current, "default");
   assert.equal(calls.failed, 2);
 });
+
+test("a refresh that fails keeps the icons and the selection already read from the system", async () => {
+  const native = fakeNative("plum", ["default", "plum", "ocean"]);
+  const { store, load, choose } = storeFor(native);
+  await load();
+  const read = native.current;
+  native.current = () => Promise.reject(new Error("gone"));
+  await load();
+  assert.deepEqual(store.getState(), { offered: ["default", "plum", "ocean"], current: "plum", loaded: true });
+  native.current = read;
+  await choose("ocean");
+  assert.equal(store.getState().current, "ocean");
+});
