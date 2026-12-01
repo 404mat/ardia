@@ -103,6 +103,12 @@ class DevelopmentWebViewEngine(
 
     override val separatesPrivatePages: Boolean get() = multiProfileSupported ?: multiProfileFeature
 
+    internal var passkeysSupported: Boolean? = null
+
+    private val passkeysFeature: Boolean by lazy { PagePasskeys.featureSupported() }
+
+    private var passkeysNoted: Boolean? = null
+
     var captureUploads: UploadLocation = UploadLocation("${appContext.packageName}.browsing.captures", "/captures/")
 
     private val ownProviderAuthorities: Set<String> by lazy {
@@ -295,6 +301,11 @@ class DevelopmentWebViewEngine(
         contextWrappers[wrapper] = Unit
         val webView = WebView(wrapper)
         if (isPrivate) WebViewCompat.setProfile(webView, privateProfile())
+        val passkeys = PagePasskeys.allowForAnySite(webView.settings, passkeysSupported ?: passkeysFeature)
+        if (passkeys != passkeysNoted) {
+            passkeysNoted = passkeys
+            PagePasskeys.noteEntitled(appContext, passkeys)
+        }
         webViewLifecycle.viewReady(webView)
         return webView
     }
