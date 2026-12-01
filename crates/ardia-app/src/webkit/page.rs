@@ -459,7 +459,8 @@ mod mac {
             }
 
             #[unsafe(method(webViewWebContentProcessDidTerminate:))]
-            unsafe fn terminated(&self, _web: &WKWebView) {
+            unsafe fn terminated(&self, web: &WKWebView) {
+                reveal_initial_page(web);
                 if let Some(tab) = self.ivars().tab.borrow().as_ref() {
                     crate::webkit::media::page_gone(tab);
                 }
@@ -865,7 +866,27 @@ mod mac {
             mine && self.ivars().find.borrow().text == string.to_string()
         }
 
+        fn reveal_after_first_paint(&self, web: &WKWebView) {
+            if web.alphaValue() != 0.0 {
+                return;
+            }
+            if !responds(web, sel!(_doAfterNextPresentationUpdate:)) {
+                reveal_initial_page(web);
+                return;
+            }
+            let weak = self.ivars().web.borrow().clone();
+            let carried = crate::counted::carried();
+            let completion = RcBlock::new(move || {
+                let _counting = carried.enter();
+                if let Some(web) = weak.as_ref().and_then(Weak::load) {
+                    reveal_initial_page(&web);
+                }
+            });
+            let _: () = unsafe { msg_send![web, _doAfterNextPresentationUpdate: &*completion] };
+        }
+
         fn on_commit(&self, web: &WKWebView) {
+            self.reveal_after_first_paint(web);
             let url = current_url(web);
             let host = host_of(&url);
             if !host.is_empty() {
@@ -1772,6 +1793,12 @@ mod mac {
             .map(|s| s.to_string())
     }
 
+    fn reveal_initial_page(web: &WKWebView) {
+        if web.alphaValue() == 0.0 {
+            web.setAlphaValue(1.0);
+        }
+    }
+
     fn handle_of(web: &WKWebView) -> NativeViewHandle {
         NativeViewHandle((web as *const WKWebView).cast_mut().cast::<c_void>())
     }
@@ -1813,6 +1840,10 @@ mod mac {
         let mtm = MainThreadMarker::new()?;
         let config = configuration(mtm, &spec.profile, spec.private);
         let web = make_view(mtm, &config);
+        if !spec.url.is_empty() {
+            web.setAlphaValue(0.0);
+            ardia_telemetry::counts::count("tab_loading_backdrops_applied");
+        }
         let delegate = PageDelegate::make(mtm, &spec.profile);
         *delegate.ivars().web.borrow_mut() = Some(Weak::from_retained(&web));
         bind(&delegate, &spec);
@@ -2281,7 +2312,10 @@ mod mac {
     }
 
     pub fn stop(tab: &TabId) {
-        with_page(tab, |page| unsafe { page.web.stopLoading() });
+        with_page(tab, |page| {
+            unsafe { page.web.stopLoading() };
+            reveal_initial_page(&page.web);
+        });
     }
 
     fn apply_zoom(page: &Page, zoom: f64) {
