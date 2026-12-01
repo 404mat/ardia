@@ -106,7 +106,7 @@ internal class WebViewPage(
     private var pendingVisit: VisitKind? = null
     private var lastCommitAt = Long.MIN_VALUE / 2
     private var lastCommittedUrl: String? = null
-    internal val logins = com.ardia.logins.PageLogins(engine.appContext) { lastCommittedUrl }
+    internal val logins = com.ardia.logins.PageLogins(engine.appContext, committedUrl = { lastCommittedUrl })
     private var failedUrl: String? = null
     private var titledUrl: String? = setup.url.takeIf { setup.title.isNotBlank() }
     private var findQuery = ""

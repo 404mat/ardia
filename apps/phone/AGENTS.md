@@ -57,3 +57,5 @@ These are decided and are not gaps:
 - Liquid Glass is drawn differently on each phone; the look is the same.
 - Control Center controls on iPhone are Quick Settings tiles on Android.
 - Full Page screenshots on iPhone is Capture more on Android.
+- Password AutoFill: iPhone fills the desktop's passwords through iOS AutoFill everywhere; Android fills them only
+  in Ardia's own tabs (owner, 2026-12-01).

@@ -132,11 +132,15 @@ class LoginMirrorTest {
     fun aRevokeDuringARunningPassDropsThatPass() {
         val rig = ready()
         val fresh = rig.replica.login("https://new.example", "ada", "n")
-        rig.view(owner("p1", fresh), open = { login ->
-            if (login == fresh) rig.mirror.revoke()
+        rig.view(owner("p1", fresh, rig.replica.login("https://shop.example", "ada", "correct horse")), open = { login ->
+            if (login == fresh) {
+                rig.mirror.revoke()
+                rig.keys.create()
+            }
             rig.replica.open(login)
         })
-        holdsNothing(rig)
+        assertEquals(0, rig.mirror.offerable)
+        assertFalse(rig.storeFile.exists())
     }
 
     @Test

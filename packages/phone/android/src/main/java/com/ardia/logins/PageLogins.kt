@@ -211,7 +211,7 @@ class PageLogins(
         private const val SAME_REPORT_MILLIS = 500L
         private const val WINDOW_MILLIS = 10_000L
         private const val MOST_REPORTS = 20
-        private val CANCELLED_CODES = setOf(BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED, BiometricPrompt.BIOMETRIC_ERROR_CANCELED, BiometricPrompt.BIOMETRIC_ERROR_NEGATIVE_BUTTON)
+        private val CANCELLED_CODES = setOf(BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED, BiometricPrompt.BIOMETRIC_ERROR_CANCELED)
         private val live = WeakHashMap<PageLogins, Unit>()
 
         @Volatile

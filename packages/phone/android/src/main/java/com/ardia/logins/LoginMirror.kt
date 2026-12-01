@@ -114,7 +114,7 @@ class LoginMirror(
             if (!force && key == lastPass && !due) return
             Pass(session, generation, entries, key)
         }
-        val plan = LoginPlan.make(pass.stored, owners, profiles, pass.generation, open, vault::seal, failures.toMap().mapValues { it.value.version to it.value.nextAt }, now())
+        val plan = LoginPlan.make(pass.stored, owners.orEmpty(), profiles, pass.generation, open, vault::seal, failures.toMap().mapValues { it.value.version to it.value.nextAt }, now())
         synchronized(lock) {
             if (generation != pass.generation || this.session != session || !runCatching { conditions.switchedOn() && conditions.lockReady() }.getOrDefault(false)) {
                 lab("pass dropped: generation or conditions changed while it ran")

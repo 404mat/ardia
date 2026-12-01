@@ -73,7 +73,7 @@ class LoginVaultTest {
         assertEquals(VaultState(), vault.readState())
         assertTrue(vault.writeState(VaultState(7, "s1")))
         assertEquals(VaultState(7, "s1"), vault.readState())
-        assertEquals(setOf("generation", "connection"), JSONObject(File(directory, LoginVault.STATE).readText()).keySet())
+        assertEquals(setOf("generation", "connection"), JSONObject(File(directory, LoginVault.STATE).readText()).keys().asSequence().toSet())
         File(directory, LoginVault.STATE).writeText("{")
         assertNull(vault.readState())
     }

@@ -289,53 +289,74 @@ from every other app. The user's own autofill service keeps working in Ardia's p
 `importantForAutofill` to no on the WebView.
 
 - **The switch.** Settings › Passwords › Fill Passwords from Your Desktop, off by default (`LoginMirror.switchedOn`,
-  the `ardia-logins` preferences). Shown only where sync is offered and on, and on Android 10 only with a strong
-  biometric enrolled. Turning it on needs a screen lock; without one the switch stays off and the row asks for one.
-  `ArdiaLogins.setEnabled(on)` is Android's; `openProviderSettings` does nothing there.
-- **The mirror** (`com.ardia.logins.LoginVault`, `noBackupFilesDir/Logins`) exists only while sync is on, the switch
-  is on and the phone has a screen lock. The native sync service hands it each profile's sealed logins from the view
-  (`SyncedProfile.logins`, never in `SyncPayloads`, so React Native never sees a site, username or seal); a view from
-  an older cache has no logins field and counts as unknown, so it changes nothing. Each password is opened with
-  `SyncKeys.openPasswordChars` for its exact origin and username into a `CharArray` that is wiped, and stored
-  AES-256-GCM under a random per-record data key, wrapped with RSA-OAEP by the public half of the Keystore key pair
-  `Ardia Logins Key`. Encryption needs only the public key, so sync writes the mirror in the background with the
-  phone locked; the private key needs the user per use (Android 11+: strong biometric or screen lock, through a
-  `BiometricPrompt` `CryptoObject` for that one fill; Android 10: strong biometric only), the device unlocked, and is
-  invalidated by a new biometric. The data key's GCM tag binds the key, the mirror generation, the record id (a hash of
-  the owning profile and the exact `pws:` key), the origin, the profile and the username. The password-free index
-  (origin, username, profile name, version) is what the page path reads. One file, written whole and renamed into
-  place.
-- **Lifecycle.** A login gone from the view loses its entry. A seal that won't open is counted
-  (`passwords_open_failed`) and the batch deletes nothing; a present record whose seal is empty, too long or past the
-  5,000-record cap keeps its stored entry (already-stored records win the cap). A current view with no profiles left
-  empties the mirror; only a cached view without a logins field is unknown. The store belongs to one sync connection:
-  a new connection revokes the old store before its first view. Linked profiles' logins are taken once per
-  `loginsOwner`; two
-  profiles holding the same site and username with different passwords are two entries, told apart by profile name
-  after the device check. Turning the switch off, Stop Syncing and a sync reset revoke first, durably (`state.json`
-  gets a new generation and `revoked`; Stop Syncing does it before it waits for the sync thread), then delete the store
-  and the Keystore key; a crash between the two leaves nothing fillable and the next start finishes it. After Stop
-  Syncing nothing is stored again until sync is connected again. A Keystore key invalidated by a biometric or
-  screen-lock change is a revocation too, and the mirror is rebuilt from the replica under a new generation. A cancel
-  or a lockout is not. At most 5,000 records.
-- **Filling.** A document-start script in every frame (`PageLoginScript`) reports only that a login field was focused,
-  as `loginField:{"t":<its document's random token>,"p":<password field>}` on the `ardiaPage` bridge. Native takes the
-  origin itself: the tab's committed top-level https URL with its port, and the reporting frame's origin from WebView's
-  message listener must equal it, so a cross-origin frame or another port is offered nothing
-  (`LoginFields.pageOrigin`). When the index holds logins for exactly that origin, the page view shows a native
-  **Fill password** chip with no username. On tap: `BiometricPrompt` with the `CryptoObject`, then a picker
-  (username · profile) when there are several, the one entry decrypted, and right before the fill
-  `PageLogins.put` checks the offer, the committed origin, the switch, the generation and the entry's version again.
-  The values go only to the reporting frame's reply proxy with its token, and the plaintext is wiped. There is no save
-  or update prompt; the phone never writes a `pws:` record.
+  the `ardia-logins` preferences). Shown only where sync is offered and on. It needs a WebView with isolated JavaScript
+  worlds (`JS_INJECTION_IN_FRAME_AND_WORLD`); without one the row says the feature isn't supported and nothing is
+  mirrored. Turning it on needs a screen lock the device check can prove (Android 11+: `BIOMETRIC_STRONG |
+  DEVICE_CREDENTIAL`; Android 10: a strong biometric); without one the switch stays off and the row asks for one.
+  `ArdiaLogins.setEnabled(on)` is Android's; `openProviderSettings` does nothing there. When turning it off can't
+  delete the store or the key, the row says the passwords are still on this phone and to try again.
+- **Who may hold a fillable store.** One state machine, `LoginMirror`, owns the mirror under one lock. Its inputs: the
+  switch (on, off), the lock and key (ready, not ready), the sync connection (an id, or none) and the view (unread, or
+  current with its owners, their presence sets and whether each is complete). Every pass captures the mirror
+  generation; a revoke bumps it first, and every write and publication checks it again.
+
+  | Inputs | What happens |
+  |---|---|
+  | (a) connection none, or another id than the store's | revoke now: on connect, Start Over, Stop Syncing and a reset, before the sync thread is awaited; the new connection is recorded only after the revoke finished |
+  | (b) switch off, or lock or key not ready | revoke; checked on every pass, on app foreground and before every offer |
+  | (c) view unread (the startup cache, another session's view, a view with no logins field) | change nothing and offer nothing until the controller confirms the session |
+  | (d) view current | reconcile: a login is removed only when absent from its owner's complete presence set; an owner left out is untouched |
+
+  The pass dedupe key includes the connection, and nothing skips rows (a) and (b). A revoke deletes the store and the
+  Keystore key first (the directory is fsynced), then records the new generation with no connection; a revoke that
+  can't delete is returned, counted (`passwords_store_failed`) and shown in Settings. The fill's last step (the
+  decrypt the device check authorized, and the hand-off to the page) runs under the same lock, so a revoke between the
+  check and the write delivers nothing; the plaintext is wiped after the hand-off either way. `LoginMirrorTest` drives
+  this table row by row, plus a writer a revoke overtakes, a fill authorized before a revoke, and a revoke that fails.
+- **The mirror** (`com.ardia.logins.LoginVault`, `noBackupFilesDir/Logins`). The native sync service hands it each
+  owner's sealed logins from the view (`SyncSnapshot.logins`, never in `SyncPayloads`, so React Native never sees a
+  site, username or seal), right after the view is read and before any history or received-tab write. Each password
+  is opened with `SyncKeys.openPasswordChars` for its exact origin and username into a `CharArray` that is wiped, and
+  stored AES-256-GCM under a random per-record data key, wrapped with RSA-OAEP by the public half of the Keystore key
+  pair `Ardia Logins Key`. Encryption needs only the public key, so sync writes the mirror in the background with the
+  phone locked; the private key needs the user for each fill through a `BiometricPrompt` `CryptoObject`. On Android
+  11+ either a strong biometric or the screen lock opens it, so enrolling a new fingerprint does **not** invalidate the
+  key; removing the screen lock does, and that is a revoke. On Android 10 the key is biometric-only and a new
+  fingerprint invalidates it, which is also a revoke followed by a rebuild from the replica. A cancel or a lockout is
+  never a revocation. On Android 15+ the key also needs the device unlocked (`setUnlockedDeviceRequired`). On 12–14 it
+  is left off: before Android 15's Keystore rework, such keys stay sealed after an unlock by a method that doesn't
+  release the keyguard's keys (a class 2 face unlock, Smart Lock), so a fill could fail right after a valid device
+  check, and the per-use device check already proves the user is there. The GCM tag binds the key, the generation,
+  the record id (a hash of the owner, origin and username), the origin, the owner and the username. The page path
+  reads only an in-memory, password-free index keyed by origin; nothing is read from disk or decoded on the UI thread.
+- **Lifecycle.** A seal that won't open keeps only that record's old entry, is counted once per version
+  (`passwords_open_failed`) and is retried with backoff (30 s, doubling to an hour) on an unchanged view; deletions in
+  the same pass still apply. A present login whose seal is empty or too long keeps its entry; an empty password is
+  never published. Two profiles holding the same site and username are two entries, told apart by profile name after
+  the device check. At most 5,000 records and 16 MiB, enforced on the final publication with deletions applied.
+- **Filling.** The fill script (`PageLoginScript`) and its `ardiaLogins` bridge live in an isolated JavaScript world,
+  so the page's scripts can't see the bridge, replace the prototypes it uses or read its messages. It runs only in the
+  main frame of an https page; native also drops a report whose `isMainFrame` is false. A focused login field is
+  reported as `loginField:{"t":<the document's random token>,"p":<password field>}`, deduplicated and rate-limited; a
+  report that doesn't match the tab's committed origin changes nothing. Native takes the origin itself: the tab's
+  committed URL parsed with the storage rule (`PageOrigin.ofUrl`). When the index holds logins for exactly that
+  origin, the page view shows a native **Fill password** chip (a button, 48 dp) with no username. Navigation start,
+  redirect, commit and error, a tab switch, detaching the view and leaving the app clear the chip and cancel a running
+  device check. On tap: `BiometricPrompt` (its subtitle is the serialized origin, port included), then a picker
+  (username · profile) in the app's dialog style when there are several; the page identity, its visibility and the
+  committed origin are checked again before the picker and before the hand-off. In the isolated world the values are
+  written only if the reported field is still connected, still a current-password field in the same form and still
+  focused, and the world answers `loginFilled` or `loginFillRefused`; only `loginFilled` counts as a fill.
+  `PageLoginsWorldTest` proves this in a real WebView against a hostile page. There is no save or update prompt; the
+  phone never writes a `pws:` record.
 - **Permission.** The device check needs `USE_BIOMETRIC` (declared in `packages/phone`'s manifest,
   `LoginsManifestTest`); without it `BiometricManager.canAuthenticate` throws, so the check fails closed.
-- **Telemetry.** `passwords_mirrored_bucket` and `autofill_provider_enabled` (the switch) on `app_launched`, only while sync is on; daily
-  counts `autofill_fills_suggestion` (one login, filled from the chip), `autofill_fills_list` (picked from several),
-  `autofill_auth_cancelled`, `passwords_open_failed`, `passwords_store_failed`. Never a site, username or per-site count.
-- **Limits.** The fill message is a String inside WebView's message channel, and the page's own scripts on that origin
-  can read the filled fields, as with any fill. Logins for hosts with an underscore don't fill (Java's URI parser
-  gives no host for them).
+- **Telemetry.** `passwords_mirrored_bucket` and `autofill_provider_enabled` (the switch) on `app_launched`, only
+  while sync is on; daily counts `autofill_fills_suggestion` (one login, filled from the chip), `autofill_fills_list`
+  (picked from several), `autofill_auth_cancelled` (the user cancelled), `autofill_auth_failed` (the platform refused
+  or failed), `passwords_open_failed`, `passwords_store_failed` (a write, or a revoke that couldn't delete). Never a
+  site, username or per-site count.
+- **Limits.** The page's own scripts on that origin can read the filled fields after the fill, as with any fill.
 
 ## System entry points on Android
 
