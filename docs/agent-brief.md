@@ -55,7 +55,15 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   runtime is prepared on the JS thread only, 364f5f7e).
 
 ## The engine
-- ArdiaCore is built outside the repo in `~/chromium-build` (the tree and its patches: `engine/patches`,
+- **Which tree.** Main's Mac engine is built from **`mbp2:~/chromium-build-158-88`** (Chromium 158.0.8127.88, the
+  version `engine/patches/build/env.sh` pins); every `~/chromium-build` on the Macs is still 158.0.8127.36 and builds a
+  stale engine. Point every step at that tree: `AC_CHROMIUM_BUILD=~/chromium-build-158-88`,
+  `CHROMIUM_SRC=~/chromium-build-158-88/chromium_git/chromium/src`, `AC_SERIES_BASE=~/chromium-build-158-88/series-base`
+  and `AC_LOCK_ROOT=~/chromium-build-158-88/lock` (its own chromium lock). Before building, check the tree matches main
+  with `series.py check` (it lists only your change's files when it does). Linux x64 and Windows engines, and any engine
+  change you can push, build on CI instead ([engine-ci.md](engine-ci.md): a dispatch of Engine CI on your branch).
+  Check `engine/patches/build/env.sh` against the tree's `chrome/VERSION` before trusting this line.
+- ArdiaCore is built outside the repo in that tree (the tree and its patches: `engine/patches`,
   `docs/engine-build.md` › "Rebuilding"; `engine/chromium/apply.sh` and `engine/ardiacore/apply.sh` copy our code in).
   Fresh Mac Chromium builds (full rebuilds and version bumps) run on `mbp1` (MacBook M5 Pro, when plugged in) and are
   synced to `mbp2` and `mini`; incremental builds run on whichever Mac has resources free, prioritizing plugged-in
@@ -64,13 +72,14 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   (`packages/ardiacore/scripts/stage-framework.sh`: copied and signed once per engine build into
   `apps/browser/build-ardiacore/staged`, then cloned into each build's own derived data, `ARDIACORE_STAGE_DIR`), links it
   and embeds it (`embed.sh`), so every agent's next build picks up a new framework.
-- One agent at a time edits or builds `~/chromium-build`: hold the chromium lock for the whole edit → build cycle
+- One agent at a time edits or builds a tree: hold its chromium lock for the whole edit → build cycle
   (`scripts/agent/locked chromium --take <you>`, then each command as `scripts/agent/locked chromium --as <you> --
   …`, and `--release <you>` at the end; an unreleased take expires after 60 min, so renew it by running commands
   with `--as`). Builds are incremental only: `scripts/agent/engine-build [--as <you>] [target…]` (default
   `chrome_framework`; `--help`) runs both `apply.sh` and their checks, then autoninja, under the chromium lock; run it
   with `run_in_background`. By hand, after both `apply.sh`:
-  `cd ~/chromium-build/chromium_git/chromium/src && PATH=$HOME/chromium-build/depot_tools:$PATH DEPOT_TOOLS_UPDATE=0 ~/Documents/ardia/scripts/agent/locked chromium [--as <you>] -- autoninja -C out/Release_GN_arm64 chrome_framework`.
+  `cd "$CHROMIUM_SRC" && PATH=$AC_CHROMIUM_BUILD/depot_tools:$PATH DEPOT_TOOLS_UPDATE=0 ~/Documents/ardia/scripts/agent/locked chromium [--as <you>] -- autoninja -C out/Release_GN_arm64 chrome_framework`
+  (with the four variables above).
   `apply.sh` copies the whole working tree, so other agents' uncommitted engine files get compiled too.
   A new framework changes every agent's next build, so say so in your report. To try one privately, build the app with
   `ARDIACORE_FRAMEWORK=<framework> scripts/agent/build-app --as <you>` (it stages into your own derived data).
