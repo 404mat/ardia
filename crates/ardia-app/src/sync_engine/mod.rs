@@ -113,8 +113,8 @@ pub struct SyncEngine {
     scratch: bool,
     host: SyncHost,
     ubiquity: Arc<dyn Ubiquity>,
-    schedule: Mutex<Schedule>,
-    wake: Condvar,
+    schedule: Arc<Mutex<Schedule>>,
+    wake: Arc<Condvar>,
     stopping: AtomicBool,
     folder_op: AtomicBool,
     quitting: Arc<AtomicBool>,
@@ -360,8 +360,8 @@ impl SyncEngine {
             scratch,
             host,
             ubiquity,
-            schedule: Mutex::new(Schedule::default()),
-            wake: Condvar::new(),
+            schedule: Arc::new(Mutex::new(Schedule::default())),
+            wake: Arc::new(Condvar::new()),
             stopping: AtomicBool::new(false),
             folder_op: AtomicBool::new(false),
             quitting,
@@ -453,9 +453,11 @@ impl SyncEngine {
 
     pub fn start_loop(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
+        let schedule = Arc::clone(&self.schedule);
+        let wake = Arc::clone(&self.wake);
         let spawned = std::thread::Builder::new()
             .name("ardia-sync".into())
-            .spawn(move || run_loop(me));
+            .spawn(move || run_loop(me, schedule, wake));
         if let Err(problem) = spawned {
             log::warn!("[sync] the sync thread couldn't start: {problem}");
         }
@@ -2545,44 +2547,53 @@ pub fn phrase_entropy(text: &str) -> Result<Zeroizing<[u8; 32]>, PhraseProblem> 
     }
 }
 
-fn run_loop(engine: std::sync::Weak<SyncEngine>) {
+impl Drop for SyncEngine {
+    fn drop(&mut self) {
+        self.schedule.lock().stop = true;
+        self.wake.notify_all();
+    }
+}
+
+fn run_loop(
+    engine: std::sync::Weak<SyncEngine>,
+    schedule_lock: Arc<Mutex<Schedule>>,
+    wake: Arc<Condvar>,
+) {
     loop {
-        let Some(me) = engine.upgrade() else { return };
-        let job = {
-            let mut schedule = me.schedule.lock();
+        let (me, job) = {
+            let mut schedule = schedule_lock.lock();
             loop {
                 if schedule.stop {
                     return;
                 }
                 if schedule.running {
-                    me.wake.wait_for(&mut schedule, Duration::from_millis(200));
+                    wake.wait(&mut schedule);
                     continue;
                 }
                 match schedule.due {
                     Some(due) if due <= Instant::now() => break,
                     Some(due) => {
-                        let wait = due.min(Instant::now() + Duration::from_secs(5));
-                        me.wake.wait_until(&mut schedule, wait);
+                        wake.wait_until(&mut schedule, due);
                     }
                     None => {
-                        me.wake.wait_for(&mut schedule, Duration::from_secs(5));
+                        wake.wait(&mut schedule);
                     }
                 }
-                if engine.strong_count() <= 1 && schedule.due.is_none() {
-                    continue;
-                }
             }
+            let Some(me) = engine.upgrade() else {
+                return;
+            };
             schedule.due = None;
             schedule.running = true;
             let force = std::mem::take(&mut schedule.force_passwords);
             schedule.again = false;
-            force
+            (me, force)
         };
         me.cycle(false, job);
-        let mut schedule = me.schedule.lock();
+        let mut schedule = schedule_lock.lock();
         schedule.running = false;
         let enabled = me.inner.try_lock().is_none_or(|i| i.doc.lock().enabled);
-        if enabled && schedule.due.is_none() {
+        if enabled && schedule.due.is_none() && !schedule.stop {
             let delay = if std::mem::take(&mut schedule.again) {
                 Duration::ZERO
             } else {
@@ -2590,7 +2601,7 @@ fn run_loop(engine: std::sync::Weak<SyncEngine>) {
             };
             schedule.due = Some(Instant::now() + delay);
         }
-        me.wake.notify_all();
+        wake.notify_all();
         drop(schedule);
         drop(me);
     }

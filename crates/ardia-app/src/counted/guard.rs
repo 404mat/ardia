@@ -14,7 +14,6 @@ const REVIEWED: &[(&str, &str)] = &[
     ("acted_full_screen.rs watch block", "per-event"),
     ("acted_full_screen.rs watch block", "per-event"),
     ("boot.rs schedule dispatch", "per-event"),
-    ("busy_tabs.rs tend_busy_tabs thread", "no-telemetry"),
     ("calendar.rs on_change block", "per-event"),
     ("calendar.rs start thread", "per-event"),
     (
@@ -158,6 +157,7 @@ const REVIEWED: &[(&str, &str)] = &[
         "system_permissions.rs ask_for_notifications block",
         "no-telemetry",
     ),
+    ("tab_lifecycle.rs start_tab_lifecycle thread", "per-event"),
     ("telemetry.rs warm_off_main thread", "no-telemetry"),
     ("telemetry.rs warm_off_main thread", "no-telemetry"),
     ("telemetry_events.rs list_tasks thread", "token-captured"),
@@ -232,6 +232,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("webkit/site_data/native.rs write block", "no-telemetry"),
     ("webkit/tabs.rs pause thread", "no-telemetry"),
     ("window_frames.rs after dispatch", "no-telemetry"),
+    ("window_frames.rs run_on_main dispatch", "no-telemetry"),
     ("window_frames.rs restore_and_watch_aux block", "per-event"),
     ("window_frames.rs restore_and_watch_aux block", "per-event"),
     ("window_frames.rs watch block", "per-event"),

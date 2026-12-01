@@ -1703,6 +1703,27 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let engine = self.state.default_search_engine();
+        let url = resolve_input(&input, &engine.url);
+        let is_app_scheme =
+            ardia_state::omnibox::url::scheme_of(input.trim()).is_some_and(|scheme| {
+                scheme.eq_ignore_ascii_case(ardia_state::omnibox::url::APP_SCHEME)
+            });
+        if is_app_scheme {
+            let profile = self
+                .state
+                .window(self.window_id.as_str())
+                .map(|w| w.profile_id.clone());
+            if let Some(target) = crate::settings::SettingsDestination::from_app_url(&url, profile)
+            {
+                let msg = match target {
+                    Some(destination) => Msg::SettingsTo(destination),
+                    None => Msg::Utility(crate::host::UtilityWindowKind::Settings),
+                };
+                self.handle(msg, window, cx);
+                return;
+            }
+        }
         let target = match &destination {
             Destination::Active => self.active_tab().map(|t| t.id.clone()),
             Destination::Into(tab) => self.state.tab(tab.as_str()).map(|t| t.id.clone()),
@@ -1713,8 +1734,6 @@ impl BrowserWindowView {
             self.on_store(Topics::ALL, window, cx);
             return;
         }
-        let engine = self.state.default_search_engine();
-        let url = resolve_input(&input, &engine.url);
         let before = self.active_tab().map(|t| t.id.clone());
         self.host.dispatch(Action::NewTab {
             window: self.window_id.clone(),

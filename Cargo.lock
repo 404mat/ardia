@@ -442,6 +442,7 @@ dependencies = [
 name = "ardia-telemetry"
 version = "0.3.0"
 dependencies = [
+ "libc",
  "parking_lot",
  "regex",
  "serde",

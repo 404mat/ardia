@@ -20,8 +20,8 @@ pub use record::{
     LATENCY_BAND_NAMES, LATENCY_BANDS_US, Opening, PresentedFrame, STALL_FLOOR_US, SpanGuard,
     WindowFrames, actions, command, current_span, hang_total, input_waited, keystroke_began,
     keystroke_handled, latency_band, main_busy_for, mark_main_thread, note_input,
-    note_window_input, now_ns, recent_hangs, record, record_input_latency, record_since,
-    set_action_in_flight, span, static_bytes, window_opening,
+    note_window_input, now_ns, recent_hangs, record, record_input_latency, record_latency_since,
+    record_since, set_action_in_flight, span, static_bytes, window_opening,
 };
 
 pub const ENV: &str = "ARDIA_PROFILE";
@@ -493,6 +493,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn async_reply_wait_never_claims_a_main_thread_freeze_and_activities_have_no_dots() {
+        let _guard = lock();
+        record::reset_for_tests();
+        mark_main_thread();
+        record::main_busy_began(now_ns());
+        record(Span::EngineReply, Duration::from_millis(700));
+        record(Span::WebkitReply, Duration::from_millis(650));
+        record_latency_since(
+            Span::SettingsQuery,
+            Instant::now()
+                .checked_sub(Duration::from_millis(600))
+                .unwrap_or_else(Instant::now),
+        );
+        record(Span::SessionSave, Duration::from_millis(300));
+        record::main_busy_ended(now_ns() + 500_000_000);
+        let hang = recent_hangs()[0];
+        assert_eq!(hang.culprit, "session.save");
+        assert!(report::totals().spans[Span::SettingsQuery as usize].count >= 1);
+        let fields = report::freeze_event(&hang, Duration::from_secs(60));
+        assert_eq!(fields["activity"], "session_save");
+        for span in Span::ALL {
+            let emitted = names::field_name(span.name());
+            assert!(!emitted.contains('.'), "{emitted} still has a dot");
+        }
+        for slot in FrameSlot::ALL {
+            let emitted = names::field_name(slot.trace_name(FrameMetric::Frame));
+            assert!(!emitted.contains('.'), "{emitted} still has a dot");
+        }
+    }
+
+    #[test]
     fn a_slow_main_thread_span_is_a_stall_even_when_nested_run_loops_split_its_turn() {
         let _guard = lock();
         record::reset_for_tests();
@@ -566,7 +597,7 @@ pub(crate) mod tests {
         assert_eq!(names, ["app_freeze", "perf_gpui", "perf_omnibox"]);
         let freeze = &events[0].1;
         assert_eq!(freeze["freeze_duration"], "400ms_1s");
-        assert_eq!(freeze["activity"], "omnibox.query");
+        assert_eq!(freeze["activity"], "omnibox_query");
         let omnibox = &events[2].1;
         assert_eq!(omnibox["samples"], 1);
         assert_eq!(omnibox["max_ms"], 6.0);
