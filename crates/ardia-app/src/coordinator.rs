@@ -3073,6 +3073,27 @@ impl UiHost for AppCoordinator {
         self.tab_views(&tab_id)
     }
 
+    fn devtools_layout(
+        &self,
+        tab_id: TabId,
+        size: [f32; 2],
+    ) -> Option<ardia_engine::DevToolsLayout> {
+        if !self.devtools_open(&tab_id) {
+            return None;
+        }
+        let engine_tab = self.engine_tab(&tab_id)?;
+        let engine = self.engine()?;
+        engine
+            .devtools_layout(
+                engine_tab,
+                ardia_engine::Size {
+                    width: f64::from(size[0]),
+                    height: f64::from(size[1]),
+                },
+            )
+            .ok()
+    }
+
     fn page_frame(&self, tab_id: &TabId) -> Option<ardia_engine::PageFrame> {
         if self.backend != EngineBackend::Mac {
             return None;

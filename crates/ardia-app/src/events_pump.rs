@@ -585,6 +585,7 @@ impl AppCoordinator {
                     if let Some(window) = window {
                         self.touch(window);
                     }
+                    self.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
                 }
             }
             EngineEvent::FullscreenChanged {

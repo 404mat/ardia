@@ -279,6 +279,7 @@ struct Recorded {
     hook_asks: Vec<HookAsk>,
     content_blocker: Option<crate::site::model::ContentBlockerView>,
     views: HashMap<TabId, (usize, usize)>,
+    devtools_layouts: HashMap<TabId, ardia_engine::DevToolsLayout>,
     page_focus_refused: std::collections::HashSet<TabId>,
     page_frames: HashMap<TabId, ardia_engine::PageFrame>,
     page_overlays: HashMap<TabId, crate::window::page_overlays::PageOverlay>,
@@ -635,6 +636,14 @@ impl MockUiHost {
         let page = page.map_or(0, |view| view.as_ptr() as usize);
         let devtools = devtools.map_or(0, |view| view.as_ptr() as usize);
         self.recorded.lock().views.insert(tab, (page, devtools));
+    }
+
+    pub fn set_devtools_layout(&self, tab: TabId, layout: Option<ardia_engine::DevToolsLayout>) {
+        let mut recorded = self.recorded.lock();
+        match layout {
+            Some(layout) => recorded.devtools_layouts.insert(tab, layout),
+            None => recorded.devtools_layouts.remove(&tab),
+        };
     }
 
     pub fn set_page_frame(&self, tab: TabId, frame: Option<ardia_engine::PageFrame>) {
@@ -1297,6 +1306,14 @@ impl UiHost for MockUiHost {
             page_view: handle(page),
             devtools_view: handle(devtools),
         })
+    }
+
+    fn devtools_layout(
+        &self,
+        tab_id: TabId,
+        _size: [f32; 2],
+    ) -> Option<ardia_engine::DevToolsLayout> {
+        self.recorded.lock().devtools_layouts.get(&tab_id).copied()
     }
 
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {
