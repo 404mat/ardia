@@ -201,15 +201,6 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
                            .Set("stoppedByClear", true));
   }
 
-  static void Undo(scoped_refptr<StorageWrite> write, std::vector<uint8_t> key) {
-    if (!write->profile_) {
-      return Stop(std::move(write));
-    }
-    blink::mojom::StorageArea* area = write->area_.get();
-    area->Delete(std::move(key), std::nullopt, nullptr,
-                 base::BindOnce(&StorageWrite::Stop, std::move(write)));
-  }
-
   static void Step(scoped_refptr<StorageWrite> write, size_t index) {
     if (write->Cleared()) {
       return Stop(std::move(write));
@@ -248,34 +239,19 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
                   size_t index,
                   std::optional<StoredItem> legacy,
                   bool success) {
-    if (write->Cleared()) {
-      if (!success) {
-        return Stop(std::move(write));
-      }
-      std::vector<uint8_t> key = Encode(write->changes_[index].key);
-      return Undo(std::move(write), std::move(key));
-    }
     if (success) {
       ++write->written_;
     }
-    if (success || !legacy) {
+    if (success || !legacy || write->Cleared()) {
       Step(std::move(write), index + 1);
       return;
     }
     blink::mojom::StorageArea* area = write->area_.get();
-    std::vector<uint8_t> legacy_key = legacy->first;
     area->Put(std::move(legacy->first), std::move(legacy->second), std::nullopt, nullptr,
-              base::BindOnce(&StorageWrite::Restored, std::move(write), index,
-                             std::move(legacy_key)));
+              base::BindOnce(&StorageWrite::Restored, std::move(write), index));
   }
 
-  static void Restored(scoped_refptr<StorageWrite> write,
-                       size_t index,
-                       std::vector<uint8_t> legacy_key,
-                       bool success) {
-    if (success && write->Cleared()) {
-      return Undo(std::move(write), std::move(legacy_key));
-    }
+  static void Restored(scoped_refptr<StorageWrite> write, size_t index, bool) {
     Step(std::move(write), index + 1);
   }
 

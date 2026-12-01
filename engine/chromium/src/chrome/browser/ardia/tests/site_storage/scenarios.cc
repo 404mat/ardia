@@ -71,15 +71,15 @@ void ClearBrowsingDataStopsARunningWrite() {
   Expect(cleared.ok, scenario, "the clear finished");
   Expect(outcome.ok, scenario, "the write answered");
   Expect(outcome.result.FindBool("stoppedByClear") == true, scenario, "the write says a clear stopped it");
-  Expect(outcome.result.FindInt("written") == 1, scenario,
-         "only the write that landed before the clear counts, counted " +
+  Expect(outcome.result.FindInt("written") == 2, scenario,
+         "only the writes that landed before the clear count, counted " +
              std::to_string(outcome.result.FindInt("written").value_or(-1)));
   Expect(area.items.empty(), scenario,
          "nothing the carry wrote outlives the clear, " + std::to_string(area.items.size()) + " left");
   Expect(area.puts == 2, scenario, "no put after the clear, " + std::to_string(area.puts) + " puts");
 }
 
-void APutAlreadySentWhenTheClearRunsIsUndone() {
+void APutAlreadySentWhenTheClearRunsIsTheLast() {
   const std::string scenario = "a put already on its way when Clear Browsing Data runs";
   Profile profile;
   blink::mojom::StorageArea& area = AreaOf(profile, "https://example.com");
@@ -93,8 +93,27 @@ void APutAlreadySentWhenTheClearRunsIsUndone() {
   Expect(cleared.ok, scenario, "the clear finished");
   Expect(area.puts == 2, scenario, "the put on its way lands, nothing after it, " + std::to_string(area.puts));
   Expect(outcome.result.FindBool("stoppedByClear") == true, scenario, "the write says a clear stopped it");
-  Expect(area.items.empty(), scenario,
-         "the put that landed after the clear is taken back, " + std::to_string(area.items.size()) + " left");
+  Expect(area.items.size() == 1, scenario,
+         "only that put can outlive the clear, " + std::to_string(area.items.size()) + " left");
+}
+
+void APageWriteAfterTheClearIsKept() {
+  const std::string scenario = "a page saves a value after the clear, while a stopped carry winds down";
+  Profile profile;
+  blink::mojom::StorageArea& area = AreaOf(profile, "https://example.com");
+  ardia::Outcome cleared;
+  area.after_put = [&] {
+    if (area.puts == 1) {
+      ClearBrowsingData(profile, "siteData", &cleared);
+      area.items[{1, 'k', '0'}] = {1, 'p'};
+    }
+  };
+  ardia::Outcome outcome;
+  Write(profile, "https://example.com", Pairs(3, "k"), &outcome);
+  test::RunAll();
+  auto kept = area.items.find({1, 'k', '0'});
+  Expect(kept != area.items.end() && kept->second == std::vector<uint8_t>{1, 'p'}, scenario,
+         "the page's value is still there");
 }
 
 void ClearingOnlyHistoryLeavesAWriteRunning() {
@@ -194,7 +213,8 @@ void RegistrableDomainsIgnoreCase() {
 int main() {
   AWriteWithNoClearLandsWhole();
   ClearBrowsingDataStopsARunningWrite();
-  APutAlreadySentWhenTheClearRunsIsUndone();
+  APutAlreadySentWhenTheClearRunsIsTheLast();
+  APageWriteAfterTheClearIsKept();
   ClearingOnlyHistoryLeavesAWriteRunning();
   ASiteClearStopsOnlyThatSite();
   AWriteAfterAClearIsNotStopped();
