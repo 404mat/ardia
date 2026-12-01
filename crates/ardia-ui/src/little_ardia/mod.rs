@@ -6,11 +6,10 @@ use crate::scale::px;
 use ardia_state::omnibox::suggest::Suggestion;
 use ardia_state::windows::{CommandBarPlacementState, CommandBarState};
 use ardia_state::{Action, BrowserState, Interest, Topics, WindowId};
-use ardia_theme::FieldSurface;
 use ardia_theme::layout::LITTLE_ARDIA_BAR_HEIGHT;
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, deferred, div, prelude::*,
+    App, Context, Entity, FocusHandle, Focusable, IntoElement, MouseButton, ParentElement, Render,
+    SharedString, Styled, Subscription, Window, deferred, div, prelude::*,
 };
 
 use crate::content::toolbar::is_new_tab_page;
@@ -19,10 +18,10 @@ use crate::host::UiHost;
 use crate::keybindings::{Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
 use crate::msg::{Emit, Msg};
-use crate::omnibox::{CommandPanel, PanelRequest, command_panel};
+use crate::omnibox::{CommandPanel, Outcome, PanelKey, PanelMsg, PanelRequest};
 use crate::primitives::icons::Icon;
-use crate::primitives::text_input::{InputEvent, InputStyle, SubmitKind, TextInput};
-use crate::primitives::theme_bridge::{hsla, traffic_light_origin};
+use crate::primitives::text_input::{InputEvent, SubmitKind, TextInput};
+use crate::primitives::theme_bridge::traffic_light_origin;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;
 use crate::window::chrome::{Chrome, ChromeUi};
@@ -262,22 +261,18 @@ impl LittleArdiaWindowView {
             return;
         }
         self.removed = true;
+        crate::omnibox::motion::forget_window(self.window_id.as_str());
         self.natives.release_all(self.gpui_window, cx);
         self.host.unregister_gpui_window(self.window_id.clone());
     }
 
     fn show_panel(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let style = InputStyle {
-            text: self.look.p.command_text,
-            placeholder: self.look.p.command_placeholder,
-            caret: hsla(self.look.theme.caret_color(FieldSurface::PopoverField)),
-            selection: self.look.p.selection,
-            font_size: crate::primitives::tokens::type_size::body(),
-            weight: FontWeight::NORMAL,
-        };
+        let style =
+            crate::omnibox::view::field_style(&self.look, crate::omnibox::Variant::Dropdown);
         let state = Arc::clone(&self.state);
-        self.panel.prepare(
+        self.panel.prepare_variant(
             &state,
+            crate::omnibox::Variant::Dropdown,
             PanelRequest {
                 text: &text,
                 new_tab: None,
@@ -304,6 +299,7 @@ impl LittleArdiaWindowView {
             placement: CommandBarPlacementState::Field,
         };
         self.last_bar = Some(request.clone());
+        ardia_telemetry::counts::count("little_ardia_address_bar_opens");
         self.host.dispatch(Action::SetCommandBar {
             window: self.window_id.clone(),
             state: request,
@@ -440,16 +436,118 @@ impl LittleArdiaWindowView {
             InputEvent::Submit(SubmitKind::Plain | SubmitKind::Alternate | SubmitKind::Shift) => {
                 self.submit(window, cx)
             }
-            InputEvent::Cancel => self.close_panel(window, cx),
+            InputEvent::Cancel => {
+                let state = Arc::clone(&self.state);
+                match self
+                    .panel
+                    .escape(&state, &self.window_id, ardia_state::store::now_ms(), cx)
+                {
+                    Outcome::Close => self.dismiss_open_panel(window, cx),
+                    _ => cx.notify(),
+                }
+            }
             InputEvent::Up => {
-                self.panel.step(-1);
+                self.panel.move_by(-1, cx);
                 cx.notify();
             }
-            InputEvent::Down | InputEvent::Tab => {
-                self.panel.step(1);
+            InputEvent::Down => {
+                self.panel.move_by(1, cx);
+                cx.notify();
+            }
+            InputEvent::Tab => {
+                let state = Arc::clone(&self.state);
+                self.panel.tab_key(
+                    &state,
+                    &self.window_id,
+                    false,
+                    ardia_state::store::now_ms(),
+                    cx,
+                );
                 cx.notify();
             }
         }
+    }
+
+    fn dismiss_open_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let blank = self
+            .state
+            .active_tab(self.window_id.as_str())
+            .is_none_or(|tab| tab.url.is_empty());
+        if blank {
+            ardia_telemetry::counts::count("little_ardia_escape_closes_blank");
+            self.host.request_window_close(self.window_id.clone());
+            self.sync(Topics::ALL, window, cx);
+        } else {
+            self.close_panel(window, cx);
+        }
+    }
+
+    fn handle_panel_msg(&mut self, msg: PanelMsg, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.panel.is_open() {
+            return;
+        }
+        let state = Arc::clone(&self.state);
+        let now = ardia_state::store::now_ms();
+        let last = self.panel.result.items.len().saturating_sub(1);
+        let outcome = match msg {
+            PanelMsg::Key(PanelKey::PageUp) => {
+                self.panel.page_to(0, cx);
+                Outcome::Stay
+            }
+            PanelMsg::Key(PanelKey::PageDown) => {
+                self.panel.page_to(last, cx);
+                Outcome::Stay
+            }
+            PanelMsg::Key(PanelKey::Previous) => {
+                self.panel.move_by(-1, cx);
+                Outcome::Stay
+            }
+            PanelMsg::Key(PanelKey::Next) => {
+                self.panel.move_by(1, cx);
+                Outcome::Stay
+            }
+            PanelMsg::Key(PanelKey::Tab) => {
+                self.panel.tab_key(&state, &self.window_id, false, now, cx);
+                Outcome::Stay
+            }
+            PanelMsg::Key(PanelKey::LeaveScope) => {
+                self.panel
+                    .backspace_out_of_scope(&state, &self.window_id, now, cx);
+                Outcome::Stay
+            }
+            PanelMsg::Key(PanelKey::RemoveSelected) => self.panel.remove_selected(),
+            PanelMsg::Remove(index) => self.panel.remove_at(index),
+            PanelMsg::RowsHovered(over) => {
+                self.panel.rows_hovered(over, cx);
+                Outcome::Stay
+            }
+            PanelMsg::Pick(index) => {
+                self.panel.selected = Some(index);
+                self.submit(window, cx);
+                return;
+            }
+            PanelMsg::Key(PanelKey::Enter { .. }) | PanelMsg::Go => {
+                self.submit(window, cx);
+                return;
+            }
+            PanelMsg::AddMenu(_)
+            | PanelMsg::SwitchTo(_)
+            | PanelMsg::OpenFile
+            | PanelMsg::Dictate
+            | PanelMsg::SiteControls => Outcome::Stay,
+        };
+        if let Outcome::Remove(url) = outcome {
+            let profile = self
+                .state
+                .window(self.window_id.as_str())
+                .map(|w| w.profile_id.clone())
+                .unwrap_or_else(|| self.state.last_active_profile());
+            self.host.dispatch(Action::RemoveHistory { profile, url });
+            let next_state = self.host.store().snapshot();
+            self.panel
+                .after_removal(&next_state, &self.window_id, now, cx);
+        }
+        cx.notify();
     }
 
     fn handle(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
@@ -465,6 +563,7 @@ impl LittleArdiaWindowView {
                 self.panel.selected = Some(index);
                 self.submit(window, cx);
             }
+            Msg::Panel(msg) => self.handle_panel_msg(msg, window, cx),
             Msg::CloseOverlays if self.menu.is_some() => {
                 self.menu = None;
                 cx.notify();
@@ -953,6 +1052,7 @@ impl LittleArdiaWindowView {
             )
         });
         let panel_open = self.panel.is_open();
+        let panel_layer = crate::omnibox::motion::panel_layer(&chrome, &self.panel, window, cx);
         let menu = self.menu.clone();
         let page_full = self.state.fullscreen_tab(self.window_id.as_str()).is_some();
         div()
@@ -1028,17 +1128,27 @@ impl LittleArdiaWindowView {
                 ))
             })
             .when(panel_open, |this| {
-                let emit = self.emit.clone();
+                let left_emit = self.emit.clone();
+                let right_emit = self.emit.clone();
                 this.child(
-                    deferred(div().absolute().inset_0().occlude().on_mouse_down(
-                        MouseButton::Left,
-                        move |_, window, cx| {
-                            emit.send(Msg::CloseOverlays, window, cx);
-                        },
-                    ))
+                    deferred(
+                        div()
+                            .id("little-ardia-overlay-catcher")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                left_emit.send(Msg::CloseOverlays, window, cx);
+                            })
+                            .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                                right_emit.send(Msg::CloseOverlays, window, cx);
+                            }),
+                    )
                     .with_priority(1),
                 )
-                .child(deferred(command_panel(&chrome, &self.panel)).with_priority(2))
+            })
+            .when_some(panel_layer, |this, layer| {
+                this.child(deferred(layer).with_priority(2))
             })
             .into_any_element()
     }
@@ -1068,6 +1178,27 @@ pub fn nav_pitch() -> f32 {
 
 pub fn field_left() -> f32 {
     nav_left() + nav_pitch() + SMALL_BAR_BUTTON + SMALL_FIELD_GAP
+}
+
+const BAR_BUTTONS: usize = 2;
+
+fn bar_profile(c: &Chrome) -> Option<Arc<ardia_state::profiles::Profile>> {
+    profile_button_shown(c.state, c.window)
+        .then(|| c.state.profile(c.window.profile_id.as_str()).cloned())
+        .flatten()
+}
+
+fn field_right(c: &Chrome) -> f32 {
+    let count = BAR_BUTTONS + usize::from(bar_profile(c).is_some());
+    SMALL_INSET + buttons_width(count) + SMALL_FIELD_GAP
+}
+
+pub fn field_anchor(c: &Chrome) -> crate::omnibox::frame::UrlAnchor {
+    crate::omnibox::frame::UrlAnchor {
+        left: field_left(),
+        top: (LITTLE_ARDIA_BAR_HEIGHT - SMALL_FIELD_HEIGHT) / 2.0,
+        width: (c.layout.width - field_left() - field_right(c)).max(0.0),
+    }
 }
 
 pub fn profile_button_shown(
@@ -1106,11 +1237,8 @@ fn little_bar(
             msg: Msg::Command(SharedString::new_static("littleArdia:promote")),
         },
     ];
-    let profile = profile_button_shown(c.state, c.window)
-        .then(|| c.state.profile(c.window.profile_id.as_str()).cloned())
-        .flatten();
-    let count = buttons.len() + usize::from(profile.is_some());
-    let field_right = SMALL_INSET + buttons_width(count) + SMALL_FIELD_GAP;
+    let profile = bar_profile(c);
+    let field_right = field_right(c);
     let nav = |id: &'static str,
                glyph: Icon,
                slot: f32,
