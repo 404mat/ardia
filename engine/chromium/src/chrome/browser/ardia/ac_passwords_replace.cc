@@ -65,7 +65,15 @@ std::optional<Login> LoginAt(const std::string& origin, const std::string& usern
 }
 
 bool SameLogin(const StoredCredential& credential, const Login& login) {
-  return credential.signon_realm == login.realm && credential.username_value == login.username;
+  std::string_view origin(login.realm);
+  origin.remove_suffix(1);
+  return credential.username_value == login.username &&
+         (credential.signon_realm == login.realm || credential.signon_realm == origin);
+}
+
+base::Time PasswordModified(const StoredCredential& credential) {
+  return credential.date_password_modified.is_null() ? credential.date_created
+                                                     : credential.date_password_modified;
 }
 
 bool Replaceable(const StoredCredential& credential, const Login& login) {
@@ -242,7 +250,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
         continue;
       }
       credential.password_value = StoredPassword(password_);
-      credential.date_password_modified = read_at_;
+      credential.date_password_modified = std::max(read_at_, PasswordModified(credential));
       credential.password_issues.clear();
       written_.push_back(Written::Of(credential, step.account));
       step.written.push_back(std::move(credential));
@@ -287,7 +295,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
     Next();
   }
 
-  bool NewestLoginHasChanged() const {
+  const StoredCredential* NewestLogin() const {
     const StoredCredential* newest = nullptr;
     double newest_modified = 0;
     for (const Credentials* store : {&*profile_, &*account_}) {
@@ -296,9 +304,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
             credential.password_value.empty()) {
           continue;
         }
-        const base::Time edited = credential.date_password_modified.is_null()
-                                      ? credential.date_created
-                                      : credential.date_password_modified;
+        const base::Time edited = PasswordModified(credential);
         const double modified = edited.is_null() ? 0.0 : edited.InMillisecondsFSinceUnixEpoch();
         if (!newest || modified > newest_modified) {
           newest = &credential;
@@ -306,12 +312,12 @@ class Replace : public password_manager::PasswordStoreConsumer {
         }
       }
     }
-    return newest && newest->password_value != *expected_ &&
-           newest->password_value != password_;
+    return newest;
   }
 
   void WriteOver() {
-    if (NewestLoginHasChanged()) {
+    const StoredCredential* newest = NewestLogin();
+    if (newest && newest->password_value != *expected_ && newest->password_value != password_) {
       return Finish(kChanged);
     }
     Step account;
@@ -415,7 +421,10 @@ class Replace : public password_manager::PasswordStoreConsumer {
                 return Expected(credential) && credential.password_value != password_;
               });
     }
-    Finish(landed && !stale ? std::string_view() : std::string_view(kChanged));
+    const StoredCredential* newest = NewestLogin();
+    Finish(landed && !stale && newest && newest->password_value == password_
+               ? std::string_view()
+               : std::string_view(kChanged));
   }
 
   StoredCredential Added() const {

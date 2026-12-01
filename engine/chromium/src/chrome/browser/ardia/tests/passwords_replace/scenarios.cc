@@ -76,6 +76,16 @@ bool SameKey(const StoredCredential& a, const StoredCredential& b) {
          a.username_value == b.username_value && a.password_element == b.password_element;
 }
 
+bool SameOriginAndUsername(const StoredCredential& a, const StoredCredential& b) {
+  const auto origin = [](std::string_view realm) {
+    if (realm.ends_with('/')) {
+      realm.remove_suffix(1);
+    }
+    return realm;
+  };
+  return origin(a.signon_realm) == origin(b.signon_realm) && a.username_value == b.username_value;
+}
+
 base::SequencedTaskRunner& Runner() { return *base::SequencedTaskRunner::GetCurrentDefault(); }
 
 class FakeStore : public password_manager::PasswordStoreInterface,
@@ -165,8 +175,7 @@ class FakeStore : public password_manager::PasswordStoreInterface,
     Checked(base::OnceCallback<bool()>([this, form = std::move(form)]() mutable {
       if (std::ranges::any_of(rows, [&](const StoredCredential& row) {
             return SameKey(row, form) || (!row.blocked_by_user && !row.federation_origin.IsValid() &&
-                                          row.signon_realm == form.signon_realm &&
-                                          row.username_value == form.username_value);
+                                          SameOriginAndUsername(row, form));
           })) {
         return false;
       }
@@ -181,8 +190,7 @@ class FakeStore : public password_manager::PasswordStoreInterface,
     Checked(base::OnceCallback<bool()>([this, forms = std::move(forms), expected = std::move(expected)]() mutable {
       const auto matches = [&](const StoredCredential& row) {
         return !row.blocked_by_user && !row.federation_origin.IsValid() &&
-               row.signon_realm == forms.front().signon_realm &&
-               row.username_value == forms.front().username_value;
+               SameOriginAndUsername(row, forms.front());
       };
       if (std::ranges::count_if(rows, matches) != static_cast<std::ptrdiff_t>(forms.size()) ||
           !std::ranges::all_of(forms, [&](const StoredCredential& form) {
@@ -467,6 +475,35 @@ void ANewerEmptyPasswordDoesNotBlockAReplacement() {
   assert(PasswordOf(*world.account_store, "https://a.test/", u"me").empty());
 }
 
+void SlashlessRealmEditRefusesAStaleReplacement() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.account_store->Seed({{"https://a.test", u"me", u"edited"}});
+  world.profile_store->rows.front().date_created = base::Time::Now();
+  world.account_store->rows.front().date_created = base::Time::Now();
+
+  Failed(Replace(world, "https://a.test", "me", "synced", "old"), "The login changed while it was being saved");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"old");
+  Ok(Replace(world, "https://a.test", "me", "synced", "edited"));
+  assert(PasswordOf(*world.account_store, "https://a.test", u"me") == u"synced");
+}
+
+void ClockRollbackDoesNotBuryAReplacement() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"older"}});
+  world.account_store->Seed({{"https://a.test/", u"me", u"old"}});
+  const auto before = base::Time::now;
+  world.profile_store->rows.front().date_created = base::Time::Now();
+  const auto newest = base::Time::Now();
+  world.account_store->rows.front().date_created = newest;
+  base::Time::now = before - 10;
+
+  Ok(Replace(world, "https://a.test", "me", "synced", "old"));
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"synced");
+  assert(world.account_store->rows.front().date_password_modified >= newest);
+  base::Time::now = before + 10;
+}
+
 void LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone() {
   World world;
   world.profile_store->Seed({{"https://a.test/", u"me", u"edited"}});
@@ -674,6 +711,16 @@ void SyncedDeletionLeavesALocalEdit() {
   assert(world.profile_store->removes == 0 && world.account_store->removes == 0);
 }
 
+void SyncedDeletionUsesOneBatchForBothRealmSpellings() {
+  World world;
+  world.account_store->Seed({{"https://a.test/", u"me", u"old"},
+                             {"https://a.test", u"me", u"old"}});
+  world.profile_store->Seed({{"https://a.test", u"me", u"old"}});
+  Ok(RemoveSynced(world, "https://a.test", "me", "old"));
+  assert(world.account_store->removes == 1 && world.account_store->rows.empty());
+  assert(world.profile_store->removes == 1 && world.profile_store->rows.empty());
+}
+
 void SyncedDeletionRacedByAnEditKeepsTheEdit() {
   World world;
   world.profile_store->Seed({{"https://a.test/", u"me", u"synced"}});
@@ -821,6 +868,8 @@ int main(int argc, char** argv) {
       {"NewerCopyEditedAfterTheReadRemainsNewest", &NewerCopyEditedAfterTheReadRemainsNewest},
       {"TiedCopiesKeepTheProfileStoreFirst", &TiedCopiesKeepTheProfileStoreFirst},
       {"ANewerEmptyPasswordDoesNotBlockAReplacement", &ANewerEmptyPasswordDoesNotBlockAReplacement},
+      {"SlashlessRealmEditRefusesAStaleReplacement", &SlashlessRealmEditRefusesAStaleReplacement},
+      {"ClockRollbackDoesNotBuryAReplacement", &ClockRollbackDoesNotBuryAReplacement},
       {"LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone", &LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone},
       {"NewLoginThatIsAlreadyHereIsLeftAlone", &NewLoginThatIsAlreadyHereIsLeftAlone},
       {"NewLoginAlreadyHereWithTheSamePasswordWritesNothing", &NewLoginAlreadyHereWithTheSamePasswordWritesNothing},
@@ -840,6 +889,7 @@ int main(int argc, char** argv) {
       {"LoginAddedToTheAccountStoreDuringTheAddIsReported", &LoginAddedToTheAccountStoreDuringTheAddIsReported},
       {"SyncedDeletionRemovesEveryCopyHoldingTheSyncedPassword", &SyncedDeletionRemovesEveryCopyHoldingTheSyncedPassword},
       {"SyncedDeletionLeavesALocalEdit", &SyncedDeletionLeavesALocalEdit},
+      {"SyncedDeletionUsesOneBatchForBothRealmSpellings", &SyncedDeletionUsesOneBatchForBothRealmSpellings},
       {"SyncedDeletionRacedByAnEditKeepsTheEdit", &SyncedDeletionRacedByAnEditKeepsTheEdit},
       {"SyncedDeletionLeavesEveryFormWhenOneChanges", &SyncedDeletionLeavesEveryFormWhenOneChanges},
       {"SyncedDeletionOfAMissingLoginIsDone", &SyncedDeletionOfAMissingLoginIsDone},
