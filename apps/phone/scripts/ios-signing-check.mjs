@@ -7,74 +7,39 @@ const APP_GROUP = "group.com.ardia.browser.ios";
 const PROVIDER = "com.apple.developer.authentication-services.autofill-credential-provider";
 const SIBLINGS = ["ArdiaShare", "ArdiaWidgets", "ArdiaOpen"];
 
-const TEXT_TAGS = new Set(["key", "string", "integer", "real", "data", "date"]);
+export const plutil = (document) => {
+  const run = spawnSync("plutil", ["-convert", "json", "-o", "-", "-"], { input: document, encoding: "utf8" });
+  return { status: run.status, stdout: run.stdout ?? "" };
+};
 
-export function parsePlist(document) {
-  const framed = /^\s*(?:<\?xml[^>]*\?>\s*)?(?:<!DOCTYPE[^>]*>\s*)?<plist(?:\s[^>]*)?>([\s\S]*)<\/plist>\s*$/.exec(document);
-  if (!framed || framed[1].includes("<plist") || framed[1].includes("</plist")) throw new Error("malformed plist");
-  const xml = framed[1];
-  const tokens = [...xml.matchAll(/<(\/?)(dict|array|key|string|integer|real|true|false|data|date)(\s*\/)?>([^<]*)/g)];
-  if (xml.replace(/<(\/?)(dict|array|key|string|integer|real|true|false|data|date)(\s*\/)?>([^<]*)/g, "").trim()) throw new Error("malformed plist");
-  if (tokens.some(([, closing, tag, selfClosing, body]) => body.trim() && (closing || selfClosing || !TEXT_TAGS.has(tag)))) throw new Error("malformed plist");
-  let at = 0;
-  const closes = (tag) => tokens[at] !== undefined && tokens[at][1] === "/" && tokens[at][2] === tag;
-  const text = (raw) => raw.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
-  const value = () => {
-    const [, closing, tag, selfClosing, body] = tokens[at++] ?? [];
-    if (!tag || closing) throw new Error("malformed plist");
-    if (tag === "true" || tag === "false") return tag === "true";
-    if (tag === "dict") {
-      const out = {};
-      if (selfClosing) return out;
-      while (at < tokens.length && !closes("dict")) {
-        const [, keyClosing, keyTag, , keyBody] = tokens[at++];
-        if (keyTag !== "key" || keyClosing || !closes("key")) throw new Error("malformed plist");
-        at++;
-        out[text(keyBody)] = value();
-      }
-      if (!closes("dict")) throw new Error("malformed plist");
-      at++;
-      return out;
-    }
-    if (tag === "array") {
-      const out = [];
-      if (selfClosing) return out;
-      while (at < tokens.length && !closes("array")) out.push(value());
-      if (!closes("array")) throw new Error("malformed plist");
-      at++;
-      return out;
-    }
-    if (selfClosing) return tag === "string" ? "" : null;
-    if (!closes(tag)) throw new Error("malformed plist");
-    at++;
-    return tag === "integer" ? Number(body) : text(body);
-  };
-  const root = value();
-  if (at !== tokens.length) throw new Error("malformed plist");
-  return root;
+export function parsePlist(document, convert = plutil) {
+  if (typeof document !== "string" || !/<\/plist>\s*$/.test(document)) throw new Error("malformed plist");
+  const { status, stdout } = convert(document);
+  if (status !== 0 || !stdout) throw new Error("malformed plist");
+  return JSON.parse(stdout);
 }
 
 const same = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected);
 
-function signed(read, path, name, problems) {
+function signed(read, path, name, problems, convert) {
   const { status, stdout } = read(path);
   if (status !== 0 || !stdout || !stdout.trim()) {
     problems.push(`${name}'s signature can't be read (codesign exited ${status})`);
     return null;
   }
   try {
-    const root = parsePlist(stdout);
+    const root = parsePlist(stdout, convert);
     if (root && typeof root === "object" && !Array.isArray(root)) return root;
   } catch {}
   problems.push(`${name}'s entitlements aren't a readable plist`);
   return null;
 }
 
-export function signingProblems({ app, defaultBrowser, entitlementsOf, infoValue }) {
+export function signingProblems({ app, defaultBrowser, entitlementsOf, infoValue, convert = plutil }) {
   const problems = [];
   const autofill = join(app, "PlugIns", "ArdiaAutoFill.appex");
-  const main = signed(entitlementsOf, app, "Ardia.app", problems);
-  const extension = signed(entitlementsOf, autofill, "ArdiaAutoFill", problems);
+  const main = signed(entitlementsOf, app, "Ardia.app", problems, convert);
+  const extension = signed(entitlementsOf, autofill, "ArdiaAutoFill", problems, convert);
   if (main) {
     const appId = main["application-identifier"];
     const team = typeof appId === "string" ? appId.split(".")[0] : "";
@@ -94,7 +59,7 @@ export function signingProblems({ app, defaultBrowser, entitlementsOf, infoValue
     }
   }
   for (const sibling of SIBLINGS) {
-    const entitlements = signed(entitlementsOf, join(app, "PlugIns", `${sibling}.appex`), sibling, problems);
+    const entitlements = signed(entitlementsOf, join(app, "PlugIns", `${sibling}.appex`), sibling, problems, convert);
     if (entitlements && "keychain-access-groups" in entitlements) problems.push(`${sibling} can read a keychain group; only the app and ArdiaAutoFill may`);
   }
   return problems;

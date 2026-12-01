@@ -48,11 +48,13 @@ public final class LoginsDriver {
     Task { @MainActor in
       repeat {
         again = false
+        let begun = await publisher.currentEpoch
         let state = await provider()
         let inputs = LoginsInputs(provider: state, connection: service.loginsConnection, view: service.loginsView)
-        let report = await publisher.run(inputs, key: key)
+        let report = await publisher.run(inputs, key: key, since: begun)
         lastInputs = inputs
         lastReport = report
+        if report.superseded { again = true }
         onReport?(inputs, report)
       } while again
       running = false

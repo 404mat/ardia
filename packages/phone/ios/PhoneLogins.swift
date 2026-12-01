@@ -21,6 +21,7 @@ final class PhoneLogins {
   static var assumesProvider: Bool { PhoneTestBuild.launchArguments["ArdiaLoginsAssumeProvider"] as? Bool == true }
 
   private let publisher: LoginsPublisher?
+  private let lookup = ProviderLookup { await ASCredentialIdentityStore.shared.state().isEnabled }
   private var driver: LoginsDriver?
   private(set) var state: State
   var listener: ((State) -> Void)?
@@ -32,11 +33,21 @@ final class PhoneLogins {
       publisher = nil
     }
     state = State(supported: publisher != nil, providerEnabled: false, count: 0, leftOnPhone: false)
+    Task { [publisher] in
+      await publisher?.onRevokeSettled {
+        Task { @MainActor in await PhoneLogins.shared.revokeSettled() }
+      }
+    }
+  }
+
+  private func revokeSettled() async {
+    refresh()
+    _ = await currentState()
   }
 
   func providerState() async -> ProviderState {
     if Self.assumesProvider { return .on }
-    let state = await ProviderLookup.state { await ASCredentialIdentityStore.shared.state().isEnabled }
+    let state = await lookup.state()
     if state == .off, let publisher { _ = await publisher.providerTurnedOff() }
     return state
   }
@@ -70,19 +81,19 @@ final class PhoneLogins {
 
   func currentState() async -> State {
     guard let publisher else { return state }
-    let left = await publisher.leftOnPhone
+    let status = await LoginsStatus.sample(publisher) { await self.providerState() }
     let enabled: Bool
-    switch await providerState() {
+    switch status.provider {
     case .on: enabled = true
     case .off:
       enabled = false
       refresh()
     case .unknown:
-      let held = State(supported: true, providerEnabled: state.providerEnabled, count: state.count, leftOnPhone: left)
+      let held = State(supported: true, providerEnabled: state.providerEnabled, count: state.count, leftOnPhone: status.leftOnPhone)
       publish(held)
       return held
     }
-    let fresh = State(supported: true, providerEnabled: enabled, count: enabled ? await publisher.publishedCount() : 0, leftOnPhone: left)
+    let fresh = State(supported: true, providerEnabled: enabled, count: status.count, leftOnPhone: status.leftOnPhone)
     publish(fresh)
     return fresh
   }

@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { parsePlist, signingProblems } from "./ios-signing-check.mjs";
+import { parsePlist, plutil, signingProblems } from "./ios-signing-check.mjs";
+
+const onMac = spawnSync("plutil", ["-help"]).status !== null;
+const needsPlutil = { skip: onMac ? false : "plutil exists only on macOS, where release-ios runs this check" };
 
 const TEAM = "ABCDE12345";
 const LOGINS = `${TEAM}.com.ardia.browser.ios.logins`;
+
+const converted = new Map();
+
+const fixtureConvert = (document) => (converted.has(document) ? { status: 0, stdout: converted.get(document) } : { status: 1, stdout: "" });
 
 const plist = (entries) => {
   const value = (v) =>
@@ -11,6 +19,12 @@ const plist = (entries) => {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n${Object.entries(entries)
     .map(([k, v]) => `\t<key>${k}</key>\n\t${value(v)}`)
     .join("\n")}\n</dict>\n</plist>\n`;
+};
+
+const known = (entries) => {
+  const document = plist(entries);
+  converted.set(document, JSON.stringify(entries));
+  return document;
 };
 
 const good = () => ({
@@ -32,14 +46,15 @@ const good = () => ({
   "ArdiaOpen.appex": { "application-identifier": `${TEAM}.com.ardia.browser.ios.open` },
 });
 
-const check = (bundles, { failing = {}, info = { "Ardia.app": LOGINS, "ArdiaAutoFill.appex": LOGINS }, defaultBrowser = "YES" } = {}) =>
+const check = (bundles, { failing = {}, info = { "Ardia.app": LOGINS, "ArdiaAutoFill.appex": LOGINS }, defaultBrowser = "YES", convert = fixtureConvert } = {}) =>
   signingProblems({
     app: "/build/Ardia.app",
     defaultBrowser,
+    convert,
     entitlementsOf: (path) => {
       const name = path.split("/").pop();
       if (name in failing) return failing[name];
-      return bundles[name] ? { status: 0, stdout: plist(bundles[name]) } : { status: 1, stdout: "" };
+      return bundles[name] ? { status: 0, stdout: known(bundles[name]) } : { status: 1, stdout: "" };
     },
     infoValue: (path) => info[path.split("/").pop()],
   });
@@ -48,9 +63,27 @@ test("a correctly signed app passes", () => {
   assert.deepEqual(check(good()), []);
 });
 
-test("the plist reader keeps exact values, entities and nesting", () => {
+test("plutil reads exact values, entities and nesting, and refuses a malformed document", needsPlutil, () => {
   assert.deepEqual(parsePlist(plist({ a: ["x&y", "z"], b: true, c: false, d: "" })), { a: ["x&y", "z"], b: true, c: false, d: "" });
   assert.throws(() => parsePlist("<plist><dict><key>a</key><string>x</dict></plist>"));
+  assert.deepEqual(check(good(), { convert: plutil }), []);
+});
+
+test("round 6: an unclosed <true> and a closing </dict/> are refused", needsPlutil, () => {
+  const body = plist({ "keychain-access-groups": [LOGINS], b: true });
+  for (const stdout of [body.replace("<true/>", "<true>"), body.replace("</dict>\n</plist>", "</dict/>\n</plist>")]) {
+    assert.throws(() => parsePlist(stdout), undefined, stdout);
+    const problems = check(good(), { convert: plutil, failing: { "ArdiaOpen.appex": { status: 0, stdout } } });
+    assert.match(problems.join("\n"), /ArdiaOpen's entitlements aren't a readable plist/, stdout);
+  }
+});
+
+test("the check reads the converter's JSON and requires a dictionary root on every host", () => {
+  converted.set("<plist><array/></plist>", "[]");
+  converted.set("<plist><true/></plist>", "true");
+  for (const stdout of ["<plist><array/></plist>", "<plist><true/></plist>", "<plist><dict/></plist>trailing"]) {
+    assert.match(check(good(), { failing: { "ArdiaOpen.appex": { status: 0, stdout } } }).join("\n"), /ArdiaOpen's entitlements aren't a readable plist/, stdout);
+  }
 });
 
 test("round 3 finding 12: a sibling whose signature can't be read fails instead of passing as empty", () => {
@@ -90,15 +123,15 @@ test("an unreadable app or extension signature is a failure, not a pass", () => 
   assert.match(check(good(), { failing: { "ArdiaAutoFill.appex": { status: 0, stdout: " " } } }).join("\n"), /ArdiaAutoFill's signature can't be read/);
 });
 
-test("entitlements whose root isn't a dictionary are a failure", () => {
+test("entitlements whose root isn't a dictionary are a failure", needsPlutil, () => {
   for (const stdout of ['<plist version="1.0"><array><string>x</string></array></plist>', '<plist version="1.0"><string>x</string></plist>', '<plist version="1.0"><true/></plist>']) {
-    const problems = check(good(), { failing: { "ArdiaOpen.appex": { status: 0, stdout } } });
+    const problems = check(good(), { convert: plutil, failing: { "ArdiaOpen.appex": { status: 0, stdout } } });
     assert.equal(problems.length, 1, stdout);
     assert.match(problems[0], /ArdiaOpen's entitlements aren't a readable plist/);
   }
 });
 
-test("a document with anything after its root dictionary is refused", () => {
+test("a document with anything after its root dictionary is refused", needsPlutil, () => {
   const body = plist({ "keychain-access-groups": [LOGINS] });
   for (const stdout of [body.replace("</plist>", "</plist><dict><key>x</key><true/></dict>"), body.replace("</dict>\n</plist>", "</dict><dict></dict>\n</plist>"), body.replace("</plist>", "</plist>trailing"), body.replace("<plist", "<plist><plist")]) {
     assert.throws(() => parsePlist(stdout), undefined, stdout);
@@ -106,7 +139,7 @@ test("a document with anything after its root dictionary is refused", () => {
   assert.doesNotThrow(() => parsePlist(body));
 });
 
-test("stray text between or after tags is refused", () => {
+test("stray text between or after tags is refused", needsPlutil, () => {
   const body = plist({ "keychain-access-groups": [LOGINS] });
   for (const stdout of [body.replace("</key>", "</key>stray"), body.replace("<array>", "<array>stray"), body.replace("<dict>", "<dict>stray")]) {
     assert.throws(() => parsePlist(stdout), undefined, stdout);

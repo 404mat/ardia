@@ -68,13 +68,28 @@ public struct StoreFailure: Error, Equatable {
 
 public enum RegularFile {
   public static func read(_ url: URL, limit: Int) -> Data? {
-    guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path), attributes[.type] as? FileAttributeType == .typeRegular,
-          let size = (attributes[.size] as? NSNumber)?.intValue, size <= limit,
-          let handle = try? FileHandle(forReadingFrom: url)
-    else { return nil }
-    defer { try? handle.close() }
-    guard let data = try? handle.read(upToCount: limit + 1), data.count <= limit else { return nil }
-    return data
+    let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    guard descriptor >= 0 else { return nil }
+    defer { close(descriptor) }
+    var status = stat()
+    guard fstat(descriptor, &status) == 0, status.st_mode & S_IFMT == S_IFREG, status.st_size >= 0, status.st_size <= limit else { return nil }
+    var data = Data(count: limit + 1)
+    var filled = 0
+    let complete = data.withUnsafeMutableBytes { raw -> Bool in
+      guard let base = raw.baseAddress else { return false }
+      while filled <= limit {
+        let count = Darwin.read(descriptor, base + filled, limit + 1 - filled)
+        if count == 0 { return true }
+        if count < 0 {
+          if errno == EINTR { continue }
+          return false
+        }
+        filled += count
+      }
+      return false
+    }
+    guard complete, filled <= limit else { return nil }
+    return data.prefix(filled)
   }
 }
 
@@ -119,6 +134,13 @@ public struct LoginFiles: Sendable {
 
   public func removeIndex() {
     try? FileManager.default.removeItem(at: indexURL)
+  }
+
+  public func removeStrandedTemps() {
+    let manager = FileManager.default
+    for name in (try? manager.contentsOfDirectory(atPath: directory.path)) ?? [] where name.hasPrefix(".") && name.hasSuffix(".tmp") {
+      try? manager.removeItem(at: directory.appending(path: name))
+    }
   }
 
   public var isOff: Bool { FileManager.default.fileExists(atPath: offURL.path) }

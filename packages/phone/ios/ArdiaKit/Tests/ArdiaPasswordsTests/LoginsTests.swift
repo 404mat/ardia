@@ -81,14 +81,14 @@ final class Kit: @unchecked Sendable {
   let counts = CountLog()
   let publisher: LoginsPublisher
 
-  init(store: MemoryStore? = nil, files: LoginFiles? = nil, lockWait: Double = 1) {
+  init(store: MemoryStore? = nil, files: LoginFiles? = nil, lockWait: Double = 1, retryEvery: Duration = LoginsPublisher.retryEvery) {
     let events = store?.events ?? EventLog()
     self.events = events
     self.store = store ?? MemoryStore(events: events)
     self.files = files ?? LoginFiles(directory: FileManager.default.temporaryDirectory.appending(path: "logins-\(UUID().uuidString)", directoryHint: .isDirectory))
     lock = VaultLock(url: self.files.directory.deletingLastPathComponent().appending(path: "\(self.files.directory.lastPathComponent).lock"))
     let counts = counts
-    publisher = LoginsPublisher(store: self.store, files: self.files, lock: lock, lockWait: lockWait, note: { counts.note($0) })
+    publisher = LoginsPublisher(store: self.store, files: self.files, lock: lock, lockWait: lockWait, retryEvery: retryEvery, note: { counts.note($0) })
   }
 
   static func offered(_ logins: [(String, String, String)], owner: String = "personal", name: String = "Personal") -> OfferedLogins {
@@ -155,15 +155,25 @@ final class Gate: @unchecked Sendable {
   }
 }
 
-func holdLock(_ lock: VaultLock, for seconds: Double, events: EventLog, label: String = "extension") async {
+final class HeldLock: @unchecked Sendable {
+  fileprivate let letGo = DispatchSemaphore(value: 0)
+
+  func release() {
+    letGo.signal()
+  }
+}
+
+func holdLock(_ lock: VaultLock, events: EventLog, label: String = "extension") async -> HeldLock {
+  let held = HeldLock()
   Thread {
-    _ = lock.held(within: 5) {
+    _ = lock.held(within: 60) {
       events.add("\(label) holds")
-      Thread.sleep(forTimeInterval: seconds)
+      held.letGo.wait()
       events.add("\(label) done")
     }
   }.start()
-  for _ in 0..<1_000_000 where events.index("\(label) holds") == nil { await Task.yield() }
+  for _ in 0..<10_000_000 where events.index("\(label) holds") == nil { await Task.yield() }
+  return held
 }
 
 @Suite struct OpenerTests {
@@ -212,7 +222,7 @@ func holdLock(_ lock: VaultLock, for seconds: Double, events: EventLog, label: S
     let seal = String(repeating: "A", count: LoginRecords.longestSealed)
     let many = (0..<600).map { SyncedLoginInput(origin: "https://s\(String(format: "%04d", $0)).example", username: name, sealed: seal) }
     let offered = LoginRecords.offered([OwnerLogins(owner: "a", ownerName: name, logins: many)])
-    let perRow = "https://s0000.example".utf8.count + name.utf8.count * 2 + seal.utf8.count
+    let perRow = LoginRecords.escapedBytes("https://s0000.example") + name.utf8.count + seal.utf8.count
     #expect(offered.entries.count == LoginRecords.mostLoginBytes / perRow && offered.truncated, "\(offered.entries.count)")
     #expect(offered.entries.reduce(0) { $0 + $1.charge } <= LoginRecords.mostLoginBytes)
   }
@@ -227,6 +237,35 @@ func holdLock(_ lock: VaultLock, for seconds: Double, events: EventLog, label: S
     #expect(cut.entries.count == LoginRecords.mostLogins && cut.truncated)
     let crowd = (0...LoginRecords.mostOwners).map { OwnerLogins(owner: "o\($0)", ownerName: "P", logins: [SyncedLoginInput(origin: "https://x\($0).example", username: "u", sealed: Self.seal($0))]) }
     #expect(LoginRecords.offered(crowd).entries.count == LoginRecords.mostOwners && LoginRecords.offered(crowd).truncated)
+  }
+
+  @Test func round6_blocker4_theWorstListAtTheLimitsFitsTheIndexFile() throws {
+    let username = String(repeating: "\"", count: LoginRecords.longestUsername / 2)
+    let profile = String(repeating: "\"", count: LoginRecords.longestProfileNameBytes)
+    let owner = String(repeating: "o", count: LoginRecords.longestOwner)
+    let origin = { (i: Int) in "https://w\(String(format: "%04d", i)).example" }
+    let perLogin = LoginRecords.mostLoginBytes / LoginRecords.mostLogins
+    #expect(LoginRecords.usernameFits(username) && !LoginRecords.usernameFits(username + "\""), "a username is bounded by its escaped bytes")
+    func written(sealLength: Int) throws -> (count: Int, truncated: Bool) {
+      let seal = String(repeating: "/", count: sealLength)
+      let logins = (0..<LoginRecords.mostLogins).map { SyncedLoginInput(origin: origin($0), username: username, sealed: seal) }
+      let offered = LoginRecords.offered([OwnerLogins(owner: owner, ownerName: profile, logins: logins)])
+      #expect(offered.entries.allSatisfy { $0.profile == profile })
+      #expect(offered.entries.reduce(0) { $0 + $1.charge } <= LoginRecords.mostLoginBytes)
+      let key = SymmetricKey(size: .bits256)
+      let activation = UUID().uuidString
+      let index = LoginIndex(activation: activation, connection: String(repeating: "/", count: LoginRecords.longestConnection), truncated: offered.truncated, entries: offered.entries)
+      let sealed = try #require(index.sealed(with: key), "\(offered.entries.count) rows of seals \(sealLength) long fit the file")
+      #expect(sealed.count <= LoginIndex.mostFileBytes)
+      let state = LoginsState(activation: activation, connection: index.connection, serial: 1, content: offered.content, digest: LoginRecords.digest(sealed), indexKey: key.withUnsafeBytes { Data($0) })
+      #expect(LoginIndex.open(sealed, state: state)?.entries.count == offered.entries.count)
+      return (offered.entries.count, offered.truncated)
+    }
+    let atTheLimits = try written(sealLength: (perLogin - LoginRecords.escapedBytes(origin(0)) - LoginRecords.escapedBytes(username)) / 8 * 4)
+    #expect(atTheLimits.count == LoginRecords.mostLogins && !atTheLimits.truncated)
+    let sizedByRawBytes = try written(sealLength: (perLogin - origin(0).utf8.count - username.utf8.count) / 4 * 4)
+    #expect(sizedByRawBytes.truncated && sizedByRawBytes.count < LoginRecords.mostLogins)
+    #expect(LoginIndex.mostFileBytes == LoginRecords.mostLoginBytes + LoginRecords.mostLogins * LoginRecords.rowOverhead + LoginRecords.indexHeaderBytes)
   }
 
   @Test func round5_theIndexReaderEnforcesTheSameAggregateBound() throws {
@@ -348,25 +387,93 @@ func holdLock(_ lock: VaultLock, for seconds: Double, events: EventLog, label: S
     #expect(kit.shelf?.index.entries.map(\.origin) == ["https://shop.example"], "\(step)")
   }
 
-  @Test func round5_finding1_aFillPausedAfterItsChecksMakesRevokeWaitOrReportPending() async throws {
-    let kit = Kit(lockWait: 1)
+  @Test func round5_finding1_aFillPausedAfterItsChecksMakesRevokeWait() async throws {
+    let kit = Kit(lockWait: 60)
     await kit.pass(Kit.view([Self.shop]))
-    await holdLock(kit.lock, for: 0.3, events: kit.events)
-    #expect(await kit.publisher.revoke(serial: 2) == .removed)
+    let fill = await holdLock(kit.lock, events: kit.events)
+    let publisher = kit.publisher
+    let revoking = Task { await publisher.revoke(serial: 2) }
+    for _ in 0..<1000 { await Task.yield() }
+    #expect(kit.store.state != nil, "nothing is deleted while the fill holds the lock")
+    fill.release()
+    #expect(await revoking.value == .removed)
     let done = kit.events.index("extension done") ?? Int.max, deleted = kit.events.lastIndex("delete all") ?? -1
     #expect(done < deleted, "the revoke waited for the fill: \(kit.events.events)")
+  }
 
-    let busy = Kit(lockWait: 0.1)
-    await busy.pass(Kit.view([Self.shop]))
-    let deletes = busy.events.count("delete all")
-    await holdLock(busy.lock, for: 1.0, events: busy.events)
-    #expect(await busy.publisher.revoke(serial: 2) == .pending, "never true while a fill holds the lock")
-    #expect(busy.events.count("delete all") == deletes && busy.store.state != nil, "nothing deleted outside the lock")
-    #expect(await busy.publisher.leftOnPhone)
-    for _ in 0..<1_000_000 where busy.events.index("extension done") == nil { await Task.yield() }
-    #expect(await busy.pass(.unread, connection: nil, serial: 2).revoke == .removed)
-    let cleared = await busy.publisher.leftOnPhone
-    #expect(busy.store.state == nil && !cleared)
+  @Test func round6_blocker1_aRevokeThatCantTakeTheLockDeniesAtOnceAndStaysPendingUntilALockedPass() async throws {
+    let kit = Kit(lockWait: 0.1, retryEvery: .milliseconds(100))
+    await kit.pass(Kit.view([Self.shop]))
+    let pick = try #require(kit.pick("https://shop.example", "ada"))
+    let settled = EventLog()
+    await kit.publisher.onRevokeSettled { settled.add("settled") }
+    let fill = await holdLock(kit.lock, events: kit.events)
+    #expect(await kit.publisher.revoke(serial: 2) == .pending, "never removed while a fill holds the lock")
+    #expect(kit.store.state == nil && kit.store.keyTagStored == nil, "denied without the lock: a fresh request finds no state")
+    #expect(kit.shelf == nil && kit.fill(pick, lockWait: 0.01).0 != .filled)
+    #expect(await kit.publisher.leftOnPhone)
+    for _ in 0..<5 {
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(await kit.publisher.leftOnPhone && settled.events.isEmpty, "still owed while the lock is held")
+    }
+    fill.release()
+    for _ in 0..<6000 where settled.count("settled") == 0 {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(settled.events == ["settled"], "the retry held the lock once and told the app")
+    let cleared = await kit.publisher.leftOnPhone
+    #expect(!cleared && !kit.indexExists())
+
+    let failing = Kit(lockWait: 0.1)
+    await failing.pass(Kit.view([Self.shop]))
+    failing.store.failing = ["deleteAll", "deleteState", "denyState"]
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: failing.files.directory.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: failing.files.directory.path) }
+    let other = await holdLock(failing.lock, events: failing.events)
+    defer { other.release() }
+    #expect(await failing.publisher.revoke(serial: 2) == .failed, "an unlocked deny that fails is a failure, not pending")
+  }
+
+  @MainActor
+  @Test func round6_blocker1_theStatusReadsLeftOnPhoneAfterTheProviderLookupThatRevoked() async throws {
+    let kit = Kit(lockWait: 0.05)
+    await kit.pass(Kit.view([Self.shop]))
+    let fill = await holdLock(kit.lock, events: kit.events)
+    defer { fill.release() }
+    let publisher = kit.publisher
+    let status = await LoginsStatus.sample(publisher) {
+      _ = await publisher.providerTurnedOff()
+      return .off
+    }
+    #expect(status == LoginsStatus(provider: .off, leftOnPhone: true, count: 0), "JS never sees leftOnPhone false for a revoke still owed")
+  }
+
+  @Test func round6_strandedIndexTempFilesAreRemovedOnActivationAndRevoke() async throws {
+    let kit = Kit()
+    try FileManager.default.createDirectory(at: kit.files.directory, withIntermediateDirectories: true)
+    let stranded = kit.files.directory.appending(path: ".\(UUID().uuidString).tmp")
+    try Data("old".utf8).write(to: stranded)
+    await kit.pass(Kit.view([Self.shop]))
+    #expect(!FileManager.default.fileExists(atPath: stranded.path), "activation clears a temp file a crash left")
+    try Data("old".utf8).write(to: stranded)
+    #expect(await kit.publisher.revoke(serial: 2) == .removed)
+    #expect(!FileManager.default.fileExists(atPath: stranded.path), "and so does revoke")
+  }
+
+  @Test func round6_noCountIsWrittenWhileTheRevokeLockIsHeld() async throws {
+    let store = MemoryStore()
+    let files = LoginFiles(directory: FileManager.default.temporaryDirectory.appending(path: "logins-\(UUID().uuidString)", directoryHint: .isDirectory))
+    let lock = VaultLock(url: files.directory.deletingLastPathComponent().appending(path: "\(files.directory.lastPathComponent).lock"))
+    let seen = EventLog()
+    let publisher = LoginsPublisher(store: store, files: files, lock: lock, lockWait: 0.5, note: { _ in
+      seen.add(lock.held(within: 0) { true } == true ? "noted outside the lock" : "noted inside the lock")
+    })
+    _ = await publisher.run(LoginsInputs(provider: .on, connection: LoginsConnection(id: "A", serial: 1), view: Kit.view([Self.shop])), key: { TestSealer.key })
+    store.failing = ["deleteAll", "deleteState", "denyState"]
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: files.directory.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: files.directory.path) }
+    #expect(await publisher.revoke(serial: 2) == .failed)
+    #expect(!seen.events.isEmpty && seen.events.allSatisfy { $0 == "noted outside the lock" }, "\(seen.events)")
   }
 
   @Test func round5_finding2_aFailedGroupDeleteStillDeniesTheStateOrReportsFailure() async throws {
@@ -468,6 +575,9 @@ func holdLock(_ lock: VaultLock, for seconds: Double, events: EventLog, label: S
     try FileManager.default.removeItem(at: url)
     try Data(count: LoginIndex.mostFileBytes + 1).write(to: url)
     #expect(kit.files.readIndex() == nil)
+    try FileManager.default.removeItem(at: url)
+    #expect(mkfifo(url.path, 0o600) == 0)
+    #expect(kit.files.readIndex() == nil, "a pipe is refused without blocking")
     let countsDirectory = FileManager.default.temporaryDirectory.appending(path: "counts-\(UUID().uuidString)")
     let counts = AutoFillCounts(directory: countsDirectory)
     counts.setWindow(3)
@@ -533,7 +643,8 @@ func holdLock(_ lock: VaultLock, for seconds: Double, events: EventLog, label: S
     let kit = Kit()
     await kit.pass(Kit.view([("https://shop.example", "ada", "pw")]))
     let pick = try #require(kit.pick("https://shop.example", "ada"))
-    await holdLock(kit.lock, for: 0.5, events: kit.events)
+    let other = await holdLock(kit.lock, events: kit.events)
+    defer { other.release() }
     #expect(kit.fill(pick, lockWait: 0.05).0 == .refused(.lockBusy))
   }
 }
@@ -541,10 +652,30 @@ func holdLock(_ lock: VaultLock, for seconds: Double, events: EventLog, label: S
 @Suite struct ProviderLookupTests {
   @Test func round5_aLookupThatNeverAnswersIsUnknown() async {
     let started = ContinuousClock.now
-    #expect(await ProviderLookup.state(within: 0.05) { try? await Task.sleep(for: .seconds(60)); return true } == .unknown)
+    #expect(await ProviderLookup { try? await Task.sleep(for: .seconds(60)); return true }.state(within: 0.05) == .unknown)
     #expect(ContinuousClock.now - started < .seconds(5))
-    #expect(await ProviderLookup.state(within: 5) { true } == .on)
-    #expect(await ProviderLookup.state(within: 5) { false } == .off)
+    #expect(await ProviderLookup { true }.state(within: 5) == .on)
+    #expect(await ProviderLookup { false }.state(within: 5) == .off)
+  }
+
+  @Test func round6_repeatedTimeoutsShareOneOutstandingLookup() async {
+    let reads = EventLog()
+    let answer = Gate()
+    let lookup = ProviderLookup {
+      reads.add("read")
+      await answer.wait()
+      return true
+    }
+    for _ in 0..<20 {
+      #expect(await lookup.state(within: 0.01) == .unknown)
+    }
+    #expect(reads.count("read") == 1, "one native call at a time, however many callers time out")
+    #expect(await lookup.waiters == 0, "a caller that timed out leaves nothing waiting")
+    async let shared = lookup.state(within: 5)
+    for _ in 0..<1000 where await lookup.waiters == 0 { await Task.yield() }
+    answer.release()
+    #expect(await shared == .on && reads.count("read") == 1)
+    #expect(await lookup.state(within: 5) == .on && reads.count("read") == 2, "a finished lookup starts fresh")
   }
 
   @Test func round5_finding7_noIdentityRegistrySymbolsRemain() throws {

@@ -88,6 +88,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
         return
       }
+      let windowAtHandoff = counts?.window()
       let outcome = LoginsFill.complete(pick, requestOrigin: requestOrigin, context: context.context, store: store, files: files, lock: lock) { user, password in
         guard self.gate.claim(attempt), !self.finished else { return false }
         self.finished = true
@@ -96,16 +97,15 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
       }
       switch outcome {
       case .filled:
-        let window = counts?.window()
-        Task.detached { counts?.add(field, window: window) }
+        Task.detached { counts?.add(field, window: windowAtHandoff) }
       case .refused(.cancelled):
         self.end(.userCanceled)
-        Task.detached { counts?.add(.authCancelled, window: windowAtStart) }
+        Task.detached { counts?.add(.authCancelled, window: windowAtHandoff) }
       case .refused(.claimed):
         return
       case .refused(.open):
         self.end(.credentialIdentityNotFound)
-        Task.detached { counts?.add(.openFailed, window: windowAtStart) }
+        Task.detached { counts?.add(.openFailed, window: windowAtHandoff) }
       case .refused:
         self.end(.credentialIdentityNotFound)
       }

@@ -101,7 +101,10 @@ public final class SyncService {
 
   @ObservationIgnored public var loginsRevoker: (@MainActor (Int) async -> Bool)?
   @ObservationIgnored var afterLoginsRevoked: (@MainActor () async -> Void)?
+  @ObservationIgnored var cycleReturned: (@MainActor () async -> Void)?
   var hasPendingRetirement: Bool { meta.retiringDeviceId != nil }
+  var awaitsFolderRead: Bool { meta.loginsAwaitFolderRead == true }
+  var deviceIdNow: String? { meta.deviceId }
   public private(set) var loginsRevokeFailed = false
   public private(set) var loginsConnection = LoginsConnection(id: nil, serial: 0)
   private var snapshotConnection: String?
@@ -380,7 +383,7 @@ public final class SyncService {
     guard unchanged(since: generation) else { return .busy }
     if let retiring { await retiring.value }
     guard unchanged(since: generation) else { return .busy }
-    let abandoned = await finishPendingRetire(giveUp: true)
+    let abandoned = await finishPendingRetire(giveUp: true, generation: generation)
     guard unchanged(since: generation) else { return .busy }
     if let old = engine {
       await old.retire()
@@ -564,8 +567,8 @@ public final class SyncService {
     stopping = true
     engineGeneration += 1
     defer { stopping = false }
-    let loginsRevoked = await dropLoginsConnection()
     let deviceId = meta.deviceId
+    let loginsRevoked = await dropLoginsConnection()
     let ownsRetirement = meta.retiringDeviceId == nil && deviceId != nil
     meta.enabled = false
     if ownsRetirement { meta.retiringDeviceId = deviceId }
@@ -745,6 +748,7 @@ public final class SyncService {
       debounce = nil
       let fetchedAt = now()
       let generation = visitGeneration
+      let folderGeneration = loginsConnection.serial
       let local: LocalBrowsing
       do {
         local = try gatherLocal(at: fetchedAt)
@@ -764,6 +768,7 @@ public final class SyncService {
       }
       do {
         let outcome = try await engine.cycle(local)
+        await cycleReturned?()
         if local.visits != nil, outcome.status == .ok {
           if generation == visitGeneration { visitsDue = false }
           if !(outcome.snapshot ?? snapshot).profiles.isEmpty {
@@ -775,11 +780,12 @@ public final class SyncService {
           dueVisits = outcome.visitsDue
           if !dueVisits.isEmpty, dueVisits != local.fetchedDue { again = true }
         }
-        await apply(outcome, engine: engine)
+        await apply(outcome, engine: engine, folderGeneration: folderGeneration)
       } catch SyncError.retired {
         localDirty = localDirty || dirty
       } catch SyncError.stateUnreadable {
         localDirty = localDirty || dirty
+        await cycleReturned?()
         await startOver(engine)
       } catch SyncError.stateUnavailable {
         localDirty = localDirty || dirty
@@ -794,7 +800,7 @@ public final class SyncService {
     } while again && isEnabled
   }
 
-  private func apply(_ outcome: CycleOutcome, engine: SyncEngine) async {
+  private func apply(_ outcome: CycleOutcome, engine: SyncEngine, folderGeneration: Int) async {
     guard self.engine === engine else { return }
     if outcome.chainSeen, !meta.chainSeen {
       meta.chainSeen = true
@@ -819,7 +825,11 @@ public final class SyncService {
       await resetFromElsewhere(engine)
     case .ok:
       missingSince = nil
-      takeSnapshot(outcome.snapshot, from: engine, readFromFolder: true)
+      if folderGeneration == loginsConnection.serial {
+        takeSnapshot(outcome.snapshot, from: engine, readFromFolder: true)
+      } else {
+        again = true
+      }
       spacesKnownGeneration = engineGeneration
       set(\.pendingDownloads, outcome.pending)
       set(\.phase, .updated)
@@ -846,6 +856,8 @@ public final class SyncService {
   }
 
   private func startOver(_ broken: SyncEngine) async {
+    let generation = engineGeneration
+    guard !stopping else { return }
     guard self.engine === broken, let oldId = meta.deviceId, let entropy = keyStore.load(account: oldId), entropy.count == 32,
           let location = meta.folder, case .resolved(let grant, _) = SyncFolderAccess.resolve(location)
     else {
@@ -854,7 +866,7 @@ public final class SyncService {
     }
     _ = await dropLoginsConnection()
     defer { settleLoginsConnection() }
-    guard self.engine === broken, meta.deviceId == oldId else { return }
+    guard unchanged(since: generation), self.engine === broken, meta.deviceId == oldId else { return }
     let deviceId = SyncKeys.newFileId()
     guard keyStore.save(entropy, account: deviceId) else {
       set(\.phase, .stalled(Self.stalledMessage))
@@ -871,7 +883,6 @@ public final class SyncService {
       set(\.phase, .stalled(Self.stalledMessage))
       return
     }
-    let generation = engineGeneration
     await broken.retire()
     keyStore.delete(account: oldId)
     guard unchanged(since: generation), isEnabled else { return }
@@ -883,8 +894,10 @@ public final class SyncService {
 
   private func resetFromElsewhere(_ engine: SyncEngine) async {
     let generation = engineGeneration
+    guard !stopping else { return }
     _ = await dropLoginsConnection()
     defer { settleLoginsConnection() }
+    guard unchanged(since: generation), self.engine === engine else { return }
     meta.outOfSync = true
     saveMeta()
     await engine.setAside("reset")
@@ -919,7 +932,7 @@ public final class SyncService {
   }
 
   @discardableResult
-  private func finishPendingRetire(giveUp: Bool) async -> String? {
+  private func finishPendingRetire(giveUp: Bool, generation: Int? = nil) async -> String? {
     guard let deviceId = meta.retiringDeviceId else { return nil }
     var landed = false
     if let entropy = keyStore.load(account: deviceId), entropy.count == 32, let location = meta.folder,
@@ -938,7 +951,7 @@ public final class SyncService {
     } else {
       landed = keyStore.load(account: deviceId) == nil
     }
-    guard landed || giveUp, meta.retiringDeviceId == deviceId else { return nil }
+    guard landed || giveUp, meta.retiringDeviceId == deviceId, generation.map(unchanged(since:)) ?? true else { return nil }
     keyStore.delete(account: deviceId)
     files.removeSyncData()
     meta.retiringDeviceId = nil

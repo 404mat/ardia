@@ -42,11 +42,12 @@ public struct IndexEntry: Codable, Sendable, Equatable, Hashable {
     self.sealed = sealed
   }
 
-  public var charge: Int { origin.utf8.count + username.utf8.count + profile.utf8.count + sealed.utf8.count }
+  public var charge: Int { LoginRecords.escapedBytes(origin) + LoginRecords.escapedBytes(username) + LoginRecords.escapedBytes(sealed) }
 
   public var isWellFormed: Bool {
     LoginRecords.isRecordId(id) && LoginRecords.isOwner(owner) && LoginOrigin.fillable(origin) && LoginRecords.usernameFits(username)
-      && !profile.isEmpty && profile.utf8.count <= LoginRecords.longestProfileNameBytes && LoginRecords.isSeal(sealed)
+      && !profile.isEmpty && profile.utf8.count <= LoginRecords.longestProfileNameBytes && LoginRecords.escapedBytes(profile) <= LoginRecords.longestProfileEscapedBytes
+      && LoginRecords.isSeal(sealed)
       && id == LoginRecords.recordId(owner: owner, origin: origin, username: username)
   }
 }
@@ -75,7 +76,23 @@ public enum LoginRecords {
   public static let longestSealed = 8192
   public static let longestOwner = 64
   public static let longestProfileNameBytes = 192
+  public static let longestProfileEscapedBytes = 384
   public static let longestConnection = 128
+  public static let rowOverhead = 640
+  public static let indexHeaderBytes = 1024
+  public static let mostIndexBytes = mostLoginBytes + mostLogins * rowOverhead + indexHeaderBytes
+
+  public static func escapedBytes(_ text: String) -> Int {
+    var bytes = 0
+    for scalar in text.unicodeScalars {
+      switch scalar.value {
+      case 0x22, 0x5C, 0x2F: bytes += 2
+      case 0..<0x20, 0x2028, 0x2029: bytes += 6
+      default: bytes += UTF8.width(scalar)
+      }
+    }
+    return bytes
+  }
 
   public static func offered(_ owners: [OwnerLogins], truncated viewTruncated: Bool = false) -> OfferedLogins {
     var entries: [IndexEntry] = []
@@ -139,7 +156,7 @@ public enum LoginRecords {
   }
 
   public static func usernameFits(_ username: String) -> Bool {
-    username.utf8.count <= longestUsername && !username.unicodeScalars.contains(where: isRefusedScalar)
+    escapedBytes(username) <= longestUsername && !username.unicodeScalars.contains(where: isRefusedScalar)
   }
 
   public static func displayName(_ name: String) -> String {
@@ -164,7 +181,7 @@ public enum LoginRecords {
 }
 
 public struct LoginIndex: Codable, Sendable, Equatable {
-  public static let mostFileBytes = LoginRecords.mostLoginBytes + LoginRecords.mostLogins * 512
+  public static let mostFileBytes = LoginRecords.mostIndexBytes
 
   struct Content: Encodable {
     var truncated: Bool

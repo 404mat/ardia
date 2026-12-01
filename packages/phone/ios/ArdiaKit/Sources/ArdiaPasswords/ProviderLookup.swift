@@ -1,32 +1,44 @@
 import Foundation
 
-public enum ProviderLookup {
+public actor ProviderLookup {
   public static let seconds: Double = 5
 
-  public static func state(within seconds: Double = seconds, _ read: @escaping @Sendable () async -> Bool) async -> ProviderState {
-    let settled = Settled()
-    return await withCheckedContinuation { continuation in
-      Task {
+  private let read: @Sendable () async -> Bool
+  private var outstanding: Task<Void, Never>?
+  private var waiting: [UUID: CheckedContinuation<ProviderState, Never>] = [:]
+
+  public init(_ read: @escaping @Sendable () async -> Bool) {
+    self.read = read
+  }
+
+  public var waiters: Int { waiting.count }
+
+  public func state(within seconds: Double = ProviderLookup.seconds) async -> ProviderState {
+    if outstanding == nil {
+      let read = read
+      outstanding = Task { [weak self] in
         let enabled = await read()
-        if settled.claim() { continuation.resume(returning: enabled ? .on : .off) }
+        await self?.answer(enabled ? .on : .off)
       }
-      Task {
+    }
+    let id = UUID()
+    return await withCheckedContinuation { continuation in
+      waiting[id] = continuation
+      Task { [weak self] in
         try? await Task.sleep(for: .seconds(seconds))
-        if settled.claim() { continuation.resume(returning: .unknown) }
+        await self?.timeOut(id)
       }
     }
   }
 
-  private final class Settled: @unchecked Sendable {
-    private let lock = NSLock()
-    private var done = false
+  private func answer(_ state: ProviderState) {
+    outstanding = nil
+    let answered = waiting
+    waiting = [:]
+    for continuation in answered.values { continuation.resume(returning: state) }
+  }
 
-    func claim() -> Bool {
-      lock.withLock {
-        guard !done else { return false }
-        done = true
-        return true
-      }
-    }
+  private func timeOut(_ id: UUID) {
+    waiting.removeValue(forKey: id)?.resume(returning: .unknown)
   }
 }

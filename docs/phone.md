@@ -6111,8 +6111,9 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
       tagged with the same activation and connection. Added once per activation; the app never reads it back.
   - one index file in the app group (`Logins/index`): the view's eligible logins with the activation and connection,
     AES-GCM sealed under `indexKey` with the activation as additional data, written whole (temp file with complete
-    protection, excluded from backup, fsync, rename). A reader accepts it only if it is a regular file within the byte
-    bound, its SHA-256 equals the state's digest, it opens under the state's `indexKey`, its activation and connection
+    protection, excluded from backup, fsync, rename; a temp file a crash stranded is removed at the next activation and
+    at every revoke). A reader opens it with `O_NOFOLLOW`, checks the descriptor with `fstat` (a regular file within the
+    byte bound) and reads at most that bound; it accepts it only if its SHA-256 equals the state's digest, it opens under the state's `indexKey`, its activation and connection
     match the state's, and its rows stay within the same count and byte budget. The other extensions see ciphertext.
 - **Who decides.** One actor, `LoginsPublisher`, decides from explicit inputs by one rule table (`LoginsRules.decide`,
   tested on all 144 input combinations in `LoginsRulesTests`): whether a revoke is owed, provider `on`/`off`/`unknown`
@@ -6137,14 +6138,22 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   There is no refresh: any change of the eligible set is a revoke and a new activation, so a pick is valid only for
   the activation it was made in and any change means picking again. An unchanged view does nothing. A transient
   Keychain read error never deletes anything. Seeing the provider off (in a pass or in `PhoneLogins.currentState()`)
-  revokes on the actor at once. Every pass captures the epoch before its first suspension; revoke moves it.
+  revokes on the actor at once. Revoke moves an epoch, and `LoginsDriver` reads it before its provider lookup starts
+  and hands it to the pass: a pass whose epoch is no longer current neither activates nor replaces (an answer that
+  was already on its way when another lookup saw the provider off is dropped), and the driver asks again.
 - **Revoke** always takes the app-group lock (`VaultLock`, an advisory `flock` on `logins.lock` in the app group,
   waiting up to 3 s on a monotonic clock). Holding it, without releasing between steps: one `SecItemDelete` of every
   item in the logins group; if that fails, delete the `state` item alone or overwrite it with a denial (a deny read
   from the Keychain group, which the other extensions can't touch); if that also fails, write the `off` marker file.
-  Its result is `removed`, `denied` (the state is gone or denied but other items remain), `pending` (the lock wasn't
-  taken; nothing was deleted) or `failed`. Only `removed` counts as success: anything else shows "Passwords Are Still
-  on This iPhone" with Remove Passwords, and the actor retries every 2 s (and on every pass) until it is removed. The
+  Its result is `removed`, `denied` (the state is gone or denied but other items remain), `pending` or `failed`. When
+  the lock can't be taken within the deadline, the same cascade still runs without it (deny is always the safe
+  direction, so a fresh request then finds no state), every write checked, and the result is `pending` (or `failed` if
+  that cascade fails too), never `removed`, until a later attempt has held the lock once. Only `removed` counts as
+  success: anything else shows "Passwords Are Still on This iPhone" with Remove Passwords, and the actor retries every
+  2 s (and on every pass) until it is removed; then it tells the app (`onRevokeSettled`), which sends the new state to
+  JS and runs a pass, so the warning clears and a wanted list comes back. `PhoneLogins.currentState()` reads
+  `leftOnPhone` after its own provider lookup (`LoginsStatus.sample`), so JS never sees it false for a revoke that
+  lookup just made owed. A count from a failed revoke is written after the lock is released. The
   lock is only ever held for one short synchronous section and the kernel drops it if a holder dies. Because its file
   lives in the shared app group, another of Ardia's own extensions could replace it; that can only make a wait time
   out (a pending revoke, which denies) or let one fill that had already passed its checks finish as a revoke starts.
@@ -6153,16 +6162,28 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   then persists "off" and the pending device retirement in the same step, so a relaunch finishes the teardown and
   never adopts the old connection. Connect revokes before it switches. Change Folder counts as a connection
   replacement: it revokes before switching and publishes only from a view a cycle has read from the new folder (a
-  flag in the sync metadata keeps the cached view from counting, across relaunches too). Demo mode revokes.
+  flag in the sync metadata keeps the cached view from counting, across relaunches too). Each sync cycle carries the
+  folder generation (the connection serial) it started with, and only a cycle of the current generation clears that
+  flag or provides a view; a cycle that read the old folder and finishes after Change Folder runs again instead.
+  Start-over, a reset from elsewhere, connect and Change Folder each capture the engine generation at entry and check
+  it after every await before they touch sync metadata; one that lost a race with Stop Syncing does nothing further,
+  so Stop never records the retirement of a device id recovery saved behind it. Demo mode revokes.
 - **Activation** (only while there is no state): a new activation id and `indexKey`; under the lock, delete what a
   previous activation left, add the `key` item, write the index, and add the `state` item last. If any step fails,
   the same locked section revokes before releasing: a failed publish means no passwords until the next successful
   pass, never the previous list.
-- **Bounds.** A seal must be Base64 (the alphabet and padding the core's decoder accepts, a multiple of four, at most
-  8 KiB) and a username at most 512 UTF-8 bytes. The companion view applies one budget across owners: 5,000 logins and
-  4 MiB, each login charged the UTF-8 bytes of its origin, username and seal, with `loginsTruncated`. Natively,
-  `LoginRecords.offered` applies the same rules and also charges the profile name, counting only owners that
-  contribute a login toward the 256-owner limit; the index reader enforces the same aggregate bound. A malformed,
+- **Bounds.** Every string is charged by its JSON-escaped UTF-8 bytes, an upper bound for both JSON encoders (a quote,
+  backslash or slash counts 2; a control character, U+2028, U+2029 or a lone surrogate 6), because that is what the
+  index file holds. A seal must be Base64 (the alphabet and padding the core's decoder accepts, a multiple of four, at
+  most 8 KiB) and a username at most 512 escaped bytes. The companion view applies one budget across owners: 5,000
+  logins and 4 MiB, each login charged the escaped bytes of its origin, username and seal, with `loginsTruncated`.
+  The numbers are shared (`packages/sync/src/companion/logins.ts` and `LoginRecords`, checked against each other and
+  the shipped bundle by `SyncLoginsTests`): each row's own fields (id, owner, a profile name of at most 192 UTF-8 and
+  384 escaped bytes, keys and punctuation) fit `ROW_OVERHEAD` (640), the header and AES-GCM framing fit
+  `INDEX_HEADER_BYTES` (1,024), and the file cap is `MOST_INDEX_BYTES` = 4 MiB + 5,000 × 640 + 1,024, so any list the
+  companion emits fits the file; a test builds the worst list at the limits and a flood sized by raw bytes. Natively,
+  `LoginRecords.offered` applies the same rules, counting only owners that contribute a login toward the 256-owner
+  limit; the index reader enforces the same aggregate bound. A malformed,
   passwordless or over-budget login simply isn't offered. React Native never sees logins: JS gets only
   `{ supported, providerEnabled, count, leftOnPhone }` from `ArdiaLogins`.
 - **Origins.** Only canonical https origins (`fillableOrigin` in `packages/sync/src/companion/logins.ts`: lowercase
@@ -6179,7 +6200,8 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   reference is this code, and it needs no new C ABI, no xcframework in the extension and no key export across FFI.
 - **Keyboard-bar suggestions** aren't offered: nothing registers credential identities, and suggestions are a
   separate issue for when a device run exists. The only use of `ASCredentialIdentityStore` is reading its state for
-  the On/Off row (`ProviderLookup`, 5 s, `unknown` on timeout).
+  the On/Off row (`ProviderLookup`, 5 s, `unknown` on timeout). One native lookup runs at a time and later callers
+  share it, so a call that never returns can't pile up more; a caller that times out leaves nothing waiting.
 - **The extension** holds no sync key, replica or JavaScript engine. A password goes only to a request whose `.URL`
   service identifiers all canonicalize (`RequestedOrigin`: https, no userinfo, no percent-encoded or non-ASCII host,
   lowercase, a written port only as 1 to 65535 with no leading zero, the default port dropped) to one origin that
@@ -6195,7 +6217,8 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   happen outside the lock. There is no save or update flow.
 - **Counts** (daily, through `takePendingCounts`): `autofill_fills_suggestion`, `autofill_fills_list` and
   `autofill_auth_cancelled` from the extension, as files in the app group's `AutoFillCounts` folder named by the
-  consent window read when the event happened (before authentication starts for a cancel, at the handoff for a fill);
+  consent window read when the event happened (before authentication starts for a cancel there, and just before the
+  handoff for a fill or anything that happens during it);
   none are written while sharing is off. The app changes the window and collects the files under one lock
   (`UsageConsent.lock`), and keeps only files from its current window. The extension also counts
   `passwords_open_failed` (a seal that wouldn't open at fill time); `passwords_store_failed` comes from the app's
@@ -6234,8 +6257,14 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   tampered indexes, non-regular files, the provider lookup timeout, that no identity-registration symbols remain, and
   end to end through the production `LoginsDriver` with a fake Mac's Rust-sealed logins, including Stop Syncing during
   an activation, an interrupted Stop Syncing, connecting a second folder and Change Folder.
+  Round 6 added: a revoke that can't take the lock denying at once and staying pending until a locked pass, the
+  status read after the lookup, stranded temp files, counts outside the lock, one outstanding provider lookup, a stale
+  provider answer, a cycle that read the old folder finishing after Change Folder, start-over against Stop Syncing in
+  both orders, the worst index at the limits, and the native numbers against the companion's.
   `apps/phone/src/dev/autofillEntitlements.test.ts` holds the keychain groups to the app and the extension, and
-  `apps/phone/scripts/ios-signing-check.test.mjs` the signed-archive checks `release-ios` runs.
+  `apps/phone/scripts/ios-signing-check.test.mjs` the signed-archive checks `release-ios` runs. That script reads the
+  entitlements through `plutil -convert json` (macOS, where `release-ios` runs) and requires a dictionary root and a
+  document that ends at `</plist>`; its malformed-input tests run where `plutil` exists and are skipped on Linux.
 
 - **Folder.** iCloud Drive › Ardia Sync, the Mac's default. iOS gives an app no path into iCloud Drive without a
   container entitlement, and the Mac writes there without one, so the iPhone asks for the folder once with the system

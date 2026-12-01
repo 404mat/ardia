@@ -92,6 +92,26 @@ public struct PublishReport: Sendable, Equatable {
   }
 }
 
+public struct LoginsStatus: Sendable, Equatable {
+  public var provider: ProviderState
+  public var leftOnPhone: Bool
+  public var count: Int
+
+  public init(provider: ProviderState, leftOnPhone: Bool, count: Int) {
+    self.provider = provider
+    self.leftOnPhone = leftOnPhone
+    self.count = count
+  }
+
+  @MainActor
+  public static func sample(_ publisher: LoginsPublisher, provider: @MainActor () async -> ProviderState) async -> LoginsStatus {
+    let state = await provider()
+    let left = await publisher.leftOnPhone
+    let count = state == .on ? await publisher.publishedCount() : 0
+    return LoginsStatus(provider: state, leftOnPhone: left, count: count)
+  }
+}
+
 public actor LoginsPublisher {
   public typealias KeySource = @Sendable () async -> Data?
 
@@ -104,21 +124,30 @@ public actor LoginsPublisher {
   private let lock: VaultLock
   private let note: @Sendable (MirrorCount) -> Void
   private let lockWait: Double
+  private let retryEvery: Duration
+  private var settled: (@Sendable () -> Void)?
   private var epoch = 0
   private var latestSerial = Int.min
   private var publishedIndex: LoginIndex?
   private var revokeOwed = false
   private var retrying: Task<Void, Never>?
 
-  public init(store: any LoginStore, files: LoginFiles, lock: VaultLock, lockWait: Double = LoginsPublisher.lockWait, note: @escaping @Sendable (MirrorCount) -> Void = { _ in }) {
+  public init(store: any LoginStore, files: LoginFiles, lock: VaultLock, lockWait: Double = LoginsPublisher.lockWait, retryEvery: Duration = LoginsPublisher.retryEvery, note: @escaping @Sendable (MirrorCount) -> Void = { _ in }) {
     self.store = store
     self.files = files
     self.lock = lock
     self.lockWait = lockWait
+    self.retryEvery = retryEvery
     self.note = note
   }
 
   public var leftOnPhone: Bool { revokeOwed || files.isOff }
+
+  public var currentEpoch: Int { epoch }
+
+  public func onRevokeSettled(_ body: @escaping @Sendable () -> Void) {
+    settled = body
+  }
 
   public func binding() -> StateBinding {
     switch store.readState() {
@@ -147,14 +176,14 @@ public actor LoginsPublisher {
   }
 
   @discardableResult
-  public func run(_ inputs: LoginsInputs, key: KeySource) async -> PublishReport {
-    var report = await pass(inputs, key: key)
+  public func run(_ inputs: LoginsInputs, key: KeySource, since begun: Int? = nil) async -> PublishReport {
+    var report = await pass(inputs, key: key, since: begun ?? epoch)
     report.leftOnPhone = leftOnPhone
     return report
   }
 
-  private func pass(_ inputs: LoginsInputs, key: KeySource) async -> PublishReport {
-    var begun = epoch
+  private func pass(_ inputs: LoginsInputs, key: KeySource, since: Int) async -> PublishReport {
+    var begun = since
     guard inputs.connection.serial >= latestSerial else {
       var report = PublishReport()
       report.stale = true
@@ -171,11 +200,18 @@ public actor LoginsPublisher {
       report.revoke = revoke()
       return report
     case .replace:
+      guard begun == epoch else {
+        report.superseded = true
+        return report
+      }
       report.revoke = revoke()
       guard report.revoke == .removed else { return report }
       begun = epoch
     case .activate:
-      break
+      guard begun == epoch else {
+        report.superseded = true
+        return report
+      }
     }
     guard let connection = inputs.connection.id, LoginRecords.isConnection(connection), case .current(let offered) = inputs.view else { return report }
     guard var password = await key() else {
@@ -204,21 +240,38 @@ public actor LoginsPublisher {
   public func revoke() -> RevokeOutcome {
     epoch += 1
     publishedIndex = nil
-    let outcome = lock.held(within: lockWait) { deny() } ?? .pending
+    let wasOwed = leftOnPhone
+    var denial = Denial()
+    let outcome: RevokeOutcome
+    if let held = lock.held(within: lockWait, { deny(&denial) }) {
+      outcome = held
+    } else {
+      outcome = deny(&denial) == .failed ? .failed : .pending
+    }
+    if denial.markerFailed { note(.storeFailed) }
+    files.removeStrandedTemps()
     if outcome == .removed {
       files.removeIndex()
       revokeOwed = (try? files.clearOff()) == nil
     } else {
       revokeOwed = true
     }
-    if revokeOwed { retrySoon() }
+    if revokeOwed {
+      retrySoon()
+    } else if wasOwed {
+      settled?()
+    }
     return outcome
   }
 
-  private func deny() -> RevokeOutcome {
+  private struct Denial {
+    var markerFailed = false
+  }
+
+  private func deny(_ denial: inout Denial) -> RevokeOutcome {
     if (try? store.deleteAll()) != nil { return .removed }
     if (try? store.deleteState()) != nil || (try? store.denyState()) != nil { return .denied }
-    if (try? files.setOff()) == nil { note(.storeFailed) }
+    if (try? files.setOff()) == nil { denial.markerFailed = true }
     return .failed
   }
 
@@ -226,7 +279,8 @@ public actor LoginsPublisher {
     guard retrying == nil else { return }
     retrying = Task { [weak self] in
       for _ in 0..<Self.mostRetries {
-        try? await Task.sleep(for: Self.retryEvery)
+        guard let every = self?.retryEvery else { break }
+        try? await Task.sleep(for: every)
         guard let self, await self.retryOwed() else { break }
       }
       await self?.retryDone()
@@ -259,7 +313,9 @@ public actor LoginsPublisher {
     let state = LoginsState(activation: activation, connection: connection, serial: serial, content: offered.content, digest: LoginRecords.digest(sealed), indexKey: indexKey.withUnsafeBytes { Data($0) })
     var copy = key
     defer { VaultSecrets.wipe(&copy) }
+    var denial = Denial()
     let done = lock.held(within: lockWait) { () -> Bool in
+      files.removeStrandedTemps()
       do {
         try store.deleteAll()
         files.removeIndex()
@@ -268,11 +324,12 @@ public actor LoginsPublisher {
         try store.addState(state)
         return true
       } catch {
-        let outcome = deny()
+        let outcome = deny(&denial)
         if outcome != .removed { revokeOwed = true }
         return false
       }
     }
+    if denial.markerFailed { note(.storeFailed) }
     switch done {
     case nil: report.lockBusy = true
     case false?:

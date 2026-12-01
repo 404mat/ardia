@@ -304,6 +304,204 @@ struct LoginsKit {
     await relaunched.close()
   }
 
+  @Test func round6_blocker2_aProviderAnswerOlderThanARevokeNeverActivates() async throws {
+    let sandbox = try Sandbox()
+    defer { sandbox.remove() }
+    let entropy = RecoveryPhrase.generateEntropy()
+    _ = try seeded(sandbox, entropy: entropy)
+    let service = try await joined(sandbox, entropy: entropy)
+    let kit = LoginsKit()
+    let publisher = kit.publisher
+    let stale = Gate()
+    let answer = Answer()
+    let lookups = Counter()
+    let driver = LoginsDriver(service: service, publisher: publisher, provider: {
+      if lookups.next() == 0 {
+        await stale.wait()
+        return .on
+      }
+      return answer.value
+    })
+    driver.start()
+    await stale.untilWaiting()
+    answer.value = .off
+    #expect(await publisher.providerTurnedOff() == .removed, "another lookup saw the provider off")
+    let mark = kit.store.log.count
+    stale.release()
+    await settle(driver)
+    #expect(lookups.value >= 2, "the stale answer was asked again")
+    #expect(!kit.store.log.dropFirst(mark).contains { $0.hasPrefix("add") }, "\(kit.store.log.dropFirst(mark))")
+    #expect(kit.store.state == nil && kit.shelf == nil)
+    answer.value = .on
+    driver.refresh()
+    await settle(driver)
+    #expect(kit.shelf != nil, "a fresh answer still activates")
+    await service.stopSyncing()
+  }
+
+  @Test func round6_blocker3_aCycleStartedBeforeChangeFolderThatFinishesAfterItNeitherClearsTheWaitNorPublishes() async throws {
+    let first = try Sandbox()
+    let second = try Sandbox()
+    defer {
+      first.remove()
+      second.remove()
+    }
+    let entropy = RecoveryPhrase.generateEntropy()
+    _ = try seeded(first, entropy: entropy)
+    let service = try await joined(first, entropy: entropy)
+    let kit = LoginsKit()
+    let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { .on })
+    driver.start()
+    await settle(driver)
+    #expect(kit.shelf != nil)
+    try FileManager.default.removeItem(at: second.folder)
+    try FileManager.default.copyItem(at: first.folder, to: second.folder)
+    let oldFolderCycle = Gate()
+    let nextCycle = Gate()
+    let returned = Counter()
+    service.cycleReturned = {
+      await (returned.next() == 0 ? oldFolderCycle : nextCycle).wait()
+    }
+    let cycling = Task { @MainActor in await service.syncNow() }
+    await oldFolderCycle.untilWaiting()
+    #expect(await service.changeFolder(second.root) == .connected)
+    #expect(service.awaitsFolderRead && kit.shelf == nil)
+    let mark = kit.store.log.count
+    oldFolderCycle.release()
+    await nextCycle.untilWaiting()
+    await settle(driver)
+    #expect(service.awaitsFolderRead, "a cycle that read the old folder never clears the wait")
+    #expect(!service.loginsViewIsCurrent && service.loginsView == .unread)
+    #expect(!kit.store.log.dropFirst(mark).contains { $0.hasPrefix("add") } && kit.shelf == nil, "\(kit.store.log.dropFirst(mark))")
+    service.cycleReturned = nil
+    nextCycle.release()
+    await cycling.value
+    await service.syncNow()
+    await settle(driver)
+    #expect(!service.awaitsFolderRead && service.loginsViewIsCurrent && kit.filled().count == 4)
+    await service.stopSyncing()
+  }
+
+  func startingOver(_ sandbox: Sandbox, entropy: Data) async throws -> (SyncService, RecordingKeys) {
+    let service = try await joined(sandbox, entropy: entropy)
+    await service.close()
+    try Data(repeating: 7, count: 512).write(to: sandbox.state.appendingPathComponent("sync-state.nns"))
+    let keys = RecordingKeys(FileKeyStore(directory: sandbox.keys))
+    let relaunched = SyncService(directory: sandbox.state, keyStore: keys)
+    relaunched.source = FakeSource()
+    return (relaunched, keys)
+  }
+
+  @Test func round6_blocker5_aStopThatBeginsWhileStartOverWaitsOnItsRevokeWinsEvenIfStartOverResumesFirst() async throws {
+    let sandbox = try Sandbox()
+    defer { sandbox.remove() }
+    let entropy = RecoveryPhrase.generateEntropy()
+    _ = try seeded(sandbox, entropy: entropy)
+    let (service, keys) = try await startingOver(sandbox, entropy: entropy)
+    let oldId = try #require(service.deviceIdNow)
+    let revokes = [Gate(), Gate()]
+    let calls = Counter()
+    service.loginsRevoker = { _ in
+      let call = calls.next()
+      if call < revokes.count { await revokes[call].wait() }
+      return true
+    }
+    service.start()
+    await revokes[0].untilWaiting()
+    let stop = Task { @MainActor in await service.stopSyncing() }
+    await revokes[1].untilWaiting()
+    revokes[0].release()
+    for _ in 0..<500 { await Task.yield() }
+    #expect(keys.saved == [], "start-over saved no new device once Stop began")
+    #expect(service.deviceIdNow == oldId)
+    revokes[1].release()
+    _ = await stop.value
+    #expect(keys.saved == [] && service.deviceIdNow == nil && !service.isEnabled)
+  }
+
+  @Test func round6_blocker5_aStartOverThatBeginsWhileStopWaitsOnItsRevokeDoesNothing() async throws {
+    let sandbox = try Sandbox()
+    defer { sandbox.remove() }
+    let entropy = RecoveryPhrase.generateEntropy()
+    _ = try seeded(sandbox, entropy: entropy)
+    let (service, keys) = try await startingOver(sandbox, entropy: entropy)
+    let oldId = try #require(service.deviceIdNow)
+    let failedCycle = Gate()
+    let stopRevoke = Gate()
+    let cycles = Counter()
+    service.cycleReturned = {
+      if cycles.next() == 0 { await failedCycle.wait() }
+    }
+    let revokeCalls = Counter()
+    service.loginsRevoker = { _ in
+      if revokeCalls.next() == 0 { await stopRevoke.wait() }
+      return true
+    }
+    service.start()
+    await failedCycle.untilWaiting()
+    let stop = Task { @MainActor in await service.stopSyncing() }
+    await stopRevoke.untilWaiting()
+    failedCycle.release()
+    for _ in 0..<500 { await Task.yield() }
+    #expect(keys.saved == [], "start-over did nothing while Stop waited")
+    #expect(service.deviceIdNow == oldId)
+    stopRevoke.release()
+    _ = await stop.value
+    #expect(keys.saved == [] && service.deviceIdNow == nil && !service.isEnabled)
+  }
+
+  @Test func round6_blocker5_aResetFromElsewhereThatLosesTheRaceToStopSyncingSavesNothing() async throws {
+    let j = try await SyncHardeningTests().joined()
+    defer { j.sandbox.remove() }
+    try FileManager.default.removeItem(at: j.mac.vault.chainURL)
+    try FileManager.default.createDirectory(at: j.sandbox.folder.appendingPathComponent(String(repeating: "b", count: 26)), withIntermediateDirectories: true)
+    await j.service.syncNow()
+    j.clock.advance(65)
+    let resetRevoke = Gate()
+    let calls = Counter()
+    j.service.loginsRevoker = { _ in
+      if calls.next() == 0 { await resetRevoke.wait() }
+      return true
+    }
+    let resetting = Task { @MainActor in await j.service.syncNow() }
+    await resetRevoke.untilWaiting()
+    _ = await j.service.stopSyncing()
+    resetRevoke.release()
+    await resetting.value
+    #expect(j.service.phase == .off && !j.service.isEnabled, "\(j.service.phase)")
+    let relaunched = SyncService(directory: j.sandbox.state, keyStore: FileKeyStore(directory: j.sandbox.keys))
+    relaunched.start()
+    #expect(relaunched.phase == .off && !relaunched.isEnabled, "a reset that resumed after Stop Syncing saved nothing: \(relaunched.phase)")
+  }
+
+  @Test func round6_blocker4_theNativeChargeAndNumbersMatchTheShippedCompanion() throws {
+    let script = try ScriptEngine(scripts: [.sync])
+    let encode: (String) -> String = { String(decoding: (try? JSONEncoder().encode($0)) ?? Data(), as: UTF8.self) }
+    var samples = ["", "plain", "é😀a", "\"\\/", "\u{0}\u{1F}\n\t", "\u{2028}\u{2029}", String(repeating: "\"", count: 300), "https://shop.example:8443", "QUJD/+=="]
+    samples += HostileStrings.all
+    var disagreements: [String] = []
+    for sample in samples {
+      let bundle = try script.call(.sync, "escapedBytes", json: [encode(sample)])
+      if Int(bundle) != LoginRecords.escapedBytes(sample) { disagreements.append("\(sample.debugDescription): bundle \(bundle), native \(LoginRecords.escapedBytes(sample))") }
+      let written = try JSONEncoder().encode(sample).count - 2
+      if written > LoginRecords.escapedBytes(sample) { disagreements.append("\(sample.debugDescription) writes \(written) bytes") }
+    }
+    #expect(disagreements == [])
+    let source = try String(contentsOf: Self.repoRoot.appending(path: "packages/sync/src/companion/logins.ts"), encoding: .utf8)
+    let context = JSContext()!
+    for line in source.split(separator: "\n") where line.hasPrefix("export const ") && !line.contains("=>") {
+      context.evaluateScript(String(line.dropFirst("export ".count)).replacingOccurrences(of: "const ", with: "var "))
+    }
+    let shared: [String: Int] = [
+      "LONGEST_SEALED": LoginRecords.longestSealed, "LONGEST_USERNAME": LoginRecords.longestUsername, "LONGEST_PROFILE_ESCAPED_BYTES": LoginRecords.longestProfileEscapedBytes,
+      "MOST_LOGINS": LoginRecords.mostLogins, "MOST_LOGIN_BYTES": LoginRecords.mostLoginBytes, "ROW_OVERHEAD": LoginRecords.rowOverhead,
+      "INDEX_HEADER_BYTES": LoginRecords.indexHeaderBytes, "MOST_INDEX_BYTES": LoginIndex.mostFileBytes,
+    ]
+    for (name, native) in shared {
+      #expect(context.evaluateScript(name)?.toInt32() == Int32(native), "\(name)")
+    }
+  }
+
   @Test func round4_connectingAnotherFolderRemovesTheFirstFoldersLoginsBeforeTheSecondsArrive() async throws {
     let first = try Sandbox()
     let second = try Sandbox()
@@ -428,6 +626,39 @@ final class Gate: @unchecked Sendable {
     }
     for continuation in pending { continuation.resume() }
   }
+}
+
+final class Counter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+  var value: Int { lock.withLock { count } }
+
+  func next() -> Int {
+    lock.withLock {
+      defer { count += 1 }
+      return count
+    }
+  }
+}
+
+final class RecordingKeys: SyncKeyStore, @unchecked Sendable {
+  private let base: FileKeyStore
+  private let lock = NSLock()
+  private var accounts: [String] = []
+  var saved: [String] { lock.withLock { accounts } }
+
+  init(_ base: FileKeyStore) {
+    self.base = base
+  }
+
+  func load(account: String) -> Data? { base.load(account: account) }
+
+  func save(_ secret: Data, account: String) -> Bool {
+    lock.withLock { accounts.append(account) }
+    return base.save(secret, account: account)
+  }
+
+  func delete(account: String) { base.delete(account: account) }
 }
 
 final class Answer: @unchecked Sendable {
