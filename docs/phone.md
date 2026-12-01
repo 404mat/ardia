@@ -84,8 +84,9 @@ navigation; when the main thread is busier than that, the page starts under the 
 reaches the frames and navigations that follow (logged as "main thread busy"). The request path is best effort:
 WebView gives a request no navigation identity, so a request from a navigation that was just replaced can arrive after
 the newer one was prepared and can't be told apart from it; the newer page can then start under the older request's
-registration, and `onPageStarted` registers again for the page's own address, so frames and navigations after that are
-right. Every live page registers again
+registration, and `onPageStarted` registers again for the page's own address and retires every request asked before
+it, so frames and navigations after that are right. A request asked just before a page start is retired with the
+rest, and its own page is put right by its own `onPageStarted`. Every live page registers again
 when a switch, a trusted site (Incognito's own included) or the compiled lists change, so frames created after that
 follow the new setting. A page bound for a trusted site gets it removed, a WebView without document-start scripts runs
 none, and only a page that had it installed is counted. The first is `trusted-replace-argument`: allrecipes.com and the other People Inc sites

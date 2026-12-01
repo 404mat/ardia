@@ -28,6 +28,7 @@ internal class PageScriptlets(
     }
 
     fun pageStarted(url: String) {
+        generation++
         show(url)
     }
 
