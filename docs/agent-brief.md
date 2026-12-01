@@ -215,7 +215,9 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   origin/main and say why: the base missing from origin, or its commit with no run recorded here. No GitHub call.
   Merge main into the base branch first, then the base into the stack: main's changes merged straight into a stacked
   branch count as its own, since nothing else has checked them on top of the base. A record counts only for a commit
-  that contains the base it was made on.
+  that contains the base it was made on, and a verified line only for the same `--inputs` list. These records are
+  local files the guard trusts: they catch a forgotten run, not someone who writes them by hand. The guard and the
+  script ignore git replacement refs, so what they judge is what the push sends.
   On a Mac it runs through `scripts/agent/run`: a free cargo slot (`scripts/agent/locked cargo --who`), else the Agent
   check workflow on CI, whose passing run (recorded in `gpui-checks-ci`, verified against GitHub) the guard accepts too;
   `GPUI_CHECKS_CI=1` sends it to CI on purpose, for a test that fails only because of this Mac (FSEvents under load).

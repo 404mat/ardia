@@ -1714,3 +1714,42 @@ test("a record made on top of a base the pushed commit lacks does not count, sta
   rustGit(plain.tree, "reset", "-q", "--hard", "HEAD~1");
   assert.equal(push(plain.tree), "blocked");
 });
+
+test("a CI run counts only for the command grammar gpui-checks.sh runs, with the last --crates winning", () => {
+  const fixture = rustFixture();
+  commitFile(fixture.tree, "crates/ardia-ui/src/lib.rs", "pub fn grammar() {}\n");
+  const pushed = rustGit(fixture.tree, "rev-parse", "HEAD");
+  for (const steps of ["--inputs", "--print-touched", "--help", "fmt clippy test --inputs", "--record"]) {
+    ciRun(fixture, pushed, { steps });
+    assert.equal(pushWithGh(fixture), "blocked", steps);
+  }
+  ciRun(fixture, pushed, { crates: "ardia-ui --crates ardia-state", steps: "fmt clippy test" });
+  assert.equal(pushWithGh(fixture), "blocked", "the later --crates leaves out the touched crate");
+  ciRun(fixture, pushed, { crates: "ardia-state --crates ardia-ui", steps: "fmt clippy test" });
+  assert.equal(pushWithGh(fixture), "allowed");
+});
+
+test("a replacement ref never hides a commit's Rust change from the guard", () => {
+  const { tree } = rustFixture();
+  commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn hidden_by_replace() {}\n");
+  const lookalike = rustGit(tree, "commit-tree", "origin/main^{tree}", "-p", "origin/main", "-m", "no rust here");
+  rustGit(tree, "replace", "HEAD", lookalike);
+  assert.equal(rustGit(tree, "diff", "--stat", "origin/main", "HEAD"), "");
+  assert.equal(push(tree), "blocked");
+});
+
+test("the verified list counts only lines made for the same Rust inputs, and an unreadable byte is a miss", () => {
+  const fixture = stackedFixture();
+  const { tree, layer } = fixture;
+  rustGit(tree, "push", "-q", "-u", "origin", "stack-base");
+  rustGit(tree, "fetch", "-q", "origin");
+  startLayer(fixture);
+  const list = join(commonOf(layer), "gpui-checks-verified");
+  const base = rustGit(layer, "rev-parse", "origin/stack-base");
+  writeFileSync(list, Buffer.concat([Buffer.from(`verified ${base}\nverified ${base} 0000000000000000\n`), Buffer.from([0xff, 0xfe, 0x0a])]));
+  assert.equal(push(layer), "blocked");
+  assert.match(blockMessage(layer), /has no passing gpui-checks run this Mac can confirm/);
+  const result = passingChecks(layer);
+  assert.match(result.stdout, /touched crates: ardia-state ardia-ui\n/);
+  assert.equal(push(layer), "allowed", blockMessage(layer));
+});
