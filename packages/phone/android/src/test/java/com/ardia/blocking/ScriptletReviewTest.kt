@@ -37,6 +37,18 @@ class ScriptletReviewTest {
     }
 
     @Test
+    fun anIfWhoseWholeConditionSitsPastTheLineCapStillOpensABlockThatDoesNotHold() {
+        val cutOff = "!#if" + " ".repeat(16_384) + "env_chromium"
+        val alone = FilterParser.parse("$cutOff\n$rule\n!#endif\nafter.example##+js(trusted-ra, a.b, 0, x)", "ublock-filters")
+        assertTrue(alone.scriptlets.bodies("example.com").isEmpty())
+        assertEquals(1, alone.scriptlets.bodies("after.example").size)
+        val nested = FilterParser.parse("!#if env_firefox\n$cutOff\n!#endif\n$rule\n!#endif\nafter.example##+js(trusted-ra, a.b, 0, x)", "ublock-filters")
+        assertTrue(nested.scriptlets.bodies("example.com").isEmpty())
+        assertEquals(1, nested.scriptlets.bodies("after.example").size)
+        assertTrue(FilterParser.parse("!#if\tenv_firefox\n$rule\n!#endif", "ublock-filters").scriptlets.bodies("example.com").isEmpty())
+    }
+
+    @Test
     fun blocksNestedPastTheCapStayOffAndTheirEndsStillMatch() {
         val depth = 200
         val text = "!#if ext_ublock\n".repeat(depth) + "inside.example##+js(trusted-ra, a.b, 0, x)\n" + "!#endif\n".repeat(depth) + "after.example##+js(trusted-ra, a.b, 0, x)"
