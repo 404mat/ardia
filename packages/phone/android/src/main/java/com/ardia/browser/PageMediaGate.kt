@@ -5,9 +5,9 @@ class PageMediaGate<R : Any>(
     private val senders: Int = PageMediaFrames.KNOWN_FRAMES,
     private val holdsMedia: (R) -> Boolean = { false },
 ) {
-    data class Waiting<R>(val sender: R, val data: String, val at: Long)
+    data class Arrival<R>(val sender: R, val data: String, val at: Long)
 
-    private val waiting = LinkedHashMap<R, Waiting<R>>()
+    private val waiting = LinkedHashMap<R, Arrival<R>>()
     private var lastPass = Long.MIN_VALUE / 2
 
     val drainAt: Long? get() = if (waiting.isEmpty()) null else lastPass + intervalMs
@@ -17,25 +17,24 @@ class PageMediaGate<R : Any>(
             lastPass = now
             return true
         }
-        val earlier = waiting[sender]
-        if (earlier == null && waiting.size >= senders) {
+        if (waiting.remove(sender) == null && waiting.size >= senders) {
             val idle = waiting.keys.firstOrNull { !holdsMedia(it) } ?: return false
             waiting.remove(idle)
         }
-        waiting[sender] = Waiting(sender, data, earlier?.at ?: now)
+        waiting[sender] = Arrival(sender, data, now)
         return false
     }
 
-    fun drain(now: Long): List<Waiting<R>> {
+    fun drain(now: Long): List<Arrival<R>> {
         if (waiting.isEmpty() || now < lastPass + intervalMs) return emptyList()
         lastPass = now
-        val due = waiting.values.sortedBy { it.at }
-        waiting.clear()
-        return due
+        return takeAll()
     }
 
-    fun clear() {
+    fun takeAll(): List<Arrival<R>> {
+        val arrived = waiting.values.toList()
         waiting.clear()
+        return arrived
     }
 
     companion object {

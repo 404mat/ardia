@@ -6,38 +6,48 @@ class PageMediaIntake<R : Any> {
     val frames = PageMediaFrames<R>()
     private val gate = PageMediaGate<R>(holdsMedia = frames::holds)
     private var sent: Pair<PageMediaReport, Double>? = null
+    private var answeredUntil = Long.MIN_VALUE
 
     val drainAt: Long? get() = gate.drainAt
 
     val settleAt: Long? get() = frames.nextSettle
 
-    fun offer(sender: R, data: String, now: Long, wallMs: Double, answering: Boolean = false): Heard<R>? {
-        if (!gate.offer(sender, data, now)) return null
-        return take(listOf(PageMediaGate.Waiting(sender, data, now)), now, wallMs, answering)
+    fun answerExpected(until: Long) {
+        answeredUntil = until
     }
 
-    fun drain(now: Long, wallMs: Double, answering: Boolean = false): Heard<R>? {
+    fun offer(sender: R, data: String, now: Long, wallMs: Double): Heard<R>? {
+        if (!gate.offer(sender, data, now)) return null
+        return take(listOf(PageMediaGate.Arrival(sender, data, now)), now, wallMs)
+    }
+
+    fun drain(now: Long, wallMs: Double): Heard<R>? {
         val due = gate.drain(now)
         if (due.isEmpty()) return null
-        return take(due, now, wallMs, answering)
+        return take(due, now, wallMs)
     }
 
-    fun settle(now: Long): Heard<R>? = if (frames.settle(now)) heard(renewed = false, answering = false) else null
+    fun catchUp(now: Long, wallMs: Double): Heard<R>? {
+        val arrived = gate.takeAll()
+        if (arrived.isNotEmpty()) return take(arrived, now, wallMs)
+        return if (frames.settle(now)) heard(renewed = false, answering = false) else null
+    }
 
     fun end(): Heard<R>? {
-        gate.clear()
+        gate.takeAll()
         frames.clear()
         return heard(renewed = false, answering = false)
     }
 
-    private fun take(messages: List<PageMediaGate.Waiting<R>>, now: Long, wallMs: Double, answering: Boolean): Heard<R> {
+    private fun take(arrivals: List<PageMediaGate.Arrival<R>>, now: Long, wallMs: Double): Heard<R> {
         val reported = HashSet<R>()
-        for (waiting in messages) {
-            val message = PageMediaMessage.parse(waiting.data) ?: continue
-            frames.heard(message, waiting.sender, waiting.at, wallMs - (now - waiting.at))
-            if (message is PageMediaMessage.Report) reported += waiting.sender
+        for (arrival in arrivals) {
+            val message = PageMediaMessage.parse(arrival.data) ?: continue
+            frames.heard(message, arrival.sender, arrival.at, wallMs - (now - arrival.at))
+            if (message is PageMediaMessage.Report) reported += arrival.sender
         }
-        return heard(frames.best()?.reply in reported, answering)
+        frames.settle(now)
+        return heard(frames.best()?.reply in reported, arrivals.any { it.at < answeredUntil })
     }
 
     private fun heard(renewed: Boolean, answering: Boolean): Heard<R> {

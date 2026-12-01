@@ -42,7 +42,10 @@ class DevelopmentWebViewEngine(
     internal val mainHandler = Handler(Looper.getMainLooper())
     internal val scripts = PageScriptSources(appContext.assets)
     private val mediaKeeper = PageMediaKeeper()
-    private val roster = LivePageRoster<WebViewPage>(liveLimit) { mediaKeeper.kept(android.os.SystemClock.uptimeMillis()) }
+    private val roster = LivePageRoster<WebViewPage>(liveLimit) {
+        catchUpMedia()
+        mediaKeeper.kept(android.os.SystemClock.uptimeMillis())
+    }
     var onPageMedia: ((Map<String, Any?>) -> Unit)? = null
     private val contextWrappers = WeakHashMap<MutableContextWrapper, Unit>()
     private var hostActivity: Context? = null
@@ -238,7 +241,12 @@ class DevelopmentWebViewEngine(
         },
         parkAll = { now -> for (page in roster.allPages) settleParking(page, now) },
         refresh = { id -> roster.page(id)?.media?.refresh() },
+        catchUp = ::catchUpMedia,
     )
+
+    private fun catchUpMedia() {
+        for (page in roster.allPages.toList()) page.media.catchUp()
+    }
 
     internal fun mediaHeard(pageId: String, heard: PageMediaIntake.Heard<*>, payload: Map<String, Any?>?) {
         val settles = mediaKeeper.take(pageId, heard, android.os.SystemClock.uptimeMillis())

@@ -4738,7 +4738,11 @@ titles and phrases that post links instead.
     page's messages: when the move begins it notes which frame was playing and since when, and a playing report from that
     frame within 600 ms keeps that session whatever was reported in between, so a closed mini player stays closed and
     `mini_player_shown` isn't counted again. A pause still standing when the 600 ms end ends the session. A real pause
-    and play inside those 600 ms also counts as the same session; that is accepted. Every
+    and play inside those 600 ms also counts as the same session; that is accepted. Messages wait in the per-page
+    gate for at most 100 ms, and the gate delays delivery, never time: each message keeps its own arrival time, which
+    is what the move window, the session start, which frame started last, claim renewal, the answer window and the
+    payload's `at` are judged by. A timed step (the window's end, a claim's lapse, a tab change's trim) first takes
+    every message that has already arrived (`PageMediaIntake.catchUp`), then decides. Every
     other background page stays detached and hidden as before, and leaving Ardia still pauses every WebView (#5571).
   - The System WebView has no Media Session API, so the mini player shows the tab's title and host, and no track
     buttons. Its buttons draw Material Symbols Rounded (`materialMiniPlayerGlyph`); Material has no 15 s skip glyph,

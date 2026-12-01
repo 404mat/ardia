@@ -25,13 +25,14 @@ class PageMediaKeeper {
 
     fun take(id: String, heard: PageMediaIntake.Heard<*>, now: Long): Boolean {
         val frame = heard.frame
+        val at = frame?.updatedAt ?: now
         if (heard.publish) {
-            claim(id, frame?.let { Claim(it.report.state == PageMediaState.Playing, it.report.hasVideo, it.startedAt, it.pausedAt) }, now)
+            claim(id, frame?.let { Claim(it.report.state == PageMediaState.Playing, it.report.hasVideo, it.startedAt, it.pausedAt) }, at)
             return true
         }
         if (!heard.renewed) return false
         val held = claims[id] ?: return false
-        claims[id] = Heard(held.claim, now, now)
+        claims[id] = Heard(held.claim, at, maxOf(held.askedAt, at))
         return true
     }
 

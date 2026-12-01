@@ -7,8 +7,10 @@ class PageMediaSettler(
     private val scheduleAt: (Long?) -> Unit,
     private val parkAll: (now: Long) -> Unit,
     private val refresh: (id: String) -> Unit,
+    private val catchUp: () -> Unit,
 ) {
     fun settle() {
+        catchUp()
         val now = clock()
         roster.retrim()
         parkAll(now)

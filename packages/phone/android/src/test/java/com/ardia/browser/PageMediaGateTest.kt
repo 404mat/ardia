@@ -34,7 +34,7 @@ class PageMediaGateTest {
         assertFalse(gate.offer("a", "second", 10))
         assertEquals(100L, gate.drainAt)
         for (sender in listOf("b", "c", "d", "e")) gate.offer(sender, sender, 20)
-        assertEquals(emptyList<PageMediaGate.Waiting<String>>(), gate.drain(99))
+        assertEquals(emptyList<PageMediaGate.Arrival<String>>(), gate.drain(99))
         assertEquals(listOf("a" to "second", "d" to "d", "e" to "e"), gate.drain(100).map { it.sender to it.data })
         assertTrue(gate.offer("a", "later", 300))
     }

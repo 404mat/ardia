@@ -19,7 +19,7 @@ class PageMediaMessageTest {
         val message = PageMediaMessage.parse(text) ?: return null
         val frames = PageMediaFrames<String>()
         frames.heard(message, "frame", 1, 1_700_000_000_000.0)
-        return PageMedia.payload("page-1", isPrivate = true, frame = frames.best(), nowMs = 1_700_000_000_001.0)
+        return PageMedia.payload("page-1", isPrivate = true, frame = frames.best())
     }
 
     private fun assertCleanAtTheSink(id: String, payload: Map<String, Any?>?) {
