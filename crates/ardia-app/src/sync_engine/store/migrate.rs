@@ -1612,7 +1612,7 @@ fn retire_legacy(
     let present: HashSet<String> = fs.list(data_dir)?.into_iter().collect();
     let mut root = None;
     let mut archived = Vec::new();
-    let mut keep = |name: &str, source: SourceHash<'_>, copy: CopyTo<'_>| -> io::Result<()> {
+    let mut keep = |name: &str, source: SourceHash<'_>, copy: CopyTo<'_>| -> io::Result<bool> {
         if root.is_none() {
             fs.create_dir(&aside)?;
             root = Some(flush_dir_barrier(fs, &store_root(data_dir))?);
@@ -1622,13 +1622,13 @@ fn retire_legacy(
                 }
             }
         }
-        if let Some(stored) = keep_aside(fs, &aside, name, source, copy)?
-            && sealed_name(&stored)
-            && folded.contains(name)
-        {
+        let Some(stored) = keep_aside(fs, &aside, name, source, copy)? else {
+            return Ok(false);
+        };
+        if sealed_name(&stored) && folded.contains(name) {
             archived.push(stored);
         }
-        Ok(())
+        Ok(true)
     };
     if let Some(bytes) = doc.filter(|_| !stubbed && replace_doc) {
         keep(
@@ -1654,9 +1654,12 @@ fn retire_legacy(
         let Some(len) = fs.len_regular(&source)? else {
             break;
         };
-        keep(&name, &|| fs.hash_regular(&source), &|temp| {
+        let stored = keep(&name, &|| fs.hash_regular(&source), &|temp| {
             fs.copy_regular(&source, temp)
         })?;
+        if !stored {
+            break;
+        }
         leftovers.push(name);
         if len == 0 {
             break;
