@@ -69,7 +69,7 @@ class PageLogins(
         if (!accepts(report)) return true
         val origin = LoginFields.pageOrigin(committedUrl(), frameOrigin) ?: return true
         val logins = mirror()
-        if (!logins.reconcile()) return true.also { clear() }
+        if (!logins.ready()) return true.also { notReady(logins) }
         val entries = logins.offers(origin)
         lab("field focused (password ${report.password}): ${entries.size} login(s) for this exact origin")
         if (entries.isEmpty()) {
@@ -93,6 +93,11 @@ class PageLogins(
         return true
     }
 
+    private fun notReady(logins: LoginMirror) {
+        clear()
+        Thread { logins.reconcile() }.start()
+    }
+
     fun navigated() {
         page++
         clear()
@@ -112,7 +117,7 @@ class PageLogins(
         val offer = mutableOffer.value ?: return
         if (filling != null || !current(offer, view)) return
         val logins = mirror()
-        if (!logins.reconcile()) return clear()
+        if (!logins.ready()) return notReady(logins)
         val entries = LoginFields.offered(offer.origin, logins.offers(offer.origin))
         if (entries.isEmpty()) return clear()
         val cipher = try {

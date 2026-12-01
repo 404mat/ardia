@@ -259,6 +259,20 @@ class PageLoginsWorldTest {
     }
 
     @Test
+    fun aReportFromAnotherOriginOrASubframeLeavesTheOfferAlone() {
+        load("https://shop.example/login")
+        focus("p")
+        val report = nextReport()
+        await { logins.offer.value != null }
+        val offered = logins.offer.value
+        val other = "loginField:{\"t\":\"${"a".repeat(32)}\",\"p\":true}"
+        onMain { logins.heard(other, "https://ads.example", true, report.reply, web) }
+        onMain { logins.heard(other, "https://shop.example", false, report.reply, web) }
+        onMain { logins.heard(LoginFields.HIDE, "https://ads.example", false, report.reply, web) }
+        assertTrue(logins.offer.value === offered)
+    }
+
+    @Test
     fun theMainWorldCannotPostToTheBridge() {
         load("https://shop.example/login")
         main("window.ardiaLogins.postMessage('loginField:{\"t\":\"0123456789abcdef0123456789abcdef\",\"p\":true}')")

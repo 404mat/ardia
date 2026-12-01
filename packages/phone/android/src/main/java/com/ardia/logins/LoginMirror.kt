@@ -83,6 +83,8 @@ class LoginMirror(
 
     override fun revoke(): Boolean = synchronized(lock) { revokeLocked("asked") }
 
+    fun ready(): Boolean = runCatching { conditions.switchedOn() && conditions.lockReady() }.getOrDefault(false)
+
     fun reconcile(): Boolean = synchronized(lock) {
         val ok = runCatching { conditions.switchedOn() && conditions.lockReady() }.getOrDefault(false)
         if (ok) return@synchronized true
