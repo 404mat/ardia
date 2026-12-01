@@ -1,8 +1,8 @@
 // Copyright 2026 Ardia. Apache-2.0.
 
 #include <array>
-#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -10,20 +10,36 @@
 #include "base/barrier_closure.h"
 #include "base/base64.h"
 #include "base/files/file_path.h"
+#include "base/functional/function_ref.h"
+#include "base/location.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/no_destructor.h"
 #include "base/task/cancelable_task_tracker.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "chrome/browser/ardia/ac_favicon_touch_throttle.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/dom_distiller/core/url_constants.h"
+#include "components/dom_distiller/core/url_utils.h"
 #include "components/favicon/core/favicon_service.h"
 #include "components/favicon_base/favicon_types.h"
+#include "components/favicon_base/favicon_util.h"
+#include "components/history/core/browser/history_backend.h"
+#include "components/history/core/browser/history_db_task.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/keyed_service/core/service_access_type.h"
+#include "content/public/common/url_constants.h"
+#include "extensions/common/constants.h"
 #include "ui/gfx/image/image.h"
 #include "url/gurl.h"
+
+namespace favicon {
+void ArdiaRunWithoutRecovery(base::FunctionRef<void()> run);
+}
 
 namespace ardia {
 
@@ -37,6 +53,7 @@ const base::ListValue& EmptyList() {
 constexpr int kDefaultSize = 32;
 constexpr size_t kMaxPerCall = 500;
 constexpr base::TimeDelta kTouchAgainAfter = base::Days(1);
+constexpr size_t kMaxTouchedEntries = 2048;
 
 enum class Use { kMarkUsed, kReadOnly };
 
@@ -52,20 +69,141 @@ favicon::FaviconService* FaviconsFor(Profile* profile) {
              : nullptr;
 }
 
-favicon::FaviconService* LoadedFaviconsFor(Profile* profile) {
+history::HistoryService* LoadedHistoryFor(Profile* profile) {
   if (!profile || profile->IsOffTheRecord() || profile->ShutdownStarted()) {
     return nullptr;
   }
   history::HistoryService* history =
       HistoryServiceFactory::GetForProfileIfExists(
           profile, ServiceAccessType::EXPLICIT_ACCESS);
-  return history && history->BackendLoaded() ? FaviconsFor(profile) : nullptr;
+  return history && history->BackendLoaded() ? history : nullptr;
 }
 
-favicon::FaviconService* ServiceFor(Profile* profile, Use use) {
-  return use == Use::kReadOnly ? LoadedFaviconsFor(profile)
-                               : FaviconsFor(profile);
+using BackendRead =
+    base::OnceCallback<std::vector<favicon_base::FaviconRawBitmapResult>(
+        history::HistoryBackend*)>;
+
+class ReadWithoutRecovery : public history::HistoryDBTask {
+ public:
+  ReadWithoutRecovery(BackendRead read,
+                      int size,
+                      favicon_base::FaviconRawBitmapCallback done)
+      : read_(std::move(read)),
+        size_(size),
+        done_(std::move(done)),
+        reply_runner_(base::SequencedTaskRunner::GetCurrentDefault()) {}
+
+  ReadWithoutRecovery(const ReadWithoutRecovery&) = delete;
+  ReadWithoutRecovery& operator=(const ReadWithoutRecovery&) = delete;
+
+  ~ReadWithoutRecovery() override {
+    if (done_) {
+      reply_runner_->PostTask(
+          FROM_HERE, base::BindOnce(std::move(done_),
+                                    favicon_base::FaviconRawBitmapResult()));
+    }
+  }
+
+  bool RunOnDBThread(history::HistoryBackend* backend,
+                     history::HistoryDatabase* db) override {
+    favicon::ArdiaRunWithoutRecovery(
+        [&] { found_ = std::move(read_).Run(backend); });
+    return true;
+  }
+
+  void DoneRunOnMainThread() override {
+    std::move(done_).Run(
+        found_.empty()
+            ? favicon_base::FaviconRawBitmapResult()
+            : favicon_base::ResizeFaviconBitmapResult(size_, found_));
+  }
+
+ private:
+  BackendRead read_;
+  const int size_;
+  favicon_base::FaviconRawBitmapCallback done_;
+  scoped_refptr<base::SequencedTaskRunner> reply_runner_;
+  std::vector<favicon_base::FaviconRawBitmapResult> found_;
+};
+
+bool DrawnWithoutTheDatabase(const GURL& page) {
+  return page.SchemeIs(content::kChromeUIScheme) ||
+         page.SchemeIs(extensions::kExtensionScheme);
 }
+
+GURL StoredPageFor(const GURL& page) {
+  return page.SchemeIs(dom_distiller::kDomDistillerScheme)
+             ? dom_distiller::url_utils::GetOriginalUrlFromDistillerUrl(page)
+             : page;
+}
+
+class Source {
+ public:
+  static std::optional<Source> For(Profile* profile, Use use) {
+    if (use == Use::kMarkUsed) {
+      favicon::FaviconService* favicons = FaviconsFor(profile);
+      return favicons ? std::optional<Source>(Source(favicons, nullptr))
+                      : std::nullopt;
+    }
+    history::HistoryService* history = LoadedHistoryFor(profile);
+    favicon::FaviconService* favicons = history ? FaviconsFor(profile) : nullptr;
+    return favicons ? std::optional<Source>(Source(favicons, history))
+                    : std::nullopt;
+  }
+
+  void PageIcon(const GURL& page,
+                const favicon_base::IconTypeSet& types,
+                int size,
+                bool fallback_to_host,
+                favicon_base::FaviconRawBitmapCallback done) const {
+    if (!history_ || DrawnWithoutTheDatabase(page)) {
+      favicons_->GetRawFaviconForPageURL(page, types, size, fallback_to_host,
+                                         std::move(done), &Tracker());
+      return;
+    }
+    Read(base::BindOnce(
+             [](GURL page, favicon_base::IconTypeSet types, int size,
+                bool fallback_to_host, history::HistoryBackend* backend) {
+               return backend->GetFaviconsForURL(page, types, {size},
+                                                 fallback_to_host);
+             },
+             StoredPageFor(page), types, size, fallback_to_host),
+         size, std::move(done));
+  }
+
+  void Icon(const GURL& icon,
+            int size,
+            favicon_base::FaviconRawBitmapCallback done) const {
+    if (!history_) {
+      favicons_->GetRawFavicon(icon, favicon_base::IconType::kFavicon, size,
+                               std::move(done), &Tracker());
+      return;
+    }
+    Read(base::BindOnce(
+             [](GURL icon, int size, history::HistoryBackend* backend) {
+               return backend->GetFavicon(
+                   icon, favicon_base::IconType::kFavicon, {size});
+             },
+             icon, size),
+         size, std::move(done));
+  }
+
+ private:
+  Source(favicon::FaviconService* favicons, history::HistoryService* history)
+      : favicons_(favicons), history_(history) {}
+
+  void Read(BackendRead read,
+            int size,
+            favicon_base::FaviconRawBitmapCallback done) const {
+    history_->ScheduleDBTask(FROM_HERE,
+                             std::make_unique<ReadWithoutRecovery>(
+                                 std::move(read), size, std::move(done)),
+                             &Tracker());
+  }
+
+  raw_ptr<favicon::FaviconService> favicons_;
+  raw_ptr<history::HistoryService> history_;
+};
 
 std::vector<std::string> Strings(const base::ListValue* list) {
   std::vector<std::string> out;
@@ -88,18 +226,16 @@ struct Results {
 };
 
 void MarkUsed(const Results& r) {
-  static base::NoDestructor<
-      std::map<std::pair<base::FilePath, GURL>, base::TimeTicks>>
-      touched;
+  static base::NoDestructor<FaviconTouchThrottle<
+      std::pair<base::FilePath, GURL>, base::TimeTicks, base::TimeDelta>>
+      touched(kTouchAgainAfter, kMaxTouchedEntries);
   favicon::FaviconService* service = FaviconsFor(r.profile.get());
   if (!service) {
     return;
   }
   const base::TimeTicks now = base::TimeTicks::Now();
   for (const GURL& icon : r.used) {
-    base::TimeTicks& last = (*touched)[{r.profile->GetPath(), icon}];
-    if (last.is_null() || now - last >= kTouchAgainAfter) {
-      last = now;
+    if (touched->ShouldTouch({r.profile->GetPath(), icon}, now)) {
       service->TouchOnDemandFavicon(icon);
     }
   }
@@ -146,7 +282,7 @@ favicon_base::FaviconRawBitmapCallback Into(std::shared_ptr<SiteLookup> lookup,
       std::move(lookup), i, std::move(all));
 }
 
-void LookUpSite(favicon::FaviconService* service,
+void LookUpSite(const Source& source,
                 const GURL& url,
                 int size,
                 std::shared_ptr<Results> r,
@@ -164,18 +300,14 @@ void LookUpSite(favicon::FaviconService* service,
           },
           r, std::move(page), lookup, std::move(done)));
   const favicon_base::IconTypeSet types = {favicon_base::IconType::kFavicon};
-  service->GetRawFaviconForPageURL(home, types, size, false,
-                                   Into(lookup, 0, all), &Tracker());
-  service->GetRawFavicon(home.Resolve("/favicon.ico"),
-                         favicon_base::IconType::kFavicon, size,
-                         Into(lookup, 1, all), &Tracker());
-  service->GetRawFaviconForPageURL(url, types, size, true, Into(lookup, 2, all),
-                                   &Tracker());
+  source.PageIcon(home, types, size, false, Into(lookup, 0, all));
+  source.Icon(home.Resolve("/favicon.ico"), size, Into(lookup, 1, all));
+  source.PageIcon(url, types, size, true, Into(lookup, 2, all));
 }
 
 void LookUp(Call& call, Profile* profile, Use use) {
-  favicon::FaviconService* service = ServiceFor(profile, use);
-  if (!service) {
+  std::optional<Source> source = Source::For(profile, use);
+  if (!source) {
     return call.TakeReply().Error(use == Use::kReadOnly ? "favicons not loaded"
                                                         : "no favicons");
   }
@@ -200,30 +332,29 @@ void LookUp(Call& call, Profile* profile, Use use) {
   for (const std::string& page : pages) {
     const GURL url(page);
     const bool site = url.SchemeIsHTTPOrHTTPS();
-    service->GetRawFaviconForPageURL(
+    source->PageIcon(
         url, types, size, !site,
         base::BindOnce(
             [](base::WeakPtr<Profile> profile, Use use, bool site, GURL url,
                int size, std::shared_ptr<Results> r, std::string page,
                base::RepeatingClosure done,
                const favicon_base::FaviconRawBitmapResult& result) {
-              favicon::FaviconService* service =
-                  site && !result.is_valid() ? ServiceFor(profile.get(), use)
-                                             : nullptr;
-              if (service) {
-                LookUpSite(service, url, size, std::move(r), std::move(page),
+              std::optional<Source> source =
+                  site && !result.is_valid() ? Source::For(profile.get(), use)
+                                             : std::nullopt;
+              if (source) {
+                LookUpSite(*source, url, size, std::move(r), std::move(page),
                            std::move(done));
                 return;
               }
               Found(*r, page, result);
               done.Run();
             },
-            profile->GetWeakPtr(), use, site, url, size, results, page, done),
-        &Tracker());
+            profile->GetWeakPtr(), use, site, url, size, results, page, done));
   }
   for (const std::string& icon : icons) {
-    service->GetRawFavicon(
-        GURL(icon), favicon_base::IconType::kFavicon, size,
+    source->Icon(
+        GURL(icon), size,
         base::BindOnce(
             [](std::shared_ptr<Results> r, std::string icon,
                base::RepeatingClosure done,
@@ -234,8 +365,7 @@ void LookUp(Call& call, Profile* profile, Use use) {
               }
               done.Run();
             },
-            results, icon, done),
-        &Tracker());
+            results, icon, done));
   }
 }
 
