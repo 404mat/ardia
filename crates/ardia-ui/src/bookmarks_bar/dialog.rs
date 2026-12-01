@@ -1009,20 +1009,16 @@ pub fn render(
             }
         });
     let backdrop = if placed {
-        let mut holder = div().size_full().relative();
-        holder = match place.anchor {
-            Anchor::Right { top, right } => holder.child(
-                div()
-                    .absolute()
-                    .top(px(top))
-                    .left(px(place.width - right - width))
-                    .child(panel),
-            ),
-            Anchor::Left { top, left } => {
-                holder.child(div().absolute().top(px(top)).left(px(left)).child(panel))
-            }
+        let (left, top) = match place.anchor {
+            Anchor::Right { top, right } => (place.width - right - width, top),
+            Anchor::Left { top, left } => (left, top),
         };
-        backdrop.child(holder)
+        backdrop.child(
+            anchored()
+                .position(point(px(left), px(top)))
+                .snap_to_window_with_margin(px(SIDEBAR_INSET))
+                .child(panel),
+        )
     } else {
         backdrop.flex().items_center().justify_center().child(panel)
     };

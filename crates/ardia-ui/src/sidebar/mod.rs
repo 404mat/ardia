@@ -477,7 +477,7 @@ fn field_control(
     msg: Msg,
 ) -> AnyElement {
     let p = c.p;
-    crate::primitives::controls::IconButton::new(id, glyph, p)
+    let button = crate::primitives::controls::IconButton::new(id, glyph, p)
         .square(FIELD_CONTROL_BOX, FIELD_RADIUS - FIELD_CONTROL_INSET)
         .glyph(13.0)
         .toggled(active.then_some(p.toolbar_pressed))
@@ -495,7 +495,11 @@ fn field_control(
                 }
                 emit.send(msg.clone(), window, cx);
             }
-        })
+        });
+    div()
+        .flex_none()
+        .debug_selector(move || id.into())
+        .child(button)
         .into_any_element()
 }
 
