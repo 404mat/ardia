@@ -30,9 +30,9 @@ publishes: it prints the gh release upload command for the assets.
   --update-key PEM   sign the manifest with this Ed25519 private key (default
                      $LINUX_UPDATE_KEY_FILE); without one the manifest is left
                      unsigned, and the Release workflow'"'"'s linux-sign job signs it
-  --allow-dirty      build with uncommitted changes under apps/browser,
-                     apps/desktop, packages, engine or scripts/linux
-                     (a test build, never a release)
+  --allow-dirty      build with uncommitted changes in version.env or under
+                     apps/browser, apps/desktop, packages, engine or
+                     scripts/linux (a test build, never a release)
   -h, --help         show this help
 
 It needs ARDIA_VERSION in version.env to be <version> and docs/release-notes/<version>.md,
@@ -83,10 +83,10 @@ project_version=$(app_version)
   || die "version.env's ARDIA_VERSION is '$project_version', not $version: the Linux release follows the macOS release of the same version"
 [ -f "docs/release-notes/$version.md" ] || die "no release notes: write docs/release-notes/$version.md first"
 
-dirty=$(git status --porcelain -- apps/browser apps/desktop packages engine scripts/linux | grep -v ' apps/browser/build' || true)
+dirty=$(git status --porcelain -- version.env apps/browser apps/desktop packages engine scripts/linux | grep -v ' apps/browser/build' || true)
 if [ -n "$dirty" ]; then
   echo "$dirty" >&2
-  [ "$allow_dirty" = 1 ] || die "uncommitted changes under apps/browser, apps/desktop, packages, engine or scripts/linux (above)"
+  [ "$allow_dirty" = 1 ] || die "uncommitted changes in version.env or under apps/browser, apps/desktop, packages, engine or scripts/linux (above)"
   warn "building with the uncommitted changes above: a test build, never a release"
 fi
 
