@@ -6063,11 +6063,12 @@ The iPhone fills the Mac's saved passwords in Ardia's tabs, in Safari and in oth
   the extension trusts. A new or changed password is staged as a new item version, then the manifest makes it live,
   then the old version is deleted, then identities are replaced to match. A removal flips the manifest first, then
   removes the identity, then the item. Revocation writes a disabled manifest with a new generation first, then removes
-  every identity, then every item, so a crash in between leaves nothing fillable; the next start reconciles orphan
-  items and identities to the manifest.
+  every identity, then every item, then the manifest itself once no item is left, so a crash in between leaves nothing
+  fillable and a finished revocation leaves nothing of the mirror in the Keychain; the next start reconciles orphan
+  items and identities to the manifest. Item versions are random, so a generation starting over can't revive an item.
 - **The extension** holds no sync key, replica or JavaScript engine. Without user interaction it answers
-  `userInteractionRequired` for a live identity. With it, it reads the one selected item with a fresh `LAContext`
-  (the item's ACL asks for Face ID), rereads the manifest and hands the credential over only if it is still enabled,
+  `userInteractionRequired` for a live identity. With it, it asks for Face ID or the passcode on a fresh `LAContext`,
+  reads the one selected item with that context (the item's own ACL asks too), rereads the manifest and hands the credential over only if it is still enabled,
   at the same generation and version, for the same record, origin and username. The manual list renders from item
   metadata only (never a password), at most 500 rows, sites matching what iOS asked for first, and a pick still needs
   the device check. There is no save or update flow.
@@ -6075,10 +6076,28 @@ The iPhone fills the Mac's saved passwords in Ardia's tabs, in Safari and in oth
   `autofill_auth_cancelled` from the extension, through files in the app group's `AutoFillCounts` folder that the app
   takes at foreground; `passwords_open_failed` and `passwords_store_failed` from the mirror. Each launch sends
   `passwords_mirrored_bucket` and `autofill_provider_enabled`.
-- **Settings › Passwords** shows AutoFill Passwords On or Off and how many passwords are ready, and opens the system's
-  AutoFill settings (`ASSettingsHelper.openCredentialProviderAppSettings`). It shows only while sync is on.
-- **Matching.** Which sites iOS offers a login on is iOS's decision, the same for every provider.
-  MATCHING_RESULTS
+- **Settings › Passwords** shows AutoFill Passwords On or Off and how many passwords are ready. While AutoFill is off,
+  a tap shows iOS's own "Turn on AutoFill from Ardia?" prompt (`ASSettingsHelper.requestToTurnOnCredentialProviderExtension`);
+  while it is on, it opens the system's AutoFill settings. It shows only while sync is on. iOS lists `ArdiaAutoFill` in
+  Settings › General › AutoFill & Passwords, and the prompt works, only because the app itself also carries the
+  AutoFill credential provider entitlement.
+- **Matching.** Which sites iOS offers a login on is iOS's decision, the same for every provider. On the iOS 27.0
+  simulator, in an Ardia tab and in Safari, iOS offers "Ardia" behind the keyboard bar's Passwords key and hands the
+  extension the page's URL, so the list puts that site first: Ardia's own WKWebView is matched by the page's domain
+  like Safari. Whether the keyboard bar suggests a login by itself, and on which hosts (another port, http, a sibling,
+  a subdomain, a parent, a cross-origin frame), is unmeasured: the simulator can't register identities (below). Check
+  it on a device before relying on it.
+- **The simulator.** On the iOS 27.0 and 27.1 simulators a third-party app's XPC domain has no stub for
+  `com.apple.SafariFoundation.CredentialProviderExtensionHelper`, so `ASCredentialIdentityStore` answers "not
+  enabled" even with Ardia on in Settings, and saving identities fails (counted as `passwords_store_failed`). Every
+  store call is bounded to 5 s, since the same helper can also leave a call unanswered. A test build launched with
+  `-ArdiaLoginsAssumeProvider YES` treats the provider as on, so the mirror, the Keychain, the extension, Face ID and
+  the list fill can be exercised there; store builds ignore it. The simulator's keychain also doesn't enforce item
+  ACLs, which is why the extension evaluates `.deviceOwnerAuthentication` itself before reading the item with the same
+  `LAContext` (one prompt on a device). Face ID on the simulator: `simctl spawn <udid> notifyutil -p
+  com.apple.BiometricKit_Sim.pearl.match` (or `.nomatch`) while the sheet is up. `PAGELAB logins provider=… wanted=…
+  live=… opened=… openFailed=… storeFailed=…` logs each mirror run in test builds, counts only. The Keychain rows can
+  be counted read-only in `data/Library/Keychains/keychain-2-debug.db` (`genp`, `agrp`, `pdmn`).
 - **Tests.** `swift test --package-path packages/phone/ios/ArdiaKit --filter 'ArdiaPasswordsTests|SyncLoginsTests'`:
   the origin rule and the hostile inputs, records and bounds, the mirror's order, tombstones, failed opens,
   revocation, generations, no passcode, orphans, the picker, the counts, and end to end with a fake Mac's sealed
