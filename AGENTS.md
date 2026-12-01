@@ -363,10 +363,11 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
     the handler or a mock), and you see it fail again with the fix reverted before you push.
   - After a fix, test that fix and move on. Don't re-run the full suite, the whole release sequence or
     checks that already passed; run only what covers the fix (the failed row, the smoke checks for its area).
-- **Build the whole app before you push native code.** A Rust, Swift, Kotlin or Objective-C change is built in the
-  full app before the push (`scripts/gpui-checks.sh` for `crates/`, the iPhone app for `packages/phone/ios`, the
-  Android app for `packages/phone/android`), not only the test target: a file the tests don't compile still breaks CI.
-  A Rust change runs `scripts/gpui-checks.sh --touched fmt clippy test schema` before the push. It takes a check slot, or runs on CI
+- **Build the app before you push native code.** A Swift, Kotlin or Objective-C change is built in the full app
+  target before the push. The iPhone app covers `packages/phone/ios`, and the Android app covers
+  `packages/phone/android`. A Rust change runs `scripts/gpui-checks.sh --touched fmt clippy test schema` before
+  the push. Clippy and tests cover the directly changed crates. PR CI tests their reverse dependents as well.
+  It takes a check slot, or runs on CI
   when the Mac is busy; `GPUI_CHECKS_CI=1` sends it to CI for a test that fails only from this Mac's load (FSEvents).
   `scripts/agent/guard-git` blocks a Rust push until a passing run covered the same Rust changes (against the merge base
   with origin/main, so merging main needs no re-run) and the touched crates' tests. The Claude hook runs it through

@@ -66,9 +66,8 @@ holds the rest.
   Windows native code; `windows.yml`
   leaves out `packages/phone`; `windows-engine-inputs.yml` starts on the engine inputs `check_inputs.py` reads;
   `deploy.yml` starts on `main` only for paths one of its services deploys from.
-- `gpui.yml` builds, lints and tests the Mac app (`crates/`, `third_party/`, the core-rs crates it links and the
-  plugin broker) on Blacksmith's macOS runners and bundles it without Chromium; `scripts/gpui-checks.sh` runs the same
-  steps locally.
+- `gpui.yml` checks the GPUI workspace on Ubuntu and macOS, with native attached tests on macOS, Linux and
+  Windows. The PR and release rules are in [GPUI CI](#gpui-ci).
 - The heavy workflows (`ios.yml`, `android.yml`, `linux.yml`, `windows.yml`, `rust.yml`, `gpui.yml`, `engine-series.yml`) run their vouch
   `gate` job only for pull requests from forks. Pushes, manual runs and branches of this repository skip it and start
   the build at once. A newer push or pull request run cancels the one before it (`engine-series.yml` cancels only
@@ -83,8 +82,8 @@ holds the rest.
 
 ## The Mac app (GPUI)
 
-The Mac app's tests are Rust: `scripts/gpui-checks.sh` runs CI's `GPUI crates` check (format, clippy, every crate's
-tests and the bundle), and `scripts/check-fast.sh` the quick subset (`docs/gpui-checks.md`). View tests render
+The Mac app's tests are written in Rust. `scripts/gpui-checks.sh` runs the Rust checks locally, and
+`scripts/check-fast.sh` runs the quick subset (`docs/gpui-checks.md`). View tests render
 without a window (`ARDIA_SHOTS=<dir> cargo test -p ardia-ui --test shots`), the configuration matrix runs every layout
 and mode (`scripts/agent/config-matrix`), and a hidden instance is driven through its control socket
 (`docs/control-socket.md`; `ARDIA_TEST_INPUT=1` for real mouse and keys) and CDP for pages. The React Native Mac app's
@@ -311,3 +310,21 @@ prints each row with its tests.
 | `profile-pager-race-test.mjs` | Loaded the pager's source with its dependencies mocked; `profile-swipe-test.mjs` runs the same races against the real app |
 | `profile-motion-stall-test.mjs`, `profile-swipe-replay.mjs` (and the owner's trackpad recording) | One-off investigation harnesses for the native pager, done in 0.2.18 |
 | `packages/import/src/index.test.ts`, Swift tests for file imports, Firefox and Chromium parsing (Dia tabs have tests again: `DiaTabsTests.swift`) | The JS wrapper is a thin bridge; parsing failures show in the importer's own result |
+
+
+## GPUI CI
+
+Before pushing Rust changes, run `scripts/gpui-checks.sh --touched fmt clippy test schema`. The guard
+records the Rust inputs and directly changed crates that Clippy and tests checked. Pass
+`--crates all` for the complete local suite.
+
+GPUI PR tests include changed crates and their workspace reverse dependents. Shared inputs such as
+the workspace manifest, lockfile, vendored GPUI or workflow trigger the full suite. Formatting,
+Clippy and schema checks run on each GPUI PR. The app bundle runs for packaging inputs. Linux and
+Windows attached checks are skipped when every changed path is macOS-only. Pushes to main and
+release tags run the full GPUI matrix. Release preflight requires a passing full run for the commit being built.
+
+Ubuntu jobs use nextest. macOS jobs run the native tests and standalone harnesses. The GPUI crates
+job checks the inventories against the passing reports. Tests already marked ignored are counted
+separately. Same-repository PRs can warm their own test caches, and the Agent check workflow reads
+the macOS cache for its Xcode version.
