@@ -435,6 +435,20 @@ test("checks fetched before the settle period ends, or from a poller that doesn'
   }
 });
 
+test("an answer to a request sent before the wait began doesn't count as fetched after it", async (t) => {
+  const { env, run } = fixture(t);
+  const cache = join(env.AC_CI_CACHE, "example--repo");
+  mkdirSync(cache, { recursive: true });
+  const holder = spawn("python3", ["-c", "import fcntl, sys, time; f = open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); time.sleep(30)", join(cache, "poller.lock")], { stdio: ["ignore", "pipe", "ignore"] });
+  t.after(() => holder.kill("SIGKILL"));
+  await new Promise((resolve) => holder.stdout.once("data", resolve));
+  const later = Date.now() / 1000 + 3;
+  const old = { number: 7, branch: "branch-7", cross_repo: false, head: pr(7).headRefOid, rollup: "SUCCESS", counts: { success: 1 }, checks: [{ workflow: "CI", name: "build", state: "SUCCESS", at: "" }], head_seen_at: later - 600, requested_at: later - 600, detailed_at: later, fetched_at: later };
+  writeFileSync(join(cache, "status.json"), JSON.stringify({ repo: "example/repo", fetched_at: later, errors: [], failed: [], poll: 1, runs: {}, prs: { 7: old } }));
+  const result = run(["--wait", "7", "--until", "green", "--deadline", "4"], { AC_CI_POLL: "600" });
+  assert.equal(result.status, 124, "the answer to an old request isn't fresh for this wait");
+});
+
 test("one --deadline covers the first read too", (t) => {
   const { run } = fixture(t);
   const started = Date.now();

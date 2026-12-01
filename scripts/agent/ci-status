@@ -161,7 +161,7 @@ def check_of(node):
     return {"workflow": workflow, "name": node.get("name"), "state": state or "PENDING", "at": node.get("completedAt") or node.get("startedAt") or "", "url": node.get("detailsUrl")}
 
 
-def pr_entry(node, fetched_at, previous=None):
+def pr_entry(node, fetched_at, previous=None, requested_at=None):
     rollup = node.get("statusCheckRollup")
     entry = {
         "number": node["number"],
@@ -175,6 +175,7 @@ def pr_entry(node, fetched_at, previous=None):
         "rollup": (rollup or {}).get("state"),
         "counts": counts(rollup),
         "fetched_at": fetched_at,
+        "requested_at": requested_at or fetched_at,
     }
     contexts = (rollup or {}).get("contexts") or {}
     threads = node.get("reviewThreads")
@@ -243,11 +244,11 @@ def poll(paths, previous):
         status["graphql_cost"] = data["rateLimit"]["cost"]
         for node in data["recent"]["nodes"]:
             if node and node.get("number"):
-                status["prs"][str(node["number"])] = pr_entry(node, received, old_prs.get(str(node["number"])))
+                status["prs"][str(node["number"])] = pr_entry(node, received, old_prs.get(str(node["number"])), now)
         for number in detailed:
             node = (data.get("repository") or {}).get(f"w{number}")
             if node:
-                status["prs"][str(number)] = pr_entry(node, received, old_prs.get(str(number)))
+                status["prs"][str(number)] = pr_entry(node, received, old_prs.get(str(number)), now)
     except Exception as error:
         status["errors"].append(f"graphql: {error}")
         status["failed"].append("graphql")
@@ -569,7 +570,7 @@ def main():
 
     def wait_verdict(entry):
         head = awaited_head(entry)
-        if head is None and waiting and entry.get("detailed_at", 0) < wait_started:
+        if head is None and waiting and entry.get("requested_at", entry.get("detailed_at", 0)) < wait_started:
             return "pending"
         return pr_verdict(entry, head)
 
