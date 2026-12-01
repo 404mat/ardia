@@ -393,6 +393,26 @@ jobs:
         with:
           name: release
           path: ${{ runner.temp }}/release
+      - name: GPUI UI, navigation and idle invariants
+        run: |
+          set -eo pipefail
+          (
+            set -e
+            unpacked=$(mktemp -d "$RUNNER_TEMP/gpui-ux-app.XXXXXX")
+            data=
+            trap 'rm -rf "$unpacked" "${data:-$unpacked}"' EXIT
+            data=$(mktemp -d "$HOME/.gpui-ux.XXXXXX")
+            ditto -x -k "$RUNNER_TEMP/release/Ardia-$VERSION.zip" "$unpacked"
+            node scripts/gpui-ux-invariants.mjs "$unpacked/Ardia.app" "$data"
+          ) 2>&1 | tee "$RUNNER_TEMP/gpui-ux.log"
+      - name: GPUI UX report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gpui-ux-report
+          path: ${{ runner.temp }}/gpui-ux.log
+          if-no-files-found: ignore
+          retention-days: 14
       - name: timeout, which Blacksmith's macOS image leaves out
         run: command -v timeout >/dev/null || brew install coreutils
       - name: Sparkle's SDK, for the test host
