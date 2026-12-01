@@ -595,6 +595,7 @@ pub struct TabInfo {
     pub theme_color: Option<String>,
     pub committed_url: String,
     pub committed_origin: Option<String>,
+    pub document_origin: Option<String>,
     pub committed_http_status: i32,
     pub committed_document_count: i32,
     pub initial_document_accessed: bool,
@@ -987,6 +988,7 @@ pub enum ServiceTopic {
     TabsStrips,
     CliControl,
     CliDevTools,
+    EngineCounts,
     Other,
 }
 
@@ -1002,6 +1004,7 @@ impl ServiceEvent {
             "tabs.strips" => ServiceTopic::TabsStrips,
             "cliControl" => ServiceTopic::CliControl,
             "cliDevTools" => ServiceTopic::CliDevTools,
+            "engine.counts" => ServiceTopic::EngineCounts,
             _ => ServiceTopic::Other,
         }
     }

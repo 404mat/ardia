@@ -453,3 +453,132 @@ fn a_manifest_that_couldnt_be_removed_is_tried_again() {
     sync_hosts(&s.data, &s.places);
     assert_eq!(manifest(&s, "com.vault.one"), None, "removed on the retry");
 }
+
+#[test]
+fn adguard_host_is_registered_when_installed_with_its_expected_origins() {
+    let hosts = known_hosts();
+    let adguard = hosts
+        .iter()
+        .find(|host| host.name == "com.adguard.browser_extension_host.nm")
+        .expect("AdGuard host in known_hosts");
+    assert_eq!(adguard.description, "AdGuard Native message connector");
+    assert_eq!(
+        adguard.path,
+        "/Applications/Adguard.app/Contents/MacOS/adguard-nm"
+    );
+    assert_eq!(
+        adguard.origins,
+        vec![
+            "chrome-extension://fbohpolgemkbfphodcfgnpjcmedcjhpn/",
+            "chrome-extension://hhaeiccdiaojoofohjiennalnphobkaf/",
+            "chrome-extension://mkphddcgnalfkgjbklbepofehokofiek/",
+            "chrome-extension://lcelghcpbepaoamjahfegdgocagfgpdi/",
+            "chrome-extension://calilkfbhgibagenlbchfbiafnacldki/",
+        ]
+    );
+
+    let root = tempfile::tempdir().expect("dir");
+    let data = root.path().join("Chromium");
+    let apps = root.path().join("Applications");
+    let system_dir = root.path().join("system");
+    std::fs::create_dir_all(&system_dir).expect("system");
+    let rel = adguard
+        .path
+        .strip_prefix("/Applications/")
+        .expect("under /Applications");
+    let mut local_adguard = adguard.clone();
+    local_adguard.path = apps.join(rel).to_string_lossy().into_owned();
+    install(&local_adguard.path, 0o755);
+
+    let places = Places {
+        system_dir,
+        known: vec![local_adguard.clone()],
+        system_registered: vec![],
+    };
+    let probe = sync_hosts(&data, &places);
+    assert_eq!(
+        probe,
+        Probe {
+            found: 1,
+            registered: 1,
+            ..Probe::default()
+        }
+    );
+    let written: Value = serde_json::from_slice(
+        &std::fs::read(hosts_dir(&data).join("com.adguard.browser_extension_host.nm.json"))
+            .expect("manifest"),
+    )
+    .expect("json");
+    assert_eq!(written, built_in_manifest(&local_adguard));
+
+    std::fs::set_permissions(&local_adguard.path, std::fs::Permissions::from_mode(0o644))
+        .expect("non-exec");
+    let probe = sync_hosts(&data, &places);
+    assert_eq!(
+        probe,
+        Probe {
+            unusable: 1,
+            ..Probe::default()
+        }
+    );
+    assert!(
+        !hosts_dir(&data)
+            .join("com.adguard.browser_extension_host.nm.json")
+            .exists()
+    );
+}
+
+#[test]
+fn known_hosts_are_well_formed_and_cover_every_expected_host() {
+    let hosts = known_hosts();
+    let names: Vec<&str> = hosts.iter().map(|host| host.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "com.1password.1password",
+            "com.8bit.bitwarden",
+            "org.keepassxc.keepassxc_browser",
+            "me.proton.pass.nm",
+            "com.adguard.browser_extension_host.nm",
+        ]
+    );
+    assert_eq!(SYSTEM_REGISTERED, &["com.apple.passwordmanager"]);
+
+    let mut seen_names = BTreeSet::new();
+    for host in &hosts {
+        assert!(host_name_is_valid(&host.name), "valid name: {}", host.name);
+        assert!(
+            seen_names.insert(host.name.as_str()),
+            "duplicate host: {}",
+            host.name
+        );
+        assert!(!host.description.is_empty(), "description: {}", host.name);
+        assert!(
+            Path::new(&host.path).is_absolute(),
+            "absolute path: {}",
+            host.path
+        );
+        assert!(
+            app_bundle_of(&host.path).is_some(),
+            "app bundle in path: {}",
+            host.path
+        );
+        assert!(!host.origins.is_empty(), "origins: {}", host.name);
+        let mut seen_origins = BTreeSet::new();
+        for origin in &host.origins {
+            assert!(
+                seen_origins.insert(origin.as_str()),
+                "duplicate origin: {origin}"
+            );
+            let id = origin
+                .strip_prefix("chrome-extension://")
+                .and_then(|s| s.strip_suffix('/'))
+                .expect("chrome-extension origin");
+            assert_eq!(id.len(), 32, "extension id length: {id}");
+            assert!(
+                id.bytes().all(|b| (b'a'..=b'p').contains(&b)),
+                "extension id alphabet: {id}"
+            );
+        }
+    }
+}

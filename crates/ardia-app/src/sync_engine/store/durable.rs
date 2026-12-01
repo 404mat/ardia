@@ -78,6 +78,7 @@ pub fn write_visible(
 pub struct RealFs;
 
 pub const MAX_READ: u64 = 2_147_483_648;
+pub const MAX_WRITE: u64 = 1_073_741_824;
 
 pub fn too_large(problem: &io::Error) -> bool {
     problem.kind() == io::ErrorKind::FileTooLarge
@@ -211,7 +212,34 @@ fn flush_dir(dir: &Path) -> io::Result<()> {
 }
 
 struct FileLock {
-    _file: std::fs::File,
+    file: std::fs::File,
+}
+
+impl FileLock {
+    fn acquire(path: &Path) -> io::Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "another Ardia holds this sync store",
+            )),
+            Err(std::fs::TryLockError::Error(problem)) => Err(problem),
+        }
+    }
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 impl Durable for RealFs {
@@ -279,26 +307,7 @@ impl Durable for RealFs {
     }
 
     fn lock(&self, path: &Path) -> io::Result<Box<dyn Send + Sync>> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(path)?;
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            let held = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if held != 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "another Ardia holds this sync store",
-                ));
-            }
-        }
-        Ok(Box::new(FileLock { _file: file }))
+        Ok(Box::new(FileLock::acquire(path)?))
     }
 
     fn ubiquitous(&self, dir: &Path) -> bool {
@@ -344,6 +353,23 @@ mod tests {
         );
         drop(first);
         assert!(fs.lock(&path).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_inherited_lock_descriptor_does_not_hold_the_store_after_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sync/LOCK");
+        let first = FileLock::acquire(&path).unwrap();
+        let inherited = first.file.try_clone().unwrap();
+        assert_eq!(
+            RealFs.lock(&path).err().map(|problem| problem.kind()),
+            Some(io::ErrorKind::WouldBlock)
+        );
+        drop(first);
+        let reopened = RealFs.lock(&path);
+        drop(inherited);
+        assert!(reopened.is_ok());
     }
 
     #[test]

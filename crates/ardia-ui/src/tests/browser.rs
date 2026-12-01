@@ -1581,6 +1581,85 @@ fn focusing_a_native_pane_makes_it_the_active_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn devtools_follows_engine_dock_layout_instead_of_fixed_right_split(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    let raw = std::ptr::NonNull::<u32>::dangling().as_ptr() as usize;
+    browser
+        .host
+        .set_native_views(tab.clone(), Some(handle_of(raw)), Some(handle_of(raw + 64)));
+    browser.redraw(cx);
+    let container = browser.bounds(cx, "page").expect("page container bounds");
+    let w = f32::from(container.size.width);
+    let h = f32::from(container.size.height);
+
+    browser.host.set_devtools_layout(
+        tab.clone(),
+        Some(ardia_engine::DevToolsLayout {
+            devtools: ardia_engine::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: f64::from(w),
+                height: f64::from(h),
+            },
+            page: ardia_engine::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: f64::from(w),
+                height: f64::from((h * 0.5).round()),
+            },
+        }),
+    );
+    browser
+        .host
+        .signal()
+        .emit(crate::host_data::HostTopics::PAGE);
+    cx.run_until_parked();
+    browser.redraw(cx);
+    let page_pane = browser
+        .bounds(cx, "page-pane")
+        .expect("docked page-pane exists");
+    let dt_pane = browser
+        .bounds(cx, "devtools-pane")
+        .expect("docked devtools-pane exists");
+    assert!((f32::from(page_pane.size.width) - w).abs() < 2.0);
+    assert!((f32::from(page_pane.size.height) - (h * 0.5).round()).abs() < 2.0);
+    assert!((f32::from(dt_pane.size.width) - w).abs() < 2.0);
+    assert!((f32::from(dt_pane.size.height) - h).abs() < 2.0);
+
+    let dock_w = (w * 0.35).round();
+    browser.host.set_devtools_layout(
+        tab,
+        Some(ardia_engine::DevToolsLayout {
+            devtools: ardia_engine::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: f64::from(w),
+                height: f64::from(h),
+            },
+            page: ardia_engine::Rect {
+                x: f64::from(dock_w),
+                y: 0.0,
+                width: f64::from(w - dock_w),
+                height: f64::from(h),
+            },
+        }),
+    );
+    browser
+        .host
+        .signal()
+        .emit(crate::host_data::HostTopics::PAGE);
+    cx.run_until_parked();
+    browser.redraw(cx);
+    let left_docked = browser
+        .bounds(cx, "page-pane")
+        .expect("left-docked page-pane exists");
+    assert!((f32::from(left_docked.origin.x - container.origin.x) - dock_w).abs() < 2.0);
+    assert!((f32::from(left_docked.size.width) - (w - dock_w)).abs() < 2.0);
+    assert!((f32::from(left_docked.size.height) - h).abs() < 2.0);
+}
+
+#[gpui::test]
 fn shift_ranges_keep_their_original_anchor(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let a = browser.active();
