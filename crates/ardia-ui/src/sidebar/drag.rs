@@ -809,6 +809,7 @@ pub fn follow_page(
     s.page = Some(profile.clone());
     s.tiles = None;
     s.over_tiles = false;
+    s.over_own_place = false;
     s.lanes = Some(lanes);
     s.order = order;
     s.scroll = Some(scroll);
