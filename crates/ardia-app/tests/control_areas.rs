@@ -675,6 +675,44 @@ fn sync_refuses_like_the_old_socket_while_it_is_off() {
 }
 
 #[test]
+fn adding_and_removing_a_profile_from_other_devices_take_a_sync_id_and_refuse_while_sync_is_off() {
+    let mut rig = Rig::new();
+    let methods = rig.result("methods", json!({}));
+    for name in ["sync.addRemoteProfile", "sync.removeRemoteProfile"] {
+        let method = methods
+            .as_array()
+            .and_then(|all| all.iter().find(|m| m["name"] == name))
+            .unwrap_or_else(|| panic!("{name} is listed"));
+        assert_eq!(method["mutates"], true, "{name}");
+        assert_eq!(method["params"]["required"], json!(["syncId"]), "{name}");
+        assert_eq!(method["params"]["additionalProperties"], false, "{name}");
+        assert_eq!(rig.error(name, json!({})).0, "bad_request", "{name}");
+        assert_eq!(
+            rig.error(name, json!({ "syncId": "x", "profile": "default" }))
+                .0,
+            "bad_request",
+            "{name} takes nothing it doesn't list"
+        );
+    }
+    for (name, doing) in [
+        (
+            "sync.addRemoteProfile",
+            "adding a profile from your other devices",
+        ),
+        ("sync.removeRemoteProfile", "removing a profile from sync"),
+    ] {
+        let (code, message) = rig.error(name, json!({ "syncId": "work" }));
+        assert_eq!(code, "refused", "{name}");
+        assert!(
+            message == "Sync isn't available in this build of Ardia."
+                || message
+                    == format!("Sync is off; turn it on in Settings › General before {doing}."),
+            "{name}: {message}"
+        );
+    }
+}
+
+#[test]
 fn live_folders_check_params_like_the_old_socket() {
     let mut rig = Rig::new();
     assert_eq!(

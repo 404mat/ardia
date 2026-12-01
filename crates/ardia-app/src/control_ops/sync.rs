@@ -1,11 +1,12 @@
 use std::time::Duration;
 
 use ardia_ui::host_data::SyncStatus;
-use ardia_ui::sync_api::{DeviceKind, SyncAction, SyncAnswer, SyncState};
+use ardia_ui::sync_api::{DeviceKind, RemoteProfile, SyncAction, SyncAnswer, SyncState};
 use serde_json::{Map, Value, json};
 
 use super::kit::{didnt, failed, later, now, profile_arg, refused, tab_of};
 use super::old;
+use super::schema;
 use super::table::{Done, Run, SocketMethod};
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
@@ -69,6 +70,25 @@ fn summary(c: &AppCoordinator) -> Value {
     })
 }
 
+fn remote_profiles_of(s: &SyncStatus) -> Value {
+    Value::Array(
+        s.engine
+            .remote_profiles
+            .iter()
+            .map(|p| {
+                json!({
+                    "syncId": p.sync_id,
+                    "name": p.name,
+                    "color": p.color,
+                    "icon": p.icon,
+                    "waiting": p.waiting,
+                    "sharedByOthers": p.shared_by_others,
+                })
+            })
+            .collect(),
+    )
+}
+
 fn status(c: &AppCoordinator, _: u64, _: &Value) -> Result<Value, ControlError> {
     let s = current(c);
     let devices: Vec<Value> = s
@@ -85,21 +105,6 @@ fn status(c: &AppCoordinator, _: u64, _: &Value) -> Result<Value, ControlError> 
                 "current": d.current,
                 "version": d.version,
                 "os": d.os,
-            })
-        })
-        .collect();
-    let remote_profiles: Vec<Value> = s
-        .engine
-        .remote_profiles
-        .iter()
-        .map(|p| {
-            json!({
-                "syncId": p.sync_id,
-                "name": p.name,
-                "color": p.color,
-                "icon": p.icon,
-                "waiting": p.waiting,
-                "sharedByOthers": p.shared_by_others,
             })
         })
         .collect();
@@ -132,7 +137,7 @@ fn status(c: &AppCoordinator, _: u64, _: &Value) -> Result<Value, ControlError> 
         "error": s.engine.error.clone().or_else(|| s.errors.first().cloned()),
         "pending": s.engine.pending,
         "devices": devices,
-        "remoteProfiles": remote_profiles,
+        "remoteProfiles": remote_profiles_of(&s),
         "remoteTabs": remote_tabs,
     }))
 }
@@ -381,6 +386,139 @@ fn send_tab(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError
     }
     Ok(json!({ "ok": true, "device": device }))
 }
+const ADDING: &str = "adding a profile from your other devices";
+const REMOVING: &str = "removing a profile from sync";
+
+fn sync_id_of(p: &Value) -> String {
+    p.get("syncId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn offered(s: &SyncStatus, sync_id: &str) -> Option<RemoteProfile> {
+    s.engine
+        .remote_profiles
+        .iter()
+        .find(|p| p.sync_id == sync_id)
+        .cloned()
+}
+
+fn not_offered(sync_id: &str) -> ControlError {
+    ControlError::new(
+        "no_window",
+        format!(
+            "There's no profile {sync_id} on your other devices that isn't on this one (sync.status lists remoteProfiles)."
+        ),
+    )
+}
+
+fn addable(profile: &RemoteProfile) -> Result<(), ControlError> {
+    if profile.waiting {
+        return Err(refused(format!(
+            "{} shares data with a profile that hasn't synced yet; try again after the next sync.",
+            profile.name
+        )));
+    }
+    Ok(())
+}
+
+fn removable(profile: &RemoteProfile) -> Result<(), ControlError> {
+    if profile.shared_by_others {
+        return Err(refused(format!(
+            "Other profiles share {}'s data; remove them first.",
+            profile.name
+        )));
+    }
+    Ok(())
+}
+
+fn offered_now(
+    c: &AppCoordinator,
+    sync_id: &str,
+    what: &str,
+    allowed: fn(&RemoteProfile) -> Result<(), ControlError>,
+) -> Result<RemoteProfile, ControlError> {
+    let s = writable(c, what)?;
+    let profile = offered(&s, sync_id).ok_or_else(|| not_offered(sync_id))?;
+    allowed(&profile)?;
+    Ok(profile)
+}
+
+fn add_remote(c: &AppCoordinator, _: u64, p: Value, done: Done) {
+    let sync_id = sync_id_of(&p);
+    let profile = match offered_now(c, &sync_id, ADDING, addable) {
+        Ok(profile) => profile,
+        Err(e) => return done(Err(e)),
+    };
+    let added = ui_bridge::add_remote_profile(c, sync_id.clone());
+    let weak = c.weak();
+    later(c, done, async move {
+        let added = added.await.ok().flatten();
+        let c = upgraded(&weak)?;
+        let Some(added) = added else {
+            offered_now(&c, &sync_id, ADDING, addable)?;
+            return Err(didnt(format!("{} wasn't added.", profile.name)));
+        };
+        let mut reply = summary(&c);
+        reply["profile"] = json!(added.to_string());
+        Ok(reply)
+    });
+}
+
+fn remove_remote(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
+    let sync_id = sync_id_of(&p);
+    let profile = match offered_now(c, &sync_id, REMOVING, removable) {
+        Ok(profile) => profile,
+        Err(e) => return done(Err(e)),
+    };
+    let Some(window) = crate::ipc::control_window(&now(c)) else {
+        return done(Err(refused(format!(
+            "{} wasn't removed from sync: Ardia asks the user first, and no window is open to ask in.",
+            profile.name
+        ))));
+    };
+    let answer = ardia_ui::host::UiHost::confirm_in_window(
+        c,
+        window,
+        ardia_ui::settings::sync_sheets::remove_profile_question(&profile.name),
+    );
+    let weak = c.weak();
+    later(c, done, async move {
+        let yes = answer.await.unwrap_or(false);
+        let c = upgraded(&weak)?;
+        if !c.program_control_on() || !c.control_connection_live(connection) {
+            return Err(failed(super::kit::STOPPED));
+        }
+        if !yes {
+            return Ok(
+                json!({ "removed": false, "remoteProfiles": remote_profiles_of(&current(&c)) }),
+            );
+        }
+        offered_now(&c, &sync_id, REMOVING, removable)?;
+        let reply = {
+            let _write = crate::request_ticket::admit_write()?;
+            ui_bridge::action(&c, SyncAction::RemoveRemoteProfile(sync_id.clone()))
+        };
+        match reply.await {
+            Ok(SyncAnswer::Flag(true)) => {}
+            Ok(SyncAnswer::Failed(problem)) => return Err(failed(problem)),
+            _ => {
+                offered_now(&c, &sync_id, REMOVING, removable)?;
+                return Err(didnt(format!("{} wasn't removed from sync.", profile.name)));
+            }
+        }
+        Ok(json!({ "removed": true, "remoteProfiles": remote_profiles_of(&current(&c)) }))
+    });
+}
+
+fn sync_id_params() -> Value {
+    schema::obj(
+        json!({ "syncId": schema::id("A profile's syncId from sync.status remoteProfiles") }),
+        &["syncId"],
+    )
+}
+
 pub const METHODS: &[SocketMethod] = &[
     SocketMethod {
         name: "sync.status",
@@ -426,6 +564,24 @@ pub const METHODS: &[SocketMethod] = &[
         result: "{status, types, profiles, …}",
         run: Run::Later(set_open_tabs),
         wait: Some(ACKNOWLEDGED_ANSWER),
+    },
+    SocketMethod {
+        name: "sync.addRemoteProfile",
+        mutates: true,
+        description: "Add a profile from your other devices to this one, as Add beside it under Settings › General › Profiles on your other devices does",
+        params: sync_id_params,
+        result: "{profile, status, types, profiles, …}",
+        run: Run::Later(add_remote),
+        wait: Some(ACKNOWLEDGED_ANSWER),
+    },
+    SocketMethod {
+        name: "sync.removeRemoteProfile",
+        mutates: true,
+        description: "Remove a profile that's only on your other devices from sync, as Remove… beside it under Settings › General › Profiles on your other devices does; Ardia asks the user to confirm first",
+        params: sync_id_params,
+        result: "{removed, remoteProfiles}",
+        run: Run::Later(remove_remote),
+        wait: None,
     },
     SocketMethod {
         name: "sync.devices",
