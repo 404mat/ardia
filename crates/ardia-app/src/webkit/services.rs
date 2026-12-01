@@ -208,7 +208,7 @@ mod mac {
         }
     }
 
-    fn json_of(body: &AnyObject) -> Option<Value> {
+    pub fn message_json(body: &AnyObject) -> Option<Value> {
         if let Some(text) = body.downcast_ref::<NSString>() {
             let text = text.to_string();
             if text.len() > MAX_MESSAGE {
@@ -257,7 +257,7 @@ mod mac {
             return false;
         };
         let body = unsafe { message.body() };
-        let Some(value) = json_of(&body) else {
+        let Some(value) = message_json(&body) else {
             return autofill;
         };
         let Some((kind, data, frame)) = parse_body(&value) else {
@@ -445,8 +445,8 @@ mod mac {
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-    forget_frames, frame_count, frame_is_secure, install, page_loading, page_secure, page_url,
-    route, run, web_rect,
+    forget_frames, frame_count, frame_is_secure, install, message_json, page_loading, page_secure,
+    page_url, route, run, web_rect,
 };
 
 #[cfg(not(target_os = "macos"))]

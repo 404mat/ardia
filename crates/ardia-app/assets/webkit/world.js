@@ -497,7 +497,7 @@
       pageThemeQueued = true;
       after(() => {
         pageThemeQueued = false;
-        queueTheme();
+        scheduleTheme();
       }, PAGE_THEME_GAP_MS);
     };
     const themeChanged = (records) => {
