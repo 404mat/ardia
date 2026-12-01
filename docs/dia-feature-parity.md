@@ -669,7 +669,7 @@ Chrome's password manager and autofill fill pages themselves; our Settings panes
 | Account | ✓ | — | |
 | Profiles / Profile Details | ✓ | ✅ | |
 | Tabs (layout, new‑tab position, groups, clean‑up, haptics, site colours) | ✓ | ✅ | incl. "⌥⇧-click opens tab in group" |
-| Appearance (theme, app icon) | ✓ | ✅ | theme + App Icon picker |
+| Appearance (theme, app icon) | ✓ | ✅ | theme + App Icon picker. The phones offer the same fourteen icons in Settings › Appearance › App Icon, as Paint and Minimal (#5723, `docs/phone.md` › App Icon); watch `app_launched.setting_app_icon` and `usage_counts.app_icon_changes_failed` with `app: phone` |
 | Apps (connections, Morning Brief, New Chat) | ✓ | ⏸ | |
 | Skills | ✓ | ⏸ | |
 | Personalization | ✓ | ⏸ | |

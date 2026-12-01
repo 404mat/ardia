@@ -3,6 +3,7 @@ package com.ardia.browser.android
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
+import com.ardia.phone.AppIcons
 import com.ardia.phone.FirstScreenDrawn
 import com.ardia.phone.InsetHold
 import com.ardia.phone.InsetsLab
@@ -18,7 +19,7 @@ import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnable
 import com.facebook.react.defaults.DefaultReactActivityDelegate
 import expo.modules.ReactActivityDelegateWrapper
 
-class MainActivity : ReactActivity() {
+class BrowserActivity : ReactActivity() {
     @Suppress("DEPRECATION")
     private val reactBack = ReactBack { onBackPressed() }
 
@@ -32,6 +33,7 @@ class MainActivity : ReactActivity() {
         InsetHold.install(this)
         SystemBars.apply(window)
         PhoneSystemLinks.activityStarted(intent, restored = savedInstanceState != null)
+        AppIcons.markTask(this)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

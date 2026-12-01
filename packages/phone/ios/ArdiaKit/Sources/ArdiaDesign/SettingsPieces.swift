@@ -1,6 +1,9 @@
+import ArdiaBrowser
 import SwiftUI
 
 #if canImport(UIKit)
+import UIKit
+
 public struct SettingsRowLabel: View {
   var title: LocalizedStringKey
   var systemImage: String
@@ -264,16 +267,25 @@ public extension SetupStepRow.Progress {
 
 public struct AppIconPreview: View {
   public var side: CGFloat = 29
+  public var icon: String?
   @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
 
   private var scaledSide: CGFloat { side * min(scale, 1.4) }
 
-  public init(side: CGFloat = 29) {
+  private var imageName: String {
+    let name = AppIconNames.previewImageName(for: icon)
+    let fallback = AppIconNames.previewImageName(for: nil)
+    guard name != fallback, UIImage(named: name, in: .main, compatibleWith: nil) != nil else { return fallback }
+    return name
+  }
+
+  public init(side: CGFloat = 29, icon: String? = nil) {
     self.side = side
+    self.icon = icon
   }
 
   public var body: some View {
-    Image("AppIconPreview")
+    Image(imageName, bundle: .main)
       .resizable()
       .interpolation(.high)
       .frame(width: scaledSide, height: scaledSide)

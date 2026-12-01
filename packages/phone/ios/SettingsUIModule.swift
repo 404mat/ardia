@@ -138,13 +138,14 @@ struct CheckmarkLabelView: ExpoSwiftUI.View {
 
 final class AppIconPreviewProps: UIBaseViewProps {
   @Field var side: Double = 29
+  @Field var icon: String? = nil
 }
 
 struct AppIconPreviewView: ExpoSwiftUI.View {
   @ObservedObject var props: AppIconPreviewProps
 
   var body: some View {
-    AppIconPreview(side: CGFloat(props.side))
+    AppIconPreview(side: CGFloat(props.side), icon: props.icon)
   }
 }
 

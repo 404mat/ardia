@@ -1,0 +1,12 @@
+{
+  "images" : [
+    {
+      "filename" : "AppIconPreview-mono.png",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}

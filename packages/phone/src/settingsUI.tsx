@@ -56,7 +56,7 @@ export const ColorSwatch = piece<SettingsPieceProps & { preset: ProfilePresetNam
 
 export const CheckmarkLabel = piece<SettingsPieceProps & { title: string; isChecked: boolean }>("CheckmarkLabelView");
 
-export const AppIconPreview = piece<SettingsPieceProps & { side?: number }>("AppIconPreviewView");
+export const AppIconPreview = piece<SettingsPieceProps & { side?: number; icon?: string }>("AppIconPreviewView");
 
 export type SettingsShortcutItem = { id: string; title: string };
 

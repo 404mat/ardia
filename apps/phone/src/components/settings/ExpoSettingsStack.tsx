@@ -11,6 +11,8 @@ import { destinationWords, syncWords } from "../../lib/sharedWords";
 import { LookBackdrop, modifierList, profileLook, neverBounces, settingsChrome, settingsUIAvailable, useProfileLook, useTheme } from "../ui";
 import { useNativeChromeUsesGlass, usePublishNativeChromeLook } from "./nativeChromeLook";
 import { ExpoAppearancePage } from "./ExpoAppearancePage";
+import { ExpoAppIconPage } from "./ExpoAppIconPage";
+import { APP_ICON_COPY } from "../../lib/appIcons";
 import { ExpoSiteSettingsPage } from "./ExpoSiteSettingsPage";
 import { ExpoSyncPage } from "./ExpoSyncPage";
 import { ExpoSyncConnectPage } from "./ExpoSyncConnectPage";
@@ -36,6 +38,7 @@ const CONVERTED: Partial<Record<SettingsRoute["page"], (props: { route: Settings
   search: ExpoSearchPane,
   experimental: ExpoExperimentalPane,
   appearance: ExpoAppearancePage,
+  appIcon: ExpoAppIconPage,
   siteSettings: ExpoSiteSettingsPage,
   sync: ExpoSyncPage,
   syncConnect: ExpoSyncConnectPage,
@@ -62,6 +65,7 @@ const TITLES: Record<SettingsRoute["page"], string> = {
   experimental: "Experimental",
   appearance: "Appearance",
   theme: "Theme",
+  appIcon: APP_ICON_COPY.title,
   searchEngine: "Search Engine",
   browseForMe: "Browse for Me",
   pageSummary: "Pinch to Summarize",
