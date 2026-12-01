@@ -2019,9 +2019,11 @@
     };
     const onCommandWheel = guard((e) => {
       if (!withCommand(e)) return disarm();
+      const dy = deltaY(e);
+      if (!dy) return;
       const handled = prevented(e) || !cancelable(e);
       if (!handled) apply(cancel, e, []);
-      send("commandWheel", { handled, dy: deltaY(e) });
+      send("commandWheel", { handled, dy });
     });
     handlers.commandWheel = (message) => {
       if (!(message && message.armed)) return disarm();
