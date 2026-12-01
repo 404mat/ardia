@@ -933,8 +933,11 @@ fn cancelling_an_import_stops_it_before_anything_lands() {
 #[test]
 fn other_browsers_are_found_with_their_profiles() {
     let home = tempfile::tempdir().unwrap();
+    let local = cfg!(windows).then(|| home.path().join("redirected-local"));
     let chrome = home.path().join(if cfg!(target_os = "macos") {
         "Library/Application Support/Google/Chrome"
+    } else if cfg!(windows) {
+        "redirected-local/Google/Chrome/User Data"
     } else {
         ".config/google-chrome"
     });
@@ -953,7 +956,7 @@ fn other_browsers_are_found_with_their_profiles() {
         .to_string(),
     )
     .unwrap();
-    let found = ardia_app::import::detect_browsers(home.path());
+    let found = ardia_app::import::detect_browsers(home.path(), local.as_deref());
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].name, "Google Chrome");
     let names: Vec<&str> = found[0].profiles.iter().map(|p| p.name.as_str()).collect();
