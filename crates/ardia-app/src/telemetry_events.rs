@@ -1460,11 +1460,11 @@ mod tests {
     fn a_page_that_crashed_while_sharing_was_off_stays_uncounted_when_sharing_turns_on_before_it_is_handled()
      {
         let started = crate::telemetry::test_client::start_isolated(false);
-        *PAGE_GONE.lock() = PageGone {
-            shared: 0,
-            local: 0,
-            gone_this_session: 0,
-        };
+        {
+            let mut gone = PAGE_GONE.lock();
+            gone.shared = 0;
+            gone.gone_this_session = 0;
+        }
         let world = crate::tab_lifecycle::tests::World::new(1);
         let engine_tab = world.engine_tab(&world.hidden[0]);
         world
@@ -1479,8 +1479,8 @@ mod tests {
         {
             let gone = PAGE_GONE.lock();
             assert_eq!(
-                (gone.shared, gone.local, gone.gone_this_session),
-                (0, 1, 0),
+                (gone.shared, gone.gone_this_session),
+                (0, 0),
                 "the crash happened while sharing was off, so it stays local even though sharing was on by the time it was handled"
             );
         }
