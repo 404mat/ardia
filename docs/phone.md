@@ -6029,6 +6029,62 @@ active and resigns. Keys, the phrase's entropy and sealed bytes stay in Swift; o
   `e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"com.ardia.browser.ios.sync"]`,
   continue, and look for the Mac's latest send in `Application Support/PhoneSync/inbox.json`.
 
+#### Passwords on iPhone
+
+The iPhone fills the Mac's saved passwords in Ardia's tabs, in Safari and in other apps through iOS's own AutoFill
+(#5700): a Keychain mirror written by the app and an AutoFill credential provider extension, `ArdiaAutoFill`
+(`com.ardia.browser.ios.autofill`, `apps/phone/ios/AutoFill`). The phone never writes a password back.
+
+- **When the mirror exists.** Only while sync is on, the user has turned Ardia on in Settings › General › AutoFill &
+  Passwords (`ASCredentialIdentityStore` reports it enabled) and the phone has a passcode. Otherwise there is no item
+  and no identity. Turning AutoFill off, Stop Syncing and a sync reset all revoke at the next foreground.
+- **From the view, natively.** The companion view gives each profile its sealed logins (origin, username, sealed value)
+  and `loginsOwner`, the profile whose data they are, so a linked profile's logins are mirrored once and two profiles
+  saving the same site and username stay two entries (the picker names the profile). React Native never sees them:
+  `SyncPayloads` doesn't carry them, the widget exporter doesn't either, and JS gets only `{ supported,
+  providerEnabled, count }` from the `ArdiaLogins` module. A view decoded from an older cache with no `logins` field
+  is unknown and changes nothing; only a current view can remove entries.
+- **Origins.** Only canonical https origins (`fillableOrigin` in `packages/sync/src/companion/logins.ts`: lowercase
+  host labels or a dotted quad, an optional non-default port). The native sink (`LoginOrigin.fillable`) applies the
+  same rule plus a Foundation round trip, and `SyncLoginsTests` checks it against the shipped bundle on the shared
+  hostile inputs. http logins are left out for now: a network attacker can serve the http form.
+- **Opening.** Each sealed value is opened by `SyncKeys.openPassword` with the record's own origin and username bytes.
+  A value that won't open is skipped and counted (`passwords_open_failed`) and never removes or blanks a good item; a
+  batch where nothing opens deletes nothing.
+- **Storage.** One generic-password item per login in the keychain group `$(AppIdentifierPrefix)com.ardia.browser.ios.logins`,
+  which only the app and `ArdiaAutoFill` hold (the app keeps its own group first, so its other items stay where they
+  were). Items are `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly` with `SecAccessControl(.userPresence)`: every
+  read asks for Face ID or the passcode, a phone with no passcode holds none, and removing the passcode makes iOS
+  delete them. Item attributes hold only the record id, version, origin, username, profile name and a digest of the
+  sealed value; the password is the item's data. Identities (`ASPasswordCredentialIdentity`, a `.URL` service
+  identifier with the full origin) carry no password. Registering them shows usernames on the keyboard bar before
+  Face ID; that is accepted.
+- **Order and races.** A manifest item (enabled, generation, the live version of each record) is the single switch
+  the extension trusts. A new or changed password is staged as a new item version, then the manifest makes it live,
+  then the old version is deleted, then identities are replaced to match. A removal flips the manifest first, then
+  removes the identity, then the item. Revocation writes a disabled manifest with a new generation first, then removes
+  every identity, then every item, so a crash in between leaves nothing fillable; the next start reconciles orphan
+  items and identities to the manifest.
+- **The extension** holds no sync key, replica or JavaScript engine. Without user interaction it answers
+  `userInteractionRequired` for a live identity. With it, it reads the one selected item with a fresh `LAContext`
+  (the item's ACL asks for Face ID), rereads the manifest and hands the credential over only if it is still enabled,
+  at the same generation and version, for the same record, origin and username. The manual list renders from item
+  metadata only (never a password), at most 500 rows, sites matching what iOS asked for first, and a pick still needs
+  the device check. There is no save or update flow.
+- **Counts** (daily, through `takePendingCounts`): `autofill_fills_suggestion`, `autofill_fills_list` and
+  `autofill_auth_cancelled` from the extension, through files in the app group's `AutoFillCounts` folder that the app
+  takes at foreground; `passwords_open_failed` and `passwords_store_failed` from the mirror. Each launch sends
+  `passwords_mirrored_bucket` and `autofill_provider_enabled`.
+- **Settings › Passwords** shows AutoFill Passwords On or Off and how many passwords are ready, and opens the system's
+  AutoFill settings (`ASSettingsHelper.openCredentialProviderAppSettings`). It shows only while sync is on.
+- **Matching.** Which sites iOS offers a login on is iOS's decision, the same for every provider.
+  MATCHING_RESULTS
+- **Tests.** `swift test --package-path packages/phone/ios/ArdiaKit --filter 'ArdiaPasswordsTests|SyncLoginsTests'`:
+  the origin rule and the hostile inputs, records and bounds, the mirror's order, tombstones, failed opens,
+  revocation, generations, no passcode, orphans, the picker, the counts, and end to end with a fake Mac's sealed
+  logins through a real sync service. `apps/phone/src/dev/autofillEntitlements.test.ts` holds the keychain groups to
+  the app and the extension.
+
 **What ArdiaSync does** (it was `docs/ios.md`'s, and holds for the Expo app, which runs the same service). The iPhone
 is a device in the Mac's chain: its own device id, its own logs, the same file format. A Mac that has never heard of
 the iPhone reads its files.
@@ -6053,7 +6109,8 @@ the iPhone reads its files.
   kind of record today's Macs write and a kind no build knows yet.
 - **What it reads.** Device names, profiles (`prof:`, `pth:`), the search engine settings (`set:searchEngine`,
   `set:customSearchUrl`, `set:customSearchEngines`), the look (`set:interfaceStyle`, `set:appearance`), and per
-  profile the other devices' tabs, pinned tabs and groups, bookmarks and history.
+  profile the other devices' tabs, pinned tabs and groups, bookmarks and history, and the Mac's saved logins (`pws:`),
+  still sealed: only native code opens them, for AutoFill (Passwords on iPhone, above).
 - **Devices.** Settings › Sync lists the other devices by name, with no time: a device writes only when its own data
   changes, so the newest file from an idle Mac can be hours old. The list is ordered by each device's newest change.
 - **Cycle.** On launch, on returning to the foreground, every 15 s in the foreground, 3 s after a local change, on

@@ -2,14 +2,28 @@ import Foundation
 import JavaScriptCore
 @testable import ArdiaPasswords
 
+final class EventLog: @unchecked Sendable {
+  private let lock = NSLock()
+  private var seen: [String] = []
+  var events: [String] { lock.withLock { seen } }
+  func add(_ event: String) { lock.withLock { seen.append(event) } }
+  func index(_ prefix: String) -> Int? { events.firstIndex { $0.hasPrefix(prefix) } }
+  func lastIndex(_ prefix: String) -> Int? { events.lastIndex { $0.hasPrefix(prefix) } }
+}
+
 final class MemoryVault: LoginVault, @unchecked Sendable {
   private let lock = NSLock()
+  let events: EventLog
   private var storedManifest: MirrorManifest?
   private var stored: [String: (item: VaultItem, secret: Data)] = [:]
   var failsAdds = false
   var failsManifestWrites = false
   var hasPasscode = true
-  var log: [String] = []
+  var log: [String] { events.events }
+
+  init(events: EventLog = EventLog()) {
+    self.events = events
+  }
 
   func manifest() throws -> MirrorManifest? { lock.withLock { storedManifest } }
 
@@ -17,7 +31,7 @@ final class MemoryVault: LoginVault, @unchecked Sendable {
     try lock.withLock {
       guard hasPasscode, !failsManifestWrites else { throw VaultFailure.refused(-1) }
       storedManifest = manifest
-      log.append("manifest \(manifest.enabled ? "on" : "off") g\(manifest.generation) \(manifest.versions.count)")
+      events.add("manifest \(manifest.enabled ? "on" : "off") g\(manifest.generation) \(manifest.versions.count)")
     }
   }
 
@@ -31,20 +45,20 @@ final class MemoryVault: LoginVault, @unchecked Sendable {
     try lock.withLock {
       guard hasPasscode, !failsAdds else { throw VaultFailure.refused(-1) }
       stored["\(item.id).\(item.version)"] = (item, copy)
-      log.append("add \(item.username)")
+      events.add("add \(item.username)")
     }
   }
 
   func delete(id: String, version: String) throws {
     lock.withLock {
-      if stored.removeValue(forKey: "\(id).\(version)") != nil { log.append("delete \(id.prefix(6))") }
+      if stored.removeValue(forKey: "\(id).\(version)") != nil { events.add("delete \(id.prefix(6))") }
     }
   }
 
   func deleteAllItems() throws {
     lock.withLock {
       stored = [:]
-      log.append("delete all")
+      events.add("delete all")
     }
   }
 
@@ -63,7 +77,11 @@ final class FakeRegistry: IdentityRegistry, @unchecked Sendable {
   private var stored: Set<LoginIdentity> = []
   var enabled = true
   var failsRemoveAll = false
-  var log: [String] = []
+  let events: EventLog
+
+  init(events: EventLog = EventLog()) {
+    self.events = events
+  }
 
   var identities: Set<LoginIdentity> { lock.withLock { stored } }
 
@@ -72,14 +90,14 @@ final class FakeRegistry: IdentityRegistry, @unchecked Sendable {
   func replace(with identities: [LoginIdentity]) async throws {
     lock.withLock {
       stored = Set(identities)
-      log.append("replace \(identities.count)")
+      events.add("replace \(identities.count)")
     }
   }
 
   func remove(_ identities: [LoginIdentity]) async throws {
     lock.withLock {
       stored.subtract(identities)
-      log.append("remove \(identities.count)")
+      events.add("remove \(identities.count)")
     }
   }
 
@@ -87,7 +105,7 @@ final class FakeRegistry: IdentityRegistry, @unchecked Sendable {
     try lock.withLock {
       if failsRemoveAll { throw VaultFailure.refused(-2) }
       stored = []
-      log.append("remove all")
+      events.add("remove all")
     }
   }
 }

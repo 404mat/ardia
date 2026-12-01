@@ -573,6 +573,9 @@ Saved passwords are Chrome's (its password manager).
   - A login changed here but not read yet isn't overwritten.
   - Turning sync off, or turning Passwords off, never removes a password. Only a password
     deleted on another Mac is deleted here.
+- **Phones.** The iPhone and Android phones read `pws:` records and never write them. The companion view hands each
+  profile its sealed logins with canonical https origins only (`fillableOrigin`) and the profile that owns them
+  (`loginsOwner`); native code opens them for the phone's own AutoFill (`docs/phone.md` › Passwords on iPhone).
 - **Cadence.** Passwords are read at most every 30 s (and at once with Sync Now; pressed while a cycle runs, the cycle after it reads them).
 
 ## UX (from Dia's binary)

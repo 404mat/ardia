@@ -94,9 +94,16 @@ import Testing
 
 @Suite struct LoginMirrorTests {
   struct Kit {
-    let vault = MemoryVault()
-    let registry = FakeRegistry()
+    let events = EventLog()
+    let vault: MemoryVault
+    let registry: FakeRegistry
     let counts = CountLog()
+
+    init() {
+      vault = MemoryVault(events: events)
+      registry = FakeRegistry(events: events)
+    }
+
     var mirror: LoginMirror {
       let counts = counts
       return LoginMirror(vault: vault, registry: registry, note: { counts.note($0) })
@@ -121,14 +128,19 @@ import Testing
     #expect(kit.registry.identities.allSatisfy { LoginRecords.isRecordId($0.recordId) })
     let manifest = try? kit.vault.manifest()
     #expect(manifest?.enabled == true && manifest?.versions.count == 2)
-    #expect(kit.vault.log.firstIndex(of: "add ada")! < kit.vault.log.lastIndex { $0.hasPrefix("manifest on") }!)
+    let e = kit.events
+    #expect(e.index("add ada")! < e.lastIndex("manifest on g1 2")!, "items are staged before the manifest makes them live")
+    #expect(e.lastIndex("manifest on g1 2")! < e.lastIndex("replace 2")!, "identities follow live items")
   }
 
   @Test func aTombstoneRemovesTheIdentityThenTheItem() async {
     let kit = Kit()
     let mirror = kit.mirror
     await mirror.run(.on(Self.records([("https://shop.example", "ada", "s1"), ("https://news.example", "bo", "s2")])), open: Self.opener)
+    let before = kit.events.events.count
     await mirror.run(.on(Self.records([("https://news.example", "bo", "s2")])), open: Self.opener)
+    let after = Array(kit.events.events.dropFirst(before))
+    #expect(after.prefix(3).map { $0.split(separator: " ").first.map(String.init) ?? "" } == ["manifest", "remove", "delete"], "\(after)")
     #expect(kit.registry.identities.map(\.origin) == ["https://news.example"])
     #expect(kit.vault.password(origin: "https://shop.example", username: "ada") == nil)
     #expect((try? kit.vault.items())?.map(\.origin) == ["https://news.example"])
@@ -184,10 +196,14 @@ import Testing
     let mirror = kit.mirror
     await mirror.run(.on(Self.records([("https://shop.example", "ada", "s1")])), open: Self.opener)
     let generation = try! kit.vault.manifest()!.generation
+    await mirror.run(.off, open: Self.opener)
+    let e = kit.events
+    #expect(e.lastIndex("manifest off")! < e.lastIndex("remove all")! && e.lastIndex("remove all")! < e.lastIndex("delete all")!, "revoke first, then identities, then items: \(e.events)")
+    await mirror.run(.on(Self.records([("https://shop.example", "ada", "s1")])), open: Self.opener)
     kit.registry.failsRemoveAll = true
     await mirror.run(.off, open: Self.opener)
     let manifest = try! kit.vault.manifest()!
-    #expect(!manifest.enabled && manifest.versions.isEmpty && manifest.generation == generation + 1)
+    #expect(!manifest.enabled && manifest.versions.isEmpty && manifest.generation == generation + 3)
     #expect((try? kit.vault.items()) == [])
     kit.registry.failsRemoveAll = false
     await mirror.run(.unknown, open: Self.opener)
