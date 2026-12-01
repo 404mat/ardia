@@ -66,6 +66,13 @@ impl AppCoordinator {
             }
         });
         downloads::install(report, resolve);
+        let me = self.weak();
+        crate::webkit::file_panel::install(Arc::new(move |tab, ask| {
+            me.upgrade()
+                .map_or(ardia_engine::ArmedPanel::NotArmed, |coordinator| {
+                    coordinator.answer_armed_webkit_panel(tab, *ask)
+                })
+        }));
     }
 
     fn service_dir_for_engine_profile(&self, engine_profile: &str) -> Option<String> {

@@ -336,6 +336,16 @@ test("a Rust push without a recorded checks run is blocked in every push form", 
   }
 });
 
+test("touched Clippy scopes the pre-push check while workspace Clippy covers all crates", () => {
+  const { tree } = rustFixture();
+  commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn more() {}\n");
+  const log = join(tree, "cargo.log");
+  assert.equal(checks(tree, ["--touched", "clippy"], { log }).status, 0);
+  assert.match(readFileSync(log, "utf8"), /^cargo clippy --locked --no-deps -p ardia-ui --all-targets --/m);
+  assert.equal(checks(tree, ["clippy"], { log }).status, 0);
+  assert.match(readFileSync(log, "utf8"), /cargo clippy .* -p ardia-state .* -p ardia-ui /);
+});
+
 test("the block names the command to run", () => {
   const { tree } = rustFixture();
   commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn more() {}\n");
@@ -936,16 +946,16 @@ const meadow = join(root, "meadow");
 const meadowTree = join(meadow, "tree");
 const meadowOrigin = join(meadow, "origin.git");
 const meadowScene = "apps/site/src/scripts/meadow/scene.ts";
-const meadowCopy = "packages/shaders/ios/Meadow/index.html";
+const meadowCopy = "packages/shaders/assets/meadow/index.html";
 const fakeMeadow = `import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 if (process.env.FAKE_MEADOW_LOG) appendFileSync(process.env.FAKE_MEADOW_LOG, process.cwd() + "\\n");
 const scene = readFileSync("${meadowScene}", "utf8");
 let copy = null;
 try { copy = readFileSync("${meadowCopy}", "utf8"); } catch {}
 if (process.argv.includes("--check")) {
-  if (copy !== scene) { console.error("packages/shaders/ios/Meadow is out of date (index.html): run node packages/shaders/scripts/meadow.mjs"); process.exit(1); }
+  if (copy !== scene) { console.error("packages/shaders/assets/meadow is out of date (index.html): run node packages/shaders/scripts/meadow.mjs"); process.exit(1); }
 } else {
-  mkdirSync("packages/shaders/ios/Meadow", { recursive: true });
+  mkdirSync("packages/shaders/assets/meadow", { recursive: true });
   writeFileSync("${meadowCopy}", scene);
 }
 `;
@@ -987,7 +997,7 @@ test("a push that changes the site's meadow without regenerating its copies is r
   }
   const { message } = meadowVerdict();
   assert.equal(message.trim().split("\n").length, 1);
-  assert.match(message, /packages\/shaders\/ios\/Meadow and packages\/shaders\/windows\/meadow\/page\.ts/);
+  assert.match(message, /packages\/shaders\/assets\/meadow and packages\/shaders\/windows\/meadow\/page\.ts/);
   assert.match(message, /apps\/site\/src\/scripts\/meadow\/scene\.ts/);
   assert.match(message, /`node packages\/shaders\/scripts\/meadow\.mjs`/);
 });
