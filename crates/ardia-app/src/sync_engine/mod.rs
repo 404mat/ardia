@@ -1533,6 +1533,12 @@ impl SyncEngine {
             writer.owe_acks(retired.unlinked);
             links::app_scope_of(&mut meta, scopes, now_ms());
             links::freeze_removals(&mut meta, scopes, &state);
+            if let Some(app) = scopes.get_mut(APP_SCOPE) {
+                app.track_touched();
+                adapters::app::reset_skipped_profiles(&meta, app, &state);
+                let touched = app.take_touched();
+                writer.owe(APP_SCOPE, touched);
+            }
         }
         #[cfg(test)]
         if let Some(hook) = self.hooks.lock().snapshot_taken.as_ref() {

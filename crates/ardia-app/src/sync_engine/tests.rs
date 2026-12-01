@@ -1655,3 +1655,55 @@ fn changes_made_while_a_profile_is_off_on_this_mac_land_when_it_is_turned_back_o
         "and never reverts them on the Mac that made them"
     );
 }
+
+#[test]
+fn a_profile_skipped_and_settled_by_an_older_build_still_takes_the_other_macs_changes() {
+    let folder = tempfile::tempdir().unwrap();
+    let (a, b) = paired(folder.path());
+    let profile = ProfileId::new(ardia_state::ids::DEFAULT_PROFILE_ID);
+    assert!(b.engine.set_profile_synced(&profile, false));
+    cycle(&[&b, &a, &b]);
+    a.store
+        .dispatch(Action::UpdateProfile {
+            profile: profile.clone(),
+            patch: ardia_state::actions::ProfilePatch {
+                name: Some("Renamed on A".into()),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    cycle(&[&a, &b, &a, &b]);
+    {
+        let mut inner = b.engine.inner.lock();
+        let app = inner
+            .scopes
+            .get_mut(super::APP_SCOPE)
+            .expect("the app scope");
+        let settled: Vec<(String, String)> = app
+            .records
+            .iter()
+            .filter(|(key, _)| {
+                ["prof:", "pth:", "pta:", "ptab:"]
+                    .iter()
+                    .any(|prefix| key.starts_with(prefix))
+            })
+            .filter(|(_, record)| !record.v.is_null())
+            .map(|(key, record)| (key.clone(), ardia_state::sync_engine::canonical(&record.v)))
+            .collect();
+        for (key, json) in settled {
+            app.put_base(&key, json);
+        }
+        app.unapplied.clear();
+        app.other.shift_remove("skippedProfilesReset");
+    }
+    cycle(&[&b]);
+    assert_ne!(profile_of(&b, &profile).0, "Renamed on A");
+    assert!(b.engine.set_profile_synced(&profile, true));
+    cycle(&[&b, &a, &b, &a, &b, &a]);
+    assert_eq!(profile_of(&b, &profile).0, "Renamed on A");
+    assert_eq!(
+        profile_of(&a, &profile).0,
+        "Renamed on A",
+        "the older build's settled base never reverts the other Mac"
+    );
+}

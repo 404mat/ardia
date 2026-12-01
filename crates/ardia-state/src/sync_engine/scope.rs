@@ -1655,10 +1655,10 @@ pub fn pull(
     let present: HashSet<String> = listing.present.iter().cloned().collect();
     state.files.retain(|id, _| present.contains(id));
     state.held_files.retain(|id, _| present.contains(id));
-    let recheck_missed = unreadable
+    let read_now: HashSet<&String> = parsed.iter().map(|(id, _, _)| id).collect();
+    let recheck_missed = rechecking
         .iter()
-        .chain(listing.pending.iter())
-        .any(|id| rechecking.contains(id));
+        .any(|id| present.contains(id) && !read_now.contains(id));
     state.refusals_checked = !recheck_missed;
     unreadable.retain(|id| !rechecking.contains(id));
     let read: Vec<String> = parsed
@@ -1752,9 +1752,13 @@ pub fn compaction_due(state: &ScopeState, now: Millis, options: &ScopeOptions) -
     let base = latest.and_then(|(_, f)| f.vv.as_ref()).unwrap_or(&empty);
     let mut logs = 0usize;
     let mut log_bytes = 0u64;
-    for f in state.files.values() {
+    for (id, f) in &state.files {
         let seq = f.s.unwrap_or(u64::MAX);
-        if f.k != FileKind::Log || covered(base, (&f.d, seq)) || !covered(&state.vv, (&f.d, seq)) {
+        if f.k != FileKind::Log
+            || covered(base, (&f.d, seq))
+            || !covered(&state.vv, (&f.d, seq))
+            || state.held_files.contains_key(id)
+        {
             continue;
         }
         logs += 1;
@@ -1777,6 +1781,9 @@ pub fn compact(
     options: &mut ScopeOptions,
     force: bool,
 ) -> Result<bool, TransportError> {
+    if !state.refusals_checked {
+        return Ok(false);
+    }
     if !force && !compaction_due(state, now, options) {
         if let Some((id, own)) = newest_snapshot(&state.files, Some(device)) {
             let ids = retired_by(
@@ -1800,8 +1807,11 @@ pub fn compact(
     };
     let mut records = IndexMap::new();
     let mut dropped = Vec::new();
+    let holding = !state.held_files.is_empty();
     for (key, record) in &state.records {
-        let drop = if record.v.is_null() {
+        let drop = if holding {
+            false
+        } else if record.v.is_null() {
             now - hlc_wall(&record.h) > ttl
         } else {
             options

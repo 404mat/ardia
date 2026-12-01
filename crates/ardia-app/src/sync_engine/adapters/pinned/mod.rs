@@ -24,7 +24,8 @@ pub(super) fn local_group_depths(
     profile: &ProfileId,
     pinned: bool,
 ) -> HashMap<String, usize> {
-    s.groups
+    let mut depths: HashMap<String, usize> = s
+        .groups
         .values()
         .filter(|g| g.profile_id == *profile && g.pinned == pinned)
         .map(|g| {
@@ -33,7 +34,31 @@ pub(super) fn local_group_depths(
                 ardia_state::groups::depth(&s.groups, g.id.as_str()),
             )
         })
-        .collect()
+        .collect();
+    if let Some(park) = s.persisted.parked_pins.get(profile).filter(|_| pinned) {
+        let parents: HashMap<&str, Option<&str>> = park
+            .groups
+            .iter()
+            .map(|g| (g.id.as_str(), g.parent_id.as_deref()))
+            .collect();
+        for group in &park.groups {
+            if depths.contains_key(&group.id) {
+                continue;
+            }
+            let mut seen: HashSet<&str> = HashSet::from([group.id.as_str()]);
+            let mut depth = 0usize;
+            let mut at = group.parent_id.as_deref();
+            while let Some(parent) = at {
+                if !seen.insert(parent) {
+                    break;
+                }
+                depth += 1;
+                at = parents.get(parent).copied().flatten();
+            }
+            depths.insert(group.id.clone(), depth);
+        }
+    }
+    depths
 }
 
 pub(super) fn folded_into(
@@ -244,7 +269,7 @@ pub fn anchor_in(value: Option<&Value>) -> Option<Option<String>> {
 pub fn synced_home(value: Option<&Value>) -> Option<String> {
     value
         .and_then(Value::as_str)
-        .filter(|home| crate::sync_engine::adapters::tabs::sendable_url(home))
+        .filter(|home| crate::sync_engine::adapters::tabs::web_address(home))
         .map(str::to_owned)
 }
 
@@ -460,29 +485,59 @@ pub fn adapters(
 
 const FOLDS_SEEDED: &str = "foldsSeeded";
 
-fn remote_fold(
-    group: &str,
-    local: &HashMap<String, usize>,
-    parent_of: impl Fn(&str) -> Option<String>,
-) -> Option<String> {
-    if local.contains_key(group) {
-        return None;
+struct RemoteChains<'a, F: Fn(&str) -> Option<String>> {
+    local: &'a HashMap<String, usize>,
+    parent_of: F,
+    known: HashMap<String, Option<(usize, Option<String>)>>,
+}
+
+impl<F: Fn(&str) -> Option<String>> RemoteChains<'_, F> {
+    fn chain(&mut self, group: &str) -> Option<(usize, Option<String>)> {
+        let mut walk: Vec<String> = Vec::new();
+        let mut at = group.to_owned();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut above: Option<(usize, Option<String>)> = loop {
+            if let Some(known) = self.known.get(&at) {
+                break known.clone();
+            }
+            if !seen.insert(at.clone()) {
+                break None;
+            }
+            walk.push(at.clone());
+            match (self.parent_of)(&at) {
+                Some(parent) => at = parent,
+                None => {
+                    walk.pop();
+                    self.known.insert(at.clone(), Some((0, None)));
+                    break Some((0, None));
+                }
+            }
+        };
+        for node in walk.into_iter().rev() {
+            let parent = (self.parent_of)(&node);
+            above = match (above, parent) {
+                (Some((ancestors, keeper)), Some(parent)) => {
+                    let keeper = if self.local.contains_key(&parent) {
+                        Some(parent)
+                    } else {
+                        keeper
+                    };
+                    Some((ancestors + 1, keeper))
+                }
+                _ => None,
+            };
+            self.known.insert(node, above.clone());
+        }
+        self.known.get(group).cloned().flatten()
     }
-    let mut seen: HashSet<String> = HashSet::from([group.to_owned()]);
-    let mut ancestors = 0usize;
-    let mut keeper: Option<String> = None;
-    let mut at = group.to_owned();
-    while let Some(parent) = parent_of(&at) {
-        if !seen.insert(parent.clone()) {
+
+    fn fold(&mut self, group: &str) -> Option<String> {
+        if self.local.contains_key(group) {
             return None;
         }
-        ancestors += 1;
-        if keeper.is_none() && local.contains_key(&parent) {
-            keeper = Some(parent.clone());
-        }
-        at = parent;
+        let (ancestors, keeper) = self.chain(group)?;
+        keeper.filter(|_| ancestors > ardia_state::groups::MAX_GROUP_DEPTH)
     }
-    keeper.filter(|_| ancestors > ardia_state::groups::MAX_GROUP_DEPTH)
 }
 
 fn seed_folds(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
@@ -496,16 +551,20 @@ fn seed_folds(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
     for (pinned, prefix) in [(true, PIN_NEST_GROUP), (false, open_tabs::OPEN_GROUP)] {
         let visible = state.visible(prefix);
         let local = local_group_depths(&s, profile, pinned);
-        let parent_of = |g: &str| {
-            visible
-                .get(&format!("{prefix}{g}"))
-                .and_then(|v| v.get("p").and_then(Value::as_str).map(str::to_owned))
+        let mut chains = RemoteChains {
+            local: &local,
+            parent_of: |g: &str| {
+                visible
+                    .get(&format!("{prefix}{g}"))
+                    .and_then(|v| v.get("p").and_then(Value::as_str).map(str::to_owned))
+            },
+            known: HashMap::new(),
         };
         for key in visible.keys() {
             let Some(group) = key.strip_prefix(prefix) else {
                 continue;
             };
-            if let Some(keeper) = remote_fold(group, &local, parent_of) {
+            if let Some(keeper) = chains.fold(group) {
                 folds.push((key.clone(), Some(keeper)));
             }
         }

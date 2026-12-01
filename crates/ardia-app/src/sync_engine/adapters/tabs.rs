@@ -30,9 +30,10 @@ fn script_space(c: char) -> bool {
 }
 
 pub fn sendable_url(url: &str) -> bool {
-    if url.encode_utf16().count() > MAX_SENT_URL {
-        return false;
-    }
+    url.encode_utf16().count() <= MAX_SENT_URL && web_address(url)
+}
+
+pub fn web_address(url: &str) -> bool {
     let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
     let rest = if lower.starts_with("https://") {
         &url[8..]
@@ -603,6 +604,13 @@ mod tests {
     #[test]
     fn sends_and_toasts_read_like_the_old_app() {
         assert!(sendable_url("https://example.com"));
+        let long = format!("https://example.com/{}", "a".repeat(MAX_SENT_URL));
+        assert!(!sendable_url(&long), "Send Tab keeps its length limit");
+        assert!(
+            web_address(&long),
+            "a long web address is still a web address"
+        );
+        assert!(!web_address("javascript:alert(1)"));
         assert!(!sendable_url("https:// x"));
         assert!(!sendable_url("file:///etc"));
         assert!(!sendable_url("https://\u{feff}bom.example/"));

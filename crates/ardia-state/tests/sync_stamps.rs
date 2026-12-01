@@ -20,6 +20,7 @@ fn fixed_now() -> i64 {
 struct Folder {
     files: RefCell<IndexMap<String, String>>,
     unreadable: RefCell<HashSet<String>>,
+    unlisted: RefCell<HashSet<String>>,
 }
 
 impl Folder {
@@ -33,6 +34,7 @@ impl Folder {
                     .collect(),
             ),
             unreadable: RefCell::default(),
+            unlisted: RefCell::default(),
         }
     }
 }
@@ -50,10 +52,13 @@ impl Transport for Folder {
         let known: HashSet<&String> = known.iter().collect();
         let files = self.files.borrow();
         let unreadable = self.unreadable.borrow();
+        let unlisted = self.unlisted.borrow();
         Ok(Listing {
             files: files
                 .iter()
-                .filter(|(id, _)| !known.contains(id) && !unreadable.contains(*id))
+                .filter(|(id, _)| {
+                    !known.contains(id) && !unreadable.contains(*id) && !unlisted.contains(*id)
+                })
                 .map(|(id, p)| (id.clone(), p.clone()))
                 .collect(),
             pending: unreadable
@@ -467,6 +472,27 @@ fn compacting() -> ScopeOptions<'static> {
     }
 }
 
+fn cycle_with(here: &mut Device, folder: &Folder, options: ScopeOptions<'static>) -> bool {
+    let mut adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Kv {
+        local: here.local.clone(),
+    })];
+    let now = fixed_now;
+    let device = here.clock.device().to_owned();
+    let cycle = sync_scope(SyncScopeArgs {
+        scope: "app",
+        state: &mut here.state,
+        transport: folder,
+        adapters: &mut adapters,
+        clock: &mut here.clock,
+        device: &device,
+        now: &now,
+        options,
+    })
+    .unwrap();
+    here.local = here.state.visible("kv:");
+    cycle.compacted
+}
+
 fn cycle_compacting(here: &mut Device, folder: &Folder) -> (bool, u64) {
     let mut adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Kv {
         local: here.local.clone(),
@@ -586,4 +612,64 @@ fn coverage_kept_from_an_older_build_never_lets_compaction_prune_a_file_with_an_
             ours["vv"]
         );
     }
+}
+
+#[test]
+fn a_known_file_left_out_of_a_partial_listing_keeps_the_rescan_open_and_compaction_off() {
+    let good = format_hlc(fixed_now() - 5_000, 0, "GOOD");
+    let folder = Folder::with(&[log("GOOD", 1, &[("kv:e", &good)])]);
+    let mut here = Device::new(Clock::with_now("HERE", None, fixed_now));
+    cycle_compacting(&mut here, &folder);
+    let ids: Vec<String> = folder.files.borrow().keys().cloned().collect();
+    let log_id = ids
+        .iter()
+        .find(|id| id.starts_with("file"))
+        .expect("the GOOD log")
+        .clone();
+    here.state.refusals_checked = false;
+    folder.unlisted.borrow_mut().insert(log_id.clone());
+    here.local
+        .insert("kv:mine".into(), json!({"by": "HERE again"}));
+    let compacted = cycle_with(&mut here, &folder, compacting());
+    assert!(
+        !here.state.refusals_checked,
+        "a known file the listing left out wasn't checked"
+    );
+    assert!(
+        !compacted,
+        "no snapshot claims coverage the re-scan never checked"
+    );
+    assert!(folder.files.borrow().contains_key(&log_id));
+}
+
+#[test]
+fn a_held_file_never_lets_a_deleted_value_come_back_through_compaction() {
+    let good = format_hlc(fixed_now() - 50_000, 0, "AAAA");
+    let odd = "0mwwsalis.0000000000000.AAAA";
+    let folder = Folder::with(&[log("AAAA", 1, &[("kv:x", &good), ("kv:y", odd)])]);
+    let mut here = Device::new(Clock::with_now("HERE", None, fixed_now));
+    cycle_compacting(&mut here, &folder);
+    assert!(here.state.records.contains_key("kv:x"));
+    here.state.vv.insert("AAAA".into(), 1);
+    here.local.shift_remove("kv:x");
+    let expiring = ScopeOptions {
+        tombstone_ttl: -1,
+        ..compacting()
+    };
+    cycle_with(&mut here, &folder, expiring);
+    let expiring = ScopeOptions {
+        tombstone_ttl: -1,
+        ..compacting()
+    };
+    cycle_with(&mut here, &folder, expiring);
+    let mut fresh = Device::new(Clock::with_now("FRESH", None, fixed_now));
+    cycle_compacting(&mut fresh, &folder);
+    assert!(
+        fresh
+            .state
+            .records
+            .get("kv:x")
+            .is_none_or(|record| record.v.is_null()),
+        "a value deleted on HERE came back on a fresh device"
+    );
 }
