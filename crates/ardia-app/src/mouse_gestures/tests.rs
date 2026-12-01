@@ -421,10 +421,10 @@ fn a_regular_window_selects_the_pane_drawn_on_and_aims_tab_commands_at_its_tab()
     );
     let (other, _) = open_window(&store, WindowKind::Main);
     store
-        .dispatch(Action::MoveTabs {
-            tabs: vec![lone.clone()],
+        .dispatch(Action::MoveTab {
+            tab: lone.clone(),
             window: other,
-            before: None,
+            index: 0,
         })
         .expect("moved");
     let state = store.snapshot();
