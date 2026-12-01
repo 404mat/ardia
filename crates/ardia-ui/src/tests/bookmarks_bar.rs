@@ -210,7 +210,6 @@ fn a_group_sent_to_the_bar_comes_back_with_its_icons_and_color(cx: &mut TestAppC
     let profile = profile(&browser);
     let a = browser.new_tab(cx, "https://a.example/");
     let b = browser.new_tab(cx, "https://b.example/");
-    let c = browser.new_tab(cx, "https://c.example/");
     let named = |name: &str| {
         browser
             .state()
@@ -223,7 +222,7 @@ fn a_group_sent_to_the_bar_comes_back_with_its_icons_and_color(cx: &mut TestAppC
     browser.act(
         cx,
         Action::GroupTabs {
-            tabs: vec![a.clone(), b.clone(), c.clone()],
+            tabs: vec![a.clone(), b.clone()],
             name: "Outer".into(),
             pinned: false,
         },
@@ -232,7 +231,7 @@ fn a_group_sent_to_the_bar_comes_back_with_its_icons_and_color(cx: &mut TestAppC
     browser.act(
         cx,
         Action::GroupTabs {
-            tabs: vec![c.clone()],
+            tabs: vec![b.clone()],
             name: "Nested".into(),
             pinned: false,
         },
@@ -249,8 +248,8 @@ fn a_group_sent_to_the_bar_comes_back_with_its_icons_and_color(cx: &mut TestAppC
         Some(&outer)
     );
     for (group, icon, color) in [
-        (&outer, "star.fill", Some(GroupColor::Blue)),
-        (&nested, "book", None),
+        (&outer, "symbol:star.fill", Some(GroupColor::Blue)),
+        (&nested, "symbol:book", Some(GroupColor::NoColor)),
     ] {
         browser.act(
             cx,
@@ -295,9 +294,12 @@ fn a_group_sent_to_the_bar_comes_back_with_its_icons_and_color(cx: &mut TestAppC
     };
     assert_eq!(
         look("Outer"),
-        (Some("star.fill".into()), Some(GroupColor::Blue))
+        (Some("symbol:star.fill".into()), Some(GroupColor::Blue))
     );
-    assert_eq!(look("Nested"), (Some("book".into()), None));
+    assert_eq!(
+        look("Nested"),
+        (Some("symbol:book".into()), Some(GroupColor::NoColor))
+    );
 }
 
 #[test]

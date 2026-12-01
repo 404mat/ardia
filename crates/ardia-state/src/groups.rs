@@ -35,7 +35,6 @@ pub struct FolderLook {
 impl FolderLook {
     pub fn new(icon: Option<String>, color: Option<GroupColor>) -> Option<Self> {
         let icon = icon.filter(|icon| !icon.trim().is_empty());
-        let color = color.filter(|color| *color != GroupColor::NoColor);
         (icon.is_some() || color.is_some()).then_some(Self { icon, color })
     }
 
