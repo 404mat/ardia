@@ -703,6 +703,7 @@ pub fn begin(
                 drops.pins.clone(),
                 drops.groups.clone(),
                 drops.splits.clone(),
+                drops.heads.clone(),
             )),
             scroll: Some(crate::sidebar::scroll_edge::handle(&format!(
                 "{window}:{}",
@@ -834,6 +835,7 @@ type LaneTables = (
     Rc<HashMap<TabId, Option<TabPin>>>,
     Rc<HashMap<TabId, GroupId>>,
     SplitRows,
+    GroupHeads,
 );
 
 pub fn row_snapshot(
@@ -841,7 +843,7 @@ pub fn row_snapshot(
     tab: &TabId,
     lanes: &LaneTables,
 ) -> (Vec<RowFrame>, Option<RowFrame>) {
-    let (pins, groups, splits) = lanes;
+    let (pins, groups, splits, heads) = lanes;
     let panes: HashSet<&TabId> = splits
         .iter()
         .filter(|(key, _)| split_row_id(key).is_some())
@@ -863,7 +865,10 @@ pub fn row_snapshot(
             Some(RowFrame {
                 lane: Lane {
                     pinned: matches!(pin, Some(TabPin::Row)),
-                    group: groups.get(&lead).cloned(),
+                    group: match heads.get(&lead) {
+                        Some(head) => head.parent.clone(),
+                        None => groups.get(&lead).cloned(),
+                    },
                 },
                 pinned_section: matches!(pin, Some(TabPin::Row)),
                 splits: !folded,
@@ -2010,7 +2015,7 @@ impl DropContext {
                 follow_page(
                     s,
                     &profile,
-                    (pins.clone(), groups.clone(), splits.clone()),
+                    (pins.clone(), groups.clone(), splits.clone(), heads.clone()),
                     order.clone(),
                     crate::sidebar::scroll_edge::handle(&format!("{window}:{profile}")),
                 )
@@ -2098,9 +2103,6 @@ impl DropContext {
                         let shown = state.groups.get(group.as_str());
                         let pinned = parent.is_none() && shown.is_some_and(|g| g.pinned);
                         pins.insert(key.clone(), pinned.then_some(TabPin::Row));
-                        if let Some(parent) = parent.clone() {
-                            groups.insert(key.clone(), parent);
-                        }
                         let open = shown.is_some_and(|g| !g.collapsed);
                         heads.insert(
                             key,
@@ -2808,7 +2810,10 @@ pub fn group_drop_messages(
             .is_some_and(|t| matches!(pins.get(t), Some(Some(TabPin::Row))));
     let parent = anchor
         .as_ref()
-        .and_then(|t| groups.get(t).cloned())
+        .and_then(|t| match heads.get(t) {
+            Some(head) => head.parent.clone(),
+            None => groups.get(t).cloned(),
+        })
         .filter(|g| *g != group);
     vec![Msg::Store(Action::MoveGroup {
         group,
@@ -4358,7 +4363,7 @@ mod tests {
             scroll: Some(old_scroll),
             ..DragState::default()
         };
-        let lanes: LaneTables = (Rc::default(), Rc::default(), Rc::default());
+        let lanes: LaneTables = (Rc::default(), Rc::default(), Rc::default(), Rc::default());
         let order = Rc::new(vec![TabId::from("w")]);
         assert!(!follow_page(
             &mut s,
@@ -4403,7 +4408,7 @@ mod tests {
             },
         )]
         .into();
-        let lanes: LaneTables = (Rc::new(pins), Rc::default(), Rc::new(splits));
+        let lanes: LaneTables = (Rc::new(pins), Rc::default(), Rc::new(splits), Rc::default());
         let rows = vec![
             (a, 40.0, 0.0, 100.0),
             (key.clone(), 40.0, 0.0, 100.0),
