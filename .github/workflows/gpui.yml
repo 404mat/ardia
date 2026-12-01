@@ -20,6 +20,7 @@ on:
       - "scripts/agent/deadline"
       - "scripts/ci/metal-toolchain.sh"
       - "scripts/ci/gpui-tests.py"
+      - "scripts/ci/gpui-tests.test.py"
       - "scripts/ci/xcode-cache-build.sh"
       - "engine/chromium/src/chrome/browser/ardia/**"
       - "engine/ardiacore/src/ardia/core/**"
@@ -111,6 +112,7 @@ jobs:
           name: gpui-tests-macos
           path: ${{ runner.temp }}/macos.json
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
       - if: ${{ success() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -161,6 +163,13 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
+      - name: Install the tools the frame tap checks use
+        run: |
+          if [ ! -x /opt/homebrew/bin/ffmpeg ] || [ ! -x /opt/homebrew/bin/ffprobe ]; then
+            brew install ffmpeg
+          fi
+          /opt/homebrew/bin/ffmpeg -version > /dev/null
+          /opt/homebrew/bin/ffprobe -version > /dev/null
       - name: Visual and attached harnesses
         run: python3 -I scripts/ci/gpui-tests.py run visual "$RUNNER_TEMP/visual.json"
       - name: The app bundles without Chromium
@@ -172,6 +181,7 @@ jobs:
           name: gpui-tests-visual
           path: ${{ runner.temp }}/visual.json
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
       - if: ${{ success() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -245,6 +255,7 @@ jobs:
           name: gpui-tests-${{ matrix.shard }}
           path: ${{ runner.temp }}/${{ matrix.shard }}.json
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
       - if: ${{ success() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -271,7 +282,9 @@ jobs:
           path: ${{ runner.temp }}/gpui-reports
           merge-multiple: true
       - name: Account for every test
-        run: python3 -I scripts/ci/gpui-tests.py verify "$RUNNER_TEMP/gpui-reports"
+        run: |
+          python3 -IB scripts/ci/gpui-tests.test.py
+          python3 -I scripts/ci/gpui-tests.py verify "$RUNNER_TEMP/gpui-reports"
 
   attached-linux:
     name: GPUI attached (Linux x64)
