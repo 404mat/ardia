@@ -37985,7 +37985,7 @@ index 89ae1117b3a627fbfcc685d584210f5bbb15056b..c011f8d74d2db828b5b209eae740b11a
 +    }
 +}
 diff --git a/third_party/gpui/gpui_macos/src/gpui_macos.rs b/third_party/gpui/gpui_macos/src/gpui_macos.rs
-index 7f1f124a68259a2f6bd545e8ee29ebfb0c324d1f..ca54eac2cea4f33e50ce5319b1e8c8dd08af85ef 100644
+index 7f1f124a68259a2f6bd545e8ee29ebfb0c324d1f..56a9143607be29a402a6975ffe0773bf9aa89eee 100644
 --- a/third_party/gpui/gpui_macos/src/gpui_macos.rs
 +++ b/third_party/gpui/gpui_macos/src/gpui_macos.rs
 @@ -8,8 +8,11 @@ mod display;
@@ -38000,7 +38000,7 @@ index 7f1f124a68259a2f6bd545e8ee29ebfb0c324d1f..ca54eac2cea4f33e50ce5319b1e8c8dd
  
  #[cfg(feature = "screen-capture")]
  mod screen_capture;
-@@ -43,6 +46,29 @@ pub(crate) use platform::*;
+@@ -43,6 +46,30 @@ pub(crate) use platform::*;
  pub(crate) use window::*;
  
  pub use platform::MacPlatform;
@@ -38008,6 +38008,7 @@ index 7f1f124a68259a2f6bd545e8ee29ebfb0c324d1f..ca54eac2cea4f33e50ce5319b1e8c8dd
 +pub use window::external_drag_source::external_drag_sources_in_flight;
 +#[doc(hidden)]
 +pub use window::gesture_forwarding::monitor_gesture;
++pub use window::native_views::observe_native_view_input;
 +
 +#[doc(hidden)]
 +#[cfg(feature = "test-support")]
@@ -39577,7 +39578,7 @@ index 0000000000000000000000000000000000000000..5c026ffb0373e952a7030e6d00ed8c76
 +    }
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window.rs b/third_party/gpui/gpui_macos/src/window.rs
-index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb73121f00 100644
+index 2601fc55ee14367935a091d77833540d25156e4e..0ccac369aa1ad73244d8cb07a12a5d6d7aa2a08e 100644
 --- a/third_party/gpui/gpui_macos/src/window.rs
 +++ b/third_party/gpui/gpui_macos/src/window.rs
 @@ -1,23 +1,24 @@
@@ -39677,6 +39678,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
      time::Duration,
  };
  
+-mod native_views;
 +mod backdrop;
 +mod composited_groups;
 +mod deferred_presents;
@@ -39691,7 +39693,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..4588f3e72f5c762c19f5c4f815aa0ccb
 +pub(crate) mod hosted;
 +pub(crate) mod key_appearance;
 +mod liquid_glass;
- mod native_views;
++pub(crate) mod native_views;
 +mod snapshot;
 +mod underlay;
 +mod visual_effect;
@@ -47876,7 +47878,7 @@ index 0000000000000000000000000000000000000000..d692f5dbb97ca520cfe604d1c84f9362
 +    }
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window/native_views.rs b/third_party/gpui/gpui_macos/src/window/native_views.rs
-index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e791893ca6ee4 100644
+index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..0bf44c41bebe92bf5d92e1048501ba688a51089f 100644
 --- a/third_party/gpui/gpui_macos/src/window/native_views.rs
 +++ b/third_party/gpui/gpui_macos/src/window/native_views.rs
 @@ -10,13 +10,19 @@
@@ -47918,7 +47920,42 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
      ffi::c_void,
      ptr::{self, NonNull},
      rc::{Rc, Weak},
-@@ -74,8 +82,7 @@ pub(super) struct NativeViews {
+@@ -36,6 +44,34 @@ use std::{
+ };
+ 
+ type HitTestCallback = Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>;
++type NativeViewInputObserver = fn(Option<&NSView>, &AnyObject);
++
++thread_local! {
++    static NATIVE_VIEW_INPUT_OBSERVER: std::cell::Cell<Option<NativeViewInputObserver>> =
++        const { std::cell::Cell::new(None) };
++}
++
++pub fn observe_native_view_input(observer: Option<NativeViewInputObserver>) {
++    NATIVE_VIEW_INPUT_OBSERVER.set(observer);
++}
++
++fn note_native_view_input(
++    state: &Rc<Mutex<MacWindowState>>,
++    id: Option<NativeViewId>,
++    event: &AnyObject,
++) {
++    let Some(observer) = NATIVE_VIEW_INPUT_OBSERVER.get() else {
++        return;
++    };
++    let view = id.and_then(|id| {
++        state
++            .lock()
++            .native_views
++            .shown(id)
++            .map(|view| view.view.clone())
++    });
++    observer(view.as_deref(), event);
++}
+ 
+ #[derive(Default)]
+ pub(super) struct NativeViews {
+@@ -74,8 +110,7 @@ pub(super) struct NativeViews {
      /// The key equivalent GPUI was already offered once no view performed it.
      /// AppKit delivers it again as a key press, which must not reach GPUI twice.
      passed_up_key_equivalent: Option<Retained<AnyObject>>,
@@ -47928,7 +47965,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
      /// The color the window was last given behind its native views.
      pub(super) background: Option<Rgba>,
      pub(super) hit_test_callback: Option<HitTestCallback>,
-@@ -90,35 +97,49 @@ struct AttachedView {
+@@ -90,35 +125,49 @@ struct AttachedView {
      container: Retained<NSView>,
      /// Where the view was last placed, or `None` while it is hidden.
      placement: Option<Placement>,
@@ -47990,7 +48027,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
              let height = to_points(bounds.size.height);
              [
                  gpui_x + to_points(bounds.origin.x),
-@@ -129,18 +150,78 @@ impl Placement {
+@@ -129,18 +178,78 @@ impl Placement {
          };
          let container = to_frame(visible);
          let [x, y, width, height] = to_frame(bounds);
@@ -48073,7 +48110,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
      }
  
      fn focused(&self) -> Option<FocusedNativeView> {
-@@ -154,7 +235,7 @@ impl NativeViews {
+@@ -154,7 +263,7 @@ impl NativeViews {
      fn is_showing_any(&self) -> bool {
          self.views
              .iter()
@@ -48082,7 +48119,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
      }
  
      fn note_button_pressed_in_view(&mut self, button: isize) {
-@@ -243,8 +324,7 @@ impl Drop for Attachment {
+@@ -243,8 +352,7 @@ impl Drop for Attachment {
          unsafe {
              // AppKit would otherwise hand first responder to the window itself.
              give_up_first_responder(native_window, gpui_view, &attached.view);
@@ -48092,7 +48129,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
          }
      }
  }
-@@ -262,6 +342,8 @@ pub(super) unsafe fn attach(
+@@ -262,6 +370,8 @@ pub(super) unsafe fn attach(
  ) -> Option<Box<dyn Any>> {
      // SAFETY: The caller guarantees `view` is a live `NSView`.
      let view = unsafe { Retained::retain(view.as_ptr().cast::<NSView>()) }?;
@@ -48101,7 +48138,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
      let gpui_view = window_state.lock().native_view.as_ptr();
      // SAFETY: The GPUI view is live and in the window's content view, and this
      // runs on the main thread. The window state is unlocked because AppKit calls
-@@ -270,7 +352,13 @@ pub(super) unsafe fn attach(
+@@ -270,7 +380,13 @@ pub(super) unsafe fn attach(
          let container: Retained<NSView> = msg_send![container_class(), new];
          let _: () = msg_send![&*container, setClipsToBounds: true];
          container.setHidden(true);
@@ -48116,7 +48153,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
          let content_view: *mut AnyObject = msg_send![gpui_view, superview];
          let _: () = msg_send![
              content_view,
-@@ -278,6 +366,9 @@ pub(super) unsafe fn attach(
+@@ -278,6 +394,9 @@ pub(super) unsafe fn attach(
              positioned: NSWindowOrderingMode::Below,
              relativeTo: gpui_view
          ];
@@ -48126,7 +48163,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
          container
      };
      window_state.lock().native_views.views.push(AttachedView {
-@@ -285,6 +376,10 @@ pub(super) unsafe fn attach(
+@@ -285,6 +404,10 @@ pub(super) unsafe fn attach(
          view,
          container,
          placement: None,
@@ -48137,7 +48174,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
      });
      Some(Box::new(Attachment {
          window_state: Rc::downgrade(window_state),
-@@ -336,8 +431,7 @@ pub(super) fn update_background(state: &mut MacWindowState, scene: &Scene) {
+@@ -336,8 +459,7 @@ pub(super) fn update_background(state: &mut MacWindowState, scene: &Scene) {
          return;
      }
      let background = scene
@@ -48147,7 +48184,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
          .rev()
          .map(|native_view| Rgba::from(native_view.background))
          .find(|background| background.a > 0.);
-@@ -365,15 +459,56 @@ fn background_color(color: Option<Rgba>) -> Retained<NSColor> {
+@@ -365,15 +487,56 @@ fn background_color(color: Option<Rgba>) -> Retained<NSColor> {
  pub(super) struct Layout {
      /// Views to place somewhere new, or to hide for `None`.
      placements: Vec<(NativeViewId, Option<Placement>)>,
@@ -48181,7 +48218,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
 +            .as_ref()
 +            .is_some_and(|effects| effects.changes_shown(&self.effects));
 +        glass || effects
-+    }
+     }
 +}
 +
 +impl super::deferred_presents::Supersedes for Layout {
@@ -48197,7 +48234,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
 +            idle: self.idle && older.idle,
 +            ..self
 +        }
-     }
++    }
 +}
 +
 +/// Works out which attached views the scene moves, shows, hides, or restacks.
@@ -48210,7 +48247,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
      let scale_factor = state.scale_factor() as f64;
      // SAFETY: The GPUI view is live for as long as the window state.
      let gpui_frame: NSRect = unsafe { msg_send![state.native_view.as_ptr(), frame] };
-@@ -383,49 +518,139 @@ pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
+@@ -383,49 +546,139 @@ pub(super) fn plan_layout(state: &MacWindowState, scene: &Scene) -> Layout {
          gpui_frame.size.width,
          gpui_frame.size.height,
      ];
@@ -48367,7 +48404,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
          let mut placements = Vec::new();
          for (id, placement) in layout.placements {
              if let Some(attached) = lock
-@@ -435,46 +660,46 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
+@@ -435,46 +688,46 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
                  .find(|attached| attached.id == id)
              {
                  attached.placement = placement;
@@ -48444,7 +48481,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
                  container.setHidden(false);
              }
              None => {
-@@ -484,6 +709,89 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
+@@ -484,6 +737,89 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
              }
          }
      }
@@ -48534,7 +48571,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
      if let Some(mut stacking) = stacking
          && stacking.front_to_back.len() > 1
      {
-@@ -506,7 +814,401 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
+@@ -506,7 +842,401 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
          }
      }
      // A view that GPUI focused while it was hidden can take keyboard input now.
@@ -48937,7 +48974,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
  }
  
  /// The order to give the content view's subviews.
-@@ -515,6 +1217,7 @@ struct Stacking {
+@@ -515,6 +1245,7 @@ struct Stacking {
      /// The containers of the views the scene shows, starting with the one painted last.
      front_to_back: Vec<*const NSView>,
      attached: Vec<*const NSView>,
@@ -48945,7 +48982,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
      /// The subviews as they are ordered now, from the back. Those that aren't
      /// native views keep their places among themselves and their side of the
      /// GPUI view.
-@@ -532,13 +1235,13 @@ impl Stacking {
+@@ -532,13 +1263,13 @@ impl Stacking {
              (2, self.front_to_back.len() - index)
          } else if self.attached.contains(&view) {
              (1, 0)
@@ -48962,7 +48999,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
          }
      }
  }
-@@ -787,7 +1490,7 @@ fn window_superclass(this: &AnyObject) -> &'static AnyClass {
+@@ -787,7 +1518,7 @@ fn window_superclass(this: &AnyObject) -> &'static AnyClass {
  }
  
  /// Asks GPUI which native view, if any, a point in window coordinates reaches.
@@ -48971,7 +49008,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
      window_state: &Rc<Mutex<MacWindowState>>,
      position_in_window: NSPoint,
  ) -> Option<NativeViewId> {
-@@ -796,13 +1499,67 @@ fn hit_test_native_view(
+@@ -796,13 +1527,67 @@ fn hit_test_native_view(
      if !lock.native_views.is_showing_any() {
          return None;
      }
@@ -49041,7 +49078,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
  }
  
  /// Lets mouse events that GPUI routes to a native view fall through to it.
-@@ -817,8 +1574,17 @@ extern "C" fn hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> *mut AnyObje
+@@ -817,8 +1602,17 @@ extern "C" fn hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> *mut AnyObje
          {
              let position_in_window: NSPoint =
                  msg_send![superview, convertPoint: point, toView: ptr::null::<AnyObject>()];
@@ -49061,7 +49098,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
              }
          }
          msg_send![super(this, class!(NSView)), hitTest: point]
-@@ -832,11 +1598,27 @@ extern "C" fn hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> *mut AnyObje
+@@ -832,11 +1626,27 @@ extern "C" fn hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> *mut AnyObje
  /// GPUI is also given the mouse-down, which reaches nothing behind the view but
  /// lets the window's own content notice a press outside it.
  extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
@@ -49092,16 +49129,26 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
          };
          if let Some(key_down) = key_down_for_native_view(&window_state, this, event) {
              let key_code: u16 = msg_send![event, keyCode];
-@@ -846,7 +1628,7 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+@@ -845,8 +1655,17 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+                 return;
              }
              note_key_taken_before_view(&window_state, key_code, false);
++            if NATIVE_VIEW_INPUT_OBSERVER.get().is_some()
++                && let Some(event) = event.as_ref()
++            {
++                let focused = {
++                    let first_responder: *mut AnyObject = msg_send![this, firstResponder];
++                    window_state.lock().native_views.containing(first_responder)
++                };
++                note_native_view_input(&window_state, focused, event);
++            }
              window_state.lock().native_views.delivering_key_down = true;
 -            let _: () = msg_send![super(this, superclass), sendEvent: event];
 +            call_super();
              window_state.lock().native_views.delivering_key_down = false;
              return;
          }
-@@ -870,7 +1652,7 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+@@ -870,7 +1689,7 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
          if event_type == NSEventType::FlagsChanged {
              // The view with keyboard input is sent the change, and GPUI isn't,
              // though what GPUI draws can depend on the modifiers held.
@@ -49110,7 +49157,30 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
              if let Some(modifiers_changed) =
                  modifiers_changed_beside_view(&window_state, this, event)
              {
-@@ -907,29 +1689,29 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+@@ -894,6 +1713,22 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+         } else {
+             None
+         };
++        if NATIVE_VIEW_INPUT_OBSERVER.get().is_some()
++            && matches!(
++                event_type,
++                NSEventType::LeftMouseDown | NSEventType::LeftMouseUp
++            )
++            && let Some(event) = event.as_ref()
++        {
++            let target = if event_type == NSEventType::LeftMouseDown {
++                clicked
++            } else {
++                let position: NSPoint = msg_send![event, locationInWindow];
++                hit_test_native_view(&window_state, position)
++                    .and_then(|_| native_view_under_press(&window_state, this, position))
++            };
++            note_native_view_input(&window_state, target, event);
++        }
+         if clicked.is_none() {
+             let is_release = matches!(
+                 event_type,
+@@ -907,29 +1742,29 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
                      let mut lock = window_state.try_lock()?;
                      lock.native_views
                          .take_button_pressed_in_view(button)
@@ -49147,7 +49217,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
          window_state.lock().native_views.clicked = None;
      }
  }
-@@ -941,7 +1723,7 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+@@ -941,7 +1776,7 @@ extern "C" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
  ///
  /// `window` must be a live GPUI window, and the window state must be unlocked,
  /// because hit-testing calls back into the GPUI view.
@@ -49156,7 +49226,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
      window_state: &Rc<Mutex<MacWindowState>>,
      window: &AnyObject,
      position_in_window: NSPoint,
-@@ -993,7 +1775,8 @@ fn update_pointer_over_view(window_state: &Rc<Mutex<MacWindowState>>, position_i
+@@ -993,7 +1828,8 @@ fn update_pointer_over_view(window_state: &Rc<Mutex<MacWindowState>>, position_i
  pub(super) fn scene_drawn(state: &mut MacWindowState, scene: &Scene) {
      let views = &mut state.native_views;
      // A scene that shows no view can only take the pointer off one.
@@ -49166,7 +49236,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
  }
  
  /// Looks again for whether the pointer is over a native view, if a scene was
-@@ -1027,19 +1810,35 @@ pub(super) fn native_view_sets_cursor(state: &MacWindowState) -> bool {
+@@ -1027,19 +1863,35 @@ pub(super) fn native_view_sets_cursor(state: &MacWindowState) -> bool {
  }
  
  extern "C" fn make_first_responder(this: &AnyObject, _: Sel, responder: *mut AnyObject) -> Bool {
@@ -49207,7 +49277,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
          }
          let views = &lock.native_views;
          let gpui_view = lock.native_view.as_ptr();
-@@ -1060,7 +1859,7 @@ extern "C" fn make_first_responder(this: &AnyObject, _: Sel, responder: *mut Any
+@@ -1060,7 +1912,7 @@ extern "C" fn make_first_responder(this: &AnyObject, _: Sel, responder: *mut Any
              return Bool::NO;
          }
  
@@ -49216,7 +49286,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
          if !accepted.as_bool() {
              return accepted;
          }
-@@ -1134,9 +1933,9 @@ unsafe fn key_down_for_native_view(
+@@ -1134,9 +1986,9 @@ unsafe fn key_down_for_native_view(
          }
          let first_responder: *mut AnyObject = msg_send![window, firstResponder];
          lock.native_views.containing(first_responder)?;
@@ -49228,7 +49298,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
              PlatformInput::KeyDown(key_down) => Some(key_down),
              _ => None,
          }
-@@ -1239,14 +2038,30 @@ extern "C" fn window_perform_key_equivalent(
+@@ -1239,14 +2091,30 @@ extern "C" fn window_perform_key_equivalent(
      _: Sel,
      event: *mut AnyObject,
  ) -> Bool {
@@ -49263,7 +49333,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
          };
          let delivering_key_down = window_state.lock().native_views.delivering_key_down;
          if !delivering_key_down
-@@ -1265,7 +2080,7 @@ extern "C" fn window_perform_key_equivalent(
+@@ -1265,7 +2133,7 @@ extern "C" fn window_perform_key_equivalent(
          };
          if !performed.as_bool() {
              // The rest of the window is asked next, such as a control in the titlebar.
@@ -49272,7 +49342,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
          }
          window_state.lock().native_views.routing_key_equivalent = false;
          if performed.as_bool() || delivering_key_down {
-@@ -1299,14 +2114,30 @@ unsafe fn native_view_with_keyboard_input(
+@@ -1299,14 +2167,30 @@ unsafe fn native_view_with_keyboard_input(
  
  /// Gives GPUI a key press that came back up the responder chain unused.
  extern "C" fn window_key_down(this: &AnyObject, _: Sel, event: *mut AnyObject) {
@@ -49307,7 +49377,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
          };
          let passed_up = window_state
              .lock()
-@@ -1447,28 +2278,33 @@ mod tests {
+@@ -1447,28 +2331,33 @@ mod tests {
          // bottom of the content view.
          let gpui_frame = [0., 10., 400., 300.];
          let bounds = scaled(100., 40., 200., 400.);
@@ -49344,7 +49414,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
          assert_eq!(hidden, None);
      }
  
-@@ -1586,6 +2422,7 @@ mod tests {
+@@ -1586,6 +2475,7 @@ mod tests {
              gpui_view: gpui_view.as_ptr(),
              front_to_back: vec![front.as_ptr(), back.as_ptr()],
              attached: vec![hidden.as_ptr(), back.as_ptr(), front.as_ptr()],
@@ -49352,7 +49422,7 @@ index 0f551caaa4aed51c8a8cc9010d634cec5e201da6..f170f44f203d679b954fedae571e7918
              current: back_to_front
                  .iter()
                  .map(|view| view.as_ptr().cast_const())
-@@ -1608,6 +2445,711 @@ mod tests {
+@@ -1608,6 +2498,711 @@ mod tests {
          );
      }
  
