@@ -476,7 +476,7 @@ fn compacting() -> ScopeOptions<'static> {
     }
 }
 
-fn cycle_with(here: &mut Device, folder: &Folder, options: ScopeOptions<'static>) -> bool {
+fn cycle_with(here: &mut Device, folder: &Folder, options: ScopeOptions<'_>) -> bool {
     let mut adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Kv {
         local: here.local.clone(),
     })];
@@ -644,6 +644,19 @@ fn a_known_file_left_out_of_a_partial_listing_keeps_the_rescan_open_and_compacti
         "no snapshot claims coverage the re-scan never checked"
     );
     assert!(folder.files.borrow().contains_key(&log_id));
+    here.local
+        .insert("kv:mine".into(), json!({"by": "HERE a third time"}));
+    let compacted = cycle_with(&mut here, &folder, compacting());
+    assert!(
+        !here.state.refusals_checked && !compacted,
+        "a second cut-short listing still doesn't finish the re-scan"
+    );
+    folder.unlisted.borrow_mut().clear();
+    cycle_with(&mut here, &folder, compacting());
+    assert!(
+        here.state.refusals_checked,
+        "once every file is read the re-scan finishes"
+    );
 }
 
 #[test]
@@ -675,5 +688,33 @@ fn a_held_file_never_lets_a_deleted_value_come_back_through_compaction() {
             .get("kv:x")
             .is_none_or(|record| record.v.is_null()),
         "a value deleted on HERE came back on a fresh device"
+    );
+}
+
+#[test]
+fn a_held_file_keeps_only_its_own_keys_from_expiring() {
+    let good = format_hlc(fixed_now() - 50_000, 0, "AAAA");
+    let odd = "0mwwsalis.0000000000000.AAAA";
+    let folder = Folder::with(&[
+        log("AAAA", 1, &[("kv:x", &good), ("kv:y", odd)]),
+        log("BBBB", 1, &[("kv:old", &good)]),
+    ]);
+    let mut here = Device::new(Clock::with_now("HERE", None, fixed_now));
+    here.cycle(&folder);
+    assert!(here.state.records.contains_key("kv:old"));
+    assert!(!here.state.held_files.is_empty());
+    let expiring = |key: &str, _: &Value, _: i64| key == "kv:old" || key == "kv:x";
+    let options = ScopeOptions {
+        expired: Some(&expiring),
+        ..compacting()
+    };
+    cycle_with(&mut here, &folder, options);
+    assert!(
+        !here.state.records.contains_key("kv:old"),
+        "a key no held file names still expires"
+    );
+    assert!(
+        here.state.records.contains_key("kv:x"),
+        "a key a held file names is kept, so its old put can't come back"
     );
 }

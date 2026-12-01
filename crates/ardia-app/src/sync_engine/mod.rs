@@ -461,6 +461,7 @@ impl SyncEngine {
     }
 
     pub fn prepare(&self) {
+        self.reset_skipped_profiles();
         {
             let inner = self.inner.lock();
             inner
@@ -511,6 +512,24 @@ impl SyncEngine {
             }
             self.settle_settings_without_sync();
             self.publish(None);
+        }
+    }
+
+    fn reset_skipped_profiles(&self) {
+        let browser = self.host.state();
+        let mut inner = self.inner.lock();
+        let Inner {
+            doc,
+            scopes,
+            writer,
+            ..
+        } = &mut *inner;
+        let meta = doc.lock();
+        if let Some(app) = scopes.get_mut(APP_SCOPE) {
+            app.track_touched();
+            adapters::app::reset_skipped_profiles(&meta, app, &browser);
+            let touched = app.take_touched();
+            writer.owe(APP_SCOPE, touched);
         }
     }
 

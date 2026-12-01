@@ -173,7 +173,9 @@ pub struct ScopeState {
     #[serde(default, deserialize_with = "lenient_count")]
     pub pending: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub held_files: BTreeMap<String, BTreeMap<String, u64>>,
+    pub held_files: BTreeMap<String, HeldFile>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recheck_missing: BTreeMap<String, Millis>,
     #[serde(default)]
     pub refusals_checked: bool,
     #[serde(flatten)]
@@ -207,6 +209,7 @@ impl Default for ScopeState {
             snapshot_at: 0,
             pending: 0,
             held_files: BTreeMap::new(),
+            recheck_missing: BTreeMap::new(),
             refusals_checked: false,
             other: Fields::new(),
             runtime: ScopeRuntime::default(),
@@ -1540,6 +1543,37 @@ pub fn pull_settled(state: &ScopeState) -> bool {
         && !state.files.values().any(|f| f.k == FileKind::Bad)
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldFile {
+    #[serde(default)]
+    pub origins: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub keys: std::collections::BTreeSet<String>,
+}
+
+fn held_file(file: &SyncFile) -> Option<HeldFile> {
+    let origins = refused_origins(file);
+    if origins.is_empty() {
+        return None;
+    }
+    let keys = match file {
+        SyncFile::Log(log) => log.ops.iter().map(|op| op.k.clone()).collect(),
+        SyncFile::Snapshot(snapshot) => snapshot.records.keys().cloned().collect(),
+    };
+    Some(HeldFile { origins, keys })
+}
+
+fn held_lows(state: &ScopeState) -> BTreeMap<String, u64> {
+    let mut lows: BTreeMap<String, u64> = BTreeMap::new();
+    for held in state.held_files.values() {
+        for (device, seq) in &held.origins {
+            let at = lows.entry(device.clone()).or_insert(*seq);
+            *at = (*at).min(*seq);
+        }
+    }
+    lows
+}
+
 fn refused_origins(file: &SyncFile) -> BTreeMap<String, u64> {
     let mut lowest: BTreeMap<String, u64> = BTreeMap::new();
     let mut note = |device: &str, seq: u64| {
@@ -1565,11 +1599,9 @@ fn refused_origins(file: &SyncFile) -> BTreeMap<String, u64> {
 
 fn below_held(state: &ScopeState, vv: &BTreeMap<String, u64>) -> BTreeMap<String, u64> {
     let mut capped = vv.clone();
-    for origins in state.held_files.values() {
-        for (device, seq) in origins {
-            if let Some(at) = capped.get_mut(device) {
-                *at = (*at).min(seq.saturating_sub(1));
-            }
+    for (device, seq) in held_lows(state) {
+        if let Some(at) = capped.get_mut(&device) {
+            *at = (*at).min(seq.saturating_sub(1));
         }
     }
     capped
@@ -1614,9 +1646,8 @@ pub fn pull(
         SyncFile::Log(_) => 1,
     });
     for (id, file, b) in &parsed {
-        let refused = refused_origins(file);
-        if !refused.is_empty() {
-            state.held_files.insert(id.clone(), refused);
+        if let Some(held) = held_file(file) {
+            state.held_files.insert(id.clone(), held);
         }
         if rechecking.contains(id) {
             continue;
@@ -1653,11 +1684,31 @@ pub fn pull(
         }
     }
     let present: HashSet<String> = listing.present.iter().cloned().collect();
-    state.files.retain(|id, _| present.contains(id));
-    state.held_files.retain(|id, _| present.contains(id));
+    for id in &rechecking {
+        if present.contains(id) {
+            state.recheck_missing.remove(id);
+        } else {
+            state.recheck_missing.entry(id.clone()).or_insert(now);
+        }
+    }
+    let give_up = options.damaged_give_up;
+    state
+        .recheck_missing
+        .retain(|id, since| rechecking.contains(id) && now - *since <= give_up);
+    let kept_missing: HashSet<String> = state.recheck_missing.keys().cloned().collect();
+    state
+        .files
+        .retain(|id, _| present.contains(id) || kept_missing.contains(id));
+    state
+        .held_files
+        .retain(|id, _| present.contains(id) || kept_missing.contains(id));
     let read_now: HashSet<&String> = parsed.iter().map(|(id, _, _)| id).collect();
-    let recheck_missed = rechecking.iter().any(|id| !read_now.contains(id));
+    let recheck_missed =
+        rechecking.iter().any(|id| !read_now.contains(id)) || !kept_missing.is_empty();
     state.refusals_checked = !recheck_missed;
+    if state.refusals_checked {
+        state.recheck_missing.clear();
+    }
     let read: Vec<String> = parsed.iter().map(|(id, _, _)| id.clone()).collect();
     note_file_health(
         state,
@@ -1695,7 +1746,7 @@ pub fn newest_snapshot<'a>(
 
 pub fn retired_by(
     files: &IndexMap<String, FileMeta>,
-    held: &BTreeMap<String, BTreeMap<String, u64>>,
+    held: &BTreeMap<String, HeldFile>,
     snapshot_id: &str,
     vv: &BTreeMap<String, u64>,
     now: Millis,
@@ -1745,12 +1796,15 @@ pub fn compaction_due(state: &ScopeState, now: Millis, options: &ScopeOptions) -
     let base = latest.and_then(|(_, f)| f.vv.as_ref()).unwrap_or(&empty);
     let mut logs = 0usize;
     let mut log_bytes = 0u64;
+    let lows = held_lows(state);
     for (id, f) in &state.files {
         let seq = f.s.unwrap_or(u64::MAX);
+        let above_held = lows.get(&f.d).is_some_and(|low| seq >= *low);
         if f.k != FileKind::Log
             || covered(base, (&f.d, seq))
             || !covered(&state.vv, (&f.d, seq))
             || state.held_files.contains_key(id)
+            || above_held
         {
             continue;
         }
@@ -1800,9 +1854,13 @@ pub fn compact(
     };
     let mut records = IndexMap::new();
     let mut dropped = Vec::new();
-    let holding = !state.held_files.is_empty();
+    let held_keys: HashSet<String> = state
+        .held_files
+        .values()
+        .flat_map(|held| held.keys.iter().cloned())
+        .collect();
     for (key, record) in &state.records {
-        let drop = if holding {
+        let drop = if held_keys.contains(key) {
             false
         } else if record.v.is_null() {
             now - hlc_wall(&record.h) > ttl

@@ -1696,9 +1696,12 @@ fn a_profile_skipped_and_settled_by_an_older_build_still_takes_the_other_macs_ch
         app.unapplied.clear();
         app.other.shift_remove("skippedProfilesReset");
     }
-    cycle(&[&b]);
+    b.engine.prepare();
     assert_ne!(profile_of(&b, &profile).0, "Renamed on A");
-    assert!(b.engine.set_profile_synced(&profile, true));
+    assert!(
+        b.engine.set_profile_synced(&profile, true),
+        "turned back on right after updating, before any sync"
+    );
     cycle(&[&b, &a, &b, &a, &b, &a]);
     assert_eq!(profile_of(&b, &profile).0, "Renamed on A");
     assert_eq!(
