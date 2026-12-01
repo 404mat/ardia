@@ -132,7 +132,10 @@ pub struct ConfigTheme {
     problems_hook: Mutex<Option<ProblemsHook>>,
     width_hook: Mutex<Option<WidthHook>>,
     settings_hook: Mutex<Option<SettingsHook>>,
+    folder_hook: Mutex<Option<FolderHook>>,
 }
+
+type FolderHook = Box<dyn Fn() + Send + Sync>;
 
 type SettingsHook = Box<dyn Fn(&serde_json::Map<String, Value>) -> Vec<String> + Send + Sync>;
 
@@ -158,6 +161,17 @@ impl ConfigTheme {
             problems_hook: Mutex::new(None),
             width_hook: Mutex::new(None),
             settings_hook: Mutex::new(None),
+            folder_hook: Mutex::new(None),
+        }
+    }
+
+    pub fn on_folder_changed(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self.folder_hook.lock() = Some(Box::new(hook));
+    }
+
+    fn tell_folder_changed(&self) {
+        if let Some(hook) = self.folder_hook.lock().as_ref() {
+            hook();
         }
     }
 
@@ -453,6 +467,7 @@ impl ConfigTheme {
         let watcher = crate::folder_watch::FolderWatcher::new(Box::new(move |_| {
             if let Some(me) = me.upgrade() {
                 me.reconcile();
+                me.tell_folder_changed();
             }
         }));
         let paths = self.watch_paths(&self.shown_name().unwrap_or(ThemeName::Own));
@@ -498,16 +513,26 @@ pub fn start(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) {
         old.stop();
     }
     let carried = crate::counted::carried();
-    std::thread::Builder::new()
+    let reader = Arc::downgrade(coordinator);
+    let spawned = std::thread::Builder::new()
         .name("config-theme".into())
         .spawn(move || {
             let _counting = carried.enter();
-            theme.reconcile();
+            read_at_launch(&theme, &reader);
             theme.watch();
             theme.reconcile();
-        })
-        .map(drop)
-        .unwrap_or_else(|error| log::warn!("[config] the theme reader didn't start: {error}"));
+        });
+    if let Err(error) = spawned {
+        log::warn!("[config] the theme reader didn't start: {error}");
+        coordinator.post(AppCoordinator::end_launch_config_read);
+    }
+}
+
+pub(crate) fn read_at_launch(theme: &ConfigTheme, coordinator: &Weak<AppCoordinator>) {
+    theme.reconcile();
+    if let Some(c) = coordinator.upgrade() {
+        c.post(AppCoordinator::end_launch_config_read);
+    }
 }
 
 pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<ConfigTheme> {
@@ -567,6 +592,12 @@ pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<Conf
             c.post(move |c| c.apply_config_settings(&values));
         }
         read.problems
+    });
+    let noticer: Weak<AppCoordinator> = Arc::downgrade(coordinator);
+    theme.on_folder_changed(move || {
+        if let Some(c) = noticer.upgrade() {
+            c.post(|c| c.check_approval_notices(false));
+        }
     });
     let poster: Weak<AppCoordinator> = Arc::downgrade(coordinator);
     theme.on_problems(move |problems| {

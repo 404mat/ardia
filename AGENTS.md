@@ -9,6 +9,10 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   mention ("when I wake up in 4 hours") is when they want a progress report, not when the work stops. Report then and
   keep the loop going: fix, measure, re-rate, repeat. Stop only when the target is met or something needs the owner,
   and say which. A perf hillclimb once stopped after one round at the owner's wake-up time, at 4/10 and 5/10.
+  In a perf or rating loop, every fix is measured on the device against its base before it merges (interleaved, 3+
+  runs of its own scenario plus cold start, table in the PR): it merges only when it beats the run-to-run spread and
+  nothing got slower. Re-rate a platform as soon as its top defect's fix lands, not once per full round. On
+  2026-11-30 fifty-odd unchecked merges left Android slower than its baseline, and a 6.5-hour round found it late.
 - **Be thorough in analysis, bold in suggestions.** Read the real code before you judge it, and propose the
   better design even when it means rewriting what exists, not the smallest patch on top of it. Before building
   something big from scratch, look for an open-source project that already does the heavy lifting. When review keeps
@@ -28,8 +32,8 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   cargo then builds a stale file), with others' half-done files swapped for the last good version,
   then keeps its real edits in the shared tree. Agents left waiting were killed mid-run. Run every cargo
   build, test, clippy and app build through `scripts/agent/run` (`--check` before a push): each Mac has two build slots at half its cores and a
-  check slot at a quarter (`scripts/agent/locked cargo --who`; on mini two half-core slots finished a build-and-test
-  batch in 708 s against 1071 s for one at all cores, without swapping, #5293), and what can't get a slot within 60 s runs on CI.
+  check slot at a quarter (`scripts/agent/locked cargo --who`; on mini two half-core slots ran a build-and-test batch
+  in 644 s, as fast as unlimited (646 s) at 14.0 GB peak against 18.4 GB and 16% faster than one all-core slot, #5293), and what can't get a slot within 60 s runs on CI.
   Every brief names the machine to run on (never just "locally"), the files the agent owns and the files others own,
   whether it commits or pushes, its own `CARGO_TARGET_DIR` (never one shared across trees: cargo maps every tree to
   the same artifact slots and silently builds another agent's code), and whether its output belongs in the public
@@ -40,6 +44,9 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   transcript activity, a pending tool call, `/tmp/ac-*.holder`, its processes). A stuck agent means a root
   cause to fix (a lock, a wait, a hang), not just a restart. Send new feedback to the agent that owns
   that area (SendMessage) instead of starting a new one, and batch finished fixes into the next release.
+  To reach a running T3 child, send with `t3_thread_send` `mode: "steer"`: `auto` can queue each message as a separate
+  later run, and on 2026-11-30 a dozen instructions sat unread in one child's queue for an hour. Check `t3_queue list`
+  when a child seems to ignore you, and cancel stale entries.
 - **Say when an instruction caused it.** When the owner asks for a change to something you did and it came out
   that way because you followed an instruction (this file, a doc, a skill), say so at once and name the
   instruction, so it can be fixed where it is written.
@@ -141,6 +148,11 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   comment reopens a PR it closed. Team and collaborator PRs, `vouch:trusted`, `ready`, `pinned` and `keep-open` are
   never touched; add `keep-open` to hold one. A run acts on at most 40 PRs (`max_prs` on dispatch) and stops
   cleanly at a rate limit; dispatch it with `dry_run` to see what it would do.
+- **Add your PR to the merge queue yourself.** Nothing merges unless its author labels it `land`. Add the label only
+  when the PR is truly done: CI green, every review thread resolved, its Codex or Opus round and any real-input check
+  it depends on finished, and no owner decision pending. The queue then merges it once it's green, reviewed by
+  Greptile and conflict-free; `hold` still overrides. A queue that merged everything green once merged #5586 in the
+  middle of its Codex round.
 - **Merging.** The owner's own PRs (`mantrakp04`) may merge on local verification without waiting for GitHub CI,
   when the owner says so or in a full send; run CI's checks for what changed locally first, then watch the merged
   run and fix forward if it fails. Every other PR waits for its CI to pass. Bot review comments (CodeRabbit,
@@ -160,13 +172,22 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
     has free CPU, RAM and disk and the shorter queue — **prioritizing plugged-in (AC power) machines** (`pmset -g batt`
     on Macs; `mini` is always on AC). If both MacBooks (`mbp1`, `mbp2`) are on battery, run Mac builds and heavy tests
     on **`mini`** instead; likewise avoid heavy builds on an unplugged laptop when a plugged-in machine can take them.
-    Check before CPU-heavy work (Xcode or Chromium builds, full test runs, video renders) and stay on that machine
+    Check before CPU-heavy work (cargo, Xcode or Chromium builds, full test runs, video renders) and stay on that machine
     until it's short of resources (or goes on battery) while another plugged-in machine has room or a shorter queue;
     then move. `scripts/agent/pick-host [min_free_gb]` picks the least-loaded plugged-in Mac with that much disk;
     a Rust build wants about 40 GB free.
   - **Never wait on a busy Mac.** If local is blocked (every cargo slot busy for 60 s, on battery, under 30 GB free, or
     the Mac unreachable), run it on CI: `scripts/agent/run` does that by itself (`--ci` forces it, `--artifact` brings a
     build back) on the Agent check workflow, which only reads caches, and a passing CI `gpui-checks` run counts for the push guard.
+  - **Land with auto-merge, read PRs from the board, never poll GitHub.** Every agent shares one GitHub token (5,000 REST
+    calls an hour), and per-agent polling ran it dry four times on 2026-11-30, blocking every push, merge and reply.
+    Once a PR is truly done (the bar in "Add your PR to the merge queue yourself"), run `scripts/agent/land <pr>`: it
+    adds the `land` label and queues auto-merge, and GitHub merges it server-side when its Land gate is green and its
+    threads are resolved. Then run `scripts/agent/land --watch <pr> --deadline 3600` with `run_in_background` instead
+    of ending the turn "waiting on CI". It reads the PR board (the `pr-board` branch, no API quota) and exits when the
+    PR lands or needs you, saying why. A hold is the `hold` label, never a list on a Mac (`docs/landing.md`).
+    `scripts/agent/ci-status --run <id> --wait` still covers one Actions run (#5454). `scripts/agent/gh-app-token` gives
+    agents their own token once the ardia-agents App exists (#5613).
   - **`mbp1` is also the owner's working Mac.** Build and test there too while it's on AC power (not on battery),
     but anything of yours that makes their Ardia lag stops at once and moves to `mbp2` or `mini`.
 - **Coordinate compute across running threads.** When blocked on compute (a busy Chromium tree or builder, a loaded
@@ -220,14 +241,17 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   the user's connected ChatGPT plan when they choose it in Pinch to Summarize settings.
 
 ## Platforms
-One browser UI (`apps/browser/src` and `packages/*/src`) runs on three platforms, each with its own native layer and
-engine. A change to the shared UI reaches all three, so check the other two before calling it done: Linux's
-`pnpm -C apps/desktop typecheck`, `test:graph` and `test:host` (each covers `--mode linux` and `--mode win`), and the Windows workflow, which runs on any pull
-request touching shared code. Copy that names Mac things (⌘, "macOS", the menu bar) needs its Linux and Windows
-wording. Linux and Windows are built and tested on CI (GitHub's Linux and Windows runners and the CI engine
+The Mac app is GPUI (`crates/`). Linux and Windows run the shared web UI (`apps/browser/src` and `packages/*/src`,
+built by `apps/desktop`) until their own GPUI port (#5077). A change in `crates/` reaches the Mac only; a change to the
+shared UI reaches Linux and Windows, so check both before calling it done: `pnpm -C apps/desktop typecheck`,
+`test:graph` and `test:host` (each covers `--mode linux` and `--mode win`), and the Windows workflow, which runs on any
+pull request touching shared code. When Linux and Windows should get a Mac UX change too, port it to the shared UI.
+Copy that names Mac things (⌘, "macOS", the menu bar) needs its Linux and Windows wording. Linux and Windows are built and tested on CI (GitHub's Linux and Windows runners and the CI engine
 workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boat VMs.
-- **macOS** is the main app: `apps/browser` (React Native macOS) on `engine/ardiacore` and the Mac engine. The rest
-  of this file is written for it.
+- **macOS** is the main app: the GPUI app in `crates/` (`ardia-app` the binary, `ardia-ui` the views, `ardia-state`
+  the store, `ardia-engine` the bridge to `engine/ardiacore` and the Mac engine; `docs/gpui-checks.md`). The React
+  Native Mac app was deleted after the GPUI nightly shipped; git history keeps it. The rest of this file is written
+  for the Mac.
 - **Linux** (`docs/linux-port.md`): Chromium's own `chrome` is the app and serves the UI from `chrome://ardia/`;
   `apps/desktop` builds the shared components with desktop adapters (Vite aliases, checked by `test:graph`) as
   `vite build --mode linux`, and `--mode win` builds the same UI for the coming Windows WebUI host. Linux-only code
@@ -253,7 +277,8 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
 
 ## Building features
 - **Conventions.** Folders, import direction, tokens, state, names, the translation layer and environment
-  variables follow `docs/conventions.md`; its check runs in `pnpm -C apps/browser test`.
+  variables follow `docs/conventions.md`; its check runs in `pnpm -C apps/browser test`, and for `crates/` in
+  `scripts/check-fast.sh` (`docs/gpui-checks.md`).
 - **Sources of truth.** `docs/dia-feature-parity.md` is the checklist; update its row when you ship.
   `docs/dia-spec.md` has Dia's measured values.
 - **Match Dia with numbers.** Compare against a capture with the same crop and the same state; "looks
@@ -265,6 +290,9 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   Never close an interaction bug as "works" or "the reference does the same" from reading code or from synthetic
   input alone. Drive the same gesture with real input in both apps (the `cua-driver` skill on an unlocked Mac) and
   compare what each one does. A pin-drag bug the owner reported was once dismissed that way, and it was real.
+  Use cua-driver from the start, not as a last resort: reproduce every UI, focus, keyboard, mouse or gesture bug with
+  it before fixing, verify the fix with it, and take the before/after from those runs. The ⌃Tab switcher passed its
+  synthetic tests while real keys left it stuck open.
   A check proves only the configurations it ran in. Run visual, motion and input checks across the layouts and
   modes (vertical and horizontal tabs, docked and floating sidebar, minimalism on and off, light and dark, nested
   groups), with a covering subset when the full matrix is too big, and report a default-only result as "checked in
@@ -313,7 +341,7 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   usually known-fixed). App fixes ship in the next release. Delete `crash.log` once handled.
 - **Instrument what you ship.** Every feature and fix ships with the telemetry that shows it working in the field
   and catches its regression: a use count for a feature, a counter or timing on the path a fix touched, an error
-  event where it used to fail. Add it to an existing event before inventing a new one (`apps/browser/src/state/telemetry`,
+  event where it used to fail. Add it to an existing event before inventing a new one (`crates/ardia-telemetry` on the Mac, `apps/browser/src/state/telemetry` on Linux and Windows,
   `plugins/cli/ts/src/telemetry.ts` in ardia-browser/plugins). It stays inside the consent model: sharing on only, counts, timings, enums and
   flags, never URLs, page content, titles or free text. List new events and fields in the "What's Sent" copy, and
   say in the commit and the parity row what to watch on the dashboard. Skip it only when nothing measurable exists,
@@ -321,22 +349,23 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
 - **Test the boundary.** Code that takes data from a page, a frame, another device, another app, a plugin or the
   socket gets a row in `apps/browser/src/boundaries.json` and runs the shared hostile inputs through its guard, checked
   at the sink (`docs/security-testing.md`). The boundary test fails until the row is there, but only for the forms
-  that doc lists per file type (parsed for TypeScript and `page_script.js`, by pattern for Objective-C++ and Swift);
+  that doc lists per file type (parsed for TypeScript and `page_script.js`, by pattern for Rust in `crates/`);
   anything else isn't guaranteed, so add its row by hand.
-- **Verify before you call it done.** Typecheck, build, and exercise the feature in a hidden instance
-  (dev harness, CDP, window snapshots).
-  - The screen is often locked, and then WindowServer captures fail. Use the in-process snapshots
-    (`docs/agent-brief.md`) and say exactly what still needs a visual check.
-  - Verify in proportion. A JS-only change needs no app build (Metro reloads it); run the checks for what
-    you changed, each once before and once after, plus one final pass of the nearby checks. The full suite
+- **Verify before you call it done.** Typecheck, build, and exercise the feature in a hidden instance: drive the
+  GPUI app through its control socket (`<data dir>/ArdiaControl.sock`; real input needs `ARDIA_TEST_INPUT=1`) and
+  pages over CDP (`ARDIA_REMOTE_DEBUGGING_PORT`).
+  - The screen is often locked, and then WindowServer captures fail. Use the in-process snapshots or capture as
+    `docs/agent-brief.md` › Driving a hidden GPUI build says, and say exactly what still needs a visual check.
+  - Verify in proportion. A shared-UI change needs no Mac build: run the Linux and Windows checks for it. A `crates/`
+    change needs a cargo build. Run the checks for what you changed, each once before and once after, plus one final pass of the nearby checks. The full suite
     and Codex are for engine, native lifetime, focus, quit or security changes, and run once at the end.
   - Every fix starts from a test that fails on the real path (a driven click or real input, never a direct call to
     the handler or a mock), and you see it fail again with the fix reverted before you push.
   - After a fix, test that fix and move on. Don't re-run the full suite, the whole release sequence or
     checks that already passed; run only what covers the fix (the failed row, the smoke checks for its area).
-- **Build the whole app before you push native code.** A Swift, Kotlin or Objective-C change is built in the full
-  app target (the iPhone app for `packages/phone/ios`, the Android app for `packages/phone/android`), not only the
-  test target, before the push: a file the tests don't compile still breaks CI.
+- **Build the whole app before you push native code.** A Rust, Swift, Kotlin or Objective-C change is built in the
+  full app before the push (`scripts/gpui-checks.sh` for `crates/`, the iPhone app for `packages/phone/ios`, the
+  Android app for `packages/phone/android`), not only the test target: a file the tests don't compile still breaks CI.
   A Rust change runs `scripts/gpui-checks.sh --touched fmt clippy test schema` before the push. It takes a check slot, or runs on CI
   when the Mac is busy; `GPUI_CHECKS_CI=1` sends it to CI for a test that fails only from this Mac's load (FSEvents).
   `scripts/agent/guard-git` blocks a Rust push until a passing run covered the same Rust changes (against the merge base
@@ -344,12 +373,17 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
   `scripts/agent/guard-launch` (origin/main's copy, so old worktrees get today's rules), and the common git dir's
   `pre-push` hook runs it for every plain `git push` too.
   On 2026-11-30 four PRs failed CI only on Clippy or a test that never compiled locally.
-- **Build safely.** Build the app with `scripts/agent/build-app --as <you>`: quiet, in parallel with other agents'
-  builds (in a build slot, like cargo), and it refuses JS-only changes. Run `pod install`/`pnpm install` and Chromium builds through
-  `scripts/agent/locked <pod|chromium> -- <command>` (usage in the script); its lock dies with its holder.
+  It also refuses a push that changes a generator's inputs without the regenerated copy (`GENERATED_COPIES` in the
+  guard, `docs/agent-brief.md`): a1cbb90c3 left the meadow copies stale on main and failed every later PR's shaders check.
+  And it refuses a push that breaks the house conventions (`node apps/browser/src/conventions.test.mjs`, scoped to
+  the files the push changes): 38d52d10b's bare sleep reached main and failed every PR's conventions check.
+- **Build safely.** Build the Mac app with `scripts/agent/run -- scripts/build-gpui-macos.sh --out <your dir>` (a cargo
+  slot on this Mac, or CI when every slot is busy), with `run_in_background`; never share a target dir between trees.
+  Run `pnpm install`, the phone's `pod install` and Chromium builds through `scripts/agent/locked <pod|chromium> --
+  <command>` (usage in the script); its lock dies with its holder.
 - **Never wait open-ended.** Every wait has a deadline under the Bash tool's 10-minute limit and fails
   fast when the thing it waits on dies: `scripts/agent/await --pid <pid> -- <test>` instead of
-  `until …; do sleep; done`. Bound a command that starts helpers (`swift test`, `xcodebuild test`) with
+  `until …; do sleep; done`. Bound a command that starts helpers (`cargo test`, `swift test`, `xcodebuild test`) with
   `scripts/agent/deadline --timeout <s> -- <command>`, not `timeout`, which stops only the command and leaves its
   helpers running. Run builds with `run_in_background` and act on the notification. Wrap
   screen captures in `timeout 20` (they hang while the screen is locked). Never wait for another agent's
@@ -408,9 +442,13 @@ workflows); **`mini`** does ARM64 Windows engine cross-builds. Don't spin up Boa
 - Write simple, concise English. Pinned attention items are goals: show progress and the next step, not the original issue again.
 
 ## Repo map
-`apps/browser` is the React Native macOS app; `apps/desktop` is the Linux UI and the Windows app (its `--mode win`
+`crates/` is the Mac app (GPUI, with `third_party/gpui` its UI framework). `apps/browser/src` and `packages/*/src`
+are the shared web UI; `apps/desktop` builds it as the Linux UI and the Windows app (its `--mode win`
 WebUI build, `docs/windows.md`; `apps/browser/windows/Ardia` keeps only the icon and `EngineApi.h`, which the Windows engine reads, and `SyncWordlist.h`, which the sync vectors check) with `scripts/linux` for its build, packaging and engine. `scripts/windows` holds
-the Windows packaging, checks and engine build. The native Expo modules are in `packages/{ardiacore,shell,shaders,import,sync}`; `engine/chromium` is our Chrome-services code (the `ac_*` C calls) and `engine/ardiacore` ArdiaCore's window and tab layer
+the Windows packaging, checks and engine build. `packages/{ardiacore,shell,shaders,import,sync}` hold the shared UI's host interfaces (`src/`), the engine tables
+(`packages/ardiacore/prebuilt-engines*.tsv`), the page script Linux copies (`packages/ardiacore/ios/page_script.js`)
+and the sync core the phone links (`packages/sync/ios/Core`); `packages/core-rs` holds the Rust cores GPUI and the
+phone link. `version.env` is the app version every platform releases; `engine/chromium` is our Chrome-services code (the `ac_*` C calls) and `engine/ardiacore` ArdiaCore's window and tab layer
 (`engine/ardiacore-linux` on Linux),
 and `packages/core` holds the omnibox logic and its tests. `packages/demo` is the app on the web (the site's demo).
 The `ardia` command lives in ardia-browser/plugins (`plugins/cli`, its own CI and releases); this repo bundles the

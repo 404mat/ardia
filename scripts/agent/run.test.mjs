@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -23,8 +23,10 @@ mkdirSync(join(repo, "scripts", "agent"), { recursive: true });
 mkdirSync(join(repo, "crates", "ardia-ui", "src"), { recursive: true });
 mkdirSync(bin);
 mkdirSync(locks);
-for (const name of ["run", "locked"]) copyFileSync(join(here, name), join(repo, "scripts", "agent", name));
+for (const name of ["run", "locked", "ci-status"]) copyFileSync(join(here, name), join(repo, "scripts", "agent", name));
 copyFileSync(join(here, "..", "gpui-checks.sh"), join(repo, "scripts", "gpui-checks.sh"));
+mkdirSync(join(repo, "scripts", "lib"), { recursive: true });
+copyFileSync(join(here, "..", "lib", "current-copy.sh"), join(repo, "scripts", "lib", "current-copy.sh"));
 writeFileSync(join(repo, "Cargo.toml"), "[workspace]\n");
 writeFileSync(join(repo, "crates", "ardia-ui", "Cargo.toml"), "[package]\n");
 writeFileSync(join(repo, "crates", "ardia-ui", "src", "lib.rs"), "pub fn ui() {}\n");
@@ -43,6 +45,8 @@ echo "$*" >> "${ghLog}"
 case "$*" in
   "auth status") [ -n "$FAKE_GH_SIGNED_IN" ] ;;
   *dispatches*) echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}' ;;
+  "api graphql"*) [ -z "$FAKE_GH_NO_CACHE" ] && echo '{"data":{"rateLimit":{"cost":1,"remaining":4999},"recent":{"nodes":[]}}}' || exit 1 ;;
+  *"actions/runs?per_page=50") [ -z "$FAKE_GH_NO_CACHE" ] || exit 1; echo '{"workflow_runs":[{"id":5150,"path":".github/workflows/agent-check.yml","event":"workflow_dispatch","head_branch":"main","status":"completed","conclusion":"'"$FAKE_GH_CONCLUSION"'"}]}' ;;
   *"actions/runs/5150 --jq .html_url") echo https://example.invalid/runs/5150 ;;
   *"actions/runs/5150 --jq"*) echo "completed $FAKE_GH_CONCLUSION" ;;
   *"actions/runs/5150/jobs"*) ;;
@@ -54,8 +58,9 @@ chmodSync(join(bin, "gh"), 0o755);
 writeFileSync(join(bin, "pmset"), `#!/bin/sh\necho "Now drawing from '$FAKE_POWER'"\n`);
 chmodSync(join(bin, "pmset"), 0o755);
 
+let caches = 0;
 function env(extra = {}) {
-  const out = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AC_LOCK_ROOT: locks, AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", RUSTC_WRAPPER: "", FAKE_POWER: "AC Power", AC_RUN_MIN_FREE_GB: "0", ...extra };
+  const out = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AC_LOCK_ROOT: locks, AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", RUSTC_WRAPPER: "", FAKE_POWER: "AC Power", AC_RUN_MIN_FREE_GB: "0", AC_RUN_FIRST_POLL: "0", AC_RUN_POLL: "0", AC_CI_CACHE: join(scratch, `ci-cache-${++caches}`), AC_CI_POLL: "1", AC_CI_IDLE_EXIT: "3", AC_OWNER_MAC_MARKER: join(scratch, "no-owner-mac"), ...extra };
   for (const name of ["AC_LOCKED_HELD", "AC_LOCKED_INNER", "AC_LOCKED_AS", "AC_LOCKED_DEADLINE", "AC_LOCKED_CARGO_SLOT", "AC_LOCKED_STARTED", "AC_LOCKED_QUIET_BUSY", "CI", "GPUI_CHECKS_HERE"]) {
     if (!(name in extra)) delete out[name];
   }
@@ -73,6 +78,10 @@ test("a free slot runs the command here with the slot's jobs", { skip: !canLock 
 test("on battery the command goes to CI: a snapshot of the working tree is pushed, dispatched, recorded and cleaned up", { skip: !canLock && "needs lockf or flock" }, () => {
   writeFileSync(join(repo, "crates", "ardia-ui", "src", "lib.rs"), "pub fn ui() {}\npub fn edited() {}\n");
   writeFileSync(join(repo, ".env"), "TOKEN=x\n");
+  writeFileSync(join(repo, "notes.txt"), "a new file\n");
+  writeFileSync(join(repo, "big.bin"), Buffer.alloc(5 * 1024 * 1024 + 1));
+  symlinkSync("/dev/zero", join(repo, "endless"));
+  symlinkSync("big.bin", join(repo, "to-big"));
   const head = git("rev-parse", "HEAD");
   const result = spawnSync(runScript, ["--as", "tester", "--", "scripts/gpui-checks.sh", "--touched", "fmt", "clippy", "test"], {
     cwd: repo,
@@ -90,16 +99,29 @@ test("on battery the command goes to CI: a snapshot of the working tree is pushe
   assert.notEqual(sha, head, "the uncommitted edit is in the snapshot");
   assert.match(execFileSync("git", ["-C", repo, "show", `${sha}:crates/ardia-ui/src/lib.rs`], { encoding: "utf8" }), /edited/);
   assert.throws(() => execFileSync("git", ["-C", repo, "cat-file", "-e", `${sha}:.env`], { stdio: "ignore" }));
+  assert.equal(execFileSync("git", ["-C", repo, "show", `${sha}:notes.txt`], { encoding: "utf8" }), "a new file\n");
+  assert.match(result.stderr, /big\.bin \(over 5 MB\)/);
+  assert.throws(() => execFileSync("git", ["-C", repo, "cat-file", "-e", `${sha}:big.bin`], { stdio: "ignore" }));
+  assert.equal(execFileSync("git", ["-C", repo, "show", `${sha}:endless`], { encoding: "utf8" }), "/dev/zero");
+  assert.equal(execFileSync("git", ["-C", repo, "show", `${sha}:to-big`], { encoding: "utf8" }), "big.bin");
   assert.equal(git("rev-parse", "HEAD"), head, "HEAD and the index are untouched");
   assert.equal(execFileSync("git", ["-C", origin, "branch", "--list", "agent-check/*"], { encoding: "utf8" }).trim(), "", "the scratch branch is deleted");
   const record = readFileSync(join(git("rev-parse", "--path-format=absolute", "--git-dir"), "gpui-checks-ci"), "utf8");
   assert.match(record, /^run 5150$/m);
+  assert.doesNotMatch(readFileSync(ghLog, "utf8"), /actions\/runs\/5150 --jq \.status/, "the wait read the shared CI status cache, not GitHub");
 });
 
 test("a failed CI run fails the command", { skip: !canLock && "needs lockf or flock" }, () => {
   const result = spawnSync(runScript, ["--ci", "--", "true"], { cwd: repo, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "failure" }), encoding: "utf8", timeout: 60_000 });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /CI run failed \(failure\)/);
+});
+
+test("when the shared CI status cache can't answer, the wait asks GitHub itself", { skip: !canLock && "needs lockf or flock" }, () => {
+  const before = readFileSync(ghLog, "utf8").length;
+  const result = spawnSync(runScript, ["--ci", "--", "true"], { cwd: repo, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", FAKE_GH_NO_CACHE: "1", AC_CI_CACHE: join(scratch, "ci-cache-down") }), encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(readFileSync(ghLog, "utf8").slice(before), /actions\/runs\/5150 --jq \.status/);
 });
 
 test("with every slot busy and no gh sign-in it waits for a slot here instead", { skip: !canLock && "needs lockf or flock" }, async () => {

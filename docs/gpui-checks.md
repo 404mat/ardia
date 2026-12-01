@@ -34,9 +34,10 @@ scripts unless noted. Errors fail the check; warnings are printed.
 | `sleep-on-main-thread` | error | `thread::sleep` in render code or in functions that take `&mut App`, `&mut Window` or `&mut Context` |
 | `debug-print` | error | `println!`, `eprintln!`, `dbg!` in app code (command-line mains are listed in the rule) |
 | `no-comments` | error | comments in Rust code (AGENTS.md); attributes, `SAFETY:` notes and licence headers stay |
+| `owned-sections-copy` | error | `sections_for(` outside the sidebar model: a deep copy of the sidebar model; draw code takes `shared_sections_for` |
 | `clone-in-render` | warning | cloning a whole entity state or a collection field inside a render body |
 | `collect-then-iterate` | warning | `.collect::<Vec<_>>()` followed by `.iter()`, `.into_iter()`, `.len()` or `.is_empty()` |
-| `flex-text-without-min-width` | warning | `.flex_1()` text columns without `.min_w_0()` (the consent card and settings overlaps) |
+| `flex-text-without-min-width` | error | `.flex_1()` text columns without `.min_w_0()` (the consent card and settings overlaps) |
 | `unwrap-on-io` | warning | `unwrap`/`expect` on file, IPC or parse results in app code |
 
 Rules from the GPUI skills (`~/.claude/skills/gpui-*`), each tagged with its source in its message and `metadata`:
@@ -66,7 +67,13 @@ can't see), `use gpui::*`, `.when()` over `if`, and the `-q`/`./script/clippy` b
 
 Exceptions: a finding a rule can't tell from a real one goes into that rule's `ignores` with the reason in its `note`.
 `tools/lint-rules/pending.txt` lists findings in code another change is replacing (`<rule> <path> <reason>`); they print
-as `pending` and don't fail.
+as `pending` and don't fail. `tools/lint-rules/allow.txt` lists statics checked to be safe (`<rule> <path>::<NAME>
+<reason>`); a full scan fails on an entry no finding matches, so a removed static takes its entry with it.
+
+`process-wide-view-state` flags a mutable `static` in `ardia-ui` (atomics, `Mutex`, `RwLock`, cells, `static mut`, and a `OnceLock` whose `set()` the file calls).
+Every window and every parallel test shares it, so one's write changes another's (#5490). Keep the state on the view,
+entity or task that owns it. Only an id generator, a cache keyed by its inputs, or state the app truly has once goes in
+`allow.txt`. `thread_local!` isn't flagged, because each test runs on its own thread.
 
 ### Render reach
 
@@ -96,3 +103,29 @@ checks only files changed since then plus the files that failed last time; `--al
 
 See [Strict mode](perf/README.md#gpui-strict-mode-debug-builds) in the perf guide: main-thread blocking, frames over
 8 ms and allocation-heavy frames, logged once per call site and listed under `strict` in the socket's `profile` reply.
+
+## 4. Scale gate (frames per interaction)
+
+`crates/ardia-ui/tests/scale.rs` opens a real browser window on the headless GPUI platform with a generated session
+the size of a heavy profile (4 spaces, 50 tabs, 18 groups, tiles and pinned rows each, two spaces ending on a new tab
+page) and again at 4x, delivers display frames the way the display link does (one 8.3 ms step of the animation clock
+per frame) and counts, per interaction, the frames drawn before the window goes quiet, the time each took and the
+layout nodes it requested. It fails when:
+
+- an idle window draws any frame;
+- an interaction runs past its frame budget (tab switch 40, profile swipe 60, sidebar toggle 90);
+- the layout nodes of a frame grow more than a quarter (plus 64) from the owner-sized profile to 4x: a frame costs
+  what is on screen, never the profile's size.
+
+Each failure names the code that kept asking for frames (`Window::on_next_frame` and `request_animation_frame`
+callers, and the element id of a looping `with_animation`), recorded by GPUI's test-support build. Times are printed
+but never gated, so the result doesn't depend on the machine's load.
+
+```sh
+cargo test -p ardia-ui --release --test scale                                   # the gate
+ARDIA_SCALE_SESSION_DIR=<copy of a data dir> cargo test -p ardia-ui --release --test scale   # report on a real session
+```
+
+A new surface joins the gate as one more `interact(..)` call in `measure` with its budget. Run the session form on a
+copy of the profile that lags (never the live one) to see which interaction and which call site it is.
+

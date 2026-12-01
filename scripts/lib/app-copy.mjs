@@ -31,12 +31,7 @@ export function untouchedCopy({ source, bundle, granted, missing }) {
   return existsSync(shipped) && (realpathSync(bundle) === realpathSync(shipped) || readFileSync(bundle).equals(readFileSync(shipped)));
 }
 
-function verifies(app, ...strict) {
-  const result = spawnSync("codesign", ["--verify", ...strict, "--deep", app], { stdio: "ignore", timeout: CODESIGN_TIMEOUT_MS });
-  if (result.error) throw new Error(`${["codesign", "--verify", ...strict, app].join(" ")} failed: ${result.error.code ?? result.error.message}`);
-  return result.status === 0;
-}
-const sealIntact = (app) => verifies(app, "--strict");
+const sealIntact = (app) => spawnSync("codesign", ["--verify", "--strict", "--deep", app], { stdio: "ignore", timeout: CODESIGN_TIMEOUT_MS }).status === 0;
 
 const cdhashOf = (app) => spawnSync("codesign", ["-dvvv", app], { encoding: "utf8", timeout: CODESIGN_TIMEOUT_MS }).stderr.match(/^CDHash=(\w+)$/m)?.[1] ?? null;
 
@@ -47,20 +42,7 @@ function sameBundle(copy, wanted) {
   return readFileSync(held).equals(readFileSync(wanted));
 }
 
-const FINDER_CUSTOM_ICON = "Icon\r";
-const FINDER_INFO = "com.apple.FinderInfo";
-const hasFinderInfo = (app) => spawnSync("xattr", ["-p", FINDER_INFO, app], { stdio: "ignore", timeout: CODESIGN_TIMEOUT_MS }).status === 0;
-const hasFinderCustomIcon = (app) => existsSync(join(app, FINDER_CUSTOM_ICON)) || hasFinderInfo(app);
-const shellQuote = (text) => `'${text.replaceAll("'", `'\\''`)}'`;
-
-export function resignNeeded(source, customIcon = hasFinderCustomIcon(source) && verifies(source)) {
-  if (customIcon) {
-    return new Error(
-      `${source} carries a Finder custom icon (an app icon picked in Settings › Appearance; a build run without ARDIA_DATA_DIR shares your own defaults, pick included), and codesign refuses a bundle with Finder info: pick Default in that build, or run rm -f ${shellQuote(source)}/$'Icon\\r'; xattr -d ${FINDER_INFO} ${shellQuote(source)}`,
-    );
-  }
-  return new Error(`${source}'s signature doesn't cover its contents (was a resource edited without re-signing?): re-sign the source app`);
-}
+const resignNeeded = (source) => new Error(`${source}'s signature doesn't cover its contents (was a resource edited without re-signing?): re-sign the source app`);
 
 function reuseOrClone(source, dir, copy, bundle) {
   const stampFile = join(dir, "source.txt");
@@ -98,12 +80,6 @@ export function prepareApp(app, dir, { bundle = null, entitlements: extra = [] }
   if (bundle) writeFileSync(join(copy, "Contents/Resources/ip.txt"), `${NO_METRO}\n`);
   const plist = join(dir, "entitlements.plist");
   writeFileSync(plist, granted.replace(/<\/dict>\s*<\/plist>\s*$/, `${missing.map((key) => `<key>${key}</key><true/>`).join("")}</dict></plist>`));
-  const identity = signingIdentity(source);
-  const signed = spawnSync("codesign", ["--force", "--sign", identity, "--timestamp=none", "--options", "runtime", "--entitlements", plist, copy], { encoding: "utf8", stdio: ["ignore", "inherit", "pipe"], timeout: CODESIGN_TIMEOUT_MS });
-  process.stderr.write(signed.stderr ?? "");
-  if (signed.error || signed.status !== 0) {
-    if (!signed.error && /resource fork, Finder information, or similar detritus not allowed/.test(signed.stderr ?? "") && hasFinderCustomIcon(copy)) throw resignNeeded(source, true);
-    throw new Error(`codesign --force ${copy} ${signed.error ? `failed: ${signed.error.code ?? signed.error.message}` : `exited ${signed.status ?? signed.signal}`}: ${String(signed.stderr ?? "").trim()}`);
-  }
+  execFileSync("codesign", ["--force", "--sign", signingIdentity(source), "--timestamp=none", "--options", "runtime", "--entitlements", plist, copy], { stdio: "inherit", timeout: CODESIGN_TIMEOUT_MS });
   return copy;
 }

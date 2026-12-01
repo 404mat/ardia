@@ -409,7 +409,7 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
 
 pub fn hover_fade(window_key: &str, item: &str) -> (f32, bool) {
     let shown = is_hovered(window_key, item);
-    let now = std::time::Instant::now();
+    let now = crate::sidebar::motion_clock::now();
     FADES.with(|cell| {
         let mut fades = cell.borrow_mut();
         let key = (window_key.to_owned(), item.to_owned());
@@ -487,7 +487,10 @@ thread_local! {
 }
 
 pub fn marked_engine(c: &Chrome, tab: &Tab, size: f32) -> Option<ardia_state::model::PageEngine> {
-    if size < ENGINE_MARK_MIN_ICON || !c.host.offers_engine_choice() {
+    if size < ENGINE_MARK_MIN_ICON
+        || !c.host.offers_engine_choice()
+        || c.host.tab_capture(&tab.id).is_some()
+    {
         return None;
     }
     ENGINE_MARKS.with(|cell| {

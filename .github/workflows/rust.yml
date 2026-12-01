@@ -5,7 +5,6 @@ on:
     paths: &rust
       - "packages/core-rs/**"
       - "packages/plugin-broker/**"
-      - "packages/shell/plugin-host/HostPrelude.swift"
       - "packages/sync/tests/fixtures/**"
       - "packages/sync/ios/Core/Wordlist.swift"
       - "packages/phone/android/src/main/java/com/ardia/sync/core/Wordlist.kt"

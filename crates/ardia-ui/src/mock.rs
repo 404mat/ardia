@@ -188,6 +188,7 @@ pub enum HostCall {
     },
     Prompt(crate::host::TextPrompt),
     OpenPath(String),
+    OpenDownload(String),
     Trash(String),
     OpenWhenDone(String),
     ToggleReader(TabId),
@@ -241,8 +242,10 @@ pub struct SuggestionAsk {
 
 #[derive(Clone, Default)]
 pub struct Staged {
+    pub video_tour: bool,
     pub ntp_extras: Option<ardia_state::ntp_extras::NtpExtras>,
     pub new_tab_notice: Option<crate::window::page_overlays::NewTabNotice>,
+    pub navigation: HashMap<TabId, Vec<crate::window::page_overlays::NavigationStep>>,
     pub program_control: Option<crate::window::page_overlays::ProgramControl>,
     pub open_at_login: Option<crate::host::LoginItemState>,
     pub app_icons: Vec<crate::host::AppIconChoice>,
@@ -253,6 +256,9 @@ pub struct Staged {
 
 #[derive(Default)]
 struct Recorded {
+    tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
+    remembered_pictures: Vec<TabId>,
+    switcher_keys_up: bool,
     launch_cards: std::collections::HashSet<TabId>,
     user_zooms: Vec<(WindowId, TabId)>,
     calls: Vec<HostCall>,
@@ -273,6 +279,8 @@ struct Recorded {
     content_blocker: Option<crate::site::model::ContentBlockerView>,
     views: HashMap<TabId, (usize, usize)>,
     page_focus_refused: std::collections::HashSet<TabId>,
+    page_frames: HashMap<TabId, ardia_engine::PageFrame>,
+    page_overlays: HashMap<TabId, crate::window::page_overlays::PageOverlay>,
     icon_themes: HashMap<TabId, IconTheme>,
     find_matches: u32,
     extensions: Vec<ExtensionItem>,
@@ -337,6 +345,23 @@ pub fn fresh_state() -> BrowserState {
 }
 
 impl MockUiHost {
+    pub fn set_tab_picture(&self, tab: &TabId, picture: Arc<gpui::RenderImage>) {
+        self.recorded
+            .lock()
+            .tab_pictures
+            .insert(tab.clone(), picture);
+        self.signal.emit(HostTopics::PICTURES);
+    }
+
+    pub fn remembered_pictures(&self) -> Vec<TabId> {
+        self.recorded.lock().remembered_pictures.clone()
+    }
+
+    pub fn close_menu(&self, keys_up: bool) {
+        self.recorded.lock().switcher_keys_up = keys_up;
+        self.signal.emit(HostTopics::MENU_CLOSED);
+    }
+
     pub fn note_launch(&self) {
         let state = self.store.snapshot();
         self.recorded.lock().launch_cards = state
@@ -603,6 +628,18 @@ impl MockUiHost {
         self.recorded.lock().views.insert(tab, (page, devtools));
     }
 
+    pub fn set_page_frame(&self, tab: TabId, frame: Option<ardia_engine::PageFrame>) {
+        let mut recorded = self.recorded.lock();
+        match frame {
+            Some(frame) => recorded.page_frames.insert(tab, frame),
+            None => recorded.page_frames.remove(&tab),
+        };
+    }
+
+    pub fn set_page_overlay(&self, tab: TabId, overlay: crate::window::page_overlays::PageOverlay) {
+        self.recorded.lock().page_overlays.insert(tab, overlay);
+    }
+
     pub fn refuse_page_focus(&self, tab: TabId) {
         self.recorded.lock().page_focus_refused.insert(tab);
     }
@@ -817,6 +854,17 @@ impl UiHost for MockUiHost {
         self.staged().new_tab_notice
     }
 
+    fn navigation_steps(
+        &self,
+        tab_id: &TabId,
+    ) -> Vec<crate::window::page_overlays::NavigationStep> {
+        self.staged()
+            .navigation
+            .get(tab_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     fn program_control(&self) -> crate::window::page_overlays::ProgramControl {
         self.staged().program_control.unwrap_or_default()
     }
@@ -835,6 +883,25 @@ impl UiHost for MockUiHost {
 
     fn frozen_picture(&self, _window_id: &WindowId) -> Option<Arc<gpui::Image>> {
         self.staged().frozen_picture
+    }
+
+    fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
+        self.recorded.lock().tab_pictures.get(tab_id).cloned()
+    }
+
+    fn remember_tab_picture(&self, tab_id: &TabId) {
+        self.recorded
+            .lock()
+            .remembered_pictures
+            .push(tab_id.clone());
+    }
+
+    fn switcher_keys_held(&self) -> bool {
+        !self.recorded.lock().switcher_keys_up
+    }
+
+    fn video_tour(&self) -> bool {
+        self.staged().video_tour
     }
 
     fn live(&self) -> Option<Arc<ardia_state::live::LiveState>> {
@@ -992,7 +1059,19 @@ impl UiHost for MockUiHost {
     }
 
     fn share_bar(&self, tab_id: &TabId) -> Option<(TabId, crate::media::share::TabShare)> {
-        self.shares.lock().get(tab_id).cloned()
+        self.shares
+            .lock()
+            .get(tab_id)
+            .filter(|(_, share)| !share.dismissed.contains(tab_id))
+            .cloned()
+    }
+
+    fn tab_capture(&self, tab_id: &TabId) -> Option<crate::host_data::CaptureBadge> {
+        self.shares
+            .lock()
+            .iter()
+            .any(|(shared, (capturer, _))| shared == tab_id || capturer == tab_id)
+            .then_some(crate::host_data::CaptureBadge::Screen)
     }
 
     fn unlock_import(
@@ -1013,7 +1092,9 @@ impl UiHost for MockUiHost {
     }
 
     fn dismiss_share_bar(&self, _capturer: TabId, tab_id: TabId) {
-        self.shares.lock().remove(&tab_id);
+        if let Some((_, share)) = self.shares.lock().get_mut(&tab_id) {
+            share.dismissed.insert(tab_id.clone());
+        }
     }
 
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {
@@ -1309,6 +1390,19 @@ impl UiHost for MockUiHost {
             .suggestion_asks
             .push(SuggestionAsk { url, answer });
         reply
+    }
+
+    fn page_overlay(&self, tab_id: &TabId) -> crate::window::page_overlays::PageOverlay {
+        self.recorded
+            .lock()
+            .page_overlays
+            .get(tab_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn page_frame(&self, tab_id: &TabId) -> Option<ardia_engine::PageFrame> {
+        self.recorded.lock().page_frames.get(tab_id).copied()
     }
 
     fn page_draw_state(
@@ -1746,6 +1840,10 @@ impl UiHost for MockUiHost {
 
     fn open_path(&self, path: String) {
         self.record(HostCall::OpenPath(path));
+    }
+
+    fn open_download(&self, path: String) {
+        self.record(HostCall::OpenDownload(path));
     }
 
     fn move_to_trash(
