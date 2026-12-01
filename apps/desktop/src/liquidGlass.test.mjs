@@ -475,6 +475,34 @@ test("paint order, not document order, decides what is in front of the glass: a 
   assert.equal(reads.raised.count, 0, "a layer earlier in the document but stacked above the glass is left out");
 });
 
+test("glass on a fixed control counts as passed where it is painted, at the end, not where the walk first defers it", (t) => {
+  const { glass, outer } = mountTile();
+  const readsOf = (element) => {
+    const read = element.getBoundingClientRect.bind(element);
+    const counter = { count: 0 };
+    element.getBoundingClientRect = () => (counter.count++, read());
+    return counter;
+  };
+  const shell = new FakeElement("div", { left: 0, top: 0, width: 800, height: 600 });
+  outer.remove();
+  outer.computed = { position: "fixed" };
+  const under = new FakeElement("div", { left: 0, top: 30, width: 300, height: 100 });
+  under.computed = { position: "absolute" };
+  const underRow = new FakeElement("div", { left: 5, top: 50, width: 290, height: 22 });
+  under.appendChild(underRow);
+  shell.appendChild(outer);
+  shell.appendChild(under);
+  body.appendChild(shell);
+  t.after(() => {
+    glass.stop();
+    shell.remove();
+  });
+  const reads = readsOf(underRow);
+  invalidateLiquidGlass();
+  runFrames();
+  assert.ok(reads.count > 0, "a layer painted before the deferred fixed glass stays behind it");
+});
+
 test("one surface whose upload fails falls back to CSS alone and the shared frame keeps drawing the rest", () => {
   const first = mountTile();
   const second = mountTile();
