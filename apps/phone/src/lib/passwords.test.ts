@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { passwordsCopy, passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsTelemetry } from "./passwords.ts";
+import { passwordsCopy, passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsTelemetry, whenSettled } from "./passwords.ts";
 import { EVENT_FIELDS } from "./telemetrySchema.ts";
 
 test("the mirrored count is sent only as a coarse bucket", () => {
@@ -41,4 +41,22 @@ test("a phone without the module sends no password fields, and one with AutoFill
   assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: false, count: 40 }, true), { passwords_mirrored_bucket: "0", autofill_provider_enabled: false });
   assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: true, count: 40 }, true), { passwords_mirrored_bucket: "11-100", autofill_provider_enabled: true });
   assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: true, count: 40 }, false), {});
+});
+
+test("the launch report waits for sync to load before it reads whether sync is on, but not past its deadline", async () => {
+  let state = { loaded: false, enabled: false };
+  const listeners = new Set<() => void>();
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const waiting = whenSettled(() => state, (s) => s.loaded, subscribe, 5_000);
+  state = { loaded: true, enabled: true };
+  for (const listener of [...listeners]) listener();
+  assert.deepEqual(await waiting, { loaded: true, enabled: true });
+  assert.equal(listeners.size, 0);
+  assert.deepEqual(await whenSettled(() => state, (s) => s.loaded, subscribe, 5_000), { loaded: true, enabled: true });
+  const never = await whenSettled(() => ({ loaded: false }), (s) => s.loaded, subscribe, 1);
+  assert.deepEqual(never, { loaded: false });
+  assert.equal(listeners.size, 0);
 });

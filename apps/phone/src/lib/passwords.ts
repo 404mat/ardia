@@ -43,3 +43,22 @@ export function passwordsReadyLine(state: PasswordsState, platform: "android" | 
 
 export const passwordsTelemetry = (state: PasswordsState | null, syncEnabled: boolean) =>
   syncEnabled && state?.supported ? { passwords_mirrored_bucket: passwordsMirroredBucket(state.providerEnabled ? state.count : 0), autofill_provider_enabled: state.providerEnabled } : {};
+
+export function whenSettled<T>(read: () => T, settled: (value: T) => boolean, subscribe: (listener: () => void) => () => void, within: number): Promise<T> {
+  return new Promise((resolve) => {
+    if (settled(read())) return resolve(read());
+    let done = false;
+    let stop = () => {};
+    const finish = () => {
+      if (done) return;
+      done = true;
+      stop();
+      clearTimeout(timer);
+      resolve(read());
+    };
+    const timer = setTimeout(finish, within);
+    stop = subscribe(() => {
+      if (settled(read())) finish();
+    });
+  });
+}

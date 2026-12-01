@@ -16,8 +16,8 @@ import { readPreference, writePreference } from "../store/browserDatabase";
 import { browserDatabase } from "../store/database";
 import { syncOffered } from "../../platform/system";
 import { pages } from "../../platform/pages";
-import { syncData } from "../sync/store";
-import { passwordsTelemetry } from "../../lib/passwords";
+import { syncData, useSync } from "../sync/store";
+import { passwordsTelemetry, whenSettled } from "../../lib/passwords";
 import { labLog } from "../../platform/lab";
 import { refreshPasswords } from "../settings/passwords";
 
@@ -132,6 +132,7 @@ export function countUsage(field: Counted) {
 export const usageCountingWindow = (): ((field: Counted) => void) => (isDemoSession() ? () => undefined : gate.countingWindow());
 
 let reported = false;
+const SYNC_SETTLE_MS = 5_000;
 
 export async function reportLaunch(firstScreenAt: number) {
   if (reported || !gate.isSharing()) return;
@@ -139,7 +140,8 @@ export async function reportLaunch(firstScreenAt: number) {
   const send = gate.capturingWindow();
   const boot = useBoot.getState();
   const look = lookBudget.mode(await systemLook());
-  const passwords = passwordsTelemetry(await refreshPasswords(), syncData().status.isEnabled);
+  const sync = await whenSettled(syncData, (data) => data.loaded, useSync.subscribe, SYNC_SETTLE_MS);
+  const passwords = passwordsTelemetry(await refreshPasswords(), sync.status.isEnabled);
   const { interfaceStyle, schemeChoice, colorChoice, dynamicColors, pageBorder, pageCornerRadius, glassClarity, autoPictureInPicture, keepsPlaying, miniPlayer, miniPlayerEverySpace, mediaSkipSeconds } = currentPreferences();
   const material_colors = materialColorSource(useAppearanceDesign.getState().design === "material", colorChoice, useDynamicScheme.getState().pair, dynamicColors);
   const color_choice = colorChoiceTelemetry(colorChoice);
