@@ -405,23 +405,12 @@ jobs:
       - id: flatpak-tools
         name: Flatpak tools
         run: scripts/linux/apt-install.sh flatpak flatpak-builder elfutils desktop-file-utils binutils git patch unzip xz-utils zstd ca-certificates shared-mime-info hicolor-icon-theme gtk-update-icon-cache
-      - id: flatpak-runtime
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/.local/share/flatpak
-          key: &flatpak-runtime-key flatpak-runtime-ubuntu-2404-${{ hashFiles('scripts/linux/linux_formats.py') }}-${{ steps.apt.outputs.week }}
-          restore-keys: flatpak-runtime-ubuntu-2404-${{ hashFiles('scripts/linux/linux_formats.py') }}-
       - name: Flatpak
         run: |
           set -euo pipefail
           python3 -I scripts/linux/linux_formats.py from-tarball --tarball "$RUNNER_TEMP/package/$PACKAGE_NAME.tar.xz" --version "$VERSION" \
             --flatpak "$RUNNER_TEMP/$PACKAGE_NAME.flatpak"
           (cd "$RUNNER_TEMP" && sha256sum "$PACKAGE_NAME.flatpak" > "$PACKAGE_NAME.flatpak.sha256")
-      - if: ${{ success() && github.event_name == 'push' && steps.flatpak-runtime.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/.local/share/flatpak
-          key: *flatpak-runtime-key
       - if: ${{ !cancelled() && steps.flatpak-tools.outcome == 'success' && github.event_name == 'push' && steps.apt-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
