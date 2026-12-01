@@ -16,7 +16,6 @@ on:
       - iOS
       - Linked issue
       - Linux
-      - Mac
       - Rust
       - Stale pull requests
       - Vouch

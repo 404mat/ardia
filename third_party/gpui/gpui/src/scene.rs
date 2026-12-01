@@ -1666,6 +1666,10 @@ pub struct PaintNativeView {
     pub axis_scale: Point<f32>,
     /// How opaque the view is, from 0 to 1.
     pub opacity: f32,
+    #[allow(missing_docs)]
+    pub scales_by_layer: bool,
+    #[allow(missing_docs)]
+    pub hole_corner_radii: Corners<ScaledPixels>,
 }
 
 impl PaintNativeView {
@@ -1688,6 +1692,8 @@ impl PaintNativeView {
             scale: 1.,
             axis_scale: Point { x: 1., y: 1. },
             opacity: 1.,
+            scales_by_layer: false,
+            hole_corner_radii: Corners::default(),
         }
     }
 

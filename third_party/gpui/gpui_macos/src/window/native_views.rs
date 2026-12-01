@@ -124,6 +124,41 @@ struct Placement {
     view: [f64; 4],
     /// The container's alpha value.
     alpha: f64,
+    layer: Option<LayerScale>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LayerScale {
+    scale: [f64; 2],
+    center: [f64; 2],
+    clip: [f64; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LayerTransform([f64; 16]);
+
+impl LayerTransform {
+    const IDENTITY: Self = Self([
+        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+    ]);
+
+    fn scaled_about(scale: [f64; 2], center: [f64; 2], anchor: [f64; 2]) -> Self {
+        let [sx, sy] = scale;
+        let shift = |axis: usize, s: f64| (1. - s) * center[axis] - anchor[axis] + s * anchor[axis];
+        let mut matrix = Self::IDENTITY.0;
+        matrix[0] = sx;
+        matrix[5] = sy;
+        matrix[12] = shift(0, sx);
+        matrix[13] = shift(1, sy);
+        Self(matrix)
+    }
+}
+
+// SAFETY: The layout matches `CATransform3D`, sixteen `CGFloat`s.
+unsafe impl objc2::Encode for LayerTransform {
+    const ENCODING: objc2::Encoding =
+        objc2::Encoding::Struct("CATransform3D", &[f64::ENCODING; 16]);
 }
 
 impl Placement {
@@ -158,6 +193,7 @@ impl Placement {
                 bounds: [container[2], container[3]],
                 view: [x - container[0], y - container[1], width, height],
                 alpha,
+                layer: None,
             });
         }
         let positive_or_one = |scale: f32| {
@@ -176,6 +212,45 @@ impl Placement {
             x + width / 2. - container[0],
             y + height / 2. - container[1],
         ];
+        if native_view.scales_by_layer && scale_x == scale_y {
+            let center_x = x + width / 2.;
+            let center_y = y + height / 2.;
+            let unscaled_x = center_x - layout_width / 2.;
+            let unscaled_y = center_y - layout_height / 2.;
+            let left = container[0].min(unscaled_x);
+            let bottom = container[1].min(unscaled_y);
+            let right = (container[0] + container[2]).max(unscaled_x + layout_width);
+            let top = (container[1] + container[3]).max(unscaled_y + layout_height);
+            let full = [left, bottom, right - left, top - bottom];
+            let local_center = [center_x - left, center_y - bottom];
+            let view = [
+                unscaled_x - left,
+                unscaled_y - bottom,
+                layout_width,
+                layout_height,
+            ];
+            let clip = if visible == bounds {
+                view
+            } else {
+                [
+                    local_center[0] + (container[0] - center_x) / scale_x,
+                    local_center[1] + (container[1] - center_y) / scale_y,
+                    container[2] / scale_x,
+                    container[3] / scale_y,
+                ]
+            };
+            return Some(Self {
+                container: full,
+                bounds: [full[2], full[3]],
+                view,
+                alpha,
+                layer: Some(LayerScale {
+                    scale: [scale_x, scale_y],
+                    center: local_center,
+                    clip,
+                }),
+            });
+        }
         Some(Self {
             container,
             bounds: [container[2] / scale_x, container[3] / scale_y],
@@ -186,7 +261,21 @@ impl Placement {
                 layout_height,
             ],
             alpha,
+            layer: None,
         })
+    }
+
+    fn clip_rect(&self) -> [f64; 4] {
+        self.layer
+            .map_or([0., 0., self.bounds[0], self.bounds[1]], |layer| layer.clip)
+    }
+
+    fn mask_view(&self) -> [f64; 4] {
+        self.view
+    }
+
+    fn mask_radii(&self, radii: [f64; 4]) -> [f64; 4] {
+        radii
     }
 
     /// Scales the container's bounds and fades it, or resets both to exactly
@@ -202,6 +291,42 @@ impl Placement {
         }
         if container.alphaValue() != self.alpha {
             container.setAlphaValue(self.alpha);
+        }
+        self.transform_sublayers(container);
+    }
+
+    fn transform_sublayers(&self, container: &NSView) {
+        if self.layer.is_some() {
+            container.setWantsLayer(true);
+        }
+        // SAFETY: The container is live and only touched on the main thread.
+        let layer: *mut AnyObject = unsafe { msg_send![container, layer] };
+        if layer.is_null() {
+            return;
+        }
+        let wanted = match self.layer {
+            Some(scale) => {
+                let bounds: NSRect = unsafe { msg_send![layer, bounds] };
+                let anchor: NSPoint = unsafe { msg_send![layer, anchorPoint] };
+                LayerTransform::scaled_about(
+                    scale.scale,
+                    scale.center,
+                    [
+                        bounds.origin.x + anchor.x * bounds.size.width,
+                        bounds.origin.y + anchor.y * bounds.size.height,
+                    ],
+                )
+            }
+            None => LayerTransform::IDENTITY,
+        };
+        let current: LayerTransform = unsafe { msg_send![layer, sublayerTransform] };
+        if current != wanted {
+            unsafe {
+                let _: () = msg_send![class!(CATransaction), begin];
+                let _: () = msg_send![class!(CATransaction), setDisableActions: Bool::YES];
+                let _: () = msg_send![layer, setSublayerTransform: wanted];
+                let _: () = msg_send![class!(CATransaction), commit];
+            }
         }
     }
 }
@@ -979,12 +1104,19 @@ enum CornerShape {
         frame: [f64; 4],
         radii: [f64; 4],
     },
+    Clipped {
+        clip: [f64; 4],
+        frame: [f64; 4],
+        radii: [f64; 4],
+    },
 }
 
 impl CornerShape {
     fn new(placement: &Placement, radii: [f64; 4]) -> Self {
-        let [x, y, width, height] = placement.view;
-        let radii = clamped_radii(radii, width, height);
+        let shown = placement.mask_view();
+        let [x, y, width, height] = shown;
+        let clip = placement.clip_rect();
+        let radii = clamped_radii(placement.mask_radii(radii), width, height);
         let mut corners = 0;
         let mut radius: f64 = 0.;
         for (corner_radius, corner) in radii.into_iter().zip([4, 8, 2, 1]) {
@@ -993,25 +1125,58 @@ impl CornerShape {
                 radius = radius.max(corner_radius);
             }
         }
-        // A scaled view's frame is worked out from its scaled bounds, so it
-        // can be a rounding error away from filling its container.
         let fills = |position: f64, length: f64, container: f64| {
             position.abs() < 1e-6 && (length - container).abs() < 1e-6
         };
         let [bounds_width, bounds_height] = placement.bounds;
+        let clip_fills = placement.layer.is_none()
+            && fills(clip[0], clip[2], bounds_width)
+            && fills(clip[1], clip[3], bounds_height);
+        let uneven = radii.iter().any(|corner| *corner > 0. && *corner != radius);
+        if !clip_fills {
+            let same = clip
+                .into_iter()
+                .zip(shown)
+                .all(|(a, b)| (a - b).abs() < 1e-6);
+            return if radius <= 0. {
+                Self::Masked {
+                    frame: clip,
+                    radius: 0.,
+                    corners: 15,
+                }
+            } else if same && !uneven {
+                Self::Masked {
+                    frame: clip,
+                    radius,
+                    corners,
+                }
+            } else if same {
+                Self::Shaped {
+                    container: placement.bounds,
+                    frame: clip,
+                    radii,
+                }
+            } else {
+                Self::Clipped {
+                    clip,
+                    frame: [x - clip[0], y - clip[1], width, height],
+                    radii,
+                }
+            };
+        }
         if radius <= 0. {
             Self::Square
-        } else if radii.iter().any(|corner| *corner > 0. && *corner != radius) {
+        } else if uneven {
             Self::Shaped {
                 container: placement.bounds,
-                frame: placement.view,
+                frame: shown,
                 radii,
             }
         } else if fills(x, width, bounds_width) && fills(y, height, bounds_height) {
             Self::Rounded { radius, corners }
         } else {
             Self::Masked {
-                frame: placement.view,
+                frame: shown,
                 radius,
                 corners,
             }
@@ -1053,6 +1218,23 @@ impl CornerShape {
                     let bounds = NSRect::new(NSPoint::new(0., 0.), NSSize::new(width, height));
                     let _: () = msg_send![&*mask, setFrame: bounds];
                     set_rounded_path(&mask, frame, radii);
+                    (0., 15, Some(mask))
+                }
+                Self::Clipped { clip, frame, radii } => {
+                    let mask = new_layer();
+                    let [cx, cy, cw, ch] = clip;
+                    let _: () = msg_send![
+                        &*mask,
+                        setFrame: NSRect::new(NSPoint::new(cx, cy), NSSize::new(cw, ch))
+                    ];
+                    let _: () = msg_send![&*mask, setMasksToBounds: Bool::YES];
+                    let inner: Retained<AnyObject> = msg_send![class!(CAShapeLayer), layer];
+                    let _: () = msg_send![
+                        &*inner,
+                        setFrame: NSRect::new(NSPoint::new(0., 0.), NSSize::new(cw, ch))
+                    ];
+                    set_rounded_path(&inner, frame, radii);
+                    let _: () = msg_send![&*mask, addSublayer: &*inner];
                     (0., 15, Some(mask))
                 }
             };
@@ -1161,16 +1343,16 @@ impl AttachedView {
     }
 
     fn covers(&self, position_in_window: NSPoint) -> bool {
-        let Some(placement) = self.placement else {
+        let Some(placement) = self.placement.filter(|placement| placement.layer.is_none()) else {
             return false;
         };
         let point = self
             .container
             .convertPoint_fromView(position_in_window, None);
-        let [x, y, width, height] = placement.view;
+        let [x, y, width, height] = placement.mask_view();
         rounded_rect_contains(
             [width, height],
-            self.corner_radii,
+            placement.mask_radii(self.corner_radii),
             [point.x - x, point.y - y],
         )
     }
@@ -2288,6 +2470,7 @@ mod tests {
                 bounds: [100., 200.],
                 view: [0., 0., 100., 200.],
                 alpha: 1.,
+                layer: None,
             })
         );
 
@@ -2301,6 +2484,7 @@ mod tests {
                 bounds: [90., 170.],
                 view: [-10., 0., 100., 200.],
                 alpha: 1.,
+                layer: None,
             })
         );
 
@@ -2653,6 +2837,7 @@ mod tests {
             bounds: [100., 200.],
             view: [0., 0., 100., 200.],
             alpha: 1.,
+            layer: None,
         };
         assert_eq!(
             CornerShape::new(&whole, [10.; 4]),
@@ -2682,6 +2867,7 @@ mod tests {
             bounds: [90., 170.],
             view: [-10., 0., 100., 200.],
             alpha: 1.,
+            layer: None,
         };
         assert_eq!(
             CornerShape::new(&clipped, [10., 10., 0., 0.]),
@@ -2727,6 +2913,7 @@ mod tests {
                     bounds: [40., 40.],
                     view: [0., 0., 40., 40.],
                     alpha: 1.,
+                    layer: None,
                 },
                 [20.; 4],
             )
@@ -2813,6 +3000,7 @@ mod tests {
                 bounds: [100., 200.],
                 view: [0., 0., 100., 200.],
                 alpha: f64::from(0.4f32),
+                layer: None,
             })
         );
 
@@ -2826,8 +3014,221 @@ mod tests {
                 bounds: [100., 100.],
                 view: [0., -100., 100., 200.],
                 alpha: f64::from(0.4f32),
+                layer: None,
             })
         );
+    }
+
+    #[test]
+    fn a_layer_scaled_view_keeps_its_bounds_and_scales_through_its_container_layer() {
+        let scaled = |x: f32, y: f32, width: f32, height: f32| Bounds {
+            origin: point(ScaledPixels(x), ScaledPixels(y)),
+            size: size(ScaledPixels(width), ScaledPixels(height)),
+        };
+        let mut half = native_view(scaled(150., 140., 100., 200.), scaled(0., 0., 800., 600.));
+        half.layout_size = size(ScaledPixels(200.), ScaledPixels(400.));
+        half.scale = 0.5;
+        half.scales_by_layer = true;
+        let placement = Placement::new(&half, 2., [0., 10., 400., 300.]).expect("shown");
+        assert_eq!(
+            placement,
+            Placement {
+                container: [50., 90., 100., 200.],
+                bounds: [100., 200.],
+                view: [0., 0., 100., 200.],
+                alpha: 1.,
+                layer: Some(LayerScale {
+                    scale: [0.5, 0.5],
+                    center: [50., 100.],
+                    clip: [0., 0., 100., 200.],
+                }),
+            }
+        );
+        assert_eq!(
+            CornerShape::new(&placement, [10.; 4]),
+            CornerShape::Masked {
+                frame: [0., 0., 100., 200.],
+                radius: 10.,
+                corners: 15
+            },
+            "the mask sits in pre-sublayerTransform coordinates so sublayerTransform scales it once with the view"
+        );
+        assert_eq!(
+            CornerShape::new(&placement, [0.; 4]),
+            CornerShape::Masked {
+                frame: [0., 0., 100., 200.],
+                radius: 0.,
+                corners: 15
+            },
+            "a square layer-scaled view still clips to its pre-transform clip rect"
+        );
+        let mut clipped = half;
+        clipped.content_mask.bounds = scaled(150., 140., 50., 200.);
+        let clipped_placement =
+            Placement::new(&clipped, 2., [0., 10., 400., 300.]).expect("clipped");
+        assert_eq!(
+            CornerShape::new(&clipped_placement, [10.; 4]),
+            CornerShape::Clipped {
+                clip: [0., 0., 50., 200.],
+                frame: [0., 0., 100., 200.],
+                radii: [10.; 4],
+            },
+            "a content mask clip maps into pre-sublayerTransform coordinates and intersects with the unscaled rounded card"
+        );
+        let mut stretched = half;
+        stretched.axis_scale = point(2., 1.);
+        assert_eq!(
+            Placement::new(&stretched, 2., [0., 10., 400., 300.])
+                .and_then(|placement| placement.layer),
+            None,
+            "an uneven scale keeps bounds scaling, so the mask and GPUI's hit test agree"
+        );
+        unsafe {
+            let content: Retained<NSView> = msg_send![class!(NSView), new];
+            content.setFrame(NSRect::new(NSPoint::new(0., 0.), NSSize::new(400., 300.)));
+            let container: Retained<NSView> = msg_send![container_class(), new];
+            let _: () = msg_send![&*container, setClipsToBounds: true];
+            let page: Retained<NSView> = msg_send![class!(NSView), new];
+            container.addSubview(&page);
+            content.addSubview(&container);
+            place(&container, &page, &placement);
+            let seen = page.convertRect_toView(page.bounds(), Some(&content));
+            assert_eq!(
+                (seen.size.width, seen.size.height),
+                (100., 200.),
+                "a view that measures itself in window points still sees its layout size"
+            );
+            let visible = page.visibleRect();
+            assert_eq!(
+                (
+                    visible.origin.x,
+                    visible.origin.y,
+                    visible.size.width,
+                    visible.size.height
+                ),
+                (0., 0., 100., 200.),
+                "a clipping container keeps the whole unscaled page visible before sublayerTransform"
+            );
+            let layer: *mut AnyObject = msg_send![&*container, layer];
+            assert!(!layer.is_null(), "the container is layer backed");
+            let bounds: NSRect = msg_send![layer, bounds];
+            let anchor_point: NSPoint = msg_send![layer, anchorPoint];
+            let anchor = [
+                bounds.origin.x + anchor_point.x * bounds.size.width,
+                bounds.origin.y + anchor_point.y * bounds.size.height,
+            ];
+            let transform: LayerTransform = msg_send![layer, sublayerTransform];
+            assert_eq!(
+                transform,
+                LayerTransform::scaled_about([0.5, 0.5], [50., 100.], anchor)
+            );
+            let map = |p: [f64; 2]| {
+                [
+                    anchor[0] + transform.0[0] * (p[0] - anchor[0]) + transform.0[12],
+                    anchor[1] + transform.0[5] * (p[1] - anchor[1]) + transform.0[13],
+                ]
+            };
+            assert_eq!(
+                map([50., 100.]),
+                [50., 100.],
+                "the scale is about the view's centre"
+            );
+            assert_eq!(
+                map([0., 0.]),
+                [25., 50.],
+                "the view's corner lands on what shows"
+            );
+            assert_eq!(
+                map([100., 200.]),
+                [75., 150.],
+                "the view's far corner lands on what shows"
+            );
+
+            page.setWantsLayer(true);
+            let page_layer: Retained<AnyObject> = msg_send![&*page, layer];
+            set_layer_color(&page_layer, Some(&NSColor::redColor()));
+
+            let render_red_bounds = |target: &NSView, width: usize, height: usize| {
+                let mut pixels = vec![0u8; width * height * 4];
+                let space = objc2_core_graphics::CGColorSpace::new_device_rgb().unwrap();
+                let ctx = objc2_core_graphics::CGBitmapContextCreate(
+                    pixels.as_mut_ptr().cast(),
+                    width,
+                    height,
+                    8,
+                    width * 4,
+                    Some(&space),
+                    objc2_core_graphics::CGImageAlphaInfo::PremultipliedLast.0,
+                )
+                .unwrap();
+                let target_layer: *mut AnyObject = msg_send![target, layer];
+                let _: () = msg_send![target_layer, renderInContext: &*ctx];
+                let mut min_x = width;
+                let mut max_x = 0usize;
+                let mut min_y = height;
+                let mut max_y = 0usize;
+                let mut count = 0usize;
+                for y in 0..height {
+                    for x in 0..width {
+                        let i = (y * width + x) * 4;
+                        if pixels[i] > 180 && pixels[i + 3] > 180 {
+                            min_x = min_x.min(x);
+                            max_x = max_x.max(x);
+                            min_y = min_y.min(y);
+                            max_y = max_y.max(y);
+                            count += 1;
+                        }
+                    }
+                }
+                assert!(count > 0, "rendered layer produced no red pixels");
+                let red_at = |x: usize, y: usize| pixels[(y * width + x) * 4];
+                let corner_red = red_at(min_x, min_y);
+                let center_red = red_at(width / 2, height / 2);
+                (min_x, max_x, min_y, max_y, count, corner_red, center_red)
+            };
+
+            with_disabled_actions(|| CornerShape::new(&placement, [10.; 4]).apply(&container));
+            let (min_x, max_x, min_y, max_y, count, corner_red, center_red) =
+                render_red_bounds(&container, 100, 200);
+            assert!(
+                count > 4500,
+                "layer mask scales once with sublayerTransform rather than double-clipping ({count} red px)"
+            );
+            assert_eq!(
+                (min_x, max_x, min_y, max_y),
+                (25, 74, 50, 149),
+                "rendered scaled page spans the exact 50x100 scaled rect"
+            );
+            assert_eq!(corner_red, 0, "rounded corner outside arc is masked out");
+            assert!(center_red > 200, "center pixel is opaque red");
+
+            place(&container, &page, &clipped_placement);
+            with_disabled_actions(|| {
+                CornerShape::new(&clipped_placement, [10.; 4]).apply(&container)
+            });
+            let (cmin_x, cmax_x, cmin_y, cmax_y, ccount, ccorner_red, _) =
+                render_red_bounds(&container, 100, 200);
+            assert!(
+                ccount > 2200,
+                "clipped scaled page keeps visible half ({ccount} red px)"
+            );
+            assert_eq!(
+                (cmin_x, cmax_x, cmin_y, cmax_y),
+                (25, 49, 50, 149),
+                "content mask clip maps cleanly into pre-sublayerTransform coordinates"
+            );
+            assert_eq!(ccorner_red, 0, "rounded left corner remains masked out");
+
+            let mut whole = placement;
+            whole.layer = None;
+            place(&container, &page, &whole);
+            let reset: LayerTransform = msg_send![layer, sublayerTransform];
+            assert_eq!(
+                reset,
+                LayerTransform::IDENTITY,
+                "an unscaled view resets the layer"
+            );
+        }
     }
 
     #[test]
@@ -2849,6 +3250,7 @@ mod tests {
                 bounds: [100., 100.],
                 view: [0., 0., 100., 100.],
                 alpha: 1.,
+                layer: None,
             })
         );
 
@@ -2924,29 +3326,10 @@ mod tests {
             ));
             let layer: *mut AnyObject = msg_send![&*container, layer];
             if !layer.is_null() {
-                let sublayer_transform: [f64; 16] = {
-                    let transform: CATransform3DProbe = msg_send![layer, sublayerTransform];
-                    transform.0
-                };
-                assert_eq!(sublayer_transform, CATransform3DProbe::IDENTITY.0);
+                let sublayer_transform: LayerTransform = msg_send![layer, sublayerTransform];
+                assert_eq!(sublayer_transform, LayerTransform::IDENTITY);
             }
         }
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct CATransform3DProbe([f64; 16]);
-
-    impl CATransform3DProbe {
-        const IDENTITY: Self = Self([
-            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
-        ]);
-    }
-
-    // SAFETY: The layout matches `CATransform3D`, sixteen `CGFloat`s.
-    unsafe impl objc2::Encode for CATransform3DProbe {
-        const ENCODING: objc2::Encoding =
-            objc2::Encoding::Struct("CATransform3D", &[f64::ENCODING; 16]);
     }
 
     fn place(container: &NSView, page: &NSView, placement: &Placement) {
@@ -2978,6 +3361,7 @@ mod tests {
                 bounds: [100., 50.],
                 view: [0., 0., 100., 50.],
                 alpha: 0.5,
+                layer: None,
             };
             place(&container, &page, &animated);
             assert_eq!(container.alphaValue(), 0.5);
@@ -3006,6 +3390,7 @@ mod tests {
                 bounds: [100., 50.],
                 view: [0., 0., 100., 50.],
                 alpha: 1.,
+                layer: None,
             };
             place(&container, &page, &identity);
             assert_eq!(container.alphaValue(), 1.);
@@ -3027,6 +3412,7 @@ mod tests {
             bounds: [100., 200.],
             view: [0., 0., 100., 200.],
             alpha: 1.,
+            layer: None,
         };
         assert_eq!(
             CornerShape::new(&scaled, [10.; 4]),
@@ -3061,12 +3447,14 @@ mod tests {
             bounds: [400., 300.],
             view: [0., 0., 400., 300.],
             alpha: 1.,
+            layer: None,
         };
         let resized = Placement {
             container: [50., 50., 600., 500.],
             bounds: [600., 500.],
             view: [0., 0., 600., 500.],
             alpha: 1.,
+            layer: None,
         };
         unsafe {
             let content: Retained<NSView> = msg_send![class!(NSView), new];

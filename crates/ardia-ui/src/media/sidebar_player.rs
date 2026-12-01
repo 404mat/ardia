@@ -494,8 +494,10 @@ fn icon_button(
     run: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let (hover, pressed) = (c.p.toolbar_hover, c.p.toolbar_pressed);
+    let selector = id.clone();
     div()
         .id(gpui::SharedString::from(id))
+        .debug_selector(move || selector)
         .flex_none()
         .size(px(side))
         .rounded(px(radius::control()))
@@ -550,6 +552,37 @@ fn play_button(
     )
 }
 
+fn mute_button(
+    c: &Chrome,
+    key: &str,
+    slot: &str,
+    tab: &Tab,
+    call: bool,
+    enabled: bool,
+) -> AnyElement {
+    let host = Arc::clone(c.host);
+    let tab_for_press = tab.clone();
+    icon_button(
+        c,
+        format!("{key}:{slot}"),
+        if muted(c, tab) {
+            "speaker.slash.fill"
+        } else {
+            "speaker.wave.2.fill"
+        },
+        BUTTON,
+        11.0,
+        mute_title(c, tab),
+        enabled,
+        move |_, _| {
+            if call {
+                ardia_telemetry::counts::count("media_card_call_mutes");
+            }
+            toggle_mute(&host, &tab_for_press)
+        },
+    )
+}
+
 fn controls(
     c: &Chrome,
     key: &str,
@@ -561,11 +594,10 @@ fn controls(
 ) -> AnyElement {
     let tokens = media_tokens(c);
     let icons = transport_icons(&session.now);
+    let call = session.now.is_call(c.host.media_access(&tab.id));
     let playing = session.now.is_playing();
     let video = session.now.has_video || c.host.media_pip_open(&tab.id);
     let pip = c.host.media_pip_open(&tab.id);
-    let mute_host = Arc::clone(c.host);
-    let mute_tab = tab.clone();
     let pip_host = Arc::clone(c.host);
     let pip_tab = tab.id.clone();
     div()
@@ -588,47 +620,36 @@ fn controls(
                 .items_center()
                 .justify_between()
                 .opacity(r.controls)
-                .child(icon_button(
-                    c,
-                    format!("{key}:mute"),
-                    if muted(c, tab) {
-                        "speaker.slash.fill"
-                    } else {
-                        "speaker.wave.2.fill"
-                    },
-                    BUTTON,
-                    11.0,
-                    mute_title(c, tab),
-                    enabled,
-                    move |_, _| toggle_mute(&mute_host, &mute_tab),
-                ))
+                .child(mute_button(c, key, "mute", tab, call, enabled))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(px(CONTROLS_GAP))
-                        .child(icon_button(
-                            c,
-                            format!("{key}:back"),
-                            icons.back,
-                            BUTTON,
-                            11.0,
-                            icons.back_tip,
-                            enabled,
-                            act(c, &tab.id, MediaAction::Back),
-                        ))
-                        .child(play_button(c, key, &tab.id, playing, true, enabled))
-                        .child(icon_button(
-                            c,
-                            format!("{key}:ahead"),
-                            icons.ahead,
-                            BUTTON,
-                            11.0,
-                            icons.ahead_tip,
-                            enabled,
-                            act(c, &tab.id, MediaAction::Ahead),
-                        )),
+                        .when(!call, |this| {
+                            this.child(icon_button(
+                                c,
+                                format!("{key}:back"),
+                                icons.back,
+                                BUTTON,
+                                11.0,
+                                icons.back_tip,
+                                enabled,
+                                act(c, &tab.id, MediaAction::Back),
+                            ))
+                            .child(play_button(c, key, &tab.id, playing, true, enabled))
+                            .child(icon_button(
+                                c,
+                                format!("{key}:ahead"),
+                                icons.ahead,
+                                BUTTON,
+                                11.0,
+                                icons.ahead_tip,
+                                enabled,
+                                act(c, &tab.id, MediaAction::Ahead),
+                            ))
+                        }),
                 )
                 .child(div().opacity(r.unpinned).map(|this| {
                     if video {
@@ -847,6 +868,7 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
     let r = reveal(p, pin);
     let settled = expanded && slot_expanded;
     let playing = session.now.is_playing();
+    let call = session.now.is_call(c.host.media_access(&tab_id));
     let below = if docked { 0.0 } else { HOVER_SLOP };
     let height = if slot_expanded {
         EXPANDED_HEIGHT
@@ -989,7 +1011,9 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
                 })
                 .map(|this| {
                     let enabled = pinned || !settled;
-                    if playing && session.now.duration.is_some() {
+                    if call {
+                        this.child(mute_button(c, &key, "call-mute", &tab, true, enabled))
+                    } else if playing && session.now.duration.is_some() {
                         this.child(time_left(c, &key, &tab_id, &session, enabled))
                     } else {
                         this.child(play_button(c, &key, &tab_id, playing, false, enabled))

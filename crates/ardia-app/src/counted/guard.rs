@@ -17,7 +17,6 @@ const REVIEWED: &[(&str, &str)] = &[
     ("busy_tabs.rs tend_busy_tabs thread", "no-telemetry"),
     ("calendar.rs on_change block", "per-event"),
     ("calendar.rs start thread", "per-event"),
-    ("content_blocker/mod.rs delay thread", "no-telemetry"),
     (
         "content_blocker/menu_pick.rs watch_menu_picks block",
         "per-event",
@@ -71,6 +70,15 @@ const REVIEWED: &[(&str, &str)] = &[
     ("intro_music.rs stop thread", "no-telemetry"),
     ("ipc.rs admit thread", "per-event"),
     ("ipc.rs start thread", "per-event"),
+    ("link_activation.rs hold block", "per-event"),
+    ("link_activation.rs install_hook block", "no-telemetry"),
+    ("link_activation.rs observe block", "per-event"),
+    ("little_handoff.rs observe_resign_active block", "per-event"),
+    (
+        "little_handoff.rs observe_workspace_activations block",
+        "no-telemetry",
+    ),
+    ("little_handoff.rs watch_app_links block", "per-event"),
     ("live/mod.rs start thread", "per-event"),
     ("menu_tracking.rs observe block", "per-event"),
     ("mouse_shortcuts.rs install block", "per-event"),
@@ -150,7 +158,6 @@ const REVIEWED: &[(&str, &str)] = &[
         "system_permissions.rs ask_for_notifications block",
         "no-telemetry",
     ),
-    ("tab_lifecycle.rs start_tab_lifecycle thread", "per-event"),
     ("telemetry.rs warm_off_main thread", "no-telemetry"),
     ("telemetry.rs warm_off_main thread", "no-telemetry"),
     ("telemetry_events.rs list_tasks thread", "token-captured"),
@@ -229,6 +236,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("window_frames.rs restore_and_watch_aux block", "per-event"),
     ("window_frames.rs watch block", "per-event"),
     ("window_frames.rs watch block", "per-event"),
+    ("window_roles.rs answer_for_class block", "no-telemetry"),
     ("plugins/service.rs schedule_flush thread", "token-captured"),
     ("meadow.rs cover_later dispatch", "no-telemetry"),
 ];
@@ -244,6 +252,7 @@ const QUEUE_REASONS: &[&str] = &[
 const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("control_doorbell.rs queued", "token-captured"),
     ("control_events.rs queues", "data"),
+    ("control_ops/devtools.rs CLOSED_UNSEEN", "data"),
     ("control_ops/devtools.rs HeldEvents", "data"),
     ("control_ops/logpoints.rs HELD", "data"),
     ("coordinator.rs events_ahead", "data"),
@@ -256,7 +265,6 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("link_clicks.rs notes", "no-telemetry"),
     ("link_clicks.rs tabs", "no-telemetry"),
     ("link_sources.rs SENDERS", "data"),
-    ("live/mod.rs google_redirects", "data"),
     ("page_swipe.rs queued", "data"),
     ("plugins/service.rs commits", "token-captured"),
     ("plugins/service.rs outbox", "token-captured"),
@@ -310,6 +318,7 @@ const REVIEWED_SAMPLES: &[(&str, &str)] = &[
         "current-period",
     ),
     ("scripting/mac.rs install after-hop", "per-event"),
+    ("little_handoff.rs watch_app_links after-hop", "per-event"),
     ("auto_clean_up.rs sweep current", "current-period"),
     (
         "telemetry.rs share_native_consent current",

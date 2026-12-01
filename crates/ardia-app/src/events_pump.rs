@@ -512,6 +512,11 @@ impl AppCoordinator {
                 if resync {
                     self.resync();
                 }
+                self.post(|coordinator| {
+                    crate::control_ops::devtools::reconcile(coordinator);
+                    coordinator.reconcile_control_status();
+                    coordinator.relist_engine_downloads();
+                });
             }
             EngineEvent::WindowCreatedByEngine {
                 window,
@@ -855,6 +860,7 @@ impl AppCoordinator {
             EngineEvent::DockReopen {
                 has_visible_windows,
             } => {
+                crate::link_activation::reopened();
                 ardia_telemetry::counts::count("dock_reopens");
                 if !has_visible_windows {
                     self.open_last_window_or_new(crate::last_window::LastWindowSource::Dock);
@@ -912,7 +918,18 @@ impl AppCoordinator {
                     self.password_app_extension_changed(&service);
                     self.extensions_changed();
                 }
-                ardia_engine::ServiceTopic::ExtensionsAction => self.extension_actions_changed(),
+                ardia_engine::ServiceTopic::ExtensionsAction => {
+                    if service
+                        .payload
+                        .get("kind")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("registry")
+                    {
+                        self.extensions_changed();
+                    } else {
+                        self.extension_actions_changed();
+                    }
+                }
                 ardia_engine::ServiceTopic::HistoryChanged => self.engine_history_changed(&service),
                 ardia_engine::ServiceTopic::BookmarksChanged => {
                     self.engine_bookmarks_changed(&service)
@@ -1307,6 +1324,9 @@ impl AppCoordinator {
         if self.is_popup_tab(tab) {
             return;
         }
+        if self.bridge.lock().pending_links.contains_key(&tab) {
+            return;
+        }
         let Some(state_window) = self.state_window(window) else {
             log::debug!("{tab} arrived in {window}, which has no Ardia window");
             return;
@@ -1561,6 +1581,11 @@ impl AppCoordinator {
                 (*tab, Some(url.clone()))
             }
             EngineEvent::DocumentCommitted { tab } => (*tab, None),
+            EngineEvent::TabRemoved { tab, window }
+                if self.left_for_its_pending_home(*tab, *window) =>
+            {
+                return;
+            }
             EngineEvent::TabWillClose { tab } | EngineEvent::TabRemoved { tab, .. } => {
                 self.bridge.lock().pending_links.remove(tab);
                 self.forget_link_notes(*tab);
@@ -1625,6 +1650,55 @@ impl AppCoordinator {
             self.bridge.lock().link_clicks.remove(&tab);
         }
         open
+    }
+
+    pub(crate) fn rehome_waiting_links(
+        &self,
+        closing: &WindowId,
+        state: &ardia_state::BrowserState,
+        engine: &Arc<dyn ardia_engine::BrowserEngine>,
+    ) {
+        let waiting: Vec<(EngineTabId, WindowId)> = {
+            let bridge = self.bridge.lock();
+            bridge
+                .pending_links
+                .iter()
+                .filter(|(_, pending)| pending.get().window == *closing)
+                .filter_map(|(tab, pending)| {
+                    let home = state.tab(pending.get().opener.as_str())?.window_id.clone();
+                    (home != *closing).then_some((*tab, home))
+                })
+                .collect()
+        };
+        for (tab, home) in waiting {
+            let Some(engine_home) = self.bridge.lock().windows.by_left(&home).copied() else {
+                continue;
+            };
+            match engine.adopt_tab(engine_home, tab) {
+                Ok(ardia_engine::Adoption::Adopted) => {
+                    if let Some(pending) = self.bridge.lock().pending_links.get_mut(&tab) {
+                        pending.get_mut().window = home;
+                    }
+                    ardia_telemetry::counts::count("link_tabs_kept_from_closed_window");
+                }
+                Ok(refused) => {
+                    log::debug!("{tab} couldn't follow its opener to {home}: {refused:?}");
+                }
+                Err(problem) => {
+                    log::debug!("{tab} couldn't follow its opener to {home}: {problem}");
+                }
+            }
+        }
+    }
+
+    fn left_for_its_pending_home(&self, tab: EngineTabId, from: EngineWindowId) -> bool {
+        let home = self
+            .bridge
+            .lock()
+            .pending_links
+            .get(&tab)
+            .map(|pending| pending.get().window.clone());
+        home.is_some_and(|home| self.state_window(from).as_ref() != Some(&home))
     }
 
     fn settle_pending_link_by_deadline(&self, tab: EngineTabId) {
@@ -1908,6 +1982,10 @@ impl AppCoordinator {
     }
 
     fn on_close_cancelled(&self, window: EngineWindowId) {
+        let asked = self.bridge.lock().windows.by_right(&window).cloned();
+        if let Some(asked) = asked {
+            crate::little_handoff::close_cancelled(&asked);
+        }
         let (forced, profiles) = {
             let mut bridge = self.bridge.lock();
             let requested = bridge.closing_windows.remove(&window);

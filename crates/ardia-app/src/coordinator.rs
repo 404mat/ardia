@@ -53,6 +53,7 @@ pub struct CoordinatorConfig {
     pub scratch: bool,
     pub favicon_dir: Option<PathBuf>,
     pub delays_new_tab_pages: bool,
+    pub reads_config_at_launch: bool,
 }
 
 impl Default for CoordinatorConfig {
@@ -66,6 +67,7 @@ impl Default for CoordinatorConfig {
             scratch: false,
             favicon_dir: None,
             delays_new_tab_pages: false,
+            reads_config_at_launch: false,
         }
     }
 }
@@ -197,7 +199,6 @@ pub struct Bridge {
     pub(crate) link_peeks: HashMap<TabId, std::time::Instant>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
-    pub(crate) live_hub: Option<std::sync::Weak<crate::live::LiveHub>>,
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
     pub engine_active: HashMap<WindowId, EngineTabId>,
@@ -213,6 +214,7 @@ pub struct Bridge {
     pub open_when_done: HashSet<String>,
     pub history_loaded: HashSet<ProfileId>,
     pub downloads_watched: HashSet<String>,
+    pub(crate) downloads_relist_pending: HashMap<String, crate::counted::Counted<()>>,
     pub bookmark_sync: crate::bookmark_engine::BookmarkSync,
     pub sync_engine: Option<Arc<crate::sync_engine::SyncEngine>>,
     pub sync_init: crate::sync_engine::ui_bridge::SyncInit,
@@ -242,6 +244,7 @@ pub struct Bridge {
     pub extension_lists: HashMap<ProfileId, Vec<(ExtensionItem, bool)>>,
     pub password_app_asks: crate::password_app_pairing::Asks,
     pub extension_loading: HashSet<ProfileId>,
+    pub extension_reload: HashSet<ProfileId>,
     pub extension_watched: HashSet<ProfileId>,
     pub action_states: HashMap<TabId, ardia_engine::ExtensionActionStates>,
     pub toolbar_snapshots: HashMap<WindowId, (Option<TabId>, ExtensionList)>,
@@ -312,6 +315,9 @@ pub struct AppCoordinator {
     quit_cancels_applied: AtomicU64,
     pub(crate) events_ahead: Mutex<VecDeque<ardia_engine::EngineEvent>>,
     pub(crate) started: AtomicBool,
+    pub(crate) launch_actions_ran: AtomicBool,
+    pub(crate) launch_window_up: AtomicBool,
+    pub(crate) launch_config_pending: AtomicBool,
     pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
     link_batches: Mutex<crate::links::LinkBatches>,
     next_link_batch: std::sync::atomic::AtomicU64,
@@ -359,6 +365,7 @@ impl AppCoordinator {
         let shutting_down = Arc::new(AtomicBool::new(false));
         let feed = EngineFeed::attach(engine.as_ref(), store.clone(), shutting_down.clone());
         let backend = engine.backend();
+        let reads_config_at_launch = config.reads_config_at_launch;
         let coordinator = Arc::new_cyclic(|me: &Weak<AppCoordinator>| AppCoordinator {
             icon_disk: config.favicon_dir.clone().and_then(|dir| {
                 let me = me.clone();
@@ -396,6 +403,9 @@ impl AppCoordinator {
             quit_cancels_applied: AtomicU64::new(0),
             events_ahead: Mutex::new(VecDeque::new()),
             started: AtomicBool::new(false),
+            launch_actions_ran: AtomicBool::new(false),
+            launch_window_up: AtomicBool::new(false),
+            launch_config_pending: AtomicBool::new(reads_config_at_launch),
             pending_urls: Mutex::new(Vec::new()),
             link_batches: Mutex::new(crate::links::LinkBatches::default()),
             next_link_batch: std::sync::atomic::AtomicU64::new(1),
@@ -826,38 +836,7 @@ impl AppCoordinator {
         report
     }
 
-    fn hand_sign_in_redirect_over(&self, action: Action) -> Option<Action> {
-        if let Action::RecordVisit { url, .. } = &action
-            && crate::live::oauth::is_google_redirect(url)
-        {
-            return None;
-        }
-        let Action::UpdatePage { tab, mut update } = action else {
-            return Some(action);
-        };
-        let redirect = update
-            .url
-            .as_deref()
-            .filter(|url| crate::live::oauth::is_google_redirect(url));
-        if let Some(url) = redirect {
-            let hub = self
-                .bridge
-                .lock()
-                .live_hub
-                .as_ref()
-                .and_then(std::sync::Weak::upgrade);
-            if hub.is_some_and(|hub| hub.takes_google_redirect(&tab, url)) {
-                update.url = None;
-                if update == PageUpdate::default() {
-                    return None;
-                }
-            }
-        }
-        Some(Action::UpdatePage { tab, update })
-    }
-
     pub(crate) fn dispatch_quietly(&self, action: Action) -> Option<Outcome> {
-        let action = self.hand_sign_in_redirect_over(action)?;
         let name = action_name(&action);
         match self.store.dispatch(action) {
             Ok(outcome) => {
@@ -900,9 +879,6 @@ impl AppCoordinator {
     }
 
     pub fn dispatch_action(&self, action: Action) -> Result<Outcome, ActionError> {
-        let Some(action) = self.hand_sign_in_redirect_over(action) else {
-            return Ok(Outcome::default());
-        };
         if let Action::ActivateTab { tab } = &action
             && self.hands_off_pin(tab)
         {
@@ -955,6 +931,7 @@ impl AppCoordinator {
                 log::debug!("{window} stays in the session while Ardia quits");
                 return Ok(Outcome::default());
             }
+            crate::little_handoff::close_asked(self, window);
             if self.close_through_engine(window) {
                 return Ok(Outcome::default());
             }
@@ -1399,15 +1376,27 @@ impl AppCoordinator {
 
     #[cfg(target_os = "macos")]
     fn app_main_window(&self) -> Option<WindowId> {
-        let main = crate::hosted_input::main_window()?;
-        let engine_window = {
-            let side = self.side.get()?.try_borrow().ok()?;
-            side.hosted
-                .iter()
-                .find(|(_, (native, _))| native.handle().as_ptr() as usize == main)
-                .map(|(engine_window, _)| *engine_window)?
-        };
+        let engine_window = self.hosted_engine_window(crate::hosted_input::main_window()?)?;
         self.bridge.lock().windows.by_right(&engine_window).cloned()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn window_of_native(&self, native: usize) -> Option<WindowId> {
+        let engine_window = self.hosted_engine_window(native)?;
+        self.bridge
+            .try_lock()?
+            .windows
+            .by_right(&engine_window)
+            .cloned()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn hosted_engine_window(&self, native: usize) -> Option<EngineWindowId> {
+        let side = self.side.get()?.try_borrow().ok()?;
+        side.hosted
+            .iter()
+            .find(|(_, (window, _))| window.handle().as_ptr() as usize == native)
+            .map(|(engine_window, _)| *engine_window)
     }
 
     fn focus_browser_window(&self, window: Option<&WindowId>) {
@@ -1526,6 +1515,7 @@ impl AppCoordinator {
         if let Some(dir) = self.config.data_dir.as_deref() {
             crate::link_sources::note(dir, &source);
         }
+        let return_to = crate::little_handoff::app_for_link(source.bundle_id.as_deref());
         drop(state);
         let ask = crate::control_decide::OpeningAsk {
             url: url.clone(),
@@ -1558,7 +1548,7 @@ impl AppCoordinator {
                     })),
                 );
             }
-            me.route_external_link(url, source, batch);
+            me.route_external_link(url, source, batch, return_to);
         });
     }
 
@@ -1567,6 +1557,7 @@ impl AppCoordinator {
         url: String,
         source: ardia_state::air_traffic::LinkSource,
         batch: Batch,
+        return_to: Option<crate::little_handoff::LinkReturn>,
     ) {
         let state = self.store.snapshot();
         if matches!(
@@ -1574,7 +1565,7 @@ impl AppCoordinator {
             Some(ardia_state::air_traffic::RoutedBy::Rule(_))
         ) {
             let plan = plan_link(&state, &url, &source, batch);
-            return self.settle_planned_link(url, plan, batch);
+            return self.settle_planned_link(url, plan, batch, return_to);
         }
         let routed_source = source.clone();
         let link = url.clone();
@@ -1593,20 +1584,32 @@ impl AppCoordinator {
                 }
                 None => plan_link(&state, &url, &source, batch),
             };
-            me.settle_planned_link(url, plan, batch);
+            me.settle_planned_link(url, plan, batch, return_to);
         });
     }
 
-    fn settle_planned_link(&self, url: String, plan: LinkPlan, batch: Batch) {
+    fn settle_planned_link(
+        &self,
+        url: String,
+        plan: LinkPlan,
+        batch: Batch,
+        return_to: Option<crate::little_handoff::LinkReturn>,
+    ) {
         self.settle_link(
             batch,
             Some(Box::new(move |me: &AppCoordinator| {
-                me.open_planned_link(url, plan, batch.index)
+                me.open_planned_link(url, plan, batch.index, return_to)
             })),
         );
     }
 
-    fn open_planned_link(&self, url: String, plan: LinkPlan, batch_index: usize) {
+    fn open_planned_link(
+        &self,
+        url: String,
+        plan: LinkPlan,
+        batch_index: usize,
+        return_to: Option<crate::little_handoff::LinkReturn>,
+    ) {
         let state = self.store.snapshot();
         let plan = crate::links::revalidated(&state, plan);
         match plan {
@@ -1644,12 +1647,17 @@ impl AppCoordinator {
                 self.effect(ShellEffect::FocusWindow { window });
             }
             LinkPlan::NewWindow { kind, profile } => {
-                self.dispatch_quietly(Action::OpenWindow {
+                let opened = self.dispatch_quietly(Action::OpenWindow {
                     kind,
                     profile: Some(profile),
                     url: Some(url),
                     frame: None,
                 });
+                if kind == WindowKind::LittleArdia
+                    && let Some(window) = opened.and_then(|outcome| outcome.window)
+                {
+                    crate::little_handoff::link_opened(&window, return_to);
+                }
             }
         }
         self.mark_dirty();
@@ -4098,11 +4106,15 @@ impl UiHost for AppCoordinator {
             bridge.gpui_requested.remove(&window_id);
             bridge.gpui.insert(window_id.clone(), handle);
         }
-        let little = self
+        let kind = self
             .store
             .snapshot()
             .window(window_id.as_str())
-            .is_some_and(|w| w.kind == ardia_state::windows::WindowKind::LittleArdia);
+            .map(|w| w.kind);
+        if kind.is_some_and(|k| k.has_tabs()) && !self.launch_actions_ran.load(Ordering::Acquire) {
+            self.post(AppCoordinator::note_launch_window);
+        }
+        let little = kind == Some(ardia_state::windows::WindowKind::LittleArdia);
         if little
             && let Some(native) = self
                 .engine_window(&window_id)

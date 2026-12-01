@@ -1327,6 +1327,19 @@ impl Theme {
         }
     }
 
+    pub fn sidebar_ink(&self) -> Theme {
+        let tinted = self.tinted();
+        if self.high_contrast_text && tinted.roles != self.roles {
+            Theme {
+                high_contrast_text: false,
+                ..tinted
+            }
+            .high_contrast()
+        } else {
+            tinted
+        }
+    }
+
     pub fn high_contrast(&self) -> Theme {
         if self.high_contrast_text {
             return self.clone();

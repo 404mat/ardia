@@ -316,7 +316,7 @@ fn title_element_with(c: &Chrome, tab: &Tab, active: bool, title: SharedString) 
                 size,
                 weight: FontWeight::NORMAL,
                 height,
-                struck: marks.struck,
+                dim_title: marks.dim_title,
                 max_width: (c.layout.sidebar_width
                     - 2.0 * sidebar::INSET
                     - sidebar::ROW_CONTENT_LEFT
@@ -327,29 +327,14 @@ fn title_element_with(c: &Chrome, tab: &Tab, active: bool, title: SharedString) 
             },
         );
     }
-    let label = fade_label(title, color, size)
+    let color = if marks.dim_title {
+        color.opacity(SLEEPING_TITLE_OPACITY)
+    } else {
+        color
+    };
+    fade_label(title, color, size)
         .weight(FontWeight::NORMAL)
-        .line_height(height);
-    if !marks.struck {
-        return label.into_any_element();
-    }
-    div()
-        .flex_1()
-        .min_w_0()
-        .relative()
-        .flex()
-        .items_center()
-        .opacity(SLEEPING_TITLE_OPACITY)
-        .child(label)
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(height / 2.0))
-                .h(px(1.))
-                .bg(color),
-        )
+        .line_height(height)
         .into_any_element()
 }
 
@@ -380,7 +365,12 @@ fn icon_face(c: &Chrome, tab: &Tab, active: bool, favicon: &Favicon) -> AnyEleme
         .when(marks.icon_dimmed(), |this| {
             this.opacity(row_look::SLEEPING_ICON_OPACITY)
         })
-        .child(render_favicon(favicon, size, c.p))
+        .child(crate::media::tab_badges::with_badges(
+            c,
+            tab,
+            size,
+            render_favicon(favicon, size, c.p),
+        ))
         .children(
             row_look::marked_engine(c, tab, size)
                 .map(|engine| row_look::engine_mark(c, engine, size)),
@@ -1350,7 +1340,12 @@ fn split_pane(
     } else {
         c.p.text_tab
     };
-    let struck = row_look::row_marks(c.state, tab).struck;
+    let dim_title = row_look::row_marks(c.state, tab).dim_title;
+    let ink = if dim_title {
+        ink.opacity(SLEEPING_TITLE_OPACITY)
+    } else {
+        ink
+    };
     let title = if c.renaming_tab(&tab.id) {
         div()
             .flex_1()
@@ -1365,8 +1360,6 @@ fn split_pane(
             .flex()
             .items_center()
             .self_stretch()
-            .relative()
-            .when(struck, |this| this.opacity(SLEEPING_TITLE_OPACITY))
             .child(
                 fade_label(
                     SharedString::from(shown_title(c, tab)),
@@ -1375,17 +1368,6 @@ fn split_pane(
                 )
                 .weight(FontWeight::NORMAL),
             )
-            .when(struck, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(shape.height / 2.0))
-                        .h(px(1.))
-                        .bg(ink),
-                )
-            })
             .into_any_element()
     };
     let pressed = fill.pressed;
