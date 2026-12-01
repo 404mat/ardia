@@ -214,7 +214,7 @@ fi
 [ "$(plist_value "$app" ArdiaBuildDirty)" = no ] || die "the app's stamp says dirty"
 [ "$(head -c 4 "$app/main.jsbundle" | xxd -p)" = c61fbc03 ] || die "main.jsbundle is not Hermes bytecode"
 cmp -s "$app/main.jsbundle" "$prebuilt/main.jsbundle" || die "the archive's main.jsbundle is not the one compiled from $commit"
-if strings "$out/js/main.jsbundle" | grep -q 'EXPO_PUBLIC_ARDIA_LAB'; then die "the bundle still reads EXPO_PUBLIC_ARDIA_LAB at run time"; fi
+if strings "$out/js/main.jsbundle" | grep 'EXPO_PUBLIC_ARDIA_LAB' >/dev/null; then die "the bundle still reads EXPO_PUBLIC_ARDIA_LAB at run time"; fi
 for framework in React hermesvm; do
   binary="$app/Frameworks/$framework.framework/$framework"
   [ -f "$binary" ] || die "the archive has no $framework.framework"
@@ -237,7 +237,7 @@ if [ "$development" = 1 ]; then
   run_logged export xcodebuild -exportArchive \
     -archivePath "$archive" -exportOptionsPlist "$options" -exportPath "$out/export" \
     -allowProvisioningUpdates ${auth[@]+"${auth[@]}"}
-  ipa="$(find "$out/export" -maxdepth 1 -name '*.ipa' | head -1)"
+  ipa="$(find "$out/export" -maxdepth 1 -name '*.ipa' | awk 'NR == 1')"
   [ -n "$ipa" ] || die "the export wrote no .ipa"
   echo "Development-signed for the team's registered devices, nothing sent to App Store Connect: $ipa"
   exit 0

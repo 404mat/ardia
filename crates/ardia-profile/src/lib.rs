@@ -1,3 +1,5 @@
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 mod hist;
 mod names;
 mod record;
@@ -435,23 +437,26 @@ pub(crate) mod tests {
         let _guard = lock();
         record::reset_for_tests();
         mark_main_thread();
-        record::main_busy_began(now_ns());
+        let t0 = now_ns();
+        record::main_busy_began(t0);
         record(Span::SessionSave, Duration::from_millis(30));
         record(Span::OmniboxQuery, Duration::from_millis(300));
-        record::main_busy_ended(now_ns() + 450_000_000);
+        record::main_busy_ended(t0 + 450_000_000);
         let hangs = recent_hangs();
         assert_eq!(hangs.len(), 1);
         assert_eq!(hangs[0].culprit, "omnibox.query");
         assert!(hangs[0].us >= 450_000);
         let totals = report::totals();
         assert_eq!(totals.stalls, [1, 0, 0, 0, 0, 0]);
-        record::main_busy_began(now_ns());
-        record::main_busy_ended(now_ns() + 1_000_000);
+        let t1 = now_ns();
+        record::main_busy_began(t1);
+        record::main_busy_ended(t1 + 1_000_000);
         assert_eq!(recent_hangs().len(), 1, "a short turn isn't a stall");
-        record::main_busy_began(now_ns());
+        let t2 = now_ns();
+        record::main_busy_began(t2);
         keystroke_began();
         keystroke_handled(Some("workspace::NewTab"));
-        record::main_busy_ended(now_ns() + 2_500_000_000);
+        record::main_busy_ended(t2 + 2_500_000_000);
         assert_eq!(report::totals().stalls, [1, 0, 0, 1, 0, 0]);
         assert_eq!(actions()[0].name, "workspace::NewTab");
     }

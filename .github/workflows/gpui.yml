@@ -27,6 +27,9 @@ on:
       - "clippy.toml"
       - ".github/workflows/agent-check.yml"
       - "scripts/gpui-checks.sh"
+      - "scripts/lint-patterns.sh"
+      - "sgconfig.yml"
+      - "tools/lint-rules/**"
       - "scripts/agent/deadline"
       - "scripts/ci/metal-toolchain.sh"
       - "scripts/ci/gpui-tests.py"
@@ -310,6 +313,10 @@ jobs:
         run: |
           npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/typescript" typescript@5.9.3
           TYPESCRIPT_DIR="$RUNNER_TEMP/typescript/node_modules/typescript" scripts/gpui-checks.sh schema
+      - name: Pattern lint
+        run: |
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/ast-grep" @ast-grep/cli@0.51.3
+          PATH="$RUNNER_TEMP/ast-grep/node_modules/.bin:$PATH" scripts/gpui-checks.sh lint
 
   coverage:
     name: GPUI crates
@@ -332,11 +339,11 @@ jobs:
           python3 -I scripts/ci/gpui-tests.py verify "$RUNNER_TEMP/gpui-reports" --lanes "$GPUI_LANES"
 
   attached-linux:
-    name: GPUI attached (Linux x64)
+    name: GPUI crates (Linux x64)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.desktop == 'true' }}
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
@@ -377,9 +384,16 @@ jobs:
         run: |
           command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
           rustup toolchain install
+          rustup component add clippy
           rustc --version && cargo --version
       - name: Reuse Cargo artifacts for unchanged sources
         run: python3 -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" target/gpui-source-times.json
+      - name: Check
+        run: scripts/gpui-checks.sh check
+      - name: Clippy
+        run: scripts/gpui-checks.sh clippy
+      - name: Test
+        run: scripts/gpui-checks.sh test
       - name: Attached harness
         run: scripts/gpui-checks.sh attached
       - name: Record cached source timestamps
@@ -392,18 +406,22 @@ jobs:
           key: *linux-attachment-cache-key
 
   attached-windows:
-    name: GPUI attached (Windows x64)
+    name: GPUI crates (Windows x64)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.desktop == 'true' }}
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
     defaults:
       run:
         shell: bash
     steps:
+      - name: Line endings as committed
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -423,12 +441,19 @@ jobs:
       - name: Toolchain
         run: |
           rustup toolchain install
+          rustup component add clippy
           rustc --version && cargo --version
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
       - name: Reuse Cargo artifacts for unchanged sources
         run: python -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" target/gpui-source-times.json
+      - name: Check
+        run: scripts/gpui-checks.sh check
+      - name: Clippy
+        run: scripts/gpui-checks.sh clippy
+      - name: Test
+        run: scripts/gpui-checks.sh test
       - name: Attached harness
         env:
           GPUI_ATTACHED_CAPTURE_DIR: ${{ runner.temp }}/gpui-attached-captures

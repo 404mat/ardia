@@ -14,11 +14,11 @@ pub mod summary;
 pub mod ui_bridge;
 pub mod vault;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod crash_tests;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod rebase_tests;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod settings_commit_tests;
 #[cfg(test)]
 mod tests;
@@ -148,6 +148,8 @@ struct TestHooks {
     snapshot_taken: Option<TestHook>,
     vault_taken: Option<TestHook>,
 }
+
+const SYNC_FOLDERS_UNSUPPORTED: &str = "Sync folders need Ardia on macOS or Linux for now.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnOnError {
@@ -303,17 +305,46 @@ impl SyncEngine {
             keys.clone(),
             ubiquity.clone(),
         ));
-        let waiting = store::migrate::deferred(fs.as_ref(), data_dir)
-            .then(|| store::migrate::legacy_doc(fs.as_ref(), data_dir))
-            .flatten()
+        let prepared_key = store::migrate::still_deferred(fs.as_ref(), data_dir)
+            .ok()
+            .filter(|waiting| *waiting)
+            .and_then(|_| store::migrate::legacy_doc(fs.as_ref(), data_dir))
             .and_then(|doc| doc.device_id.filter(|_| doc.enabled))
-            .and_then(|device| outside.key_for(&device));
-        let key_for = move |_: &str| waiting.clone();
-        let opened = store::migrate::open(data_dir, fs.clone(), &key_for);
-        let legacy = store::migrate::deferred(fs.as_ref(), data_dir)
-            .then(|| store::migrate::legacy_doc(fs.as_ref(), data_dir))
-            .flatten()
-            .map(|doc| (data_dir.to_path_buf(), fs.clone(), doc));
+            .and_then(|device| outside.key_for(&device).map(|key| (device, key)));
+        let key_for = |device: &str| {
+            prepared_key
+                .as_ref()
+                .filter(|(prepared_for, _)| prepared_for == device)
+                .map(|(_, key)| key.clone())
+        };
+        let (opened, legacy) = match store::migrate::open_with_outcome(
+            data_dir,
+            fs.clone(),
+            &key_for,
+        ) {
+            Ok((handle, store::migrate::Outcome::Deferred)) => {
+                match store::migrate::waiting_legacy_doc(fs.as_ref(), data_dir) {
+                    Ok(doc) => (Ok(handle), Some((data_dir.to_path_buf(), fs.clone(), doc))),
+                    Err(problem) => (
+                        Err(store::OpenError::Io(format!(
+                            "the old sync.json couldn't be checked, so sync waits for the next launch: {problem}"
+                        ))),
+                        None,
+                    ),
+                }
+            }
+            Ok((handle, _)) => (Ok(handle), None),
+            Err(problem) => {
+                let recoverable = store::migrate::still_deferred(fs.as_ref(), data_dir)
+                    .ok()
+                    .filter(|waiting| *waiting)
+                    .and_then(|_| store::migrate::waiting_legacy_doc(fs.as_ref(), data_dir).ok());
+                (
+                    Err(problem),
+                    recoverable.map(|doc| (data_dir.to_path_buf(), fs.clone(), doc)),
+                )
+            }
+        };
         let shown = legacy.as_ref().map(|(_, _, doc)| doc.clone());
         let unmigrated = legacy.is_some();
         let writer = Writer::new(opened, outside, legacy);
@@ -600,25 +631,56 @@ impl SyncEngine {
         let mut inner = self.inner.lock();
         let deferred = inner.writer.deferred() || !handle.lock().initialized();
         if deferred {
-            if let Err(problem) =
-                store::migrate::complete(&handle, &self.data_dir, self.fs.as_ref(), keys.clone())
+            match store::migrate::complete(&handle, &self.data_dir, self.fs.as_ref(), keys.clone())
             {
-                log::warn!(
-                    "[sync] sync's saved state couldn't be moved to its new format: {problem}"
-                );
-                return false;
+                Ok(store::migrate::Outcome::Deferred) => return false,
+                Ok(_) => {}
+                Err(problem) => {
+                    log::warn!(
+                        "[sync] sync's saved state couldn't be moved to its new format: {problem}"
+                    );
+                    return false;
+                }
             }
-            inner.writer.migrated();
         }
         if let Err(problem) = handle.lock().unlock(keys) {
             log::warn!("[sync] sync's saved state couldn't be opened: {problem}");
             return false;
+        }
+        if !Self::carry_deferred_tab_closes(
+            &inner.writer,
+            &mut inner.doc.lock(),
+            &handle.lock().head().doc,
+        ) {
+            return false;
+        }
+        if deferred {
+            inner.writer.migrated();
         }
         let folder = handle.lock().head().doc.folder.clone();
         inner
             .writer
             .outside()
             .using(Some(device), folder.as_deref());
+        true
+    }
+
+    fn carry_deferred_tab_closes(writer: &Writer, live: &mut SyncDoc, saved: &SyncDoc) -> bool {
+        let Some(baseline) = writer.deferred_baseline() else {
+            return true;
+        };
+        match store::migrate::replay_tab_closes(baseline, live, saved) {
+            Ok(Some(closes)) => {
+                live.extra.insert("tabCloses".into(), closes);
+            }
+            Ok(None) => {
+                live.extra.shift_remove("tabCloses");
+            }
+            Err(problem) => {
+                log::warn!("[sync] queued tab closes couldn't be moved: {problem}");
+                return false;
+            }
+        }
         true
     }
 
@@ -633,6 +695,12 @@ impl SyncEngine {
         let Some(head) = writer.adopt_head() else {
             return false;
         };
+        if writer.deferred() {
+            if !Self::carry_deferred_tab_closes(writer, &mut doc.lock(), &head.doc) {
+                return false;
+            }
+            writer.migrated();
+        }
         let mut meta = (*head.doc).clone();
         *scopes = (*head.scopes).clone();
         let device = meta.device_id.clone().unwrap_or_default();
@@ -657,13 +725,14 @@ impl SyncEngine {
     fn reload_from_head(&self) {
         let mut inner = self.inner.lock();
         let mine = inner.doc.lock().clone();
+        let was_deferred = inner.writer.deferred();
         let before = inner.writer.based_on().clone();
         if !SyncEngine::adopt_head(&mut inner) {
             return;
         }
         inner.writer.count("sync_reloads_after_stale_commits");
         let now = inner.writer.based_on().clone();
-        if now.setup == before.setup {
+        if !was_deferred && now.setup == before.setup {
             let replayed = commits::replay_edits(&before.doc, &mine, &now.doc);
             merge_back(&mut inner.doc.lock(), replayed);
         }
@@ -1804,6 +1873,9 @@ impl SyncEngine {
     }
 
     pub fn turn_on(&self, folder: &str) -> Result<(), TurnOnError> {
+        if cfg!(windows) {
+            return Err(TurnOnError::Folder(SYNC_FOLDERS_UNSUPPORTED.to_owned()));
+        }
         let device = ardia_state::sync_engine::sync_core::new_file_id()
             .map_err(|_| TurnOnError::Unavailable)?;
         let entropy = ardia_state::sync_engine::sync_core::phrase::generate_entropy()
@@ -1837,6 +1909,9 @@ impl SyncEngine {
     }
 
     pub fn enter_phrase(&self, folder: &str, text: &str) -> Result<(), PhraseProblem> {
+        if cfg!(windows) {
+            return Err(PhraseProblem::Unavailable);
+        }
         let locked = {
             let inner = self.inner.lock();
             let doc = inner.doc.lock();
@@ -2696,10 +2771,7 @@ mod stalled_migration_tests {
         }
         assert!(FileKeyStore::new(data.path()).save(&[9u8; 32], "DEV"));
         let state = data.path().join(migrate::LEGACY_STATE);
-        std::fs::File::create(&state)
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(&std::fs::File::create(&state).unwrap(), 1 << 40).unwrap();
         let before = identity(&state);
         let stalled = engine(data.path());
         assert_eq!(stalled.published().status.state, SyncState::Stalled);
@@ -2736,6 +2808,29 @@ mod stalled_migration_tests {
     }
 
     #[test]
+    fn a_sync_json_that_cant_be_checked_at_launch_stops_writes_instead_of_using_an_older_head() {
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let data = tempfile::tempdir().unwrap();
+        let from = Path::new(FIXTURES).join("with-device");
+        for entry in std::fs::read_dir(&from).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), data.path().join(entry.file_name())).unwrap();
+        }
+        std::fs::create_dir_all(super::store::store_root(data.path()).join(migrate::MARKER))
+            .unwrap();
+        let launched = engine(data.path());
+        let writer = &launched.inner.lock().writer;
+        assert!(!writer.deferred());
+        assert!(
+            writer
+                .problem()
+                .is_some_and(|problem| problem.contains("couldn't be checked")),
+            "{:?}",
+            writer.problem()
+        );
+    }
+
+    #[test]
     fn deleting_sync_data_while_its_folder_is_away_keeps_the_key_for_the_retry() {
         let _quiet = crate::telemetry::test_client::quiet_unless_counting();
         let data = tempfile::tempdir().unwrap();
@@ -2752,10 +2847,7 @@ mod stalled_migration_tests {
         std::fs::write(&doc, serde_json::to_vec(&legacy).unwrap()).unwrap();
         assert!(FileKeyStore::new(data.path()).save(&[9u8; 32], "DEV"));
         let state = data.path().join(migrate::LEGACY_STATE);
-        std::fs::File::create(&state)
-            .unwrap()
-            .set_len(1 << 40)
-            .unwrap();
+        crate::sparse_files::grow(&std::fs::File::create(&state).unwrap(), 1 << 40).unwrap();
         let stalled = engine(data.path());
         assert_eq!(stalled.published().status.state, SyncState::Stalled);
         assert_eq!(stalled.stop_checked(true), Ok(()));

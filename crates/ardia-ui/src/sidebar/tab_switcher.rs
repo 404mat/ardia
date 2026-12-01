@@ -211,11 +211,11 @@ pub fn recent_tab_ids(state: &BrowserState, window: &str, now: Millis) -> Vec<Ta
         if Some(&t.id) == current.as_ref() || !t.unseen {
             continue;
         }
-        let parent = t
-            .opener_id
-            .as_ref()
+        let parent = [t.opener_id.as_ref(), t.link_opener_id.as_ref()]
+            .into_iter()
+            .flatten()
             .filter(|o| **o != t.id)
-            .and_then(|o| available.get(o));
+            .find_map(|o| available.get(o));
         match parent {
             Some(parent) => children.entry(parent.id.clone()).or_default().push(t),
             None => loose.push(t),
@@ -1290,6 +1290,10 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ardia_state::actions::NewTab;
+    use ardia_state::ids::{IdGen, WindowId};
+    use ardia_state::store::BrowserStore;
+    use ardia_state::windows::WindowKind;
 
     #[test]
     fn cards_fit_the_window_up_to_seven() {
@@ -1348,5 +1352,147 @@ mod tests {
     fn light_theme_colours_get_dark_icons() {
         assert!(is_light([1.0, 1.0, 1.0]));
         assert!(!is_light([0.1, 0.1, 0.1]));
+    }
+
+    struct Session {
+        store: BrowserStore,
+        window: WindowId,
+        now: Millis,
+    }
+
+    impl Session {
+        fn new() -> Self {
+            let store = BrowserStore::in_memory(BrowserState::default(), IdGen::with_launch("sw"));
+            let now = 1_000_000;
+            store
+                .dispatch_at(
+                    Action::OpenWindow {
+                        kind: WindowKind::Main,
+                        profile: None,
+                        url: Some("https://x.test/".into()),
+                        frame: None,
+                    },
+                    now,
+                )
+                .expect("a window");
+            let window = store
+                .read(|s| s.windows.keys().next().cloned())
+                .expect("a window");
+            Self { store, window, now }
+        }
+
+        fn tick(&mut self) -> Millis {
+            self.now += 1_000;
+            self.now
+        }
+
+        fn first_tab(&self) -> TabId {
+            self.store
+                .read(|s| s.windows[&self.window].tab_ids.first().cloned())
+                .expect("the window's first tab")
+        }
+
+        fn open(&mut self, url: &str, opener: Option<&TabId>, background: bool) -> TabId {
+            let now = self.tick();
+            self.store
+                .dispatch_at(
+                    Action::NewTab {
+                        window: self.window.clone(),
+                        tab: NewTab {
+                            url: Some(format!("https://{url}.test/")),
+                            opener: opener.cloned(),
+                            background,
+                            ..NewTab::default()
+                        },
+                    },
+                    now,
+                )
+                .expect("a tab")
+                .tab
+                .expect("the new tab")
+        }
+
+        fn show(&mut self, tab: &TabId) {
+            let now = self.tick();
+            self.store
+                .dispatch_at(Action::ActivateTab { tab: tab.clone() }, now)
+                .expect("the tab shows");
+        }
+
+        fn close(&mut self, tab: &TabId) {
+            let now = self.tick();
+            self.store
+                .dispatch_at(
+                    Action::CloseTabs {
+                        tabs: vec![tab.clone()],
+                        last_closes_window: false,
+                    },
+                    now,
+                )
+                .expect("the tab closes");
+        }
+
+        fn order(&self) -> Vec<String> {
+            let state = self.store.snapshot();
+            recent_tab_ids(&state, self.window.as_str(), self.now)
+                .iter()
+                .map(|id| {
+                    let url = &state.tab(id.as_str()).expect("an open tab").url;
+                    url.trim_start_matches("https://")
+                        .trim_end_matches(".test/")
+                        .to_owned()
+                })
+                .collect()
+        }
+    }
+
+    fn link_behind_a(session: &mut Session) -> (TabId, TabId, TabId) {
+        let x = session.first_tab();
+        let b = session.open("b", None, false);
+        session.show(&x);
+        let a = session.open("a", Some(&x), false);
+        let link = session.open("link", Some(&a), true);
+        assert_eq!(session.order(), ["a", "link", "x", "b"]);
+        (a, b, link)
+    }
+
+    #[test]
+    fn a_link_opened_behind_stays_after_its_source_once_you_leave_that_tab() {
+        let mut session = Session::new();
+        let (_a, b, link) = link_behind_a(&mut session);
+        session.show(&b);
+        assert!(
+            session
+                .store
+                .read(|s| s.tab(link.as_str()).and_then(|t| t.opener_id.clone()))
+                .is_none(),
+            "leaving the tab forgets the opener"
+        );
+        assert_eq!(session.order(), ["b", "a", "link", "x"]);
+    }
+
+    #[test]
+    fn a_link_opened_behind_stays_after_its_source_once_a_foreground_link_opens_from_it() {
+        let mut session = Session::new();
+        let (a, _b, link) = link_behind_a(&mut session);
+        session.open("c", Some(&a), false);
+        assert!(
+            session
+                .store
+                .read(|s| s.tab(link.as_str()).and_then(|t| t.opener_id.clone()))
+                .is_none(),
+            "a foreground link forgets the opener"
+        );
+        session.show(&a);
+        assert_eq!(session.order(), ["a", "link", "c", "x", "b"]);
+    }
+
+    #[test]
+    fn a_link_whose_source_tab_closed_goes_after_the_tabs_used_before() {
+        let mut session = Session::new();
+        let (a, b, _link) = link_behind_a(&mut session);
+        session.show(&b);
+        session.close(&a);
+        assert_eq!(session.order(), ["b", "x", "link"]);
     }
 }
