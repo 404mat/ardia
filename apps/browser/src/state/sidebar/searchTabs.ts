@@ -3,6 +3,9 @@ import { tabTitle } from "../browser/model";
 import type { GroupColor, Tab } from "../browser/types";
 import { isPeekTab } from "../peek/peek";
 import { sharedTabsIn, sharesTabs } from "../tabs/tabShare";
+import { stripEntries } from "../tabs/stripEntries";
+import { stripModeOf } from "../tabs/stripMode";
+import { stripListSections, type ListSection } from "./stripList";
 
 export type Row =
   | { kind: "tab"; id: string; title: string; url: string; favicon: string | null; icon: string | null; where: string | null; current: boolean }
@@ -50,3 +53,31 @@ function candidates(s: BrowserState, windowId: string): { open: Row[]; closed: R
 }
 
 export const searchCandidates = (windowId: string) => candidates(useBrowser.getState(), windowId);
+
+const NO_PLAYING: ReadonlySet<string> = new Set();
+
+export type StripListSection = { kind: ListSection["kind"] | "otherWindows"; rows: Row[] };
+
+function stripOrder(s: BrowserState, windowId: string, profileId: string): string[] {
+  return stripEntries(s, windowId, profileId).flatMap((e) =>
+    e.kind === "dock" ? e.ids.flatMap((id) => e.members.get(id) ?? [id]) : e.kind === "group" ? e.members.flatMap((m) => (m.kind === "tab" ? [m.id] : m.tabIds)) : e.kind === "tab" ? [e.id] : e.tabIds,
+  );
+}
+
+export function stripListOf(windowId: string, playing: ReadonlySet<string>): StripListSection[] | null {
+  const s = useBrowser.getState();
+  const w = s.windows[windowId];
+  const mode = stripModeOf(s, windowId);
+  if (!w || mode === "classic") return null;
+  const { open } = candidates(s, windowId);
+  const byId = new Map(open.map((r) => [r.id, r]));
+  const order = [...new Set(stripOrder(s, windowId, w.profileId))].filter((id) => byId.has(id));
+  const genius = mode === "genius";
+  const sections = stripListSections(genius, order, genius ? playing : NO_PLAYING, (id) => s.tabs[id]?.lastActiveAt ?? 0, w.activeTabIds[w.profileId] ?? "");
+  const inStrip = new Set(order);
+  const elsewhere = open.filter((r) => !inStrip.has(r.id));
+  return [
+    ...sections.map((section) => ({ kind: section.kind, rows: section.ids.map((id) => byId.get(id)!) })),
+    ...(elsewhere.length ? [{ kind: "otherWindows" as const, rows: elsewhere }] : []),
+  ];
+}

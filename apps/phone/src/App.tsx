@@ -1,10 +1,13 @@
-import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
-import { FrameProbe } from "./components/perf/FrameProbe";
-import { countRender, interactionPerfEnabled } from "./state/app/interactionPerf";
+import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { labTrace } from "./platform/lab";
+import { MiniPlayer } from "./components/media/MiniPlayer";
+import { FrameProbe, touchProbe } from "./components/perf/FrameProbe";
+import { beginInteraction, countRender, INTERACTION_WINDOW_MS, interactionPerfEnabled } from "./state/app/interactionPerf";
 import { AppState, BackHandler, Platform, StyleSheet, useWindowDimensions, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { BrowsingScreen } from "./components/browsing/BrowsingScreen";
+import { PageParked } from "./components/browsing/pageParked";
 import { MaterialBarProvider, PersistentMaterialBar } from "./components/browsing/PersistentMaterialBar";
 import { SearchTray } from "./components/search/SearchTray";
 import { StartScreen } from "./components/search/StartScreen";
@@ -23,7 +26,7 @@ import { closeLibrary, useLibrary } from "./state/library/store";
 import { SettingsView } from "./components/settings/SettingsView";
 import { SpacesView } from "./components/sync/SpacesView";
 import { ToastHost } from "./components/toasts/ToastHost";
-import { DesignProvider, followDesign, tabsMotion, useDesign, useTheme, DEFAULT_PROFILE_COLOR, FrostSource, FullSheet, OverlayHost, PROFILE_PRESETS, onDrawnMenuActionChosen, onDrawnMenuOpened, onNativeMenuOpened, ProfileLookContext, Shade, SheetBackground, SURFACES_FROST } from "./components/ui";
+import { DesignProvider, followDesign, tabsMotion, useDesign, usePageUnderBars, useTheme, DEFAULT_PROFILE_COLOR, FrostSource, FullSheet, OverlayHost, PROFILE_PRESETS, onDrawnMenuActionChosen, onDrawnMenuOpened, onNativeMenuOpened, ProfileLookContext, Shade, SheetBackground, SURFACES_FROST } from "./components/ui";
 import { useLook } from "./state/sync/hooks";
 import { startSettingsSources } from "./state/settings/actions";
 import { startSync } from "./state/sync/actions";
@@ -34,8 +37,9 @@ import { offerBrowseForMePage, offerPageSummaryPage, offerSyncPages } from "./st
 import { useOnboarding } from "./state/onboarding/hooks";
 import { bootApp, useBoot } from "./state/app/boot";
 import { startLinks } from "./state/links/links";
+import { startFullPageCapture } from "./platform/fullPageCapture";
 import { useBaseSystemBars, useSystemBars } from "./state/app/systemBars";
-import { useSearchFromDockedMenu, useSearchOpen } from "./state/search/hooks";
+import { useSearchFromDockedMenu, useSearchOpen, useSearchOrigin } from "./state/search/hooks";
 import { useLeavingTab, useOpeningTab, useSheet, useSurface } from "./state/browse/hooks";
 import { reportShownPage, startShownPage } from "./state/browse/shownPageSource";
 import { appBecameActive, appWillResignActive, closeArchive, deckPullInFlight, goBackToStartIfEmpty, keepFrontPictureCurrent, startBrowser, type Surface } from "./state/browse/store";
@@ -55,7 +59,9 @@ import { applyLaunchSettings, runLaunchScenario } from "./state/app/launch";
 import { appStateChanged } from "./state/app/appStateChange";
 import { rememberLaunchLookOnLeaving, useLaunchLook } from "./state/app/launchLook";
 import { frontSheet } from "./state/settings/settingsRules";
-import { inkLayer, lightStatusIcons } from "./lib/statusInk";
+import { inkLayer, lightStatusIcons, underStatusBar } from "./lib/statusInk";
+import { usePageTopTone } from "./state/browse/hooks";
+import { tabsInk } from "./components/ui/tokens";
 import { whenIdle } from "./lib/whenIdle";
 import { countUsage, reportLaunch, startTelemetry } from "./state/telemetry/telemetry";
 import { useIncognito, useShownTabId } from "./state/tabs/hooks";
@@ -83,6 +89,7 @@ export default function App() {
       startBrowser(applyLaunchSettings);
       startShownPage();
       startPageUi();
+      startFullPageCapture();
       startSettingsSources();
       if (syncOffered()) startSync();
       startLinks();
@@ -99,6 +106,11 @@ export default function App() {
       void reportLaunch(Date.now());
       startUpdateChecks();
     });
+    return () => cancelAnimationFrame(frame);
+  }, [ready]);
+  useEffect(() => {
+    if (!ready) return;
+    const frame = requestAnimationFrame(() => beginInteraction("launch", INTERACTION_WINDOW_MS.launch));
     return () => cancelAnimationFrame(frame);
   }, [ready]);
   const drawnSomething = ready || importFailed;
@@ -123,7 +135,7 @@ export default function App() {
     };
   }, []);
   return (
-    <GestureHandlerRootView style={styles.root} onLayout={(event) => resizeRoot(event.nativeEvent.layout.width, event.nativeEvent.layout.height)}>
+    <GestureHandlerRootView style={styles.root} onLayout={(event) => resizeRoot(event.nativeEvent.layout.width, event.nativeEvent.layout.height)} {...(interactionPerfEnabled() ? touchProbe : null)}>
       <SafeAreaProvider>
         <ScreenLayoutProbe onLayoutChange={reportScreenLayout} />
         <ProfileLookContext.Provider value={look}>
@@ -151,6 +163,15 @@ onMaterialBackSwiped(() => {
   if (!useTabs.getState().incognito) countUsage("material_back_swiped");
 });
 
+function useUnderStatusBar(surface: "start" | "deck" | "browsing", tabId: string | null, deck: string, incognito: boolean): string {
+  const theme = useTheme();
+  const stored = useTabs((s) => (tabId ? ((s.open.find((t) => t.id === tabId) ?? s.privates.find((t) => t.id === tabId))?.themeColorHex ?? null) : null));
+  const pageTop = usePageTopTone(tabId, stored);
+  const blankPage = usePageUnderBars() ? theme.pageSurface : theme.canvas;
+  const start = incognito ? tabsInk.incognitoBackdrop[0] : (theme.start.colors[0] ?? theme.canvas);
+  return underStatusBar({ surface, pageTop, blankPage, start, deck });
+}
+
 export function Surfaces() {
   const surface = useSurface();
   const sheet = useSheet();
@@ -168,6 +189,7 @@ export function Surfaces() {
   const voiceSeen = useLatch(voice);
   const onboardingSeen = useLatch(onboarding);
   const sheetProgress = useSharedValue(0);
+  const settingsWarm = useWarmAfterLaunch();
   const libraryOpen = useLibrary((s) => s.open);
   const libraryCovers = material && libraryOpen;
   const systemSheet = SYSTEM_SHEETS && (settingsOpen || libraryOpen || sheet === "archive" || sheet === "spaces");
@@ -185,15 +207,28 @@ export function Surfaces() {
   const incognitoScheme = useMaterialTheme(true).scheme;
   const behind = material && incognito ? incognitoScheme.surface : theme.backdrop[0];
   const settingsFullScreen = material && front === "settings";
-  const lightIcons = settingsFullScreen && layer === "sheet" ? theme.dark : lightStatusIcons(layer, { cover: behind, surface: theme.canvas, deck: behind, incognito: incognito && !libraryCovers });
+  const under = useUnderStatusBar(surface, tabId, behind, incognito);
+  const searchOrigin = useSearchOrigin();
+  const searchDim = searching && searchOrigin === "page" && !material ? theme.trayDim : null;
+  const lightIcons = settingsFullScreen && layer === "sheet" ? theme.dark : lightStatusIcons(layer, { cover: behind, under, deck: behind, searchDim, incognito: incognito && !libraryCovers });
   useEffect(goBackToStartIfEmpty, [tabId, surface]);
   const duo = useScreenLayout((s) => s.layout.name === "wide" || s.layout.name === "split");
   const deckMounted = useDeckStandby(surface, surface === "browsing" && tabId !== null && opening === null && leaving === null && !searching && !voice && !onboarding && front === null, tabId);
   const keepsBar = tabSwitchCuts() && pageOverDeck && surface === "deck";
-  const page = !duo && (surface === "browsing" || pageUnderDeck || keepsBar) && tabId ? <BrowsingScreen tabId={tabId} /> : null;
+  const [frontPage, setFrontPage] = useState<string | null>(null);
+  const nowFront = duo ? null : surface === "browsing" ? tabId : surface === "deck" && frontPage === tabId ? frontPage : null;
+  if (nowFront !== frontPage) setFrontPage(nowFront);
+  const keptBefore = useRef<string | null>(null);
+  useEffect(() => {
+    if (keptBefore.current && frontPage === null) labTrace(`PAGELAB front page released ${keptBefore.current}${duo ? " for the wide or split layout" : ""}`);
+    keptBefore.current = frontPage;
+  }, [frontPage, duo]);
+  const keepsPage = pageOverDeck && surface === "deck" && tabId !== null && tabId === frontPage;
+  const keptOnly = keepsPage && !keepsBar && !pageUnderDeck;
+  const page = !duo && (surface === "browsing" || pageUnderDeck || keepsBar || keepsPage) && tabId ? <BrowsingScreen tabId={tabId} /> : null;
   const deck = !duo && deckMounted ? <TabDeck key="deck" /> : null;
   const pageLayer = page && tabId ? (
-    <PageLayer key="page" away={surface === "deck" && !keepsBar} unseen={!keepsBar && pageOverDeck && surface === "deck" && tabId === opening && deckPullGrowing() !== tabId}>
+    <PageLayer key="page" away={surface === "deck" && !keepsBar} parked={keptOnly} unseen={keptOnly || (!keepsBar && pageOverDeck && surface === "deck" && tabId === opening && deckPullGrowing() !== tabId)}>
       {page}
     </PageLayer>
   ) : null;
@@ -212,13 +247,14 @@ export function Surfaces() {
                   {backgroundMaterial ? <PersistentMaterialBar /> : null}
                 </FrostSource>
               </Shade>
+              <MiniPlayer />
               <SearchTray />
             </Layer>
           </MaterialBarProvider>
         </SheetBackground>
       </DesignProvider>
       <Layer covered={onboarding || voice}>
-        <FullSheet sheet={front} fullScreenSheet="settings" dragEnabled={settings !== "filters"} progress={sheetProgress} onDismiss={front === "settings" ? closeSettings : front === "library" ? closeLibrary : closeArchive}>
+        <FullSheet sheet={front} fullScreenSheet="settings" warm={settingsWarm && !SYSTEM_SHEETS && !material ? "settings" : null} dragEnabled={settings !== "filters"} progress={sheetProgress} onDismiss={front === "settings" ? closeSettings : front === "library" ? closeLibrary : closeArchive}>
           {(shown) => (shown === "settings" ? <SettingsView /> : shown === "library" ? <LibraryView /> : shown === "archive" ? <ArchiveView /> : <SpacesView />)}
         </FullSheet>
       </Layer>
@@ -229,7 +265,7 @@ export function Surfaces() {
       {material ? <MaterialLibrary /> : null}
       <Layer covered={onboarding}>{voiceSeen ? <VoiceSearchView /> : null}</Layer>
       {onboardingSeen ? <OnboardingView /> : null}
-      <ToastHost />
+      <ToastHost covered={sheetCovers || libraryCovers || onboarding || voice} />
       {lightIcons !== null ? <LayerInk key={layer} light={lightIcons} /> : null}
     </>
   );
@@ -237,7 +273,7 @@ export function Surfaces() {
 
 const PAGE_UNSEEN_AWAY = 100_000;
 
-function PageLayer({ away, unseen, children }: { away: boolean; unseen: boolean; children: ReactNode }) {
+function PageLayer({ away, parked, unseen, children }: { away: boolean; parked: boolean; unseen: boolean; children: ReactNode }) {
   return (
     <View
       testID="pageLayer"
@@ -247,7 +283,7 @@ function PageLayer({ away, unseen, children }: { away: boolean; unseen: boolean;
       importantForAccessibility={unseen || away ? "no-hide-descendants" : "auto"}
       accessibilityElementsHidden={unseen || away}
     >
-      {children}
+      <PageParked.Provider value={parked}>{children}</PageParked.Provider>
     </View>
   );
 }
@@ -290,6 +326,15 @@ function useDeckStandby(surface: Surface, pageSettled: boolean, pageId: string |
     }, tabsMotion.deckStandby, tabsMotion.deckStandbyIdle);
   }, [pageSettled, pageId, standby]);
   return surface !== "start" && (standby || surface === "deck");
+}
+
+const SETTINGS_WARM_AFTER_MS = 1500;
+const SETTINGS_WARM_IDLE_MS = 3000;
+
+function useWarmAfterLaunch() {
+  const [warm, setWarm] = useState(false);
+  useEffect(() => whenIdle(() => startTransition(() => setWarm(true)), SETTINGS_WARM_AFTER_MS, SETTINGS_WARM_IDLE_MS), []);
+  return warm;
 }
 
 function LayerInk({ light }: { light: boolean }) {

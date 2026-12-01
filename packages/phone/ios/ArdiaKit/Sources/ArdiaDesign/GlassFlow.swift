@@ -46,14 +46,24 @@ public struct GlassBudgetCooldown: Sendable {
 
   public init() {}
 
+  public private(set) var nextPass: TimeInterval = -.infinity
+
   public mutating func trip(now: TimeInterval) {
     if now - lastTrip > LiquidGlassRules.budgetTripMemory { trips = 0 }
     trips += 1
     lastTrip = now
     until = now + LiquidGlassRules.budgetCooldown(trips: trips)
+    nextPass = now + LiquidGlassRules.coolingPassInterval(trips: trips)
   }
 
   public func isCooling(now: TimeInterval) -> Bool { now < until }
+
+  public mutating func passDue(now: TimeInterval) -> Bool {
+    guard isCooling(now: now) else { return true }
+    guard now >= nextPass else { return false }
+    nextPass = now + LiquidGlassRules.coolingPassInterval(trips: trips)
+    return true
+  }
 }
 
 public struct GlassSnapshotGate: Sendable {
@@ -168,6 +178,10 @@ public struct GlassPageFollow: Sendable {
 }
 
 public enum GlassToneSend {
+  public static let pageSource = "page"
+
+  public static func tells(source: String?) -> Bool { source == pageSource }
+
   public static func needed(toneChanged: Bool, hasColors: Bool, barDark: Bool?, sentBarDark: Bool?) -> Bool {
     guard toneChanged || barDark != sentBarDark else { return false }
     return hasColors || barDark != nil || sentBarDark != nil
@@ -184,6 +198,12 @@ public struct GlassToneGate: Sendable {
   private var since: TimeInterval = 0
 
   public init() {}
+
+  public var isSettling: Bool { pending != nil }
+
+  public mutating func cancelPending() {
+    pending = nil
+  }
 
   public mutating func observe(luminance: Double, now: TimeInterval) -> Bool {
     let wants: Bool
@@ -312,10 +332,18 @@ public enum GlassFlowRules {
     min(max(captureReach, speed * captureReachSeconds), captureReachLongest)
   }
 
-  public static func documentWanted(hasImage: Bool, still: Bool, age: TimeInterval, needed: CGRect, placed: CGRect, document: CGRect, velocity: CGFloat) -> Bool {
+  public static let documentRefreshLongest: TimeInterval = 16
+  public static let documentRefreshGrowth: Double = 4
+  public static let documentRefreshAfterTouch: TimeInterval = 0.6
+
+  public static func documentRefresh(unchanged: Int) -> TimeInterval {
+    min(documentRefresh * pow(documentRefreshGrowth, Double(min(max(unchanged, 0), 8))), documentRefreshLongest)
+  }
+
+  public static func documentWanted(hasImage: Bool, still: Bool, age: TimeInterval, needed: CGRect, placed: CGRect, document: CGRect, velocity: CGFloat, refresh: TimeInterval = documentRefresh) -> Bool {
     guard hasImage, !placed.isNull else { return true }
     let reachable = needed.intersection(document)
-    if still { return age >= documentRefresh || !placed.contains(reachable.isNull ? needed : reachable) }
+    if still { return age >= refresh || !placed.contains(reachable.isNull ? needed : reachable) }
     let lead = min(max(documentLead, abs(velocity) * documentLeadSeconds), documentLeadLongest)
     let ahead = needed.union(needed.offsetBy(dx: 0, dy: velocity >= 0 ? lead : -lead)).intersection(document)
     guard !ahead.isNull else { return false }

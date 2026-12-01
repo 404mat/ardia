@@ -156,6 +156,7 @@ export type AppNative = {
   appIcons(size: number): Promise<AppIcon[]>;
   appIcon(): Promise<string>;
   setAppIcon(id: string): Promise<void>;
+  appIconOnBundle(): Promise<string>;
   systemInfo(): SystemInfo;
   crashReports(since: number): Promise<CrashReport[]>;
   hardwareInfo(): Promise<HardwareInfo>;

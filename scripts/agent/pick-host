@@ -3,13 +3,27 @@
 # and reserves it for 5 minutes so the next caller sees the load it is about to add.
 #   pick-host [min_free_gb]   default 30; prints the host name, falls back to this Mac
 #   PICK_HOSTS="mbp2 mini"    limits the candidates
+# Callers on this Mac take turns: each one probes, picks and reserves under one lock, so two started together
+# never pick the same host from the same counts.
+#   PICK_HOST_RESERVATIONS     the reservations file (default /tmp/ac-pick-host.reservations), for tests
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-  sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 min_free=${1:-30}
-resv=/tmp/ac-pick-host.reservations
+resv=${PICK_HOST_RESERVATIONS:-/tmp/ac-pick-host.reservations}
 touch "$resv"
+if [[ -z ${PICK_HOST_LOCKED:-} ]] && locker=$(command -v lockf || command -v flock); then
+  export PICK_HOST_LOCKED=1
+  if [[ $locker == */lockf ]]; then
+    lockf -k -t 90 "$resv.lock" "$0" "$@"
+  else
+    flock -E 75 -w 90 "$resv.lock" "$0" "$@"
+  fi
+  status=$?
+  (( status == 75 )) || exit "$status"
+  echo "pick-host: waited 90 s for $resv.lock, picking without it" >&2
+fi
 now=$(date +%s)
 is_self() {
   local ip

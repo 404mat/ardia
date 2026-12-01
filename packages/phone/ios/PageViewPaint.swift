@@ -15,12 +15,14 @@ extension PageView {
 
   @MainActor
   func reportDrawnSoon() {
-    guard !drawnSent, drawnTask == nil, window != nil, let page, let webView = hostedWebView, webView.superview === self, !webView.bounds.isEmpty else { return }
+    guard !drawnSent, drawnTask == nil, !parked, window != nil, let page, let webView = hostedWebView, webView.superview === self, !webView.bounds.isEmpty else { return }
     startCoverCap()
     let generation = observing
     drawnTask = Task { @MainActor [weak self, weak webView, weak page] in
       var flatProbes = 0
+      var flatPlace: BlankPageRecovery.DrawnPlace?
       var navigation = page?.navigationGeneration ?? 0
+      var recovery = BlankPageRecovery.Step.none
       for attempt in 0..<PageView.drawnProbeTries {
         if attempt > 0, !(await NextFramePresented.wait()) { return }
         guard !Task.isCancelled, let self, let probed = webView, let page else { return }
@@ -32,14 +34,32 @@ extension PageView {
         let probe = WKSnapshotConfiguration()
         probe.afterScreenUpdates = true
         probe.snapshotWidth = NSNumber(value: PageView.drawnProbeWidth)
+        let place = BlankPageRecovery.DrawnPlace(document: navigation, offset: probed.scrollView.contentOffset)
         guard let image = try? await probed.takeSnapshot(configuration: probe) else { continue }
         guard !Task.isCancelled, self.probing(probed, of: page, navigation: navigation, since: generation) else { continue }
         let flat = await PageSnapshots.isFlatAwayFromMain(image)
         guard !Task.isCancelled, self.probing(probed, of: page, navigation: navigation, since: generation) else { continue }
         if flat {
           if page.isLoading { continue }
+          guard BlankPageRecovery.DrawnPlace(document: navigation, offset: probed.scrollView.contentOffset) == place else {
+            flatProbes = 0
+            continue
+          }
+          if flatPlace != place {
+            flatProbes = 0
+            flatPlace = place
+          }
           flatProbes += 1
           if flatProbes < PageView.flatProbesAccepted { continue }
+          let next = BlankPageRecovery.next(after: recovery, drewThisDocumentBefore: PageView.drewBefore(probed, at: place))
+          if next != .none {
+            recovery = next
+            flatProbes = 0
+            self.recoverBlank(probed, of: page, step: next)
+            continue
+          }
+        } else {
+          PageView.noteDrew(probed, at: place)
         }
         let presented = await NextFramePresented.wait()
         guard !Task.isCancelled else { return }
@@ -59,6 +79,40 @@ extension PageView {
       guard !Task.isCancelled, let self else { return }
       self.drawnTask = nil
       self.removeLastFrame()
+    }
+  }
+
+  private final class DrawnPlaceBox {
+    let place: BlankPageRecovery.DrawnPlace
+    init(_ place: BlankPageRecovery.DrawnPlace) { self.place = place }
+  }
+
+  private static let drawnPlaces = NSMapTable<WKWebView, DrawnPlaceBox>.weakToStrongObjects()
+
+  static func noteDrew(_ webView: WKWebView, at place: BlankPageRecovery.DrawnPlace) {
+    drawnPlaces.setObject(DrawnPlaceBox(place), forKey: webView)
+  }
+
+  static func drewBefore(_ webView: WKWebView, at place: BlankPageRecovery.DrawnPlace) -> Bool {
+    drawnPlaces.object(forKey: webView)?.place == place
+  }
+
+  @MainActor
+  func recoverBlank(_ webView: WKWebView, of page: WebTab, step: BlankPageRecovery.Step) {
+    if PhoneTestBuild.isOn { NSLog("PAGELAB page blank after it drew before: %@", step == .rehost ? "hosting the web view again" : "reloading") }
+    onPageEvent(["name": "blankRecovered", "step": step == .rehost ? "rehost" : "reload"])
+    if step == .rehost, !page.isPrivate { PendingCounts.add(PendingCounts.pageBlanksRecovered) }
+    switch step {
+    case .rehost:
+      guard webView.superview === self, let index = subviews.firstIndex(of: webView) else { return }
+      let frame = webView.frame
+      webView.removeFromSuperview()
+      webView.frame = frame
+      insertSubview(webView, at: index)
+    case .reload:
+      page.reload()
+    case .none:
+      break
     }
   }
 

@@ -52,7 +52,6 @@ import { toggleCastPicker } from "../media/cast";
 import { openManageExtensions, openPinDialog, openWebStore } from "../extensions/actions";
 import { requestAutofill } from "../site/autofill";
 import { copyPageUrl, copySelectedTabUrls, jumpToSelection } from "../site/selection";
-import { copyPageScreenshot } from "../site/pageScreenshot";
 import { shareTab } from "../site/share";
 import { groupOf } from "../pins/tabGrouping";
 import { noteUrlCopied } from "../telemetry/urlCopies";
@@ -69,6 +68,7 @@ import { runLittleArdiaCommand } from "./littleArdiaCommands";
 import { closeSelectionByKey } from "../sidebar/multiTabMenu";
 import { noteSelectionClosedByKey } from "../telemetry/usage";
 import type { ByUser } from "../tabs/closeActivation";
+import { dropTypedLoad } from "../omnibox/typedRedirects";
 
 const newOrId = (arg: string) => (arg === "new" ? null : arg);
 
@@ -229,8 +229,6 @@ export function runCommand({ command, arg, windowId: given }: CommandEvent, { st
       if ((!targeted && copySelectedTabUrls(s, windowId, true)) || !page) return;
       noteUrlCopied(awaitsFirstPage(page.id), cleanUrlReport(page.url).removedTracker);
       return copyLink(markdownLink(page.customTitle || page.title, page.url));
-    case "copyScreenshot":
-      return page ? void copyPageScreenshot(page.id, user?.consent) : undefined;
     case "findInPage":
       if (page) expectFocus(windowId, findFocus(page.id));
       return page ? openFind(page.id, { replace: false }) : undefined;
@@ -247,9 +245,9 @@ export function runCommand({ command, arg, windowId: given }: CommandEvent, { st
     case "findPrevious":
       return page ? findStep(page.id, command === "findPrevious") : undefined;
     case "reload":
-      return void (tabId && withLivePage(tabId, (page) => page.reload()));
+      return void (tabId && withLivePage(tabId, (page, id) => (dropTypedLoad(id), page.reload())));
     case "forceReload":
-      return void (tabId && withLivePage(tabId, (page) => page.forceReload()));
+      return void (tabId && withLivePage(tabId, (page, id) => (dropTypedLoad(id), page.forceReload())));
     case "toggleTabLayout":
       return switchTabLayout(windowId);
     case "setTabLayout": {

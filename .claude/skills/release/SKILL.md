@@ -68,6 +68,30 @@ For each fix:
      as "Site: Linux download <version>" and push (another deploy).
    - Report in two lines: the version, the fix, the smoke result.
 
+**Batches, cut lines and freezes.**
+- When the owner sets a cut line for a nightly, estimate every running task on a waterfall, ship whatever is finished
+  by the line, and pull in anything that finishes earlier.
+- In the last fix rounds before a cut, only data-loss, security or crash findings block. The rest go into one linked
+  follow-up issue, each with why it doesn't block. A frozen release branch takes only blocker and red-CI fixes; new
+  work goes on a side branch that merges after the release.
+- When the owner wants to try a fix before the cut, put the candidate on `mbp1` on a fresh copy of their real profile
+  (cookies included, its own bundle id; never the live profile) (Mac first),
+  say which build it is, and cut only after their go.
+- Never cancel, re-run or dispatch over a live Release run, and never push to its branch or tags while it runs.
+- Never run Sparkle's `generate_keys`, `sign_update` or `generate_appcast` locally without `--ed-key-file` pointing at
+  a throwaway key: without it they use, or create, the signing key in the login keychain.
+
+**The Mac app is the GPUI app** (`docs/releasing.md` › The GPUI app as the nightly): dispatch the loop above with
+`version` and `dry_run`; `gpui_ref` defaults to the dispatched commit, whose checks must be green. CI builds
+`crates/ardia-app` as `com.ardia.browser`, refuses an engine older than the newest release's Chromium, signs and
+notarizes it, and its `gpui-smoke` job (`gpui-smoke.sh`: Sparkle and, on CI, the delta from the newest published
+nightly, entitlement parity, then `carryover.sh --gpui`) must pass before publish. Locally:
+`RELEASE_PROVISIONING_PROFILE=<Developer ID profile> scripts/release.sh <version>`, then `gpui-smoke.sh dist/<version>
+<version>` (`SPARKLE_SDK=<folder with the Sparkle release's Sparkle.framework>`, else `scripts/release/sparkle.sh`
+fetches it; `SMOKE_SIGNING_IDENTITY=<hash>` without an Apple Development identity). `release.sh` refuses a stable until
+a GPUI perf gate exists (#5188). The rollback for everyone is the React Native app released again as the next nightly
+from a branch off the `mac-rn-final` tag, with a higher build number.
+
 Batch nightlies when fixes land close together; never hold a fix back for a stable. A stable release's notes cover
 everything since the previous stable, nightlies included.
 
@@ -150,14 +174,13 @@ scriptlets when that version changes, so our patches reach existing profiles), a
 the release is odd (no digest, a version mismatch): keep the old pin and say so in the report.
 
 ```bash
-sed -i '' 's/MARKETING_VERSION = <previous>;/MARKETING_VERSION = <version>;/; s/CURRENT_PROJECT_VERSION = <n>;/CURRENT_PROJECT_VERSION = <n+1>;/' \
-  apps/browser/macos/Ardia.xcodeproj/project.pbxproj
-git add docs/release-notes/<version>.md apps/browser/macos/Ardia.xcodeproj/project.pbxproj
+sed -i '' 's/^ARDIA_VERSION=.*/ARDIA_VERSION=<version>/; s/^ARDIA_BUILD=.*/ARDIA_BUILD=<n+1>/' version.env
+git add docs/release-notes/<version>.md version.env
 git commit -m "Release <version>"
 scripts/release.sh <version>     # ~15–25 min with notarization; run it in the background and wait
 ```
 
-For a nightly, set `MARKETING_VERSION` to `<version>` (`0.2.37-nightly.1`) the same way, commit as "Nightly <version>",
+For a nightly, set `ARDIA_VERSION` in `version.env` to `<version>` (`0.2.37-nightly.1`) the same way, commit as "Nightly <version>",
 and run `scripts/release.sh <version>`: the version alone makes it a nightly.
 
 Before any of that, check the commit in about a second:
@@ -167,13 +190,13 @@ scripts/release/preflight.mjs <version>    # --mode dry-run as the CI dry run ch
 ```
 
 It reads the published appcast once and fails on everything that would stop the release later: a version that fits
-no channel, missing, empty or unreadable notes, `MARKETING_VERSION` or `CURRENT_PROJECT_VERSION` with more than one
-value across the project's configurations or a version that isn't `<version>`, an `Info.plist` that stopped reading
-them from the build settings, an Arch `pkgver` that `update-pkgbuild.sh` wouldn't derive from `<version>`, a stable
+no channel, missing, empty or unreadable notes, `ARDIA_VERSION`, `ARDIA_BUILD` or `ARDIA_MIN_MACOS` set more than
+once in `version.env` or a version that isn't `<version>`, a GPUI `Info.plist` template that stopped taking them from
+the build (`@VERSION@`, `@BUILD@`), an Arch `pkgver` that `update-pkgbuild.sh` wouldn't derive from `<version>`, a stable
 that isn't above the latest stable in the feed, and a build number that isn't above every build in it (stable and
 nightly share one feed). `release.sh` and the
 Release workflow's `preflight` job run it first, so a stale build number fails in seconds instead of after the engine
-fetch and `pod install`.
+fetch and the build.
 
 `release.sh` checks everything first, then runs the stages in `scripts/release/` in order: `archive.sh`,
 `export-sign.sh`, `verify.sh`, `launch-check.sh`, `notarize.sh`, `package.sh`, `notes.sh`, `appcast.sh`. When one
@@ -190,9 +213,9 @@ scripts/publish-engine.sh              # the engine-<tree> prerelease, never lat
 git add packages/ardiacore/prebuilt-engines.tsv && git commit -m "Prebuilt engine: <tree>" && git push origin main
 ```
 
-`CURRENT_PROJECT_VERSION` is the build number Sparkle compares — it must go up every release, nightlies included
-(release.sh refuses one that isn't above every build in the published feed; read the current value with `grep CURRENT_PROJECT_VERSION …project.pbxproj | sort -u`). release.sh refuses to run
-if `MARKETING_VERSION` doesn't match, the notes file is missing, the tree has uncommitted app or engine
+`ARDIA_BUILD` in `version.env` is the build number Sparkle compares — it must go up every release, nightlies included
+(release.sh refuses one that isn't above every build in the published feed; read the current value with `grep ARDIA_BUILD version.env`). release.sh refuses to run
+if `ARDIA_VERSION` doesn't match, the notes file is missing, the tree has uncommitted app or engine
 changes, or the engine framework is stale (`docs/releasing.md` lists what it checks). It notarizes the app and the DMG with the
 `ardia` notarytool profile (an App Store Connect API key in the login keychain, set up 2026-09-26) and
 ends with "Notarized and stapled." If it says "NOT notarized.", the profile is gone or invalid

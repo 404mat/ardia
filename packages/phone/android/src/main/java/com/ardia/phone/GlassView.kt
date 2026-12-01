@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RuntimeShader
 import android.os.Build
@@ -16,10 +17,13 @@ import android.view.ViewTreeObserver
 import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import androidx.compose.ui.graphics.toArgb
+import com.ardia.design.FrostedStyle
+import com.ardia.design.ProfileLook
 import expo.modules.kotlin.AppContext
 import com.facebook.react.uimanager.PointerEvents
 import com.facebook.react.uimanager.ReactPointerEventsView
 import expo.modules.kotlin.views.ExpoView
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -121,6 +125,18 @@ class GlassView(context: Context, appContext: AppContext) : FrostView(context, a
     var barShadow: Boolean = false
     var shownMs: Float = GlassRules.DEFAULT_SHOWN_MS
     var classicFill: Pair<Int, Int>? = null
+    var clarity: Float = GlassClarity.STANDARD
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+    var privately: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     var surface: String? = null
         set(value) {
             if (field == value) return
@@ -147,6 +163,7 @@ class GlassView(context: Context, appContext: AppContext) : FrostView(context, a
     private var rimShader: RuntimeShader? = null
     private var rimDrawn: LiquidGlassRules.Rim? = null
     private val bound = LensBound()
+    private val clarityStyles = ClarityStyles()
     private val unsourced = UnsourcedWatch({ job, delay -> postDelayed(job, delay) }, { job -> removeCallbacks(job) }) { samplesNow && canBlur() && FrostPage.unsourced(lastChoice) }
 
     init {
@@ -175,6 +192,12 @@ class GlassView(context: Context, appContext: AppContext) : FrostView(context, a
     override fun blursBackdrop(): Boolean = LiquidGlassRules.samplesBackdrop(Build.VERSION.SDK_INT, isClassic, GlassLaunch.flat, GlassShaders.lens.failed) || super.blursBackdrop()
 
     override fun solidFill(dark: Boolean): Int? = classicFill?.let { if (dark) it.second else it.first }
+
+    internal val clarityShown: Float get() = GlassClarity.shown(clarity, isClassic, privately || lookOrNull == ProfileLook.incognito)
+
+    override fun frostStyle(dark: Boolean): FrostedStyle = clarityStyles.of(super.frostStyle(dark), clarityShown, dark)
+
+    override fun plateDim(dark: Boolean): Float = if (dark) GlassClarity.look(clarityShown, true, super.frostStyle(true)).dim else 1f
 
     override fun lensReach(): Float {
         if (!lensOn) return 0f
@@ -301,17 +324,17 @@ class GlassView(context: Context, appContext: AppContext) : FrostView(context, a
         }
     }
 
+    override fun overTint(dark: Boolean): Int? = tint
+
+    override val drawsEdgeLast: Boolean get() = !isClassic
+
     private fun drawGlass(canvas: Canvas) {
         super.drawLook(canvas)
         box.set(0f, 0f, width.toFloat(), height.toFloat())
         outlinePath.reset()
         outlinePath.addRoundRect(box, radiusPx, radiusPx, Path.Direction.CW)
-        tint?.let { tinting ->
-            paint.style = Paint.Style.FILL
-            paint.color = tinting
-            canvas.drawPath(outlinePath, paint)
-        }
         if (drawsRim && canvas.isHardwareAccelerated) drawRim(canvas)
+        drawEdgeOnTop(canvas)
     }
 
     private fun drawRim(canvas: Canvas) {
@@ -339,9 +362,11 @@ class GlassView(context: Context, appContext: AppContext) : FrostView(context, a
         paint.color = GlassRules.classicFill(tinted, dark, look.surface.resolve(dark).toArgb(), classicFill)
         canvas.drawPath(outlinePath, paint)
         val edge = GlassRules.CLASSIC_EDGE_DP * density
-        box.inset(edge / 2f, edge / 2f)
+        val inset = GlassEdge.inset(edge)
+        box.inset(inset, inset)
         outlinePath.reset()
-        outlinePath.addRoundRect(box, (radiusPx - edge / 2f).coerceAtLeast(0f), (radiusPx - edge / 2f).coerceAtLeast(0f), Path.Direction.CW)
+        val edgeRadius = GlassEdge.radius(radiusPx, edge)
+        outlinePath.addRoundRect(box, edgeRadius, edgeRadius, Path.Direction.CW)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = edge
         paint.color = GlassRules.classicEdge(dark)
@@ -385,6 +410,30 @@ class GlassBackdropView(context: Context, appContext: AppContext) : ExpoView(con
     internal data class Placement(val matrix: FloatArray, val alpha: Float, val width: Int, val height: Int) {
         override fun equals(other: Any?): Boolean = other is Placement && alpha == other.alpha && width == other.width && height == other.height && matrix.contentEquals(other.matrix)
         override fun hashCode(): Int = ((31 * matrix.contentHashCode() + alpha.hashCode()) * 31 + width) * 31 + height
+
+        fun sameDrawingAs(other: Placement?): Boolean {
+            if (other == null || width != other.width || height != other.height || alphaByte(alpha) != alphaByte(other.alpha)) return false
+            for (index in matrix.indices) {
+                if (abs(matrix[index] - other.matrix[index]) > stepAt(index)) return false
+            }
+            return true
+        }
+
+        companion object {
+            const val TRANSLATE_STEP_PX = 0.01f
+            const val SCALE_STEP = 0.00001f
+            const val PERSPECTIVE_STEP = 0.00000001f
+
+            fun alphaByte(alpha: Float): Int = if (alpha.isNaN()) UNREADABLE_ALPHA else (alpha.coerceIn(0f, 1f) * 255).roundToInt()
+
+            const val UNREADABLE_ALPHA = -1
+
+            fun stepAt(index: Int): Float = when (index) {
+                Matrix.MTRANS_X, Matrix.MTRANS_Y -> TRANSLATE_STEP_PX
+                Matrix.MPERSP_0, Matrix.MPERSP_1 -> PERSPECTIVE_STEP
+                else -> SCALE_STEP
+            }
+        }
     }
 
     init {
@@ -412,8 +461,18 @@ class GlassBackdropView(context: Context, appContext: AppContext) : ExpoView(con
 
     internal val parked: Boolean get() = drawn.isEmpty() && hosted.none { it.samplesNow }
 
+    private fun movedSinceDrawn(glass: GlassView): Boolean {
+        val now = placement(glass)
+        val before = drawn[glass]
+        return if (now == null) before != null else !now.sameDrawingAs(before)
+    }
+
+    private val seen = Rect()
+
+    private fun onScreen(): Boolean = isAttachedToWindow && isShown && width > 0 && height > 0 && getGlobalVisibleRect(seen)
+
     private val moved = ViewTreeObserver.OnPreDrawListener {
-        if (!parked && hosted.any { placement(it) != drawn[it] }) invalidate()
+        if (!parked && onScreen() && hosted.any(::movedSinceDrawn)) invalidate()
         true
     }
 
@@ -460,7 +519,7 @@ class GlassBackdropView(context: Context, appContext: AppContext) : ExpoView(con
             alpha *= view.alpha * view.transitionAlpha
             view = view.parent as? View
         }
-        if (alpha <= 0f) return null
+        if (!(alpha > 0f)) return null
         global.reset()
         glass.transformMatrixToGlobal(global)
         own.reset()

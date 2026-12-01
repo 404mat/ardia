@@ -291,7 +291,7 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     covers an icon the page script failed to fetch, which reads as `icon_requested` true with `icon_sent` false),
     `icon_error_code`, `error_domain`, `error_code` (macOS's own), `threw`, `error_type` (when it threw), and
     `via_shim` (always true: only notifications that came through the page script are posted by the app).
-  - `settings_snapshot` adds `setting_app_icon` / `default_app_icon`.
+  - `settings_snapshot` adds `setting_app_icon` / `default_app_icon`, and `app_icon_on_bundle` (`default`, `picked`, `missing`, or `other` for an icon the user set in Finder): whether Finder shows the pick on the app bundle (#4819).
   - The context is saved in `telemetry.json` (`context`) every 10 minutes and 3 s after launch while sharing is on
     (the last 12 samples also stay in memory), and cleared when sharing is turned off or a profile is deleted. It's
     sent only with a crash report or an unclean launch. Turning sharing off also drops uncounted tab presses.
@@ -309,6 +309,9 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     deleting a profile clear the pages (and the page the watcher last saw); a sample whose native reads were still
     pending then is dropped before it notes a page, so no page from while sharing was off, or from a deleted
     profile, comes back.
+    The GPUI app (#5121, `crates/ardia-app/src/webui_pages.rs`) keeps the same pages, samples and rules and sends
+    `ctx_webui_pages` with native crashes; it saves them as `webuiPages` in telemetry.json. It doesn't send the
+    other `ctx_*` fields yet.
   - Chromium Framework frames are named from the engine's own symbols, which the engine release publishes with
     their UUIDs (#1054: `publish-engine.sh` uploads the build's dSYMs, `scripts/symbolicate-crash.sh` resolves a
     crash event's frames by the `crash_images` UUID). Nothing is sent from the app for this.

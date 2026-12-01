@@ -3,6 +3,8 @@ import { View } from "react-native";
 import { useTheme } from "../../ui/theme";
 import { useSettings, useTabLayout } from "../../../state/browser/hooks";
 import { chooseScrollToolbar, chooseSidebarSide, chooseTabLayout, updateSettings } from "../../../state/settings/actions";
+import { TabStripModeChoices } from "./TabStripModeChoices";
+import { useNewTabsBesideByGenius } from "../../../state/tabs/stripSignals";
 import { customNewTabUrl, type Settings } from "../../../state/settings/settings";
 import { Box, Button, Checkbox, DialogActions, DialogTitle, PopUp, Segmented, Sheet, space, Text, TextField, Toggle, type Option, type SegmentOption } from "../../ui";
 import { durationMinutes, durationParts, type DurationUnit } from "../../../lib/time";
@@ -117,6 +119,7 @@ function LayoutSection() {
           </Row>
           <ButtonsRow top={top} />
         </Group>
+        {top ? <TabStripModeChoices /> : null}
         <ScrollToolbarChoices />
       </Box>
     </>
@@ -202,8 +205,9 @@ function TabsAndTopAppsSection() {
 function NewTabsSection() {
   const newTabOpens = useSettings((s) => s.newTabOpens);
   const minimal = useSettings((s) => s.minimalismMode);
-  const newTabPosition = useSettings((s) => s.newTabPosition);
   const top = useTabLayout() === "top";
+  const besideByGenius = useNewTabsBesideByGenius(top);
+  const newTabPosition = useSettings((s) => (besideByGenius ? "nextToCurrent" : s.newTabPosition));
   const choosePosition = (position: Settings["newTabPosition"]) =>
     updateSettings(position === "nextToCurrent" ? { newTabPosition: position } : { newTabPosition: position, newTabButtonPosition: position });
   return (
@@ -214,7 +218,7 @@ function NewTabsSection() {
           <PopUp value={minimal ? "commandBar" : newTabOpens} disabled={minimal} options={NEW_TAB_OPENS} onChange={(v) => updateSettings({ newTabOpens: v })} minWidth={160} />
         </Row>
         <NewTabUrlRow anchor="tabs.newTabUrl" />
-        <Row anchor="tabs.newTabPosition">
+        <Row anchor="tabs.newTabPosition" description={besideByGenius ? "Genius opens new tabs next to the current one until you choose here." : undefined}>
           <PopUp value={newTabPosition} options={top ? NEW_TABS_ACROSS : NEW_TABS_DOWN} onChange={choosePosition} minWidth={190} />
         </Row>
         <SettingToggle anchor="tabs.showTabMenuButton" />

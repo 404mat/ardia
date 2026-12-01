@@ -15,7 +15,14 @@ final class GlassCapture {
     case waiting
   }
 
+  struct Blur: Equatable {
+    var sigma: Double
+    var pixelsPerPoint: CGFloat
+    var points: Double
+  }
+
   private struct Landed {
+    let blur: Blur
     let pixels: CVPixelBuffer
     let rect: CGRect
     let valid: CGRect
@@ -25,12 +32,14 @@ final class GlassCapture {
     let follow: (web: WKWebView, offset: CGPoint)?
     let privately: Bool
     let consentWindow: Int?
+    let signature: Int?
   }
 
   private static let queue = DispatchQueue(label: "ardia.glass.capture", qos: .userInitiated)
   private static let largest = 4096
 
   private(set) var texture: MTLTexture?
+  private(set) var heldBlur: Blur?
   private(set) var rect: CGRect = .null
   private(set) var validRect: CGRect = .null
   private(set) var generation = 0
@@ -99,8 +108,8 @@ final class GlassCapture {
     samples = []
   }
 
-  func noteMainThread(ms: Double, now: CFTimeInterval, captured: Bool, privately: Bool, consentWindow: Int?, uncountedMs: Double = 0) {
-    samples = LiquidGlassRules.recentSamples(samples, now: now) + [LiquidGlassRules.CaptureSample(at: now, ms: ms, cold: captured && !warmed, privately: privately, uncountedMs: uncountedMs, consentWindow: consentWindow)]
+  func noteMainThread(ms: Double, now: CFTimeInterval, captured: Bool, privately: Bool, consentWindow: Int?, uncountedMs: Double = 0, duringPageLoad: Bool = false) {
+    samples = LiquidGlassRules.recentSamples(samples, now: now) + [LiquidGlassRules.CaptureSample(at: now, ms: ms, cold: captured && !warmed, privately: privately, uncountedMs: uncountedMs, consentWindow: consentWindow, duringPageLoad: duringPageLoad)]
     if captured { warmed = true }
   }
 
@@ -110,6 +119,7 @@ final class GlassCapture {
   var presence = LiquidGlassRules.PagePresence()
 
   func drop() {
+    tone.cancelPending()
     token += 1
     flying = false
     landed = nil
@@ -117,6 +127,7 @@ final class GlassCapture {
     pageFollow.dropped()
     guard texture != nil else { return }
     texture = nil
+    heldBlur = nil
     rect = .null
     validRect = .null
     generation += 1
@@ -146,14 +157,22 @@ final class GlassCapture {
         for sublayer in view.layer.sublayers ?? [] { Self.walk(sublayer, into: &hasher, budget: &budget, depth: depth) }
       }
     }
-    note(hasher.finalize())
+    note(hasher.finalize(), settleFrames: shiftable ? 1 : LiquidGlassRules.settleFrames)
   }
 
-  private func note(_ value: Int) {
+  private var surveyChanged = false
+
+  func takeSurveyChange() -> Bool {
+    defer { surveyChanged = false }
+    return surveyChanged
+  }
+
+  private func note(_ value: Int, settleFrames: Int) {
     signatureValue = value
+    surveyChanged = value != signature
     if value != signature {
       signature = value
-      settle = LiquidGlassRules.settleFrames
+      settle = settleFrames
       quiet = 0
     } else {
       quiet += 1
@@ -169,11 +188,21 @@ final class GlassCapture {
       return true
     }
     if settle > 0 { return GlassFlowRules.recaptureNow(changed: true, quietFrames: quiet, sinceCapture: now - capturedAt, gap: gap) }
-    return now - capturedAt > LiquidGlassRules.idleRefresh
+    return need == nil && now - capturedAt > LiquidGlassRules.idleRefresh
   }
 
-  func capture(rect wanted: CGRect, pixelsPerPoint: CGFloat, sigma: Double, blurs: inout [GlassBlurJob], now: CFTimeInterval, draw: (CGContext) -> Bool) -> Outcome {
+  var hasWork: Bool { flying || landed != nil || settle > 0 }
+
+  func waits(now: CFTimeInterval) -> Bool { now < retryAt }
+
+  func restyle(_ blur: Blur) {
+    guard texture != nil, let heldBlur, heldBlur != blur else { return }
+    settle = max(settle, 1)
+  }
+
+  func capture(rect wanted: CGRect, blur: Blur, blurs: inout [GlassBlurJob], now: CFTimeInterval, draw: (CGContext) -> Bool) -> Outcome {
     if now < retryAt { return .waiting }
+    let pixelsPerPoint = blur.pixelsPerPoint
     let started = CACurrentMediaTime()
     let width = max(Int((wanted.width * pixelsPerPoint / 16).rounded(.up)) * 16, 16)
     let height = max(Int((wanted.height * pixelsPerPoint / 16).rounded(.up)) * 16, 16)
@@ -198,13 +227,14 @@ final class GlassCapture {
     token += 1
     flying = false
     landed = nil
-    guard inked, install(pixels, rect: captured, valid: wanted, sigma: sigma, blurs: &blurs, at: now) else { return fail(now) }
+    guard inked, install(pixels, rect: captured, valid: wanted, blur: blur, blurs: &blurs, at: now) else { return fail(now) }
     lastTiming = ((CACurrentMediaTime() - started) * 1000, false)
     return .captured
   }
 
-  func start(rect wanted: CGRect, pixelsPerPoint: CGFloat, now: CFTimeInterval, steps: GlassSteps, follow web: WKWebView?, privately: Bool, consentWindow: Int?) -> Outcome {
+  func start(rect wanted: CGRect, blur: Blur, now: CFTimeInterval, steps: GlassSteps, follow web: WKWebView?, privately: Bool, consentWindow: Int?) -> Outcome {
     if now < retryAt || flying { return .waiting }
+    let pixelsPerPoint = blur.pixelsPerPoint
     let width = max(Int((wanted.width * pixelsPerPoint / 16).rounded(.up)) * 16, 16)
     let height = max(Int((wanted.height * pixelsPerPoint / 16).rounded(.up)) * 16, 16)
     guard width <= Self.largest, height <= Self.largest, let pixels = makeBuffer(width: width, height: height) else { return fail(now) }
@@ -213,6 +243,7 @@ final class GlassCapture {
     let token = self.token
     flying = true
     let follow = web.map { (web: $0, offset: $0.scrollView.contentOffset) }
+    let surveyed = signature
     let box = GlassPixels(pixels)
     let slow = GlassLaunch.slowCopy
     Self.queue.async {
@@ -227,7 +258,7 @@ final class GlassCapture {
             return
           }
           self.flying = false
-          self.landed = Landed(pixels: box.pixels, rect: captured, valid: wanted, inked: inked, ms: ms, askedAt: now, follow: follow, privately: privately, consentWindow: consentWindow)
+          self.landed = Landed(blur: blur, pixels: box.pixels, rect: captured, valid: wanted, inked: inked, ms: ms, askedAt: now, follow: follow, privately: privately, consentWindow: consentWindow, signature: surveyed)
           GlassFrames.shared.schedule()
         }
       }
@@ -235,25 +266,27 @@ final class GlassCapture {
     return .started
   }
 
-  func land(sigma: Double, blurs: inout [GlassBlurJob], now: CFTimeInterval) -> Outcome? {
+  func land(blurs: inout [GlassBlurJob], now: CFTimeInterval) -> Outcome? {
     guard let landed else { return nil }
     self.landed = nil
     lastTiming = (landed.ms, true)
     landedPrivately = landed.privately
     landedWindow = landed.consentWindow
     probe?(landed.pixels)
-    guard landed.inked, install(landed.pixels, rect: landed.rect, valid: landed.valid, sigma: sigma, blurs: &blurs, at: landed.askedAt) else { return fail(now) }
+    guard landed.inked, install(landed.pixels, rect: landed.rect, valid: landed.valid, blur: landed.blur, blurs: &blurs, at: landed.askedAt) else { return fail(now) }
     scrollWeb = landed.follow?.web
     pageFollow.installed(following: landed.follow != nil)
     capturedScroll = landed.follow?.offset ?? .zero
+    if landed.signature != signature { settle = max(settle, 1) }
     return .captured
   }
 
-  private func install(_ pixels: CVPixelBuffer, rect captured: CGRect, valid: CGRect, sigma: Double, blurs: inout [GlassBlurJob], at time: CFTimeInterval) -> Bool {
-    guard let (input, holder) = GlassMetal.shared.texture(of: pixels), let blurred = nextOutput(like: input), let blur = GlassMetal.shared.blur(sigma: sigma) else { return false }
+  private func install(_ pixels: CVPixelBuffer, rect captured: CGRect, valid: CGRect, blur: Blur, blurs: inout [GlassBlurJob], at time: CFTimeInterval) -> Bool {
+    guard let (input, holder) = GlassMetal.shared.texture(of: pixels), let blurred = nextOutput(like: input), let kernel = GlassMetal.shared.blur(sigma: blur.sigma) else { return false }
     GlassMetal.shared.flushTextures()
-    blurs.append(GlassBlurJob(kernel: blur, source: input, target: blurred, holder: holder))
+    blurs.append(GlassBlurJob(kernel: kernel, source: input, target: blurred, holder: holder))
     texture = blurred
+    heldBlur = blur
     rect = captured
     validRect = valid.intersection(captured)
     generation += 1
@@ -286,6 +319,7 @@ final class GlassCapture {
     flying = false
     landed = nil
     texture = nil
+    heldBlur = nil
     outputs = []
     rect = .null
     validRect = .null
@@ -299,6 +333,7 @@ final class GlassCapture {
     failures += 1
     retryAt = now + LiquidGlassRules.captureRetryDelay(failures: failures)
     texture = nil
+    heldBlur = nil
     rect = .null
     validRect = .null
     generation += 1

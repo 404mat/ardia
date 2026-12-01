@@ -91,12 +91,19 @@ class PageViewModule : Module() {
         }
 
         OnActivityEntersBackground {
-            PhonePages.leftForeground()
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                PhonePages.leftForeground()
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post { if (!PhonePages.hostIsResumed()) PhonePages.leftForeground() }
+            }
         }
 
         OnActivityDestroys {
             PhonePages.permissionAsks.lost()
-            appContext.currentActivity?.let(PhonePages::detach)
+            appContext.currentActivity?.let { activity ->
+                val main = android.os.Handler(android.os.Looper.getMainLooper())
+                ForegroundAttach.dispatch(android.os.Looper.myLooper() == android.os.Looper.getMainLooper(), main::post) { PhonePages.detach(activity) }
+            }
         }
 
         OnActivityResult { _, payload ->
@@ -191,7 +198,7 @@ class PageViewModule : Module() {
 
         AsyncFunction("setDesktopSite") { pageId: String, enabled: Boolean -> PhonePages.require(pageId).setDesktopSite(enabled) }.runOnQueue(Queues.MAIN)
 
-        AsyncFunction("download") { pageId: String, url: String -> PhonePages.require(pageId).download(url) }.runOnQueue(Queues.MAIN)
+        AsyncFunction("download") { pageId: String, url: String, fileName: String? -> PhonePages.require(pageId).download(url, fileName) }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("print") { pageId: String ->
             val activity = PhonePages.hostActivity() ?: return@AsyncFunction false

@@ -44,7 +44,6 @@ export const COMMANDS = {
   print: { title: "Print…", symbol: "printer", keys: ["⌘P"], ...pageInLittleArdia },
   copyUrl: { title: "Copy URL", symbol: "link", keys: ["⇧⌘C"], ...pageInLittleArdia, onInternalPages: true },
   copyUrlAsMarkdown: { title: "Copy URL as Markdown", symbol: "link", keys: ["⌥⇧⌘C"], ...pageInLittleArdia, onInternalPages: true },
-  copyScreenshot: { title: "Copy Screenshot", barTitle: "Copy Screenshot of Page", symbol: "camera.viewfinder", keys: ["⇧⌘1", "⌘!"], ...pageInLittleArdia },
   findInPage: { title: "Find…", barTitle: "Find in Page", symbol: "text.magnifyingglass", keys: ["⌘F"], ...pageInLittleArdia },
   findNext: { title: "Find Next", keys: ["⌘G"], ...pageInLittleArdia },
   findPrevious: { title: "Find Previous", keys: ["⇧⌘G"], ...pageInLittleArdia },
@@ -248,10 +247,8 @@ const SPLIT_VIEW_COMMANDS: readonly BrowserCommand[] = ["openSplitPane", "openSp
 const EXPORT_COMMANDS: readonly BrowserCommand[] = ["exportBookmarks"];
 const WEBKIT_COMMANDS: readonly BrowserCommand[] = ["togglePageEngine"];
 const HIDING_COMMANDS: readonly BrowserCommand[] = ["hideElement", "showHiddenElements"];
-const SCREENSHOT_COMMANDS: readonly BrowserCommand[] = ["copyScreenshot"];
 export const UNAVAILABLE_COMMANDS: ReadonlySet<string> = new Set([
   ...(splitViewAvailable ? [] : SPLIT_VIEW_COMMANDS),
-  ...(PLATFORM_FEATURES.copiesPageScreenshots ? [] : SCREENSHOT_COMMANDS),
   ...(PLATFORM_FEATURES.exportsBookmarksAndPasswords ? [] : EXPORT_COMMANDS),
   ...(PLATFORM_FEATURES.webKit ? [] : WEBKIT_COMMANDS),
   ...(PLATFORM_FEATURES.contentBlocker ? [] : HIDING_COMMANDS),

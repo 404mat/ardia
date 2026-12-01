@@ -10,7 +10,9 @@
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
+#include "base/path_service.h"
 #include "base/strings/sys_string_conversions.h"
+#include "chrome/common/chrome_paths.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "chrome/browser/apps/platform_apps/shortcut_manager.h"
@@ -73,6 +75,12 @@ NSString* NS(const std::u16string& s) {
 }
 
 using ardiacore::g_delegate;
+
+@protocol ArdiaCoreSessionEnding <NSObject>
+@optional
+- (void)engineSessionWillEnd;
+- (void)engineShutdownWillBegin:(BOOL)sessionEnding;
+@end
 using ardiacore::g_engine;
 using ardiacore::NS;
 
@@ -118,6 +126,13 @@ void StartApplyingProfilePrefs() {
   static base::NoDestructor<ProfilePrefsApplier> applier(manager);
 }
 
+void NotifyShutdownWillBegin(BOOL session_ending) {
+  id<ArdiaCoreEngineDelegate> delegate = g_delegate;
+  if ([delegate respondsToSelector:@selector(engineShutdownWillBegin:)]) {
+    [(id<ArdiaCoreSessionEnding>)delegate engineShutdownWillBegin:session_ending];
+  }
+}
+
 
 }
 
@@ -135,9 +150,33 @@ void OnEngineStarted() {
   [g_delegate engineDidStart];
 }
 
+int OnProfileAcquired() {
+  id<ArdiaCoreEngineDelegate> delegate = g_delegate;
+  if (![delegate respondsToSelector:@selector(engineDidAcquireProfileAtPath:)]) {
+    return 0;
+  }
+  base::FilePath user_data_dir;
+  if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
+    return 1;
+  }
+  return [delegate engineDidAcquireProfileAtPath:base::SysUTF8ToNSString(user_data_dir.value())];
+}
+
 void OnEngineShuttingDown() {
+  NotifyShutdownWillBegin(NO);
   CloseAllExtensionViews();
   [g_delegate engineWillShutDown];
+}
+
+void OnSessionEnding() {
+  NotifyShutdownWillBegin(YES);
+  CloseAllExtensionViews();
+  id<ArdiaCoreEngineDelegate> delegate = g_delegate;
+  if ([delegate respondsToSelector:@selector(engineSessionWillEnd)]) {
+    [(id<ArdiaCoreSessionEnding>)delegate engineSessionWillEnd];
+    return;
+  }
+  [delegate engineWillShutDown];
 }
 
 }
@@ -174,6 +213,10 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
 
 + (ArdiaCoreEngine*)sharedEngine {
   return g_engine;
+}
+
++ (BOOL)reportsProfileAcquisition {
+  return YES;
 }
 
 - (ArdiaCoreProfile*)defaultProfile {

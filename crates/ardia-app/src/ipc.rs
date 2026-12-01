@@ -1,0 +1,1903 @@
+use ardia_state::actions::{Action, NewTab};
+use ardia_state::{TabId, WindowId};
+use serde_json::{Value, json};
+
+use crate::coordinator::{AppCoordinator, ShellEffect};
+use crate::menu_bridge::{CommandOutcome, focused_window};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ControlError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+pub use crate::control_protocol::CONTROL_OFF;
+
+pub const LEFT_BEFORE_ANSWER: &str = "The connection closed before Ardia answered.";
+
+pub const COMMANDS_BESIDE_PRIVATE_WINDOWS: &[&str] = &[
+    "quit",
+    "openSettings",
+    "importBrowserData",
+    "showOnboarding",
+    "newWindow",
+    "newLittleArdia",
+    "reopenClosedWindow",
+    "toggleOpenLinksInLittleArdia",
+];
+
+pub fn control_window(state: &ardia_state::BrowserState) -> Option<WindowId> {
+    state
+        .focus_order
+        .iter()
+        .filter_map(|id| state.window(id.as_str()))
+        .find(|w| w.kind.has_tabs() && w.kind != ardia_state::windows::WindowKind::Incognito)
+        .map(|w| w.id.clone())
+}
+
+fn text<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+}
+
+fn alias_url(url: &str) -> Result<String, ControlError> {
+    crate::control_ops::openable_url(url).map_err(|problem| ControlError::new("refused", problem))
+}
+
+impl AppCoordinator {
+    pub fn answer_control(&self, method: &str, params: &Value) -> Result<Value, ControlError> {
+        self.answer_control_from(0, method, params)
+    }
+
+    pub fn answer_control_from(
+        &self,
+        connection: u64,
+        method: &str,
+        params: &Value,
+    ) -> Result<Value, ControlError> {
+        if !params.is_null() && !params.is_object() {
+            return Err(ControlError::new(
+                "bad_request",
+                "params must be an object.",
+            ));
+        }
+        let _span = ardia_profile::span(ardia_profile::Span::ControlHandler);
+        self.control_admits(connection, method)?;
+        match method {
+            "hello" => {
+                if let Some(problem) = crate::control_protocol::client_protocol_problem(
+                    params,
+                    env!("CARGO_PKG_VERSION"),
+                ) {
+                    return Err(problem);
+                }
+                let caller = params
+                    .get("caller")
+                    .and_then(crate::program_control::parse_control_caller);
+                self.with_program_control(|book| book.hello(connection, caller));
+                Ok(crate::control_protocol::hello(env!("CARGO_PKG_VERSION")))
+            }
+            "caller" => {
+                let known = self.with_program_control(|book| book.note_caller(connection));
+                Ok(json!({ "ok": known }))
+            }
+            "run" => {
+                if !self.program_control_on() {
+                    return Err(ControlError::new("failed", CONTROL_OFF));
+                }
+                self.control_run(connection, params)
+            }
+            "windows" => self.control_windows(params),
+            "commands" => match crate::control_methods::params_problem("commands", params, &[]) {
+                Some(problem) => Err(problem),
+                None => Ok(crate::control_tabs::commands_listing()),
+            },
+            "workspace" => self.control_workspace(params),
+            "apply" => self.control_apply(params),
+            "subscribe" => self.control_subscribe(connection, params),
+            "answer" => crate::control_decide::answer(connection, params),
+            tabs if crate::control_tabs::is_tab_method(tabs) => {
+                self.control_tabs_method(connection, tabs, params)
+            }
+            "closed.restore" => self.control_closed_restore(params),
+            "methods" => Ok(crate::control_protocol::catalog()),
+            "profile" => Ok(ardia_profile::snapshot_json()),
+            "status" => Ok(self.control_status()),
+            "input" => {
+                if !crate::synthetic_input::enabled() {
+                    return Err(ControlError::new(
+                        "refused",
+                        "input is only available when Ardia starts with ARDIA_TEST_INPUT=1",
+                    ));
+                }
+                let steps = crate::synthetic_input::parse(params)
+                    .map_err(|problem| ControlError::new("bad_request", problem))?;
+                let state = self.store().snapshot();
+                let window = match text(params, "window") {
+                    Some(
+                        special @ (crate::synthetic_input::SETTINGS_WINDOW
+                        | crate::synthetic_input::ONBOARDING_WINDOW
+                        | crate::synthetic_input::RECORDING_PILL_WINDOW),
+                    ) => WindowId::new(special),
+                    Some(id) => state
+                        .window(id)
+                        .map(|w| w.id.clone())
+                        .ok_or_else(|| ControlError::new("no_window", "there is no such window"))?,
+                    None => control_window(&state).ok_or_else(|| {
+                        ControlError::new("no_window", "no browser window is open")
+                    })?,
+                };
+                let count = steps.len();
+                self.effect(ShellEffect::SyntheticInput {
+                    window: window.clone(),
+                    steps,
+                });
+                Ok(json!({ "queued": count, "window": window.as_str() }))
+            }
+            "open_url" => {
+                let url = text(params, "url")
+                    .ok_or_else(|| ControlError::new("bad_request", "open_url needs a url"))?;
+                if !crate::links::is_openable(url) {
+                    return Err(ControlError::new("bad_request", "that url can't be opened"));
+                }
+                self.open_url(url);
+                Ok(json!({ "opened": true }))
+            }
+            "new_tab" => {
+                use crate::control_tabs::{Param, Ty, schema_problem};
+                let takes = [
+                    Param {
+                        name: "window",
+                        ty: Ty::Text,
+                    },
+                    Param {
+                        name: "url",
+                        ty: Ty::Text,
+                    },
+                    Param {
+                        name: "background",
+                        ty: Ty::Bool,
+                    },
+                ];
+                if let Some(problem) = schema_problem(method, params, &takes, &[]) {
+                    return Err(problem);
+                }
+                let url = text(params, "url")
+                    .map(alias_url)
+                    .transpose()?
+                    .filter(|url| !url.is_empty());
+                let state = self.store().snapshot();
+                let window = match text(params, "window") {
+                    Some(id) => {
+                        let id = WindowId::new(id);
+                        let kind = state.window(id.as_str()).map(|w| w.kind);
+                        if kind == Some(ardia_state::windows::WindowKind::Incognito) {
+                            return Err(ControlError::new(
+                                "refused",
+                                "the control socket doesn't act on private windows",
+                            ));
+                        }
+                        if kind.is_none_or(|kind| !kind.has_tabs()) {
+                            return Err(ControlError::new("no_window", "there's no such window"));
+                        }
+                        id
+                    }
+                    None => control_window(&state)
+                        .ok_or_else(|| ControlError::new("no_window", "there's no window"))?,
+                };
+                let outcome = self
+                    .dispatch_action(Action::NewTab {
+                        window: window.clone(),
+                        tab: NewTab {
+                            url,
+                            background: params
+                                .get("background")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            ..NewTab::default()
+                        },
+                    })
+                    .map_err(|e| ControlError::new("failed", e.to_string()))?;
+                let tab = outcome
+                    .tab
+                    .ok_or_else(|| ControlError::new("failed", "no tab opened"))?;
+                Ok(json!({ "tab": tab.as_str(), "window": window.as_str() }))
+            }
+            "list_tabs" => Ok(self.control_tabs()),
+            "eval_command" => {
+                let command = text(params, "command").ok_or_else(|| {
+                    ControlError::new("bad_request", "eval_command needs a command")
+                })?;
+                if self.config.background {
+                    return Err(ControlError::new(
+                        "refused",
+                        "eval_command isn't available in background instances; use the dedicated methods (apply, tabs.*, windows.*, closed.restore, …).",
+                    ));
+                }
+                crate::control_methods::runnable_command(command)?;
+                let state = self.store().snapshot();
+                crate::control_tabs::shared_run_refusal(self, &state, command, None, None)?;
+                let private_in_front = focused_window(&state)
+                    .and_then(|window| state.window(window.as_str()).map(|w| w.kind))
+                    .is_some_and(|kind| kind == ardia_state::windows::WindowKind::Incognito);
+                if private_in_front && !COMMANDS_BESIDE_PRIVATE_WINDOWS.contains(&command) {
+                    return Err(ControlError::new(
+                        "refused",
+                        "a private window is in front, and the control socket doesn't act on private windows",
+                    ));
+                }
+                match self.run_command(command, text(params, "arg")) {
+                    Ok(CommandOutcome::Ran) => Ok(json!({ "ran": true, "by": "app" })),
+                    Ok(CommandOutcome::ForUi) => Ok(json!({ "ran": true, "by": "ui" })),
+                    Err(problem) => Err(ControlError::new("refused", problem)),
+                }
+            }
+            "navigate" => {
+                use crate::control_tabs::{Param, Ty, schema_problem};
+                let takes = [
+                    Param {
+                        name: "tab",
+                        ty: Ty::Text,
+                    },
+                    Param {
+                        name: "url",
+                        ty: Ty::Text,
+                    },
+                ];
+                if let Some(problem) = schema_problem(method, params, &takes, &["tab", "url"]) {
+                    return Err(problem);
+                }
+                let tab = self.control_tab(params)?;
+                let url = alias_url(text(params, "url").unwrap_or_default())?;
+                crate::control_tabs::shared_link_refusal(
+                    self,
+                    &self.store().snapshot(),
+                    &tab,
+                    "loading another page",
+                )?;
+                let input = if url.is_empty() {
+                    "ardia://newtab".to_owned()
+                } else {
+                    url
+                };
+                self.dispatch_action(Action::Navigate {
+                    tab: tab.clone(),
+                    input,
+                })
+                .map_err(|e| ControlError::new("failed", e.to_string()))?;
+                Ok(json!({ "tab": tab.as_str() }))
+            }
+            "activate_tab" => {
+                let tab = self.control_tab(params)?;
+                self.dispatch_action(Action::ActivateTab { tab: tab.clone() })
+                    .map_err(|e| ControlError::new("failed", e.to_string()))?;
+                Ok(json!({ "tab": tab.as_str() }))
+            }
+            "close_tab" => {
+                let tab = self.control_tab(params)?;
+                self.dispatch_action(Action::CloseTabs {
+                    tabs: vec![tab.clone()],
+                    last_closes_window: false,
+                })
+                .map_err(|e| ControlError::new("failed", e.to_string()))?;
+                if self.bridge.lock().closing_rows.contains(&tab) {
+                    return Ok(json!({ "tab": tab.as_str(), "closed": false, "asking": true }));
+                }
+                Ok(json!({ "closed": tab.as_str() }))
+            }
+            "quit" => {
+                self.request_quit();
+                Ok(json!({ "quitting": true }))
+            }
+            _ => match crate::control_ops::table::find(method) {
+                Some(entry) => {
+                    crate::control_ops::table::answer_now(self, connection, entry, params)
+                }
+                None => Err(crate::control_protocol::unknown_method(method)),
+            },
+        }
+    }
+
+    pub(crate) fn control_admits(&self, connection: u64, method: &str) -> Result<(), ControlError> {
+        if connection == 0 {
+            return Ok(());
+        }
+        if !self.control_connection_live(connection) {
+            return Err(ControlError::new("failed", LEFT_BEFORE_ANSWER));
+        }
+        let answers_while_off = (method == "open_url"
+            && self.control_connection_instance(connection))
+            || (matches!(method, "input" | "profile") && crate::synthetic_input::enabled());
+        if !self.program_control_on() && !answers_while_off {
+            return Err(ControlError::new("failed", CONTROL_OFF));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_devtools_endpoint(
+        &self,
+        connection: u64,
+        done: impl FnOnce(Result<Value, ControlError>) + Send + 'static,
+    ) {
+        use crate::control_methods::{
+            DEVTOOLS_ENDPOINT_CALL, LEFT, endpoint_from_engine, endpoint_from_status,
+        };
+        let Some(engine) = self.engine() else {
+            return done(Err(ControlError::new(
+                "failed",
+                crate::control_methods::SERVER_OFF,
+            )));
+        };
+        let secret = engine.call_service_secret(
+            DEVTOOLS_ENDPOINT_CALL,
+            "",
+            zeroize::Zeroizing::new("{}".to_owned()),
+        );
+        let weak = self.weak();
+        self.spawn(async move {
+            let read = match secret.await {
+                Ok(reply) => endpoint_from_engine(reply.expose()),
+                Err(_) => {
+                    let Some(engine) = weak.upgrade().and_then(|c| c.engine()) else {
+                        return done(Err(ControlError::new("failed", LEFT)));
+                    };
+                    match engine.call_service("ac_cli_control", "", "{}").await {
+                        Ok(status) => endpoint_from_status(&status, std::process::id()),
+                        Err(_) => Err(crate::control_methods::SERVER_OFF),
+                    }
+                }
+            };
+            let Some(coordinator) = weak.upgrade() else {
+                return done(Err(ControlError::new("failed", LEFT)));
+            };
+            if !coordinator.program_control_on() {
+                return done(Err(ControlError::new("failed", CONTROL_OFF)));
+            }
+            if !coordinator.control_connection_live(connection) {
+                return done(Err(ControlError::new("failed", LEFT)));
+            }
+            done(read.map_err(|problem| ControlError::new("failed", problem)));
+        });
+    }
+
+    fn control_tab(&self, params: &Value) -> Result<TabId, ControlError> {
+        let id = text(params, "tab")
+            .ok_or_else(|| ControlError::new("bad_request", "this method needs a tab"))?;
+        let state = self.store().snapshot();
+        let tab = state
+            .tab(id)
+            .filter(|tab| !tab.is_incognito() && !tab.live.peek)
+            .ok_or_else(|| ControlError::new("no_window", "there's no such tab"))?;
+        Ok(tab.id.clone())
+    }
+
+    fn control_status(&self) -> Value {
+        let state = self.store().snapshot();
+        let focused = control_window(&state);
+        let active = focused
+            .as_ref()
+            .and_then(|w| state.active_tab(w.as_str()))
+            .map(|t| t.id.to_string());
+        let live = self.bridge.lock().tabs.len();
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "engine": format!("{:?}", self.backend()).to_lowercase(),
+            "started": self.is_started(),
+            "shuttingDown": self.is_shutting_down(),
+            "windows": state.windows.values().filter(|w| w.kind.has_tabs()).count(),
+            "tabs": state.tabs.len(),
+            "liveTabs": live,
+            "profiles": state.profiles.len(),
+            "focusedWindow": focused.map(|w| w.to_string()),
+            "activeTab": active,
+        })
+    }
+
+    fn control_tabs(&self) -> Value {
+        let state = self.store().snapshot();
+        let rows: Vec<Value> = state
+            .window_order
+            .iter()
+            .filter_map(|id| state.window(id.as_str()))
+            .filter(|w| w.kind.has_tabs() && w.kind != ardia_state::windows::WindowKind::Incognito)
+            .flat_map(|w| {
+                let active = w.active_tab().cloned();
+                w.tab_ids
+                    .iter()
+                    .filter_map(|id| state.tab(id.as_str()))
+                    .filter(|tab| !tab.is_incognito() && !tab.live.peek)
+                    .map(|tab| {
+                        json!({
+                            "id": tab.id.as_str(),
+                            "window": w.id.as_str(),
+                            "profile": tab.profile_id.as_str(),
+                            "url": tab.url,
+                            "title": tab.display_title(),
+                            "active": active.as_ref() == Some(&tab.id),
+                            "pinned": tab.is_pinned(),
+                            "split": state.split_of(tab.id.as_str()).map(|s| s.id.to_string()),
+                            "loading": tab.live.loading,
+                            "canGoBack": tab.live.can_go_back,
+                            "live": self.engine_tab(&tab.id).is_some(),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        Value::Array(rows)
+    }
+}
+
+#[cfg(unix)]
+pub mod socket {
+    use std::io::{self, BufRead, BufReader, Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+    use std::sync::{Arc, Weak};
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    use serde_json::{Value, json};
+
+    use super::ControlError;
+    use crate::control_doorbell::{Grant, refusal_line};
+    use crate::coordinator::AppCoordinator;
+
+    pub const MAX_LINE: usize = 1024 * 1024;
+    pub const MAX_CONNECTIONS: usize = 8;
+    pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+    pub const APPLY_TIMEOUT: Duration = Duration::from_secs(110);
+    pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+    const MAX_SOCKET_PATH: usize = 100;
+    const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
+
+    type Open = Arc<parking_lot::Mutex<std::collections::HashMap<u64, UnixStream>>>;
+
+    pub struct ControlServer {
+        path: PathBuf,
+        identity: Option<(u64, u64)>,
+        stop: Arc<AtomicBool>,
+        wake: Option<UnixStream>,
+        thread: Option<JoinHandle<()>>,
+        open: Open,
+        _lock: std::fs::File,
+    }
+
+    fn identity(path: &Path) -> Option<(u64, u64)> {
+        std::fs::symlink_metadata(path)
+            .ok()
+            .filter(|meta| meta.file_type().is_socket())
+            .map(|meta| (meta.dev(), meta.ino()))
+    }
+
+    impl std::fmt::Debug for ControlServer {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("ControlServer")
+                .field("path", &self.path)
+                .finish()
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Access {
+        None,
+        DenyOnly,
+        AllowsOthers,
+        Unknown,
+    }
+
+    #[cfg(target_os = "macos")]
+    mod acl {
+        use std::ffi::{CString, c_void};
+        use std::os::raw::{c_char, c_int};
+
+        use super::Access;
+
+        const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
+        const ACL_FIRST_ENTRY: c_int = 0;
+        const ACL_NEXT_ENTRY: c_int = -1;
+        const ACL_EXTENDED_ALLOW: c_int = 1;
+        const ACL_EXTENDED_DENY: c_int = 2;
+        const MODIFYING: [c_int; 6] = [1 << 2, 1 << 5, 1 << 4, 1 << 6, 1 << 12, 1 << 13];
+
+        unsafe extern "C" {
+            fn acl_get_fd_np(fd: c_int, kind: c_int) -> *mut c_void;
+            fn acl_get_link_np(path: *const c_char, kind: c_int) -> *mut c_void;
+            fn acl_get_entry(acl: *mut c_void, entry_id: c_int, entry: *mut *mut c_void) -> c_int;
+            fn acl_get_tag_type(entry: *mut c_void, tag: *mut c_int) -> c_int;
+            fn acl_get_permset(entry: *mut c_void, permset: *mut *mut c_void) -> c_int;
+            fn acl_get_perm_np(permset: *mut c_void, perm: c_int) -> c_int;
+            fn acl_get_qualifier(entry: *mut c_void) -> *mut c_void;
+            fn acl_free(object: *mut c_void) -> c_int;
+            fn acl_init(count: c_int) -> *mut c_void;
+            fn acl_set_fd_np(fd: c_int, acl: *mut c_void, kind: c_int) -> c_int;
+            fn mbr_uid_to_uuid(uid: libc::uid_t, uuid: *mut u8) -> c_int;
+        }
+
+        fn missing(error: Option<i32>) -> Access {
+            match error {
+                Some(libc::ENOENT | libc::ENOTSUP) => Access::None,
+                _ => Access::Unknown,
+            }
+        }
+
+        fn classify(acl: *mut c_void, modifying_only: bool) -> Access {
+            let mut owner = [0u8; 16];
+            let owner_known = unsafe { mbr_uid_to_uuid(libc::geteuid(), owner.as_mut_ptr()) } == 0;
+            let mut entry: *mut c_void = std::ptr::null_mut();
+            let mut id = ACL_FIRST_ENTRY;
+            let mut entries = 0;
+            while unsafe { acl_get_entry(acl, id, &mut entry) } == 0 && !entry.is_null() {
+                id = ACL_NEXT_ENTRY;
+                entries += 1;
+                let mut tag = 0;
+                if unsafe { acl_get_tag_type(entry, &mut tag) } != 0 {
+                    return Access::AllowsOthers;
+                }
+                if tag == ACL_EXTENDED_DENY {
+                    continue;
+                }
+                if tag != ACL_EXTENDED_ALLOW {
+                    return Access::AllowsOthers;
+                }
+                if modifying_only {
+                    let mut permissions: *mut c_void = std::ptr::null_mut();
+                    if unsafe { acl_get_permset(entry, &mut permissions) } != 0
+                        || permissions.is_null()
+                    {
+                        return Access::AllowsOthers;
+                    }
+                    if !MODIFYING
+                        .iter()
+                        .any(|perm| unsafe { acl_get_perm_np(permissions, *perm) } != 0)
+                    {
+                        continue;
+                    }
+                }
+                if !owner_known {
+                    return Access::AllowsOthers;
+                }
+                let qualifier = unsafe { acl_get_qualifier(entry) };
+                if qualifier.is_null() {
+                    return Access::AllowsOthers;
+                }
+                let names_owner =
+                    unsafe { std::slice::from_raw_parts(qualifier.cast::<u8>(), 16) } == owner;
+                unsafe { acl_free(qualifier) };
+                if !names_owner {
+                    return Access::AllowsOthers;
+                }
+            }
+            if entries == 0 {
+                Access::None
+            } else {
+                Access::DenyOnly
+            }
+        }
+
+        fn classified(acl: *mut c_void, modifying_only: bool) -> Access {
+            if acl.is_null() {
+                return missing(std::io::Error::last_os_error().raw_os_error());
+            }
+            let access = classify(acl, modifying_only);
+            unsafe { acl_free(acl) };
+            access
+        }
+
+        pub fn extended_access(fd: c_int) -> Access {
+            classified(unsafe { acl_get_fd_np(fd, ACL_TYPE_EXTENDED) }, false)
+        }
+
+        pub fn others_can_modify(path: &std::path::Path) -> Access {
+            use std::os::unix::ffi::OsStrExt;
+            let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
+                return Access::Unknown;
+            };
+            classified(
+                unsafe { acl_get_link_np(name.as_ptr(), ACL_TYPE_EXTENDED) },
+                true,
+            )
+        }
+
+        pub fn clear(fd: c_int) -> bool {
+            let empty = unsafe { acl_init(0) };
+            if empty.is_null() {
+                return false;
+            }
+            let cleared = unsafe { acl_set_fd_np(fd, empty, ACL_TYPE_EXTENDED) } == 0;
+            unsafe { acl_free(empty) };
+            cleared
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    mod acl {
+        use super::Access;
+
+        pub fn extended_access(_: std::os::raw::c_int) -> Access {
+            Access::None
+        }
+
+        pub fn others_can_modify(_: &std::path::Path) -> Access {
+            Access::None
+        }
+
+        pub fn clear(_: std::os::raw::c_int) -> bool {
+            false
+        }
+    }
+
+    pub use acl::{extended_access, others_can_modify};
+
+    #[cfg(target_os = "macos")]
+    fn ignores_ownership(fd: std::os::raw::c_int) -> Option<bool> {
+        let mut volume: libc::statfs = unsafe { std::mem::zeroed() };
+        (unsafe { libc::fstatfs(fd, &mut volume) } == 0)
+            .then_some(volume.f_flags & libc::MNT_IGNORE_OWNERSHIP as u32 != 0)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn ignores_ownership(_: std::os::raw::c_int) -> Option<bool> {
+        Some(false)
+    }
+
+    pub fn lock_path(socket: &Path) -> PathBuf {
+        let mut name = socket.as_os_str().to_owned();
+        name.push(".lock");
+        PathBuf::from(name)
+    }
+
+    fn only_owner_can_read(lock: &std::fs::File) -> bool {
+        let fd = lock.as_raw_fd();
+        if unsafe { libc::fchmod(fd, 0o600) } != 0 {
+            return false;
+        }
+        if extended_access(fd) != Access::None
+            && (!acl::clear(fd) || extended_access(fd) != Access::None)
+        {
+            return false;
+        }
+        lock.metadata().is_ok_and(|meta| {
+            meta.file_type().is_file()
+                && meta.uid() == unsafe { libc::geteuid() }
+                && meta.mode() & 0o7777 == 0o600
+        })
+    }
+
+    fn take_lock(socket: &Path) -> io::Result<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(lock_path(socket))
+            .map_err(|problem| {
+                io::Error::new(
+                    problem.kind(),
+                    format!("Couldn't open the socket's lock file ({problem})."),
+                )
+            })?;
+        if !only_owner_can_read(&lock)
+            || unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0
+        {
+            ardia_telemetry::counts::count("cli_socket_lock_refusals");
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "Another Ardia is serving this data folder, or its lock file isn't yours alone.",
+            ));
+        }
+        Ok(lock)
+    }
+
+    fn claim(path: &Path) -> io::Result<(UnixListener, std::fs::File)> {
+        if path.as_os_str().len() > MAX_SOCKET_PATH {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the data folder's path is too long for a control socket",
+            ));
+        }
+        let lock = take_lock(path)?;
+        claim_locked(path).map(|listener| (listener, lock))
+    }
+
+    fn claim_locked(path: &Path) -> io::Result<UnixListener> {
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if !meta.file_type().is_socket() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "something that isn't a control socket has the socket's name, so it stays",
+                ));
+            }
+            let stale = Some((meta.dev(), meta.ino()));
+            if UnixStream::connect(path).is_ok() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "another Ardia already answers on this control socket",
+                ));
+            }
+            if identity(path) != stale {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "the control socket changed while Ardia checked it, so it stays",
+                ));
+            }
+            std::fs::remove_file(path)?;
+        }
+        bind_privately(path)
+    }
+
+    fn bind_privately(path: &Path) -> io::Result<UnixListener> {
+        use std::os::unix::fs::DirBuilderExt;
+        static STAGED: AtomicUsize = AtomicUsize::new(0);
+        let tag = (std::process::id() as usize)
+            .wrapping_mul(31)
+            .wrapping_add(STAGED.fetch_add(1, Ordering::Relaxed))
+            & 0xff_ffff;
+        let staging = path.with_file_name(format!(".acs{tag:06x}"));
+        std::fs::DirBuilder::new().mode(0o700).create(&staging)?;
+        let inner = staging.join("s");
+        let placed = UnixListener::bind(&inner).and_then(|listener| {
+            std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o600))?;
+            std::fs::rename(&inner, path)?;
+            Ok(listener)
+        });
+        if placed.is_err() {
+            let _ = std::fs::remove_file(&inner);
+        }
+        let _ = std::fs::remove_dir(&staging);
+        placed
+    }
+
+    fn refused(problem: String) -> io::Error {
+        io::Error::new(io::ErrorKind::PermissionDenied, problem)
+    }
+
+    fn writable_by_others(mode: u32) -> bool {
+        mode & 0o022 != 0
+    }
+
+    pub fn folder_problem(dir: &Path) -> Option<String> {
+        use std::os::unix::ffi::OsStrExt;
+        let shown = dir.display();
+        let Ok(name) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+            return Some(format!("The data folder {shown} isn't a real folder."));
+        };
+        let fd = unsafe {
+            libc::open(
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            let error = io::Error::last_os_error();
+            return Some(match error.raw_os_error() {
+                Some(libc::ELOOP | libc::ENOTDIR) => {
+                    format!("The data folder {shown} isn't a real folder.")
+                }
+                _ => format!("Couldn't read the data folder {shown} ({error})."),
+            });
+        }
+        let folder = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+        let file = std::fs::File::from(folder);
+        let Ok(meta) = file.metadata() else {
+            return Some(format!("Couldn't read the data folder {shown}."));
+        };
+        if !meta.is_dir() {
+            return Some(format!("The data folder {shown} isn't a real folder."));
+        }
+        if meta.uid() != unsafe { libc::geteuid() } {
+            return Some(format!("The data folder {shown} belongs to another user."));
+        }
+        if writable_by_others(meta.mode()) {
+            return Some(format!("Others can write to the data folder {shown}."));
+        }
+        let fd = file.as_raw_fd();
+        match ignores_ownership(fd) {
+            None => {
+                return Some(format!(
+                    "Couldn't read the disk the data folder {shown} is on."
+                ));
+            }
+            Some(true) => {
+                ardia_telemetry::counts::count("cli_socket_open_folders_refused");
+                return Some(format!(
+                    "The data folder {shown} is on a disk that ignores ownership, so anyone could use the socket there."
+                ));
+            }
+            Some(false) => {}
+        }
+        match extended_access(fd) {
+            Access::None | Access::DenyOnly => None,
+            Access::AllowsOthers => {
+                ardia_telemetry::counts::count("cli_socket_open_folders_refused");
+                Some(format!(
+                    "The data folder {shown} has an access list that lets someone else in."
+                ))
+            }
+            Access::Unknown => Some(format!(
+                "Couldn't read the data folder {shown}'s access list."
+            )),
+        }
+    }
+
+    pub fn ancestor_problem(dir: &Path) -> Option<String> {
+        let Ok(real) = std::fs::canonicalize(dir) else {
+            return Some(format!(
+                "Couldn't tell where the data folder {} is.",
+                dir.display()
+            ));
+        };
+        let me = unsafe { libc::geteuid() };
+        for ancestor in real.ancestors().skip(1) {
+            let shown = ancestor.display();
+            let Ok(meta) = std::fs::symlink_metadata(ancestor) else {
+                return Some(format!("Couldn't read {shown}."));
+            };
+            if !meta.file_type().is_dir() {
+                return Some(format!(
+                    "{shown}, which holds the data folder, isn't a real folder."
+                ));
+            }
+            if meta.uid() != 0 && meta.uid() != me {
+                return Some(format!(
+                    "{shown}, which holds the data folder, belongs to another user, who could swap it."
+                ));
+            }
+            if writable_by_others(meta.mode()) && meta.mode() & 0o1000 == 0 {
+                return Some(format!(
+                    "Others can write to {shown}, which holds the data folder, so they could swap it."
+                ));
+            }
+            match others_can_modify(ancestor) {
+                Access::None | Access::DenyOnly => {}
+                Access::AllowsOthers => {
+                    ardia_telemetry::counts::count("cli_socket_open_folders_refused");
+                    return Some(format!(
+                        "{shown}, which holds the data folder, has an access list that lets someone else change it."
+                    ));
+                }
+                Access::Unknown => {
+                    return Some(format!(
+                        "Couldn't read the access list of {shown}, which holds the data folder."
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(target_os = "macos")]
+    fn peer_uid(stream: &UnixStream) -> Option<libc::uid_t> {
+        let mut uid: libc::uid_t = 0;
+        let mut gid: libc::gid_t = 0;
+        (unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0).then_some(uid)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn peer_uid(stream: &UnixStream) -> Option<libc::uid_t> {
+        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        let got = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut cred as *mut libc::ucred).cast(),
+                &mut length,
+            )
+        };
+        (got == 0).then_some(cred.uid)
+    }
+
+    pub fn same_user(stream: &UnixStream) -> bool {
+        peer_uid(stream).is_some_and(|uid| uid == unsafe { libc::geteuid() })
+    }
+
+    impl ControlServer {
+        pub fn start(path: PathBuf, coordinator: &Arc<AppCoordinator>) -> io::Result<Self> {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+                if let Some(problem) = folder_problem(parent).or_else(|| ancestor_problem(parent)) {
+                    return Err(refused(problem));
+                }
+            }
+            let (listener, lock) = claim(&path)?;
+            crate::control_events::record_launch(&coordinator.store().snapshot());
+            let identity = identity(&path);
+            let (wake, woken) = UnixStream::pair()?;
+            listener.set_nonblocking(true)?;
+            let stop = Arc::new(AtomicBool::new(false));
+            let weak = Arc::downgrade(coordinator);
+            let open: Open = Arc::default();
+            let thread = std::thread::Builder::new()
+                .name("ardia-control".into())
+                .spawn({
+                    let stop = stop.clone();
+                    let open = open.clone();
+                    let scope = crate::control_scope::ControlScope::current();
+                    move || scope.run(|| accept_loop(listener, woken, weak, stop, open))
+                })?;
+            log::info!("control socket at {}", path.display());
+            Ok(Self {
+                identity,
+                path,
+                stop,
+                wake: Some(wake),
+                thread: Some(thread),
+                open,
+                _lock: lock,
+            })
+        }
+
+        pub fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for ControlServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            crate::control_events::stop_all();
+            crate::control_decide::stop_responders();
+            crate::control_tabs::release_all_holds();
+            let served: Vec<u64> = self.open.lock().keys().copied().collect();
+            crate::control_ops::devtools::close_served(&served);
+            drop(self.wake.take());
+            for (_, stream) in self.open.lock().drain() {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+            if self.identity.is_some() && identity(&self.path) == self.identity {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+
+    fn wait_for_clients(listener: &UnixListener, woken: &UnixStream) -> bool {
+        let mut fds = [
+            libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: woken.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        loop {
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+            if ready >= 0 {
+                break;
+            }
+            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                return false;
+            }
+        }
+        fds[1].revents == 0 && fds[0].revents & libc::POLLIN != 0
+    }
+
+    fn next_client(listener: &UnixListener) -> Option<UnixStream> {
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => return stream.set_nonblocking(false).is_ok().then_some(stream),
+                Err(problem) if problem.kind() == io::ErrorKind::Interrupted => {}
+                Err(problem) if problem.kind() == io::ErrorKind::WouldBlock => return None,
+                Err(problem) => {
+                    log::debug!("the control socket couldn't take a client: {problem}");
+                    std::thread::sleep(ACCEPT_BACKOFF);
+                    return None;
+                }
+            }
+        }
+    }
+
+    fn accept_loop(
+        listener: UnixListener,
+        woken: UnixStream,
+        coordinator: Weak<AppCoordinator>,
+        stop: Arc<AtomicBool>,
+        streams: Open,
+    ) {
+        let open = Arc::new(AtomicUsize::new(0));
+        while !stop.load(Ordering::Acquire) && wait_for_clients(&listener, &woken) {
+            while let Some(stream) = next_client(&listener) {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                admit(stream, &open, &coordinator, &stop, &streams);
+            }
+        }
+    }
+
+    fn admit(
+        stream: UnixStream,
+        open: &Arc<AtomicUsize>,
+        coordinator: &Weak<AppCoordinator>,
+        stop: &Arc<AtomicBool>,
+        streams: &Open,
+    ) {
+        if !same_user(&stream) {
+            ardia_telemetry::counts::count("cli_socket_other_users_refused");
+            return;
+        }
+        if open.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
+            open.fetch_sub(1, Ordering::AcqRel);
+            let mut stream = stream;
+            let _ = writeln!(
+                stream,
+                "{}",
+                crate::control_doorbell::refusal_line(crate::control_doorbell::Outcome::Full)
+            );
+            return;
+        }
+        let coordinator = coordinator.clone();
+        let stop = stop.clone();
+        let counted = open.clone();
+        let streams = streams.clone();
+        let scope = crate::control_scope::ControlScope::current();
+        let spawned = std::thread::Builder::new()
+            .name("ardia-control-client".into())
+            .spawn(move || {
+                let _scope = scope.enter();
+                serve(stream, &coordinator, &stop, &streams);
+                counted.fetch_sub(1, Ordering::AcqRel);
+            });
+        if spawned.is_err() {
+            open.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    fn read_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
+        let room = (MAX_LINE + 1).saturating_sub(line.len()) as u64;
+        let read = reader.take(room).read_until(b'\n', line)?;
+        if read == 0 && line.is_empty() {
+            return Ok(false);
+        }
+        if line.len() > MAX_LINE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the request is too long",
+            ));
+        }
+        Ok(true)
+    }
+
+    fn reply(id: Value, answer: Result<Value, ControlError>) -> Value {
+        match answer {
+            Ok(result) => json!({ "id": id, "result": result }),
+            Err(error) => {
+                json!({ "id": id, "error": { "code": error.code, "message": error.message } })
+            }
+        }
+    }
+
+    pub fn answer_line(line: &[u8], coordinator: &Weak<AppCoordinator>) -> Value {
+        answer_line_from(0, line, coordinator)
+    }
+
+    pub fn answer_line_from(
+        connection: u64,
+        line: &[u8],
+        coordinator: &Weak<AppCoordinator>,
+    ) -> Value {
+        answer_request(connection, 0, line, coordinator).0
+    }
+
+    pub fn answer_wire_line(
+        connection: u64,
+        request: u64,
+        line: &[u8],
+        coordinator: &Weak<AppCoordinator>,
+    ) -> String {
+        let (answer, mutating) = answer_request(connection, request, line, coordinator);
+        crate::control_protocol::fitted_reply(&answer, mutating)
+    }
+
+    fn answer_request(
+        connection: u64,
+        request: u64,
+        line: &[u8],
+        coordinator: &Weak<AppCoordinator>,
+    ) -> (Value, bool) {
+        let _counting = crate::counted::carried().enter();
+        let crate::control_protocol::Request { id, method, params } =
+            match crate::control_protocol::parse_request(line) {
+                Ok(request) => request,
+                Err((id, problem)) => return (reply(id, Err(problem)), false),
+            };
+        let mutating = crate::control_protocol::mutates(&method);
+        (
+            answer_parsed(connection, request, id, method, params, coordinator),
+            mutating,
+        )
+    }
+
+    fn answer_parsed(
+        connection: u64,
+        request: u64,
+        id: Value,
+        method: String,
+        params: Value,
+        coordinator: &Weak<AppCoordinator>,
+    ) -> Value {
+        if method == "profile"
+            && (params.is_null() || params.is_object())
+            && (connection == 0
+                || coordinator
+                    .upgrade()
+                    .is_some_and(|c| c.control_admits(connection, &method).is_ok()))
+        {
+            return reply(id, Ok(ardia_profile::snapshot_json()));
+        }
+        let Some(coordinator) = coordinator.upgrade() else {
+            return reply(
+                id,
+                Err(ControlError::new("failed", "Ardia is shutting down.")),
+            );
+        };
+        let _span = ardia_profile::span(ardia_profile::Span::ControlRequest);
+        let socket_family = socket_call_field(&method);
+        let abandoned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (sender, receiver) = sync_channel(1);
+        let usage = method == "workspace" && params.get("usage") == Some(&Value::Bool(true));
+        let method_waits_for_a_plugin = method == "plugins.call";
+        let answers_later = crate::control_ops::table::find(&method)
+            .filter(|entry| matches!(entry.run, crate::control_ops::table::Run::Later(_)));
+        if let Some(entry) = answers_later {
+            coordinator.post(move |coordinator| {
+                let done: crate::control_ops::table::Done = Box::new(move |answer| {
+                    let _ = sender.send(answer);
+                });
+                let admitted = coordinator
+                    .control_admits(connection, &method)
+                    .and_then(|()| entry.checked(&params));
+                match (admitted, &entry.run) {
+                    (Err(problem), _) => done(Err(problem)),
+                    (Ok(()), crate::control_ops::table::Run::Later(run)) => {
+                        run(coordinator, connection, params, done)
+                    }
+                    (Ok(()), crate::control_ops::table::Run::Now(run)) => {
+                        done(run(coordinator, connection, &params))
+                    }
+                }
+            });
+        } else if method == "windows" {
+            coordinator.post(move |coordinator| {
+                if let Err(problem) = coordinator.control_admits(connection, &method) {
+                    let _ = sender.send(Err(problem));
+                    return;
+                }
+                coordinator.read_windows(&params, move |answer| {
+                    let _ = sender.send(answer);
+                });
+            });
+        } else if usage || method == "tabs.consoleDelta" {
+            coordinator.post(move |coordinator| {
+                if let Err(problem) = coordinator.control_admits(connection, &method) {
+                    let _ = sender.send(Err(problem));
+                    return;
+                }
+                let done = move |answer| {
+                    let _ = sender.send(answer);
+                };
+                if usage {
+                    coordinator.read_workspace_usage(params, done);
+                } else {
+                    coordinator.read_console_delta(params, done);
+                }
+            });
+        } else if method == crate::control_methods::DEVTOOLS_ENDPOINT {
+            let consent = crate::counted::token();
+            coordinator.post(move |coordinator| {
+                let done = move |answer: Result<Value, ControlError>| {
+                    crate::engine_cli_counts::note_devtools_endpoint(consent.as_ref(), &answer);
+                    let _ = sender.send(answer);
+                };
+                let checked = crate::control_methods::params_problem(&method, &params, &[])
+                    .map_or_else(|| coordinator.control_admits(connection, &method), Err);
+                match checked {
+                    Ok(()) => coordinator.read_devtools_endpoint(connection, done),
+                    Err(problem) => done(Err(problem)),
+                }
+            });
+        } else if crate::plugins::service::is_socket_method(&method) {
+            coordinator.post(move |coordinator| {
+                if let Err(problem) = coordinator.control_admits(connection, &method) {
+                    let _ = sender.send(Err(problem));
+                    return;
+                }
+                let Some(plugins) = coordinator.plugin_service() else {
+                    let _ = sender.send(Err(ControlError::new(
+                        "failed",
+                        "Plugins aren't running in this Ardia.",
+                    )));
+                    return;
+                };
+                let weak = coordinator.weak();
+                let asked = method.clone();
+                let serving: crate::plugins::service::Serving = Box::new(move || {
+                    weak.upgrade()
+                        .is_some_and(|c| c.control_admits(connection, &asked).is_ok())
+                });
+                plugins.socket_method(
+                    &method,
+                    &params,
+                    serving,
+                    Box::new(move |answer| {
+                        let _ = sender.send(
+                            answer.map_err(|(code, message)| ControlError::new(code, message)),
+                        );
+                    }),
+                );
+            });
+        } else {
+            let serving = abandoned.clone();
+            coordinator.post(move |coordinator| {
+                let answer = crate::control_events::serving(request, serving, || {
+                    coordinator.answer_control_from(connection, &method, &params)
+                });
+                let _ = sender.send(answer);
+            });
+        }
+        drop(coordinator);
+        ardia_profile::strict::blocking(ardia_profile::strict::Blocking::Ipc);
+        let waits = if let Some(wait) = answers_later.and_then(|entry| entry.wait) {
+            wait
+        } else if socket_family == "cli_socket_calls_workspace" {
+            APPLY_TIMEOUT
+        } else if method_waits_for_a_plugin {
+            crate::plugins::service::PLUGIN_CALL_WAIT
+        } else {
+            ANSWER_TIMEOUT
+        };
+        let answer = match receiver.recv_timeout(waits) {
+            Ok(answer) => answer,
+            Err(RecvTimeoutError::Timeout) => {
+                crate::control_events::abandon_request(connection, request, &abandoned);
+                Err(ControlError::new(
+                    "failed",
+                    crate::control_protocol::NO_ANSWER_IN_TIME,
+                ))
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(ControlError::new(
+                "failed",
+                "Ardia stopped before answering.",
+            )),
+        };
+        note_socket_call(socket_family, &answer);
+        reply(id, answer)
+    }
+
+    pub(crate) fn socket_call_field(method: &str) -> &'static str {
+        match method.split('.').next().unwrap_or_default() {
+            "run" | "apply" | "workspace" | "offscreen" | "spaces" | "tabGroups" => {
+                "cli_socket_calls_workspace"
+            }
+            "tabs" | "closed" => "cli_socket_calls_tabs",
+            "windows" | "littleArdia" => "cli_socket_calls_windows",
+            "profiles" => "cli_socket_calls_profiles",
+            "splits" => "cli_socket_calls_splits",
+            "peek" => "cli_socket_calls_peek",
+            "bookmarks" => "cli_socket_calls_bookmarks",
+            "history" => "cli_socket_calls_history",
+            "downloads" => "cli_socket_calls_downloads",
+            "settings" | "search" => "cli_socket_calls_settings",
+            "sites" => "cli_socket_calls_sites",
+            "extensions" => "cli_socket_calls_extensions",
+            "plugins" => "cli_socket_calls_plugins",
+            "media" => "cli_socket_calls_media",
+            "sync" => "cli_socket_calls_sync",
+            "passwords" | "autofill" => "cli_socket_calls_secrets",
+            "pins" => "cli_socket_calls_pins",
+            "favicons" => "cli_socket_calls_favicons",
+            "sharedFolders" => "cli_socket_calls_shared_folders",
+            "live" => "cli_socket_calls_live",
+            "presets" => "cli_socket_calls_presets",
+            "airTraffic" => "cli_socket_calls_air_traffic",
+            "permissions" => "cli_socket_calls_permissions",
+            "menus" => "cli_socket_calls_menus",
+            "devtools" => "cli_socket_calls_devtools",
+            "files" => "cli_socket_calls_files",
+            _ => "cli_socket_calls_core",
+        }
+    }
+
+    fn note_socket_call(field: &'static str, answer: &Result<Value, ControlError>) {
+        ardia_telemetry::counts::count(field);
+        let failed = match answer {
+            Ok(result) => result.get("ok").and_then(Value::as_bool) == Some(false),
+            Err(_) => true,
+        };
+        if failed {
+            ardia_telemetry::counts::count("cli_socket_call_failures");
+        }
+    }
+
+    static REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+    fn serve(
+        stream: UnixStream,
+        coordinator: &Weak<AppCoordinator>,
+        stop: &AtomicBool,
+        streams: &Open,
+    ) {
+        static CONNECTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let connection = CONNECTIONS.fetch_add(1, Ordering::Relaxed);
+        let Ok(closer) = stream.try_clone() else {
+            return;
+        };
+        if let Ok(copy) = stream.try_clone() {
+            streams.lock().insert(connection, copy);
+        }
+        if stop.load(Ordering::Acquire) {
+            streams.lock().remove(&connection);
+            return;
+        }
+        let Some(grant) = admit_peer(connection, &stream, coordinator, stop) else {
+            streams.lock().remove(&connection);
+            return;
+        };
+        serve_connection(connection, stream, coordinator, stop, grant);
+        crate::control_events::closed(connection);
+        let _ = closer.shutdown(std::net::Shutdown::Both);
+        streams.lock().remove(&connection);
+        crate::control_tabs::release_holds_of(connection);
+        crate::control_ops::table::connection_closed(connection);
+        if let Some(coordinator) = coordinator.upgrade() {
+            coordinator.control_closed(connection);
+            coordinator.post(move |coordinator| {
+                crate::control_ops::devtools::close_for(coordinator, connection);
+                coordinator.with_program_control(|book| book.closed(connection));
+                coordinator.push_cli_holds();
+            });
+        }
+    }
+
+    fn admit_peer(
+        connection: u64,
+        stream: &UnixStream,
+        coordinator: &Weak<AppCoordinator>,
+        stop: &AtomicBool,
+    ) -> Option<Grant> {
+        let coordinator = coordinator.upgrade()?;
+        match coordinator.admit_control_peer(connection, stream, stop) {
+            Ok(grant) => Some(grant),
+            Err(outcome) => {
+                if let Some(outcome) = outcome {
+                    let mut writer = stream;
+                    let _ = writeln!(writer, "{}", refusal_line(outcome));
+                }
+                None
+            }
+        }
+    }
+
+    fn still_approved(coordinator: &Weak<AppCoordinator>, grant: &mut Grant) -> bool {
+        grant.until.is_none()
+            || coordinator
+                .upgrade()
+                .is_some_and(|coordinator| coordinator.control_still_approved(grant))
+    }
+
+    pub fn read_timeout(grant: &Grant, now: f64) -> Option<Duration> {
+        grant.until.map(|until| {
+            Duration::from_secs_f64((until - now).clamp(0.001, IDLE_TIMEOUT.as_secs_f64()))
+        })
+    }
+
+    pub fn expired(grant: &Grant, now: f64) -> bool {
+        grant.until.is_some_and(|until| until <= now)
+    }
+
+    fn now_seconds() -> f64 {
+        ardia_state::store::now_ms() as f64 / 1000.0
+    }
+
+    type SharedGrant = Arc<parking_lot::Mutex<Grant>>;
+
+    fn write_permit(
+        connection: u64,
+        coordinator: &Weak<AppCoordinator>,
+        grant: &SharedGrant,
+        closer: Option<UnixStream>,
+    ) -> crate::control_events::Permit {
+        let coordinator = coordinator.clone();
+        let grant = grant.clone();
+        Arc::new(move || {
+            let allowed = coordinator.upgrade().is_some_and(|c| {
+                c.control_connection_live(connection) && {
+                    let mut grant = grant.lock();
+                    grant.until.is_none() || c.control_still_approved(&mut grant)
+                }
+            });
+            if !allowed && let Some(stream) = &closer {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            allowed
+        })
+    }
+
+    pub struct ExpiringWriter {
+        stream: UnixStream,
+        grant: SharedGrant,
+        coordinator: Weak<AppCoordinator>,
+    }
+
+    impl ExpiringWriter {
+        pub fn new(stream: UnixStream, grant: Grant, coordinator: Weak<AppCoordinator>) -> Self {
+            Self {
+                stream,
+                grant: Arc::new(parking_lot::Mutex::new(grant)),
+                coordinator,
+            }
+        }
+
+        fn cut(&self) -> io::Error {
+            ardia_telemetry::counts::count("cli_socket_writes_cut_at_expiry");
+            let _ = self.stream.shutdown(std::net::Shutdown::Both);
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the program's approval ran out while Ardia waited for it to read",
+            )
+        }
+    }
+
+    impl Write for ExpiringWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            loop {
+                let timeout = read_timeout(&self.grant.lock(), now_seconds());
+                self.stream.set_write_timeout(timeout)?;
+                match self.stream.write(bytes) {
+                    Err(problem)
+                        if matches!(
+                            problem.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) && timeout.is_some() =>
+                    {
+                        let mut grant = self.grant.lock();
+                        if !expired(&grant, now_seconds())
+                            || still_approved(&self.coordinator, &mut grant)
+                        {
+                            continue;
+                        }
+                        drop(grant);
+                        return Err(self.cut());
+                    }
+                    other => return other,
+                }
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.stream.flush()
+        }
+    }
+
+    fn serve_connection(
+        connection: u64,
+        stream: UnixStream,
+        coordinator: &Weak<AppCoordinator>,
+        stop: &AtomicBool,
+        mut grant: Grant,
+    ) {
+        let Ok(writer) = stream.try_clone() else {
+            return;
+        };
+        let writer = ExpiringWriter::new(writer, grant.clone(), coordinator.clone());
+        let shared = writer.grant.clone();
+        let writer: crate::control_events::Writer =
+            Arc::new(parking_lot::Mutex::new(Box::new(writer)));
+        let permit = write_permit(connection, coordinator, &shared, stream.try_clone().ok());
+        crate::control_events::connected_with(connection, writer.clone(), permit.clone());
+        let timeouts = stream.try_clone().ok();
+        let mut reader = BufReader::new(stream);
+        let mut line = Vec::new();
+        loop {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(stream) = &timeouts {
+                let _ = stream.set_read_timeout(read_timeout(&grant, now_seconds()));
+            }
+            match read_line(&mut reader, &mut line) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(problem)
+                    if matches!(
+                        problem.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) && grant.until.is_some() =>
+                {
+                    if !expired(&grant, now_seconds()) || still_approved(coordinator, &mut grant) {
+                        continue;
+                    }
+                    return;
+                }
+                Err(problem) => {
+                    if problem.kind() == io::ErrorKind::InvalidData {
+                        let answer = reply(
+                            Value::Null,
+                            Err(ControlError::new("bad_request", problem.to_string())),
+                        );
+                        let _ = crate::control_events::write_permitted(
+                            &writer,
+                            &*permit,
+                            &answer.to_string(),
+                        );
+                    }
+                    return;
+                }
+            }
+            let request = std::mem::take(&mut line);
+            let trimmed = request.trim_ascii();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let _counting = crate::counted::carried().enter();
+            if !still_approved(coordinator, &mut grant) {
+                return;
+            }
+            let request = REQUESTS.fetch_add(1, Ordering::Relaxed);
+            let answer = answer_wire_line(connection, request, trimmed, coordinator);
+            let live = coordinator
+                .upgrade()
+                .is_some_and(|c| c.control_connection_live(connection));
+            if !live || !still_approved(coordinator, &mut grant) {
+                return;
+            }
+            if !crate::control_events::write_permitted(&writer, &*permit, &answer) {
+                return;
+            }
+            crate::control_events::after_reply(connection, request);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn persistent_sessions_have_no_idle_cutoff_and_timed_ones_wait_for_expiry() {
+            assert_eq!(read_timeout(&Grant::default(), 100.0), None);
+            let timed = Grant {
+                until: Some(10_000.0),
+                ..Grant::default()
+            };
+            assert_eq!(read_timeout(&timed, 100.0), Some(IDLE_TIMEOUT));
+            assert!(!expired(&timed, 100.0));
+            assert!(expired(&timed, 10_000.0));
+            assert!(!expired(&Grant::default(), f64::MAX));
+        }
+
+        struct Pieces(Vec<Option<&'static [u8]>>);
+
+        impl Read for Pieces {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                if self.0.is_empty() {
+                    return Ok(0);
+                }
+                match self.0.remove(0) {
+                    Some(bytes) => {
+                        out[..bytes.len()].copy_from_slice(bytes);
+                        Ok(bytes.len())
+                    }
+                    None => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+                }
+            }
+        }
+
+        #[test]
+        fn a_line_split_across_a_read_timeout_is_kept_whole() {
+            let mut reader = BufReader::new(Pieces(vec![Some(b"{\"id\":"), None, Some(b"1}\n")]));
+            let mut line = Vec::new();
+            assert!(read_line(&mut reader, &mut line).is_err());
+            assert!(read_line(&mut reader, &mut line).expect("a line"));
+            assert_eq!(line, b"{\"id\":1}\n");
+            line.clear();
+            assert!(!read_line(&mut reader, &mut line).expect("closed"));
+        }
+
+        #[test]
+        fn the_socket_folder_must_be_private_and_the_peer_the_same_user() {
+            let dir = tempfile::tempdir().expect("dir");
+            let folder = std::fs::canonicalize(dir.path())
+                .expect("real")
+                .join("data");
+            std::fs::create_dir(&folder).expect("data");
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+                .expect("private");
+            assert_eq!(folder_problem(&folder), None);
+            assert_eq!(ancestor_problem(&folder), None);
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777))
+                .expect("open");
+            assert!(folder_problem(&folder).is_some_and(|p| p.contains("Others can write")));
+            let inner = folder.join("inner");
+            std::fs::create_dir(&inner).expect("inner");
+            assert!(ancestor_problem(&inner).is_some_and(|p| p.contains("could swap it")));
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+                .expect("private");
+            let link = folder.join("link");
+            std::os::unix::fs::symlink(&inner, &link).expect("link");
+            assert!(folder_problem(&link).is_some_and(|p| p.contains("isn't a real folder")));
+            let socket = inner.join("s.sock");
+            let listener = claim(&socket).expect("claimed");
+            let mode = std::fs::symlink_metadata(&socket).expect("socket").mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            drop(listener);
+            let (mine, theirs) = UnixStream::pair().expect("pair");
+            assert!(same_user(&mine) && same_user(&theirs));
+        }
+
+        #[test]
+        fn a_write_to_a_program_that_stopped_reading_ends_when_its_approval_runs_out() {
+            let (ours, theirs) = UnixStream::pair().expect("pair");
+            let grant = Grant {
+                key: Some("program".into()),
+                until: Some(now_seconds() + 0.3),
+                instance: false,
+            };
+            let writer: crate::control_events::Writer = Arc::new(parking_lot::Mutex::new(
+                Box::new(ExpiringWriter::new(ours, grant, Weak::new())),
+            ));
+            let (done, finished) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let line = "x".repeat(4 << 20);
+                let wrote = crate::control_events::write_permitted(&writer, &|| true, &line);
+                let _ = done.send(wrote);
+            });
+            let wrote = finished.recv_timeout(Duration::from_secs(5));
+            assert_eq!(wrote, Ok(false), "the blocked write gives up at expiry");
+            let mut rest = Vec::new();
+            let mut theirs = theirs;
+            let _ = theirs.set_read_timeout(Some(Duration::from_secs(5)));
+            assert!(
+                theirs.read_to_end(&mut rest).is_ok(),
+                "the program is cut off"
+            );
+            assert!(rest.len() < 4 << 20);
+        }
+
+        fn add_acl(path: &Path, entry: &str) {
+            let added = std::process::Command::new("/bin/chmod")
+                .arg("+a")
+                .arg(entry)
+                .arg(path)
+                .status()
+                .expect("chmod");
+            assert!(added.success(), "chmod +a {entry}");
+        }
+
+        fn private_folder(dir: &tempfile::TempDir, name: &str) -> PathBuf {
+            let folder = std::fs::canonicalize(dir.path()).expect("real").join(name);
+            std::fs::create_dir(&folder).expect("folder");
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+                .expect("private");
+            folder
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn an_access_list_that_lets_someone_else_in_is_refused_like_the_old_app() {
+            let dir = tempfile::tempdir().expect("dir");
+            let folder = private_folder(&dir, "data");
+            assert_eq!(folder_problem(&folder), None);
+            add_acl(&folder, "everyone deny delete");
+            assert_eq!(folder_problem(&folder), None, "a deny-only list is fine");
+            add_acl(&folder, "everyone allow list");
+            assert!(
+                folder_problem(&folder).is_some_and(|p| p.contains("access list")),
+                "{:?}",
+                folder_problem(&folder)
+            );
+            let holder = private_folder(&dir, "holder");
+            let inner = holder.join("inner");
+            std::fs::create_dir(&inner).expect("inner");
+            std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o700))
+                .expect("private");
+            assert_eq!(ancestor_problem(&inner), None);
+            add_acl(&holder, "everyone allow list");
+            assert_eq!(
+                ancestor_problem(&inner),
+                None,
+                "reading a parent changes nothing"
+            );
+            add_acl(&holder, "everyone allow delete_child");
+            assert!(
+                ancestor_problem(&inner).is_some_and(|p| p.contains("access list")),
+                "{:?}",
+                ancestor_problem(&inner)
+            );
+        }
+
+        #[test]
+        fn one_server_holds_the_socket_lock_until_it_stops() {
+            let dir = tempfile::tempdir().expect("dir");
+            let folder = private_folder(&dir, "data");
+            let socket = folder.join("ArdiaControl.sock");
+            let first = claim(&socket).expect("claimed");
+            std::fs::remove_file(&socket).expect("gone before it was published");
+            let second = claim(&socket);
+            assert!(
+                second
+                    .as_ref()
+                    .is_err_and(|p| p.kind() == io::ErrorKind::AddrInUse),
+                "a second server never publishes over the first: {second:?}"
+            );
+            assert!(std::fs::symlink_metadata(&socket).is_err());
+            let lock = lock_path(&socket);
+            assert_eq!(
+                std::fs::symlink_metadata(&lock).expect("lock").mode() & 0o7777,
+                0o600
+            );
+            drop(first);
+            std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o644))
+                .expect("loosened");
+            #[cfg(target_os = "macos")]
+            add_acl(&lock, "everyone allow read");
+            let again = claim(&socket).expect("the lock is free once the first stops");
+            assert_eq!(
+                std::fs::symlink_metadata(&lock).expect("lock").mode() & 0o7777,
+                0o600
+            );
+            assert_eq!(extended_access(again.1.as_raw_fd()), Access::None);
+            drop(again);
+            std::fs::remove_file(&lock).expect("lock");
+            std::os::unix::fs::symlink(folder.join("elsewhere"), &lock).expect("link");
+            assert!(
+                claim(&socket).is_err(),
+                "a linked lock file is never followed"
+            );
+            assert!(std::fs::symlink_metadata(folder.join("elsewhere")).is_err());
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod profile_tests {
+    use std::sync::Weak;
+
+    use serde_json::{Value, json};
+
+    #[test]
+    fn profile_answers_numbers_off_the_main_thread_and_changes_nothing() {
+        let line = json!({"id": 7, "method": "profile"}).to_string();
+        let answer = super::socket::answer_line(line.as_bytes(), &Weak::new());
+        assert_eq!(answer["id"], 7);
+        let result = &answer["result"];
+        assert_eq!(result["enabled"], ardia_profile::ENABLED);
+        for key in [
+            "spans",
+            "frames",
+            "main_thread",
+            "hangs",
+            "actions",
+            "trace",
+        ] {
+            assert!(!result[key].is_null(), "{key}");
+        }
+        let query = &result["spans"]["omnibox.query"];
+        for field in ["count", "p50_ms", "p90_ms", "p99_ms", "max_ms"] {
+            assert!(query[field].is_number(), "{field}");
+        }
+        for slot in ["main", "settings", "onboarding", "little"] {
+            let frames = &result["frames"][slot];
+            for field in ["frames", "late", "dropped"] {
+                assert!(frames[field].is_u64(), "{slot}.{field}");
+            }
+            for metric in [
+                "layout",
+                "prepaint",
+                "paint",
+                "draw",
+                "handoff",
+                "frame",
+                "input_to_frame",
+            ] {
+                assert!(frames[metric]["p99_ms"].is_number(), "{slot}.{metric}");
+            }
+            for kind in ["scroll", "momentum", "magnify"] {
+                let input = &result["input_latency"][slot][kind];
+                for field in [
+                    "count",
+                    "p50_ms",
+                    "p99_ms",
+                    "late",
+                    "under_17ms",
+                    "over_100ms",
+                ] {
+                    assert!(input[field].is_number(), "{slot}.{kind}.{field}");
+                }
+            }
+        }
+        let spec = crate::control_protocol::catalog()
+            .as_array()
+            .and_then(|all| all.iter().find(|m| m["name"] == "profile").cloned())
+            .expect("profile is listed");
+        assert_eq!(spec["mutates"], Value::Bool(false));
+        let refused = json!({"id": 8, "method": "profile", "params": [1]}).to_string();
+        let answer = super::socket::answer_line(refused.as_bytes(), &Weak::new());
+        assert!(answer["error"].is_object());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod socket_family_tests {
+    use super::socket::socket_call_field;
+
+    #[test]
+    fn each_method_area_counts_under_the_old_apps_socket_family() {
+        let cases = [
+            ("hello", "cli_socket_calls_core"),
+            ("apply.run", "cli_socket_calls_workspace"),
+            ("tabGroups.list", "cli_socket_calls_workspace"),
+            ("closed.list", "cli_socket_calls_tabs"),
+            ("littleArdia.open", "cli_socket_calls_windows"),
+            ("search.engines", "cli_socket_calls_settings"),
+            ("passwords.list", "cli_socket_calls_secrets"),
+            ("autofill.cards", "cli_socket_calls_secrets"),
+            ("sharedFolders.list", "cli_socket_calls_shared_folders"),
+            ("airTraffic.rules", "cli_socket_calls_air_traffic"),
+            ("devtools.endpoint", "cli_socket_calls_devtools"),
+            ("files.arm", "cli_socket_calls_files"),
+            ("unknownArea.call", "cli_socket_calls_core"),
+        ];
+        for (method, field) in cases {
+            assert_eq!(socket_call_field(method), field, "{method}");
+        }
+        let old = &ardia_telemetry::schema::old_events()["usage_counts"].fields;
+        for family in [
+            "core",
+            "workspace",
+            "tabs",
+            "windows",
+            "profiles",
+            "splits",
+            "peek",
+            "bookmarks",
+            "history",
+            "downloads",
+            "settings",
+            "sites",
+            "extensions",
+            "plugins",
+            "media",
+            "sync",
+            "secrets",
+            "pins",
+            "favicons",
+            "shared_folders",
+            "live",
+            "presets",
+            "air_traffic",
+            "permissions",
+            "menus",
+            "devtools",
+            "files",
+        ] {
+            let field = format!("cli_socket_calls_{family}");
+            assert!(old.contains(&field), "{field} is an old field");
+        }
+    }
+}

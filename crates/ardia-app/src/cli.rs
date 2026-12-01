@@ -1,0 +1,773 @@
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use ardia_engine::LaunchOptions;
+
+pub const DATA_DIR_ENV: &str = "ARDIA_DATA_DIR";
+pub const BACKGROUND_ENV: &str = "ARDIA_BACKGROUND";
+pub const MOCK_ENGINE_ENV: &str = "ARDIA_MOCK_ENGINE";
+pub const REMOTE_DEBUGGING_PORT_ENV: &str = "ARDIA_REMOTE_DEBUGGING_PORT";
+pub const FRAMEWORK_ENV: &str = "ARDIACORE_FRAMEWORK";
+
+pub const USAGE: &str = "\
+Usage: ardia [options] [url ...] [-- engine switches]
+
+Options:
+  --data-dir <path>              Keep everything in <path> (or set ARDIA_DATA_DIR)
+  --mock-engine                  Run the UI on the mock engine, without Chromium (or ARDIA_MOCK_ENGINE=1)
+  --background                   Never take focus or show dialogs (or ARDIA_BACKGROUND=1)
+  --remote-debugging-port <port> Open Chromium's DevTools port (scratch data dirs only)
+  --open-url <url>               Open <url> once the browser is up (repeatable)
+  --framework <path>             Load this Chromium Framework (or set ARDIACORE_FRAMEWORK)
+  --no-onboarding                Skip onboarding even if it was never finished
+  --no-ipc                       Don't open the control socket
+  --version                      Print the version
+  -h, --help                     Print this help
+
+Unknown --switches go to Chromium unchanged.
+";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineChoice {
+    Auto,
+    Mock,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchConfig {
+    pub program: String,
+    pub data_dir: PathBuf,
+    pub scratch: bool,
+    pub engine: EngineChoice,
+    pub background: bool,
+    pub allow_audio: bool,
+    pub allow_occlusion: bool,
+    pub remote_debugging_port: Option<u16>,
+    pub open_urls: Vec<String>,
+    pub switches: Vec<String>,
+    pub framework: Option<PathBuf>,
+    pub onboarding: bool,
+    pub ipc: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CliOutcome {
+    Run(Box<LaunchConfig>),
+    Exit { code: i32, message: String },
+}
+
+fn flag_on(value: Option<String>) -> bool {
+    value.is_some_and(|value| matches!(value.trim(), "1" | "true" | "yes"))
+}
+
+fn port(value: &str) -> Option<u16> {
+    value.trim().parse::<u16>().ok().filter(|port| *port > 0)
+}
+
+fn looks_like_url(arg: &str) -> bool {
+    let lower = arg.to_ascii_lowercase();
+    ["http://", "https://", "file://", "about:", "ardia://"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme))
+}
+
+fn is_cocoa_default(arg: &str) -> bool {
+    let mut chars = arg.chars();
+    chars.next() == Some('-')
+        && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && !arg.starts_with("-psn_")
+}
+
+pub const DEV_BUNDLE_ID: &str = "dev.ardia.browser";
+pub const RELEASE_BUNDLE_ID: &str = "com.ardia.browser";
+
+pub fn test_hooks_allowed_for(scratch: bool, debug: bool, bundle_id: Option<&str>) -> bool {
+    scratch && (debug || bundle_id != Some(RELEASE_BUNDLE_ID))
+}
+
+pub fn test_hooks_allowed(scratch: bool) -> bool {
+    test_hooks_allowed_for(scratch, cfg!(debug_assertions), main_bundle_id().as_deref())
+}
+pub const PREWARM_ENV: &str = "ARDIA_PREWARM";
+pub const APP_VERSION: &str = match option_env!("ARDIA_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+pub fn app_version() -> &'static str {
+    APP_VERSION
+}
+
+pub fn prewarm_only(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    env(PREWARM_ENV).is_some_and(|value| !value.is_empty())
+}
+
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    if let (Ok(first), Ok(second)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+        use std::os::unix::fs::MetadataExt;
+        return first.dev() == second.dev() && first.ino() == second.ino();
+    }
+    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let trimmed = |path: PathBuf| path.components().collect::<PathBuf>();
+    let (first, second) = (trimmed(resolved(a)), trimmed(resolved(b)));
+    if cfg!(target_os = "macos") {
+        first.to_string_lossy().to_lowercase() == second.to_string_lossy().to_lowercase()
+    } else {
+        first == second
+    }
+}
+pub const DEV_DATA_FOLDER: &str = "Ardia GPUI";
+
+pub fn mac_data_folder(bundle_id: Option<&str>) -> String {
+    let usable = |id: &&str| {
+        !id.is_empty()
+            && *id != DEV_BUNDLE_ID
+            && !id.starts_with('.')
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    };
+    bundle_id
+        .filter(usable)
+        .map_or_else(|| DEV_DATA_FOLDER.to_owned(), str::to_owned)
+}
+
+#[cfg(target_os = "macos")]
+pub fn main_bundle_id() -> Option<String> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+    let bundle: Option<Retained<AnyObject>> = unsafe { msg_send![class!(NSBundle), mainBundle] };
+    let id: Option<Retained<NSString>> = unsafe { msg_send![&*bundle?, bundleIdentifier] };
+    id.map(|id| id.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn main_bundle_id() -> Option<String> {
+    None
+}
+
+pub fn team_signed() -> bool {
+    static TEAM_SIGNED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TEAM_SIGNED.get_or_init(|| {
+        matches!(
+            crate::control_peer::resolve_self().signer,
+            crate::control_peer::Signer::Team(_)
+        )
+    })
+}
+
+pub fn default_data_dir(home: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    let home = home
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+            .join(mac_data_folder(main_bundle_id().as_deref()))
+    } else if cfg!(target_os = "windows") {
+        env("APPDATA")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData/Roaming"))
+            .join("Ardia GPUI")
+    } else {
+        env("XDG_DATA_HOME")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local/share"))
+            .join("ardia-gpui")
+    }
+}
+
+pub const PIPE_REFUSAL: &str = "\
+Ardia opens a DevTools pipe (--remote-debugging-pipe) only on a scratch data folder, never on your own profile, so \
+Playwright's chromium.launch() and Puppeteer's pipe mode would wait forever here.
+Give the launch a scratch folder of its own:
+  chromium.launch({ executablePath, env: { ...process.env, ARDIA_DATA_DIR: \"<scratch folder>\" } })
+or drive your own browser with the ardia command (ardia browse).";
+
+const PIPE_SWITCHES: [&str; 2] = ["remote-debugging-pipe", "remote-debugging-io-pipes"];
+
+fn asks_for_a_devtools_pipe(arg: &str) -> bool {
+    let arg = ardia_engine::launch::as_chromium_reads(arg);
+    let Some(name) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) else {
+        return false;
+    };
+    let name = name.split_once('=').map_or(name, |(name, _)| name);
+    PIPE_SWITCHES.contains(&name)
+}
+
+pub fn pipe_refusal(switches: &[String], mock_keychain: bool) -> Option<&'static str> {
+    (!mock_keychain && switches.iter().any(|arg| asks_for_a_devtools_pipe(arg)))
+        .then_some(PIPE_REFUSAL)
+}
+
+fn exit(code: i32, message: impl Into<String>) -> CliOutcome {
+    CliOutcome::Exit {
+        code,
+        message: message.into(),
+    }
+}
+
+pub fn parse(
+    args: impl IntoIterator<Item = OsString>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> CliOutcome {
+    let mut args = args
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned());
+    let program = args.next().unwrap_or_else(|| "ardia".to_owned());
+    let mut data_dir: Option<PathBuf> = None;
+    let mut mock = flag_on(env(MOCK_ENGINE_ENV));
+    let mut background = flag_on(env(BACKGROUND_ENV));
+    let mut remote_debugging_port = env(REMOTE_DEBUGGING_PORT_ENV).and_then(|value| port(&value));
+    let mut open_urls = Vec::new();
+    let mut switches = Vec::new();
+    let mut framework = env(FRAMEWORK_ENV)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    let mut onboarding = true;
+    let mut ipc = true;
+    let mut engine_only = false;
+    while let Some(arg) = args.next() {
+        if engine_only {
+            switches.push(arg);
+            continue;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => {
+                (name.to_owned(), Some(value.to_owned()))
+            }
+            _ => (arg.clone(), None),
+        };
+        let mut value = |what: &str| -> Result<String, CliOutcome> {
+            match inline.clone().or_else(|| args.next()) {
+                Some(value) if !value.is_empty() => Ok(value),
+                _ => Err(exit(2, format!("{name} needs {what}\n\n{USAGE}"))),
+            }
+        };
+        match name.as_str() {
+            "--" => engine_only = true,
+            "-h" | "--help" => return exit(0, USAGE),
+            "--version" => return exit(0, format!("Ardia {APP_VERSION}")),
+            "--data-dir" => match value("a folder") {
+                Ok(dir) => data_dir = Some(PathBuf::from(dir)),
+                Err(outcome) => return outcome,
+            },
+            "--mock-engine" => mock = true,
+            "--background" => background = true,
+            "--no-onboarding" => onboarding = false,
+            "--no-ipc" => ipc = false,
+            "--remote-debugging-port" => match value("a port").map(|v| port(&v)) {
+                Ok(Some(parsed)) => remote_debugging_port = Some(parsed),
+                Ok(None) => {
+                    return exit(
+                        2,
+                        format!("--remote-debugging-port needs a port from 1 to 65535\n\n{USAGE}"),
+                    );
+                }
+                Err(outcome) => return outcome,
+            },
+            "--open-url" => match value("a URL") {
+                Ok(url) => open_urls.push(url),
+                Err(outcome) => return outcome,
+            },
+            "--framework" => match value("a path") {
+                Ok(path) => framework = Some(PathBuf::from(path)),
+                Err(outcome) => return outcome,
+            },
+            _ if arg.starts_with("-psn_") => {}
+            _ if arg.starts_with("--") => switches.push(arg),
+            _ if is_cocoa_default(&arg) => {
+                args.next();
+            }
+            _ if looks_like_url(&arg) => open_urls.push(arg),
+            _ => return exit(2, format!("ardia doesn't know {arg:?}\n\n{USAGE}")),
+        }
+    }
+    let named = data_dir.or_else(|| {
+        env(DATA_DIR_ENV)
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+    });
+    let installed = default_data_dir(env("HOME").map(PathBuf::from).as_deref(), env);
+    let scratch = named
+        .as_deref()
+        .is_some_and(|named| !same_folder(named, &installed));
+    let data_dir = named.unwrap_or(installed);
+    let instance = env(ardia_engine::launch::INSTANCE_ENV);
+    let allow_audio = ardia_engine::launch::instance_flag(instance.as_deref(), "allowAudio");
+    let allow_occlusion =
+        ardia_engine::launch::instance_flag(instance.as_deref(), "allowOcclusion");
+    CliOutcome::Run(Box::new(LaunchConfig {
+        program,
+        data_dir,
+        scratch,
+        engine: if mock {
+            EngineChoice::Mock
+        } else {
+            EngineChoice::Auto
+        },
+        background,
+        allow_audio,
+        allow_occlusion,
+        remote_debugging_port,
+        open_urls,
+        switches,
+        framework,
+        onboarding,
+        ipc,
+    }))
+}
+
+fn is_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+impl LaunchConfig {
+    pub fn chromium_data_dir(&self) -> PathBuf {
+        self.data_dir.join("Chromium")
+    }
+
+    pub fn socket_path(&self) -> PathBuf {
+        self.data_dir.join(crate::control_protocol::SOCKET_NAME)
+    }
+
+    pub fn launch_options(&self) -> LaunchOptions {
+        self.launch_options_for(crate::synthetic_input::enabled())
+    }
+
+    pub fn launch_options_for(&self, test_input: bool) -> LaunchOptions {
+        let mut options = LaunchOptions::new(self.chromium_data_dir());
+        options.program = self.program.clone();
+        options.scratch_data_dir = self.scratch;
+        options.mock_keychain = self.scratch || !team_signed();
+        options.background = self.background;
+        options.allow_audio = self.allow_audio;
+        options.allow_occlusion = self.allow_occlusion;
+        options.remote_debugging_port = self.remote_debugging_port;
+        options.extra_switches = self.switches.clone();
+        options.page_full_screen_without_key_window = crate::adopt::TEST_BUILD
+            && self.scratch
+            && self.background
+            && test_input
+            && !is_symlink(&self.chromium_data_dir());
+        options
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn run(args: &[&str], vars: &[(&str, &str)]) -> CliOutcome {
+        let vars: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let env = move |name: &str| vars.get(name).cloned();
+        parse(
+            std::iter::once("ardia")
+                .chain(args.iter().copied())
+                .map(OsString::from),
+            &env,
+        )
+    }
+
+    fn config(args: &[&str], vars: &[(&str, &str)]) -> LaunchConfig {
+        match run(args, vars) {
+            CliOutcome::Run(config) => *config,
+            other => panic!("expected a launch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_a_hidden_scratch_test_input_launch_asks_for_page_full_screen_without_a_key_window() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let data = dir.path().to_str().expect("utf8").to_owned();
+        let hidden = config(&["--background"], &[("ARDIA_DATA_DIR", data.as_str())]);
+        assert!(
+            hidden
+                .launch_options_for(true)
+                .page_full_screen_without_key_window
+        );
+        assert!(
+            !hidden
+                .launch_options_for(false)
+                .page_full_screen_without_key_window
+        );
+        let shown = config(&[], &[("ARDIA_DATA_DIR", data.as_str())]);
+        assert!(
+            !shown
+                .launch_options_for(true)
+                .page_full_screen_without_key_window
+        );
+        let installed = config(&["--background"], &[]);
+        assert!(
+            !installed
+                .launch_options_for(true)
+                .page_full_screen_without_key_window
+        );
+        #[cfg(unix)]
+        {
+            let elsewhere = tempfile::tempdir().expect("profile");
+            std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("Chromium"))
+                .expect("link");
+            assert!(
+                !hidden
+                    .launch_options_for(true)
+                    .page_full_screen_without_key_window
+            );
+        }
+    }
+
+    #[test]
+    fn flags_and_their_environment_twins_agree() {
+        let flagged = config(
+            &[
+                "--data-dir",
+                "/tmp/a",
+                "--mock-engine",
+                "--background",
+                "--remote-debugging-port=9333",
+            ],
+            &[("HOME", "/Users/x")],
+        );
+        let from_env = config(
+            &[],
+            &[
+                ("ARDIA_DATA_DIR", "/tmp/a"),
+                ("ARDIA_MOCK_ENGINE", "1"),
+                ("ARDIA_BACKGROUND", "1"),
+                ("ARDIA_REMOTE_DEBUGGING_PORT", "9333"),
+            ],
+        );
+        for config in [&flagged, &from_env] {
+            assert_eq!(config.data_dir, PathBuf::from("/tmp/a"));
+            assert!(config.scratch && config.background);
+            assert_eq!(config.engine, EngineChoice::Mock);
+            assert_eq!(config.remote_debugging_port, Some(9333));
+        }
+        let options = flagged.launch_options();
+        assert!(options.mock_keychain && options.background);
+        assert_eq!(options.user_data_dir, PathBuf::from("/tmp/a/Chromium"));
+        let args = options.to_args();
+        assert!(args.contains(&"--remote-debugging-port=9333".to_owned()));
+        assert!(args.contains(&"--use-mock-keychain".to_owned()));
+        assert!(args.contains(&"--mute-audio".to_owned()));
+    }
+
+    #[test]
+    fn a_hidden_instance_keeps_sound_and_occlusion_when_its_instance_list_allows_them() {
+        let allowed = config(
+            &[],
+            &[
+                ("ARDIA_DATA_DIR", "/tmp/a"),
+                ("ARDIA_BACKGROUND", "1"),
+                (
+                    "ARDIA_INSTANCE",
+                    "downloadsDir=/tmp/d,allowAudio,allowOcclusion",
+                ),
+            ],
+        );
+        assert!(allowed.allow_audio && allowed.allow_occlusion);
+        let args = allowed.launch_options().to_args();
+        assert!(args.contains(&"--ardia-background".to_owned()));
+        assert!(!args.contains(&"--mute-audio".to_owned()));
+        assert!(!args.contains(&"--disable-backgrounding-occluded-windows".to_owned()));
+        let plain = config(
+            &[],
+            &[("ARDIA_DATA_DIR", "/tmp/a"), ("ARDIA_BACKGROUND", "1")],
+        );
+        let args = plain.launch_options().to_args();
+        assert!(args.contains(&"--mute-audio".to_owned()));
+        assert!(args.contains(&"--disable-backgrounding-occluded-windows".to_owned()));
+    }
+
+    #[test]
+    fn capture_auto_accept_switches_reach_only_a_visible_test_instance() {
+        let asked = [
+            "--use-fake-ui-for-media-stream",
+            "--auto-accept-camera-and-microphone-capture",
+            "--auto-select-desktop-capture-source=Entire screen",
+            "--auto-accept-this-tab-capture",
+            "--auto-select-tab-capture-source-by-title=Bank",
+            "--auto-select-window-capture-source-by-title=Mail",
+            "--auto-grant-captured-surface-control-prompt",
+            "--use-fake-ui-for-fedcm",
+            "--use-fake-ui-for-digital-identity",
+        ];
+        let mut argv: Vec<&str> = asked.to_vec();
+        argv.extend([
+            "--",
+            "-use-fake-ui-for-media-stream",
+            " \t--auto-accept-camera-and-microphone-capture",
+            "--v=1",
+        ]);
+        let captures = |args: &[String]| -> Vec<String> {
+            args.iter()
+                .filter(|a| a.contains("fake-ui") || a.contains("auto-"))
+                .cloned()
+                .collect()
+        };
+        let installed = config(&argv, &[("HOME", "/Users/x")]);
+        let args = installed.launch_options().to_args();
+        assert_eq!(captures(&args), Vec::<String>::new());
+        assert!(args.contains(&"--v=1".to_owned()));
+        let hidden = config(
+            &argv,
+            &[
+                ("HOME", "/Users/x"),
+                ("ARDIA_DATA_DIR", "/tmp/a"),
+                ("ARDIA_BACKGROUND", "1"),
+            ],
+        );
+        assert_eq!(
+            captures(&hidden.launch_options().to_args()),
+            Vec::<String>::new()
+        );
+        let visible = config(&argv, &[("HOME", "/Users/x"), ("ARDIA_DATA_DIR", "/tmp/a")]);
+        let kept = captures(&visible.launch_options().to_args());
+        assert!(kept.contains(&"--use-fake-ui-for-media-stream".to_owned()));
+        assert!(kept.contains(&"--auto-accept-camera-and-microphone-capture".to_owned()));
+    }
+
+    #[test]
+    fn urls_switches_and_launch_services_noise_are_sorted() {
+        let config = config(
+            &[
+                "-psn_0_12345",
+                "-NSDocumentRevisionsDebugMode",
+                "YES",
+                "https://ardia.dev",
+                "--open-url",
+                "ardia://settings",
+                "--enable-logging=stderr",
+                "--",
+                "--v=1",
+                "plain",
+            ],
+            &[("HOME", "/Users/x")],
+        );
+        assert_eq!(config.open_urls, ["https://ardia.dev", "ardia://settings"]);
+        assert_eq!(
+            config.switches,
+            ["--enable-logging=stderr", "--v=1", "plain"]
+        );
+        assert!(!config.scratch);
+        assert_eq!(config.engine, EngineChoice::Auto);
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                config.data_dir,
+                PathBuf::from("/Users/x/Library/Application Support/Ardia GPUI")
+            );
+        }
+        assert_eq!(
+            mac_data_folder(Some("com.ardia.browser")),
+            "com.ardia.browser"
+        );
+        assert_eq!(
+            mac_data_folder(Some("com.ardia.browser.carryover")),
+            "com.ardia.browser.carryover"
+        );
+        assert_eq!(mac_data_folder(Some(DEV_BUNDLE_ID)), DEV_DATA_FOLDER);
+        assert_eq!(mac_data_folder(None), DEV_DATA_FOLDER);
+        assert_eq!(mac_data_folder(Some("")), DEV_DATA_FOLDER);
+        assert_eq!(mac_data_folder(Some("../escape")), DEV_DATA_FOLDER);
+        assert_eq!(mac_data_folder(Some("a/b")), DEV_DATA_FOLDER);
+        let options = config.launch_options();
+        assert_eq!(options.mock_keychain, !team_signed());
+        assert!(
+            options
+                .to_args()
+                .contains(&"--enable-logging=stderr".to_owned())
+        );
+    }
+
+    #[test]
+    fn bad_input_explains_itself() {
+        assert!(matches!(
+            run(&["--help"], &[]),
+            CliOutcome::Exit { code: 0, .. }
+        ));
+        assert!(matches!(
+            run(&["--version"], &[]),
+            CliOutcome::Exit { code: 0, .. }
+        ));
+        for bad in [
+            vec!["--data-dir"],
+            vec!["--remote-debugging-port", "0"],
+            vec!["--remote-debugging-port", "huge"],
+            vec!["--open-url"],
+            vec!["bogus"],
+        ] {
+            match run(&bad, &[]) {
+                CliOutcome::Exit { code: 2, message } => {
+                    assert!(message.contains("Usage"), "{bad:?}")
+                }
+                other => panic!("{bad:?} gave {other:?}"),
+            }
+        }
+        let quiet = config(
+            &["--no-onboarding", "--no-ipc"],
+            &[("ARDIA_BACKGROUND", "0")],
+        );
+        assert!(!quiet.onboarding && !quiet.ipc && !quiet.background);
+    }
+
+    #[test]
+    fn a_devtools_pipe_is_refused_only_where_it_would_be_dropped() {
+        for args in [
+            vec!["--remote-debugging-pipe"],
+            vec!["--remote-debugging-pipe=cbor"],
+            vec!["--remote-debugging-io-pipes=3,4"],
+            vec!["--", "  --remote-debugging-pipe\t"],
+            vec!["--", "-remote-debugging-pipe"],
+            vec!["--", "--remote-debugging-pipe"],
+            vec![
+                "--disable-field-trial-config",
+                "--user-data-dir=/tmp/playwright_chromiumdev_profile-x",
+                "--remote-debugging-pipe",
+                "--no-startup-window",
+            ],
+        ] {
+            let launch = config(&args, &[("HOME", "/Users/x")]);
+            assert_eq!(
+                pipe_refusal(&launch.switches, false),
+                Some(PIPE_REFUSAL),
+                "{args:?}"
+            );
+            assert_eq!(pipe_refusal(&launch.switches, true), None, "{args:?}");
+            let mut options = launch.launch_options();
+            options.mock_keychain = true;
+            assert!(
+                options
+                    .to_args()
+                    .iter()
+                    .any(|arg| asks_for_a_devtools_pipe(arg)),
+                "{args:?} reaches a scratch launch's engine"
+            );
+        }
+        for args in [
+            vec![
+                "--remote-debugging-port=9222",
+                "--remote-debugging-pipeline",
+            ],
+            vec!["--Remote-Debugging-Pipe"],
+            vec!["--data-dir", "/tmp/--remote-debugging-pipe"],
+            vec!["https://example.com/?--remote-debugging-pipe"],
+        ] {
+            let launch = config(&args, &[("HOME", "/Users/x")]);
+            assert_eq!(pipe_refusal(&launch.switches, false), None, "{args:?}");
+        }
+        assert!(PIPE_REFUSAL.contains("ARDIA_DATA_DIR"));
+    }
+
+    #[test]
+    fn a_prewarm_run_only_loads_the_binary() {
+        assert!(prewarm_only(
+            &|name| (name == PREWARM_ENV).then(|| "1".to_owned())
+        ));
+        assert!(!prewarm_only(
+            &|name| (name == PREWARM_ENV).then(String::new)
+        ));
+        assert!(!prewarm_only(&|_| None));
+    }
+
+    #[test]
+    fn naming_the_installed_folder_is_not_a_scratch_run() {
+        let home = tempfile::tempdir().unwrap();
+        let installed = default_data_dir(Some(home.path()), &|_| None);
+        std::fs::create_dir_all(&installed).unwrap();
+        let home_text = home.path().to_string_lossy().into_owned();
+        let env = |name: &str| (name == "HOME").then(|| home_text.clone());
+        let given = format!("{}/./", installed.display());
+        let CliOutcome::Run(config) =
+            parse(["ardia".into(), "--data-dir".into(), given.into()], &env)
+        else {
+            panic!("didn't run");
+        };
+        assert!(!config.scratch);
+        let other = home.path().join("scratch");
+        let CliOutcome::Run(config) = parse(
+            ["ardia".into(), "--data-dir".into(), other.into_os_string()],
+            &env,
+        ) else {
+            panic!("didn't run");
+        };
+        assert!(config.scratch);
+        assert!(config.launch_options().mock_keychain);
+    }
+
+    #[test]
+    fn the_version_is_the_release_stamp_or_the_crate_version() {
+        let expected = option_env!("ARDIA_RELEASE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+        assert_eq!(app_version(), expected);
+        let CliOutcome::Exit { code, message } =
+            parse(["ardia".into(), "--version".into()], &|_| None)
+        else {
+            panic!("--version ran the app");
+        };
+        assert_eq!(code, 0);
+        assert_eq!(message, format!("Ardia {expected}"));
+    }
+
+    #[test]
+    fn test_hooks_never_reach_an_installed_release_copy() {
+        assert!(
+            !test_hooks_allowed_for(false, true, None),
+            "never outside a scratch folder"
+        );
+        assert!(!test_hooks_allowed_for(
+            true,
+            false,
+            Some(RELEASE_BUNDLE_ID)
+        ));
+        assert!(
+            test_hooks_allowed_for(true, true, Some(RELEASE_BUNDLE_ID)),
+            "a debug build"
+        );
+        assert!(test_hooks_allowed_for(
+            true,
+            false,
+            Some("com.ardia.browser.handoffrace")
+        ));
+        assert!(
+            test_hooks_allowed_for(true, false, None),
+            "a bare binary from cargo"
+        );
+    }
+
+    #[test]
+    fn a_case_alias_or_link_of_the_installed_folder_is_the_installed_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let installed = home.path().join("com.ardia.browser");
+        std::fs::create_dir_all(&installed).unwrap();
+        assert!(same_folder(
+            &installed,
+            &home.path().join("com.ardia.browser/.")
+        ));
+        #[cfg(target_os = "macos")]
+        assert!(
+            same_folder(&installed, &home.path().join("COM.Ardia.Browser")),
+            "a case-only alias on macOS"
+        );
+        #[cfg(unix)]
+        {
+            let link = home.path().join("link");
+            std::os::unix::fs::symlink(&installed, &link).unwrap();
+            assert!(same_folder(&installed, &link), "a link to it");
+        }
+        let other = home.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(!same_folder(&installed, &other));
+        #[cfg(target_os = "macos")]
+        assert!(
+            same_folder(&home.path().join("not-yet"), &home.path().join("NOT-YET")),
+            "folders that don't exist yet compare without case on macOS"
+        );
+    }
+}

@@ -13,6 +13,7 @@ import { tabSwitchCuts } from "../../state/browse/tabSwitch";
 import { currentTabs } from "../../state/tabs/store";
 import { findTab } from "../../state/tabs/tabsState";
 import { labTrace, traceSlice } from "../../platform/lab";
+import { beginInteraction, INTERACTION_WINDOW_MS } from "../../state/app/interactionPerf";
 import { carryHeldBarAction, commitBarAction, dropBarAction, takeBarAction, type BarAction } from "../../state/browse/store";
 import { useWarmPicture } from "../../state/tabs/warmPictures";
 import { TabFace, tabsCurve, tabsLayout, tabsMotion, trayMotion, usePageTheme, useReduceMotion, smoothCorners } from "../ui";
@@ -32,6 +33,7 @@ export type TabPager = {
   renderedRight: string;
   gesture: ReturnType<typeof Gesture.Pan>;
   outgoing: ReturnType<typeof useAnimatedStyle>;
+  outgoingCorner: ReturnType<typeof useAnimatedStyle>;
   dim: ReturnType<typeof useAnimatedStyle>;
   grab: () => boolean;
   track: (raw: number) => void;
@@ -238,6 +240,7 @@ export function useTabPager({ width, dragSpan = width, selectedId, left, right, 
   const logSwipe = (verdict: "accepted" | "refused", lift: number, from: string, candidate: string, projected: number, reason: string) => {
     labTrace(`PAGELAB swipe ${verdict} turn=${lift} source=${from || "none"} candidate=${candidate || "none"} projected=${Math.round(projected)} reason=${reason}`);
     traceSlice(`swipe ${verdict}:${reason}:${lift}`);
+    if (verdict === "accepted") beginInteraction(TAB_SWITCH_PERF, INTERACTION_WINDOW_MS.tabSwitch);
     if (verdict === "refused") settleSequence();
   };
 
@@ -482,14 +485,15 @@ export function useTabPager({ width, dragSpan = width, selectedId, left, right, 
   const outgoing = useAnimatedStyle(() => {
     const at = settledOffset(fromId.value, shownId, cursor.value, offset.value, renderedLeft, renderedRight, span.value);
     const pose = outgoingPose(at, span.value, renderedLeft !== "", renderedRight !== "", reduceMotion);
-    return { transform: [{ translateX: pose.x }, { scale: pose.scale }], borderRadius: active.value ? cornerRadius : 0 };
+    return { transform: [{ translateX: pose.x }, { scale: pose.scale }] };
   });
+  const outgoingCorner = useAnimatedStyle(() => ({ borderRadius: active.value ? cornerRadius : 0 }));
   const dim = useAnimatedStyle(() => {
     const at = settledOffset(fromId.value, shownId, cursor.value, offset.value, renderedLeft, renderedRight, span.value);
     return { opacity: outgoingPose(at, span.value, renderedLeft !== "", renderedRight !== "", reduceMotion).dim };
   });
 
-  return { offset, from: fromId, active, cursor, landed, turn, panning, travel, rendered: shownId, renderedLeft, renderedRight, gesture, outgoing, dim, grab, track, settleTo, peek, validates, landedTarget, landedScope, refusedTurn };
+  return { offset, from: fromId, active, cursor, landed, turn, panning, travel, rendered: shownId, renderedLeft, renderedRight, gesture, outgoing, outgoingCorner, dim, grab, track, settleTo, peek, validates, landedTarget, landedScope, refusedTurn };
 }
 
 type NeighbourProps = { pager: TabPager; tab: BrowserTab; side: -1 | 0 | 1; width: number; statusHeight: number; statusOver?: boolean; hasLeft: boolean; hasRight: boolean; coverId?: string };
@@ -579,6 +583,8 @@ const EDGE_SHADOW_LEADING = `linear-gradient(to right, ${EDGE_SHADOW_STOPS.join(
 const EDGE_SHADOW_TRAILING = `linear-gradient(to left, ${EDGE_SHADOW_STOPS.join(", ")})`;
 
 const swipeScope = (turn: number) => `swipe:${turn}`;
+
+const TAB_SWITCH_PERF = "tab switch";
 
 export function zeroArmedTurn(turn: number, refused: number, panning: number): number {
   "worklet";

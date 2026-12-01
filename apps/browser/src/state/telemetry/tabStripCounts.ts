@@ -24,12 +24,17 @@ const scrollStalls = consentedCount();
 const commandsRefused = consentedCount();
 const toggleRemeasures = consentedCount();
 const closesAfterSelect = consentedCount();
+const listOpens = { count: consentedCount(), shortcut: consentedCount() };
+const edgePlayingPicks = consentedCount();
+const foldedSleepers = consentedMax();
+let returnsToSource = 0;
 const lastScrollAt = new Map<string, number>();
 let lastToggle = { windowId: "", at: -Infinity };
 onConsentPeriodChange(() => {
   lastScrollAt.clear();
   menuPicks = 0;
   lastToggle = { windowId: "", at: -Infinity };
+  returnsToSource = 0;
 });
 
 const TOGGLE_WINDOW_MS = 400;
@@ -104,6 +109,22 @@ export function noteTabStripCloseAfterSelect() {
   closesAfterSelect.note();
 }
 
+export function noteTabStripListOpen(from: "count" | "shortcut", consent: ConsentToken | null) {
+  countFor(consent, () => listOpens[from].note());
+}
+
+export function noteTabStripEdgePlayingPick() {
+  edgePlayingPicks.note();
+}
+
+export function noteTabStripFoldedSleepers(tabs: number) {
+  foldedSleepers.note(tabs);
+}
+
+export function noteTabStripReturnToSource(consent: ConsentToken | null) {
+  countFor(consent, () => void returnsToSource++);
+}
+
 export function noteTabStripScrolled(strip: string, at: number) {
   if (!isSharing()) return;
   const gap = at - (lastScrollAt.get(strip) ?? -Infinity);
@@ -111,6 +132,12 @@ export function noteTabStripScrolled(strip: string, at: number) {
   lastScrollAt.set(strip, at);
   if (gap > NEW_SCROLL_GAP_MS) scrolls.note();
   else if (gap > STALL_GAP_MS) scrollStalls.note();
+}
+
+function takeReturnsToSource() {
+  const taken = returnsToSource;
+  returnsToSource = 0;
+  return taken;
 }
 
 function takeMenuPicks() {
@@ -140,6 +167,11 @@ export function takeTabStripCounts() {
     tab_strip_reveals_held_for_scroll: revealsHeldForScroll.take(),
     tab_strip_commands_refused: commandsRefused.take(),
     tab_strip_closes_after_select_ignored: closesAfterSelect.take(),
+    tab_strip_list_opens_from_count: listOpens.count.take(),
+    tab_strip_list_opens_from_shortcut: listOpens.shortcut.take(),
+    tab_strip_edge_playing_picks: edgePlayingPicks.take(),
+    tab_strip_most_folded_sleepers: foldedSleepers.take(),
+    tab_strip_returns_to_source: takeReturnsToSource(),
     ...takeTabLayoutCounts(),
     ...takeTabMotionCounts(),
     ...takeCloseActivationCounts(),

@@ -28,16 +28,19 @@ test("where sync is offered, What's Sent keeps its Mac lines, and only iPhone li
   assert.ok(fields.includes("pins_to_mac"));
   assert.ok(fields.includes("start_logo_taps"));
   assert.ok(!shownWhatsSent("ios", true).some((section) => section.items.some((item) => item.fields.includes("start_logo_taps"))));
+  const listed = (os: string, field: string) => shownWhatsSent(os, true).some((section) => section.items.some((item) => item.fields.includes(field)));
+  assert.ok(listed("ios", "full_page_pdf_provided") && !listed("android", "full_page_pdf_provided"));
+  assert.ok(listed("android", "scroll_capture_failed") && !listed("ios", "scroll_capture_failed"));
 });
 
 test("where sync isn't offered, Clear Browsing Data, About and the licences drop the Mac and the sync folder", () => {
   selectCopy("android", false);
   assert.equal(copy().historyClears, "History clears from this phone.");
   assert.equal(copy().privacy, "No accounts. Your data stays on this phone.");
-  assert.equal(copy().ardiaCredit, "This app.");
+  assert.equal(copy().macBrowserCredit, null);
   selectCopy("android", true);
   assert.match(copy().historyClears, /Mac/);
-  assert.match(copy().ardiaCredit, /Mac browser/);
+  assert.match(copy().macBrowserCredit ?? "", /Mac browser.*GPL.*Apache 2\.0/);
 });
 
 test("each phone lists only its own page summary counts: ChatGPT and Gemini Nano on Android, Apple Intelligence on iPhone", () => {
@@ -51,4 +54,12 @@ test("only Android lists why Gemini Nano wasn't used", () => {
   const listed = (os: string) => shownWhatsSent(os, false).some((section) => section.items.some((item) => item.fields.includes("gemini_nano_not_offered")));
   assert.ok(listed("android"));
   assert.ok(!listed("ios"));
+});
+
+test("only Android's What's Sent lists the download notification counts, since iPhone posts no download notifications", () => {
+  const fields = (os: string) => shownWhatsSent(os, false).flatMap((section) => section.items.flatMap((item) => item.fields));
+  assert.ok(fields("android").includes("download_notifications_opened"));
+  assert.ok(fields("android").includes("download_notification_cancels"));
+  assert.ok(!fields("ios").includes("download_notifications_opened"));
+  assert.ok(!fields("ios").includes("download_notification_cancels"));
 });

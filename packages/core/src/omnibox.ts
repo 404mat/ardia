@@ -127,6 +127,8 @@ function addressKey(url: string): string {
 
 export const sameAddress = (a: string, b: string) => addressKey(a) === addressKey(b);
 
+export const asciiHostOf = (url: string) => hostOf(url).replace(/\.$/, "").split(".").map(asciiLabel).join(".");
+
 export function spacedAddressGuess(raw: string): string | null {
   const spaced = spacedAddress(raw.trim());
   return spaced && !spaced.certain ? fixupUrl(spaced.escaped) : null;

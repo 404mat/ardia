@@ -7,9 +7,10 @@ on:
       - "apps/browser/**"
       - "apps/desktop/**"
       - "apps/site/**"
-      - "apps/phone/scripts/**"
+      - "apps/phone/**"
       - "apps/ios/**"
       - "apps/cli/**"
+      - "apps/docs/**"
       - "packages/**"
       - "engine/**"
       - "scripts/**"
@@ -59,6 +60,7 @@ jobs:
       code: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.code == 'true' }}
       browser: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.browser == 'true' }}
       repo: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.repo == 'true' }}
+      phone: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.phone == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: github.event_name == 'push'
@@ -131,22 +133,25 @@ jobs:
               - "apps/ios/**"
               - "apps/site/**"
               - "apps/cli/**"
+              - "apps/docs/**"
               - "apps/desktop/scripts/**"
+              - "apps/browser/scripts/consentReach.mjs"
+              - "apps/browser/scripts/perf/**"
+              - "apps/phone/scripts/**"
+              - "apps/phone/package.json"
               - "apps/browser/official-plugins.json"
               - "apps/browser/official-plugins-history.json"
-              - "apps/browser/macos/Ardia.xcodeproj/project.pbxproj"
-              - "apps/browser/macos/Ardia-macOS/Info.plist"
-              - "packages/ardiacore/ios/ArdiaLaunchConfig.mm"
               - "packages/sync/ios/Core/LegacyMigration.swift"
-              - "packages/shell/ios/PluginCore/PluginSandbox.swift"
-              - "packages/shell/ios/PluginProcess.swift"
-              - "packages/shell/plugin-tests/**"
               - "packages/import/ios/Core/ZipArchive.swift"
               - "packages/ardiacore/ios/page_script.js"
               - "packages/ardiacore/prebuilt-engines.tsv"
               - "packages/ardiacore/prebuilt-engines-linux.tsv"
               - "packages/ardiacore/scripts/**"
               - "packages/shaders/scripts/meadow.mjs"
+              - "packages/shaders/assets/meadow/**"
+              - "apps/browser/src/conventions-baseline.json"
+              - "apps/browser/scripts/conventions/**"
+              - "packages/ardiacore/src/engine/generated/manifest.json"
               - "apps/browser/assets/offline-game/**"
               - "apps/browser/assets/offline-game-pipeline/**"
               - "apps/browser/windows/Ardia/EngineApi.h"
@@ -164,9 +169,14 @@ jobs:
               - "**/*Tests.swift"
               - "**/test_*.py"
               - "**/*Test.kt"
+            phone:
+              - "apps/phone/**"
+              - "packages/phone/**"
+              - "packages/core/**"
+              - ".github/workflows/checks.yml"
 
   check:
-    name: typecheck, tests and Mac bundle
+    name: typecheck and tests
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     concurrency:
@@ -189,27 +199,12 @@ jobs:
       - name: Tests that need no Mac, the browser's aside
         if: ${{ !cancelled() }}
         run: pnpm run test:portable:packages --filter=!@ardia/browser
-      - name: The tests of the Mac packages that need no Mac
+      - name: The packages' portable tests
         if: ${{ !cancelled() }}
         run: pnpm run test:portable:mac
       - name: Store simulator, the CI seed set
         if: ${{ !cancelled() }}
         run: pnpm --filter @ardia/browser sim
-      - name: Bundle the Mac app's JavaScript as a release build does
-        id: bundle
-        if: ${{ !cancelled() }}
-        working-directory: apps/browser
-        run: |
-          npx react-native bundle --platform macos --entry-file index.js --dev false --minify false --reset-cache --bundle-output "$RUNNER_TEMP/main.jsbundle" --assets-dest "$RUNNER_TEMP/assets"
-          ls -l "$RUNNER_TEMP/main.jsbundle"
-      - name: Compile the bundle with Hermes
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        run: |
-          hermesc=$(find node_modules -path '*linux64-bin/hermesc' -type f | head -1)
-          [ -n "$hermesc" ] || { echo "::error::no Linux hermesc under node_modules"; exit 1; }
-          echo "compiling with $hermesc"
-          "$hermesc" -emit-binary -O -out "$RUNNER_TEMP/main.hbc" "$RUNNER_TEMP/main.jsbundle"
-          ls -l "$RUNNER_TEMP/main.hbc"
 
   browser:
     name: browser tests, share ${{ matrix.shard }} of 6
@@ -270,11 +265,43 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - name: Repository tests
         run: node --run test:root
       - name: Vouch and stale tests
         if: ${{ !cancelled() }}
-        run: node --test .github/vouch/vouch.test.cjs .github/stale/stale.test.cjs .github/cla/cla.test.cjs
+        run: node --test .github/vouch/vouch.test.cjs .github/vouch/engine.test.cjs .github/stale/stale.test.cjs .github/cla/cla.test.cjs .github/land/gate.test.cjs .github/land/json-merge.test.cjs .github/land/merge-main.test.cjs .github/land/shepherd.test.cjs
+
+  phone:
+    name: phone typecheck and node tests
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.phone == 'true') }}
+    concurrency:
+      group: checks-phone-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/phone
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/phone/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm run typecheck
+      - name: Node tests
+        if: ${{ !cancelled() }}
+        run: pnpm test

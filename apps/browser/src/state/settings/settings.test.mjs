@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-const { DEFAULT_SETTINGS, parseSettings, SETTING_KEYS, SETTING_SPECS, parseSettingsMeta } = await import("./settings.ts");
+const { DEFAULT_SETTINGS, parseSettings, SETTING_KEYS, SETTING_SPECS, parseSettingsMeta, resolveTyped } = await import("./settings.ts");
 const { useBrowser } = await import("../browser/store.ts");
 const { settingsAdapter, SYNCED_SETTINGS } = await import("../sync/settingsAdapter.ts");
 const { SETUP_SETTING_KEYS, SETTING_FIELDS } = await import("../presets/setupCode.ts");
@@ -9,6 +9,12 @@ const S = () => useBrowser.getState();
 
 test("every default passes its own check", () => {
   for (const key of SETTING_KEYS) assert.ok(SETTING_SPECS[key].valid(DEFAULT_SETTINGS[key]), key);
+});
+
+test("typing chrome://settings keeps Chromium settings in the tab", () => {
+  for (const url of ["chrome://settings", "chrome://settings/", "chrome://settings/privacy", "view-source:chrome://settings/privacy?x=1"])
+    assert.equal(resolveTyped(DEFAULT_SETTINGS, url), url);
+  assert.equal(resolveTyped(DEFAULT_SETTINGS, "ardia://settings/privacy"), "ardia://settings/privacy");
 });
 
 test("page frame zero options and borderless mode are off by default and synced", () => {

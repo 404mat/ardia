@@ -1,0 +1,1217 @@
+use std::collections::BTreeMap;
+
+use gpui::TestAppContext;
+use gpui::accesskit::Role;
+
+use super::a11y_scenes::{self as scenes, Node};
+use super::a11y_scenes_browser as browser;
+use super::a11y_scenes_onboarding as onboarding;
+use super::a11y_scenes_settings as settings;
+use crate::settings::rows::Pane;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Scene {
+    Sidebar,
+    Away,
+    Peek,
+    TileLetters,
+    Strip,
+    Engine,
+    Ntp,
+    NtpPersonalize,
+    General,
+    Tabs,
+    Appearance,
+    Profiles,
+    Shortcuts,
+    Advanced,
+    Sites,
+    WebkitLimits,
+    RecoveryKit,
+    LiveFolders,
+    SharedFolder,
+    HoverCard,
+    Player,
+    PlayerLive,
+    SharePicker,
+    SiteControls,
+    Bookmarks,
+    BookmarksFolder,
+    Report,
+    IconPicker,
+    NtpExtras,
+    ControlPill,
+    NewTabNotice,
+    DeveloperBar,
+    OnboardingIntro,
+    OnboardingSetupCode,
+    OnboardingAnon,
+    OnboardingChecks,
+    OnboardingChoices,
+    OnboardingButtons,
+    SharePermission,
+    ReleaseNotes,
+    PluginSurfaces,
+    ProfileDots,
+    ShortcutsHovered,
+    AutomationsFull,
+    AppearanceFull,
+    GeneralFull,
+    PluginsFull,
+    PluginDetail,
+    ProfilesFull,
+    SelectedPill,
+    Frozen,
+    LoadingPill,
+    TelemetryAsk,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Said {
+    Exactly(&'static str),
+    Starting(&'static str),
+    Ending(&'static str),
+}
+
+impl Said {
+    fn matches(self, label: &str) -> bool {
+        match self {
+            Said::Exactly(text) => label == text,
+            Said::Starting(text) => label.starts_with(text),
+            Said::Ending(text) => label.ends_with(text),
+        }
+    }
+}
+
+struct Old {
+    file: &'static str,
+    expr: &'static str,
+    scene: Scene,
+    role: Role,
+    said: Said,
+}
+
+const fn old(file: &'static str, expr: &'static str, scene: Scene, role: Role, said: Said) -> Old {
+    Old {
+        file,
+        expr,
+        scene,
+        role,
+        said,
+    }
+}
+
+use Said::{Ending, Exactly, Starting};
+use Scene as S;
+
+const OLD: &[Old] = &[
+    old(
+        "bookmarks/BarItem.tsx",
+        "{title || tooltip}",
+        S::Bookmarks,
+        Role::Button,
+        Exactly("Alpha"),
+    ),
+    old(
+        "bookmarks/FolderMenu.tsx",
+        "{node.title || (node.kind === \"url\" ? node.url : \"\")}",
+        S::BookmarksFolder,
+        Role::MenuItem,
+        Exactly("Inside"),
+    ),
+    old(
+        "iconPicker/IconGrid.tsx",
+        "{label}",
+        S::IconPicker,
+        Role::Button,
+        Exactly("grinning face"),
+    ),
+    old(
+        "littleArdia/SmallChrome.tsx",
+        "{label}",
+        S::Peek,
+        Role::Group,
+        Exactly("Peek: peek.example"),
+    ),
+    old(
+        "media/SharePicker.tsx",
+        "{card.title}",
+        S::SharePicker,
+        Role::Button,
+        Exactly("Entire Screen"),
+    ),
+    old(
+        "media/SidebarPlayer.tsx",
+        "\"Live\"",
+        S::PlayerLive,
+        Role::Group,
+        Exactly("Live"),
+    ),
+    old(
+        "media/SidebarPlayer.tsx",
+        "{`${left} left`}",
+        S::Player,
+        Role::Button,
+        Ending(" left"),
+    ),
+    old(
+        "ntp/CheckInBanner.tsx",
+        "{`${CHECK_IN_COPY.title} ${CHECK_IN_COPY.action}`}",
+        S::NtpExtras,
+        Role::Button,
+        Exactly("How are you liking Ardia? Leave us feedback"),
+    ),
+    old(
+        "ntp/Personalize.tsx",
+        "\"Close Personalize\"",
+        S::NtpPersonalize,
+        Role::Button,
+        Exactly("Close Personalize"),
+    ),
+    old(
+        "ntp/Personalize.tsx",
+        "\"Personalize\"",
+        S::Ntp,
+        Role::Button,
+        Exactly("Personalize"),
+    ),
+    old(
+        "ntp/Postcard.tsx",
+        "\"What's new in Ardia\"",
+        S::NtpExtras,
+        Role::Button,
+        Exactly("What's new in Ardia"),
+    ),
+    old(
+        "ntp/Postcard.tsx",
+        "{text}",
+        S::NtpExtras,
+        Role::Button,
+        Exactly("Latest Release Notes"),
+    ),
+    old(
+        "omnibox/GoButton.tsx",
+        "{label}",
+        S::Ntp,
+        Role::Button,
+        Exactly("Go"),
+    ),
+    old(
+        "onboarding/Personalize.tsx",
+        "\"Tab layout\"",
+        S::NtpPersonalize,
+        Role::RadioGroup,
+        Exactly("Tab layout"),
+    ),
+    old(
+        "peek/PeekMark.tsx",
+        "\"Has a Peek open\"",
+        S::Peek,
+        Role::Group,
+        Exactly("Has a Peek open"),
+    ),
+    old(
+        "peek/PeekOverlay.tsx",
+        "\"Close Peek\"",
+        S::Peek,
+        Role::Button,
+        Exactly("Close Peek"),
+    ),
+    old(
+        "report/AttachedRow.tsx",
+        "{`Attached: ${summary}. Preview`}",
+        S::Report,
+        Role::Button,
+        Starting("Attached: "),
+    ),
+    old(
+        "report/ReportSheet.tsx",
+        "{`${counter.count} of ${counter.max} characters`}",
+        S::Report,
+        Role::Label,
+        Exactly("0 of 67 characters"),
+    ),
+    old(
+        "settings/Form.tsx",
+        "{setting(anchor).title}",
+        S::Advanced,
+        Role::Switch,
+        Exactly("Show full URL in the address bar"),
+    ),
+    old(
+        "settings/PictureChoice.tsx",
+        "{accessibilityLabel ?? title}",
+        S::Tabs,
+        Role::RadioButton,
+        Exactly("Vertical sidebar"),
+    ),
+    old(
+        "settings/ShortcutField.tsx",
+        "{text ? `Shortcut ${text}` : \"No shortcut\"}",
+        S::Shortcuts,
+        Role::Button,
+        Exactly("Shortcut ⌘T"),
+    ),
+    old(
+        "settings/ThemeControls.tsx",
+        "\"Direction\"",
+        S::Profiles,
+        Role::Slider,
+        Exactly("Direction"),
+    ),
+    old(
+        "settings/ThemeEditor.tsx",
+        "\"Theme color\"",
+        S::Profiles,
+        Role::RadioGroup,
+        Exactly("Theme color"),
+    ),
+    old(
+        "settings/ThemeEditor.tsx",
+        "{name}",
+        S::Profiles,
+        Role::RadioButton,
+        Exactly("Plum"),
+    ),
+    old(
+        "settings/panes/Advanced.tsx",
+        "\"Let programs control Ardia\"",
+        S::Advanced,
+        Role::Switch,
+        Exactly("Let programs control Ardia"),
+    ),
+    old(
+        "settings/panes/Appearance.tsx",
+        "\"Higher contrast sidebar text\"",
+        S::Appearance,
+        Role::Switch,
+        Exactly("Higher contrast sidebar text"),
+    ),
+    old(
+        "settings/panes/General.tsx",
+        "\"Separate folder for each profile\"",
+        S::General,
+        Role::Switch,
+        Exactly("Separate folder for each profile"),
+    ),
+    old(
+        "settings/panes/InterfaceSize.tsx",
+        "\"Interface size\"",
+        S::Appearance,
+        Role::Button,
+        Exactly("Interface size"),
+    ),
+    old(
+        "settings/panes/PreloadPagesRow.tsx",
+        "{setting(\"profiles.preloadPages\").title}",
+        S::Profiles,
+        Role::Switch,
+        Exactly("Preload pages"),
+    ),
+    old(
+        "settings/panes/ProfileSearch.tsx",
+        "{setting(\"profiles.searchEngine\").title}",
+        S::Profiles,
+        Role::Button,
+        Exactly("Search engine"),
+    ),
+    old(
+        "settings/panes/ProfileSwitcher.tsx",
+        "{profile.name}",
+        S::Profiles,
+        Role::Tab,
+        Exactly("Personal"),
+    ),
+    old(
+        "settings/panes/Profiles.tsx",
+        "{setting(\"profiles.defaultProfile\").title}",
+        S::Profiles,
+        Role::Button,
+        Exactly("Default profile"),
+    ),
+    old(
+        "settings/panes/ShareDiagnostics.tsx",
+        "{SHARING_COPY.toggle}",
+        S::General,
+        Role::Switch,
+        Exactly(crate::settings::data::SHARING_TOGGLE),
+    ),
+    old(
+        "settings/panes/SiteSettings.tsx",
+        "\"Block autoplay on every site\"",
+        S::Sites,
+        Role::Switch,
+        Exactly("Block autoplay on every site"),
+    ),
+    old(
+        "settings/panes/SiteSettings.tsx",
+        "\"Block requests to send notifications\"",
+        S::Sites,
+        Role::Switch,
+        Exactly("Block requests to send notifications"),
+    ),
+    old(
+        "settings/panes/SyncSheets.tsx",
+        "\"Recovery kit preview\"",
+        S::RecoveryKit,
+        Role::Group,
+        Exactly("Recovery kit preview"),
+    ),
+    old(
+        "settings/panes/Tabs.tsx",
+        "\"Badges\"",
+        S::Tabs,
+        Role::Switch,
+        Exactly("Badges"),
+    ),
+    old(
+        "settings/panes/WebKitLimitsSheet.tsx",
+        "{`${limit.label}. ${limit.detail}.`}",
+        S::WebkitLimits,
+        Role::Group,
+        Exactly("Passkeys. No passkeys or security keys."),
+    ),
+    old(
+        "sidebar/AwayTitle.tsx",
+        "{away.renamed ? `${away.page}, away from its pinned page` : `${away.pinned ?? \"Pinned tab\"}, now on ${away.page}`}",
+        S::Away,
+        Role::Group,
+        Exactly("Home Page, away from its pinned page"),
+    ),
+    old(
+        "sidebar/ClearDivider.tsx",
+        "{label}",
+        S::Away,
+        Role::Button,
+        Exactly("Collapse Pinned Tabs"),
+    ),
+    old(
+        "sidebar/ClearDivider.tsx",
+        "{label}",
+        S::Sidebar,
+        Role::Button,
+        Exactly("Clear unpinned tabs"),
+    ),
+    old(
+        "sidebar/LiveFolderBlock.tsx",
+        "{errorText(status.error.kind, status.error.source)}",
+        S::LiveFolders,
+        Role::Button,
+        Exactly("Sign back in to GitHub"),
+    ),
+    old(
+        "sidebar/LiveFolderRows.tsx",
+        "{collapsed ? \"Expand pull request stack\" : \"Collapse pull request stack\"}",
+        S::LiveFolders,
+        Role::Button,
+        Exactly("Collapse pull request stack"),
+    ),
+    old(
+        "sidebar/LiveItemRow.tsx",
+        "\"Back to Pinned URL\"",
+        S::LiveFolders,
+        Role::Button,
+        Exactly("Back to Pinned URL"),
+    ),
+    old(
+        "sidebar/RowCloseButton.tsx",
+        "{label}",
+        S::HoverCard,
+        Role::Button,
+        Starting("Close Tab"),
+    ),
+    old(
+        "sidebar/SharedFolderMark.tsx",
+        "{SPOKEN[mark]}",
+        S::SharedFolder,
+        Role::Image,
+        Exactly("Shared folder"),
+    ),
+    old(
+        "sidebar/TabCardSummary.tsx",
+        "\"Web content has been discarded\"",
+        S::HoverCard,
+        Role::Group,
+        Exactly("Web content has been discarded"),
+    ),
+    old(
+        "sidebar/TabIcon.tsx",
+        "{`Opens in ${ENGINE_NAMES[mark]}`}",
+        S::Engine,
+        Role::Group,
+        Exactly("Opens in WebKit"),
+    ),
+    old(
+        "sidebar/TabRow.tsx",
+        "\"Back to Pinned URL\"",
+        S::Away,
+        Role::Button,
+        Exactly("Back to Pinned URL"),
+    ),
+    old(
+        "sidebar/TabRow.tsx",
+        "{tooltip}",
+        S::Sidebar,
+        Role::Button,
+        Exactly("Mute Tab"),
+    ),
+    old(
+        "sidebar/TileFace.tsx",
+        "{title}",
+        S::Sidebar,
+        Role::Button,
+        Exactly("Tile Page"),
+    ),
+    old(
+        "sidebar/TileLetters.tsx",
+        "\"Cancel\"",
+        S::TileLetters,
+        Role::Button,
+        Exactly("Cancel"),
+    ),
+    old(
+        "site/SiteControlsParts.tsx",
+        "{`${title}: ${value}`}",
+        S::SiteControls,
+        Role::Button,
+        Exactly("Camera: Allowed"),
+    ),
+    old(
+        "site/SiteControlsParts.tsx",
+        "{label ?? title}",
+        S::SiteControls,
+        Role::Button,
+        Exactly("Local Page"),
+    ),
+    old(
+        "site/SiteControlsParts.tsx",
+        "{label}",
+        S::SiteControls,
+        Role::Button,
+        Exactly("Copy Clean Link"),
+    ),
+    old(
+        "site/SiteControlsParts.tsx",
+        "{label}",
+        S::SiteControls,
+        Role::Button,
+        Exactly("Find on Page"),
+    ),
+    old(
+        "site/SiteControlsParts.tsx",
+        "{label}",
+        S::SiteControls,
+        Role::Button,
+        Exactly("More Site Controls"),
+    ),
+    old(
+        "site/SiteControlsParts.tsx",
+        "{name}",
+        S::SiteControls,
+        Role::Button,
+        Exactly("Add Extension"),
+    ),
+    old(
+        "tabstrip/StripOverflow.tsx",
+        "{`${hidden} tabs out of view`}",
+        S::Strip,
+        Role::Button,
+        Ending(" tabs out of view"),
+    ),
+    old(
+        "toolbar/DeveloperBar.tsx",
+        "\"Edit Address\"",
+        S::DeveloperBar,
+        Role::Button,
+        Exactly("Edit Address"),
+    ),
+    old(
+        "ui/Button.tsx",
+        "{tooltip}",
+        S::Sidebar,
+        Role::Button,
+        Exactly("Hide Tabs (⌘S)"),
+    ),
+    old(
+        "ui/Button.tsx",
+        "{tooltip}",
+        S::Sidebar,
+        Role::Button,
+        Exactly("Open and recently closed tabs"),
+    ),
+    old(
+        "ui/ButtonKinds.tsx",
+        "{label ?? tooltip}",
+        S::NtpPersonalize,
+        Role::Button,
+        Exactly("Dictate"),
+    ),
+    old(
+        "ui/ButtonKinds.tsx",
+        "{label ?? tooltip}",
+        S::Peek,
+        Role::Button,
+        Exactly("Open as Tab (⌘O)"),
+    ),
+    old(
+        "ui/ButtonKinds.tsx",
+        "{title}",
+        S::General,
+        Role::Button,
+        Exactly("Turn On"),
+    ),
+    old(
+        "ui/ButtonKinds.tsx",
+        "{title}",
+        S::General,
+        Role::Button,
+        Exactly("Redo Setup…"),
+    ),
+    old(
+        "ui/Switch.tsx",
+        "{accessibilityLabel}",
+        S::General,
+        Role::Switch,
+        Exactly("Ask where to save each file"),
+    ),
+    old(
+        "ui/Switch.tsx",
+        "{accessibilityLabel}",
+        S::Tabs,
+        Role::Switch,
+        Exactly("Show tab hover menu"),
+    ),
+    old(
+        "ui/Switch.tsx",
+        "{accessibilityLabel}",
+        S::Advanced,
+        Role::Switch,
+        Exactly("Zoom pages with ⌘-scroll"),
+    ),
+    old(
+        "window/ControlPill.tsx",
+        "{controlLineText(line)}",
+        S::ControlPill,
+        Role::Alert,
+        Exactly("A program is controlling Ardia"),
+    ),
+    old(
+        "window/NewTabNotice.tsx",
+        "\"New tab opened. Go to the new tab.\"",
+        S::NewTabNotice,
+        Role::Button,
+        Exactly("New tab opened. Go to the new tab."),
+    ),
+    old(
+        "ui/Field.tsx",
+        "{ accessibilityLabel, accessibilityValue",
+        S::Appearance,
+        Role::Button,
+        Exactly("Sidebar text size"),
+    ),
+    old(
+        "ui/Button.tsx",
+        "accessibilityLabel: label",
+        S::Advanced,
+        Role::Button,
+        Exactly("Open Chromium Settings"),
+    ),
+    old(
+        "onboarding/AnonCard.tsx",
+        "{`Anonymous ID card for ${me.name}`}",
+        S::OnboardingAnon,
+        Role::Group,
+        Starting("Anonymous ID card for "),
+    ),
+    old(
+        "onboarding/Buttons.tsx",
+        "{title}",
+        S::OnboardingButtons,
+        Role::Button,
+        Exactly("Continue"),
+    ),
+    old(
+        "onboarding/Intro.tsx",
+        "{WORDMARK}",
+        S::OnboardingIntro,
+        Role::Group,
+        Exactly("Ardia"),
+    ),
+    old(
+        "onboarding/OptionCard.tsx",
+        "{title}",
+        S::OnboardingChecks,
+        Role::CheckBox,
+        Exactly("⌘Z reopens closed tabs"),
+    ),
+    old(
+        "onboarding/OptionCard.tsx",
+        "{title}",
+        S::OnboardingChoices,
+        Role::RadioButton,
+        Exactly("Light"),
+    ),
+    old(
+        "onboarding/OptionCard.tsx",
+        "{title}",
+        S::OnboardingChoices,
+        Role::RadioButton,
+        Exactly("Framed"),
+    ),
+    old(
+        "onboarding/Parts.tsx",
+        "{title}",
+        S::OnboardingChoices,
+        Role::RadioGroup,
+        Exactly("Peek a link with"),
+    ),
+    old(
+        "onboarding/Parts.tsx",
+        "{title}",
+        S::OnboardingChoices,
+        Role::RadioButton,
+        Exactly("⌥-click"),
+    ),
+    old(
+        "onboarding/Parts.tsx",
+        "{title}",
+        S::OnboardingChoices,
+        Role::CheckBox,
+        Exactly("Gmail"),
+    ),
+    old(
+        "onboarding/PrivacyStep.tsx",
+        "\"Search engine\"",
+        S::OnboardingChoices,
+        Role::RadioGroup,
+        Exactly("Search engine"),
+    ),
+    old(
+        "onboarding/SetupCodeStep.tsx",
+        "\"Setup code\"",
+        S::OnboardingSetupCode,
+        Role::TextInput,
+        Exactly("Setup code"),
+    ),
+    old(
+        "media/SharePicker.tsx",
+        "\"Open System Settings\"",
+        S::SharePermission,
+        Role::Button,
+        Exactly("Open System Settings"),
+    ),
+    old(
+        "ntp/Postcard.tsx",
+        "\"Close release notes\"",
+        S::ReleaseNotes,
+        Role::Button,
+        Exactly("Close release notes"),
+    ),
+    old(
+        "plugins/PluginPageBar.tsx",
+        "\"Edit Address\"",
+        S::PluginSurfaces,
+        Role::Button,
+        Exactly("Edit Address"),
+    ),
+    old(
+        "plugins/PluginPageBar.tsx",
+        "{`${match.plugin} page bar`}",
+        S::PluginSurfaces,
+        Role::Group,
+        Exactly("Notes page bar"),
+    ),
+    old(
+        "plugins/SurfaceForm.tsx",
+        "{label}",
+        S::PluginSurfaces,
+        Role::Switch,
+        Exactly("Notify me"),
+    ),
+    old(
+        "plugins/SurfaceForm.tsx",
+        "{str(node.props.title)}",
+        S::PluginSurfaces,
+        Role::Button,
+        Exactly("Frequency"),
+    ),
+    old(
+        "profiles/ProfileDots.tsx",
+        "{name}",
+        S::ProfileDots,
+        Role::Button,
+        Exactly("Work"),
+    ),
+    old(
+        "settings/ShortcutField.tsx",
+        "{label}",
+        S::ShortcutsHovered,
+        Role::Button,
+        Exactly("Remove Shortcut"),
+    ),
+    old(
+        "settings/panes/AirTrafficSheet.tsx",
+        "\"Tab group\"",
+        S::AutomationsFull,
+        Role::Button,
+        Exactly("Tab group"),
+    ),
+    old(
+        "settings/panes/Appearance.tsx",
+        "{label}",
+        S::AppearanceFull,
+        Role::RadioButton,
+        Exactly("Midnight, flat"),
+    ),
+    old(
+        "settings/panes/Appearance.tsx",
+        "{setting(\"appearance.commandBarOnClick\").title}",
+        S::AppearanceFull,
+        Role::Switch,
+        Exactly("Clicking the address opens it in the center too"),
+    ),
+    old(
+        "settings/panes/CalendarSection.tsx",
+        "\"Show calendar preview\"",
+        S::AutomationsFull,
+        Role::Switch,
+        Exactly("Show calendar preview"),
+    ),
+    old(
+        "settings/panes/CalendarSection.tsx",
+        "\"Countdown to next meeting\"",
+        S::AutomationsFull,
+        Role::Button,
+        Exactly("Countdown to next meeting"),
+    ),
+    old(
+        "settings/panes/CalendarSection.tsx",
+        "\"Group tabs for meetings\"",
+        S::AutomationsFull,
+        Role::Switch,
+        Exactly("Group tabs for meetings"),
+    ),
+    old(
+        "settings/panes/General.tsx",
+        "{`Open ${APP} at login`}",
+        S::GeneralFull,
+        Role::Switch,
+        Exactly("Open Ardia at login"),
+    ),
+    old(
+        "settings/panes/LinkRoutingSection.tsx",
+        "\"Use this rule\"",
+        S::AutomationsFull,
+        Role::Switch,
+        Exactly("Use this rule"),
+    ),
+    old(
+        "settings/panes/LiveFoldersSection.tsx",
+        "{title}",
+        S::AutomationsFull,
+        Role::Switch,
+        Exactly("Group stacked pull requests"),
+    ),
+    old(
+        "settings/panes/Plugins.tsx",
+        "{`Turn on ${m?.title ?? name}`}",
+        S::PluginsFull,
+        Role::Switch,
+        Exactly("Turn on Demo"),
+    ),
+    old(
+        "settings/panes/Plugins.tsx",
+        "{`Turn on ${m?.title ?? name}`}",
+        S::PluginDetail,
+        Role::Switch,
+        Exactly("Turn on Demo"),
+    ),
+    old(
+        "settings/panes/Plugins.tsx",
+        "{row.title}",
+        S::PluginDetail,
+        Role::Switch,
+        Exactly("Read pages aloud"),
+    ),
+    old(
+        "settings/panes/Plugins.tsx",
+        "{row.title}",
+        S::PluginDetail,
+        Role::Button,
+        Exactly("Voice"),
+    ),
+    old(
+        "settings/panes/Profiles.tsx",
+        "\"Sync All Open Tabs\"",
+        S::ProfilesFull,
+        Role::Switch,
+        Exactly("Sync All Open Tabs"),
+    ),
+    old(
+        "settings/panes/Profiles.tsx",
+        "{`Share Top Apps in ${profile.name}`}",
+        S::ProfilesFull,
+        Role::Switch,
+        Exactly("Share Top Apps in Personal"),
+    ),
+    old(
+        "settings/panes/Profiles.tsx",
+        "{setting(\"profiles.syncThisProfile\").title}",
+        S::ProfilesFull,
+        Role::Switch,
+        Exactly("Sync this profile"),
+    ),
+    old(
+        "settings/panes/UpdatesSection.tsx",
+        "{setting(\"general.autoUpdate\").title}",
+        S::GeneralFull,
+        Role::Switch,
+        Exactly("Install updates automatically"),
+    ),
+    old(
+        "sidebar/SelectedRowPill.tsx",
+        "{side === \"below\" ? \"Scroll down to the selected tab\" : \"Scroll up to the selected tab\"}",
+        S::SelectedPill,
+        Role::Button,
+        Starting("Scroll "),
+    ),
+    old(
+        "ui/Segmented.tsx",
+        "{option.title}",
+        S::GeneralFull,
+        Role::Button,
+        Exactly("Stable"),
+    ),
+    old(
+        "window/FrozenPage.tsx",
+        "\"Bring this tab to this window\"",
+        S::Frozen,
+        Role::Button,
+        Exactly("Bring this tab to this window"),
+    ),
+    old(
+        "window/LoadingPill.tsx",
+        "\"Loading page\"",
+        S::LoadingPill,
+        Role::ProgressIndicator,
+        Exactly("Loading page"),
+    ),
+];
+
+const WINDOWS_ONLY: &[(&str, &str, &str)] = &[(
+    "window/WindowControls.tsx",
+    "{LABEL[kind]}",
+    "the old app's own minimize, maximize and close buttons, drawn only on Windows; on macOS the window keeps the system's traffic lights, which assistive technology already reads",
+)];
+
+const LINUX_AND_WINDOWS_ONLY: &[(&str, &str, &str)] = &[(
+    "settings/panes/Advanced.tsx",
+    "\"ardia command\"",
+    "the old app shows this toggle only where the CLI is not the Command Line plugin; on macOS PLATFORM_FEATURES.plugins is on (platformFeatures.ts), so the Mac app lists the plugin's Let programs control Ardia row instead, as the port does",
+)];
+
+const EXTRA: &[(Scene, Role, &str)] = &[
+    (S::TelemetryAsk, Role::Link, "What's Sent"),
+    (S::TelemetryAsk, Role::Button, "Dismiss"),
+    (S::PluginSurfaces, Role::Heading, "Release plan"),
+    (S::PluginSurfaces, Role::Link, "the docs"),
+];
+
+const WEB_DEMO_ONLY: &[(&str, &str, &str)] = &[(
+    "onboarding/SetupCodeOutro.tsx",
+    "{`Setup code ${code}`}",
+    "the outro that hands out a setup code shows only in the web demo (OnboardingFlow.tsx: isWebDemo ? <SetupCodeOutro /> : <OutroStep />); the Mac app ends on OutroStep, as the port does",
+)];
+
+fn render(scene: Scene, cx: &mut TestAppContext) -> Vec<Node> {
+    match scene {
+        S::Sidebar => scenes::sidebar(cx),
+        S::Away => scenes::away(cx),
+        S::Peek => scenes::peek(cx),
+        S::TileLetters => scenes::tile_letters(cx),
+        S::Strip => scenes::strip(cx),
+        S::Engine => scenes::engine(cx),
+        S::Ntp => scenes::new_tab_page(cx, false),
+        S::NtpPersonalize => scenes::new_tab_page(cx, true),
+        S::General => scenes::pane(cx, Pane::General, |_| {}),
+        S::Tabs => scenes::pane(cx, Pane::Tabs, |_| {}),
+        S::Appearance => scenes::pane(cx, Pane::Appearance, |_| {}),
+        S::Profiles => scenes::pane(cx, Pane::Profiles, |_| {}),
+        S::Shortcuts => scenes::pane(cx, Pane::Shortcuts, |_| {}),
+        S::Advanced => scenes::pane(cx, Pane::Advanced, |_| {}),
+        S::Sites => scenes::subpage(cx, "settings:sub:open:sites"),
+        S::WebkitLimits => scenes::webkit_limits(cx),
+        S::RecoveryKit => scenes::recovery_kit(cx),
+        S::LiveFolders => scenes::live_folders(cx),
+        S::SharedFolder => scenes::shared_folder(cx),
+        S::HoverCard => scenes::hover_card(cx),
+        S::Player => scenes::player(cx, false),
+        S::PlayerLive => scenes::player(cx, true),
+        S::SharePicker => scenes::share_picker(cx),
+        S::SiteControls => scenes::site_controls(cx),
+        S::Bookmarks => scenes::bookmarks(cx, false),
+        S::BookmarksFolder => scenes::bookmarks(cx, true),
+        S::Report => scenes::report(cx),
+        S::IconPicker => scenes::icon_picker(cx),
+        S::NtpExtras => scenes::ntp_extras(cx, false),
+        S::ControlPill => scenes::control_pill(cx),
+        S::NewTabNotice => scenes::new_tab_notice(cx),
+        S::DeveloperBar => scenes::developer_bar(cx),
+        S::OnboardingIntro => onboarding::intro(cx),
+        S::OnboardingSetupCode => onboarding::setup_code_entry(cx),
+        S::OnboardingAnon => onboarding::anon_card(cx),
+        S::OnboardingChecks => onboarding::option_checks(cx),
+        S::OnboardingChoices => onboarding::option_radios_and_segments(cx),
+        S::OnboardingButtons => onboarding::primary_and_back(cx),
+        S::SharePermission => browser::share_permission(cx),
+        S::ReleaseNotes => browser::release_notes_open(cx),
+        S::PluginSurfaces => browser::plugin_surfaces(cx),
+        S::ProfileDots => browser::profile_dots(cx),
+        S::ShortcutsHovered => settings::shortcuts_hovered(cx),
+        S::AutomationsFull => settings::automations_full(cx),
+        S::AppearanceFull => settings::appearance_full(cx),
+        S::GeneralFull => settings::general_full(cx),
+        S::PluginsFull => settings::plugins_full(cx),
+        S::PluginDetail => settings::plugin_detail(cx),
+        S::ProfilesFull => settings::profiles_full(cx),
+        S::SelectedPill => browser::selected_pill(cx),
+        S::Frozen => browser::frozen_page(cx),
+        S::LoadingPill => browser::loading_pill(cx),
+        S::TelemetryAsk => browser::telemetry_ask(cx),
+    }
+}
+
+fn old_sites() -> Vec<(String, String)> {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/browser/src/components");
+    let mut found = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("the old app's components are readable") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let name = path.to_string_lossy();
+            if !name.ends_with(".tsx") || name.contains(".test.") {
+                continue;
+            }
+            let file = path
+                .strip_prefix(&root)
+                .expect("under components")
+                .to_string_lossy()
+                .into_owned();
+            let text = std::fs::read_to_string(&path).expect("a readable file");
+            for expr in label_expressions(&text) {
+                found.push((file.clone(), expr));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn label_expressions(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let key = "accessibilityLabel=";
+    let mut at = 0;
+    while let Some(found) = text[at..].find(key) {
+        let start = at + found + key.len();
+        let rest = &text[start..];
+        let expr = match rest.chars().next() {
+            Some('"') => {
+                let end = rest[1..].find('"').map_or(rest.len(), |end| end + 2);
+                rest[..end].to_owned()
+            }
+            Some('{') => {
+                let mut depth = 0;
+                let mut end = rest.len();
+                for (index, ch) in rest.char_indices() {
+                    match ch {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = index + 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                rest[..end].to_owned()
+            }
+            _ => String::new(),
+        };
+        out.push(expr);
+        at = start;
+    }
+    for object in [
+        "{ accessibilityLabel, accessibilityValue",
+        "accessibilityLabel: label",
+    ] {
+        out.extend(text.matches(object).map(str::to_owned));
+    }
+    out
+}
+
+fn tally<'a>(sites: impl Iterator<Item = (&'a str, &'a str)>) -> BTreeMap<(String, String), usize> {
+    let mut counts = BTreeMap::new();
+    for (file, expr) in sites {
+        *counts
+            .entry((file.to_owned(), expr.to_owned()))
+            .or_insert(0) += 1;
+    }
+    counts
+}
+
+#[test]
+fn every_old_label_site_has_a_row() {
+    let sites = old_sites();
+    let found = tally(
+        sites
+            .iter()
+            .map(|(file, expr)| (file.as_str(), expr.as_str())),
+    );
+    let listed = tally(
+        OLD.iter()
+            .map(|row| (row.file, row.expr))
+            .chain(WINDOWS_ONLY.iter().map(|(file, expr, _)| (*file, *expr)))
+            .chain(WEB_DEMO_ONLY.iter().map(|(file, expr, _)| (*file, *expr)))
+            .chain(
+                LINUX_AND_WINDOWS_ONLY
+                    .iter()
+                    .map(|(file, expr, _)| (*file, *expr)),
+            ),
+    );
+    let missing: Vec<_> = found
+        .iter()
+        .filter(|(site, count)| listed.get(*site).copied().unwrap_or(0) < **count)
+        .map(|(site, count)| format!("{site:?} x{count}"))
+        .collect();
+    let stale: Vec<_> = listed
+        .iter()
+        .filter(|(site, count)| found.get(*site).copied().unwrap_or(0) < **count)
+        .map(|(site, count)| format!("{site:?} x{count}"))
+        .collect();
+    assert!(
+        missing.is_empty() && stale.is_empty(),
+        "old label sites with no row: {missing:#?}\nrows with no old site: {stale:#?}"
+    );
+    assert_eq!(
+        found.values().sum::<usize>(),
+        OLD.len() + WINDOWS_ONLY.len() + WEB_DEMO_ONLY.len() + LINUX_AND_WINDOWS_ONLY.len()
+    );
+}
+
+fn check(scene: Scene, cx: &mut TestAppContext) {
+    let nodes = render(scene, cx);
+    let gone: Vec<String> = OLD
+        .iter()
+        .filter(|row| row.scene == scene)
+        .filter(|row| {
+            !nodes.iter().any(|node| {
+                node.role == row.role
+                    && row.said.matches(&node.label)
+                    && (node.presses || !crate::primitives::a11y::pressable(row.role))
+            })
+        })
+        .map(|row| format!("{} {} -> {:?} {:?}", row.file, row.expr, row.role, row.said))
+        .chain(
+            EXTRA
+                .iter()
+                .filter(|(at, _, _)| *at == scene)
+                .filter(|(_, role, label)| {
+                    !nodes
+                        .iter()
+                        .any(|node| node.role == *role && node.label == *label)
+                })
+                .map(|(_, role, label)| format!("{role:?} {label:?}")),
+        )
+        .collect();
+    assert!(
+        gone.is_empty(),
+        "old labels missing from {scene:?}: {gone:#?}\nshown: {:#?}",
+        nodes
+            .iter()
+            .filter(|node| !node.label.is_empty())
+            .map(|node| format!("{:?} {:?}", node.role, node.label))
+            .collect::<Vec<_>>()
+    );
+}
+
+macro_rules! scene_tests {
+    ($($name:ident => $scene:expr,)+) => {
+        $(
+            #[gpui::test]
+            fn $name(cx: &mut TestAppContext) {
+                check($scene, cx);
+            }
+        )+
+
+        #[test]
+        fn every_scene_has_a_test() {
+            let tested = [$($scene),+];
+            for row in OLD {
+                assert!(tested.contains(&row.scene), "{:?} has no test", row.scene);
+            }
+        }
+    };
+}
+
+scene_tests! {
+    old_labels_in_the_sidebar => S::Sidebar,
+    old_labels_away_from_a_pin => S::Away,
+    old_labels_in_peek => S::Peek,
+    old_labels_in_tile_letters => S::TileLetters,
+    old_labels_in_the_tab_strip => S::Strip,
+    old_labels_for_an_engine_mark => S::Engine,
+    old_labels_on_the_new_tab_page => S::Ntp,
+    old_labels_in_personalize => S::NtpPersonalize,
+    old_labels_in_general_settings => S::General,
+    old_labels_in_tabs_settings => S::Tabs,
+    old_labels_in_appearance_settings => S::Appearance,
+    old_labels_in_profiles_settings => S::Profiles,
+    old_labels_in_shortcuts_settings => S::Shortcuts,
+    old_labels_in_advanced_settings => S::Advanced,
+    old_labels_in_site_settings => S::Sites,
+    old_labels_in_the_webkit_limits_sheet => S::WebkitLimits,
+    old_labels_in_the_recovery_kit => S::RecoveryKit,
+    old_labels_in_live_folders => S::LiveFolders,
+    old_labels_for_a_shared_folder => S::SharedFolder,
+    old_labels_in_the_hover_card => S::HoverCard,
+    old_labels_in_the_player => S::Player,
+    old_labels_in_the_live_player => S::PlayerLive,
+    old_labels_in_the_share_picker => S::SharePicker,
+    old_labels_in_site_controls => S::SiteControls,
+    old_labels_in_the_bookmarks_bar => S::Bookmarks,
+    old_labels_in_a_bookmarks_folder => S::BookmarksFolder,
+    old_labels_in_the_report_sheet => S::Report,
+    old_labels_in_the_icon_picker => S::IconPicker,
+    old_labels_in_new_tab_cards => S::NtpExtras,
+    old_labels_in_the_control_pill => S::ControlPill,
+    old_labels_in_the_new_tab_notice => S::NewTabNotice,
+    old_labels_in_the_developer_bar => S::DeveloperBar,
+    old_labels_in_the_onboarding_intro => S::OnboardingIntro,
+    old_labels_in_the_setup_code_entry => S::OnboardingSetupCode,
+    old_labels_on_the_anonymous_card => S::OnboardingAnon,
+    old_labels_in_onboarding_checkboxes => S::OnboardingChecks,
+    old_labels_in_onboarding_choices => S::OnboardingChoices,
+    old_labels_on_onboarding_buttons => S::OnboardingButtons,
+    old_labels_for_screen_recording_permission => S::SharePermission,
+    old_labels_in_release_notes => S::ReleaseNotes,
+    old_labels_on_plugin_surfaces => S::PluginSurfaces,
+    old_labels_on_profile_dots => S::ProfileDots,
+    old_labels_on_a_hovered_shortcut => S::ShortcutsHovered,
+    old_labels_in_automations => S::AutomationsFull,
+    old_labels_with_app_icons => S::AppearanceFull,
+    old_labels_with_updates_and_login => S::GeneralFull,
+    old_labels_in_the_plugins_pane => S::PluginsFull,
+    old_labels_on_a_plugin_page => S::PluginDetail,
+    old_labels_with_two_synced_profiles => S::ProfilesFull,
+    old_labels_on_the_selected_row_pill => S::SelectedPill,
+    old_labels_on_a_frozen_page => S::Frozen,
+    old_labels_on_the_loading_pill => S::LoadingPill,
+    new_labels_on_the_telemetry_ask => S::TelemetryAsk,
+}

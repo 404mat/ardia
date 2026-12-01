@@ -100,7 +100,10 @@ if [ -z "${SMOKE_APP:-}" ] && [ -f "$dmg" ]; then
 fi
 if [ -d "$old" ]; then
   if [ -z "${SMOKE_APP:-}" ] && [ -f "$dist/appcast.xml" ]; then
-    TMPDIR="$work" "$here/update-test.sh" "$old" "$app" "$dist/appcast.xml" "$version" || status=1
+    for installed_as in Ardia.app Netnyahoo.app; do
+      echo "      an install named $installed_as"
+      UPDATE_TEST_INSTALLED_NAME="$installed_as" TMPDIR="$work" "$here/update-test.sh" "$old" "$app" "$dist/appcast.xml" "$version" || status=1
+    done
   fi
   TMPDIR="$work" "$here/carryover.sh" "$old" "$app" || status=1
 fi

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync, existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
-import { ROOT, TELEMETRY, TEST_FILE, arrivalStamps, declOf, nativeEventSections, queueSection, relOf, unclearedCounters, walk } from "./consentStatic.mjs";
+import { ROOT, TELEMETRY, TEST_FILE, arrivalStamps, declOf, queueSection, relOf, unclearedCounters, walk } from "./consentStatic.mjs";
 import { DESKTOP_MODES, platformSuffixes } from "../../desktop/desktopModes.ts";
 
 const HELP = `Usage: node apps/browser/scripts/consentReach.mjs [--report | --write | --help]
@@ -12,7 +12,6 @@ Freezes the consent gaps the per-file tripwire can't see, as counts per file in
 apps/browser/src/consent-reach-baseline.json:
   noter, consentToken, consentNow, console  telemetry in helpers reached from an async continuation
   queues                                    retry and queue buffers that emit telemetry
-  unstampedEvents                           native events emitted without a consent stamp
   arrivalStamps                             Linux engine events the host stamps on arrival, not at emission
   unclearedCounters                         take functions the consent-boundary drain never calls
 
@@ -23,7 +22,7 @@ The check itself runs as apps/browser/src/consentReach.test.mjs.`;
 export const BASELINE_PATH = join(ROOT, "apps/browser/src/consent-reach-baseline.json");
 const CONSENT_BASELINE = join(ROOT, "apps/browser/src/consent-baseline.json");
 const REACH_SECTIONS = ["noter", "consentToken", "consentNow", "console"];
-export const SECTIONS = [...REACH_SECTIONS, "queues", "unstampedEvents", "arrivalStamps", "unclearedCounters"];
+export const SECTIONS = [...REACH_SECTIONS, "queues", "arrivalStamps", "unclearedCounters"];
 const SCOPE = /^apps\/(?:browser|desktop)\/src\//;
 const LATER = new Set(["setTimeout", "setInterval", "requestAnimationFrame", "queueMicrotask", "setImmediate"]);
 const PROMISE = new Set(["then", "catch", "finally"]);
@@ -239,7 +238,6 @@ export function analyze() {
   const { reached, sinks } = reachSinksAcross(programs, activityListeners());
   for (const sink of sinks) bump(found[sink.kind], sink.rel);
   for (const rel of queueSection(files)) bump(found.queues, rel);
-  for (const key of nativeEventSections()) bump(found.unstampedEvents, key);
   for (const key of arrivalStamps()) bump(found.arrivalStamps, key);
   const counters = unclearedCounters(program, files);
   for (const key of counters.uncleared) bump(found.unclearedCounters, key);
@@ -255,7 +253,6 @@ const NEW_HINT = {
   consentNow: "new site: take the token where the activity starts and pass it down",
   console: "new site: take the token where the activity starts and log with warnFor/errorFor",
   queues: "new buffer that emits telemetry: keep the token taken when each item was queued",
-  unstampedEvents: "new unstamped native event: stamp its payload with ArdiaConsentStamp onto:",
   arrivalStamps: "new Linux event stamped on arrival: the engine has to stamp it when it is emitted",
   unclearedCounters: "new take function the consent-boundary drain never calls: drain it from takeHourlyExtras, emitCounts or consentBoundary",
 };
@@ -302,7 +299,7 @@ function report(result) {
   return problems.length ? 1 : 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   if (process.argv.includes("--help") || process.argv.includes("-h")) console.log(HELP);
   else if (process.argv.includes("--write")) writeBaseline(analyze());
   else process.exitCode = report(analyze());

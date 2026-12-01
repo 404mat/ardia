@@ -10,8 +10,15 @@ export const loadPreferences = () => usePreferences.setState(parsePreferences(re
 
 export const currentPreferences = () => usePreferences.getState();
 
-export function setPreference<K extends keyof Preferences>(name: K, value: Preferences[K]) {
-  if (usePreferences.getState()[name] === value) return;
+export function savePreference<K extends keyof Preferences>(name: K, value: Preferences[K]) {
   writePreference(browserDatabase(), PREFERENCE_KEYS[name], serializePreference(value));
   usePreferences.setState({ [name]: value } as Pick<Preferences, K>);
+}
+
+export function setPreference<K extends keyof Preferences>(name: K, value: Preferences[K]) {
+  if (usePreferences.getState()[name] !== value) savePreference(name, value);
+}
+
+export function showPreference<K extends keyof Preferences>(name: K, value: Preferences[K]) {
+  if (usePreferences.getState()[name] !== value) usePreferences.setState({ [name]: value } as Pick<Preferences, K>);
 }

@@ -60,7 +60,7 @@ import {
 import { useTabDrag } from "../../state/drag/tabDrag";
 import { usePeek } from "./usePeek";
 import { useEmptyWindowPeek } from "./useEmptyWindowPeek";
-import { useSidebarLights, useTopStripLights } from "./useDockLights";
+import { useSidebarLights, useStableDuringFramePreview, useTopStripLights } from "./useDockLights";
 import { useCardFrame } from "./cardFrame";
 import { forgetSidebarDock, noteSidebarDock } from "./sidebarDockCheck";
 
@@ -126,10 +126,10 @@ export function DockedLayout({
   const shownWidth = useShownSidebarWidth(windowId);
   const width = dragWidth ?? shownWidth;
   const arc = addressBar && !topTabs && switchOn("sidebarSlide");
-  const toolbarLights = useToolbarLightsCenter();
-  const lights = addressBar && !topTabs ? ARC_LIGHTS_CENTER : toolbarLights;
-  const { dock, away } = useSidebarDock(open, !fullscreen, arc);
   const frame = useCardFrame();
+  const lightPlacement = useStableDuringFramePreview(windowId, { lights: useToolbarLightsCenter(), peekAt: frame.peek });
+  const lights = addressBar && !topTabs ? { ...lightPlacement, lights: ARC_LIGHTS_CENTER } : lightPlacement;
+  const { dock, away } = useSidebarDock(open, !fullscreen, arc);
   const sideInset = right ? inset.right : inset.left;
   const edge = useMemo(
     () =>
@@ -206,7 +206,7 @@ function SidebarDock({
   width: number;
   fullscreen: boolean;
   arc: boolean;
-  lights: readonly [number, number];
+  lights: { lights: readonly [number, number]; peekAt: { left: number; top: number } };
   right: boolean;
   windowWidth: number;
 }) {
@@ -298,7 +298,7 @@ function SidebarDock({
     () => peek.slide.interpolate({ inputRange: [0, 1], outputRange: [-12 * outward, width * outward] }),
     [peek.slide, width, outward],
   );
-  useSidebarLights(windowId, dock, peek.slide, { width, moving, peeking, fullscreen, lights, right, peekAt }, peek.sampleSlide);
+  useSidebarLights(windowId, dock, peek.slide, { width, moving, peeking, fullscreen, lights: lights.lights, right, peekAt: lights.peekAt }, peek.sampleSlide);
   const edgeSide = right ? "right" : "left";
   const sidebar = useMemo(
     () => (

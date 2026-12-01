@@ -2,8 +2,8 @@
   if (window.__ardiaNightShade) return;
   const STYLE_ID = "ardia-night-shade";
   const VERDICT_MESSAGE = "nightShadeVerdict:";
-  const CSS = "html{filter:invert(1) hue-rotate(180deg)!important;background-color:#fff!important}" +
-    "img,video,canvas,picture,iframe,embed,object,svg image,[style*=\"background-image\"]{filter:invert(1) hue-rotate(180deg)!important}" +
+  const CSS = "html{filter:invert(1) hue-rotate(180deg) contrast(0.8)!important;background-color:#fff!important}" +
+    "img,video,canvas,picture,iframe,embed,object,svg image,:not(html)[style*=\"background-image\"]{filter:invert(1) hue-rotate(180deg)!important}" +
     "picture img{filter:none!important}";
   const bridge = window.ardiaPage;
   const prefersDark = window.matchMedia("(prefers-color-scheme: dark)");
@@ -90,6 +90,7 @@
   if (baked && baked.host === host) start(baked);
   else if (bridge) {
     const answer = (event) => {
+      if (typeof event.data === "string" && event.data.startsWith("ardiaBlob:")) return;
       bridge.removeEventListener("message", answer);
       const [nextMode, verdict] = String(event.data).split(" ");
       start({ mode: nextMode, verdict });

@@ -3,8 +3,6 @@ import { StyleSheet, View } from "react-native";
 import { BottomSheet, Host, NavigationDestination, NavigationStack, RNHostView, VStack } from "@expo/ui/swift-ui";
 import { accessibilityHidden, ignoreSafeArea, navigationBarTitleDisplayMode, navigationTitle } from "@expo/ui/swift-ui/modifiers";
 import { refreshSettings } from "../../state/settings/actions";
-import { settingsInMenu } from "../../state/page/actions";
-import { usePageUi } from "../../state/page/store";
 import { useSettingsNav } from "../../state/settings/hooks";
 import { closeSettingsFrom, followSettingsPath, settingsDestinationKeys, settingsPath, settingsRouteFromKey, type SettingsRoute } from "../../state/settings/nav";
 import { nativeLookColors } from "../../lib/profileLook";
@@ -24,7 +22,8 @@ import { ExpoClearDataPage } from "./ExpoClearDataPage";
 import { ExpoAboutPage, ExpoLicensesPage } from "./ExpoAboutPages";
 import { ExpoDefaultBrowserPage, ExpoWhatsSentPage } from "./ExpoInfoPages";
 import { ExpoSettingsRoot } from "./ExpoSettingsRoot";
-import { ExpoExperimentalPane, ExpoGeneralPane, ExpoSearchPane, ExpoTabsPane } from "./ExpoSettingsPanes";
+import { ExpoExperimentalPane, ExpoGeneralPane, ExpoPictureInPicturePane, ExpoSearchPane, ExpoTabsPane } from "./ExpoSettingsPanes";
+import { PICTURE_IN_PICTURE_COPY } from "../../state/media/copy";
 import { ExpoSettingsDone } from "./ExpoSettingsDone";
 import { SettingsHostedContext } from "./SettingsKit";
 import { SettingsPageFor } from "./SettingsView";
@@ -33,6 +32,7 @@ import { SettingsPageOpenedContext } from "./settingsOpened";
 const CONVERTED: Partial<Record<SettingsRoute["page"], (props: { route: SettingsRoute }) => React.JSX.Element>> = {
   general: ExpoGeneralPane,
   tabs: ExpoTabsPane,
+  pictureInPicture: ExpoPictureInPicturePane,
   search: ExpoSearchPane,
   experimental: ExpoExperimentalPane,
   appearance: ExpoAppearancePage,
@@ -57,6 +57,7 @@ const TITLES: Record<SettingsRoute["page"], string> = {
   root: destinationWords.settings,
   general: "General",
   tabs: "Tabs",
+  pictureInPicture: PICTURE_IN_PICTURE_COPY.title,
   search: "Search",
   experimental: "Experimental",
   appearance: "Appearance",
@@ -97,13 +98,11 @@ export function ExpoSettingsStack() {
 export function ExpoSettingsSheet() {
   const open = useSettingsNav((s) => s.open);
   const generation = useSettingsNav((s) => s.generation);
-  const inPageMenu = usePageUi((ui) => settingsInMenu(ui, generation));
-  const presented = open && !inPageMenu;
   useRefreshWhileOpen(open);
   usePublishNativeChromeLook();
   return (
     <Host testID="expoSettingsSheet" style={styles.anchor} pointerEvents="none">
-      <BottomSheet isPresented={presented} presentationToken={generation} onIsPresentedChange={presentationIgnored} onPresentation={settingsSheetPresentation}>
+      <BottomSheet isPresented={open} presentationToken={generation} onIsPresentedChange={presentationIgnored} onPresentation={settingsSheetPresentation}>
         <SettingsNavigation />
       </BottomSheet>
     </Host>

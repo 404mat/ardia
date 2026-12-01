@@ -1,5 +1,5 @@
 import type { ComponentProps } from "react";
-import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
+import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import Animated from "react-native-reanimated";
 import { actionWords, destinationWords } from "../../lib/sharedWords";
 import { haptics } from "../../state/app/haptics";
@@ -11,12 +11,13 @@ import { selectProfile } from "../../state/sync/actions";
 import { useSelectedProfile, useSyncStatus, useSyncView } from "../../state/sync/hooks";
 import { useIncognito } from "../../state/tabs/hooks";
 import { countUsage } from "../../state/telemetry/telemetry";
-import { browseLayout, capsule, ChromeSurface, deckChromeLayout, font, iconRoles, menuLook, Tappable, tabsLayout, useTheme, type MenuItem } from "../ui";
+import { browseLayout, capsule, ChromeSurface, deckChromeLayout, font, iconRoles, PlateText, SurfaceInkProvider, Tappable, tabsLayout, useBackdropDark, type MenuItem } from "../ui";
 import { deckLook } from "./deckLook";
-import { MenuTrigger, nativeMenus, spaceSystemImage, type MenuOpener } from "../ui/MenuTrigger";
+import { MenuTrigger, spaceSystemImage, type MenuOpener } from "../ui/MenuTrigger";
 import { SpaceTitle, spaceMenuSymbol } from "../search/StartSpaces";
 import { FadingGlyphs, GlassCircleButton, type ChromeFade } from "./ChromeButtons";
 import { DeckHitTarget } from "./DeckHitTarget";
+import { IncognitoSwitchMenu, SPACES_HINT } from "./DeckBottomBar";
 import { useUpdateDot } from "../../state/appUpdate/store";
 import type { BarSpan } from "../../lib/bottomBarSpan";
 
@@ -27,17 +28,12 @@ type Props = {
   onMenu?: (open: boolean) => void;
   moreOpener?: MenuOpener;
   spacesOpener?: MenuOpener;
+  privacy?: { privateCount: number; onCloseIncognito?: () => void };
   underlay?: boolean;
   hits?: boolean;
 } & ChromeFade;
 
 export const deckHeaderBottom = () => deckChromeLayout.headerCenter + deckChromeLayout.headerCircle / 2;
-
-const menuGroupsRuled = () => nativeMenus() || menuLook.dividerLine > 0;
-
-function joinMenuGroups(groups: readonly MenuItem[][], ruled: boolean = menuGroupsRuled()): MenuItem[] {
-  return groups.filter((group) => group.length > 0).flatMap((group, index): MenuItem[] => (index > 0 && ruled ? ["divider", ...group] : group));
-}
 
 export function libraryMenuItems(material = false): MenuItem[] {
   return [
@@ -48,14 +44,13 @@ export function libraryMenuItems(material = false): MenuItem[] {
 }
 
 export function deckMoreMenuItems({ syncEnabled, archive = true, material = false, updateDot = false }: { syncEnabled: boolean; archive?: boolean; material?: boolean; updateDot?: boolean }): MenuItem[] {
-  return joinMenuGroups(
-    [
-      [...(archive ? [{ label: destinationWords.archive, icon: "archivebox" as const, onPress: openArchive }] : []), ...(syncEnabled ? [{ label: destinationWords.spaces, icon: "macAndPhone" as const, onPress: openSpaces }] : [])],
-      libraryMenuItems(material),
-      [{ label: destinationWords.settings, icon: "gearshape", dot: updateDot, onPress: () => openSettings() }],
-    ],
-    material ? true : menuGroupsRuled(),
-  );
+  const groups: MenuItem[][] = [
+    [...(archive ? [{ label: destinationWords.archive, icon: "archivebox" as const, onPress: openArchive }] : []), ...(syncEnabled ? [{ label: destinationWords.spaces, icon: "macAndPhone" as const, onPress: openSpaces }] : [])],
+    libraryMenuItems(material),
+    [{ label: destinationWords.settings, icon: "gearshape", dot: updateDot, onPress: () => openSettings() }],
+  ];
+  const filled = groups.filter((group) => group.length > 0);
+  return material ? filled.flatMap((group, index): MenuItem[] => (index > 0 ? ["divider", ...group] : group)) : filled.flat();
 }
 
 export function useDeckSpaces() {
@@ -125,18 +120,18 @@ type SwitcherProps = ChromeFade & {
 type FadeStyle = ComponentProps<typeof Animated.View>["style"];
 
 export function DeckSpacesSwitcher({ opener, height, place, drawn = false, live, originY, hitStyle, fade, covered = false, onWidth, truncates = false, underlay = false, menusShown, onMenu, glassShown, glassShownMs, glyphFade }: SwitcherProps) {
-  const theme = useTheme();
   const incognito = useIncognito();
+  const deckDark = useBackdropDark("deck", incognito);
   const { current, spaceItems } = useDeckSpaces();
   if (!current) return null;
   const corner = capsule(height);
   const trigger = (
     <MenuTrigger opener={opener} items={spaceItems} trigger="tap" fixedOrder haptic={menuOpenedHaptic} disabled={!menusShown || covered} onOpen={() => onMenu?.(true)} onClose={() => onMenu?.(false)} previewRadius={corner} place={place} drawn={drawn}>
       {({ onPress }) => (
-        <ChromeSurface testID="deckSwitcherGlass" shape="capsule" cornerRadius={corner} incognito={incognito} dark={theme.dark} shown={glassShown} shownMs={glassShownMs} underlay={underlay}>
-          <Tappable kind="text" label={`Space, ${current.name}`} hint="Shows your Mac’s spaces." onPress={onPress ?? noop} style={[styles.switcherPress, { height }]}>
+        <ChromeSurface testID="deckSwitcherGlass" shape="capsule" cornerRadius={corner} incognito={incognito} dark={deckDark} shown={glassShown} shownMs={glassShownMs} underlay={underlay}>
+          <Tappable kind="text" label={`Space, ${current.name}`} hint={SPACES_HINT} onPress={onPress ?? noop} style={[styles.switcherPress, { height }]}>
             <FadingGlyphs testID="deckSwitcher" fade={glyphFade}>
-              <SpaceTitle space={current} dark={theme.dark} showsChevron truncates={truncates} />
+              <SpaceTitle space={current} showsChevron truncates={truncates} />
             </FadingGlyphs>
           </Tappable>
         </ChromeSurface>
@@ -156,8 +151,9 @@ export function DeckSpacesSwitcher({ opener, height, place, drawn = false, live,
   );
 }
 
-export function DeckHeader({ safeTop, sides, menusShown = true, onMenu, moreOpener, spacesOpener, underlay = false, hits = false, glassShown, glassShownMs, glyphFade }: Props) {
-  const theme = useTheme();
+export function DeckHeader({ safeTop, sides, menusShown = true, onMenu, moreOpener, spacesOpener, privacy, underlay = false, hits = false, glassShown, glassShownMs, glyphFade }: Props) {
+  const incognito = useIncognito();
+  const deckDark = useBackdropDark("deck", incognito);
   const { spaces, current } = useDeckSpaces();
   const below = safeTop + deckHeaderBottom() + deckChromeLayout.menuGap;
   const rowTop = safeTop + deckChromeLayout.headerCenter - browseLayout.hitTarget / 2;
@@ -172,6 +168,7 @@ export function DeckHeader({ safeTop, sides, menusShown = true, onMenu, moreOpen
           live={hits}
           originY={rowTop}
           hitStyle={styles.switcher}
+          truncates={privacy !== undefined}
           underlay={underlay}
           menusShown={menusShown}
           onMenu={onMenu}
@@ -183,16 +180,38 @@ export function DeckHeader({ safeTop, sides, menusShown = true, onMenu, moreOpen
         <FadingGlyphs testID="deckSwitcher" fade={glyphFade} style={styles.switcher}>
           {current ? (
             <View accessible accessibilityRole="header" accessibilityLabel={current.name}>
-              <SpaceTitle space={current} dark={theme.dark} showsChevron={false} />
+              <SurfaceInkProvider dark={deckDark}>
+                <SpaceTitle space={current} showsChevron={false} truncates={privacy !== undefined} />
+              </SurfaceInkProvider>
             </View>
           ) : (
-            <Text accessibilityRole="header" numberOfLines={1} style={[font.body, styles.fallback, { color: theme.headerText }]}>
-              Tabs
-            </Text>
+            <SurfaceInkProvider dark={deckDark}>
+              <PlateText accessibilityRole="header" numberOfLines={1} inkRole="headerText" style={[font.body, styles.fallback]}>
+                Tabs
+              </PlateText>
+            </SurfaceInkProvider>
           )}
         </FadingGlyphs>
       )}
       <View style={styles.spacer} />
+      {privacy ? (
+        <IncognitoSwitchMenu
+          incognito={incognito}
+          dark={deckDark}
+          privateCount={privacy.privateCount}
+          onCloseIncognito={privacy.onCloseIncognito}
+          menusShown={menusShown}
+          onMenu={onMenu}
+          place={{ top: below, right: sides.right, width: tabsLayout.menuWidth }}
+          hits={hits}
+          originY={rowTop}
+          diameter={deckChromeLayout.headerCircle}
+          underlay={underlay}
+          glassShown={glassShown}
+          glassShownMs={glassShownMs}
+          glyphFade={glyphFade}
+        />
+      ) : null}
       <DeckMoreButton
         opener={moreOpener}
         place={{ top: below, right: sides.right, width: tabsLayout.menuWidth }}
@@ -200,7 +219,7 @@ export function DeckHeader({ safeTop, sides, menusShown = true, onMenu, moreOpen
         testID="deckHeaderMore"
         live={hits}
         originY={rowTop}
-        dark={theme.dark}
+        dark={deckDark}
         underlay={underlay}
         menusShown={menusShown}
         onMenu={onMenu}

@@ -1,0 +1,770 @@
+import hashlib
+import io
+import json
+import os
+import pathlib
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+CI = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CI))
+
+import sync_tree  # noqa: E402
+
+KEY = "k" * 40
+
+
+def run(*args, env=None, check=True):
+    return subprocess.run([sys.executable, "-I", *map(str, args)], capture_output=True, text=True,
+                          env=dict(os.environ, **(env or {})), check=check)
+
+
+def write(path, text, mode=0o644):
+    path = pathlib.Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    os.chmod(path, mode)
+    return path
+
+
+class Scratch(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="engine-ci-test-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class TripwireTest(Scratch):
+    def tripwire(self, command, *extra, platform="linux-x64", generation="g1", check=False):
+        return run(CI / "tripwire.py", command, "--root", self.tmp / "root", "--platform", platform,
+                   "--generation", generation, "--state", self.tmp / "state", *extra, env={"TRIPWIRE_KEY": KEY}, check=check)
+
+    def seal(self):
+        return self.tripwire("seal", "--commit", "c" * 40, "--run", "1-1", check=True)
+
+    def test_an_empty_disk_is_cold_and_a_sealed_tree_verifies(self):
+        (self.tmp / "root").mkdir()
+        self.assertIn("cold", self.tripwire("verify", check=True).stdout)
+        write(self.tmp / "root/src/a.cc", "a")
+        os.symlink("a.cc", self.tmp / "root/src/l")
+        self.seal()
+        self.assertIn("match", self.tripwire("verify", check=True).stdout)
+
+    def test_a_tree_with_files_and_no_seal_is_refused(self):
+        write(self.tmp / "root/src/a.cc", "a")
+        self.assertNotEqual(self.tripwire("verify").returncode, 0)
+
+    def test_a_content_change_that_keeps_size_and_mtime_is_caught(self):
+        a = write(self.tmp / "root/src/a.cc", "hello")
+        self.seal()
+        st = a.stat()
+        a.write_text("hellO")
+        os.utime(a, ns=(st.st_atime_ns, st.st_mtime_ns))
+        result = self.tripwire("verify")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("src/a.cc", result.stderr)
+
+    def test_mode_symlink_and_new_files_are_caught(self):
+        write(self.tmp / "root/src/a.cc", "a")
+        os.symlink("a.cc", self.tmp / "root/src/l")
+        self.seal()
+        os.chmod(self.tmp / "root/src/a.cc", 0o600)
+        self.assertNotEqual(self.tripwire("verify").returncode, 0)
+        os.chmod(self.tmp / "root/src/a.cc", 0o644)
+        self.seal()
+        os.unlink(self.tmp / "root/src/l")
+        os.symlink("b.cc", self.tmp / "root/src/l")
+        self.assertNotEqual(self.tripwire("verify").returncode, 0)
+        self.seal()
+        write(self.tmp / "root/src/new.cc", "n")
+        self.assertNotEqual(self.tripwire("verify").returncode, 0)
+
+    def test_a_seal_for_another_platform_or_generation_or_key_is_refused(self):
+        write(self.tmp / "root/src/a.cc", "a")
+        self.seal()
+        self.assertNotEqual(self.tripwire("verify", platform="win-x64").returncode, 0)
+        self.assertNotEqual(self.tripwire("verify", generation="g2").returncode, 0)
+        other = run(CI / "tripwire.py", "verify", "--root", self.tmp / "root", "--platform", "linux-x64",
+                    "--generation", "g1", "--state", self.tmp / "state", env={"TRIPWIRE_KEY": "x" * 40}, check=False)
+        self.assertNotEqual(other.returncode, 0)
+
+    def test_seal_reuses_verify_hashes_and_sees_what_the_build_changed(self):
+        write(self.tmp / "root/src/a.cc", "a")
+        self.seal()
+        self.tripwire("verify", check=True)
+        write(self.tmp / "root/src/out/a.o", "object")
+        self.seal()
+        self.assertIn("match", self.tripwire("verify", check=True).stdout)
+
+    def test_a_short_key_is_refused(self):
+        (self.tmp / "root").mkdir()
+        result = run(CI / "tripwire.py", "verify", "--root", self.tmp / "root", "--platform", "p", "--generation", "g",
+                     "--state", self.tmp / "s", env={"TRIPWIRE_KEY": "short"}, check=False)
+        self.assertNotEqual(result.returncode, 0)
+
+
+@unittest.skipUnless(any(shutil.which(t) and b"GNU tar" in subprocess.run([shutil.which(t), "--version"], capture_output=True).stdout
+                         for t in ("gtar", "tar")) and shutil.which("zstd"), "needs GNU tar and zstd")
+class OverlayTest(Scratch):
+    def setUp(self):
+        super().setUp()
+        self.env = {"TRIPWIRE_KEY": KEY}
+        self.root = self.tmp / "branch"
+        write(self.root / "a/b/x.o", "one")
+        write(self.root / "a/y.o", "two")
+        os.symlink("y.o", self.root / "a/link")
+        write(self.root / "out/.siso_fs_state", "state")
+        run(CI / "tripwire.py", "seal", "--root", self.root, "--platform", "linux-x64", "--generation", "g",
+            "--state", self.tmp / "st", "--commit", "c", "--run", "r", env=self.env)
+        self.main = self.tmp / "main"
+        shutil.copytree(self.root, self.main, symlinks=True)
+
+    def build(self):
+        write(self.root / "a/b/x.o", "changed")
+        write(self.root / "a/new.o", "new")
+        (self.root / "a/y.o").unlink()
+        write(self.root / "out/.siso_fs_state", "state after")
+        run(CI / "overlay.py", "save", "--root", self.root, "--out", self.tmp / "ov", "--branch", "pr-1")
+
+    def test_a_branch_build_comes_back_on_main_with_its_mtimes(self):
+        self.build()
+        out = run(CI / "overlay.py", "apply", "--root", self.main, "--dir", self.tmp / "ov", "--branch", "pr-1").stdout
+        self.assertIn("applied=true", out)
+        for rel in ("a/b/x.o", "a/new.o", "out/.siso_fs_state"):
+            self.assertEqual((self.main / rel).read_text(), (self.root / rel).read_text())
+            self.assertEqual(os.stat(self.main / rel).st_mtime_ns, os.stat(self.root / rel).st_mtime_ns)
+        self.assertFalse((self.main / "a/y.o").exists())
+
+    def test_another_branch_or_a_moved_main_starts_from_main(self):
+        self.build()
+        out = run(CI / "overlay.py", "apply", "--root", self.main, "--dir", self.tmp / "ov", "--branch", "pr-2").stdout
+        self.assertIn("applied=false", out)
+        run(CI / "tripwire.py", "seal", "--root", self.main, "--platform", "linux-x64", "--generation", "g",
+            "--state", self.tmp / "st2", "--commit", "c2", "--run", "r2", env=self.env)
+        out = run(CI / "overlay.py", "apply", "--root", self.main, "--dir", self.tmp / "ov", "--branch", "pr-1").stdout
+        self.assertIn("applied=false", out)
+        self.assertEqual((self.main / "a/b/x.o").read_text(), "one")
+class ReleaseEligibleTest(Scratch):
+    KEY = "5" * 40
+
+    def engine(self, name, match=None, adopted=None, complete=None):
+        d = self.tmp / name
+        d.mkdir()
+        if match is not None:
+            write(d / "engine-match", f"match=exact key={self.KEY} version={match} source=s public_tree=p\n")
+        if adopted is not None:
+            write(d / "adopted", adopted)
+        if complete is not None:
+            write(d / ".complete", complete)
+        return d
+
+    def check(self, d, table=True):
+        args = ["bash", CI / "release-eligible.sh", "--dir", d]
+        if table:
+            write(self.tmp / "table.tsv", f"# header\n{self.KEY}\t0.2.33\tabc\n")
+            args += ["--key", self.KEY, "--table", self.tmp / "table.tsv"]
+        return subprocess.run(list(map(str, args)), capture_output=True, text=True)
+
+    def test_the_table_pinned_release_passes(self):
+        self.assertEqual(self.check(self.engine("ok", match="0.2.33")).returncode, 0)
+
+    def test_development_and_unpinned_engines_are_refused(self):
+        cases = {
+            "adopted": self.engine("adopted", match="0.2.33", adopted="ci-pr-12-3"),
+            "ci": self.engine("ci", match="ci-pr-12-3"),
+            "wrong": self.engine("wrong", match="0.2.30"),
+            "none": self.engine("none"),
+        }
+        for name, d in cases.items():
+            r = self.check(d)
+            self.assertEqual(r.returncode, 1, name)
+            self.assertIn("isn't release-eligible", r.stderr, name)
+        write(self.tmp / "table.tsv", "")
+        r = subprocess.run(["bash", str(CI / "release-eligible.sh"), "--dir", str(self.engine("norow", match="0.2.33")),
+                            "--key", "6" * 40, "--table", str(self.tmp / "table.tsv")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+
+    def test_a_gpui_engine_is_checked_from_its_complete_record(self):
+        self.assertEqual(self.check(self.engine("gpui", complete="x engine-abc\n"), table=False).returncode, 0)
+        self.assertEqual(self.check(self.engine("gpuici", complete="x ci-pr-4-1\n"), table=False).returncode, 1)
+
+
+class ArtifactTrustTest(unittest.TestCase):
+    def run_record(self, **changes):
+        run = {"event": "push", "head_branch": "main", "head_repository": {"id": 1}, "repository": {"id": 1},
+               "path": ".github/workflows/engine-ci.yml"}
+        run.update(changes)
+        return run
+
+    def test_only_main_pushes_dispatches_and_schedules_of_the_engine_workflows_are_trusted(self):
+        import artifact_store
+        self.assertTrue(artifact_store.trusted(self.run_record(), "main"))
+        self.assertTrue(artifact_store.trusted(self.run_record(event="workflow_dispatch",
+                                                               path=".github/workflows/engine-seed.yml"), "main"))
+        for bad in (dict(event="pull_request"), dict(event="pull_request_target"), dict(event="workflow_run"),
+                    dict(head_branch="feature"), dict(head_repository={"id": 2}), dict(head_repository=None),
+                    dict(path=".github/workflows/scratch.yml")):
+            self.assertFalse(artifact_store.trusted(self.run_record(**bad), "main"), bad)
+
+
+class RangedDownloadTest(Scratch):
+    def serve(self, body, refuse_first):
+        import http.server
+        import threading
+        seen = {"refused": 0}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path.startswith("/old") and seen["refused"] < refuse_first:
+                    seen["refused"] += 1
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                start, end = 0, len(body) - 1
+                ranged = self.headers.get("Range")
+                if ranged:
+                    first, last = ranged.split("=")[1].split("-")
+                    start, end = int(first), min(int(last), len(body) - 1)
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
+                else:
+                    self.send_response(200)
+                self.send_header("Content-Length", str(end - start + 1))
+                self.end_headers()
+                self.wfile.write(body[start:end + 1])
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}", seen
+
+    def test_ranges_assemble_the_whole_file_and_a_refused_url_is_signed_again(self):
+        import artifact_store
+        body = os.urandom(300_000)
+        base, seen = self.serve(body, refuse_first=3)
+        locations = iter([f"{base}/old", f"{base}/new", f"{base}/new", f"{base}/new"])
+        original = (artifact_store.redirect_location, artifact_store.CHUNK)
+        artifact_store.redirect_location = lambda artifact: next(locations)
+        artifact_store.CHUNK = 64_000
+        try:
+            with open(self.tmp / "out.zip", "w+b") as tmp:
+                artifact_store.ranged_download(artifact_store.SignedUrl({"id": 1, "name": "x"}), tmp)
+        finally:
+            artifact_store.redirect_location, artifact_store.CHUNK = original
+        self.assertEqual((self.tmp / "out.zip").read_bytes(), body)
+        self.assertGreaterEqual(seen["refused"], 1)
+
+
+class PublishReuseTest(Scratch):
+    DIGEST = "b" * 64
+
+    def run_published_row(self, status, body="", marker=None):
+        reply = self.tmp / "reply"
+        reply.write_text(f"HTTP/2.0 {status} X\r\nContent-Type: application/json\r\n\r\n{body}")
+        (self.tmp / "marker").write_text(json.dumps({"sha256": marker}) if marker else "")
+        write(self.tmp / "bin" / "gh", "#!/bin/bash\n"
+              f"case \"$1 $2\" in\n  'api -i') cat {reply} ;;\n  'release download') cat {self.tmp / 'marker'} ;;\n"
+              "  *) exit 9 ;;\nesac\n", 0o755)
+        source = (CI / "publish.sh").read_text()
+        functions = source[source.index("release_json() {"):source.index("mark_published() {")]
+        script = ("set -euo pipefail\nsleep() { :; }\n" + functions +
+                  "published_row K windows-engine-x64-k a.zip a.zip.sha256 || true\necho fell-through\n")
+        env = dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", gh_repo="o/r", platform="win-x64",
+                   dest=str(self.tmp))
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+
+    def asset(self, name, digest=True, size=10, state="uploaded"):
+        entry = {"name": name, "size": size, "state": state}
+        if digest:
+            entry["digest"] = "sha256:" + self.DIGEST
+        return entry
+
+    def release(self, *assets, prerelease=True, draft=False):
+        return json.dumps({"prerelease": prerelease, "draft": draft, "assets": list(assets)})
+
+    def finished(self, **changes):
+        return self.release(self.asset("a.zip"), self.asset("a.zip.sha256"), self.asset("a.zip.published.json"), **changes)
+
+    def test_a_finished_publish_gives_the_row_of_its_asset(self):
+        r = self.run_published_row(200, self.finished(), marker=self.DIGEST)
+        self.assertIn(f"row-win-x64=K\twindows-engine-x64-k\t{self.DIGEST}", r.stdout)
+        self.assertNotIn("fell-through", r.stdout)
+        self.assertEqual(r.returncode, 0)
+
+    def test_a_missing_release_or_archive_falls_through_to_publishing(self):
+        self.assertIn("fell-through", self.run_published_row(404, '{"message": "Not Found"}').stdout)
+        self.assertIn("fell-through", self.run_published_row(200, self.release(self.asset("other"))).stdout)
+
+    def test_anything_else_stops_the_publish_without_a_row(self):
+        cases = {
+            "server error": (502, "", self.DIGEST),
+            "unparseable": (200, '{"prerelease": true, "assets": null}', self.DIGEST),
+            "asset not an object": (200, '{"prerelease": true, "draft": false, "assets": [42]}', self.DIGEST),
+            "draft": (200, self.finished(draft=True), self.DIGEST),
+            "final release": (200, self.finished(prerelease=False), self.DIGEST),
+            "no digest": (200, self.release(self.asset("a.zip", digest=False), self.asset("a.zip.sha256"),
+                                            self.asset("a.zip.published.json")), self.DIGEST),
+            "upload not finished": (200, self.release(self.asset("a.zip", state="starter"), self.asset("a.zip.sha256"),
+                                                      self.asset("a.zip.published.json")), self.DIGEST),
+            "companion missing": (200, self.release(self.asset("a.zip"), self.asset("a.zip.published.json")), self.DIGEST),
+            "no marker": (200, self.release(self.asset("a.zip"), self.asset("a.zip.sha256")), self.DIGEST),
+            "marker for other bytes": (200, self.finished(), "c" * 64),
+        }
+        for name, (status, body, marker) in cases.items():
+            r = self.run_published_row(status, body, marker)
+            self.assertNotIn("fell-through", r.stdout, name)
+            self.assertNotIn("row-", r.stdout, name)
+            self.assertNotEqual(r.returncode, 0, name)
+
+
+class PublishMarkTest(Scratch):
+    DIGEST = "b" * 64
+
+    def run_mark(self, assets):
+        reply = self.tmp / "reply"
+        reply.write_text("HTTP/2.0 200 OK\r\n\r\n" + json.dumps({"prerelease": True, "draft": False, "assets": assets}))
+        write(self.tmp / "bin" / "gh", "#!/bin/bash\n"
+              f"case \"$1 $2\" in\n  'api -i') cat {reply} ;;\n  'release upload') echo uploaded:$5 ;;\n  *) exit 9 ;;\nesac\n", 0o755)
+        source = (CI / "publish.sh").read_text()
+        functions = source[source.index("release_json() {"):source.index("\ncase \"$platform\" in")]
+        script = "set -euo pipefail\nsleep() { :; }\nkey=K\n" + functions + f"mark_published t a.zip {self.DIGEST} a.zip.sha256 sym.tar.xz\n"
+        env = dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", gh_repo="o/r", dest=str(self.tmp))
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+
+    def asset(self, name, size=10, state="uploaded", digest=None):
+        return {"name": name, "size": size, "state": state, "digest": "sha256:" + (digest or self.DIGEST)}
+
+    def test_the_marker_goes_up_only_over_a_complete_release_of_these_bytes(self):
+        good = [self.asset("a.zip"), self.asset("a.zip.sha256"), self.asset("sym.tar.xz")]
+        self.assertIn("uploaded:", self.run_mark(good).stderr)
+        for name, assets in {
+            "starter companion": [self.asset("a.zip"), self.asset("a.zip.sha256"), self.asset("sym.tar.xz", size=0, state="starter")],
+            "missing companion": [self.asset("a.zip"), self.asset("a.zip.sha256")],
+            "other bytes": [self.asset("a.zip", digest="c" * 64), self.asset("a.zip.sha256"), self.asset("sym.tar.xz")],
+        }.items():
+            r = self.run_mark(assets)
+            self.assertNotIn("uploaded:", r.stderr, name)
+            self.assertNotEqual(r.returncode, 0, name)
+
+
+class WindowsPinTest(Scratch):
+    HEX = {"x64": "1", "arm64": "2"}
+
+    def setUp(self):
+        super().setUp()
+        self.repo = CI.parents[2]
+        self.source = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.key = subprocess.run([str(self.repo / "engine/engine-key.sh"), "--platform", "win", self.source],
+                                  capture_output=True, text=True).stdout.strip()
+        self.tag = f"windows-engine-{self.key[:12]}"
+
+    def pin(self, cpus=("x64", "arm64"), markers=None, source=None, prerelease=True, size=9,
+            companions=(".sha256", ".published.json")):
+        assets = []
+        for cpu in cpus:
+            name = f"ardia-chromium-win-{cpu}.zip"
+            assets.append({"name": name, "state": "uploaded", "size": size, "digest": "sha256:" + self.HEX[cpu] * 64})
+            assets += [{"name": f"{name}{suffix}", "state": "uploaded", "size": 9} for suffix in companions]
+        release = self.tmp / "release.json"
+        release.write_text(json.dumps({"prerelease": prerelease, "draft": False, "assets": assets}))
+        for cpu in ("x64", "arm64"):
+            sha = (markers or {}).get(cpu, self.HEX[cpu] * 64)
+            (self.tmp / f"release.json.{cpu}").write_text(json.dumps({"sha256": sha}))
+        out = self.tmp / "prebuilt.json"
+        r = run(CI / "windows_pin.py", "--key", self.key, "--tag", self.tag, "--release-json", release,
+                "--source", source or self.source, "--repo", self.repo, "--out", out)
+        return r.stdout, out
+
+    def test_both_finished_engines_make_the_pin(self):
+        stdout, out = self.pin()
+        self.assertIn("written=true", stdout)
+        pin = json.loads(out.read_text())
+        self.assertEqual((pin["release"], pin["source"], pin["key"]), (self.tag, self.source, self.key))
+        self.assertEqual(pin["x64"], {"asset": "ardia-chromium-win-x64.zip", "sha256": "1" * 64})
+        self.assertEqual(pin["arm64"]["sha256"], "2" * 64)
+        self.assertRegex(pin["chromium"], r"^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$")
+
+    def test_the_chromium_version_comes_from_the_source_commit_not_the_checkout(self):
+        clone = self.tmp / "clone"
+        subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", str(self.repo), str(clone)], check=True)
+        subprocess.run(["git", "-C", str(clone), "checkout", "-q", self.source], check=True)
+        pins = clone / "scripts/windows/engine/helium-pins.ini"
+        seeded = re.search(r"^version\s*=\s*(\S+)", pins.read_text(), re.M).group(1)
+        pins.write_text(pins.read_text().replace(f"version = {seeded}", "version = 999.0.0.1", 1))
+        self.repo = clone
+        stdout, out = self.pin()
+        self.assertIn("written=true", stdout)
+        self.assertEqual(json.loads(out.read_text())["chromium"], seeded)
+
+    def test_a_missing_or_unfinished_engine_or_another_source_waits(self):
+        for name, kwargs in {
+            "arm64 missing": {"cpus": ("x64",)},
+            "marker for other bytes": {"markers": {"arm64": "c" * 64}},
+            "not a prerelease": {"prerelease": False},
+            "source of another key": {"source": "0" * 40},
+            "a tree for a source": {"source": subprocess.run(["git", "-C", str(self.repo), "rev-parse", f"{self.source}^{{tree}}"],
+                                                             capture_output=True, text=True).stdout.strip()},
+            "negative size": {"size": -1},
+            "no checksum": {"companions": (".published.json",)},
+        }.items():
+            stdout, out = self.pin(**kwargs)
+            self.assertIn("written=false", stdout, name)
+            self.assertFalse(out.exists(), name)
+
+
+class SnapshotIndexTest(Scratch):
+    def listing(self, root, *exclude):
+        args = [CI / "snapshot_index.py", "list", "--root", root]
+        for e in exclude:
+            args += ["--exclude", e]
+        return run(*args).stdout
+
+    def test_overlay_names_changed_and_new_entries_and_reconcile_removes_deleted_ones(self):
+        root = self.tmp / "root"
+        write(root / "a", "a")
+        write(root / "gone", "g")
+        write(root / "out/o", "o")
+        (self.tmp / "base.tsv").write_text(self.listing(root, "out"))
+        write(root / "a", "b")
+        os.unlink(root / "gone")
+        write(root / "new", "n", 0o755)
+        (self.tmp / "now.tsv").write_text(self.listing(root))
+        overlay = run(CI / "snapshot_index.py", "overlay", "--base", self.tmp / "base.tsv", "--now", self.tmp / "now.tsv",
+                      "--exclude", "out").stdout.split()
+        self.assertEqual(overlay, ["a", "new"])
+        restored = self.tmp / "restored"
+        shutil.copytree(root, restored, symlinks=True)
+        write(restored / "gone", "g")
+        run(CI / "snapshot_index.py", "reconcile", "--root", restored, "--listing", self.tmp / "now.tsv")
+        self.assertFalse((restored / "gone").exists())
+        os.utime(restored / "a", ns=(0, 1))
+        bad = run(CI / "snapshot_index.py", "reconcile", "--root", restored, "--listing", self.tmp / "now.tsv", check=False)
+        self.assertNotEqual(bad.returncode, 0)
+
+    def test_index_keys_and_verify(self):
+        parts = self.tmp / "parts"
+        for name, payload in (("base-1/piece", b"aa"), ("base-2/piece", b"bb"), ("overlay/part.tar.zst", b"o"),
+                              ("out/part.tar.zst", b"x"), ("listing/listing.zst", b"l")):
+            path = parts / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(payload)
+        base = hashlib.sha256(b"aabb").hexdigest()
+        index = run(CI / "snapshot_index.py", "index", "--prefix", "engine-mac-g-x-27", "--run", "5-1", "--commit", "c",
+                    "--complete", "true", "--base-sha", base, "--base-count", "2", "--base-new", "1", "--parts", parts).stdout
+        (parts / "index.json").write_text(index)
+        keys = dict(line.split("=", 1) for line in run(CI / "snapshot_index.py", "keys", parts / "index.json").stdout.split())
+        self.assertEqual(keys["base1"], f"engine-mac-g-x-27-base-{base[:16]}-1")
+        self.assertEqual(keys["out"], "engine-mac-g-x-27-out-5-1")
+        self.assertEqual(keys["complete"], "true")
+        run(CI / "snapshot_index.py", "verify", "--index", parts / "index.json", "--parts", parts)
+        (parts / "base-2/piece").write_bytes(b"bc")
+        bad = run(CI / "snapshot_index.py", "verify", "--index", parts / "index.json", "--parts", parts, check=False)
+        self.assertNotEqual(bad.returncode, 0)
+
+    def test_a_signed_index_for_another_prefix_is_refused(self):
+        index = self.tmp / "index.json"
+        index.write_text(json.dumps({"prefix": "engine-mac-a", "run": "1-1"}))
+        run(CI / "snapshot_index.py", "sign", "--index", index, env={"TRIPWIRE_KEY": KEY})
+        run(CI / "snapshot_index.py", "check-signature", "--index", index, "--prefix", "engine-mac-a", env={"TRIPWIRE_KEY": KEY})
+        other = run(CI / "snapshot_index.py", "check-signature", "--index", index, "--prefix", "engine-mac-b",
+                    env={"TRIPWIRE_KEY": KEY}, check=False)
+        self.assertNotEqual(other.returncode, 0)
+        forged = run(CI / "snapshot_index.py", "check-signature", "--index", index, env={"TRIPWIRE_KEY": "z" * 40}, check=False)
+        self.assertNotEqual(forged.returncode, 0)
+
+    def test_keys_refuse_a_key_outside_the_prefix(self):
+        index = {"prefix": "engine-mac-a", "base": {"keys": ["engine-mac-b-base-1"]}, "overlay": {"key": "engine-mac-a-overlay-1"},
+                 "out": {"key": "engine-mac-a-out-1"}, "listing": {"key": "engine-mac-a-listing-1"}}
+        (self.tmp / "index.json").write_text(json.dumps(index))
+        self.assertNotEqual(run(CI / "snapshot_index.py", "keys", self.tmp / "index.json", check=False).returncode, 0)
+
+
+@unittest.skipUnless(sys.platform == "darwin" and shutil.which("zstd") and shutil.which("bsdtar"), "macOS with zstd")
+class MacTreeTest(Scratch):
+    def mac_tree(self, *args, check=True, key=KEY):
+        env = dict(os.environ, TRIPWIRE_KEY=key) if key else {k: v for k, v in os.environ.items() if k != "TRIPWIRE_KEY"}
+        return subprocess.run([str(CI / "mac_tree.sh"), *map(str, args)], capture_output=True, text=True, check=check, env=env)
+
+    def test_a_saved_tree_comes_back_exactly_and_a_tampered_part_is_refused(self):
+        root = self.tmp / "root"
+        src = root / "chromium_git/chromium/src"
+        write(src / "base/a.cc", "a")
+        write(src / "base/gone.cc", "gone")
+        os.symlink("a.cc", src / "base/l")
+        write(src / "out/Release_GN_arm64/a.o", "o")
+        write(src / "out/Release_GN_arm64/siso_output", "log")
+        self.mac_tree("pack", "--root", root, "--parts", self.tmp / "p1", "--prefix", "engine-mac-g-x-27", "--run", "1-1",
+                      "--commit", "c", "--base")
+        write(src / "base/a.cc", "b", 0o600)
+        os.unlink(src / "base/gone.cc")
+        write(src / "base/new.cc", "n")
+        write(src / "out/Release_GN_arm64/a.o", "o2")
+        self.mac_tree("pack", "--root", root, "--parts", self.tmp / "p2", "--prefix", "engine-mac-g-x-27", "--run", "2-1",
+                      "--commit", "d", "--complete")
+        shutil.copytree(self.tmp / "p1/base-1", self.tmp / "p2/base-1")
+        self.mac_tree("unpack", "--root", self.tmp / "restored", "--parts", self.tmp / "p2")
+        listing = lambda r, *e: run(CI / "snapshot_index.py", "list", "--root", r, *sum((["--exclude", x] for x in e), [])).stdout
+        self.assertEqual(listing(root, "chromium_git/chromium/src/out/Release_GN_arm64/siso_"), listing(self.tmp / "restored"))
+        self.assertEqual((self.tmp / "restored/chromium_git/chromium/src/base/a.cc").read_text(), "b")
+        index = json.loads((self.tmp / "p2/index.json").read_text())
+        index["complete"] = False
+        (self.tmp / "p2/index.json").write_text(json.dumps(index))
+        refused = self.mac_tree("unpack", "--root", self.tmp / "restored3", "--parts", self.tmp / "p2", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("isn't one main saved", refused.stderr)
+        index["complete"] = True
+        (self.tmp / "p2/index.json").write_text(json.dumps(index))
+        self.mac_tree("unpack", "--root", self.tmp / "restored4", "--parts", self.tmp / "p2")
+        with open(self.tmp / "p2/out/part.tar.zst", "ab") as f:
+            f.write(b"x")
+        bad = self.mac_tree("unpack", "--root", self.tmp / "restored2", "--parts", self.tmp / "p2", check=False)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertFalse((self.tmp / "restored2/chromium_git").exists())
+
+
+class UnpackArtifactTest(Scratch):
+    def artifact(self, meta, files, extra=None):
+        path = self.tmp / "artifact.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("meta.json", json.dumps(meta))
+            for name, data in files.items():
+                z.writestr(name + ".age", data)
+            for name, data in (extra or {}).items():
+                z.writestr(name, data)
+        return path
+
+    def meta(self, **over):
+        meta = {"format": 1, "pr": 7, "head": "a" * 40, "attempt": 2, "platform": "linux-x64", "key": "b" * 40,
+                "files": [{"name": "engine.tar.xz", "sha256": "c" * 64, "size": 10}]}
+        meta.update(over)
+        return meta
+
+    def unpack(self, path, check=False):
+        return run(CI / "unpack_artifact.py", "--zip", path, "--into", self.tmp / "out", "--max-bytes", 1 << 20,
+                   "--expect-pr", 7, "--expect-head", "a" * 40, "--expect-attempt", 2, "--expect-platform", "linux-x64", check=check)
+
+    def test_a_good_artifact_lists_its_files(self):
+        result = self.unpack(self.artifact(self.meta(), {"engine.tar.xz": b"cipher"}), check=True)
+        self.assertEqual(result.stdout.strip(), "engine.tar.xz\t" + "c" * 64 + "\t10")
+
+    def test_mismatched_runs_unlisted_files_and_bad_names_are_refused(self):
+        cases = [
+            self.artifact(self.meta(pr=8), {"engine.tar.xz": b"x"}),
+            self.artifact(self.meta(head="d" * 40), {"engine.tar.xz": b"x"}),
+            self.artifact(self.meta(platform="win-x64"), {"engine.tar.xz": b"x"}),
+            self.artifact(self.meta(attempt=1), {"engine.tar.xz": b"x"}),
+            self.artifact(self.meta(attempt="2"), {"engine.tar.xz": b"x"}),
+            self.artifact(self.meta(), {"engine.tar.xz": b"x"}, extra={"other.age": b"y"}),
+            self.artifact(self.meta(files=[{"name": "../x", "sha256": "c" * 64, "size": 1}]), {"engine.tar.xz": b"x"}),
+            self.artifact(self.meta(files=[{"name": "engine.tar.xz", "sha256": "c" * 64, "size": True}]), {"engine.tar.xz": b"x"}),
+            self.artifact(self.meta(), {}, extra={"sub/engine.tar.xz.age": b"x"}),
+        ]
+        for path in cases:
+            self.assertNotEqual(self.unpack(path).returncode, 0)
+            shutil.rmtree(self.tmp / "out", ignore_errors=True)
+
+    def test_duplicate_names_and_crowded_directories_are_refused_before_parsing(self):
+        path = self.tmp / "dup.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("meta.json", json.dumps(self.meta()))
+            z.writestr("engine.tar.xz.age", b"a")
+            import warnings
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                z.writestr("engine.tar.xz.age", b"b")
+        self.assertNotEqual(self.unpack(path).returncode, 0)
+        crowded = self.tmp / "crowded.zip"
+        with zipfile.ZipFile(crowded, "w") as z:
+            for i in range(40):
+                z.writestr(f"f{i}.age", b"x")
+        result = self.unpack(crowded)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("entries", result.stderr)
+
+    def test_the_pointer_names_stored_assets(self):
+        (self.tmp / "files.tsv").write_text("engine.tar.xz\t" + "c" * 64 + "\t10\n")
+        (self.tmp / "meta.json").write_text(json.dumps(self.meta()))
+        pointer = json.loads(run(CI / "unpack_artifact.py", "--pointer", "--files", self.tmp / "files.tsv", "--meta",
+                                 self.tmp / "meta.json", "--pr", 7, "--head", "a" * 40, "--attempt", "9-1",
+                                 "--platform", "linux-x64", "--prefix", "linux-x64-aaaaaaaaaaaa-9-1").stdout)
+        self.assertEqual(pointer["files"][0]["asset"], "linux-x64-aaaaaaaaaaaa-9-1-engine.tar.xz")
+        self.assertEqual(pointer["claimed_key"], "b" * 40)
+        self.assertEqual(pointer["attempt"], "9-1")
+
+
+class SyncReconcileTest(Scratch):
+    def setUp(self):
+        super().setUp()
+        self.tree, self.want, self.base = self.tmp / "tree", self.tmp / "want", self.tmp / "base"
+
+    def reconcile(self, inventory, previous=None):
+        def original_of(rel):
+            p = self.base / rel
+            return p if p.exists() else None
+        return sync_tree.reconcile(self.tree, self.want, inventory, previous, original_of)
+
+    def test_only_differing_paths_are_written_and_others_keep_their_mtime(self):
+        same = write(self.tree / "chrome/same.cc", "same")
+        write(self.want / "chrome/same.cc", "same")
+        write(self.tree / "chrome/edited.cc", "old")
+        write(self.want / "chrome/edited.cc", "new")
+        write(self.tree / "chrome/mode.sh", "x", 0o644)
+        write(self.want / "chrome/mode.sh", "x", 0o755)
+        os.utime(same, ns=(1, 1000))
+        result = self.reconcile({"files": ["chrome/same.cc", "chrome/edited.cc", "chrome/mode.sh"], "dirs": []})
+        self.assertEqual(sorted(result["changed"]), ["chrome/edited.cc", "chrome/mode.sh"])
+        self.assertEqual(same.stat().st_mtime_ns, 1000)
+        self.assertEqual((self.tree / "chrome/edited.cc").read_text(), "new")
+        self.assertTrue(os.stat(self.tree / "chrome/mode.sh").st_mode & stat.S_IXUSR)
+
+    def test_layer_directories_lose_stale_files_and_gain_new_ones(self):
+        write(self.tree / "ardia/core/kept.cc", "k")
+        write(self.tree / "ardia/core/stale.cc", "s")
+        write(self.want / "ardia/core/kept.cc", "k")
+        write(self.want / "ardia/core/added.cc", "a")
+        result = self.reconcile({"files": [], "dirs": ["ardia"]})
+        self.assertEqual(result["removed"], ["ardia/core/stale.cc"])
+        self.assertEqual(result["changed"], ["ardia/core/added.cc"])
+        self.assertIn("ardia/core/added.cc", result["paths"])
+
+    def test_paths_the_series_stopped_touching_go_back_to_the_base_or_away(self):
+        write(self.tree / "chrome/patched.cc", "patched")
+        write(self.base / "chrome/patched.cc", "original")
+        write(self.tree / "chrome/created.cc", "created")
+        write(self.tree / "ardia/old/layer.cc", "layer")
+        previous = {"paths": ["chrome/patched.cc", "chrome/created.cc", "ardia/old/layer.cc"]}
+        result = self.reconcile({"files": [], "dirs": []}, previous)
+        self.assertEqual(result["restored"], ["chrome/patched.cc"])
+        self.assertEqual(sorted(result["removed"]), ["ardia/old/layer.cc", "chrome/created.cc"])
+        self.assertEqual((self.tree / "chrome/patched.cc").read_text(), "original")
+
+    def test_a_touched_file_the_series_no_longer_makes_is_removed(self):
+        write(self.tree / "chrome/x.cc", "x")
+        result = self.reconcile({"files": ["chrome/x.cc"], "dirs": []})
+        self.assertEqual(result["removed"], ["chrome/x.cc"])
+
+    def test_symlinks_compare_by_target(self):
+        (self.tree / "chrome").mkdir(parents=True)
+        (self.want / "chrome").mkdir(parents=True)
+        os.symlink("a", self.tree / "chrome/l")
+        os.symlink("b", self.want / "chrome/l")
+        result = self.reconcile({"files": ["chrome/l"], "dirs": []})
+        self.assertEqual(result["changed"], ["chrome/l"])
+        self.assertEqual(os.readlink(self.tree / "chrome/l"), "b")
+
+
+class MtimeRescueTest(Scratch):
+    def fake_siso(self, entries):
+        state = self.tmp / "state.json"
+        state.write_text(json.dumps({"entries": entries, "digest_function": 1}))
+        siso = self.tmp / "siso"
+        siso.write_text(f"""#!/bin/sh
+case "$2" in
+  export) cat '{state}' ;;
+  import) cat > '{self.tmp / "imported.json"}' ;;
+esac
+""")
+        siso.chmod(0o755)
+        out = self.tmp / "src/out/R"
+        out.mkdir(parents=True)
+        (out / ".siso_fs_state").write_bytes(b"x")
+        return siso, out
+
+    def entry(self, path, mtime):
+        data = pathlib.Path(path).read_bytes()
+        return {"name": str(path), "id": {"mod_time": mtime}, "kind": 1, "updated_time": mtime,
+                "digest": {"hash": hashlib.sha256(data).hexdigest(), "size_bytes": len(data)}}
+
+    def test_same_bytes_get_their_mtime_back_or_the_state_patched_and_changed_ones_are_left(self):
+        src_file = write(self.tmp / "src/a.cc", "a")
+        tool = write(self.tmp / "toolchain/sdk.h", "sdk")
+        changed = write(self.tmp / "src/b.cc", "b")
+        entries = [self.entry(src_file, 1_000_000_000), self.entry(tool, 2_000_000_000), self.entry(changed, 3_000_000_000)]
+        changed.write_text("B")
+        siso, out = self.fake_siso(entries)
+        result = run(CI / "mtime_rescue.py", "--out", out, "--siso", siso)
+        self.assertIn("1 restore, 1 patch, 1 changed", result.stdout)
+        self.assertEqual(src_file.stat().st_mtime_ns, 1_000_000_000)
+        imported = json.loads((self.tmp / "imported.json").read_text())
+        patched = {e["name"]: e["id"]["mod_time"] for e in imported["entries"]}
+        self.assertEqual(patched[str(tool)], tool.stat().st_mtime_ns)
+        self.assertEqual(patched[str(changed)], 3_000_000_000)
+
+    def test_dry_run_writes_nothing(self):
+        src_file = write(self.tmp / "src/a.cc", "a")
+        before = src_file.stat().st_mtime_ns
+        siso, out = self.fake_siso([self.entry(src_file, 1_000_000_000)])
+        run(CI / "mtime_rescue.py", "--out", out, "--siso", siso, "--dry-run")
+        self.assertEqual(src_file.stat().st_mtime_ns, before)
+        self.assertFalse((self.tmp / "imported.json").exists())
+
+
+class PlanTest(Scratch):
+    def test_generation_names_the_chromium_version(self):
+        for platform in ("linux-x64", "win-x64", "mac-arm64"):
+            out = run(CI / "plan.py", "--generation-only", "--only", platform).stdout.strip()
+            self.assertRegex(out, r"^value=[0-9.]+-[0-9a-f]{12}$")
+        self.assertNotEqual(run(CI / "plan.py", "--generation-only", check=False).returncode, 0)
+
+    def seed_repo(self):
+        import plan
+        repo = self.tmp / "repo"
+        paths = set(plan.PINS)
+        for files, listings in plan.SEED_INPUTS.values():
+            paths |= set(files) | set(listings)
+            for listing in listings:
+                paths |= set(plan.resource_sources((plan.ROOT / listing).read_bytes()))
+        for path in paths:
+            target = repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(plan.ROOT / path, target)
+        git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "seed")
+        return plan, repo, git
+
+    def test_every_seed_only_input_moves_its_generation(self):
+        plan, repo, git = self.seed_repo()
+        original = plan.ROOT
+        plan.ROOT = repo
+        try:
+            before = {name: plan.generation(name) for name in plan.SEED_INPUTS}
+            seeded = git("rev-parse", "HEAD")
+            icon = next(source for source in plan.resource_sources((repo / "engine/patches/build/ardia_resources.txt").read_bytes())
+                        if source.endswith(".png"))
+            for path, moved in [(icon, {"linux-x64", "mac-arm64", "win-x64", "win-arm64"}),
+                                ("engine/patches/build/domsub-keep-store.txt", {"linux-x64", "mac-arm64", "win-x64", "win-arm64"}),
+                                ("engine/patches/build/ardia_namesub.py", {"linux-x64", "mac-arm64", "win-x64", "win-arm64"}),
+                                ("scripts/windows/engine/03-helium.py", {"win-x64", "win-arm64"}),
+                                ("apps/browser/windows/Ardia/Ardia.ico", {"win-x64", "win-arm64"})]:
+                with open(repo / path, "ab") as f:
+                    f.write(b"\n")
+                after = {name: plan.generation(name) for name in plan.SEED_INPUTS}
+                self.assertEqual({name for name in after if after[name] != before[name]}, moved, path)
+                self.assertEqual({name: plan.generation(name, seeded) for name in plan.SEED_INPUTS}, before, path)
+                git("checkout", "-q", "--", path)
+        finally:
+            plan.ROOT = original
+
+    def test_the_path_filter_covers_every_key_input(self):
+        run(CI / "paths_check.py")
+
+    def test_the_windows_sync_watches_patch_targets(self):
+        out = run(CI / "sync_tree_win.py", "--src", "/nonexistent", "--build-root", "/nonexistent", "--dry-run").stdout.split()
+        self.assertIn("components/neterror/resources/game/game.html", out)
+        self.assertGreater(len(out), 100)
+
+
+if __name__ == "__main__":
+    unittest.main()

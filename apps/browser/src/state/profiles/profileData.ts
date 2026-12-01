@@ -3,6 +3,7 @@ import { useBrowser } from "../browser/store";
 import { engineProfile } from "../browser/model";
 import { noteProfileDataDeleted } from "../telemetry/profileDataCounts";
 import { forgetSiteDataProfile, whileClearingSiteData } from "../engines/siteData";
+import { forgetTypedRedirectsProfile } from "../omnibox/typedRedirectsStore";
 import { consentToken } from "../telemetry/client";
 import { warnFor } from "../telemetry/logs";
 
@@ -36,6 +37,7 @@ async function drain() {
         continue;
       }
       forgetSiteDataProfile(engine);
+      forgetTypedRedirectsProfile(engine);
       const remaining = await deleteProfileData(engine).catch((error: unknown) => [String(error)]);
       noteProfileDataDeleted(!remaining.length, consent);
       if (remaining.length) {

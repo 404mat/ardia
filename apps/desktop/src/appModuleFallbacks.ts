@@ -30,6 +30,7 @@ const APP_FALLBACKS: Record<string, Fallback> = {
   appIcons: answer([]),
   appIcon: refuse("Alternate app icons"),
   setAppIcon: refuse("Alternate app icons"),
+  appIconOnBundle: refuse("Alternate app icons"),
   notificationPermission: refuse("Desktop notifications"),
   requestNotificationPermission: refuse("Desktop notifications"),
   openNotificationSettings: refuse("Desktop notifications"),

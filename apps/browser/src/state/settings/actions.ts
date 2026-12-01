@@ -36,6 +36,11 @@ export function chooseCommandBarPlacement(commandBarPlacement: Settings["command
   noteSettingsPick("commandBar", commandBarPlacement === "field" ? "field" : "centred");
 }
 
+export function chooseTabStripMode(tabStripMode: Settings["tabStripMode"]) {
+  useBrowser.getState().updateSettings({ tabStripMode });
+  noteSettingsPick("tabStripMode", tabStripMode);
+}
+
 export function chooseAfterClosingTab(afterClosingTab: Settings["afterClosingTab"]) {
   useBrowser.getState().updateSettings({ afterClosingTab });
   noteSettingsPick("afterClosingTab", ({ tabAbove: "above", tabBelow: "below", previouslyActive: "recent" } as const)[afterClosingTab]);

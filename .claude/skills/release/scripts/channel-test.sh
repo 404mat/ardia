@@ -22,7 +22,7 @@ check() {
 plist() { /usr/libexec/PlistBuddy "$@"; }
 info() { plist -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
 
-pods="$harness_root/apps/browser/macos/Pods/Sparkle"
+sparkle_home="$("$harness_root/scripts/release/sparkle.sh")" || { echo "error: couldn't get Sparkle's tools (above)" >&2; exit 1; }
 public_key="$(test_signing_key "$work")"
 identity="$(signing_identity)"
 build_sparkle_tool "$work" "$old" sparkle-host "$identity"
@@ -44,7 +44,7 @@ check "Sparkle's comparator orders the builds $from < $nightly1 < $next-nightly.
 "$work/version-order" "$nightly1=$nightly1" "$next-nightly.2=$next-nightly.2" >/dev/null 2>&1 && ok=0 || ok=1
 check "the short versions alone don't order nightlies ($nightly1 vs $next-nightly.2), so sparkle:version stays the build number" $ok
 
-zip_name="$("$harness_root/scripts/lib/legacy-name.sh" appFileName)"
+zip_name="Ardia.app"
 installed_name="$(basename "$old")"
 mkdir -p "$work/installed" "$work/home"
 ditto "$old" "$work/installed/$installed_name"
@@ -75,7 +75,7 @@ publish() {
     channel_args=()
     case "$short" in *-nightly.*) channel_args=(--channel nightly) ;; esac
     cp -c "$work/candidates/Ardia-$short.zip" "$feed/archives/"
-    "$pods/bin/generate_appcast" --ed-key-file "$work/key" ${channel_args[@]+"${channel_args[@]}"} \
+    "$sparkle_home/bin/generate_appcast" --ed-key-file "$work/key" ${channel_args[@]+"${channel_args[@]}"} \
       --download-url-prefix "http://127.0.0.1:$port/$(basename "$feed")/" "$feed/archives" > "$feed/generate.log" 2>&1 \
       || { cat "$feed/generate.log" >&2; exit 1; }
     mv "$feed/archives/Ardia-$short.zip" "$feed/"

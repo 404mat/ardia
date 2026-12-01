@@ -5,22 +5,47 @@ inputs:
     description: Extra apt packages
     required: false
     default: ""
+  cache-key:
+    description: Part of the apt cache's key, for a job whose later steps install more with scripts/linux/apt-install.sh only on some runs
+    required: false
+    default: ""
+outputs:
+  apt-cache-key:
+    description: The apt cache's key; the calling job saves ~/.cache/ardia-apt under it after its last apt-install.sh, from trusted events only
+    value: ${{ steps.apt.outputs.prefix }}${{ steps.apt.outputs.week }}
+  apt-cache-hit:
+    description: Whether that key was restored exactly, so there is nothing new to save
+    value: ${{ steps.apt-cache.outputs.cache-hit }}
 runs:
   using: composite
   steps:
-    - name: Ubuntu packages
+    - id: apt
+      name: Ubuntu package cache key
       shell: bash
       env:
         EXTRA_PACKAGES: ${{ inputs.packages }}
+        CACHE_KEY: ${{ inputs.cache-key }}
       run: |
         set -euo pipefail
-        sudo apt-get update -qq --allow-releaseinfo-change
-        read -ra extra <<<"$EXTRA_PACKAGES"
-        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-          clang pkg-config patch fakeroot xz-utils unzip curl util-linux openssl \
-          dbus dbus-x11 libnss3-tools gnome-keyring \
-          python3-gi gir1.2-glib-2.0 libglib2.0-dev \
-          "${extra[@]}"
+        . /etc/os-release
+        packages=$(printf '%s %s' "clang pkg-config patch fakeroot xz-utils unzip curl util-linux openssl dbus dbus-x11 libnss3-tools gnome-keyring python3-gi gir1.2-glib-2.0 libglib2.0-dev" "$EXTRA_PACKAGES" | tr -s '[:space:]' ' ')
+        list=$(tr ' ' '\n' <<<"$packages" | sed '/^$/d' | sort -u | sha256sum | cut -c1-16)
+        { echo "prefix=apt-v1-$ID-$VERSION_ID-$(uname -m)-$GITHUB_JOB${CACHE_KEY:+-$CACHE_KEY}-$list-"; echo "week=$(date -u +%G-%V)"; echo "packages=$packages"; } >> "$GITHUB_OUTPUT"
+        echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
+    - id: apt-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ~/.cache/ardia-apt
+        key: ${{ steps.apt.outputs.prefix }}${{ steps.apt.outputs.week }}
+        restore-keys: ${{ steps.apt.outputs.prefix }}
+    - name: Ubuntu packages
+      shell: bash
+      env:
+        PACKAGES: ${{ steps.apt.outputs.packages }}
+      run: |
+        set -euo pipefail
+        read -ra packages <<<"$PACKAGES"
+        scripts/linux/apt-install.sh "${packages[@]}"
     - name: Sandbox
       shell: bash
       run: |

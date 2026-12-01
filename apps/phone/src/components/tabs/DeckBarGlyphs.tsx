@@ -1,29 +1,38 @@
 import { StyleSheet, Text, View } from "react-native";
 import { IncognitoEyes } from "../ui/IncognitoEyes";
-import { BarPlusGlyph, deckChromeLayout, font, iPhoneOr, rolesFor, SystemGlyph } from "../ui";
+import { BarPlusGlyph, deckChromeLayout, font, startLayout, SystemGlyph, useSurfaceInk } from "../ui";
+import { CIRCLE_SYSTEM_GLYPH } from "./ChromeButtons";
 
-export function IncognitoGlyph({ incognito, dark }: { incognito: boolean; dark: boolean }) {
-  return <IncognitoEyes incognito={incognito} size={deckChromeLayout.incognitoEyes} color={rolesFor(dark).label} />;
+export function IncognitoGlyph({ incognito }: { incognito: boolean }) {
+  return <IncognitoEyes incognito={incognito} size={deckChromeLayout.incognitoEyes} color={useSurfaceInk().roles.label} />;
 }
 
-export function SearchTabsGlyphs({ dark }: { dark: boolean }) {
-  const roles = rolesFor(dark);
+export function SpacesGlyph() {
+  return <SystemGlyph systemName="laptopcomputer" pointSize={CIRCLE_SYSTEM_GLYPH} weight="medium" name="laptop" size={startLayout.circleGlyph} color={useSurfaceInk().roles.label} />;
+}
+
+export function DeckLeadingGlyph({ spaces, incognito }: { spaces: boolean; incognito: boolean }) {
+  return spaces ? <SpacesGlyph /> : <IncognitoGlyph incognito={incognito} />;
+}
+
+export function SearchTabsGlyphs() {
+  const { roles } = useSurfaceInk();
   return (
     <View style={styles.search}>
       <SystemGlyph systemName="magnifyingglass" pointSize={14} weight="medium" fitted name="magnifyingglass" size={deckChromeLayout.searchGlyph} color={roles.secondaryLabel} />
-      <Text numberOfLines={1} style={[font.callout, styles.words, { color: iPhoneOr(roles.tertiaryLabel, roles.secondaryLabel) }]}>
+      <Text numberOfLines={1} style={[font.callout, styles.words, { color: roles.tertiaryLabel }]}>
         Search Tabs
       </Text>
     </View>
   );
 }
 
-export function SearchTabsGlyph({ dark }: { dark: boolean }) {
-  return <SystemGlyph systemName="magnifyingglass" pointSize={18} weight="medium" fitted name="magnifyingglass" size={deckChromeLayout.searchGlyph} color={rolesFor(dark).label} />;
+export function SearchTabsGlyph() {
+  return <SystemGlyph systemName="magnifyingglass" pointSize={18} weight="medium" fitted name="magnifyingglass" size={deckChromeLayout.searchGlyph} color={useSurfaceInk().roles.label} />;
 }
 
-export function PlusGlyph({ dark }: { dark: boolean }) {
-  return <BarPlusGlyph color={rolesFor(dark).label} />;
+export function PlusGlyph() {
+  return <BarPlusGlyph color={useSurfaceInk().roles.label} />;
 }
 
 const styles = StyleSheet.create({
