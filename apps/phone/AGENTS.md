@@ -29,6 +29,7 @@ On iPhone, missing on Android:
 | Setting for video and music playing on after leaving Ardia | absent: no media pane in Settings |
 | Talk to Me: Browse for Me answers read aloud, voices, speed, raise to ear | absent |
 | Ad blocking on sites that put blocked ads back (scriptlet rules) | `FilterParser.kt` drops every `##+js(` rule |
+| Page Zoom that scales the whole page, with Desktop Site on or on pages wider than the zoomed layout (#5711) | text zoom, as before: `PageZoomLayout`, `keepTextZoomIfWide` |
 | Clearing cookies and cache for a time range | all time only; history follows the range |
 | Incognito on every phone | needs a System WebView with profiles, else it asks for a WebView update |
 | Open and archived tabs in system search (#5712) | absent |
