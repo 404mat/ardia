@@ -665,6 +665,77 @@ mod tests {
     }
 
     #[test]
+    fn command_wheel_passes_through_zero_delta_y_without_cancelling_or_disarming() {
+        let script_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/page_script.js");
+        let harness = r#"
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+const script = readFileSync(process.argv[1], "utf8");
+const start = script.indexOf("    const getterOf = (proto, name) =>");
+const end = script.indexOf("  handlers.config = (config) =>");
+assert.ok(start > 0 && end > start);
+const block = script.slice(script.lastIndexOf("  try {", start), end);
+const sent = [];
+const listeners = new Set();
+class Event {
+  constructor({ cancelable = true } = {}) {
+    this._cancelable = cancelable;
+    this._prevented = false;
+  }
+  get cancelable() { return this._cancelable; }
+  get defaultPrevented() { return this._prevented; }
+  preventDefault() { if (this._cancelable) this._prevented = true; }
+}
+class MouseEvent extends Event {
+  constructor(init = {}) { super(init); this._meta = !!init.metaKey; }
+  get metaKey() { return this._meta; }
+}
+class WheelEvent extends MouseEvent {
+  constructor(init = {}) { super(init); this._deltaY = init.deltaY ?? 0; }
+  get deltaY() { return this._deltaY; }
+}
+class EventTarget {
+  addEventListener(type, fn) { if (type === "wheel") listeners.add(fn); }
+  removeEventListener(type, fn) { if (type === "wheel") listeners.delete(fn); }
+}
+const window = new EventTarget();
+const handlers = Object.create(null);
+const apply = Reflect.apply;
+const guard = (fn) => function () { try { return apply(fn, this, arguments); } catch (e) {} };
+const send = (kind, data) => sent.push({ kind, data });
+runInNewContext(block, { window, handlers, apply, guard, send, Event, MouseEvent, WheelEvent, EventTarget, Object, Reflect });
+const wheel = ({ deltaY, cancelable = true, metaKey = true }) => {
+  const e = new WheelEvent({ deltaY, cancelable, metaKey });
+  for (const fn of [...listeners]) fn.call(window, e);
+  return e;
+};
+handlers.commandWheel({ armed: true });
+const horizontal = wheel({ deltaY: 0 });
+assert.equal(horizontal.defaultPrevented, false);
+assert.equal(listeners.size, 1);
+assert.deepEqual(sent, []);
+const vertical = wheel({ deltaY: -24 });
+assert.equal(vertical.defaultPrevented, true);
+assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ kind: "commandWheel", data: { handled: false, dy: -24 } }]);
+const plain = wheel({ deltaY: 12, metaKey: false });
+assert.equal(plain.defaultPrevented, false);
+assert.equal(listeners.size, 0);
+"#;
+        let output = std::process::Command::new("node")
+            .args(["--input-type=module", "-e", harness])
+            .arg(&script_path)
+            .output()
+            .expect("node runs page_script commandWheel check");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
     fn engine_version_is_the_workspace_version() {
         assert_eq!(engine_version(), env!("CARGO_PKG_VERSION"));
         assert!(!engine_version().is_empty());

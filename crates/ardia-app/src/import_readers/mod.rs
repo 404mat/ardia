@@ -1,11 +1,9 @@
 pub mod arc_extras;
 pub mod arc_sidebar;
-#[cfg(target_os = "macos")]
 pub mod chromium_autofill;
 #[cfg(target_os = "macos")]
 pub mod chromium_history;
 pub mod chromium_search_engine;
-#[cfg(target_os = "macos")]
 pub mod chromium_secrets;
 pub mod chromium_sessions;
 pub mod csv;
@@ -24,7 +22,6 @@ pub mod plist;
 pub mod safari;
 #[cfg(target_os = "macos")]
 pub mod safari_cookies;
-#[cfg(target_os = "macos")]
 pub mod sqlite;
 #[cfg(target_os = "macos")]
 pub mod zen;
@@ -152,7 +149,14 @@ pub fn favicon_pages(
 }
 
 pub fn hex(red: f64, green: f64, blue: f64) -> String {
-    let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let byte = |v: f64| {
+        let clamped = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (clamped * 255.0).round() as u8
+    };
     format!("#{:02X}{:02X}{:02X}", byte(red), byte(green), byte(blue))
 }
 

@@ -218,6 +218,23 @@ impl AppCoordinator {
                         if matches!(query, SettingsQuery::Passwords(_)) {
                             note_password_list_shown(&value, asked_at.elapsed());
                         }
+                        if matches!(query, SettingsQuery::Extensions(_))
+                            && let Some(rows) = value.get("extensions").and_then(Value::as_array)
+                        {
+                            let recovered = rows
+                                .iter()
+                                .filter(|row| {
+                                    row["location"].as_str() == Some("FROM_STORE")
+                                        && row["fromWebStore"].as_bool() != Some(true)
+                                })
+                                .count();
+                            if recovered != 0 {
+                                ardia_telemetry::counts::add(
+                                    "extension_settings_store_sources_recovered",
+                                    recovered as u64,
+                                );
+                            }
+                        }
                         let value = shaped_reply(&query, value);
                         services.values.insert(query, value);
                     }

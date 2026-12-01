@@ -268,6 +268,10 @@ impl<T> NewTabExtensions<T> {
         self.lists.contains_key(profile)
     }
 
+    pub fn forget_list(&mut self, profile: &ProfileId) {
+        self.lists.remove(profile);
+    }
+
     pub fn choice(&self, settings: &Settings, place: Option<&NewTabPlace>) -> NewTabChoice {
         new_tab_choice(settings, place, &self.lists)
     }

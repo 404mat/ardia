@@ -95,7 +95,7 @@ fn pinned_section_title(state: &BrowserState, tab: &Tab) -> String {
     format!("Pinned in {name}")
 }
 
-fn window_title(state: &BrowserState, window: &BrowserWindow) -> String {
+pub fn window_title(state: &BrowserState, window: &BrowserWindow) -> String {
     let name = state
         .profile(window.profile_id.as_str())
         .map_or_else(|| "Profile".to_owned(), |p| p.name.clone());

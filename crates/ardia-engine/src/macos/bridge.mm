@@ -3556,6 +3556,7 @@ NSMenu *BuildMenuBar(NSDictionary *spec, MenuRoles &roles) {
     if (![menuSpec isKindOfClass:NSDictionary.class]) continue;
     NSMenuItem *root = [[NSMenuItem alloc] initWithTitle:OptStr(menuSpec, @"title") ?: @"" action:nil keyEquivalent:@""];
     root.submenu = BuildMenu(menuSpec, roles);
+    root.hidden = Flag(menuSpec, @"hidden");
     [bar addItem:root];
   }
   return bar;
