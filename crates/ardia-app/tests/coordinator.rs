@@ -3199,3 +3199,109 @@ fn a_quit_that_can_still_be_cancelled_leaves_the_update_retries_running() {
         "only the engine's committed shutdown stops the channel switch's retries"
     );
 }
+
+#[test]
+fn web_store_extension_install_prompt_renders_for_its_window_without_deadlocking() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(
+        &window,
+        "https://chromewebstore.google.com/detail/ublock/cjpalhdlnbpafiamejdnhcphjbkeiagm",
+    );
+    let engine_tab = h.live(&tab);
+    let other = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://other.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("second window");
+    h.pump();
+    assert_eq!(
+        h.state().focus_order.first(),
+        Some(&other),
+        "the second window is focused so tab ownership must route the prompt back to the first"
+    );
+    h.engine.emit(EngineEvent::ExtensionInstallPrompt {
+        profile: None,
+        tab: Some(engine_tab),
+        prompt: ardia_engine::ExtensionInstallPrompt {
+            request_id: "install1".into(),
+            id: "cjpalhdlnbpafiamejdnhcphjbkeiagm".into(),
+            name: "uBlock Origin".into(),
+            version: "1.0.0".into(),
+            kind: "install".into(),
+            icon: String::new(),
+            permissions: vec!["Read and change all your data".into()],
+            ..Default::default()
+        },
+    });
+    h.pump();
+
+    let app = Arc::clone(&h.app);
+    let query_window = window.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mine = app.extension_install(&query_window);
+        let theirs = app.extension_install(&other);
+        let _ = tx.send((mine, theirs));
+    });
+    let (mine, theirs) = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("UiHost::extension_install deadlocked on the bridge mutex");
+    let view = mine.expect("install prompt belongs to the tab's window");
+    assert_eq!(view.request_id, "install1");
+    assert_eq!(view.name, "uBlock Origin");
+    assert_eq!(view.kind, "install");
+    assert_eq!(view.permissions, vec!["Read and change all your data"]);
+    assert!(
+        theirs.is_none(),
+        "an unfocused window's install prompt must not appear on another window"
+    );
+
+    h.app.resolve_extension_install("install1".into(), true);
+    assert!(h.app.extension_install(&window).is_none());
+    assert!(
+        h.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(ardia_engine::GlobalCommand::ResolveExtensionInstall {
+                request_id,
+                accepted: true,
+            }) if request_id == "install1"
+        )),
+        "accepting forwards ResolveExtensionInstall to the engine"
+    );
+}
+
+#[test]
+fn extension_install_prompt_without_tab_falls_back_to_focused_window() {
+    let h = Harness::new();
+    let window = h.window();
+    h.engine.emit(EngineEvent::ExtensionInstallPrompt {
+        profile: None,
+        tab: None,
+        prompt: ardia_engine::ExtensionInstallPrompt {
+            request_id: "install2".into(),
+            id: "abcdefghijklmnopabcdefghijklmnop".into(),
+            name: "Dropped Extension".into(),
+            version: "2.0.0".into(),
+            kind: "install".into(),
+            icon: String::new(),
+            permissions: vec![],
+            ..Default::default()
+        },
+    });
+    h.pump();
+    let view = h
+        .app
+        .extension_install(&window)
+        .expect("prompt without a tab targets the focused window");
+    assert_eq!(view.request_id, "install2");
+    assert_eq!(view.name, "Dropped Extension");
+    h.app.resolve_extension_install("install2".into(), false);
+    assert!(h.app.extension_install(&window).is_none());
+}

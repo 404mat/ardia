@@ -1360,10 +1360,7 @@ impl AppCoordinator {
         window: &WindowId,
     ) -> Option<ardia_ui::host_data::ExtensionInstallView> {
         let focused = self.store.snapshot().focus_order.first().cloned();
-        self.bridge
-            .lock()
-            .prompts
-            .held()
+        self.held_prompts()
             .into_iter()
             .find_map(|event| match event {
                 ardia_engine::EngineEvent::ExtensionInstallPrompt { tab, prompt, .. } => {
