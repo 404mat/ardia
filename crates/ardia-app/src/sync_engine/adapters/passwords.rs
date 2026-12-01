@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use ardia_state::ProfileId;
-use ardia_state::sync_engine::scope::{Adapter, ApplyRecords, ExtractContext, Extraction};
+use ardia_state::sync_engine::scope::{
+    Adapter, ApplyRecords, ExtractContext, Extraction, ScopeState,
+};
 use ardia_state::sync_engine::{IndexMap, IndexSet};
 use serde_json::{Value, json};
 use zeroize::{Zeroize, Zeroizing};
@@ -188,6 +190,25 @@ fn pending_passwords(base: Option<Value>, remote: Option<&Value>) -> Option<(Str
     (base != remote).then(|| (base, remote.to_owned()))
 }
 
+fn replacement_may_have_landed(state: &ScopeState, key: &str, base: &str, remote: &str) -> bool {
+    let secret_matches = |value: Option<&str>, expected: &str| {
+        value
+            .and_then(|value| serde_json::from_str::<Value>(value).ok())
+            .and_then(|value| password_value(Some(&value)))
+            .is_some_and(|(_, _, secret)| secret == expected)
+    };
+    state.applying.iter().flatten().any(|batch| {
+        batch.p == PASSWORD
+            && batch.ok.is_none()
+            && (batch.f.is_some() || batch.r.is_some())
+            && !batch.settled.contains(key)
+            && !batch.superseded.contains(key)
+            && batch.k.get(key).is_some_and(|(from, to)| {
+                secret_matches(from.as_deref(), base) && secret_matches(to.as_deref(), remote)
+            })
+    })
+}
+
 impl PasswordsAdapter {
     fn with_memory<T>(&self, f: impl FnOnce(&mut Memory) -> T) -> T {
         let mut memory = self.cx.memory.lock();
@@ -313,16 +334,23 @@ impl Adapter for PasswordsAdapter {
             return None;
         }
         let local = self.read(|key| pending_passwords(cx.base(key), cx.remote(key)))?;
-        let blank = self.with_memory(|m| {
+        let mut blocked = self.with_memory(|m| {
             m.last_read = now;
             m.created = local.iter().map(|(k, l)| (k.clone(), l.created)).collect();
             m.passwordless.clone()
         });
+        blocked.extend(
+            local
+                .iter()
+                .filter(|(_, login)| login.pending_conflict)
+                .map(|(key, _)| key.clone()),
+        );
         let values: IndexMap<String, Value> = local
             .into_iter()
+            .filter(|(_, login)| !login.pending_conflict)
             .map(|(k, l)| (k, json!({ "o": l.origin, "u": l.username, "s": l.sealed })))
             .collect();
-        Some(Extraction::of(values).ignoring(move |key| blank.contains(key)))
+        Some(Extraction::of(values).ignoring(move |key| blocked.contains(key)))
     }
 
     fn edited_at(&self, value: &Value) -> Option<i64> {
@@ -351,9 +379,16 @@ impl Adapter for PasswordsAdapter {
             if records.held() {
                 return false;
             }
-            if passwordless.contains(key)
-                || local.get(key).is_some_and(|login| login.pending_conflict)
-            {
+            if passwordless.contains(key) {
+                records.defer(key);
+                continue;
+            }
+            if let Some(have) = local.get(key).filter(|login| login.pending_conflict) {
+                if let Some((base, remote)) = pending_passwords(records.base(key), visible.get(key))
+                    && replacement_may_have_landed(records.state(), key, &base, &remote)
+                {
+                    self.save(&have.origin, &have.username, &have.sealed, Some(&remote));
+                }
                 records.defer(key);
                 continue;
             }
@@ -427,7 +462,6 @@ mod tests {
     use crate::sync_engine::adapters::data_engine::fake;
     use crate::sync_engine::adapters::tests_support::{MemoryTransport, run_cycle};
     use ardia_state::BrowserState;
-    use ardia_state::sync_engine::scope::ScopeState;
     use parking_lot::Mutex;
     use std::sync::Arc;
 
@@ -501,7 +535,8 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_remote_write_does_not_hide_a_distinct_local_edit_after_restart() {
+    fn a_partial_remote_write_cannot_be_republished_after_recovering_the_local_edit() {
+        use ardia_state::sync_engine::apply_batches::ApplyBatch;
         use ardia_state::sync_engine::scope::SyncRecord;
 
         let (cx, engine) = fake::context(BrowserState::default(), "AAAA");
@@ -514,47 +549,80 @@ mod tests {
         let remote = sealed("remote");
         let edit = sealed("local edit");
         let value = |secret| json!({"o": origin, "u": username, "s": secret});
-        let mut state = ScopeState::default();
-        state.put_base(&key, value(old).to_string());
+        let mut state = ScopeState {
+            joined: true,
+            ..ScopeState::default()
+        };
+        let from = value(old).to_string();
+        let to = value(remote.clone());
+        state.put_base(&key, from.clone());
         state.records.insert(
             key.clone(),
             SyncRecord {
-                h: "1-0-BBBB".into(),
-                v: value(remote.clone()),
+                h: "000000000001054:0000:BBBB".into(),
+                v: to.clone(),
                 o: ("BBBB".into(), 1),
             },
         );
-        let reply = json!({"logins": [
-            {"realm": "https://a.com/", "username": "ann", "password": "local edit", "created": 1000, "modified": 1042},
-            {"realm": "https://a.com/", "username": "ann", "password": "remote", "created": 1000, "modified": 1054}
-        ]});
-        engine.answer(move |name, _| (name == "ac_passwords_logins").then(|| reply.clone()));
+        state.unapplied.push(key.clone());
+        state.applying = Some(vec![ApplyBatch {
+            id: 1,
+            p: PASSWORD.into(),
+            l: "previous-launch".into(),
+            at: 1054,
+            done: Some(11.0),
+            r: None,
+            f: Some(1),
+            ok: None,
+            cut: None,
+            k: IndexMap::from([(key.clone(), (Some(from), Some(to.to_string())))]),
+            settled: HashSet::new(),
+            superseded: HashSet::new(),
+        }]);
+        let account = Arc::new(Mutex::new("remote".to_owned()));
+        let stored = account.clone();
+        engine.answer(move |name, args| match name {
+            "ac_passwords_logins" => Some(json!({"logins": [
+                {"realm": "https://a.com/", "username": "ann", "password": "local edit", "created": 1000, "modified": 1042},
+                {"realm": "https://a.com/", "username": "ann", "password": *stored.lock(), "created": 1000, "modified": 1054}
+            ]})),
+            "ac_passwords_replace" => {
+                let mut stored = stored.lock();
+                if args["expected"].as_str()? != *stored {
+                    return None;
+                }
+                *stored = args["password"].as_str()?.to_owned();
+                Some(json!({"ok": true}))
+            }
+            _ => None,
+        });
         let profile = ProfileId::from("default");
-        let mut restarted = adapter(&cx, &profile, true);
-        let extracted = restarted
-            .extract(&ExtractContext::new(&state, 1100))
-            .unwrap();
-        assert_eq!(extracted.values[&key]["s"], edit);
-
-        let records = ApplyRecords::new(&state, 1100, 0, true, &|| false);
-        assert!(restarted.apply(
-            &IndexMap::from([(key.clone(), value(remote.clone()))]),
-            &IndexSet::from([key.clone()]),
-            &records,
-        ));
-        assert_eq!(records.deferred_keys(), HashSet::from([key.clone()]));
+        let transport = MemoryTransport::default();
+        for _ in 0..3 {
+            run_cycle(
+                &transport,
+                "p:x",
+                &mut state,
+                "AAAA",
+                vec![adapter(&cx, &profile, true)],
+            );
+        }
+        assert_eq!(*account.lock(), "local edit");
+        assert_eq!(state.records[&key].v["s"], edit);
         assert!(
+            transport
+                .all_ops()
+                .iter()
+                .all(|(_, value)| value["s"] != remote)
+        );
+        assert_eq!(
             engine
                 .names()
                 .iter()
-                .all(|name| name == "ac_passwords_logins")
+                .filter(|name| *name == "ac_passwords_replace")
+                .count(),
+            1
         );
-
-        state.put_base(&key, value(remote.clone()).to_string());
-        let acknowledged = restarted
-            .extract(&ExtractContext::new(&state, 1101))
-            .unwrap();
-        assert_eq!(acknowledged.values[&key]["s"], remote);
     }
 
     #[test]
