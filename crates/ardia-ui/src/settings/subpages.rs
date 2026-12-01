@@ -3527,13 +3527,16 @@ fn install_dialog(
             ))
             .into_any_element();
     }
-    let glyph = icon.map(|path| {
-        gpui::img(std::path::PathBuf::from(path))
-            .size(px(EXTENSION_ICON))
-            .flex_none()
-            .object_fit(gpui::ObjectFit::Contain)
-            .into_any_element()
-    });
+    let glyph = icon
+        .as_deref()
+        .and_then(crate::primitives::favicon::decode_data_uri)
+        .map(|image| {
+            gpui::img(image)
+                .size(px(EXTENSION_ICON))
+                .flex_none()
+                .object_fit(gpui::ObjectFit::Contain)
+                .into_any_element()
+        });
     let body = if warnings.is_empty() {
         div()
             .mt(px(space::XL))

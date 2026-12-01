@@ -2678,8 +2678,8 @@ pub use stub::*;
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-    capture_history, flush_history, history_saved_by, open_blocked, resolve_external,
-    set_history_dir,
+    capture_history, close_main_pump, flush_history, history_saved_by, open_blocked,
+    resolve_external, set_history_dir,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -2698,6 +2698,9 @@ pub fn flush_history() {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn capture_history() {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn close_main_pump() {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn history_saved_by(_: std::time::Instant) -> ardia_state::settled::Settled {
