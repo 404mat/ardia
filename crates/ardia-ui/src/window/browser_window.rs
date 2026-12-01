@@ -3843,7 +3843,10 @@ impl BrowserWindowView {
         } else {
             None
         };
-        let ui = self.ui.clone();
+        let mut ui = self.ui.clone();
+        ui.scale_bits = window.scale_factor().to_bits();
+        ui.snapshot_epoch = window.scene_snapshot_epoch();
+        ui.a11y_active = window.is_a11y_active();
         let kept = self.sidebar_state.clone().filter(|_| !layout.sidebar_field);
         let sections = match &kept {
             Some((_, sections)) => Rc::clone(sections),

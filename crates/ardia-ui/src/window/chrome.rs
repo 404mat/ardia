@@ -29,6 +29,9 @@ pub struct ChromeUi {
     pub profile_alpha: f32,
     pub toast_hold: crate::popovers::toast::ToastHold,
     pub new_tab_bar_unasked: bool,
+    pub scale_bits: u32,
+    pub snapshot_epoch: (u64, u64),
+    pub a11y_active: bool,
 }
 
 pub struct Chrome<'a> {

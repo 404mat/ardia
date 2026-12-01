@@ -677,6 +677,9 @@ struct MacWindowState {
     drawable_parking: drawable_parking::DrawableParking,
     first_frame: first_frame::FirstFrame,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+    in_frame_callback: bool,
+    frame_drawable_discarded: bool,
+    last_present_deferred: bool,
     draws_with_next_commit: bool,
     input_latency_callback: Option<Box<dyn FnMut(InputLatencySample)>>,
     input_latency_delivery: Option<InputLatencyDelivery>,
@@ -1009,6 +1012,8 @@ impl MacWindowState {
                     }
                 });
                 if let Some(source) = source {
+                    metal_frames.abandon_gesture_mode();
+                    self.renderer.set_presents_with_transaction(false);
                     metal_frames.replace(Some(source));
                     self.renderer.set_display_link_attached(true);
                 }
@@ -1071,6 +1076,15 @@ impl MacWindowState {
     fn set_drawable_size(&mut self, drawable_size: Size<DevicePixels>) {
         if let Some(drawable_size) = self.drawable_parking.resize(drawable_size) {
             self.renderer.update_drawable_size(drawable_size);
+        }
+    }
+
+    fn exit_gesture_mode(&mut self) {
+        if let FrameSource::Metal(metal_frames) = &self.frame_source
+            && metal_frames.is_in_gesture_mode()
+        {
+            metal_frames.abandon_gesture_mode();
+            self.renderer.set_presents_with_transaction(false);
         }
     }
 
@@ -1353,6 +1367,9 @@ impl MacWindow {
                 drawable_parking: drawable_parking::DrawableParking::from_env(),
                 first_frame: first_frame::FirstFrame::from_env(),
                 request_frame_callback: None,
+                in_frame_callback: false,
+                frame_drawable_discarded: false,
+                last_present_deferred: false,
                 draws_with_next_commit: false,
                 input_latency_callback: None,
                 input_latency_delivery: None,
@@ -1624,6 +1641,54 @@ impl MacWindow {
             native_views::apply_layout(&self.0, native_view_layout);
             return false;
         }
+        let mut this = self.0.lock();
+        let follows_deferred_presents = !this.deferred_presents.is_empty();
+        let mut native_view_layout =
+            native_views::plan_layout(&this, scene, follows_deferred_presents, &[]);
+        let material_changes =
+            follows_deferred_presents || native_view_layout.changes_shown_materials(&this, scene);
+        let metal_frames = match &this.frame_source {
+            FrameSource::Metal(metal_frames) => Some(metal_frames.clone()),
+            FrameSource::DisplayLink(_) => None,
+        };
+        if material_changes
+            && let Some(metal_frames) = &metal_frames
+            && metal_frames.is_in_gesture_mode()
+        {
+            metal_frames.note_material_motion();
+        }
+        let presents_material_changes =
+            !this.renderer.presents_with_transaction() && material_changes;
+        let mut had_display_link = false;
+        if presents_material_changes {
+            let persistent = this.in_frame_callback
+                && metal_frames
+                    .as_ref()
+                    .is_some_and(|frames| frames.supports_gesture_present());
+            if persistent && let Some(metal_frames) = &metal_frames {
+                this.renderer.set_frame_drawable(None);
+                this.frame_drawable_discarded = true;
+                this.stop_display_link();
+                let interval = gesture_present::refresh_interval(&this);
+                if metal_frames.enter_material_motion_mode(&mut this.renderer, interval) {
+                    metal_frames.mark_gesture_wanted();
+                    this.unpresented_frames = this.unpresented_frames.saturating_add(1);
+                    drop(this);
+                    gesture_present::schedule_immediate(&self.0, metal_frames);
+                    return false;
+                }
+            }
+            had_display_link = this.renderer.is_display_link_attached();
+            if had_display_link {
+                this.renderer.set_frame_drawable(None);
+                if this.in_frame_callback {
+                    this.frame_drawable_discarded = true;
+                }
+                this.stop_display_link();
+            }
+            this.renderer.set_presents_with_transaction(true);
+        }
+        drop(this);
         let drawable = frame_drawable::next_drawable(&self.0);
         let composited = self.prepare_composited(scene, &drawable);
         let mut this = self.0.lock();
@@ -1635,23 +1700,36 @@ impl MacWindow {
                 backdrop.relayout(size, scale_factor, is_key);
             }
         }
-        let follows_deferred_presents = !this.deferred_presents.is_empty();
-        let native_view_layout =
-            native_views::plan_layout(&this, scene, follows_deferred_presents, &composited.groups);
+        native_view_layout.apply_composited(&this, scene, &composited.groups);
+        if this.in_frame_callback
+            && let Some(metal_frames) = &metal_frames
+        {
+            native_view_layout.gesture_started = metal_frames.gesture_frame_started();
+        }
         native_views::update_background(&mut this, scene);
         native_views::scene_drawn(&mut this, scene);
         this.renderer.set_composited_targets(composited.targets);
-        let presents_material_changes = !this.renderer.presents_with_transaction()
-            && (follows_deferred_presents || native_view_layout.changes_shown_materials(&this));
         if !presents_material_changes {
-            return self.present_and_place(this, drawable, scene, native_view_layout);
+            let drew = self.present_and_place(this, drawable, scene, native_view_layout);
+            if drew
+                && material_changes
+                && metal_frames
+                    .as_ref()
+                    .is_some_and(|frames| frames.is_in_gesture_mode())
+            {
+                self.0.lock().material_change_presents += 1;
+            }
+            return drew;
         }
-        this.renderer.set_presents_with_transaction(true);
         let drew = frame_drawable::in_transaction(|| {
             self.present_and_place(this, drawable, scene, native_view_layout)
         });
+        frame_drawable::flush_transaction();
         let mut this = self.0.lock();
         this.renderer.set_presents_with_transaction(false);
+        if had_display_link {
+            this.start_display_link(&self.0);
+        }
         if drew {
             this.material_change_presents += 1;
         }
@@ -1723,9 +1801,11 @@ impl MacWindow {
         if drew {
             this.unpresented_frames = 0;
             if let Some(present) = this.renderer.take_deferred_present() {
+                this.last_present_deferred = true;
                 this.deferred_presents.push(present, native_view_layout);
                 return true;
             }
+            this.last_present_deferred = false;
             let native_view_layout = this.deferred_presents.supersede_all(native_view_layout);
             drop(this);
             native_views::apply_layout(&self.0, native_view_layout);
@@ -4102,6 +4182,7 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
         }
         lock.start_display_link(&window_state);
     } else {
+        lock.exit_gesture_mode();
         lock.stop_display_link();
         lock.park_drawables();
     }
@@ -4241,7 +4322,17 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
 extern "C" fn window_did_change_screen(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
-    lock.start_display_link(&window_state);
+    let in_gesture = match &lock.frame_source {
+        FrameSource::Metal(metal_frames) if metal_frames.is_in_gesture_mode() => {
+            Some(metal_frames.clone())
+        }
+        _ => None,
+    };
+    if let Some(metal_frames) = in_gesture {
+        metal_frames.set_refresh_interval(gesture_present::refresh_interval(&lock));
+    } else {
+        lock.start_display_link(&window_state);
+    }
     drop(lock);
     update_window_scale_factor(&window_state);
     report_display_change(&window_state);
@@ -4371,6 +4462,8 @@ extern "C" fn close_window(this: &AnyObject, _: Sel) {
             let window_state = get_window_state(this);
             let mut lock = window_state.as_ref().lock();
             lock.closed.store(true, Ordering::Release);
+            lock.exit_gesture_mode();
+            lock.stop_display_link();
             lock.stop_deferred_presents();
             (
                 lock.close_callback.take(),
@@ -4615,6 +4708,8 @@ fn metal_frame(
         return;
     };
     metal_frames.watch_presentation(update);
+    lock.in_frame_callback = true;
+    lock.frame_drawable_discarded = false;
     lock.renderer.set_frame_drawable(Some(update.drawable()));
     drop(lock);
     metal_frames.begin_frame();
@@ -4627,10 +4722,10 @@ fn metal_frame(
         ..Default::default()
     });
     let mut lock = window_state.lock();
+    lock.in_frame_callback = false;
+    let discarded = std::mem::take(&mut lock.frame_drawable_discarded);
     lock.request_frame_callback = Some(callback);
-    // A frame with nothing to draw leaves its drawable unused; releasing it
-    // lets the link hand it out again.
-    let used_drawable = lock.renderer.set_frame_drawable(None).is_none();
+    let used_drawable = !discarded && lock.renderer.set_frame_drawable(None).is_none();
     metal_frames.end_frame(used_drawable);
     drop(lock);
     native_views::check_pointer_after_frame(window_state);
