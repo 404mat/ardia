@@ -295,7 +295,7 @@ impl AppCoordinator {
                 self.copy_text(crate::app_commands::NO_FREEZE_RECORDS.to_owned());
                 ran
             }
-            "videoTour" => Err("there's no video tour for this build".into()),
+            "videoTour" => self.open_video_tour(run_window),
             "undo" => {
                 self.undo_or_reopen_closed_tab();
                 ran
@@ -362,6 +362,10 @@ impl AppCoordinator {
                 {
                     self.dismiss_command_bar_to_close(window);
                     return ran;
+                }
+                if untargeted && state.shown_peek(window.as_str()).is_some() {
+                    ardia_telemetry::counts::count("close_tab_closed_peek");
+                    return act(Action::ClosePeek { window });
                 }
                 let tab = need_tab()?;
                 let leaves_empty = crate::close_warnings::leaves_empty_window(&state, &tab);
@@ -987,6 +991,7 @@ pub mod native {
                 .collect(),
             extensions: Vec::new(),
             show_onboarding: true,
+            video_tour: crate::app_commands::video_tour_url().is_some(),
         }
     }
 

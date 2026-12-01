@@ -1017,7 +1017,9 @@ NSArray<NSDictionary<NSString *, NSString *> *> *MenuItems(id answer) {
     if (![item isKindOfClass:NSDictionary.class]) continue;
     NSString *ident = OptStr(item, @"id");
     NSString *title = OptStr(item, @"title");
-    if (ident.length && title.length) [items addObject:@{@"id" : ident, @"title" : title}];
+    if (!ident.length || !title.length) continue;
+    NSString *replaces = OptStr(item, @"replaces");
+    [items addObject:replaces.length ? @{@"id" : ident, @"title" : title, @"replaces" : replaces} : @{@"id" : ident, @"title" : title}];
   }
   return items;
 }
@@ -2761,6 +2763,31 @@ extern "C" ArdiaBridgeStatus ardia_bridge_page_view(void *view, uint32_t query, 
   });
 }
 
+extern "C" ArdiaBridgeStatus ardia_bridge_page_frame(void *view, uint64_t *out_mark, bool *out_widget_hidden) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    if (!out_mark || !out_widget_hidden) return ARDIA_BRIDGE_BAD_ARGUMENT;
+    *out_mark = 0;
+    *out_widget_hidden = false;
+    Class pageView = PageViewClass();
+    if (!pageView) return ARDIA_BRIDGE_NOT_LOADED;
+    if (!view) return ARDIA_BRIDGE_OK;
+    NSView *target = (__bridge NSView *)view;
+    if (![target isKindOfClass:NSView.class]) return ARDIA_BRIDGE_BAD_ARGUMENT;
+    NSView *widget = RenderViewIn(pageView, target);
+    if (!widget) return ARDIA_BRIDGE_OK;
+    *out_widget_hidden = widget.hidden;
+    uint64_t mark = 1469598103934665603ULL;
+    auto mix = [&mark](const void *pointer) { mark = (mark ^ static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pointer))) * 1099511628211ULL; };
+    for (CALayer *tree in widget.layer.sublayers)
+      for (CALayer *content in tree.sublayers) {
+        mix((__bridge const void *)content);
+        mix((__bridge const void *)content.contents);
+      }
+    *out_mark = mark;
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
 extern "C" ArdiaBridgeStatus ardia_bridge_set_scroll_observer(bool enabled) {
   return Guarded([&]() -> ArdiaBridgeStatus {
     gScrollObserverWanted = enabled;
@@ -3154,9 +3181,13 @@ struct MenuRoles {
 
 void ApplyShortcut(NSMenuItem *item, NSDictionary *spec) {
   NSString *key = OptStr(spec, @"key");
-  if (!key.length) return;
+  NSEventModifierFlags modifiers = (NSEventModifierFlags)OptNum(spec, @"modifiers", 0) & NSEventModifierFlagDeviceIndependentFlagsMask;
+  if (!key.length) {
+    if (Flag(spec, @"alternate") && modifiers) item.keyEquivalentModifierMask = modifiers;
+    return;
+  }
   item.keyEquivalent = key;
-  item.keyEquivalentModifierMask = (NSEventModifierFlags)OptNum(spec, @"modifiers", 0) & NSEventModifierFlagDeviceIndependentFlagsMask;
+  item.keyEquivalentModifierMask = modifiers;
 }
 
 NSMenu *BuildMenu(NSDictionary *spec, MenuRoles &roles);
@@ -3186,6 +3217,9 @@ NSMenuItem *BuildItem(NSDictionary *spec, MenuRoles &roles) {
   }
   ApplyShortcut(item, spec);
   item.hidden = Flag(spec, @"hidden");
+  if (item.hidden && [item respondsToSelector:@selector(setAllowsKeyEquivalentWhenHidden:)]) {
+    item.allowsKeyEquivalentWhenHidden = YES;
+  }
   item.alternate = Flag(spec, @"alternate");
   return item;
 }
@@ -3228,6 +3262,7 @@ NSDictionary *DescribeItem(NSMenuItem *item) {
     @"key" : item.keyEquivalent ?: @"",
     @"modifiers" : @(item.keyEquivalent.length ? item.keyEquivalentModifierMask : 0),
     @"hidden" : @(item.hidden),
+    @"keyWhenHidden" : @([item respondsToSelector:@selector(allowsKeyEquivalentWhenHidden)] && item.allowsKeyEquivalentWhenHidden),
     @"alternate" : @(item.alternate),
     @"checked" : @(item.state == NSControlStateValueOn),
     @"action" : item.action ? NSStringFromSelector(item.action) : NSNull.null,

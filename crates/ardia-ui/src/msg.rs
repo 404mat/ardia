@@ -96,7 +96,7 @@ pub enum Msg {
         command: DownloadCommand,
     },
     Reveal(String),
-    OpenPath(String),
+    OpenDownload(String),
     MoveGroupToWindow {
         group: GroupId,
         window: Option<WindowId>,
@@ -107,6 +107,10 @@ pub enum Msg {
         tabs: Vec<TabId>,
         window: Option<WindowId>,
     },
+    TearOff {
+        tabs: Vec<TabId>,
+        at: (f32, f32),
+    },
     ToggleOpenWhenDone(String),
     TrashDownload(Box<ardia_state::downloads::TrashRequest>),
     Permission {
@@ -116,6 +120,7 @@ pub enum Msg {
     },
     Password {
         tab: TabId,
+        generation: u64,
         action: String,
         username: Option<String>,
     },
@@ -313,7 +318,7 @@ impl Msg {
             Msg::Share(tab) => host.share_tab(tab),
             Msg::Download { id, command } => host.download_command(id, command),
             Msg::Reveal(path) => host.reveal_path(path),
-            Msg::OpenPath(path) => host.open_path(path),
+            Msg::OpenDownload(path) => host.open_download(path),
             Msg::ToggleOpenWhenDone(id) => host.toggle_open_when_done(id),
             Msg::TrashDownload(request) => {
                 crate::pages::downloads::trash_download(host, *request, cx);
@@ -325,9 +330,10 @@ impl Msg {
             } => host.resolve_permission(request, result, remember),
             Msg::Password {
                 tab,
+                generation,
                 action,
                 username,
-            } => host.resolve_password_prompt(tab, action, username, None),
+            } => host.resolve_shown_password_prompt(tab, generation, action, username, None),
             Msg::Autofill {
                 tab,
                 prompt,

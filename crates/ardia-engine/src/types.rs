@@ -409,6 +409,13 @@ pub enum PageViewQuery {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageFrame {
+    pub mark: u64,
+    pub widget_hidden: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Modifiers(pub u32);
 
@@ -469,6 +476,10 @@ impl KeyChord {
     pub fn normalized(&self) -> Self {
         let mut chars = self.key.chars();
         match (chars.next(), chars.next()) {
+            (Some('\u{19}'), None) => Self {
+                key: "\u{9}".to_owned(),
+                modifiers: self.modifiers.chord() | Modifiers::SHIFT,
+            },
             (Some(c), None) if c.is_ascii_uppercase() => Self {
                 key: c.to_ascii_lowercase().to_string(),
                 modifiers: self.modifiers.chord() | Modifiers::SHIFT,
@@ -541,6 +552,7 @@ pub struct WindowInfo {
     pub internal: bool,
     pub automation: bool,
     pub visible: bool,
+    #[serde(deserialize_with = "wire_i64_field")]
     pub window_number: i64,
 }
 
@@ -555,6 +567,7 @@ pub struct CliHold {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct CliHoldsKept {
+    #[serde(deserialize_with = "wire_i64_field")]
     pub kept: i64,
     pub marked: Vec<EngineTabId>,
 }
@@ -664,6 +677,17 @@ pub struct PasswordPrompt {
     pub extra: Map<String, Value>,
 }
 
+pub const PASSWORD_PROMPT_GENERATION: &str = "generation";
+
+impl PasswordPrompt {
+    pub fn generation(&self) -> u64 {
+        self.extra
+            .get(PASSWORD_PROMPT_GENERATION)
+            .and_then(Value::as_u64)
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PasswordPromptAction {
@@ -685,6 +709,7 @@ pub enum AutofillPromptAction {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AutofillPrompt {
+    #[serde(deserialize_with = "wire_i64_field")]
     pub id: i64,
     pub kind: String,
     pub title: String,
@@ -880,6 +905,8 @@ pub struct BlockedPopup {
 pub struct ContextMenuItem {
     pub id: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -999,6 +1026,37 @@ fn pip_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PipKind, D::Er
     })
 }
 
+pub fn wire_u64(value: &Value) -> Option<u64> {
+    match value {
+        Value::Number(number) => number.as_u64(),
+        Value::String(text) if is_decimal(text) => text.parse().ok(),
+        _ => None,
+    }
+}
+
+pub fn wire_i64(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) if is_decimal(text.strip_prefix('-').unwrap_or(text)) => {
+            text.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+fn is_decimal(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub fn wire_i64_field<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    wire_i64(&value).ok_or_else(|| {
+        de::Error::custom(format!(
+            "expected a 64-bit integer as a number or a decimal string, got {value}"
+        ))
+    })
+}
+
 pub(crate) fn decode<T: for<'de> Deserialize<'de> + Default>(value: Option<&Value>) -> T {
     value
         .and_then(|v| T::deserialize(v).ok())
@@ -1009,6 +1067,19 @@ pub(crate) fn decode<T: for<'de> Deserialize<'de> + Default>(value: Option<&Valu
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shift_tab_from_a_page_matches_the_back_tab_shortcut() {
+        let event = KeyEvent {
+            characters_ignoring_modifiers: "\u{19}".into(),
+            modifiers: Modifiers::CONTROL | Modifiers::SHIFT,
+            ..KeyEvent::default()
+        };
+        assert_eq!(
+            event.chord(),
+            KeyChord::new("\u{9}", Modifiers::CONTROL | Modifiers::SHIFT).normalized()
+        );
+    }
 
     #[test]
     fn ids_reject_zero_and_round_trip() {
