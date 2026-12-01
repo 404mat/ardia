@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 
 export function signalState(target, signal = (to, sig) => process.kill(to, sig)) {
   try {
@@ -13,7 +14,47 @@ const validPid = (pid) => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7ffff
 
 export const isAlive = (pid) => validPid(pid) && signalState(pid) !== "gone";
 
-export const groupAlive = (pgid) => Number.isSafeInteger(pgid) && pgid > 1 && signalState(-pgid) !== "gone";
+function linuxProcessTable() {
+  return readdirSync("/proc").flatMap((name) => {
+    if (!/^\d+$/.test(name)) return [];
+    try {
+      const stat = readFileSync(`/proc/${name}/stat`, "utf8");
+      const [state, , pgid] = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+      return [{ pgid: Number(pgid), zombie: state === "Z" }];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function psProcessTable() {
+  const ps = spawnSync("ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8" });
+  if (ps.status !== 0) return null;
+  return ps.stdout.trim().split("\n").map((line) => {
+    const [pgid, stat = ""] = line.trim().split(/\s+/);
+    return { pgid: Number(pgid), zombie: stat.startsWith("Z") };
+  });
+}
+
+function groupMembers(pgid) {
+  if (process.platform === "win32") return null;
+  try {
+    const table = process.platform === "linux" ? linuxProcessTable() : psProcessTable();
+    return table?.filter((member) => member.pgid === pgid) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function groupAlive(pgid) {
+  if (!Number.isSafeInteger(pgid) || pgid <= 1) return false;
+  const state = signalState(-pgid);
+  if (state !== "running") return state === "unsignalable";
+  const members = groupMembers(pgid);
+  if (members === null) return true;
+  if (members.length === 0) return signalState(-pgid) !== "gone";
+  return members.some((member) => !member.zombie);
+}
 
 export const signalable = (pid) => validPid(pid) && signalState(pid) === "running";
 

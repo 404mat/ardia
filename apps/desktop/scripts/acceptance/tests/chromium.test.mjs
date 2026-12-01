@@ -8,6 +8,7 @@ import { launchArdia, Shell } from "../lib/ardia.mjs";
 import { evaluate } from "../lib/cdp.mjs";
 import { startFixtures, SUGGEST_HOST, suggestionsFor } from "../lib/fixtures.mjs";
 import { writeChromePreferences } from "../lib/seed.mjs";
+import { groupAlive } from "../../../../../scripts/lib/pid.mjs";
 import { generateTls } from "../lib/tls.mjs";
 import { dispatchDrop, dropElements, sidebarDropPoint } from "../lib/ui.mjs";
 import { until } from "../lib/util.mjs";
@@ -147,7 +148,7 @@ describe("harness against a stock Chromium", { skip: available ? false : `${CHRO
   it("closes the browser and its process group", async () => {
     const pid = app.child.pid;
     assert.equal(await app.close(), true);
-    assert.throws(() => process.kill(-pid, 0));
+    assert.equal(groupAlive(pid), false);
     app = null;
   });
 });

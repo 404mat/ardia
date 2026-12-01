@@ -27,6 +27,19 @@ test("isAlive answers for real pids and refuses ones that would signal a group",
   for (const pgid of [0, 1, -5, NaN, null]) assert.equal(groupAlive(pgid), false, String(pgid));
 });
 
+test("groupAlive counts a group whose only members are exited but unreaped as gone, though signal 0 still reaches it", { skip: process.platform === "win32" && "no process groups on Windows" }, async (t) => {
+  const parent = spawn("perl", ["-e", "$| = 1; my $child = fork // die qq(fork: $!\\n); unless ($child) { setpgrp(0, 0); exit 0 } print qq($child\\n); <STDIN>; waitpid $child, 0;"], { stdio: ["pipe", "pipe", "inherit"] });
+  t.after(() => parent.stdin.end());
+  const zombie = Number(await new Promise((resolve) => parent.stdout.once("data", resolve)));
+  for (const end = Date.now() + 5000; Date.now() < end && (signalState(-zombie) !== "running" || groupAlive(zombie)); ) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(signalState(-zombie), "running");
+  assert.equal(groupAlive(zombie), false);
+  const live = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", detached: true });
+  t.after(() => live.kill("SIGKILL"));
+  await new Promise((resolve) => live.once("spawn", resolve));
+  assert.equal(groupAlive(live.pid), true);
+});
+
 const otherUsersPid = process.platform !== "win32" && process.getuid?.() !== 0 ? 1 : null;
 
 test("signalable and signalableFrom trust only a pid this process may signal, so a recycled pid isn't taken for ours", { skip: otherUsersPid === null && "needs a non-root user" }, (t) => {

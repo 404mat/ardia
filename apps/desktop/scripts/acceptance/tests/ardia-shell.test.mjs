@@ -11,6 +11,7 @@ import { ArdiaApp, launchArdia, launchArguments, launchEnvironment } from "../li
 import { connectCdp } from "../lib/cdp.mjs";
 import { withSignal } from "../lib/util.mjs";
 import { startMockCdp } from "./mock-cdp.mjs";
+import { groupAlive } from "../../../../../scripts/lib/pid.mjs";
 
 function fakeShell({ windowId, startup = false, utility = null }) {
   const commands = [];
@@ -142,7 +143,7 @@ describe("Ardia launch plumbing and shell driver against a mock host", () => {
     } finally {
       const pid = sleeper.pid;
       assert.equal(await app.close(), true);
-      assert.throws(() => process.kill(-pid, 0));
+      assert.equal(groupAlive(pid), false);
       assert.ok(mock.received.some((m) => m.method === "Browser.close"));
     }
   });
