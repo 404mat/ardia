@@ -100,6 +100,7 @@ pub mod new_tab_pages;
 pub mod notifications;
 pub mod ntp_extras;
 pub mod onboarding_doc;
+pub mod opened_file;
 pub mod page_actions;
 pub mod page_icons;
 pub mod page_notifications;
