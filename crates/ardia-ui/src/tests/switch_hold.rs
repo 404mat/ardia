@@ -141,3 +141,24 @@ fn a_page_that_was_already_drawing_is_shown_at_once(cx: &mut TestAppContext) {
     );
     assert_eq!(painted(&browser, cx), [(second_view, 1.0)]);
 }
+
+#[gpui::test]
+fn a_link_status_bubble_leaves_with_its_tab(cx: &mut TestAppContext) {
+    let (browser, first, second) = two_pages(cx);
+    browser.host.set_page_overlay(
+        first,
+        crate::window::page_overlays::PageOverlay {
+            status: Some("https://www.youtube.com/watch?v=aqz-KE-bpKQ".into()),
+            ..Default::default()
+        },
+    );
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "status-bubble").is_some());
+    browser.act(cx, Action::ActivateTab { tab: second });
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "status-bubble").is_none(),
+        "the tab you left takes its link status with it"
+    );
+    crate::sidebar::motion_clock::run_freely();
+}

@@ -3602,6 +3602,7 @@ impl BrowserWindowView {
             && browser.kind != ardia_state::windows::WindowKind::LittleArdia;
         let overlay_motion = self.overlays.sync(
             OverlayInput {
+                tab: active_id.as_ref(),
                 overlay: &pane_overlay,
                 loading: pill_room
                     && state
