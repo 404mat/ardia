@@ -116,18 +116,7 @@ impl NowPlaying {
 
     pub fn is_call(&self, capture: MediaCapture) -> bool {
         CALL_ACTIONS.iter().any(|action| self.has_action(action))
-            || (self.is_live() && capture.any())
-    }
-
-    pub fn player_controls(&self, capture: MediaCapture) -> PlayerControls {
-        if self.is_call(capture) {
-            return PlayerControls::Call;
-        }
-        PlayerControls::Playback {
-            can_skip: self.has_track_controls()
-                || !self.is_live()
-                || SEEK_ACTIONS.iter().any(|action| self.has_action(action)),
-        }
+            || (self.is_live() && (capture.camera || capture.microphone))
     }
 
     pub fn position_at(&self, now_ms: f64) -> f64 {
@@ -151,13 +140,6 @@ impl NowPlaying {
 }
 
 const CALL_ACTIONS: [&str; 3] = ["togglemicrophone", "togglecamera", "hangup"];
-const SEEK_ACTIONS: [&str; 3] = ["seekbackward", "seekforward", "seekto"];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlayerControls {
-    Call,
-    Playback { can_skip: bool },
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TransportIcons {
@@ -733,42 +715,35 @@ mod tests {
     }
 
     #[test]
-    fn a_call_gets_call_controls_and_a_live_stream_loses_skips_it_cannot_do() {
+    fn a_call_is_told_from_playback_by_call_actions_or_a_camera_or_microphone() {
         let none = MediaCapture::default();
         let mic = MediaCapture {
             microphone: true,
             ..MediaCapture::default()
         };
-        assert_eq!(
-            live(&["togglemicrophone", "togglecamera", "hangup"]).player_controls(none),
-            PlayerControls::Call,
-            "a page with Media Session call actions is a call"
-        );
-        assert_eq!(
-            live(&[]).player_controls(mic),
-            PlayerControls::Call,
-            "a live session in a tab using the microphone is a call"
-        );
-        assert_eq!(
-            live(&["play", "pause"]).player_controls(none),
-            PlayerControls::Playback { can_skip: false },
-            "a live stream without seeking keeps play and pause only"
-        );
-        for seek in ["seekbackward", "seekforward", "seekto", "nexttrack"] {
-            assert_eq!(
-                live(&["play", "pause", seek]).player_controls(none),
-                PlayerControls::Playback { can_skip: true },
-                "a live stream the page lets you move through keeps its skips ({seek})"
-            );
-        }
         let screen = MediaCapture {
             screen: true,
             ..MediaCapture::default()
         };
-        assert_eq!(
-            report("playing", true).player_controls(screen),
-            PlayerControls::Playback { can_skip: true },
-            "a video with a length is never a call, even while the tab shares the screen"
+        assert!(
+            live(&["togglemicrophone", "togglecamera", "hangup"]).is_call(none),
+            "a page with Media Session call actions is a call"
+        );
+        assert!(
+            live(&[]).is_call(mic),
+            "a live session in a tab using the microphone is a call"
+        );
+        assert!(
+            !live(&["play", "pause"]).is_call(none),
+            "a live stream keeps its playback controls"
+        );
+        assert!(
+            !live(&["play", "pause"]).is_call(screen),
+            "sharing the screen alone doesn't make a live stream a call"
+        );
+        assert!(
+            !report("playing", true).is_call(mic),
+            "a video with a length is never a call"
         );
     }
 

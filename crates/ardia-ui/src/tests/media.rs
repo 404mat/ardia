@@ -585,11 +585,19 @@ fn a_call_card_trades_pause_and_skips_for_the_tabs_mute(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn a_live_stream_card_keeps_play_but_drops_skips_it_cannot_do(cx: &mut TestAppContext) {
+fn a_live_stream_sharing_the_screen_keeps_its_playback_controls(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let first = browser.active();
     let radio = browser.new_tab(cx, "https://radio.example.com/live");
     browser.act(cx, Action::ActivateTab { tab: radio.clone() });
+    browser.host.set_media_access(
+        &radio,
+        crate::host_data::MediaCapture {
+            camera: false,
+            microphone: false,
+            screen: true,
+        },
+    );
     let mut stream = meet_call();
     stream.actions = vec!["play".into(), "pause".into()];
     browser
@@ -604,29 +612,19 @@ fn a_live_stream_card_keeps_play_but_drops_skips_it_cannot_do(cx: &mut TestAppCo
         .profile_id
         .clone();
     let key = format!("sidebar-player:{}:{}", browser.window, profile);
-    assert!(
-        browser
-            .bounds(cx, leaked(format!("{key}:play:true")))
-            .is_some()
-    );
-    assert!(
-        browser
-            .bounds(cx, leaked(format!("{key}:play:false")))
-            .is_some()
-    );
+    for kept in ["play:true", "play:false", "back", "ahead"] {
+        assert!(
+            browser
+                .bounds(cx, leaked(format!("{key}:{kept}")))
+                .is_some(),
+            "a live stream keeps its {kept} button"
+        );
+    }
     assert!(
         browser
             .bounds(cx, leaked(format!("{key}:call-mute")))
             .is_none()
     );
-    for gone in ["back", "ahead"] {
-        assert!(
-            browser
-                .bounds(cx, leaked(format!("{key}:{gone}")))
-                .is_none(),
-            "a live stream with no seeking has no {gone} button"
-        );
-    }
 }
 
 #[gpui::test]

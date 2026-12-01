@@ -19,7 +19,7 @@ use crate::media::mini_player::{
     TICK_MS, animating, artwork, end_seek, media_tokens, mute_title, muted, now_ms, seek_dragging,
     tabular_label, ticker, time_bar, toggle_mute,
 };
-use crate::media::session::{MediaAction, PlayerControls, Session, format_time, transport_icons};
+use crate::media::session::{MediaAction, Session, format_time, transport_icons};
 use crate::msg::Msg;
 use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::tooltip;
@@ -557,7 +557,7 @@ fn mute_button(
     key: &str,
     slot: &str,
     tab: &Tab,
-    kind: PlayerControls,
+    call: bool,
     enabled: bool,
 ) -> AnyElement {
     let host = Arc::clone(c.host);
@@ -575,7 +575,7 @@ fn mute_button(
         mute_title(c, tab),
         enabled,
         move |_, _| {
-            if kind == PlayerControls::Call {
+            if call {
                 ardia_telemetry::counts::count("media_card_call_mutes");
             }
             toggle_mute(&host, &tab_for_press)
@@ -594,7 +594,7 @@ fn controls(
 ) -> AnyElement {
     let tokens = media_tokens(c);
     let icons = transport_icons(&session.now);
-    let kind = session.now.player_controls(c.host.media_access(&tab.id));
+    let call = session.now.is_call(c.host.media_access(&tab.id));
     let playing = session.now.is_playing();
     let video = session.now.has_video || c.host.media_pip_open(&tab.id);
     let pip = c.host.media_pip_open(&tab.id);
@@ -620,41 +620,35 @@ fn controls(
                 .items_center()
                 .justify_between()
                 .opacity(r.controls)
-                .child(mute_button(c, key, "mute", tab, kind, enabled))
+                .child(mute_button(c, key, "mute", tab, call, enabled))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(px(CONTROLS_GAP))
-                        .map(|this| match kind {
-                            PlayerControls::Call => this,
-                            PlayerControls::Playback { can_skip } => this
-                                .when(can_skip, |this| {
-                                    this.child(icon_button(
-                                        c,
-                                        format!("{key}:back"),
-                                        icons.back,
-                                        BUTTON,
-                                        11.0,
-                                        icons.back_tip,
-                                        enabled,
-                                        act(c, &tab.id, MediaAction::Back),
-                                    ))
-                                })
-                                .child(play_button(c, key, &tab.id, playing, true, enabled))
-                                .when(can_skip, |this| {
-                                    this.child(icon_button(
-                                        c,
-                                        format!("{key}:ahead"),
-                                        icons.ahead,
-                                        BUTTON,
-                                        11.0,
-                                        icons.ahead_tip,
-                                        enabled,
-                                        act(c, &tab.id, MediaAction::Ahead),
-                                    ))
-                                }),
+                        .when(!call, |this| {
+                            this.child(icon_button(
+                                c,
+                                format!("{key}:back"),
+                                icons.back,
+                                BUTTON,
+                                11.0,
+                                icons.back_tip,
+                                enabled,
+                                act(c, &tab.id, MediaAction::Back),
+                            ))
+                            .child(play_button(c, key, &tab.id, playing, true, enabled))
+                            .child(icon_button(
+                                c,
+                                format!("{key}:ahead"),
+                                icons.ahead,
+                                BUTTON,
+                                11.0,
+                                icons.ahead_tip,
+                                enabled,
+                                act(c, &tab.id, MediaAction::Ahead),
+                            ))
                         }),
                 )
                 .child(div().opacity(r.unpinned).map(|this| {
@@ -874,7 +868,7 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
     let r = reveal(p, pin);
     let settled = expanded && slot_expanded;
     let playing = session.now.is_playing();
-    let call = session.now.player_controls(c.host.media_access(&tab_id)) == PlayerControls::Call;
+    let call = session.now.is_call(c.host.media_access(&tab_id));
     let below = if docked { 0.0 } else { HOVER_SLOP };
     let height = if slot_expanded {
         EXPANDED_HEIGHT
@@ -1018,14 +1012,7 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
                 .map(|this| {
                     let enabled = pinned || !settled;
                     if call {
-                        this.child(mute_button(
-                            c,
-                            &key,
-                            "call-mute",
-                            &tab,
-                            PlayerControls::Call,
-                            enabled,
-                        ))
+                        this.child(mute_button(c, &key, "call-mute", &tab, true, enabled))
                     } else if playing && session.now.duration.is_some() {
                         this.child(time_left(c, &key, &tab_id, &session, enabled))
                     } else {

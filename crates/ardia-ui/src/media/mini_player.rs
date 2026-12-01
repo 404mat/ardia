@@ -15,7 +15,7 @@ use gpui::{
 use crate::host::UiHost;
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::media::marquee::marquee;
-use crate::media::session::{MediaAction, PlayerControls, Session, format_time, transport_icons};
+use crate::media::session::{MediaAction, Session, format_time, transport_icons};
 use crate::primitives::controls::tooltip;
 use crate::primitives::favicon::render_favicon;
 use crate::primitives::theme_bridge::hsla;
@@ -505,7 +505,7 @@ pub fn mini_player(
     let text_width = WIDTH - TEXT_X - CONTROLS_WIDTH - 8.0 - INSET;
     let controls_x = WIDTH - INSET - CONTROLS_WIDTH;
     let tracks = session.now.has_track_controls();
-    let kind = session.now.player_controls(c.host.media_access(&tab.id));
+    let call = session.now.is_call(c.host.media_access(&tab.id));
     let icons = transport_icons(&session.now);
     let title = if session.now.title.is_empty() {
         tab.display_title()
@@ -559,8 +559,8 @@ pub fn mini_player(
                             .color(tokens.secondary),
                     ),
             )
-            .map(|this| match kind {
-                PlayerControls::Call => {
+            .map(|this| {
+                if call {
                     let host = Arc::clone(c.host);
                     let call_tab = tab.clone();
                     this.child(transport(
@@ -581,21 +581,18 @@ pub fn mini_player(
                             toggle_mute(&host, &call_tab)
                         },
                     ))
-                }
-                PlayerControls::Playback { can_skip } => this
-                    .when(can_skip, |this| {
-                        this.child(transport(
-                            c,
-                            format!("{key}:back"),
-                            controls_x,
-                            16.0,
-                            icons.back,
-                            side_size,
-                            icons.back_tip,
-                            tokens,
-                            act(MediaAction::Back),
-                        ))
-                    })
+                } else {
+                    this.child(transport(
+                        c,
+                        format!("{key}:back"),
+                        controls_x,
+                        16.0,
+                        icons.back,
+                        side_size,
+                        icons.back_tip,
+                        tokens,
+                        act(MediaAction::Back),
+                    ))
                     .child(transport(
                         c,
                         format!("{key}:play"),
@@ -607,19 +604,18 @@ pub fn mini_player(
                         tokens,
                         act(MediaAction::Toggle),
                     ))
-                    .when(can_skip, |this| {
-                        this.child(transport(
-                            c,
-                            format!("{key}:ahead"),
-                            controls_x + 72.0,
-                            16.0,
-                            icons.ahead,
-                            side_size,
-                            icons.ahead_tip,
-                            tokens,
-                            act(MediaAction::Ahead),
-                        ))
-                    }),
+                    .child(transport(
+                        c,
+                        format!("{key}:ahead"),
+                        controls_x + 72.0,
+                        16.0,
+                        icons.ahead,
+                        side_size,
+                        icons.ahead_tip,
+                        tokens,
+                        act(MediaAction::Ahead),
+                    ))
+                }
             })
             .child(
                 div()
