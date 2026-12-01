@@ -2535,7 +2535,9 @@ and the page appear only where the native side offers more than the default.
   doesn't follow the Home Screen's dark and tinted looks, as on the Mac, where each choice is one picture too.
 - **Android.** One launcher `activity-alias` per icon ("System entry points on Android" has the manifest's shape).
   Each icon is an adaptive icon (`mipmap-anydpi-v26/ic_launcher_<id>.xml`: a gradient plate, the hills and sun as a
-  432 px WebP, and the shared themed-icon layer). Recents takes its icon from the activity, not the alias, so
+  432 px WebP, and a themed-icon layer). With themed icons on, Android 13 and later draw only that layer in the
+  wallpaper's colours, so a choice's own colours can't show there; the painted icons share the joined hills and the
+  minimal ones share the split hills (`ic_launcher_minimal_monochrome`), so the style still reads. Recents takes its icon from the activity, not the alias, so
   `BrowserActivity` sets a task description with the chosen icon.
   - **The switch waits until the app is left.** Android removes every task whose launch intent names a component
     that gets disabled (`RecentTasks.cleanupDisabledPackageTasksLocked`), `DONT_KILL_APP` or not, and a task opened
@@ -2547,7 +2549,14 @@ and the page appear only where the native side offers more than the default.
     opened. The page's footer says "The icon changes when you leave Ardia."
   - The switch enables the new alias before it disables the old one, in one call on Android 13 and later, so the
     app always has a launcher entry. A refusal there has no screen to show a toast on, so it counts
-    `app_icon_changes_failed` through `PendingCounts`.
+    `app_icon_changes_failed` through `PendingCounts`, once per choice, and the choice stays saved and is tried
+    again each time the app is left.
+  - **It repairs itself** (`AppIconChoices.repair`). Before Android 13 the two writes are separate, so a switch cut
+    short leaves two launcher entries: the next time the app is left, every enabled alias but the chosen one is
+    turned off. An app with no enabled alias (a release that drops an icon someone had chosen leaves `.MainActivity`
+    off) gets the default one back as soon as `BrowserActivity` opens by any other way: a link, a widget, a tile.
+    Enabling removes no task, so that one runs at once. Don't remove a shipped alias without a release that moves
+    its users first: until that repair runs they have no icon to open Ardia with.
   - POCO Launcher kept the icon in its place on the home screen, both across the update from a build without
     aliases and across icon changes, and the static shortcuts work from the new alias. Another launcher may drop
     Ardia from the home screen when its entry changes; the footer says that too.

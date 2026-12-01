@@ -10,7 +10,7 @@ the colour map that turns the default painting into the Mac's render of that cho
 A minimal choice is the Mac flat render's three shapes, traced at 1024 px, in that render's colours.
 
 Writes, for each id: the iPhone alternate icon and its Settings picture (apps/phone/ios/App/Assets.xcassets), the
-Android adaptive icon (apps/phone/android/app/src/main/res) and the Settings picture React Native shows
+Android adaptive icon (apps/phone/android/app/src/main/res; the minimal ones share one themed-icon layer) and the Settings picture React Native shows
 (apps/phone/assets/appIcons)."""
 import json
 import sys
@@ -42,6 +42,8 @@ ADAPTIVE_ART = 260
 ADAPTIVE_ART_AT = 86
 ADAPTIVE_VISIBLE = (18, 90)
 TRACE = 4
+PAINTED_MONOCHROME = "ic_launcher_monochrome"
+MINIMAL_MONOCHROME = "ic_launcher_minimal_monochrome"
 COMPARE_EDGE = 12
 COMPARE_CORNER = 110
 
@@ -259,26 +261,42 @@ ADAPTIVE_ICON = """<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@drawable/ic_launcher_{resource}_background" />
     <foreground android:drawable="@drawable/ic_launcher_{resource}_foreground" />
-    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
+    <monochrome android:drawable="@drawable/{monochrome}" />
 </adaptive-icon>
 """
 
 
-def write_android(name, top, bottom, layers, lossless):
-    resource = name.replace("-", "_")
+def adaptive_layer(layers):
     art = scaled(stacked(layers), ADAPTIVE_ART)
-    foreground = np.zeros((ADAPTIVE, ADAPTIVE, 4))
-    foreground[ADAPTIVE_ART_AT : ADAPTIVE_ART_AT + ADAPTIVE_ART, ADAPTIVE_ART_AT : ADAPTIVE_ART_AT + ADAPTIVE_ART] = art
+    layer = np.zeros((ADAPTIVE, ADAPTIVE, 4))
+    layer[ADAPTIVE_ART_AT : ADAPTIVE_ART_AT + ADAPTIVE_ART, ADAPTIVE_ART_AT : ADAPTIVE_ART_AT + ADAPTIVE_ART] = art
+    return Image.fromarray(bytes_of(layer), "RGBA")
+
+
+def write_minimal_monochrome(layers):
+    shapes = []
+    for layer in layers:
+        shape = layer.copy()
+        shape[..., :3] = 0
+        shapes.append(shape)
     bitmaps = ANDROID_RES / "drawable-xxxhdpi"
     bitmaps.mkdir(parents=True, exist_ok=True)
-    image = Image.fromarray(bytes_of(foreground), "RGBA")
+    adaptive_layer(shapes).save(bitmaps / f"{MINIMAL_MONOCHROME}.webp", lossless=True, quality=100, method=6)
+
+
+def write_android(name, top, bottom, layers, lossless):
+    resource = name.replace("-", "_")
+    bitmaps = ANDROID_RES / "drawable-xxxhdpi"
+    bitmaps.mkdir(parents=True, exist_ok=True)
+    image = adaptive_layer(layers)
     if lossless:
         image.save(bitmaps / f"ic_launcher_{resource}_foreground.webp", lossless=True, quality=100, method=6)
     else:
         image.save(bitmaps / f"ic_launcher_{resource}_foreground.webp", quality=92, alpha_quality=100, method=6)
     start, end = ADAPTIVE_VISIBLE
     (ANDROID_RES / "drawable" / f"ic_launcher_{resource}_background.xml").write_text(BACKGROUND.format(start=start, end=end, top=hex_of(top), bottom=hex_of(bottom)))
-    (ANDROID_RES / "mipmap-anydpi-v26" / f"ic_launcher_{resource}.xml").write_text(ADAPTIVE_ICON.format(resource=resource))
+    monochrome = MINIMAL_MONOCHROME if lossless else PAINTED_MONOCHROME
+    (ANDROID_RES / "mipmap-anydpi-v26" / f"ic_launcher_{resource}.xml").write_text(ADAPTIVE_ICON.format(resource=resource, monochrome=monochrome))
 
 
 def main():
@@ -295,6 +313,8 @@ def main():
         if report_only:
             continue
         write_picture(name, top, bottom, layers)
+        if name == "default-flat":
+            write_minimal_monochrome(layers)
         if name == "default":
             continue
         write_iphone(name, top, bottom, layers)

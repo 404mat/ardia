@@ -29,6 +29,13 @@ object AppIconChoices {
         return aliases.firstOrNull { it.id == id }
     }
 
+    fun repair(aliases: List<AppIconAlias>): AppIconSwitch? {
+        val enabled = aliases.filter { it.enabled }
+        if (enabled.size == 1) return null
+        if (enabled.isEmpty()) return aliases.firstOrNull { it.id == DEFAULT }?.let { AppIconSwitch(enable = it.className, disable = emptyList()) }
+        return switchTo(currentId(aliases), aliases)
+    }
+
     fun switchTo(id: String, aliases: List<AppIconAlias>): AppIconSwitch? {
         val target = offered(id, aliases) ?: return null
         return AppIconSwitch(

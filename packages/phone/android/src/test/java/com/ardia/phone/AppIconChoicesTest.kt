@@ -53,6 +53,24 @@ class AppIconChoicesTest {
     }
 
     @Test
+    fun oneEnabledAliasNeedsNoRepair() {
+        assertNull(AppIconChoices.repair(aliases("default")))
+        assertNull(AppIconChoices.repair(aliases("plum-flat")))
+    }
+
+    @Test
+    fun aSwitchCutShortIsFinishedByTurningTheOldAliasesOff() {
+        assertEquals(AppIconSwitch(enable = null, disable = listOf("$app.MainActivity")), AppIconChoices.repair(aliases("default", "plum")))
+        assertEquals(AppIconSwitch(enable = null, disable = listOf("$app.icon.PlumFlat")), AppIconChoices.repair(aliases("plum", "plum-flat")))
+    }
+
+    @Test
+    fun anAppLeftWithNoLauncherEntryGetsTheDefaultOneBack() {
+        assertEquals(AppIconSwitch(enable = "$app.MainActivity", disable = emptyList()), AppIconChoices.repair(aliases()))
+        assertNull(AppIconChoices.repair(emptyList()))
+    }
+
+    @Test
     fun choosingTheCurrentIconChangesNothing() {
         assertTrue(AppIconChoices.switchTo("default", aliases("default"))!!.changesNothing)
         assertTrue(AppIconChoices.switchTo("plum-flat", aliases("plum-flat"))!!.changesNothing)

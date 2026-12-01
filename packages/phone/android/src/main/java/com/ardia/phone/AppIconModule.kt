@@ -38,7 +38,10 @@ object AppIcons {
     private val switching = Any()
 
     @Volatile
-    private var mayHavePending = true
+    private var mayNeedSwitching = true
+
+    @Volatile
+    private var countedRefusal = false
 
     private fun preferences(context: Context) = (context.applicationContext ?: context).getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
@@ -53,29 +56,29 @@ object AppIcons {
         val edit = preferences(context).edit()
         if (pending == null) edit.remove(PENDING) else edit.putString(PENDING, pending)
         edit.commit()
-        mayHavePending = pending != null
+        mayNeedSwitching = true
+        countedRefusal = false
         true
     }
 
     fun applyWanted(context: Context, stillAway: () -> Boolean) {
-        if (!mayHavePending) return
+        if (!mayNeedSwitching) return
         val app = context.applicationContext ?: context
         thread(name = "ArdiaAppIcon", isDaemon = true) {
             synchronized(switching) {
-                val pending = preferences(app).getString(PENDING, null)
-                if (pending == null) {
-                    mayHavePending = false
-                    return@thread
-                }
                 if (!stillAway()) return@thread
+                val pending = preferences(app).getString(PENDING, null)
                 try {
-                    val switch = AppIconChoices.switchTo(pending, aliases(app))
+                    val aliases = aliases(app)
+                    val switch = pending?.let { AppIconChoices.switchTo(it, aliases) } ?: AppIconChoices.repair(aliases)
                     if (switch != null && !switch.changesNothing) apply(app, switch)
                 } catch (refused: RuntimeException) {
-                    PendingCounts.add(app, CHANGES_FAILED, UsageConsent.window(app))
+                    if (!countedRefusal) PendingCounts.add(app, CHANGES_FAILED, UsageConsent.window(app))
+                    countedRefusal = true
+                    return@thread
                 }
-                preferences(app).edit().remove(PENDING).commit()
-                mayHavePending = false
+                if (pending != null) preferences(app).edit().remove(PENDING).commit()
+                mayNeedSwitching = false
             }
         }
     }
@@ -101,7 +104,16 @@ object AppIcons {
     fun markTask(activity: Activity) {
         val context = activity.applicationContext
         thread(name = "ArdiaAppIcon", isDaemon = true) {
-            val alias = runCatching { AppIconChoices.current(enabledAliases(context)) }.getOrNull()
+            val alias = runCatching {
+                synchronized(switching) {
+                    val found = aliases(context)
+                    val missingEntry = AppIconChoices.repair(found)?.takeIf { it.disable.isEmpty() }
+                    if (missingEntry == null) AppIconChoices.current(found) else {
+                        apply(context, missingEntry)
+                        null
+                    }
+                }
+            }.getOrNull()
             if (alias == null || alias.id == AppIconChoices.DEFAULT) return@thread
             activity.runOnUiThread { showInRecents(activity, alias) }
         }
