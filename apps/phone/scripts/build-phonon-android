@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Build Phonon's CPU library, libptts_ffi.so, for Android at the revision iPhone's Talk to Me pins.
+#
+#   apps/phone/scripts/build-phonon-android [--out DIR] [--variant generic|dotprod|both]
+#   apps/phone/scripts/build-phonon-android -h | --help
+#
+# Clones gradium-ai/xn-ptts into DIR/xn-ptts at the commit packages/phone/ios/ArdiaTalk/Package.resolved pins, runs
+# upstream's android/build.sh once per variant and copies each result to DIR/<variant>/<abi>/libptts_ffi.so, then
+# prints each library's size, SHA-256 and LOAD alignment (16 KB is what Android 15 phones need).
+# generic runs on every arm64 phone; dotprod needs ARMv8.2 dotprod and fp16 and crashes without them.
+# Needs rustup, cargo-ndk on the PATH and ANDROID_NDK_HOME. Run it on corex (bots container), never on a Mac.
+# DIR defaults to $HOME/scratch/phonon-android.
+set -euo pipefail
+
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+resolved="$here/../../../packages/phone/ios/ArdiaTalk/Package.resolved"
+out="$HOME/scratch/phonon-android"
+variant=both
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) out="$2"; shift ;;
+    --variant) variant="$2"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 64 ;;
+  esac
+  shift
+done
+case "$variant" in generic|dotprod|both) ;; *) usage >&2; exit 64 ;; esac
+
+die() { echo "build-phonon-android: $*" >&2; exit 1; }
+revision="$(sed -n 's/.*"revision" *: *"\([0-9a-f]\{40\}\)".*/\1/p' "$resolved" | head -1)"
+[ -n "$revision" ] || die "no revision in $resolved"
+command -v cargo-ndk >/dev/null || die "cargo-ndk is missing: cargo install --root <dir> cargo-ndk, then put <dir>/bin on the PATH"
+[ -d "${ANDROID_NDK_HOME:-}" ] || die "ANDROID_NDK_HOME is not a folder"
+readelf="$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-readelf | head -1)"
+
+mkdir -p "$out"
+src="$out/xn-ptts"
+[ -d "$src/.git" ] || git clone -q https://github.com/gradium-ai/xn-ptts.git "$src"
+git -C "$src" fetch -q origin "$revision" 2>/dev/null || git -C "$src" fetch -q origin
+git -C "$src" checkout -q --detach "$revision"
+[ "$(git -C "$src" rev-parse HEAD)" = "$revision" ] || die "xn-ptts is not at $revision"
+
+build() {
+  local name=$1 features=$2 started
+  started=$(date +%s)
+  ARM64_FEATURES="$features" "$src/android/build.sh" >"$out/$name.log" 2>&1 || { tail -20 "$out/$name.log" >&2; die "$name build failed"; }
+  rm -rf "${out:?}/$name"
+  cp -R "$src/android/jniLibs" "$out/$name"
+  echo "$name built in $(( $(date +%s) - started )) s"
+}
+
+[ "$variant" = dotprod ] || build generic ""
+[ "$variant" = generic ] || build dotprod "+dotprod,+fp16"
+
+echo "xn-ptts $revision, $(rustc --version), NDK $(basename "$ANDROID_NDK_HOME")"
+for lib in "$out"/{generic,dotprod}/*/libptts_ffi.so; do
+  [ -f "$lib" ] || continue
+  align="$("$readelf" -lW "$lib" | awk '/LOAD/ {print $NF}' | sort -u | tr '\n' ' ')"
+  printf '%s  %s bytes  sha256 %s  align %s\n' "${lib#"$out"/}" "$(wc -c <"$lib" | tr -d ' ')" "$(sha256sum "$lib" | cut -d' ' -f1)" "$align"
+done

@@ -2199,6 +2199,36 @@ phone. The owner chose Phonon over Apple's voices and Kokoro, and the model must
   earpiece route, the microphone prompt, the sound with the silent switch on, ducking under music, a call
   interrupting it, and the Neural Engine's speed.
 
+#### Talk to Me on Android: the feasibility spike (#5792, 2026-12-01)
+
+Not built yet; this is what a spike measured. The same Phonon 31M runs on Android's CPU through xn-ptts' C library,
+`libptts_ffi.so`, at the commit `Package.resolved` pins (5f9522b3, v0.7.1).
+
+- **Licences.** The same as iPhone's: the code is MIT or Apache-2.0, `phonon-31m-en` and `phonon-voices` are
+  Apache-2.0 (only the 40M models are CC BY-NC). Calling it from Kotlin through upstream's wrapper adds JNA 5.17.0
+  (Apache-2.0 or LGPL-2.1).
+- **Build.** `apps/phone/scripts/build-phonon-android` (corex's bots container: rustc 1.99.0, NDK 27.1.12297006,
+  cargo-ndk) runs upstream's `android/build.sh`. Both ABIs from cold took 147 to 163 s on corex, the dotprod arm64
+  library alone 52 to 64 s more, and two builds gave identical bytes. Every library is 16 KB aligned and links only
+  libc, libm and libdl. Stripped: arm64 generic 7,695,144 bytes, arm64 dotprod and fp16 7,663,680, x86_64 8,811,928.
+- **Voices are shared with iPhone.** iPhone's six voice files (`emb` tensors, the hashes in `voices.tsv`) load on
+  the CPU engine and give the same audio, within one 16-bit step, as the Hugging Face `speaker_wavs` files. The
+  generic and dotprod libraries, one thread and four, and the C and Kotlin paths agree the same way.
+- **Speed on the Pixel 9 emulator** (arm64 image, 4 cores and 2.5 GB, on an Apple M6 Mac, much faster than most
+  phones): 7 to 10 times real time with the library's default threads, 5 to 7 at one thread. First audio comes 40 to
+  200 ms after the call for the first sentence after load and 18 to 76 ms after that, and 100 to 290 ms for the first
+  sentence in an app. Loading takes 50 to 80 ms with the files in the page cache. Peak memory is 206 to 318 MB for a
+  bare process (the most with all six voices used) and 345 to 390 MB for an app. Returning false from the audio
+  callback stops `ptts_speak` 100 to 210 ms later. A 100 ms buffer before playback keeps 1.5× ahead.
+- **Speed and pitch** are the app's job, as on iPhone (`AVAudioUnitTimePitch`); Android's `AudioTrack` does it with
+  `PlaybackParams` (speed, pitch 1).
+- **Size.** arm64 adds about 7.7 MB to the APK file (stored, so mapped from it), about 2.6 MB to the download; JNA
+  another 0.18 MB of `libjnidispatch.so` and about 0.17 MB of dex, which a JNI shim in `packages/phone/android`'s
+  CMake build would avoid. The voice download is 66 MB unpacked (`config.json`, `tokenizer.json`, `model.q8.gguf`
+  and the six voices), 55.8 MB as a zip.
+- **Left for a person.** A real phone, above all one without dotprod, its thermals and battery over a long answer,
+  and listening to the audio.
+
 ## Pinch to Summarize
 
 Pinch to Summarize is a standalone iPhone page action inspired by Arc Search. The card summarizes the open page
