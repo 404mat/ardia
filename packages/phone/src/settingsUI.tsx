@@ -58,6 +58,8 @@ export const CheckmarkLabel = piece<SettingsPieceProps & { title: string; isChec
 
 export const AppIconPreview = piece<SettingsPieceProps & { side?: number; icon?: string }>("AppIconPreviewView");
 
+export const AppIconChoice = piece<SettingsPieceProps & { icon?: string; title: string; side?: number; isSelected: boolean }>("AppIconChoiceView");
+
 export type SettingsShortcutItem = { id: string; title: string };
 
 const NativeShortcuts = piece<SettingsPieceProps & { shortcuts: SettingsShortcutItem[]; onShortcutPress: (event: { nativeEvent: { id: string } }) => void }>("SettingsShortcutsView");

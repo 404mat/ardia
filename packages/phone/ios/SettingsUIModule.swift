@@ -154,6 +154,21 @@ struct SettingsShortcutItem: Record {
   @Field var title: String = ""
 }
 
+final class AppIconChoiceProps: UIBaseViewProps {
+  @Field var icon: String? = nil
+  @Field var title: String = ""
+  @Field var side: Double = 60
+  @Field var isSelected: Bool = false
+}
+
+struct AppIconChoiceView: ExpoSwiftUI.View {
+  @ObservedObject var props: AppIconChoiceProps
+
+  var body: some View {
+    AppIconChoice(icon: props.icon, title: props.title, side: CGFloat(props.side), isSelected: props.isSelected)
+  }
+}
+
 final class SettingsShortcutsProps: UIBaseViewProps {
   @Field var shortcuts: [SettingsShortcutItem] = []
   var onShortcutPress = EventDispatcher()
@@ -541,6 +556,7 @@ public final class SettingsUIModule: Module {
     ExpoUIView(ColorSwatchView.self)
     ExpoUIView(CheckmarkLabelView.self)
     ExpoUIView(AppIconPreviewView.self)
+    ExpoUIView(AppIconChoiceView.self)
     ExpoUIView(SettingsShortcutsView.self)
     ExpoUIView(SpaceTitleView.self)
     ExpoUIView(GlassCircleButtonView.self)
