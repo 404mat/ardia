@@ -217,6 +217,10 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn wake_tab_on_hover(&self, _tab_id: &TabId, _consent: Option<ardia_telemetry::Consent>) {}
 
+    fn menu_bar_shown_over(&self, _window: &gpui::Window) -> bool {
+        false
+    }
+
     fn live_pointer(&self, _window: &mut gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
         None
     }

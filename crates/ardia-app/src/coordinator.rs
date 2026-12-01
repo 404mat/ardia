@@ -4046,6 +4046,15 @@ impl UiHost for AppCoordinator {
         self.dismiss_media_player(&tab_id);
     }
 
+    fn menu_bar_shown_over(&self, window: &gpui::Window) -> bool {
+        let me = self.weak();
+        crate::full_screen_menu_bar::shown_over(window, move || {
+            if let Some(me) = me.upgrade() {
+                me.signal.emit(ardia_ui::host_data::HostTopics::MENU_BAR);
+            }
+        })
+    }
+
     fn live_pointer(&self, window: &mut gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
         crate::hover_wake::live_pointer_in(window)
     }

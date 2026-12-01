@@ -134,6 +134,7 @@ pub struct BrowserWindowView {
     toast_timers: HashMap<u64, Task<()>>,
     toast_focus: [FocusHandle; 2],
     removed: bool,
+    menu_bar_kept_frame: bool,
     sidebar_field: bool,
     sidebar_state: Option<(Arc<BrowserState>, Rc<Sections>)>,
     applied_revision: u64,
@@ -300,7 +301,8 @@ impl BrowserWindowView {
                 | HostTopics::SITE
                 | HostTopics::UPDATES
                 | HostTopics::PICTURES
-                | HostTopics::MENU_CLOSED,
+                | HostTopics::MENU_CLOSED
+                | HostTopics::MENU_BAR,
             window,
             cx,
             Self::on_host_data,
@@ -365,6 +367,7 @@ impl BrowserWindowView {
             toast_timers: HashMap::new(),
             toast_focus,
             removed: false,
+            menu_bar_kept_frame: false,
             sidebar_field: false,
             sidebar_state: None,
             applied_revision,
@@ -506,6 +509,13 @@ impl BrowserWindowView {
             return;
         }
         if !self.removed {
+            if topics.contains(HostTopics::MENU_BAR) {
+                let kept = self.menu_bar_keeps_frame(window);
+                if kept && !self.menu_bar_kept_frame {
+                    ardia_telemetry::counts::count("full_screen_menu_bar_frames_kept");
+                }
+                self.menu_bar_kept_frame = kept;
+            }
             if topics.contains(HostTopics::PLUGINS)
                 && !self
                     .look
@@ -3094,8 +3104,26 @@ impl BrowserWindowView {
 
     fn inset(&self, window: &Window) -> f32 {
         let full_screen = self.window_full_screen(window);
-        self.state
-            .page_frame_inset_in(self.window_id.as_str(), full_screen)
+        self.state.page_frame_inset_under_menu_bar(
+            self.window_id.as_str(),
+            full_screen,
+            self.menu_bar_shown(window),
+        )
+    }
+
+    fn menu_bar_shown(&self, window: &Window) -> bool {
+        window.is_fullscreen()
+            && self.full_screen_page().is_none()
+            && self.host.menu_bar_shown_over(window)
+    }
+
+    fn menu_bar_keeps_frame(&self, window: &Window) -> bool {
+        let full_screen = self.window_full_screen(window);
+        self.inset(window) > 0.0
+            && self
+                .state
+                .page_frame_inset_in(self.window_id.as_str(), full_screen)
+                == 0.0
     }
 
     fn compute_layout(&mut self, window: &Window, now: Instant) -> ChromeLayout {
