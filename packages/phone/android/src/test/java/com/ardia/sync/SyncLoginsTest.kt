@@ -113,12 +113,11 @@ class SyncLoginsTest {
     }
 
     @Test
-    fun aCycleThatBringsNoNewViewStillMakesTheHeldViewCurrentButOnlyForItsOwnConnection() {
-        val held = SyncSnapshot(profiles = listOf(SyncedProfile(syncId = "p1", name = "Personal", isDefault = true)))
-        assertTrue(SyncService.viewIsCurrentAfter(cycleView = null, held = held, before = false, sameConnection = true))
-        assertTrue(SyncService.viewIsCurrentAfter(cycleView = held, held = held, before = false, sameConnection = true))
-        assertFalse(SyncService.viewIsCurrentAfter(cycleView = null, held = SyncSnapshot.empty, before = false, sameConnection = true))
-        assertFalse(SyncService.viewIsCurrentAfter(cycleView = held, held = held, before = false, sameConnection = false))
-        assertFalse(SyncService.viewIsCurrentAfter(cycleView = null, held = held, before = false, sameConnection = false))
+    fun onlyACycleOfTheCurrentConnectionThatDeliveredAViewEndsTheWait() {
+        val view = SyncSnapshot(profiles = listOf(SyncedProfile(syncId = "p1", name = "Personal", isDefault = true)))
+        assertTrue(SyncService.viewIsCurrentAfter(cycleView = view, before = false, sameConnection = true))
+        assertFalse(SyncService.viewIsCurrentAfter(cycleView = null, before = false, sameConnection = true))
+        assertFalse(SyncService.viewIsCurrentAfter(cycleView = view, before = false, sameConnection = false))
+        assertTrue(SyncService.viewIsCurrentAfter(cycleView = null, before = true, sameConnection = true))
     }
 }

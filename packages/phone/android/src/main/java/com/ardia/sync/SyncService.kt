@@ -531,7 +531,7 @@ class SyncService(
             CycleOutcome.Status.OK -> {
                 missingSince = null
                 outcome.snapshot?.let { fresh -> if (!fresh.sameAs(snapshot)) snapshot = fresh }
-                viewIsCurrent = viewIsCurrentAfter(outcome.snapshot, snapshot, viewIsCurrent, startedWith == loginConnection)
+                viewIsCurrent = viewIsCurrentAfter(outcome.snapshot, viewIsCurrent, startedWith == loginConnection)
                 mirrorLogins(current)
                 pendingDownloads = outcome.pending
                 phase = SyncPhase.Updated
@@ -678,10 +678,10 @@ class SyncService(
     companion object {
         private val loginSerials = java.util.concurrent.atomic.AtomicLong()
 
-        fun viewIsCurrentAfter(cycleView: SyncSnapshot?, held: SyncSnapshot, before: Boolean, sameConnection: Boolean): Boolean = when {
+        fun viewIsCurrentAfter(cycleView: SyncSnapshot?, before: Boolean, sameConnection: Boolean): Boolean = when {
             !sameConnection -> before
             cycleView != null -> true
-            else -> before || held != SyncSnapshot.empty
+            else -> before
         }
 
         const val HISTORY_WINDOW_MS = 90L * 86_400_000

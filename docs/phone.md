@@ -360,9 +360,11 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   `stopSyncing`, `startOver` and `resetFromElsewhere`. A pass or connection with an older serial does nothing. Every
   pass captures the generation before it reads the view and is dropped if a revoke moved it meanwhile; the switch,
   lock and key are read under the lock, never before. A sync cycle carries the login connection it started under,
-  and only a cycle of the current connection marks the view current; a cycle that brings no new view (the companion
-  sends one only when it changed) still makes the held view current, so Change Folder doesn't leave passwords off
-  until the desktop changes something. Stop Syncing asks the sync service to stop before it revokes, so a Start Over
+  and only a cycle of the current connection that delivered a view ends the wait for one. The companion sends a view
+  only when it differs from the last it sent, so after Change Folder (same engine, new storage) the engine owes a
+  view and its first good cycle asks the companion for the current one (`companionView`) when the cycle itself sent
+  none; a new engine (connect, Start Over, app start) starts with empty memory and always sends one. Every sync
+  transition and every cycle run one at a time on the sync thread, so no cycle is in flight across a transition. Stop Syncing asks the sync service to stop before it revokes, so a Start Over
   already running on the sync thread can't start a new login connection.
 - **Revoke** runs under the lock: forget what is offered, delete every `Ardia Logins Key/…` alias (after which the
   wrapped key is useless whatever the files say), delete `state`, `key`, `index` and anything else in the directory,
