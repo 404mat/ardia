@@ -14,10 +14,11 @@ import java.util.zip.CheckedInputStream
 import java.util.zip.CheckedOutputStream
 
 internal object CompiledListFile {
-    const val FORMAT = 5
+    const val FORMAT = 6
     private const val MAGIC = 0x41524442
     private const val MAX_FILE_BYTES = 96L * 1024 * 1024
     private const val MAX_TEXT_BYTES = 1 shl 20
+    private const val MAX_TEXTS_PER_RULE = FilterParser.MAX_LINE_LENGTH / 2 + 1
 
     fun write(file: File, list: ParsedFilterList, sourceSize: Long, sourceModified: Long) {
         file.parentFile?.mkdirs()
@@ -185,8 +186,8 @@ internal object CompiledListFile {
                     host = host,
                     pattern = pattern,
                     isRegex = flags and 16 != 0,
-                    includeDomains = texts(),
-                    excludeDomains = texts(),
+                    includeDomains = texts(MAX_TEXTS_PER_RULE),
+                    excludeDomains = texts(MAX_TEXTS_PER_RULE),
                 )
                 if (filter.isRegex && filter.pattern.length > ListRegex.MAX_SOURCE_LENGTH) return null
                 spend()
@@ -202,7 +203,7 @@ internal object CompiledListFile {
                 }
                 val selector = text()
                 if (!FilterParser.isValidSelector(selector)) return null
-                cosmetic += CosmeticFilter(selector, isException, texts(), texts())
+                cosmetic += CosmeticFilter(selector, isException, texts(MAX_TEXTS_PER_RULE), texts(MAX_TEXTS_PER_RULE))
                 spend()
             }
             val badfilters = texts().toSet()
@@ -210,7 +211,7 @@ internal object CompiledListFile {
             val elemhideAllows = texts()
             val genericHideAllows = texts()
             repeat(badfilters.size + documentAllows.size + elemhideAllows.size + genericHideAllows.size) { spend() }
-            val bodies = List(count(budget.maxRulesPerList)) { texts().also { spend() } }
+            val bodies = List(count(budget.maxRulesPerList)) { texts(MAX_TEXTS_PER_RULE).also { spend() } }
             val scriptlets = ScriptletTable.restore(bodies, indices(), indices()) ?: return null
             if (!ScriptletTable.trusts(id) && !scriptlets.isEmpty) return null
             if (consumed != payloadBytes) return null
@@ -270,8 +271,8 @@ internal object CompiledListFile {
             return map
         }
 
-        fun texts(): List<String> {
-            val count = count(budget.maxRulesPerList)
+        fun texts(max: Int = budget.maxRulesPerList): List<String> {
+            val count = count(max)
             if (count == 0) return emptyList()
             if (consumed + count * 4L > payloadBytes) throw EOFException("bad count")
             return List(count) { text() }

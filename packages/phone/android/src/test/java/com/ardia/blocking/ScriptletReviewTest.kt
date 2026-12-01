@@ -8,6 +8,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -84,6 +85,38 @@ class ScriptletReviewTest {
             val again = lists()
             again.loadCompiled()
             assertEquals("a list at its budget must come back from its cache, not be parsed on every launch", 1, again.lastBuildStats.reused)
+            assertEquals(0, again.lastBuildStats.parsed)
+        }
+    }
+
+    @Test
+    fun aCacheWrittenInTheEarlierFormatIsParsedAgain() {
+        TempDirectory().use { directory ->
+            val file = File(directory.file, "ublock-filters.bin")
+            CompiledListFile.write(file, FilterParser.parse(rule, "ublock-filters"), 1, 2)
+            val bytes = file.readBytes()
+            val payload = bytes.copyOf(bytes.size - 8)
+            java.nio.ByteBuffer.wrap(payload).putInt(4, 5)
+            val crc = java.util.zip.CRC32().apply { update(payload) }.value
+            file.writeBytes(payload + java.nio.ByteBuffer.allocate(8).putLong(crc).array())
+            assertNull("a format-5 cache from before round 1's parser fixes must be parsed again", CompiledListFile.read(file, "ublock-filters", 1, 2))
+        }
+    }
+
+    @Test
+    fun aScriptletWithMoreArgumentsThanTheRuleBudgetIsStillServedFromItsCache() = runBlocking {
+        val text = "example.com##+js(trusted-ra, a.b, 0, x)"
+        val parsed = FilterParser.parse(text, "ublock-filters")
+        assertEquals(2, parsed.ruleUnits)
+        val catalog = FilterListCatalog("test", listOf(Fixture.entry("ublock-filters")))
+        Fixture(catalog).use { fixture ->
+            fixture.downloader.serve("https://lists.test/ublock-filters.txt", text)
+            val budget = ListBudget(maxRulesPerList = 2)
+            fun lists() = FilterLists(fixture.directory.file, fixture.store, fixture.downloader, listOf("en-US"), isMobile = true, catalog = catalog, clock = { fixture.clock.now }, scope = fixture.scope, budget = budget)
+            lists().updateNow()
+            val again = lists()
+            again.loadCompiled()
+            assertEquals(1, again.lastBuildStats.reused)
             assertEquals(0, again.lastBuildStats.parsed)
         }
     }

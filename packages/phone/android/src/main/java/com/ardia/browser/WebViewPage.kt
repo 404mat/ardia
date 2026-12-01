@@ -79,7 +79,7 @@ internal class WebViewPage(
     private var filterHandler: ScriptHandler? = null
     private var desktopViewportHandler: ScriptHandler? = null
     private var nightShadeHandler: ScriptHandler? = null
-    private val scriptlets = PageScriptlets()
+    private val scriptlets = PageScriptlets(register = { script -> webView?.let { registerScriptlets(it, script) } }, post = { engine.mainHandler.post(it) })
     private var nightShadeSource: String? = null
     private var nightShadeUrl: String? = null
     private var desktopRewritesShown = 0
@@ -647,14 +647,23 @@ internal class WebViewPage(
     }
 
     internal fun prepareNavigation(web: WebView, url: String) {
+        scriptlets.navigationStarted()
         filterPageUrl = url
         installNightShade(web, url)
         installFilterScripts(web, url)
         installScriptlets(web, url)
     }
 
+    private fun scriptletsFor(url: String): String? = engine.filterFor(isPrivate)?.scriptletsAtDocumentStart(url)
+
+    @SuppressLint("RequiresFeature")
+    private fun registerScriptlets(web: WebView, script: String): () -> Unit {
+        val handler = WebViewCompat.addDocumentStartJavaScript(web, script, setOf("*"))
+        return { handler.remove() }
+    }
+
     private fun installScriptlets(web: WebView, url: String) {
-        if (engine.supportsDocumentStartScripts) scriptlets.install(web, engine.filterFor(isPrivate)?.scriptletsAtDocumentStart(url))
+        if (web === webView && engine.supportsDocumentStartScripts) scriptlets.install(scriptletsFor(url))
     }
 
     internal fun refreshScriptlets() {
@@ -663,9 +672,10 @@ internal class WebViewPage(
     }
 
     internal fun scriptletsBeforeMainFrameRequest(web: WebView, url: String) {
-        if (!engine.supportsDocumentStartScripts) return
-        val script = engine.filterFor(isPrivate)?.scriptletsAtDocumentStart(url)
-        scriptlets.installBeforeRequest(engine.mainHandler, script) { wanted -> if (web === webView) scriptlets.install(web, wanted) }
+        if (web !== webView || !engine.supportsDocumentStartScripts) return
+        if (scriptlets.beforeRequest { scriptletsFor(url) } == PageScriptlets.BeforeRequest.LATE) {
+            Log.w(LOG_TAG, "main thread busy: this page started before its scriptlets caught up; later frames and navigations get the current state")
+        }
     }
 
     @SuppressLint("RequiresFeature")

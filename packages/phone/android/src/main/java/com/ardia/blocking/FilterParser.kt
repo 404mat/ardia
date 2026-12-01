@@ -112,7 +112,7 @@ object FilterParser {
     )
     private const val HOST_STOPS = "^/*|?:$"
 
-    private const val MAX_LINE_LENGTH = 16_384
+    internal const val MAX_LINE_LENGTH = 16_384
     private const val MAX_DIRECTIVE_INDENT = 256
     private const val MAX_PATTERN_LENGTH = 2_048
     private val defaultBudget = ListBudget()
