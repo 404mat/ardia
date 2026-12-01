@@ -2,12 +2,12 @@ import { visible } from "../scope.ts";
 import type { ScopeState } from "../scopeState.ts";
 
 export type ViewLogin = { origin: string; username: string; sealed: string };
-export type ViewLoginKey = { origin: string; username: string };
-export type ViewLoginOwner = { owner: string; complete: boolean; present: ViewLoginKey[]; logins: ViewLogin[] };
+export type ViewLoginOwner = { owner: string; logins: ViewLogin[] };
+export type ViewLogins = { owners: ViewLoginOwner[]; truncated: boolean };
 
 export const LONGEST_SEALED = 8192;
-export const MOST_ELIGIBLE_LOGINS = 5000;
-export const MOST_PRESENT_LOGINS = 20000;
+export const MOST_LOGINS = 5000;
+export const MOST_SEALED_BYTES = 4 * 1024 * 1024;
 
 const HOST_LABEL = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/;
 const DOTTED_QUAD = /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/;
@@ -24,19 +24,35 @@ export function fillableOrigin(origin: string): boolean {
   return true;
 }
 
-const byKey = (a: ViewLoginKey, z: ViewLoginKey) => (a.origin < z.origin ? -1 : a.origin > z.origin ? 1 : a.username < z.username ? -1 : a.username > z.username ? 1 : 0);
+const byKey = (a: ViewLogin, z: ViewLogin) => (a.origin < z.origin ? -1 : a.origin > z.origin ? 1 : a.username < z.username ? -1 : a.username > z.username ? 1 : 0);
 
-export function ownerLogins(owner: string, scope: ScopeState | undefined): ViewLoginOwner {
-  const present: ViewLoginKey[] = [];
+function ownerLogins(scope: ScopeState | undefined): ViewLogin[] {
   const sealed: ViewLogin[] = [];
-  let complete = true;
   for (const [k, v] of scope ? visible(scope, "pws:") : []) {
     const { o, u, s } = (v && typeof v === "object" ? v : {}) as { o?: unknown; u?: unknown; s?: unknown };
-    if (typeof o !== "string" || typeof u !== "string") continue;
+    if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string" || !s || s.length > LONGEST_SEALED) continue;
     if (k !== `pws:${o}\n${u}` || !fillableOrigin(o)) continue;
-    if (present.length >= MOST_PRESENT_LOGINS) complete = false;
-    else present.push({ origin: o, username: u });
-    if (typeof s === "string" && s && s.length <= LONGEST_SEALED) sealed.push({ origin: o, username: u, sealed: s });
+    sealed.push({ origin: o, username: u, sealed: s });
   }
-  return { owner, complete, present: complete ? present.sort(byKey) : [], logins: sealed.sort(byKey).slice(0, MOST_ELIGIBLE_LOGINS) };
+  return sealed.sort(byKey);
+}
+
+export function viewLogins(owners: string[], scopes: Record<string, ScopeState>): ViewLogins {
+  let count = 0;
+  let bytes = 0;
+  let truncated = false;
+  const listed = [...new Set(owners)].sort().map((owner) => {
+    const logins: ViewLogin[] = [];
+    for (const login of ownerLogins(scopes[`p:${owner}`])) {
+      if (count >= MOST_LOGINS || bytes + login.sealed.length > MOST_SEALED_BYTES) {
+        truncated = true;
+        continue;
+      }
+      count += 1;
+      bytes += login.sealed.length;
+      logins.push(login);
+    }
+    return { owner, logins };
+  });
+  return { owners: listed, truncated };
 }
