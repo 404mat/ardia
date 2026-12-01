@@ -201,6 +201,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
 
  private:
   enum class Stage { kWrite, kVerify };
+  enum class LoginView { kLive, kAfterReplacement };
 
   void Read(Stage stage) {
     stage_ = stage;
@@ -250,7 +251,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
         continue;
       }
       credential.password_value = StoredPassword(password_);
-      credential.date_password_modified = std::max(read_at_, PasswordModified(credential));
+      credential.date_password_modified = read_at_;
       credential.password_issues.clear();
       written_.push_back(Written::Of(credential, step.account));
       step.written.push_back(std::move(credential));
@@ -295,7 +296,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
     Next();
   }
 
-  const StoredCredential* NewestLogin() const {
+  const StoredCredential* NewestLogin(LoginView view = LoginView::kLive) const {
     const StoredCredential* newest = nullptr;
     double newest_modified = 0;
     for (const Credentials* store : {&*profile_, &*account_}) {
@@ -304,7 +305,9 @@ class Replace : public password_manager::PasswordStoreConsumer {
             credential.password_value.empty()) {
           continue;
         }
-        const base::Time edited = PasswordModified(credential);
+        const bool will_replace = view == LoginView::kAfterReplacement &&
+                                  Expected(credential) && credential.password_value != password_;
+        const base::Time edited = will_replace ? read_at_ : PasswordModified(credential);
         const double modified = edited.is_null() ? 0.0 : edited.InMillisecondsFSinceUnixEpoch();
         if (!newest || modified > newest_modified) {
           newest = &credential;
@@ -318,6 +321,10 @@ class Replace : public password_manager::PasswordStoreConsumer {
   void WriteOver() {
     const StoredCredential* newest = NewestLogin();
     if (newest && newest->password_value != *expected_ && newest->password_value != password_) {
+      return Finish(kChanged);
+    }
+    const StoredCredential* after = NewestLogin(LoginView::kAfterReplacement);
+    if (after && !Expected(*after) && after->password_value != password_) {
       return Finish(kChanged);
     }
     Step account;

@@ -498,9 +498,32 @@ void ClockRollbackDoesNotBuryAReplacement() {
   world.account_store->rows.front().date_created = newest;
   base::Time::now = before - 10;
 
+  Failed(Replace(world, "https://a.test", "me", "synced", "old"), "The login changed while it was being saved");
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"old");
+  base::Time::now = before + 10;
   Ok(Replace(world, "https://a.test", "me", "synced", "old"));
   assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"synced");
   assert(world.account_store->rows.front().date_password_modified >= newest);
+}
+
+void ClockRollbackLeavesConcurrentProfileEditAheadOfPartialWrite() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.account_store->Seed({{"https://a.test/", u"me", u"old"}});
+  const auto before = base::Time::now;
+  world.profile_store->rows.front().date_password_modified = base::Time::Now();
+  world.account_store->rows.front().date_password_modified = base::Time::Now();
+  base::Time::now = before - 10;
+  world.profile_store->before_write = [](FakeStore& store) {
+    store.rows.front().password_value = PasswordString(std::u16string(u"local"));
+    store.rows.front().date_password_modified = base::Time::Now();
+  };
+
+  Failed(Replace(world, "https://a.test", "me", "synced", "old"), "The login changed while it was being saved");
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"synced");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"local");
+  assert(world.profile_store->rows.front().date_password_modified >
+         world.account_store->rows.front().date_password_modified);
   base::Time::now = before + 10;
 }
 
@@ -870,6 +893,7 @@ int main(int argc, char** argv) {
       {"ANewerEmptyPasswordDoesNotBlockAReplacement", &ANewerEmptyPasswordDoesNotBlockAReplacement},
       {"SlashlessRealmEditRefusesAStaleReplacement", &SlashlessRealmEditRefusesAStaleReplacement},
       {"ClockRollbackDoesNotBuryAReplacement", &ClockRollbackDoesNotBuryAReplacement},
+      {"ClockRollbackLeavesConcurrentProfileEditAheadOfPartialWrite", &ClockRollbackLeavesConcurrentProfileEditAheadOfPartialWrite},
       {"LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone", &LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone},
       {"NewLoginThatIsAlreadyHereIsLeftAlone", &NewLoginThatIsAlreadyHereIsLeftAlone},
       {"NewLoginAlreadyHereWithTheSamePasswordWritesNothing", &NewLoginAlreadyHereWithTheSamePasswordWritesNothing},
