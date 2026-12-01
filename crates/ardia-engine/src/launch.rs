@@ -4,15 +4,19 @@ use std::path::{Path, PathBuf};
 pub const BACKGROUND_ENV: &str = "ARDIA_BACKGROUND";
 pub const DATA_DIR_ENV: &str = "ARDIA_DATA_DIR";
 pub const REMOTE_DEBUGGING_PORT_ENV: &str = "ARDIA_REMOTE_DEBUGGING_PORT";
+pub const INSTANCE_ENV: &str = "ARDIA_INSTANCE";
 
 const DISABLED_FEATURES: &str = "MacAppCodeSignClone,DevToolsAcceptDebuggingConnections,AutofillAiWalletPrivatePasses,SettingsGlowupJourneys,AsyncLiveResize";
 const ENABLED_FEATURES: &str = "WebContentsDiscard,BrowserInitiatedAutomaticPictureInPicture,MacOcclusionForceShutoff,\
 ImprovedStartupBestEffortDelay:StartupDelayStopOnLoadingTimedOut/true,CPUMeasurementInFreezingPolicy:freezing_visible_protection_time/0s";
 pub const UNFOCUSED_FULL_SCREEN_REFUSAL: &str = "SuppressFullscreenFromUnfocusedView";
-const AUTO_ACCEPT_SWITCHES: [&str; 2] = [
-    "--use-fake-ui-for-media-stream",
-    "--auto-accept-camera-and-microphone-capture",
+const AUTO_ACCEPT_PREFIXES: &[&str] = &[
+    "auto-accept-",
+    "auto-grant-",
+    "auto-select-",
+    "use-fake-ui-",
 ];
+const AUTO_ACCEPT_SWITCHES: &[&str] = &["allow-http-screen-capture"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchOptions {
@@ -27,6 +31,21 @@ pub struct LaunchOptions {
     pub page_full_screen_without_key_window: bool,
     pub extra_switches: Vec<String>,
     pub passthrough: Vec<String>,
+}
+
+pub fn instance_flag(instance: Option<&str>, key: &str) -> bool {
+    let Some(list) = instance else {
+        return false;
+    };
+    list.split(',')
+        .map(str::trim)
+        .filter_map(|entry| match entry.split_once('=') {
+            Some((name, value)) if name.trim() == key => Some(value.trim()),
+            None if entry == key => Some("1"),
+            _ => None,
+        })
+        .next_back()
+        .is_some_and(|value| !matches!(value, "" | "0" | "off" | "false"))
 }
 
 pub fn is_background() -> bool {
@@ -154,11 +173,12 @@ impl LaunchOptions {
             && self.mock_keychain
     }
 
+    fn keeps_auto_accept(&self) -> bool {
+        self.scratch_data_dir && self.mock_keychain && !self.background
+    }
+
     fn refuses(&self, switch: &str) -> bool {
-        let auto_accepts = self.background
-            && AUTO_ACCEPT_SWITCHES
-                .iter()
-                .any(|refused| switch.starts_with(refused));
+        let auto_accepts = !self.keeps_auto_accept() && is_auto_accept_switch(switch);
         let test_only = !self.mock_keychain
             && TEST_ONLY_SWITCHES
                 .iter()
@@ -167,6 +187,21 @@ impl LaunchOptions {
         let seeds = !self.allows_page_full_screen_without_key_window() && is_seed_switch(switch);
         auto_accepts || test_only || reserved || seeds
     }
+}
+
+pub fn is_auto_accept_switch(arg: &str) -> bool {
+    let arg = arg.trim_matches(chromium_whitespace);
+    let Some(name) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) else {
+        return false;
+    };
+    let name = name
+        .split_once('=')
+        .map_or(name, |(name, _)| name)
+        .to_ascii_lowercase();
+    AUTO_ACCEPT_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+        || AUTO_ACCEPT_SWITCHES.contains(&name.as_str())
 }
 
 pub const RESERVED_SWITCHES: &[&str] = &["user-data-dir"];
@@ -354,6 +389,49 @@ mod tests {
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn every_switch_that_grants_or_picks_for_the_user_is_an_auto_accept() {
+        let granting = [
+            "allow-http-screen-capture",
+            "auto-accept-browser-signin-for-tests",
+            "auto-accept-camera-and-microphone-capture",
+            "auto-accept-this-tab-capture",
+            "auto-grant-captured-surface-control-prompt",
+            "auto-grant-email-verification-permission-for-testing",
+            "auto-select-desktop-capture-source",
+            "auto-select-screen-capture-source",
+            "auto-select-tab-capture-source-by-title",
+            "auto-select-window-capture-source-by-title",
+            "use-fake-ui-for-digital-identity",
+            "use-fake-ui-for-fedcm",
+            "use-fake-ui-for-media-stream",
+            "auto-select-a-future-picker",
+            "auto-grant-a-future-prompt",
+        ];
+        for name in granting {
+            for spelled in [
+                format!("--{name}"),
+                format!("-{name}"),
+                format!("--{name}=Entire screen"),
+                format!(" \t--{name}"),
+                format!("--{}", name.to_uppercase()),
+            ] {
+                assert!(is_auto_accept_switch(&spelled), "{spelled:?} passes");
+            }
+        }
+        for kept in [
+            "--auto-reject-capture",
+            "--auto-reject-this-tab-capture",
+            "--auto-open-devtools-for-tabs",
+            "--use-fake-device-for-media-stream",
+            "--allow-http-screen-capturex",
+            "--v=1",
+            "auto-accept-camera-and-microphone-capture",
+        ] {
+            assert!(!is_auto_accept_switch(kept), "{kept:?} is refused");
+        }
     }
 
     fn disabled_features(args: &[String]) -> Vec<String> {
@@ -726,6 +804,40 @@ mod tests {
             .collect();
         assert_eq!(enabled.len(), 1);
         assert!(enabled[0].ends_with(",Extra"));
+    }
+
+    #[test]
+    fn instance_flags_read_bare_keys_and_values_among_other_entries() {
+        let list = Some("jsLocation=a:1, allowAudio,downloadsDir=/x");
+        assert!(instance_flag(list, "allowAudio"));
+        assert!(!instance_flag(list, "allowOcclusion"));
+        assert!(instance_flag(Some("allowOcclusion=1"), "allowOcclusion"));
+        assert!(!instance_flag(Some("allowOcclusion=0"), "allowOcclusion"));
+        assert!(!instance_flag(Some("allowAudioX"), "allowAudio"));
+        assert!(!instance_flag(None, "allowAudio"));
+    }
+
+    #[test]
+    fn instance_flags_take_the_old_apps_false_words_and_the_last_entry() {
+        assert!(!instance_flag(Some("allowAudio=off"), "allowAudio"));
+        assert!(!instance_flag(Some("allowAudio=false"), "allowAudio"));
+        assert!(!instance_flag(
+            Some("allowAudio,allowAudio=0"),
+            "allowAudio"
+        ));
+        assert!(instance_flag(Some("allowAudio=0,allowAudio"), "allowAudio"));
+        assert!(instance_flag(Some("allowAudio=on"), "allowAudio"));
+    }
+
+    #[test]
+    fn a_background_launch_allowed_audio_keeps_sound_and_occlusion() {
+        let mut options = hidden_test_launch();
+        options.allow_audio = true;
+        options.allow_occlusion = true;
+        let args = options.to_args();
+        assert!(!args.contains(&"--mute-audio".to_string()));
+        assert!(!args.contains(&"--disable-backgrounding-occluded-windows".to_string()));
+        assert!(args.contains(&"--ardia-background".to_string()));
     }
 
     #[test]

@@ -55,7 +55,21 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   runtime is prepared on the JS thread only, 364f5f7e).
 
 ## The engine
-- ArdiaCore is built outside the repo in `~/chromium-build` (the tree and its patches: `engine/patches`,
+- **Which tree.** Main's Mac engine is built from **`mbp2:~/chromium-build-158-88`** (Chromium 158.0.8127.88, the
+  version `engine/patches/build/env.sh` pins); every `~/chromium-build` on the Macs is still 158.0.8127.36 and builds a
+  stale engine. Name the tree on each engine command rather than exporting it, since `AC_LOCK_ROOT` moves every lock
+  `scripts/agent/locked` takes, cargo's and xcodebuild's included:
+  `T=~/chromium-build-158-88; AC_CHROMIUM_BUILD=$T CHROMIUM_SRC=$T/chromium_git/chromium/src AC_SERIES_BASE=$T/series-base AC_LOCK_ROOT=$T/lock scripts/agent/engine-build --as <you>`.
+  Build the app against what it made from a copy taken under that tree's lock, so a rebuild can't change it mid-copy:
+  `C=$(mktemp -d); AC_LOCK_ROOT=$T/lock scripts/agent/locked chromium --as <you> -- ditto "$T/chromium_git/chromium/src/out/Release_GN_arm64/Chromium Framework.framework" "$C/Chromium Framework.framework"`,
+  then `ARDIACORE_FRAMEWORK="$C/Chromium Framework.framework" scripts/agent/build-app --as <you>` (its cargo and
+  xcodebuild locks stay in the shared root). Without it the app build takes `~/chromium-build`'s framework. Before building, run `series.py check` with the same
+  variables: it compares only the paths the series touches and lists the ones that differ. Check `env.sh` against the
+  tree's `chrome/VERSION` before trusting this line.
+  Linux x64 and Windows x64 engines, and an engine change you can push, build on CI ([engine-ci.md](engine-ci.md): a
+  dispatch of Engine CI on your branch), except a change to what a tree is seeded from, which Engine CI leaves out until
+  the tree is reseeded. Windows arm64 is seeded on CI; until main publishes it there (#5616), it's built on `mini`.
+- ArdiaCore is built outside the repo in that tree (the tree and its patches: `engine/patches`,
   `docs/engine-build.md` › "Rebuilding"; `engine/chromium/apply.sh` and `engine/ardiacore/apply.sh` copy our code in).
   Fresh Mac Chromium builds (full rebuilds and version bumps) run on `mbp1` (MacBook M5 Pro, when plugged in) and are
   synced to `mbp2` and `mini`; incremental builds run on whichever Mac has resources free, prioritizing plugged-in
@@ -64,13 +78,15 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   (`packages/ardiacore/scripts/stage-framework.sh`: copied and signed once per engine build into
   `apps/browser/build-ardiacore/staged`, then cloned into each build's own derived data, `ARDIACORE_STAGE_DIR`), links it
   and embeds it (`embed.sh`), so every agent's next build picks up a new framework.
-- One agent at a time edits or builds `~/chromium-build`: hold the chromium lock for the whole edit → build cycle
-  (`scripts/agent/locked chromium --take <you>`, then each command as `scripts/agent/locked chromium --as <you> --
-  …`, and `--release <you>` at the end; an unreleased take expires after 60 min, so renew it by running commands
+- One agent at a time edits or builds a tree: hold its chromium lock for the whole edit → build cycle
+  (`AC_LOCK_ROOT=$T/lock scripts/agent/locked chromium --take <you>`, then each command as
+  `AC_LOCK_ROOT=$T/lock scripts/agent/locked chromium --as <you> -- …`, and `--release <you>` with the same
+  `AC_LOCK_ROOT` at the end: every agent on a tree uses that tree's lock root, on every command; an unreleased take expires after 60 min, so renew it by running commands
   with `--as`). Builds are incremental only: `scripts/agent/engine-build [--as <you>] [target…]` (default
   `chrome_framework`; `--help`) runs both `apply.sh` and their checks, then autoninja, under the chromium lock; run it
   with `run_in_background`. By hand, after both `apply.sh`:
-  `cd ~/chromium-build/chromium_git/chromium/src && PATH=$HOME/chromium-build/depot_tools:$PATH DEPOT_TOOLS_UPDATE=0 ~/Documents/ardia/scripts/agent/locked chromium [--as <you>] -- autoninja -C out/Release_GN_arm64 chrome_framework`.
+  `T=~/chromium-build-158-88; cd "$T/chromium_git/chromium/src" && PATH=$T/depot_tools:$PATH DEPOT_TOOLS_UPDATE=0 AC_LOCK_ROOT=$T/lock ~/Documents/ardia/scripts/agent/locked chromium [--as <you>] -- autoninja -C out/Release_GN_arm64 chrome_framework`
+  (the tree named on the command, as above).
   `apply.sh` copies the whole working tree, so other agents' uncommitted engine files get compiled too.
   A new framework changes every agent's next build, so say so in your report. To try one privately, build the app with
   `ARDIACORE_FRAMEWORK=<framework> scripts/agent/build-app --as <you>` (it stages into your own derived data).
@@ -205,6 +221,19 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   changes against that same merge base until the record holds exactly those changes and covers the touched crates'
   tests (every crate's when `Cargo.toml`, `Cargo.lock` or `third_party/gpui` changed). Changes that arrive by merging
   or rebasing on origin/main are CI's and need no new run; an edit that was checked but not pushed voids the record. `--touched` tests only those crates.
+  **Opening a stacked PR** (one whose base is another branch, not main), run once in its checkout:
+  `git config branch.<your branch>.ardiaBase <base branch>`. The guard and `gpui-checks.sh` then measure against the
+  merge base with `origin/<base branch>`, so the base's commits (and a merge of its new tip) need no new run, provided
+  that merge base is on origin/main, carries no Rust change of its own, is covered by this checkout's record or a CI
+  run already confirmed in the run caches, or is a commit the guard let through on this Mac before. Each commit the
+  guard lets through (never one the owner's skip passed) is listed in `gpui-checks-verified` in the git common dir, so
+  pushing the base from any worktree here makes it count for every other worktree. Otherwise both fall back to
+  origin/main and say why: the base missing from origin, or its commit with no run recorded here. No GitHub call.
+  Merge main into the base branch first, then the base into the stack: main's changes merged straight into a stacked
+  branch count as its own, since nothing else has checked them on top of the base. A record counts only for a commit
+  that contains the base it was made on, and a verified line only for the same `--inputs` list. These records are
+  local files the guard trusts: they catch a forgotten run, not someone who writes them by hand. The guard and the
+  script ignore git replacement refs and grafts, so what they judge is what the push sends.
   On a Mac it runs through `scripts/agent/run`: a free cargo slot (`scripts/agent/locked cargo --who`), else the Agent
   check workflow on CI, whose passing run (recorded in `gpui-checks-ci`, verified against GitHub) the guard accepts too;
   `GPUI_CHECKS_CI=1` sends it to CI on purpose, for a test that fails only because of this Mac (FSEvents under load).

@@ -213,12 +213,13 @@ impl AppCoordinator {
     pub fn diagnostics(&self) -> String {
         let state = self.store().snapshot();
         format!(
-            "Ardia {}\nengine: {:?}\nwindows: {}\ntabs: {}\nprofiles: {}",
+            "Ardia {}\nengine: {:?}\nwindows: {}\ntabs: {}\nprofiles: {}\n{}",
             crate::cli::APP_VERSION,
             self.backend(),
             state.windows.len(),
             state.tabs.len(),
-            state.profiles.len()
+            state.profiles.len(),
+            self.bridge.lock().media.webkit_faults.line()
         )
     }
 
@@ -362,6 +363,10 @@ impl AppCoordinator {
                 {
                     self.dismiss_command_bar_to_close(window);
                     return ran;
+                }
+                if untargeted && state.shown_peek(window.as_str()).is_some() {
+                    ardia_telemetry::counts::count("close_tab_closed_peek");
+                    return act(Action::ClosePeek { window });
                 }
                 let tab = need_tab()?;
                 let leaves_empty = crate::close_warnings::leaves_empty_window(&state, &tab);

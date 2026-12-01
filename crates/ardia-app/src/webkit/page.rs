@@ -514,13 +514,37 @@ mod mac {
             #[unsafe(method(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:))]
             fn context_menu(
                 &self,
-                _web: &WKWebView,
+                web: &WKWebView,
                 menu: &objc2_app_kit::NSMenu,
                 element: &AnyObject,
                 _info: *mut AnyObject,
                 handler: &block2::DynBlock<dyn Fn(*mut AnyObject)>,
             ) {
-                crate::webkit::link_menu::mac::finish(menu, element, handler);
+                let page = Weak::new(self);
+                let emit: crate::webkit::context_menu::mac::Emit =
+                    std::rc::Rc::new(move |command| {
+                        if let Some(page) = page.load() {
+                            page.emit(WebKitEvent::Menu(command));
+                        }
+                    });
+                let tab = self.ivars().tab.borrow().clone();
+                let tab_can_go_back = tab
+                    .zip(crate::webkit::notifications::coordinator())
+                    .and_then(|(tab, c)| {
+                        c.store()
+                            .snapshot()
+                            .tab(tab.as_str())
+                            .map(|t| t.live.can_go_back)
+                    })
+                    .unwrap_or(false);
+                crate::webkit::context_menu::mac::present(
+                    web,
+                    menu,
+                    element,
+                    handler,
+                    emit,
+                    tab_can_go_back,
+                );
             }
 
             #[unsafe(method(_webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:completionHandler:))]
@@ -1518,7 +1542,7 @@ mod mac {
         Some((id, web))
     }
 
-    fn current_url(web: &WKWebView) -> String {
+    pub fn current_url(web: &WKWebView) -> String {
         unsafe {
             web.URL()
                 .or_else(|| web.backForwardList().currentItem().map(|item| item.URL()))
@@ -2475,8 +2499,9 @@ pub use mac::{
 };
 #[cfg(target_os = "macos")]
 pub use mac::{
-    any_web, closed_before_adoption, generation, held_in_store, hold_worker_window, holds,
-    live_tab_for, owner_of, popup_decisions_waiting, profile_of, set_host_zoom, store_for, web_of,
+    any_web, closed_before_adoption, current_url, generation, held_in_store, hold_worker_window,
+    holds, live_tab_for, owner_of, popup_decisions_waiting, profile_of, set_host_zoom, store_for,
+    web_of,
 };
 #[cfg(target_os = "macos")]
 pub use mac::{clear_browsing_data, hold_retiring, release_retiring, retiring_view};
