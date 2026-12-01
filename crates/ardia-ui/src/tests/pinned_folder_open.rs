@@ -6,7 +6,8 @@ use gpui::{
     Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px,
 };
 
-use super::support::{Browser, CLICK_REACH};
+use super::support::{Browser, CLICK_REACH, creep, release};
+use crate::sidebar::drag::{DropSpot, with_drag};
 
 const PANE_GOES_QUIET: Duration = Duration::from_millis(1100);
 const WOBBLE: f32 = 5.0;
@@ -459,4 +460,88 @@ fn the_panel_sits_under_its_tile_with_the_address_bar_in_the_sidebar_and_glass_o
     );
     assert_eq!(shown.left(), tile.left());
     assert!(shown.bottom() <= sidebar.bottom());
+}
+
+#[gpui::test]
+fn a_folder_dropped_above_a_collapsed_group_lands_just_before_it_outside_it(
+    cx: &mut TestAppContext,
+) {
+    let (browser, members, outside) =
+        resting_folder(cx, &["https://a.example/", "https://b.example/"]);
+    let grouped = [
+        browser.new_tab(cx, "https://g1.example/"),
+        browser.new_tab(cx, "https://g2.example/"),
+    ];
+    browser.new_tab(cx, "https://after.example/");
+    browser.act(
+        cx,
+        Action::CreateGroup {
+            tabs: grouped.to_vec(),
+            name: "G".into(),
+        },
+    );
+    let group = browser
+        .state()
+        .group_of(grouped[0].as_str())
+        .map(|g| g.id.clone())
+        .expect("a group");
+    browser.act(
+        cx,
+        Action::UpdateGroup {
+            group: group.clone(),
+            patch: ardia_state::actions::GroupPatch {
+                collapsed: Some(true),
+                ..Default::default()
+            },
+        },
+    );
+    browser.act(cx, Action::ActivateTab { tab: outside });
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    let key = crate::sidebar::drag_motion::group_row_key(&group);
+    let from = tile_at(&browser, cx, "folder-tile");
+    rest_on(&browser, cx, from);
+    let header = browser
+        .bounds(cx, "group-header")
+        .expect("the folded group");
+    let mut above = point(from.x, header.top() + px(2.));
+    {
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        creep(&mut visual, from, above);
+    }
+    let aimed = |browser: &Browser| with_drag(browser.window.as_str(), |s| s.spot.clone());
+    for _ in 0..4 {
+        if aimed(&browser) == Some(DropSpot::BeforeRow(key.clone())) {
+            break;
+        }
+        let header = browser
+            .bounds(cx, "group-header")
+            .expect("the folded group");
+        above = point(from.x, header.top() + px(2.));
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_mouse_move(above, MouseButton::Left, Modifiers::none());
+        visual.run_until_parked();
+    }
+    let aimed = aimed(&browser);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    release(&mut visual, above);
+    let state = browser.state();
+    let order = state
+        .window(browser.window.as_str())
+        .map(|w| w.tab_ids.clone())
+        .unwrap_or_default();
+    let at = |tab: &TabId| order.iter().position(|t| t == tab);
+    assert_eq!(
+        at(&members[1]).map(|b| b + 1),
+        at(&grouped[0]),
+        "the folder lands right above the group, not at the end: {order:?}, spot {aimed:?}"
+    );
+    assert_eq!(at(&members[0]).map(|a| a + 1), at(&members[1]));
+    assert_eq!(
+        state.groups.get(&group).map(|g| g.tab_ids.clone()),
+        Some(grouped.to_vec()),
+        "the folder stays out of the group"
+    );
+    assert!(members.iter().all(|m| folder_of(&browser, m).is_none()));
 }

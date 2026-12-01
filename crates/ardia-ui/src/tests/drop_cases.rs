@@ -750,3 +750,100 @@ fn a_row_dropped_after_a_pinned_row_above_a_pinned_group_becomes_a_pinned_row() 
     assert_eq!(order_of(&proj), "t1 t3 t2 t0 t4 t5 t6 t7");
     assert_eq!(proj["groups"]["g0"]["tabs"], json!(["t2"]));
 }
+
+#[test]
+fn folders_groups_and_splits_dropped_beside_a_collapsed_group_land_next_to_it_outside_it() {
+    let ops = r#"[
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n1.test/"},
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n2.test/"},
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n3.test/"},
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n4.test/"},
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n5.test/"},
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n6.test/"},
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n7.test/"},
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n8.test/"},
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n9.test/"},
+        {"op":"pin","t":"t1","as":"tile"},
+        {"op":"pin","t":"t2","as":"tile"},
+        {"op":"group","ts":["t3","t4"],"pinned":true},
+        {"op":"collapse","g":"g0","on":true},
+        {"op":"group","ts":["t5","t6"],"pinned":false},
+        {"op":"collapse","g":"g1","on":true},
+        {"op":"split","ts":["t7","t8"]},
+        {"op":"group","ts":["t9"],"pinned":false}
+    ]"#;
+    let cases = [
+        ("folder", "after", "g1", "t5 t6 t1 t2 t7"),
+        ("folder", "before", "g0", "t1 t2 t3 t4"),
+        ("g2", "before", "g1", "t9 t5 t6"),
+        ("s0", "before", "g1", "t7 t8 t5 t6"),
+    ];
+    for (dragged, side, beside, run) in cases {
+        let case = format!("{dragged} {side} {beside}");
+        let mut replay = scene_replay(ops);
+        let window = window_of(&replay);
+        let id = |label: &str| TabId::from(replay.id_of('t', label).expect("tab").as_str());
+        let (head, member) = (id("t1"), id("t2"));
+        let folder = [head.clone(), member.clone()];
+        replay
+            .store()
+            .dispatch_at(
+                Action::AddToTileFolder {
+                    tabs: vec![member.clone()],
+                    onto: head.clone(),
+                    before: None,
+                },
+                replay.now() + 1,
+            )
+            .expect("a tile folder");
+        replay.settle();
+        let group = GroupId::new(replay.id_of('g', beside).expect("group"));
+        let key = crate::sidebar::drag_motion::group_row_key(&group);
+        let spot = match side {
+            "after" => DropSpot::AfterRow(key),
+            _ => DropSpot::BeforeRow(key),
+        };
+        let state = replay.store().snapshot();
+        let ctx = context(&state, &window, TabHold::Split);
+        let target = Target {
+            abstract_: Value::Null,
+            spot: Some(spot),
+            hold: TabHold::Split,
+        };
+        let source = match dragged {
+            "folder" => Source::Tile(head.clone()),
+            "s0" => Source::Split(split_row_key(&replay.id_of('s', "s0").expect("split"))),
+            group => Source::Group(GroupId::new(replay.id_of('g', group).expect("group"))),
+        };
+        let (tab, mut drag) = drag_state(&ctx, &state, &source, &target);
+        if dragged == "folder" {
+            drag.folder = Some((
+                head.as_str().to_owned(),
+                Rc::new(vec![head.clone(), member]),
+            ));
+        }
+        let messages = ctx.messages(&tab, &drag);
+        let refused = apply(&mut replay, &window, messages);
+        assert!(refused.is_empty(), "{case}: {refused:?}");
+        let proj = replay.project();
+        let order = format!(" {} ", order_of(&proj));
+        assert!(order.contains(&format!(" {run} ")), "{case}: {order}");
+        assert_eq!(proj["groups"]["g0"]["tabs"], json!(["t3", "t4"]), "{case}");
+        assert_eq!(proj["groups"]["g1"]["tabs"], json!(["t5", "t6"]), "{case}");
+        let after = replay.store().snapshot();
+        let folder_tabs = if dragged == "folder" {
+            &folder[..]
+        } else {
+            &[]
+        };
+        for tab in folder_tabs {
+            let pinned = after.tab(tab.as_str()).and_then(|t| t.pin.clone());
+            assert_eq!(
+                pinned.is_some(),
+                beside == "g0",
+                "{case}: {tab:?} {pinned:?}"
+            );
+            assert!(after.group_of(tab.as_str()).is_none(), "{case}");
+        }
+    }
+}
