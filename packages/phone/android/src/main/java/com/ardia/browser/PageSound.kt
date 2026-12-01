@@ -45,9 +45,9 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
     }
 
     fun reset() {
-        pausedFrames.clear()
-        if (soundingFrames.isEmpty()) return
+        if (soundingFrames.isEmpty() && pausedFrames.isEmpty()) return
         soundingFrames.clear()
+        pausedFrames.clear()
         changed()
     }
 
@@ -79,6 +79,7 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
   const state = () => sounding.size > 0 ? "$SOUNDING" : resumable.size > 0 ? "$RESUMABLE" : "$QUIET";
   const say = (always) => {
     for (const media of Array.from(sounding)) if (!audible(media)) sounding.delete(media);
+    for (const media of Array.from(resumable)) if (media.ended || media.error) resumable.delete(media);
     const now = state();
     const playing = now === "$SOUNDING";
     if (playing && !recheck) recheck = setInterval(() => say(true), $RECHECK_MILLIS);

@@ -98,6 +98,19 @@ class PageSoundTest {
     }
 
     @Test
+    fun closingAPausedPageTakesBackItsPlay() {
+        sound.heard("sound:1", "top")
+        sound.pause()
+        sound.heard("sound:resumable", "top")
+        val before = changes
+        sound.reset()
+        assertFalse(sound.canResume)
+        assertEquals(before + 1, changes)
+        sound.reset()
+        assertEquals(before + 1, changes)
+    }
+
+    @Test
     fun framesBeyondTheCapAreNotKept() {
         for (index in 0 until PageSound.MOST_FRAMES + 10) sound.heard("sound:1", "frame$index")
         for (index in 0 until PageSound.MOST_FRAMES) sound.heard("sound:0", "frame$index")

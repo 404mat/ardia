@@ -111,6 +111,13 @@ finished.ended = true;
 tell("sound:pause");
 seen.finishedPauses = finished.pauses;
 seen.finishedSaid = posted[posted.length - 1];
+const failing = new HTMLMediaElement(true);
+context.HTMLMediaElement.prototype.play.call(failing);
+tell("sound:pause");
+seen.failingPausedSaid = posted[posted.length - 1];
+failing.error = { code: 3 };
+failing.fire("error");
+seen.failedWhilePausedSaid = posted[posted.length - 1];
 const finishedPlays = finished.plays;
 tell("sound:play");
 seen.finishedRestarted = finished.plays > finishedPlays;
@@ -169,6 +176,12 @@ console.log(JSON.stringify(seen));
     @Test
     fun aPlayerThatFailedIsNotSound() {
         assertEquals("sound:0", seen.getString("brokenSaid"))
+    }
+
+    @Test
+    fun aPausedPlayerThatFailsIsNoLongerResumable() {
+        assertEquals("sound:resumable", seen.getString("failingPausedSaid"))
+        assertEquals("sound:0", seen.getString("failedWhilePausedSaid"))
     }
 
     @Test
