@@ -4,6 +4,7 @@ import { createContext, memo, useContext, useEffect, useMemo, useState } from "r
 import { Image, StyleSheet, Text, View } from "react-native";
 import { FAVICON_USER_AGENT, faviconCandidates, firstUsable, monogram, type FaviconBacking, type FaviconLookResult } from "../../lib/favicon";
 import { linearGradientCss } from "../../lib/gradient";
+import { countUsage } from "../../state/telemetry/telemetry";
 import { Symbol } from "./Symbol";
 import { useTheme } from "./theme";
 import { faviconInk, faviconLayout, smoothCorners } from "./tokens";
@@ -87,6 +88,10 @@ function SiteIcon({ chosen, loads, pageUrl, size, corner, onFailed }: SiteIconPr
   const [fetchedAfterMiss, setFetchedAfterMiss] = useState(false);
   const cacheOnly = mountedInStandby && !missedCache;
   const coveredByMonogram = missedCache && !fetchedAfterMiss;
+  const missCache = () => {
+    countUsage("standby_icons_uncached");
+    setMissedCache(true);
+  };
   const plate = chosen.backing ? (chosen.backing === "light" ? faviconInk.lightPlate : faviconInk.darkPlate) : null;
   const inset = plate ? size * faviconLayout.plateInset : 0;
   return (
@@ -97,8 +102,9 @@ function SiteIcon({ chosen, loads, pageUrl, size, corner, onFailed }: SiteIconPr
     >
       {missedCache && !loads ? null : (
         <Image
+          key={cacheOnly ? "cached" : "fetched"}
           source={{ uri: chosen.url, headers: { "User-Agent": FAVICON_USER_AGENT, Accept: "image/*" }, cache: cacheOnly ? "only-if-cached" : undefined }}
-          onError={() => (cacheOnly ? setMissedCache(true) : onFailed())}
+          onError={cacheOnly ? missCache : onFailed}
           onLoad={coveredByMonogram ? () => setFetchedAfterMiss(true) : undefined}
           fadeDuration={mountedInStandby ? 0 : undefined}
           style={styles.fill}
