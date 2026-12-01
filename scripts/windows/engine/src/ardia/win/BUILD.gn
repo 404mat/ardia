@@ -38,6 +38,8 @@ source_set("win") {
     "//ardia/linux/ac_linux_extensions.h",
     "//ardia/linux/ac_linux_find.cc",
     "//ardia/linux/ac_linux_find.h",
+    "//ardia/linux/ac_linux_import_formats.cc",
+    "//ardia/linux/ac_linux_import_formats.h",
     "//ardia/linux/ac_linux_page_evaluation.cc",
     "//ardia/linux/ac_linux_page_evaluation.h",
     "//ardia/linux/ac_linux_page_operations.h",

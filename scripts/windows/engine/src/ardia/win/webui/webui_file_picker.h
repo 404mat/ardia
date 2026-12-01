@@ -25,6 +25,7 @@ class FilePicker : public ui::SelectFileDialog::Listener {
 
   void PickFolder(views::Widget* owner, const base::ListValue* values, Done done);
   void PickFiles(views::Widget* owner, const base::ListValue* values, Done done);
+  void ReadBookmarksHTMLFile(views::Widget* owner, const base::ListValue* values, Done done);
 
  private:
   void FileSelected(const ui::SelectedFileInfo& file, int index) override;
@@ -32,12 +33,14 @@ class FilePicker : public ui::SelectFileDialog::Listener {
       const std::vector<ui::SelectedFileInfo>& files) override;
   void FileSelectionCanceled() override;
 
+  enum class Selection { kFolder, kFiles, kBookmarksHTML };
+
   bool Admit(Done& done);
   void Finish(base::Value value);
 
   scoped_refptr<ui::SelectFileDialog> dialog_;
   Done done_;
-  bool folder_ = false;
+  Selection selection_ = Selection::kFiles;
 };
 
 }

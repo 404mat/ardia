@@ -4,7 +4,8 @@ param(
   [string]$Label = 'tour-webui',
   [string]$AppUserModelId = 'Ardia.Browser',
   [int]$LaunchSeconds = 90,
-  [switch]$RequireFlagless
+  [switch]$RequireFlagless,
+  [switch]$RequireBookmarkImport
 )
 if ($App) { $env:PILOT_APP = (Resolve-Path -LiteralPath $App).Path.TrimEnd('\') }
 if ($Out) {
@@ -33,6 +34,7 @@ public static class TourWindow {
   [DllImport("ole32.dll")] static extern int PropVariantClear(ref PROPVARIANT value);
   [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
   [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] static extern IntPtr GetClassLongPtr(IntPtr hwnd, int index);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
   public static string AppUserModelId(IntPtr hwnd) {
     Guid iid = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
@@ -65,6 +67,49 @@ function Check([string]$name, [bool]$ok, [string]$detail) {
 }
 function ShellEval([string]$js) { Cdp-Eval $js 'chrome://ardia/' }
 function PageEval([string]$js, [string]$url) { Cdp-Eval $js $url }
+function Bookmark-Dialog([IntPtr]$owner) {
+  $dialog = [Pilot]::GetForegroundWindow()
+  if ($dialog -eq [IntPtr]::Zero -or [TourWindow]::GetWindow($dialog, 4) -ne $owner) { return $null }
+  $title = New-Object System.Text.StringBuilder 256
+  $class = New-Object System.Text.StringBuilder 256
+  [Pilot]::GetWindowText($dialog, $title, $title.Capacity) | Out-Null
+  [Pilot]::GetClassName($dialog, $class, $class.Capacity) | Out-Null
+  if ($title.ToString() -eq 'Choose a Bookmarks HTML File' -and $class.ToString() -eq '#32770') { return $dialog }
+  $null
+}
+function Tour-BookmarkImport([IntPtr]$owner, [string]$file) {
+  $capability = ShellEval '__ardiaHost.bootstrap.capabilities.includes("ArdiaImport.readBookmarksHTMLFile")'
+  if (-not $capability) {
+    if ($RequireBookmarkImport) {
+      Check 'import-bookmarks-html-capability' $false 'The engine must advertise the native bookmark import request'
+    } else {
+      $skipped['import-bookmarks-html'] = 'The pinned engine predates native Windows bookmark import'
+    }
+    return
+  }
+  $invalid = ShellEval '__ardiaHost.invoke("ArdiaImport.readBookmarksHTMLFile", {args: ["C:\\Windows\\win.ini"]}).then(() => "accepted", e => e.code)'
+  Check 'import-bookmarks-html-refuses-path' ($invalid -eq 'ERR_PICKER_REQUEST') "Caller-supplied path rejected: $invalid"
+  Set-Content -LiteralPath $file -Encoding utf8 -Value '<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><DT><A HREF="https://bookmarks.example/">Fixture &amp; link</A></DL>'
+  $open = 'window.tourBookmarkImport = "pending"; __ardiaHost.invoke("ArdiaImport.readBookmarksHTMLFile", {args: []}).then(result => window.tourBookmarkImport = JSON.stringify(result), error => window.tourBookmarkImport = error.code || error.message); true'
+  [Pilot]::SetForegroundWindow($owner) | Out-Null
+  ShellEval $open | Out-Null
+  $dialog = Wait-Until { Bookmark-Dialog $owner } 10 'the owned bookmark HTML dialog' -NoThrow
+  Check 'import-bookmarks-html-dialog' ([bool]$dialog) "File dialog HWND: $dialog"
+  if (-not $dialog) { return }
+  Shot "$Proof\$Label-bookmarks-html.png"
+  [Pilot]::Type($file)
+  [Pilot]::Chord(0x0D)
+  $read = Wait-Until { $value = ShellEval 'window.tourBookmarkImport'; if ($value -ne 'pending') { $value } } 10 'a Windows bookmark import reply' -NoThrow
+  $parsed = if ($read -and $read.StartsWith('{')) { $read | ConvertFrom-Json } else { $null }
+  $bookmark = if ($parsed -and $parsed.children) { $parsed.children[0] } else { $null }
+  Check 'import-bookmarks-html-selection' ($bookmark.url -eq 'https://bookmarks.example/' -and $bookmark.title -eq 'Fixture & link') "Selected HTML file parsed: $read"
+  if (Bookmark-Dialog $owner) { [Pilot]::Chord(0x1B); return }
+  ShellEval $open | Out-Null
+  $reopened = Wait-Until { Bookmark-Dialog $owner } 10 'the bookmark HTML dialog to reopen' -NoThrow
+  if ($reopened) { [Pilot]::Chord(0x1B) }
+  $cancelled = if ($reopened) { Wait-Until { (ShellEval 'window.tourBookmarkImport') -eq 'null' } 10 'the cancelled import to return null' -NoThrow } else { $false }
+  Check 'import-bookmarks-html-cancellation' ([bool]$cancelled) 'Escape closes the native dialog and returns null'
+}
 function Scale($h) { [Pilot]::GetDpiForWindow($h) / 96.0 }
 function CssToScreen($h, $x, $y) {
   $o = New-Object Pilot+POINT; [Pilot]::ClientToScreen($h, [ref]$o) | Out-Null; $s = Scale $h
@@ -157,6 +202,7 @@ try {
   Wait-Until { (ShellRect 'document.querySelector(''input'')') -and (ShellRect $maxSelector) } 30 'the address field and window controls' -NoThrow | Out-Null
   Check 'clean-launch' ($h -ne [IntPtr]::Zero) ("window in {0:n1} s, dpi {1}, frame {2}" -f ((Get-Date) - $started).TotalSeconds, [Pilot]::GetDpiForWindow($h), (Rect-Text ([Pilot]::Frame($h))))
   Shot "$Proof\$Label-01-launch.png"
+  Tour-BookmarkImport $h (Join-Path $pages 'Tour bookmarks é.html')
   $appId = [TourWindow]::AppUserModelId($h)
   Check 'window-icon' ([TourWindow]::HasIcon($h)) 'the shell window has a big icon for the taskbar and Alt+Tab'
   Check 'window-app-id' ($appId -eq $AppUserModelId) "the window's AppUserModelID is '$appId', want $AppUserModelId so it groups with the Start Menu shortcut"

@@ -73,8 +73,9 @@ std::string DecodeEntities(std::string_view text) {
   size_t i = 0;
   while (i < text.size()) {
     if (text[i] == '&') {
-      const size_t semi = text.find(';', i + 1);
-      if (semi != std::string_view::npos && semi - i <= 12) {
+      const size_t entity_end = text.substr(i + 1, 12).find(';');
+      if (entity_end != std::string_view::npos) {
+        const size_t semi = i + 1 + entity_end;
         const std::string_view name = text.substr(i + 1, semi - i - 1);
         std::string replacement;
         uint32_t code = 0;

@@ -63,6 +63,13 @@ class FormatTests(ImportFixture):
         self.assertEqual(other['role'], 'other')
         self.assertEqual(other['children'], [{'type': 'url', 'title': 'https://four.example/', 'url': 'https://four.example/'}])
 
+    def test_bookmark_title_with_unterminated_entities(self):
+        html = self.root / 'bookmarks.html'
+        title = '&' * (1024 * 1024)
+        html.write_text(f'<DL><DT><A HREF="https://one.example/">{title}</A></DL>')
+        parsed = self.json('html', html)
+        self.assertEqual(parsed['root']['children'][0]['title'], title)
+
     def test_password_csv_variants_counts_and_deduplication(self):
         chrome = self.root / 'chrome.csv'
         chrome.write_bytes('﻿name,url,username,password,note\r\n'

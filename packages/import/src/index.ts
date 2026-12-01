@@ -315,4 +315,10 @@ export const importPasswordsCSV = (path: string) => call<Credential[]>(Native.im
 
 export const chooseImportFile = (kind: "safariExport" | "bookmarksHTML" | "passwordsCSV") => Native.chooseImportFile(kind);
 
+export async function readBookmarksHTMLFile(signal?: AbortSignal): Promise<BookmarkNode | null> {
+  if (signal?.aborted) return null;
+  const path = await chooseImportFile("bookmarksHTML");
+  return path && !signal?.aborted ? importBookmarksHTML(path) : null;
+}
+
 export const readDiaTabs = () => call<DiaTabsResult>(Native.readDiaTabs());

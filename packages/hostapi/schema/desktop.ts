@@ -6,6 +6,7 @@ export const desktopHost = defineDesktopHost({
     "ArdiaAutofill.cardNumber": 180000,
     "ArdiaCalendar.objects": 120000,
     "ArdiaCalendar.sources": 60000,
+    "ArdiaImport.readBookmarksHTMLFile": 900000,
     "ArdiaLive.connect": 180000,
     "ArdiaLive.disconnect": 180000,
     "ArdiaLive.request": 180000,

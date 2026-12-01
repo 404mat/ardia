@@ -66,6 +66,7 @@ constexpr std::string_view kWindowCapabilities[] = {
     "ArdiaShell.toggleFullScreen",
     "ArdiaShell.pickFolder",
     "ArdiaShell.pickFiles",
+    "ArdiaImport.readBookmarksHTMLFile",
     "ArdiaShell.copyText",
     "ArdiaShell.readText",
     "ArdiaShell.quit",
@@ -86,6 +87,7 @@ constexpr std::string_view kBrowserWindowCapabilities[] = {
     "ArdiaShell.toggleFullScreen",
     "ArdiaShell.pickFolder",
     "ArdiaShell.pickFiles",
+    "ArdiaImport.readBookmarksHTMLFile",
     "ArdiaShell.copyText",
     "ArdiaShell.readText",
     "ArdiaShell.quit",
@@ -477,14 +479,18 @@ void ShellHostView::Invoke(const std::string& method,
   if (method == "ArdiaShell.readText") {
     return ReadText(std::move(done));
   }
-  if (method == "ArdiaShell.pickFolder" || method == "ArdiaShell.pickFiles") {
+  if (method == "ArdiaShell.pickFolder" || method == "ArdiaShell.pickFiles" ||
+      method == "ArdiaImport.readBookmarksHTMLFile") {
     if (!file_picker_) {
       file_picker_ = std::make_unique<FilePicker>();
     }
     if (method == "ArdiaShell.pickFolder") {
       return file_picker_->PickFolder(widget(), values, std::move(done));
     }
-    return file_picker_->PickFiles(widget(), values, std::move(done));
+    if (method == "ArdiaShell.pickFiles") {
+      return file_picker_->PickFiles(widget(), values, std::move(done));
+    }
+    return file_picker_->ReadBookmarksHTMLFile(widget(), values, std::move(done));
   }
   if (method == "ArdiaShell.listenForOpenURLs") {
     if (values && !values->empty()) {

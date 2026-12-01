@@ -17,6 +17,7 @@
     ["ArdiaCalendar.requestAccess", 120000],
     ["ArdiaCalendar.sources", 60000],
     ["ArdiaCli.install", 330000],
+    ["ArdiaImport.readBookmarksHTMLFile", 900000],
     ["ArdiaLive.connect", 180000],
     ["ArdiaLive.disconnect", 180000],
     ["ArdiaLive.request", 180000],

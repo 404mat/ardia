@@ -144,6 +144,12 @@ test("taking a trusted site out waits for every loaded profile to follow, past t
   assert.deepEqual([...f.delays.values()], [90000, 30000]);
 });
 
+test("Windows bookmark selection keeps its native request alive while the dialog is open", () => {
+  const f = fixture();
+  void f.host.invoke("ArdiaImport.readBookmarksHTMLFile", { args: [] });
+  assert.deepEqual([...f.delays.values()], [900000]);
+});
+
 test("the bang list fetch outlives its native 60 s timeout", () => {
   const f = fixture();
   void f.host.invoke("ArdiaShell.fetchBangList", { args: [null] });

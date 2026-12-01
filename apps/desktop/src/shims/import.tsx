@@ -25,4 +25,5 @@ export const importSafariDirect: typeof real.importSafariDirect = linux ? linux.
 export const importBookmarksHTML: typeof real.importBookmarksHTML = linux ? linux.importBookmarksHTML : real.importBookmarksHTML;
 export const importPasswordsCSV: typeof real.importPasswordsCSV = linux ? linux.importPasswordsCSV : real.importPasswordsCSV;
 export const chooseImportFile: typeof real.chooseImportFile = linux ? linux.chooseImportFile : real.chooseImportFile;
+export const readBookmarksHTMLFile: typeof real.readBookmarksHTMLFile = linux ? linux.readBookmarksHTMLFile : real.readBookmarksHTMLFile;
 export const readDiaTabs: typeof real.readDiaTabs = linux ? linux.readDiaTabs : real.readDiaTabs;

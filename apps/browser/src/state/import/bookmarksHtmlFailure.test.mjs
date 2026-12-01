@@ -46,3 +46,12 @@ test("a bookmarks file whose profile's bookmarks never load from Chrome shows bo
     useProfileLoading.setState({ deferred: false, opened: {}, unloaded: {} });
   }
 });
+
+test("bookmark import reports a rejected file picker in the chooser", async (t) => {
+  t.mock.method(globalThis.acTestNativeModules.ArdiaImport, "chooseImportFile", async () => {
+    throw Object.assign(new Error("File choosers are disabled by policy"), { code: "ERR_FILE_CHOOSER_DISABLED" });
+  });
+  patchImport({ step: { name: "choose", error: null } });
+  await importBookmarksHtml();
+  assert.deepEqual(importNow().step, { name: "choose", error: "Couldn't open the file picker. Please try again." });
+});

@@ -1,6 +1,6 @@
 import type * as ImportApi from "../../../packages/import/src/index.ts";
 import type { ArdiaHost } from "./host";
-import { invokeHost, reportHostError } from "./host.ts";
+import { hostSupports, invokeHost, reportHostError } from "./host.ts";
 import { issueImportHandles } from "./importHandles.ts";
 import { UNLOCK_WORDS } from "@platform/importWording";
 
@@ -77,6 +77,7 @@ type HostImport = Pick<
   | "openFullDiskAccessSettings"
   | "importSafariDirect"
   | "importBookmarksHTML"
+  | "readBookmarksHTMLFile"
   | "importPasswordsCSV"
   | "chooseImportFile"
   | "readDiaTabs"
@@ -264,7 +265,7 @@ export function createHostImport(host: ArdiaHost, ImportError: ImportErrorClass,
     });
   };
 
-  return {
+  const api: HostImport = {
     async listBrowsers() {
       const list = await invoke<unknown>("listBrowsers", []);
       if (!Array.isArray(list)) throw failure("unreadable", "The browser list is not a list");
@@ -323,6 +324,16 @@ export function createHostImport(host: ArdiaHost, ImportError: ImportErrorClass,
       if (!reply?.root || reply.root.type !== "folder") throw failure("unreadable", "The bookmarks file couldn't be read");
       return reply.root;
     },
+    async readBookmarksHTMLFile(signal) {
+      if (signal?.aborted) return null;
+      if (hostSupports("ArdiaImport.readBookmarksHTMLFile", host)) {
+        const root = await invoke<ImportApi.BookmarkNode | null>("readBookmarksHTMLFile", []);
+        if (root === null || root?.type === "folder") return root;
+        throw failure("unreadable", "The bookmarks file couldn't be read");
+      }
+      const path = await api.chooseImportFile("bookmarksHTML");
+      return path && !signal?.aborted ? api.importBookmarksHTML(path) : null;
+    },
     async importPasswordsCSV(path) {
       const reply = await invoke<{ passwords?: unknown; entries?: unknown }>("importPasswordsCSV", [path]);
       const pending = pendingPasswords(reply);
@@ -361,6 +372,7 @@ export function createHostImport(host: ArdiaHost, ImportError: ImportErrorClass,
       void invoke("discardPasswords", [token]).catch(reportHostError);
     },
   };
+  return api;
 }
 
 const WEB_PAGE = /^https?:\/\//;

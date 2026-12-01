@@ -28,7 +28,7 @@ function fixture({ capabilities = [], replies = {} } = {}) {
       calls.push({ method, args });
       const reply = replies[method];
       if (reply instanceof Error) throw reply;
-      return typeof reply === "function" ? reply(args) : reply ?? true;
+      return typeof reply === "function" ? reply(args) : Object.hasOwn(replies, method) ? reply : true;
     },
     onEvent: (listener) => {
       listeners.add(listener);
@@ -371,6 +371,39 @@ test("bookmark HTML returns the parsed tree and passes native error codes throug
   await assert.rejects(notChosen.api.importBookmarksHTML("/etc/passwd"), { code: "ERR_FILE_NOT_CHOSEN" });
   const empty = fixture({ replies: { "ArdiaImport.importBookmarksHTML": native("empty", "The file has no bookmarks") } });
   await assert.rejects(empty.api.importBookmarksHTML("/home/me/empty.html"), { code: "empty" });
+});
+
+test("Windows owns bookmark selection and parsing in a single pathless request", async () => {
+  const method = "ArdiaImport.readBookmarksHTMLFile";
+  const root = { type: "folder", title: "Bookmarks", children: [{ type: "url", title: "A", url: "https://a.example/" }] };
+  const { api: { readBookmarksHTMLFile }, calls } = fixture({ capabilities: [method], replies: { [method]: root } });
+  assert.deepEqual(await readBookmarksHTMLFile(), root);
+  assert.deepEqual(calls, [{ method, args: [] }]);
+
+  const cancelled = fixture({ capabilities: [method], replies: { [method]: null } });
+  assert.equal(await cancelled.api.readBookmarksHTMLFile(), null);
+  const disabled = fixture({ capabilities: [method], replies: { [method]: native("ERR_FILE_CHOOSER_DISABLED") } });
+  await assert.rejects(disabled.api.readBookmarksHTMLFile(), { code: "ERR_FILE_CHOOSER_DISABLED" });
+});
+
+test("Linux still reads the path chosen by the dialog, unless the import was closed", async () => {
+  const path = "/home/me/bookmarks.html";
+  const method = "ArdiaImport.importBookmarksHTML";
+  const root = { type: "folder", title: "Bookmarks", children: [] };
+  const { api: { readBookmarksHTMLFile }, calls, emit } = fixture({ replies: { [method]: { root } } });
+  const reading = readBookmarksHTMLFile();
+  await settle();
+  emit({ jobId: calls[0].args[0], type: "chosen", path });
+  assert.deepEqual(await reading, root);
+  assert.deepEqual(calls[1], { method, args: [path] });
+
+  const controller = new AbortController();
+  const abandoned = readBookmarksHTMLFile(controller.signal);
+  await settle();
+  controller.abort();
+  emit({ jobId: calls[2].args[0], type: "chosen", path });
+  assert.equal(await abandoned, null);
+  assert.equal(calls.length, 3);
 });
 
 test("CSV passwords stay native: the pane gets one-time handles and the first save writes into its profile", async () => {

@@ -3,7 +3,7 @@ import { applySafari, emptyCounts, importBookmarks, untitledLinks, type ImportKi
 import { finishImport, importNow, importSignal, NO_EXTENSIONS, patchImport, startProgress, updateStatus } from "./flow";
 import { importModule } from "./importApi";
 import { consentToken } from "../telemetry/client";
-import { noteUntitledBookmarks } from "../telemetry/importRuns";
+import { noteImportRun, noteUntitledBookmarks } from "../telemetry/importRuns";
 
 export const chooseSafariExport = () => importModule().chooseImportFile("safariExport");
 export const openFullDiskAccessSettings = () => void importModule().openFullDiskAccessSettings();
@@ -57,17 +57,23 @@ export async function importBookmarksHtml() {
   const api = importModule();
   const signal = importSignal();
   const consent = consentToken();
-  const path = await api.chooseImportFile("bookmarksHTML");
-  if (!path || signal.aborted) return;
   try {
-    const root = await api.importBookmarksHTML(path);
+    const root = await api.readBookmarksHTMLFile(signal);
+    if (!root || signal.aborted) return;
     const failed: ImportKind[] = [];
     const bookmarks = await importBookmarks(importNow().target, root, "HTML File", consent, (kind) => failed.push(kind));
     if (signal.aborted) return;
     noteUntitledBookmarks(untitledLinks(root), consent);
+    noteImportRun({ done: failed.length ? 0 : 1, failed: failed.length, secretsLeft: 0, withheld: 0 }, consent);
     const failures = failed.map((kind) => ({ kind, profiles: [] }));
     patchImport({ source: null, step: { name: "done", counts: { ...emptyCounts(), bookmarks }, failures, notes: [], extensions: NO_EXTENSIONS } });
-  } catch {
-    if (!signal.aborted) patchImport({ step: { name: "choose", error: "The selected file is invalid. Please try again." } });
+  } catch (error) {
+    if (signal.aborted) return;
+    const { code } = ardiaError(error);
+    const pickerFailed = code.startsWith("ERR_PICKER_") || code === "ERR_FILE_CHOOSER_DISABLED" || code === "ERR_UNKNOWN_CALL";
+    noteImportRun({ done: 0, failed: 1, secretsLeft: 0, withheld: 0 }, consent);
+    patchImport({ step: { name: "choose", error: pickerFailed
+      ? "Couldn't open the file picker. Please try again."
+      : "The selected file is invalid. Please try again." } });
   }
 }

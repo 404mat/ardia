@@ -12,6 +12,8 @@ ac_linux_extensions.cc
 ac_linux_extensions.h
 ac_linux_find.cc
 ac_linux_find.h
+ac_linux_import_formats.cc
+ac_linux_import_formats.h
 ac_linux_page_evaluation.cc
 ac_linux_page_evaluation.h
 ac_linux_page_operations.h
