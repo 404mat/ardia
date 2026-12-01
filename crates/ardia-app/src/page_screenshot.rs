@@ -18,7 +18,7 @@ pub fn captures_page(url: &str) -> bool {
 }
 
 pub fn counted_field(copy: &ScreenshotCopy) -> Option<&'static str> {
-    if copy.found_no_page() {
+    if copy.left_unreported() {
         None
     } else if copy.ok {
         Some(COPIES)
@@ -72,7 +72,7 @@ impl AppCoordinator {
     fn screenshot_reply(&self, tab: &TabId) -> Reply<ScreenshotCopy> {
         #[cfg(target_os = "macos")]
         if let Some(view) = crate::webkit::page::view(tab) {
-            return ardia_engine::macos::copy_view_screenshot(view);
+            return unsafe { ardia_engine::macos::copy_view_screenshot(view) };
         }
         match (self.engine_tab(tab), self.engine()) {
             (Some(engine_tab), Some(engine)) => engine.copy_screenshot(engine_tab),

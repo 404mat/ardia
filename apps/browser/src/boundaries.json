@@ -1808,7 +1808,7 @@
   {
    "id": "page-pixels:copyScreenshot",
    "source": "page",
-   "guard": "Copy Screenshot copies only pixels: the page's own compositor frame from ArdiaCoreTab copyPicture (a WebKit tab: WKWebView takeSnapshotWithConfiguration) of the active tab's view, refused for a Chromium tab when its view has no window, is hidden or still awaits its first document, and for a WebKit tab when the view has no window, is hidden or can't take a snapshot; the app asks only for a tab whose address isn't empty or one of Ardia's own pages. Nothing the page returns, no markup and no script result reaches the pasteboard. The image is redrawn into sRGB by NSBitmapImageRep and written as PNG and TIFF only, and a write the pasteboard refuses is reported as a failure",
+   "guard": "Copy Screenshot copies only pixels: the page's own compositor frame from ArdiaCoreTab copyPicture (a WebKit tab: WKWebView takeSnapshotWithConfiguration) of the active tab's view, refused for a Chromium tab when its view has no window, is hidden or still awaits its first document, and for a WebKit tab when the view has no window, is hidden or can't take a snapshot; the app asks only for a tab whose address isn't empty or one of Ardia's own pages. Nothing the page returns, no markup and no script result reaches the pasteboard. The image is redrawn into sRGB by NSBitmapImageRep and written as PNG and TIFF only, in one pasteboard item; a capture that a newer capture or another copy overtook while it ran writes nothing, and a write the pasteboard refuses is reported as a failure",
    "checks": [
     "crates/ardia-engine/src/macos/bridge.mm#static void ACCopyTabScreenshot(",
     "crates/ardia-engine/src/macos/bridge.mm#ardia_bridge_copy_view_screenshot(void *view",

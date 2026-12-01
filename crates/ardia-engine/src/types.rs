@@ -903,6 +903,7 @@ pub struct ScreenshotCopy {
 
 impl ScreenshotCopy {
     pub const NO_PAGE: &'static str = "noPage";
+    pub const SUPERSEDED: &'static str = "superseded";
 
     pub fn refused(reason: &str) -> Self {
         Self {
@@ -911,8 +912,8 @@ impl ScreenshotCopy {
         }
     }
 
-    pub fn found_no_page(&self) -> bool {
-        !self.ok && self.reason.as_deref() == Some(Self::NO_PAGE)
+    pub fn left_unreported(&self) -> bool {
+        !self.ok && matches!(self.reason.as_deref(), Some(Self::NO_PAGE | Self::SUPERSEDED))
     }
 }
 

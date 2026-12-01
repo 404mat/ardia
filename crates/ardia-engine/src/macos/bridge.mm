@@ -2665,31 +2665,46 @@ static NSDictionary *ACScreenshotRefused(NSString *reason) {
   return @{@"ok" : @NO, @"reason" : reason};
 }
 
-static NSDictionary *ACCopiedScreenshot(CGImageRef picture, CGFloat backingScale) {
+static uint64_t gLatestScreenshot = 0;
+
+typedef struct {
+  uint64_t serial;
+  NSInteger boardChange;
+  CGFloat backingScale;
+} ACScreenshotStart;
+
+static ACScreenshotStart ACStartScreenshot(NSWindow *window) {
+  return {++gLatestScreenshot, NSPasteboard.generalPasteboard.changeCount, window.backingScaleFactor};
+}
+
+static NSDictionary *ACCopiedScreenshot(CGImageRef picture, ACScreenshotStart start) {
+  NSPasteboard *board = NSPasteboard.generalPasteboard;
+  if (start.serial != gLatestScreenshot || board.changeCount != start.boardChange) return ACScreenshotRefused(@"superseded");
   if (!picture || CGImageGetWidth(picture) == 0 || CGImageGetHeight(picture) == 0) return ACScreenshotRefused(@"noPicture");
   NSBitmapImageRep *drawn = [[[NSBitmapImageRep alloc] initWithCGImage:picture] bitmapImageRepByConvertingToColorSpace:NSColorSpace.sRGBColorSpace
                                                                                                    renderingIntent:NSColorRenderingIntentDefault];
   if (!drawn || drawn.pixelsWide <= 0 || drawn.pixelsHigh <= 0) return ACScreenshotRefused(@"unencodable");
-  const CGFloat scale = MAX(backingScale, 1.0);
+  const CGFloat scale = MAX(start.backingScale, 1.0);
   drawn.size = NSMakeSize(drawn.pixelsWide / scale, drawn.pixelsHigh / scale);
   NSData *png = [drawn representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
   NSData *tiff = drawn.TIFFRepresentation;
   if (!png.length || !tiff.length) return ACScreenshotRefused(@"unencodable");
-  NSPasteboard *board = NSPasteboard.generalPasteboard;
-  [board clearContents];
-  if (![board setData:png forType:NSPasteboardTypePNG] || ![board setData:tiff forType:NSPasteboardTypeTIFF])
+  NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
+  if (![item setData:png forType:NSPasteboardTypePNG] || ![item setData:tiff forType:NSPasteboardTypeTIFF])
     return ACScreenshotRefused(@"unwritable");
+  [board clearContents];
+  if (![board writeObjects:@[ item ]]) return ACScreenshotRefused(@"unwritable");
   return @{@"ok" : @YES, @"width" : @(drawn.pixelsWide), @"height" : @(drawn.pixelsHigh)};
 }
 
-static void ACFinishScreenshot(ABCompletion *done, CGImageRef picture, CGFloat backingScale) {
+static void ACFinishScreenshot(ABCompletion *done, CGImageRef picture, ACScreenshotStart start) {
   if (NSThread.isMainThread) {
-    [done finish:ACCopiedScreenshot(picture, backingScale)];
+    [done finish:ACCopiedScreenshot(picture, start)];
     return;
   }
   CGImageRetain(picture);
   dispatch_async(dispatch_get_main_queue(), ^{
-    [done finish:ACCopiedScreenshot(picture, backingScale)];
+    [done finish:ACCopiedScreenshot(picture, start)];
     CGImageRelease(picture);
   });
 }
@@ -2699,13 +2714,13 @@ static void ACCopyTabScreenshot(ArdiaCoreTab *tab, ABCompletion *done) {
   NSWindow *window = page.window;
   const BOOL awaitsFirstDocument = tab.loading && tab.committedInitial && !tab.initialDocumentAccessed;
   if (!window || page.isHiddenOrHasHiddenAncestor || awaitsFirstDocument) {
-    [done finish:ACScreenshotRefused(@"noPicture")];
+    [done finish:ACScreenshotRefused(@"noPage")];
     return;
   }
-  const CGFloat backingScale = window.backingScaleFactor;
+  const ACScreenshotStart start = ACStartScreenshot(window);
   [tab copyPicture:kScreenshotPictureTimeout
         completion:^(CGImageRef picture) {
-          ACFinishScreenshot(done, picture, backingScale);
+          ACFinishScreenshot(done, picture, start);
         }];
 }
 
@@ -2720,13 +2735,13 @@ extern "C" ArdiaBridgeStatus ardia_bridge_copy_view_screenshot(void *view, uint6
       [done finish:ACScreenshotRefused(@"noPage")];
       return ARDIA_BRIDGE_OK;
     }
-    const CGFloat backingScale = window.backingScaleFactor;
+    const ACScreenshotStart start = ACStartScreenshot(window);
     ACSnapshotTaken taken = ^(NSImage *image, NSError *error) {
       NSRect rect = NSMakeRect(0, 0, image.size.width, image.size.height);
       NSAffineTransform *transform = [NSAffineTransform transform];
-      [transform scaleBy:backingScale];
+      [transform scaleBy:start.backingScale];
       CGImageRef picture = [image CGImageForProposedRect:&rect context:nil hints:@{NSImageHintCTM : transform}];
-      ACFinishScreenshot(done, picture, backingScale);
+      ACFinishScreenshot(done, picture, start);
     };
     ((void (*)(id, SEL, id, ACSnapshotTaken))objc_msgSend)(page, take, nil, taken);
     return ARDIA_BRIDGE_OK;

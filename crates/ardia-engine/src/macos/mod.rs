@@ -373,7 +373,8 @@ pub fn is_main_thread() -> bool {
     unsafe { ffi::ardia_bridge_is_main_thread() }
 }
 
-pub fn copy_view_screenshot(view: NativeViewHandle) -> Reply<ScreenshotCopy> {
+#[allow(clippy::missing_safety_doc)]
+pub unsafe fn copy_view_screenshot(view: NativeViewHandle) -> Reply<ScreenshotCopy> {
     if view.0.is_null() {
         return Reply::ok(ScreenshotCopy::refused(ScreenshotCopy::NO_PAGE));
     }
