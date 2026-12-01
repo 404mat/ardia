@@ -118,6 +118,40 @@ class PageSoundTest {
     }
 
     @Test
+    fun aPageThatJustWentQuietIsKeptLiveThroughTheGrace() {
+        assertFalse(sound.keepsPageLive)
+        sound.heard("sound:1", "top")
+        assertTrue(sound.keepsPageLive)
+        clock = 5_000
+        sound.heard("sound:0", "top")
+        clock = 5_000 + PageSound.GRACE_MILLIS - 1
+        assertTrue(sound.keepsPageLive)
+        clock = 5_000 + PageSound.GRACE_MILLIS
+        assertFalse(sound.keepsPageLive)
+    }
+
+    @Test
+    fun aPausedPageAndOneThatWentSilentAreKeptLiveThroughTheGraceToo() {
+        sound.heard("sound:1", "top")
+        sound.pause()
+        assertTrue(sound.keepsPageLive)
+        clock = PageSound.GRACE_MILLIS
+        assertFalse(sound.keepsPageLive)
+        sound.heard("sound:1", "top")
+        clock = PageSound.GRACE_MILLIS + PageSound.SILENT_AFTER_MILLIS + 1
+        sound.forgetSilentFrames()
+        assertFalse(sound.isSounding)
+        assertTrue(sound.keepsPageLive)
+    }
+
+    @Test
+    fun aPageThatWasResetIsNotKeptLive() {
+        sound.heard("sound:1", "top")
+        sound.reset()
+        assertFalse(sound.keepsPageLive)
+    }
+
+    @Test
     fun framesBeyondTheCapAreNotKept() {
         for (index in 0 until PageSound.MOST_FRAMES + 10) sound.heard("sound:1", "frame$index")
         for (index in 0 until PageSound.MOST_FRAMES) sound.heard("sound:0", "frame$index")

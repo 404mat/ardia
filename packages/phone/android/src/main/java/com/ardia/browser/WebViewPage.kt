@@ -107,7 +107,7 @@ internal class WebViewPage(
 
     internal fun forgetSilentSound() = sound.forgetSilentFrames()
 
-    override val keepsLive: Boolean get() = sound.isSounding
+    override val keepsLive: Boolean get() = sound.keepsPageLive
     private val clearHistoryNavigationRunnable = Runnable {
         isNavigatingHistory = false
         webView?.let {

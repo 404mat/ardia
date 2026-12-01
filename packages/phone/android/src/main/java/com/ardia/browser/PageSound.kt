@@ -3,7 +3,11 @@ package com.ardia.browser
 internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private val now: () -> Long, private val changed: () -> Unit) {
     private val soundingFrames = LinkedHashMap<F, Long>()
 
+    private var quietSince: Long? = null
+
     val isSounding: Boolean get() = soundingFrames.isNotEmpty()
+
+    val keepsPageLive: Boolean get() = isSounding || quietSince?.let { now() - it < GRACE_MILLIS } == true
 
     fun heard(data: String?, frame: F): Boolean {
         if (data == null || !data.startsWith(PREFIX)) return false
@@ -12,7 +16,7 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
             SOUNDING -> if (frame in soundingFrames || soundingFrames.size < MOST_FRAMES) soundingFrames[frame] = now()
             QUIET -> soundingFrames.remove(frame)
         }
-        if (isSounding != before) changed()
+        if (isSounding != before) soundChanged()
         return true
     }
 
@@ -21,19 +25,25 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
         val frames = soundingFrames.keys.toList()
         soundingFrames.clear()
         for (frame in frames) runCatching { tell(frame, PREFIX + PAUSE) }
-        changed()
+        soundChanged()
     }
 
     fun forgetSilentFrames() {
         if (soundingFrames.isEmpty()) return
         val oldestKept = now() - SILENT_AFTER_MILLIS
         soundingFrames.values.removeAll { it < oldestKept }
-        if (soundingFrames.isEmpty()) changed()
+        if (soundingFrames.isEmpty()) soundChanged()
     }
 
     fun reset() {
+        quietSince = null
         if (soundingFrames.isEmpty()) return
         soundingFrames.clear()
+        changed()
+    }
+
+    private fun soundChanged() {
+        quietSince = if (isSounding) null else now()
         changed()
     }
 
@@ -45,6 +55,7 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
         private const val PAUSE = "pause"
         private const val RECHECK_MILLIS = 5_000
         const val SILENT_AFTER_MILLIS = 90_000L
+        const val GRACE_MILLIS = 10_000L
 
         val script: String = """
 (() => {

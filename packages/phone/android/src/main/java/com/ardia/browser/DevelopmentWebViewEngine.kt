@@ -197,7 +197,7 @@ class DevelopmentWebViewEngine(
         if (sounding.isEmpty()) {
             if (!soundLingers) {
                 soundLingers = true
-                mainHandler.postDelayed(soundGraceEnded, SOUND_GRACE_MILLIS)
+                mainHandler.postDelayed(soundGraceEnded, PageSound.GRACE_MILLIS)
             }
             PageSoundService.paused()
             webViewLifecycle.holdsChanged()
@@ -522,7 +522,6 @@ class DevelopmentWebViewEngine(
         const val LIVE_LIMIT = 6
         private const val PRIVATE_PROFILE_PREFIX = "ardia-private-"
         private const val LOG_TAG = "ArdiaPageSound"
-        private const val SOUND_GRACE_MILLIS = 10_000L
         private const val SILENCE_CHECK_MILLIS = 30_000L
         private const val KEPT_PLAYING_CHECK_MILLIS = 5_000L
     }
