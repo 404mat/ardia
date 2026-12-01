@@ -838,6 +838,10 @@ impl PeekDriver {
                 self.to_tab = false;
                 self.frame = None;
                 self.pinching = false;
+                self.motion = PeekMotion {
+                    reduce: input.reduce,
+                    ..PeekMotion::default()
+                };
             }
             self.frame = None;
             return None;
@@ -1136,5 +1140,25 @@ mod tests {
             now + std::time::Duration::from_millis(200),
         );
         assert_eq!(d.motion().phase(), PeekPhase::Open);
+    }
+
+    #[test]
+    fn a_peek_taken_away_while_it_waits_stops_animating() {
+        let mut d = PeekDriver::default();
+        let now = d.epoch;
+        let peek = TabId::new("p");
+        fn input(peek: Option<&TabId>) -> DriveInput<'_> {
+            DriveInput {
+                peek,
+                hidden_peek: None,
+                ready: false,
+                reduce: false,
+                stage: None,
+            }
+        }
+        d.drive(input(Some(&peek)), now);
+        assert_eq!(d.motion().phase(), PeekPhase::Waiting);
+        d.drive(input(None), now);
+        assert!(!d.motion().animating());
     }
 }
