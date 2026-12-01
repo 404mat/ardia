@@ -1355,7 +1355,7 @@ def rust_message(top, touched, against, reason):
     measured = f"origin/{stack['name']} (this branch's stacked base)" if stack else "origin/main"
     return (
         f"Blocked: this push carries Rust changes against its merge base with {measured} ({shown_paths(touched)}) and {reason}. "
-        f"Run `{CHECK_COMMAND}` in {top} (it lints every crate and runs the tests of the crates you touched), "
+        f"Run `{CHECK_COMMAND}` in {top} (it checks workspace formatting and runs Clippy and tests on the crates you touched), "
         "then push again. It takes a free cargo slot on this Mac, or runs on CI (the Agent check workflow) when every "
         "slot is busy, and either passing run counts. If a test fails only because of this Mac (load, FSEvents), run "
         f"`GPUI_CHECKS_CI=1 {CHECK_COMMAND}`; its passing run counts. Or run "

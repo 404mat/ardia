@@ -486,9 +486,10 @@ impl AppCoordinator {
 
     pub(crate) fn extension_list(&self, window: &WindowId) -> ExtensionList {
         let shown = self.shown_tab(window);
+        let profile = self.extension_profile(window).map(|(profile, _)| profile);
         let cached = self.bridge.lock().toolbar_snapshots.get(window).cloned();
         match cached {
-            Some((tab, list)) if tab == shown && list.loaded => list,
+            Some((tab, list)) if tab == shown && list.loaded && list.profile == profile => list,
             Some((_, list)) => {
                 self.schedule_snapshot(window);
                 list
@@ -496,7 +497,7 @@ impl AppCoordinator {
             None => {
                 self.schedule_snapshot(window);
                 ExtensionList {
-                    profile: self.extension_profile(window).map(|(profile, _)| profile),
+                    profile,
                     loaded: false,
                     items: Arc::default(),
                 }
@@ -684,20 +685,30 @@ impl AppCoordinator {
                     Vec::new()
                 }
             };
-            {
+            let reload = {
                 let mut bridge = me.bridge.lock();
                 bridge.extension_loading.remove(&profile);
-                bridge.extension_lists.insert(profile, items);
-            }
+                bridge.extension_lists.insert(profile.clone(), items);
+                bridge.action_states.clear();
+                bridge.extension_reload.remove(&profile)
+            };
             me.password_app_lists_changed();
             me.refresh_snapshots();
+            if reload {
+                me.fetch_extensions(&profile);
+            }
         });
     }
 
-    pub(crate) fn extensions_changed(&self) {
+    pub(crate) fn refresh_toolbar_extensions(&self) {
         let stale: Vec<ProfileId> = {
             let mut bridge = self.bridge.lock();
             bridge.action_states.clear();
+            bridge.action_refresh_pending = false;
+            bridge.action_refresh_gen = bridge.action_refresh_gen.wrapping_add(1);
+            bridge.action_refresh_at = Some(std::time::Instant::now());
+            let loading: Vec<ProfileId> = bridge.extension_loading.iter().cloned().collect();
+            bridge.extension_reload.extend(loading);
             bridge
                 .extension_lists
                 .drain()
@@ -707,14 +718,78 @@ impl AppCoordinator {
         for profile in stale {
             self.fetch_extensions(&profile);
         }
-        self.refresh_extension_settings();
         self.refresh_snapshots();
     }
 
+    pub(crate) fn extensions_changed(&self) {
+        self.refresh_toolbar_extensions();
+        self.refresh_extension_settings();
+    }
+
     pub(crate) fn extension_actions_changed(&self) {
+        self.extension_actions_changed_at(std::time::Instant::now());
+    }
+
+    fn extension_actions_changed_at(&self, now: std::time::Instant) {
+        let coalesce = std::time::Duration::from_millis(150);
+        let schedule = {
+            let mut bridge = self.bridge.lock();
+            bridge.action_states.clear();
+            if bridge.toolbar_snapshots.is_empty() {
+                return;
+            }
+            if let Some(last) = bridge.action_refresh_at {
+                let elapsed = now.saturating_duration_since(last);
+                if elapsed < coalesce {
+                    if bridge.action_refresh_pending {
+                        return;
+                    }
+                    bridge.action_refresh_pending = true;
+                    bridge.action_refresh_gen = bridge.action_refresh_gen.wrapping_add(1);
+                    Some((coalesce.saturating_sub(elapsed), bridge.action_refresh_gen))
+                } else {
+                    bridge.action_refresh_at = Some(now);
+                    bridge.action_refresh_pending = false;
+                    bridge.action_refresh_gen = bridge.action_refresh_gen.wrapping_add(1);
+                    None
+                }
+            } else {
+                bridge.action_refresh_at = Some(now);
+                bridge.action_refresh_pending = false;
+                bridge.action_refresh_gen = bridge.action_refresh_gen.wrapping_add(1);
+                None
+            }
+        };
+        if let Some((wait, generation)) = schedule {
+            if !self.later_under(
+                "ardia-extension-actions",
+                crate::counted::token(),
+                wait,
+                move |me| me.flush_extension_actions_changed(generation),
+            ) {
+                self.flush_extension_actions_changed(generation);
+            }
+            return;
+        }
         ardia_telemetry::counts::count("extension_action_refreshes");
-        self.bridge.lock().action_states.clear();
         self.refresh_snapshots();
+    }
+
+    fn flush_extension_actions_changed(&self, generation: u64) {
+        let should_refresh = {
+            let mut bridge = self.bridge.lock();
+            if !bridge.action_refresh_pending || bridge.action_refresh_gen != generation {
+                return;
+            }
+            bridge.action_refresh_pending = false;
+            bridge.action_refresh_at = Some(std::time::Instant::now());
+            bridge.action_states.clear();
+            !bridge.toolbar_snapshots.is_empty()
+        };
+        if should_refresh {
+            ardia_telemetry::counts::count("extension_action_refreshes");
+            self.refresh_snapshots();
+        }
     }
 
     pub(crate) fn pin_extension(&self, window: &WindowId, extension_id: &str, pinned: bool) {
@@ -1360,17 +1435,14 @@ impl AppCoordinator {
         window: &WindowId,
     ) -> Option<ardia_ui::host_data::ExtensionInstallView> {
         let focused = self.store.snapshot().focus_order.first().cloned();
-        self.bridge
-            .lock()
-            .prompts
-            .held()
+        self.held_prompts()
             .into_iter()
             .find_map(|event| match event {
                 ardia_engine::EngineEvent::ExtensionInstallPrompt { tab, prompt, .. } => {
-                    let owner = tab
-                        .and_then(|tab| self.state_tab(tab))
-                        .and_then(|tab| self.window_of(&tab))
-                        .or_else(|| focused.clone());
+                    let owner = match tab {
+                        Some(tab) => self.state_tab(tab).and_then(|tab| self.window_of(&tab)),
+                        None => focused.clone(),
+                    };
                     (owner.as_ref() == Some(window)).then(|| {
                         ardia_ui::host_data::ExtensionInstallView {
                             request_id: prompt.request_id.clone(),
@@ -1383,6 +1455,28 @@ impl AppCoordinator {
                 }
                 _ => None,
             })
+    }
+
+    pub(crate) fn drop_tab_held_prompts(&self, tab: EngineTabId) {
+        let dropped = self.bridge.lock().prompts.forget_engine_tab(tab);
+        if !dropped.installs.is_empty() {
+            if let Some(engine) = self.engine() {
+                for request_id in &dropped.installs {
+                    if let Err(problem) = engine.resolve_extension_install(request_id, false) {
+                        log::debug!(
+                            "the cancelled extension install prompt was already gone: {problem}"
+                        );
+                    }
+                }
+            }
+            self.signal.emit(HostTopics::EXTENSIONS);
+        }
+        if dropped.cast {
+            self.signal.emit(HostTopics::CAST);
+        }
+        if dropped.page {
+            self.signal.emit(HostTopics::PAGE);
+        }
     }
 
     pub(crate) fn install_dropped_crx(&self, window: &WindowId, path: &str) {
@@ -2261,7 +2355,7 @@ mod tests {
     fn lists_parse_leniently_and_keep_private_windows_to_allowed_extensions() {
         let reply = json!({"extensions": [
             {"id": "a", "name": "Alpha", "enabled": true, "pinned": true, "pinnedIndex": 2, "incognito": true,
-             "icon": "data:image/png;base64,iVBORw0KGgo="},
+             "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="},
             {"id": "b", "enabled": false, "pinned": "yes"},
             {"name": "no id"},
             "garbage"
@@ -2303,5 +2397,51 @@ mod tests {
         );
         states.get_mut("a").unwrap().popup = Some(json!("javascript:alert(1)"));
         assert_eq!(popup_url(&states, "a"), None);
+    }
+
+    #[test]
+    fn rapid_extension_action_bursts_coalesce_instead_of_refreshing_each_event() {
+        let started = crate::telemetry::test_client::start_isolated(true);
+        let consent = ardia_telemetry::consent_now();
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("ext-coalesce"),
+        ));
+        let shared: Arc<dyn ardia_engine::BrowserEngine> =
+            Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, shared, crate::CoordinatorConfig::default());
+        app.start();
+        app.pump();
+        let window = app.focused_window().expect("a window");
+        app.bridge
+            .lock()
+            .toolbar_snapshots
+            .insert(window, (None, ExtensionList::default()));
+        ardia_telemetry::counts::take(consent.as_ref());
+        let t0 = std::time::Instant::now();
+        for offset in 0..20 {
+            app.extension_actions_changed_at(t0 + std::time::Duration::from_millis(offset));
+        }
+        let immediate = ardia_telemetry::counts::take(consent.as_ref())
+            .get("extension_action_refreshes")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        assert_eq!(immediate, 1);
+        let current_gen = app.bridge.lock().action_refresh_gen;
+        app.flush_extension_actions_changed(current_gen.wrapping_sub(1));
+        assert!(
+            app.bridge.lock().action_refresh_pending,
+            "a stale timer callback must not consume a newer burst"
+        );
+        app.flush_extension_actions_changed(current_gen);
+        let trailing = ardia_telemetry::counts::take(consent.as_ref())
+            .get("extension_action_refreshes")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        assert_eq!(trailing, 1);
+        drop(started);
     }
 }
