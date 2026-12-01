@@ -752,8 +752,9 @@ fn group_panel_card(
     let state = c.state.clone();
     let host = Arc::clone(c.host);
     let emit = c.emit.clone();
-    let p = *c.p;
-    let glass = c.look.glass.then(|| c.look.clone());
+    let surface = c.surface();
+    let p = *surface.p;
+    let glass = surface.look.glass.then(|| surface.look.clone());
     let group_id = group.id.clone();
     let build_key = key.clone();
     let build_window = c.window.id.as_str().to_owned();

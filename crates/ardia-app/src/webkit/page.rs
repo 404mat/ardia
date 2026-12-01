@@ -274,7 +274,7 @@ mod mac {
     use std::ffi::c_void;
     use std::ptr::NonNull;
 
-    use ardia_engine::NativeViewHandle;
+    use ardia_engine::{ArmedPanel, NativeViewHandle};
     use ardia_state::TabId;
     use block2::RcBlock;
     use objc2::rc::{Retained, Weak};
@@ -449,6 +449,7 @@ mod mac {
                 if let Some(tab) = self.ivars().tab.borrow().as_ref() {
                     crate::webkit::media::page_gone(tab);
                 }
+                cancel_dialogs(self);
                 self.emit(WebKitEvent::Crashed);
                 self.queue_navigation();
             }
@@ -574,6 +575,17 @@ mod mac {
                     crate::webkit::permissions::capture_kinds(kind),
                     handler.copy(),
                 );
+            }
+
+            #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+            fn open_panel(
+                &self,
+                _web: &WKWebView,
+                parameters: &AnyObject,
+                _frame: &AnyObject,
+                handler: &block2::DynBlock<dyn Fn(*mut AnyObject)>,
+            ) {
+                run_open_panel(self, parameters, handler.copy());
             }
 
             #[unsafe(method(_webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:))]
@@ -2735,6 +2747,10 @@ mod tests {
                 (
                     "_webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:completionHandler:",
                     "v@:@@@@@?",
+                ),
+                (
+                    "webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:",
+                    "v@:@@@@?",
                 ),
             ],
         );
