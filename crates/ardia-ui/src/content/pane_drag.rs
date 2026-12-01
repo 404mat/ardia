@@ -30,9 +30,24 @@ pub struct PaneButtonLook {
     pub ink: Hsla,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneDragSource {
+    Toolbar,
+    Handle,
+}
+
+impl PaneDragSource {
+    pub fn note_use(self) {
+        if self == PaneDragSource::Handle {
+            ardia_telemetry::counts::count(crate::content::pane_handle::USES);
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaneDrag {
     pub tab: TabId,
+    pub source: PaneDragSource,
     pub start: [f32; 2],
     pub at: [f32; 2],
     pub moving: bool,
@@ -65,12 +80,24 @@ pub fn press(
     window: &mut Window,
     cx: &mut App,
 ) {
+    press_from(PaneDragSource::Toolbar, tab, look, event, window, cx);
+}
+
+pub fn press_from(
+    source: PaneDragSource,
+    tab: TabId,
+    look: PaneButtonLook,
+    event: &MouseDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let (x, y) = crate::scale::logical_point(event.position);
     let key = window_key(window);
     cx.default_global::<PaneDrags>().drags.insert(
         key,
         PaneDrag {
             tab,
+            source,
             start: [x, y],
             at: [x, y],
             moving: false,
@@ -138,6 +165,7 @@ fn track(event: &MouseMoveEvent, window: &mut Window, cx: &mut App) {
     let started = !drag.moving && past_slop(drag.start, drag.at);
     if started {
         drag.moving = true;
+        drag.source.note_use();
     }
     if started && let Some(picture) = crate::content::drag_card::snapshot_window(window) {
         cx.default_global::<PaneDrags>()
@@ -353,6 +381,7 @@ mod tests {
     fn drag(at: [f32; 2], moving: bool) -> PaneDrag {
         PaneDrag {
             tab: TabId::new("a"),
+            source: PaneDragSource::Toolbar,
             start: [100.0, 20.0],
             at,
             moving,
