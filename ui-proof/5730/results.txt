@@ -1,0 +1,41 @@
+#5730: duplicating a WebKit tab, GPUI Mac app (Apple Silicon Mac, macOS 27.0.1)
+main = 99f9bb893bb48faf29942669707ba9b8c2159b31, fix = 4ff4ce701eedbfdd0300f5a27123826bf10f436d
+Both built with scripts/build-gpui-macos.sh, launched hidden with engineMode=webkit, driven over the control socket
+(tabs.duplicate, tabs.list) and native cmd-[ / cmd-] through ARDIA_TEST_INPUT.
+
+Case A: tab at example.com, then navigated to iana.org/help/example-domains, then duplicated.
+Case B: tab at example.com, navigated to iana.org, Back once (so it has forward history), then duplicated.
+afterBack / afterForward: the copy after native Back (A) or Forward (B).
+
+main A source             https://www.iana.org/help/example-domains     back=true  forward=false
+main A duplicateResponse  https://www.iana.org/help/example-domains     back=false forward=false
+main A copy               https://www.iana.org/help/example-domains     back=false forward=false
+main A afterBack          https://www.iana.org/help/example-domains     back=false forward=false
+main B source             https://example.com/                          back=false forward=true
+main B duplicateResponse  https://example.com/                          back=false forward=false
+main B copy               https://example.com/                          back=false forward=false
+main B afterForward       https://example.com/                          back=false forward=false
+fix  A source             https://www.iana.org/help/example-domains     back=true  forward=false
+fix  A duplicateResponse  https://www.iana.org/help/example-domains     back=false forward=false
+fix  A copy               https://www.iana.org/help/example-domains     back=true  forward=false
+fix  A afterBack          https://example.com/                          back=false forward=true
+fix  B source             https://example.com/                          back=false forward=true
+fix  B duplicateResponse  https://example.com/                          back=false forward=false
+fix  B copy               https://example.com/                          back=false forward=true
+fix  B afterForward       https://www.iana.org/help/example-domains     back=true  forward=false
+
+cargo test -p ardia-app --test webkit_native at the fix:
+ok   history is saved on close
+ok   reopening restores the page
+ok   a copy of an open page starts with its back and forward history
+ok   a copy of a closed page starts with its saved back and forward history
+ok   clearing history drops saved tab history and stops pages saved before it
+41 passed, 0 failed
+
+Same test with copy_history returning at once (fix switched off):
+ok   history is saved on close
+ok   reopening restores the page
+FAIL a copy of an open page starts with its back and forward history
+FAIL a copy of a closed page starts with its saved back and forward history
+ok   clearing history drops saved tab history and stops pages saved before it
+39 passed, 2 failed
