@@ -1180,11 +1180,12 @@ const QUICK = { switches: 8, swipes: 6, windows: 4, swipeWindowMs: 700 };
 async function readTurns(app) {
   const file = join(app.dataDir, "bench-turns.txt");
   rmSync(file, { force: true });
+  rmSync(`${file}.tmp`, { force: true });
   process.kill(app.pid, "SIGUSR1");
   for (const end = Date.now() + 5000; Date.now() < end; await sleep(50)) {
     try {
       const text = readFileSync(file, "utf8");
-      if (text.endsWith("\n") || !text) return text.split("\n").filter(Boolean).map((l) => l.split(" ").map(Number));
+      return text.split("\n").filter(Boolean).map((l) => l.split(" ").map(Number));
     } catch {}
   }
   throw new Error("the app didn't write its run-loop turns (is acmark loaded with AC_BENCH_TURNS?)");

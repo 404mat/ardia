@@ -64,11 +64,17 @@ static void TurnObserved(CFRunLoopObserverRef observer, CFRunLoopActivity activi
 }
 
 static void DumpTurns(void) {
-  FILE *out = fopen(gTurnsPath, "w");
+  char tmp[2064];
+  snprintf(tmp, sizeof tmp, "%s.tmp", gTurnsPath);
+  FILE *out = fopen(tmp, "w");
   if (!out) return;
   const long n = gTurns;
   for (long i = 0; i < n; i++) fprintf(out, "%.1f %.3f\n", gTurnStart[i], gTurnMs[i]);
-  fclose(out);
+  if (fclose(out) == 0) {
+    if (rename(tmp, gTurnsPath) != 0) unlink(tmp);
+  } else {
+    unlink(tmp);
+  }
 }
 
 static void RecordTurns(const char *dir) {
