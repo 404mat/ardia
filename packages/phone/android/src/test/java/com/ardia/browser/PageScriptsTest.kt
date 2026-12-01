@@ -2,6 +2,7 @@ package com.ardia.browser
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,6 +57,20 @@ class PageScriptsTest {
     }
 
     @Test
+    fun pageZoomStartsWithItsHostsZoomBakedInAndScalesTheLayoutViewport() {
+        val asset = File(assets, "page-zoom.js").readText()
+        assertTrue(asset.trim().startsWith("(baked) => {"))
+        assertTrue(asset.contains("\"viewport\""))
+        assertFalse(asset.contains("textZoom"))
+        val start = PageScripts.pageZoomAtStart(asset, "news.example", 1.5)
+        assertTrue(start.startsWith("if (window === window.top) {"))
+        assertTrue(start.contains(")({\"host\":\"news.example\",\"zoom\":1.5});"))
+        assertTrue(PageScripts.pageZoomAtStart(asset, null, 9.0).contains("({\"host\":null,\"zoom\":3.0});"))
+        assertTrue(PageScripts.pageZoomAtStart(asset, "a\"b", 1.0).contains("\"host\":\"a\\\"b\""))
+        assertEquals("window.__ardiaPageZoom && window.__ardiaPageZoom(0.5)", PageScripts.pageZoomCall(0.1))
+    }
+
+    @Test
     fun theNightShadeAssetIsAFunctionOfItsBakedState() {
         val asset = File(assets, "night-shade.js").readText().trim()
         assertTrue(asset.startsWith("(baked) => {"))
@@ -69,7 +84,7 @@ class PageScriptsTest {
     fun everyScriptThePagesReadIsAnAsset() {
         val sources = File("src/main/java/com/ardia/browser/PageScripts.kt").readText()
         val names = Regex("read\\(\"([^\"]+)\"\\)").findAll(sources).map { it.groupValues[1] }.toList()
-        assertEquals(listOf("night-shade.js", "readable-content.js", "page-look.js"), names)
+        assertEquals(listOf("night-shade.js", "readable-content.js", "page-look.js", "page-zoom.js"), names)
         for (name in names) assertTrue(name, File(assets, name).isFile)
     }
 

@@ -127,6 +127,8 @@ class DevelopmentWebViewEngine(
 
     internal val supportsDocumentStartScripts: Boolean by lazy { WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) }
 
+    override val pageZoomScalesPage: Boolean get() = supportsDocumentStartScripts
+
     internal val supportsMessageListener: Boolean by lazy { WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) }
 
     override val livePageIds: List<String> get() = roster.liveIds
