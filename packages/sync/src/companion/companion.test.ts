@@ -6,7 +6,7 @@ import { compact, syncScope, visible } from "../scope.ts";
 import { emptyScope, type Adapter, type SyncRecord, type Listing, type LogFile, type ScopeState, type Transport } from "../scopeState.ts";
 import { companionAcknowledge, companionAddBookmark, companionRemoveBookmark, companionRemovalsDone, companionSend, runCompanionCycle, type CycleInput } from "./cycle.ts";
 import { companionLoad, companionUnload, type CompanionState, type Host } from "./state.ts";
-import { fillableOrigin, LONGEST_SEALED, LONGEST_USERNAME, MOST_LOGIN_BYTES, MOST_LOGINS, utf8Bytes } from "./logins.ts";
+import { escapedBytes, fillableOrigin, INDEX_HEADER_BYTES, LONGEST_PROFILE_ESCAPED_BYTES, LONGEST_SEALED, LONGEST_USERNAME, MOST_INDEX_BYTES, MOST_LOGIN_BYTES, MOST_LOGINS, ROW_OVERHEAD } from "./logins.ts";
 import { buildView, type ViewBookmark } from "./view.ts";
 import type { LocalTab, LocalVisit } from "./adapters.ts";
 
@@ -1302,32 +1302,69 @@ test("one budget across owners bounds the logins a phone gets, and says when it 
   assert.equal(small.loginsTruncated, false);
   const heavy = emptyScope();
   const seal = "A".repeat(LONGEST_SEALED);
-  const fits = Math.floor(MOST_LOGIN_BYTES / (LONGEST_SEALED + "https://big0000.example".length + 1));
+  const fits = Math.floor(MOST_LOGIN_BYTES / (LONGEST_SEALED + escapedBytes("https://big0000.example") + 1));
   for (let i = 0; i < fits + 3; i++) put(heavy, `pws:https://big${String(i).padStart(4, "0")}.example\nu`, { o: `https://big${String(i).padStart(4, "0")}.example`, u: "u", s: seal });
   const bytes = buildView({ app, [`p:${P1}`]: heavy }, PHONE);
   assert.equal(bytes.logins.find((o) => o.owner === P1)?.logins.length, fits);
   assert.equal(bytes.loginsTruncated, true);
 });
 
-test("only Base64 seals are offered, and origin, username and seal are charged by their UTF-8 bytes", () => {
+test("only Base64 seals are offered, and origin, username and seal are charged by their JSON-escaped UTF-8 bytes", () => {
   const app = emptyScope();
   const put = (scope: ScopeState, key: string, v: unknown) => (scope.records[key] = { h: "a", v, o: ["x", 1] });
   put(app, `prof:${P1}`, { n: "Personal", c: "blue", i: null, d: true });
   const scope = emptyScope();
   const escaped = ['"'.repeat(4000), "\u0001".repeat(4000), "\\".repeat(4000), "QUJD\n", "QUJD=", "QU JD", "QUJ", "QUJD===", "=QUJ", "QUJD!", "4pyT"];
   escaped.forEach((s, i) => put(scope, `pws:https://e${i}.example\nu`, { o: `https://e${i}.example`, u: "u", s }));
-  put(scope, "pws:https://long.example\n" + "é".repeat(LONGEST_USERNAME), { o: "https://long.example", u: "é".repeat(LONGEST_USERNAME), s: "QUJD" });
-  put(scope, "pws:https://fits.example\n" + "é".repeat(LONGEST_USERNAME / 2), { o: "https://fits.example", u: "é".repeat(LONGEST_USERNAME / 2), s: "QUJD" });
+  const quotes = (n: number) => '"'.repeat(n);
+  put(scope, "pws:https://long.example\n" + quotes(LONGEST_USERNAME / 2 + 1), { o: "https://long.example", u: quotes(LONGEST_USERNAME / 2 + 1), s: "QUJD" });
+  put(scope, "pws:https://fits.example\n" + quotes(LONGEST_USERNAME / 2), { o: "https://fits.example", u: quotes(LONGEST_USERNAME / 2), s: "QUJD" });
   const owner = buildView({ app, [`p:${P1}`]: scope }, PHONE).logins[0]!;
-  assert.deepEqual(owner.logins.map((l) => l.origin), ["https://e10.example", "https://fits.example"]);
-  assert.equal(utf8Bytes("é😀a"), 7);
+  assert.deepEqual(owner.logins.map((l) => l.origin), ["https://e10.example", "https://fits.example"], "a username is bounded by its escaped bytes");
+  for (const text of ["é😀a", '"\\/', "\u0000\u001f\n\t\b", "\u2028\u2029", "\ud800", "x\udc00y", "\u{1F600}", "plain", ""]) {
+    assert.ok(escapedBytes(text) >= Buffer.byteLength(JSON.stringify(text)) - 2, JSON.stringify(text));
+    assert.ok(escapedBytes(text) >= Buffer.byteLength(JSON.stringify(text).replaceAll("/", "\\/")) - 2, `${JSON.stringify(text)} with escaped slashes`);
+  }
+  assert.equal(escapedBytes("é😀a"), 7);
+  assert.equal(escapedBytes('"\\/'), 6);
   const charged = emptyScope();
   const name = "ü".repeat(200);
-  const perRow = utf8Bytes(`https://site0000.example`) + utf8Bytes(name) + 8192;
+  const perRow = escapedBytes(`https://site0000.example`) + escapedBytes(name) + 8192;
   for (let i = 0; i < Math.floor(MOST_LOGIN_BYTES / perRow) + 2; i++) put(charged, `pws:https://site${String(i).padStart(4, "0")}.example\n${name}`, { o: `https://site${String(i).padStart(4, "0")}.example`, u: name, s: "A".repeat(8192) });
   const cut = buildView({ app, [`p:${P1}`]: charged }, PHONE);
-  assert.equal(cut.logins[0]!.logins.length, Math.floor(MOST_LOGIN_BYTES / perRow), "UTF-8 bytes, not UTF-16 units, fill the budget");
+  assert.equal(cut.logins[0]!.logins.length, Math.floor(MOST_LOGIN_BYTES / perRow), "escaped bytes, not UTF-16 units, fill the budget");
   assert.equal(cut.loginsTruncated, true);
+});
+
+test("the worst list the companion can emit fits the phone's index file, with room for every row's own fields", () => {
+  const app = emptyScope();
+  const put = (scope: ScopeState, key: string, v: unknown) => (scope.records[key] = { h: "a", v, o: ["x", 1] });
+  put(app, `prof:${P1}`, { n: "Personal", c: "blue", i: null, d: true });
+  const username = '"'.repeat(LONGEST_USERNAME / 2);
+  const origin = (i: number) => `https://w${String(i).padStart(4, "0")}.example`;
+  const perLogin = MOST_LOGIN_BYTES / MOST_LOGINS;
+  const written = (text: string) => Buffer.byteLength(text.replaceAll("/", "\\/"));
+  const profile = '"'.repeat(LONGEST_PROFILE_ESCAPED_BYTES / 2);
+  const header = written(JSON.stringify({ activation: "0".repeat(36), connection: "/".repeat(128), truncated: false, entries: [] })) + 28;
+  assert.ok(header <= INDEX_HEADER_BYTES, `${header}`);
+  assert.equal(MOST_INDEX_BYTES, MOST_LOGIN_BYTES + MOST_LOGINS * ROW_OVERHEAD + INDEX_HEADER_BYTES);
+  const emitted = (sealLength: number) => {
+    const scope = emptyScope();
+    const seal = "/".repeat(sealLength);
+    for (let i = 0; i < MOST_LOGINS; i++) put(scope, `pws:${origin(i)}\n${username}`, { o: origin(i), u: username, s: seal });
+    const view = buildView({ app, [`p:${P1}`]: scope }, PHONE);
+    const logins = view.logins.flatMap((o) => o.logins);
+    const charged = logins.reduce((sum, l) => sum + escapedBytes(l.origin) + escapedBytes(l.username) + escapedBytes(l.sealed), 0);
+    assert.ok(charged <= MOST_LOGIN_BYTES && charged > MOST_LOGIN_BYTES * 0.95, `${charged}`);
+    const rows = logins.map((l) => written(JSON.stringify({ id: "f".repeat(64), owner: "o".repeat(64), profile, origin: l.origin, username: l.username, sealed: l.sealed })) + 1);
+    for (const [i, row] of rows.entries()) assert.ok(row <= escapedBytes(logins[i]!.origin) + escapedBytes(logins[i]!.username) + escapedBytes(logins[i]!.sealed) + ROW_OVERHEAD, `row ${i}: ${row}`);
+    assert.ok(rows.reduce((a, b) => a + b, 0) + header <= MOST_INDEX_BYTES, `${logins.length} rows`);
+    return { count: logins.length, truncated: view.loginsTruncated };
+  };
+  const atTheLimits = emitted(Math.floor((perLogin - escapedBytes(origin(0)) - escapedBytes(username)) / 8) * 4);
+  assert.deepEqual(atTheLimits, { count: MOST_LOGINS, truncated: false });
+  const sizedByRawBytes = emitted(Math.floor((perLogin - origin(0).length - username.length) / 4) * 4);
+  assert.ok(sizedByRawBytes.truncated && sizedByRawBytes.count < MOST_LOGINS, `${sizedByRawBytes.count}`);
 });
 
 test("a linked profile names its owner, and the owner's logins appear once", () => {

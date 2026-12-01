@@ -7,16 +7,28 @@ export type ViewLogins = { owners: ViewLoginOwner[]; truncated: boolean };
 
 export const LONGEST_SEALED = 8192;
 export const LONGEST_USERNAME = 512;
+export const LONGEST_PROFILE_ESCAPED_BYTES = 384;
 export const MOST_LOGINS = 5000;
 export const MOST_LOGIN_BYTES = 4 * 1024 * 1024;
+export const ROW_OVERHEAD = 640;
+export const INDEX_HEADER_BYTES = 1024;
+export const MOST_INDEX_BYTES = MOST_LOGIN_BYTES + MOST_LOGINS * ROW_OVERHEAD + INDEX_HEADER_BYTES;
 
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
-export function utf8Bytes(text: string): number {
+export function escapedBytes(text: string): number {
   let bytes = 0;
-  for (const char of text) {
-    const point = char.codePointAt(0)!;
-    bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit === 0x22 || unit === 0x5c || unit === 0x2f) bytes += 2;
+    else if (unit < 0x20 || unit === 0x2028 || unit === 0x2029) bytes += 6;
+    else if (unit < 0x80) bytes += 1;
+    else if (unit < 0x800) bytes += 2;
+    else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      bytes += 4;
+      i += 1;
+    } else if (unit >= 0xd800 && unit <= 0xdfff) bytes += 6;
+    else bytes += 3;
   }
   return bytes;
 }
@@ -45,7 +57,7 @@ function ownerLogins(scope: ScopeState | undefined): ViewLogin[] {
   for (const [k, v] of scope ? visible(scope, "pws:") : []) {
     const { o, u, s } = (v && typeof v === "object" ? v : {}) as { o?: unknown; u?: unknown; s?: unknown };
     if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string" || !isSeal(s)) continue;
-    if (k !== `pws:${o}\n${u}` || !fillableOrigin(o) || utf8Bytes(u) > LONGEST_USERNAME) continue;
+    if (k !== `pws:${o}\n${u}` || !fillableOrigin(o) || escapedBytes(u) > LONGEST_USERNAME) continue;
     sealed.push({ origin: o, username: u, sealed: s });
   }
   return sealed.sort(byKey);
@@ -58,7 +70,7 @@ export function viewLogins(owners: string[], scopes: Record<string, ScopeState>)
   const listed = [...new Set(owners)].sort().map((owner) => {
     const logins: ViewLogin[] = [];
     for (const login of ownerLogins(scopes[`p:${owner}`])) {
-      const charge = utf8Bytes(login.origin) + utf8Bytes(login.username) + login.sealed.length;
+      const charge = escapedBytes(login.origin) + escapedBytes(login.username) + escapedBytes(login.sealed);
       if (count >= MOST_LOGINS || bytes + charge > MOST_LOGIN_BYTES) {
         truncated = true;
         continue;
