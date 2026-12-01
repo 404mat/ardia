@@ -318,7 +318,7 @@ fn show_watch_notice(store: &BrowserStore) -> bool {
         id: ardia_ui::popovers::toast::next_toast_id(),
         kind: ardia_state::windows::ToastKind::Info,
         message: format!("{WATCH_ENDED_TITLE}\n{}", watch_ended_message(&report)),
-        action: Some(ardia_ui::popovers::toast::OPEN_SETTINGS_ACTION.to_owned()),
+        action: Some(ardia_ui::popovers::toast::open_settings_action("general")),
         icon: Some("checkmark.shield".to_owned()),
         created_at: now,
         expires_at: Some(now + ardia_ui::popovers::toast::TOAST_ACTION_MS),
@@ -596,7 +596,7 @@ pub(crate) mod test_client {
             toasts[0].message,
             "Sharing is off again\nThe 14 days you shared for FB-7 are over. Thanks for helping fix it."
         );
-        assert_eq!(toasts[0].action.as_deref(), Some("openSettings"));
+        assert_eq!(toasts[0].action.as_deref(), Some("openSettings:general"));
     }
 
     #[test]
@@ -676,6 +676,45 @@ pub(crate) mod test_client {
         );
         assert!(!watching(&app), "Settings kept the ended watch's row");
         assert_eq!(started.client.saved_text("watchEndedNotice"), None);
+    }
+
+    #[test]
+    fn freeze_event_activities_survive_telemetry_sanitization_without_host_masking() {
+        for span in ardia_profile::Span::ALL {
+            let hang = ardia_profile::Hang {
+                at_ns: 1,
+                us: 600_000,
+                culprit: span.name(),
+                input_wait_us: 0,
+                action_in_flight: "none",
+            };
+            let raw =
+                ardia_profile::report::freeze_event(&hang, std::time::Duration::from_secs(10));
+            let clean = ardia_telemetry::sanitize::clean_properties(&raw);
+            let expected = ardia_profile::field_name(span.name());
+            assert_eq!(
+                clean.get("activity").and_then(serde_json::Value::as_str),
+                Some(expected.as_str())
+            );
+        }
+        for slot in ardia_profile::FrameSlot::ALL {
+            let name = slot.trace_name(ardia_profile::FrameMetric::Frame);
+            let hang = ardia_profile::Hang {
+                at_ns: 1,
+                us: 600_000,
+                culprit: name,
+                input_wait_us: 0,
+                action_in_flight: "none",
+            };
+            let raw =
+                ardia_profile::report::freeze_event(&hang, std::time::Duration::from_secs(10));
+            let clean = ardia_telemetry::sanitize::clean_properties(&raw);
+            let expected = ardia_profile::field_name(name);
+            assert_eq!(
+                clean.get("activity").and_then(serde_json::Value::as_str),
+                Some(expected.as_str())
+            );
+        }
     }
 
     pub(crate) fn serial() -> MutexGuard<'static, ()> {

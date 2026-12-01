@@ -109,6 +109,8 @@ mod macos {
             return;
         }
         attached_launch_leaves_the_host_application_alone(app, &host_delegate);
+        a11y_window_teardown_preserves_kvo_observers();
+        appearance_change_defers_traffic_light_layout();
         attached_application_runs_embedded();
         windows_keep_key_appearance_while_the_app_is_inactive();
         hosted_window_composites_glass_in_paint_order();
@@ -4825,5 +4827,276 @@ mod macos {
             let _: () = msg_send![&*host, close];
             let _: () = msg_send![&*bystander, close];
         }
+    }
+
+    thread_local! {
+        static KVO_NOTIFICATIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn kvo_observer_class() -> &'static AnyClass {
+        static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
+        *CLASS.get_or_init(|| {
+            extern "C" fn observe(
+                _: &AnyObject,
+                _: Sel,
+                _: *mut AnyObject,
+                _: *mut AnyObject,
+                _: *mut AnyObject,
+                _: *mut c_void,
+            ) {
+                KVO_NOTIFICATIONS.with(|count| count.set(count.get() + 1));
+            }
+            let mut decl = ClassBuilder::new(c"GPUIKvoTestObserver", class!(NSObject))
+                .expect("kvo observer class");
+            unsafe {
+                decl.add_method(
+                    sel!(observeValueForKeyPath:ofObject:change:context:),
+                    observe
+                        as extern "C" fn(
+                            _,
+                            Sel,
+                            *mut AnyObject,
+                            *mut AnyObject,
+                            *mut AnyObject,
+                            *mut c_void,
+                        ),
+                );
+            }
+            decl.register()
+        })
+    }
+
+    fn sample_a11y_callbacks() -> gpui::A11yCallbacks {
+        gpui::A11yCallbacks {
+            activation: Box::new(|| {
+                let root_id = gpui::accesskit::NodeId(1);
+                let button_id = gpui::accesskit::NodeId(2);
+                let mut root = gpui::accesskit::Node::new(gpui::accesskit::Role::Window);
+                root.set_children(vec![button_id]);
+                let mut button = gpui::accesskit::Node::new(gpui::accesskit::Role::Button);
+                button.set_label("Test");
+                button.set_bounds(gpui::accesskit::Rect {
+                    x0: 0.,
+                    y0: 0.,
+                    x1: 200.,
+                    y1: 120.,
+                });
+                Some(gpui::accesskit::TreeUpdate {
+                    nodes: vec![(root_id, root), (button_id, button)],
+                    tree: Some(gpui::accesskit::Tree::new(root_id)),
+                    tree_id: gpui::accesskit::TreeId::ROOT,
+                    focus: button_id,
+                })
+            }),
+            action: Box::new(|_| {}),
+            deactivation: Box::new(|| {}),
+        }
+    }
+
+    fn ax_element_title(element: *mut AnyObject) -> Option<String> {
+        if element.is_null() {
+            return None;
+        }
+        unsafe {
+            let title: *mut AnyObject = msg_send![element, accessibilityTitle];
+            if title.is_null() {
+                return None;
+            }
+            let utf8: *const c_char = msg_send![title, UTF8String];
+            if utf8.is_null() {
+                return None;
+            }
+            Some(CStr::from_ptr(utf8).to_string_lossy().into_owned())
+        }
+    }
+
+    fn ax_tree_contains_title(root: *mut AnyObject, wanted: &str, depth: usize) -> bool {
+        if root.is_null() || depth == 0 {
+            return false;
+        }
+        if ax_element_title(root).as_deref() == Some(wanted) {
+            return true;
+        }
+        let children: *mut AnyObject = unsafe { msg_send![root, accessibilityChildren] };
+        if children.is_null() {
+            return false;
+        }
+        let count: usize = unsafe { msg_send![children, count] };
+        for index in 0..count {
+            let child: *mut AnyObject = unsafe { msg_send![children, objectAtIndex: index] };
+            if ax_tree_contains_title(child, wanted, depth - 1) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn check_a11y_kvo_teardown(window: Box<dyn PlatformWindow>, observe_before_init: bool) {
+        let gpui_view_ptr = match window.window_handle().map(|handle| handle.as_raw()) {
+            Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr().cast::<AnyObject>(),
+            _ => panic!("a window has an AppKit view"),
+        };
+        let ns_window = gpui_ns_window(&*window);
+        let content_view_ptr: *mut AnyObject = unsafe { msg_send![ns_window, contentView] };
+        let gpui_view = unsafe { Retained::retain(gpui_view_ptr) }.expect("gpui view");
+        let content_view = unsafe { Retained::retain(content_view_ptr) }.expect("content view");
+        let observer: Retained<AnyObject> = unsafe { msg_send![kvo_observer_class(), new] };
+        let key_path = ns_string(c"nextResponder");
+
+        let attach_kvo = || unsafe {
+            let _: () = msg_send![
+                &*gpui_view,
+                addObserver: &*observer,
+                forKeyPath: &*key_path,
+                options: 0usize,
+                context: ptr::null_mut::<c_void>()
+            ];
+            let _: () = msg_send![
+                &*content_view,
+                addObserver: &*observer,
+                forKeyPath: &*key_path,
+                options: 0usize,
+                context: ptr::null_mut::<c_void>()
+            ];
+        };
+
+        if observe_before_init {
+            attach_kvo();
+        }
+        window.a11y_init(sample_a11y_callbacks());
+        if !observe_before_init {
+            attach_kvo();
+        }
+
+        let notifications_before = KVO_NOTIFICATIONS.with(Cell::get);
+        unsafe {
+            let _: () = msg_send![&*gpui_view, willChangeValueForKey: &*key_path];
+            let _: () = msg_send![&*gpui_view, didChangeValueForKey: &*key_path];
+        }
+        assert!(
+            KVO_NOTIFICATIONS.with(Cell::get) > notifications_before,
+            "KVO observer remains active after a11y_init (observe_before_init={observe_before_init})"
+        );
+
+        unsafe {
+            assert!(
+                ax_tree_contains_title(ns_window, "Test", 6),
+                "window accessibility hierarchy reaches the GPUI button"
+            );
+            let _: Bool = msg_send![ns_window, makeFirstResponder: &*gpui_view];
+            let _: *mut AnyObject = msg_send![ns_window, accessibilityFocusedUIElement];
+            let bounds: Rect = msg_send![&*gpui_view, bounds];
+            let button_in_view = Rect {
+                x: 10.,
+                y: bounds.height - 10.,
+                width: 1.,
+                height: 1.,
+            };
+            let button_in_window: Rect = msg_send![
+                &*gpui_view,
+                convertRect: button_in_view,
+                toView: ptr::null_mut::<AnyObject>()
+            ];
+            let button_in_screen: Rect =
+                msg_send![ns_window, convertRectToScreen: button_in_window];
+            let hit: *mut AnyObject = msg_send![
+                ns_window,
+                accessibilityHitTest: Point {
+                    x: button_in_screen.x,
+                    y: button_in_screen.y,
+                }
+            ];
+            assert_eq!(
+                ax_element_title(hit).as_deref(),
+                Some("Test"),
+                "window accessibilityHitTest resolves the button at screen coordinates"
+            );
+        }
+
+        drop(window);
+        run_main_queue(0.1);
+
+        unsafe {
+            let _: () = msg_send![
+                &*gpui_view,
+                removeObserver: &*observer,
+                forKeyPath: &*key_path,
+                context: ptr::null_mut::<c_void>()
+            ];
+            let _: () = msg_send![
+                &*content_view,
+                removeObserver: &*observer,
+                forKeyPath: &*key_path,
+                context: ptr::null_mut::<c_void>()
+            ];
+        }
+    }
+
+    fn a11y_window_teardown_preserves_kvo_observers() {
+        let platform = MacPlatform::new_attached();
+
+        for (index, observe_before_init) in [false, true].into_iter().enumerate() {
+            let own = platform
+                .open_window(
+                    WindowHandle::<Blank>::new(WindowId::from(81 + index as u64)).into(),
+                    window_params(None),
+                )
+                .expect("own window");
+            check_a11y_kvo_teardown(own, observe_before_init);
+
+            let host = host_window(class!(NSWindow));
+            let (hosted, _) = open_hosted(&platform, 91 + index as u64, &host, None);
+            check_a11y_kvo_teardown(hosted, observe_before_init);
+            unsafe {
+                let _: () = msg_send![&*host, close];
+            }
+            run_main_queue(0.1);
+        }
+    }
+
+    fn appearance_change_defers_traffic_light_layout() {
+        let platform = MacPlatform::new_attached();
+        let mut params = window_params(None);
+        params.titlebar = Some(gpui::TitlebarOptions {
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(22.), px(18.))),
+            ..Default::default()
+        });
+        let window = platform
+            .open_window(
+                WindowHandle::<Blank>::new(WindowId::from(83)).into(),
+                params,
+            )
+            .expect("titled window");
+        let gpui_view = match window.window_handle().map(|handle| handle.as_raw()) {
+            Ok(RawWindowHandle::AppKit(handle)) => handle.ns_view.as_ptr().cast::<AnyObject>(),
+            _ => panic!("a window has an AppKit view"),
+        };
+        let ns_window = gpui_ns_window(&*window);
+        let close_button: *mut AnyObject =
+            unsafe { msg_send![ns_window, standardWindowButton: 0usize] };
+        assert!(!close_button.is_null(), "close button exists");
+
+        unsafe {
+            let _: () = msg_send![close_button, setFrameOrigin: Point { x: 7., y: 7. }];
+            let _: () = msg_send![gpui_view, viewDidChangeEffectiveAppearance];
+            let immediate: Rect = msg_send![close_button, frame];
+            assert_eq!(
+                (immediate.x, immediate.y),
+                (7., 7.),
+                "appearance change defers traffic light layout instead of mutating synchronously"
+            );
+        }
+
+        run_main_queue(0.1);
+        unsafe {
+            let settled: Rect = msg_send![close_button, frame];
+            assert_eq!((settled.x, settled.y), (22., 18.));
+        }
+
+        window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+        window.show_character_palette();
+        drop(window);
+        run_main_queue(0.1);
     }
 }

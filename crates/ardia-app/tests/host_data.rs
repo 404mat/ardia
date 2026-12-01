@@ -1043,3 +1043,32 @@ fn a_registry_change_while_listing_schedules_one_more_fetch() {
     let ids: Vec<&str> = updated.toolbar().iter().map(|x| x.id.as_str()).collect();
     assert_eq!(ids, ["alpha"]);
 }
+
+#[test]
+fn devtools_changed_notifies_page_topic_and_reports_engine_layout() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let tab = h.active();
+    let engine_tab = h.app.engine_tab(&tab).expect("engine tab");
+    let (hits, _subscription) = h.counter(HostTopics::PAGE);
+    assert!(
+        h.app
+            .devtools_layout(tab.clone(), [1000.0, 600.0])
+            .is_none()
+    );
+
+    h.engine
+        .tab_command(engine_tab, TabCommand::ShowDevTools)
+        .expect("show devtools");
+    h.app.pump();
+    assert!(
+        hits.load(Ordering::SeqCst) >= 1,
+        "DevToolsChanged notifies PAGE topic"
+    );
+    let layout = h
+        .app
+        .devtools_layout(tab, [1000.0, 600.0])
+        .expect("devtools layout when open");
+    assert_eq!(layout.devtools.height, 200.0);
+    assert_eq!(layout.page.y, 200.0);
+    assert_eq!(layout.page.height, 400.0);
+}

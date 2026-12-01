@@ -238,11 +238,60 @@ impl ScopeState {
     }
 
     pub fn rest_value(&self) -> Value {
-        let mut value = self.to_value();
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ScopeRest<'a> {
+            unapplied: &'a Vec<String>,
+            vv: &'a BTreeMap<String, u64>,
+            extra: &'a BTreeMap<String, Vec<u64>>,
+            files: &'a IndexMap<String, FileMeta>,
+            damaged: &'a IndexMap<String, Millis>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pending_since: &'a Option<IndexMap<String, Millis>>,
+            seq: u64,
+            outbox: &'a Vec<Op>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            journal: &'a Option<Vec<LogFile>>,
+            seen: &'a BTreeMap<String, Millis>,
+            joined: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            await_remote: &'a Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            await_since: &'a Option<Millis>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            rebase: &'a Option<Vec<String>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            rebase_id: &'a Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            apply_as: &'a Option<IndexMap<String, String>>,
+            snapshot_at: Millis,
+            pending: u64,
+            #[serde(flatten)]
+            other: &'a Fields,
+        }
+        let rest = ScopeRest {
+            unapplied: &self.unapplied,
+            vv: &self.vv,
+            extra: &self.extra,
+            files: &self.files,
+            damaged: &self.damaged,
+            pending_since: &self.pending_since,
+            seq: self.seq,
+            outbox: &self.outbox,
+            journal: &self.journal,
+            seen: &self.seen,
+            joined: self.joined,
+            await_remote: &self.await_remote,
+            await_since: &self.await_since,
+            rebase: &self.rebase,
+            rebase_id: &self.rebase_id,
+            apply_as: &self.apply_as,
+            snapshot_at: self.snapshot_at,
+            pending: self.pending,
+            other: &self.other,
+        };
+        let mut value = serde_json::to_value(&rest).unwrap_or(Value::Null);
         if let Value::Object(map) = &mut value {
-            map.shift_remove("records");
-            map.shift_remove("base");
-            map.shift_remove("applying");
             super::apply_batches::rest_with_applying(self, map);
         }
         value
@@ -2079,4 +2128,75 @@ pub fn sync_scope(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         session_base_writes: session_base_writes_since_start(state),
         stamps_refused: std::mem::take(&mut state.runtime.stamps_refused),
     })
+}
+
+#[cfg(test)]
+mod rest_value_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rest_value_matches_full_serialization_without_records_base_or_applying() {
+        let mut state = ScopeState::default();
+        state.put_record(
+            "t:1",
+            SyncRecord {
+                h: "000000000000100:0000:dev-a".into(),
+                v: json!({"url": "https://example.com", "title": "Example"}),
+                o: ("dev-a".into(), 1),
+            },
+        );
+        state.put_base("t:1", "{\"url\":\"https://example.com\"}".into());
+        state.unapplied.push("t:2".into());
+        state.vv.insert("dev-a".into(), 7);
+        state.extra.insert("dev-b".into(), vec![9, 11]);
+        state.files.insert(
+            "s-1".into(),
+            FileMeta {
+                d: "dev-a".into(),
+                k: FileKind::Snapshot,
+                s: Some(1),
+                vv: None,
+                at: 200,
+                b: Some(256),
+            },
+        );
+        state.damaged.insert("bad".into(), 300);
+        state
+            .pending_since
+            .get_or_insert_with(IndexMap::new)
+            .insert("p".into(), 400);
+        state.seq = 42;
+        state.seen.insert("dev-a".into(), 500);
+        state.joined = true;
+        state.await_remote = Some(false);
+        state.await_since = Some(600);
+        state.rebase = Some(vec!["t:".into()]);
+        state.rebase_id = Some("r-1".into());
+        state.apply_as = Some(IndexMap::from([("t:".into(), "a".into())]));
+        state.applying = Some(vec![super::super::apply_batches::ApplyBatch {
+            id: 3,
+            p: "t:".into(),
+            l: "launch-1".into(),
+            at: 700,
+            done: None,
+            r: None,
+            f: None,
+            ok: None,
+            cut: None,
+            k: IndexMap::from([("t:1".into(), (None, Some("1".into())))]),
+        }]);
+        state.snapshot_at = 800;
+        state.pending = 2;
+        state.other.insert("scopeGen".into(), json!("gen-1"));
+
+        let mut expected = state.to_value();
+        if let Value::Object(map) = &mut expected {
+            map.shift_remove("records");
+            map.shift_remove("base");
+            map.shift_remove("applying");
+            super::super::apply_batches::rest_with_applying(&state, map);
+        }
+        assert_eq!(state.rest_value(), expected);
+    }
 }
