@@ -57,14 +57,8 @@ check "versionName" "$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$badging"
 check "versionCode" "$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<<"$badging" | awk 'NR == 1')" "$(sed -n 's/^code=//p' <<<"$planned")"
 check "debuggable" "$(grep -c "^application-debuggable" <<<"$badging" || true)" "0"
 check "the native code" "$(sed -n "s/^native-code: //p" <<<"$badging" | tr -d "'" | tr ' ' ',')" "$abis"
-engine="$(python3 -c '
-import sys, zipfile
-apk = zipfile.ZipFile(sys.argv[1])
-names = set(apk.namelist())
-wanted = ["assets/phonon/THIRD_PARTY_NOTICES.txt"] + [f"lib/{abi}/{lib}" for abi in sys.argv[2].split(",") for lib in ("libptts_ffi.so", "libardiatalk.so")]
-print("missing " + ", ".join(n for n in wanted if n not in names) if any(n not in names for n in wanted) else "present")
-' "$apk" "$abis")"
-check "Talk to Me's engine" "$engine" "present"
+engine="$(python3 -I "$here/phonon-check.py" apk "$apk" --abis "$abis" 2>&1 | tr '\n' ';' | sed 's/;$//')"
+check "Talk to Me's engine problems" "${engine:-none}" "none"
 loose="$(python3 -c '
 import struct, sys, zipfile
 loose = []

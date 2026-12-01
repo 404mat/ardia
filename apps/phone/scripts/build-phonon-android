@@ -9,13 +9,15 @@
 # upstream's android/build.sh does with ARM64_FEATURES empty: the generic arm64 build, which runs on every arm64
 # phone. Writes DIR/<key>/jniLibs/<abi>/libptts_ffi.so and DIR/<key>/assets/phonon/THIRD_PARTY_NOTICES.txt (the
 # licence of every Rust crate linked in, from phonon-notices.py), and refuses a library whose LOAD segments aren't
-# 16 KB aligned or a crate whose licence isn't on the list. <key> is the revision and the hash of this script and
-# phonon-notices.py, so a second build with the same key only checks the cache. --print-dir prints DIR/<key> alone.
+# 16 KB aligned or a crate whose licence isn't on the list. <key> is the revision and the hash of this script,
+# phonon-notices.py and phonon-check.py. A build records the SHA-256 of each file in DIR/<key>/hashes.sha256; a later
+# run with the same key checks those hashes and the ELF rules (phonon-check.py cache) and rebuilds when either fails.
+# --print-dir prints DIR/<key> alone.
 # DIR is $ARDIA_PHONON_CACHE, else ~/.cache/ardia-phonon. Needs rustup, python3 and the NDK under ANDROID_NDK_HOME
 # (else $ANDROID_HOME/ndk/27.1.12297006). The build runs on Linux: corex's bots container or CI, never on a Mac.
 set -euo pipefail
 
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
 abis=arm64-v8a
 cache="${ARDIA_PHONON_CACHE:-$HOME/.cache/ardia-phonon}"
 printDir=0
@@ -43,7 +45,7 @@ sha() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1;
 
 revision="$(sed -n 's/.*"revision" *: *"\([0-9a-f]\{40\}\)".*/\1/p' "$resolved" | head -1)"
 [ -n "$revision" ] || die "no revision in $resolved"
-scriptsSha="$(cat "$here/build-phonon-android" "$here/phonon-notices.py" | { command -v sha256sum >/dev/null && sha256sum || shasum -a 256; } | cut -c1-12)"
+scriptsSha="$(cat "$here/build-phonon-android" "$here/phonon-notices.py" "$here/phonon-check.py" | { command -v sha256sum >/dev/null && sha256sum || shasum -a 256; } | cut -c1-12)"
 key="${revision:0:12}-$scriptsSha"
 out="$cache/$key"
 
@@ -55,16 +57,23 @@ triple() {
   esac
 }
 
+command -v python3 >/dev/null || die "python3 is missing"
+check() { python3 -I "$here/phonon-check.py" "$@"; }
 wanted=()
 IFS=',' read -r -a requested <<<"$abis"
 for abi in "${requested[@]}"; do
   triple "$abi" >/dev/null
   [ -s "$out/jniLibs/$abi/libptts_ffi.so" ] || wanted+=("$abi")
 done
-if [ ${#wanted[@]} -eq 0 ] && [ -s "$out/assets/phonon/THIRD_PARTY_NOTICES.txt" ]; then
-  say "Phonon $key: cached in $out"
-  [ "$printDir" = 1 ] && echo "$out"
-  exit 0
+if [ ${#wanted[@]} -eq 0 ]; then
+  if problems="$(check cache "$out" --abis "$abis" 2>&1)"; then
+    say "Phonon $key: cached in $out"
+    [ "$printDir" = 1 ] && echo "$out"
+    exit 0
+  fi
+  say "Phonon $key: the cached build failed its checks, rebuilding: ${problems//$'\n'/; }"
+  rm -rf "${out:?}"
+  wanted=("${requested[@]}")
 fi
 
 [ "$(uname)" = Linux ] || die "the library builds on Linux (corex's bots container or CI), not on $(uname)"
@@ -96,7 +105,7 @@ git -C "$src" checkout -q --force --detach "$revision"
 stage="$cache/$key.partial.$$"
 rm -rf "$stage"
 mkdir -p "$stage"
-[ -d "$out" ] && cp -R "$out/." "$stage/"
+wanted=("${requested[@]}")
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 for abi in "${wanted[@]}"; do
   t="$(triple "$abi")"
@@ -116,10 +125,6 @@ for abi in "${wanted[@]}"; do
     cargo build --quiet --locked --release --manifest-path "$src/Cargo.toml" -p ptts-ffi --target "$t" \
     || die "cargo build failed for $abi"
   lib="$cache/target/$t/release/libptts_ffi.so"
-  aligned="$("$bin/llvm-readelf" -lW "$lib" | awk '/LOAD/ { print $NF }' | sort -u | tr '\n' ' ')"
-  [ "$aligned" = "0x4000 " ] || die "$abi's LOAD segments are aligned to $aligned, not 16 KB"
-  needed="$("$bin/llvm-readelf" -dW "$lib" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | sort | tr '\n' ' ')"
-  [ "$needed" = "libc.so libdl.so libm.so " ] || die "$abi's library needs $needed, more than libc, libdl and libm"
   mkdir -p "$stage/jniLibs/$abi"
   cp "$lib" "$stage/jniLibs/$abi/libptts_ffi.so"
   say "built $abi in $(( $(date +%s) - started )) s: $(wc -c <"$lib" | tr -d ' ') bytes, sha256 $(sha "$lib")"
@@ -137,6 +142,8 @@ done
 python3 -I "$here/phonon-notices.py" --root "$src" --metadata "$metadata" --out "$stage/assets/phonon/THIRD_PARTY_NOTICES.txt" "${trees[@]}" >&2 \
   || die "the third-party notices could not be written"
 rm -f "$metadata" "${trees[@]}"
+check record "$stage" || die "the hashes could not be recorded"
+problems="$(check cache "$stage" --abis "$abis" 2>&1)" || die "the new build failed its checks: ${problems//$'\n'/; }"
 {
   echo "xn-ptts $revision"
   echo "rust $rust, NDK $ndkVersion, API $apiLevel"

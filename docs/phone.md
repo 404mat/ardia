@@ -2223,8 +2223,11 @@ xn-ptts' C library `libptts_ffi.so`.
   as the dotprod and fp16 build (the spike measured both; see #5792), plus x86_64 when a build asks for that ABI.
   It refuses a library that isn't 16 KB aligned or that needs more than libc, libdl and libm, and a revision whose
   `ptts.h` differs from the one the shim declares. The result is cached in `~/.cache/ardia-phonon/<revision>-<hash of
-  the two scripts>`, so the next build reuses it in milliseconds; corex's first build took about 3 minutes for both
-  ABIs. Two builds give the same bytes.
+  the three scripts>` with each file's SHA-256 in `hashes.sha256`; every later run checks those hashes and the ELF
+  rules (`apps/phone/scripts/phonon-check.py`: the ABI's machine, 16 KB LOAD alignment, no needed library beyond libc,
+  libdl and libm) and rebuilds an entry that fails, so a corrupt cache never reaches an APK, and `build-apk` and
+  `check-release-apk` run the same checks on the APK. corex's first build took about 3 minutes for both ABIs. Two
+  builds give the same bytes.
 - **Where it runs.** `build-apk` calls it and hands Gradle `-PardiaPhononDir`; `packages/phone/android/build.gradle`
   (`StagePhonon`) stages only the build's ABIs into `jniLibs` and the notices into `assets/phonon/`. A `--store`
   build refuses to go without it, a lab build without it says so in its stamp (`talk to me engine:`), and
@@ -2246,8 +2249,14 @@ xn-ptts' C library `libptts_ffi.so`.
   Phonon, a block at a time, two Rayon threads (`RAYON_NUM_THREADS`, set once before the first load); each play has
   its own float `AudioTrack` (24 kHz mono, media, speech) whose `PlaybackParams` set the speed with pitch kept. It
   starts after 100 ms of audio is queued, so 1.5× keeps ahead, writes without blocking so pause and stop never wait
-  on the track, follows the block being heard from the playback head, and restarts at that block if the track dies.
-  After loading it speaks a short warm-up line nobody hears, which removes the slow first sentence.
+  on the track, and follows the block being heard from the playback head. A track that dies (a write error, the
+  final padding included) or stops consuming queued audio for 3 s is replaced, restarting at the block being heard;
+  the third time in one answer it gives up with `onFailure`. A voice change is queued with its own callback and
+  applied before the next block, or once generation ends when it comes during the last one; a later change cancels
+  an earlier one still waiting. A track that can't be made or a recording that can't be opened is reported, never
+  thrown. Its seams (engine, track, worker and main scheduling, clock) are injected, and `TalkSpeakerTest` drives
+  these interleavings on the JVM. After loading it speaks a short warm-up line nobody hears, which removes the slow
+  first sentence.
 - **Measured** on the Pixel 9 emulator (arm64, 4 cores, on an Apple M6 Mac, much faster than most phones), lab R8
   build, 2026-12-01: the voice folder checks in 64 to 376 ms (SHA-256 of 66 MB); loading takes 0.1 to 0.3 s, or 0.8
   to 1.9 s with the warm-up; first audio comes 57 to 199 ms after `play` with the warm-up and 533 to 720 ms without.
@@ -2255,14 +2264,18 @@ xn-ptts' C library `libptts_ffi.so`.
   `stop` frees the worker 2 ms later, since generation waits on the track. The app's PSS goes from 188 MB to 346 to
   374 MB while it speaks. The APK grows by the 7.69 MB library and the 19 KB shim, stored, and 18 KB of compressed
   notices.
-- **The voice folder** (`TalkVoiceFolder`) must be inside the app's own storage and hold exactly the pinned files,
-  each at its pinned size and SHA-256: `config.json`, `tokenizer.json` and `model.q8.gguf` from
-  `gradium/phonon-31m-en` at the commit xn-ptts pins, and iPhone's six voice files from `voices.tsv`, which the CPU
-  engine reads as they are (`TalkVoiceFolderTest` keeps the two lists equal). That is its row in `boundaries.json`.
+- **The voice is loaded from a private copy** (`TalkVoiceFolder`). The pinned files are `config.json`,
+  `tokenizer.json` and `model.q8.gguf` from `gradium/phonon-31m-en` at the commit xn-ptts pins, and iPhone's six voice
+  files from `voices.tsv`, which the CPU engine reads as they are (`TalkVoiceFolderTest` keeps the two lists equal).
+  `install` copies each into `filesDir/talk-to-me/incoming-<uuid>/`, hashing the bytes it writes, refuses any file
+  that differs from its pin, and moves a complete copy into `voice-<key>` (the key hashes the pinned list) with a
+  `voice.sha256` marker; Phonon loads only that copy, and a later load reuses it without reading the source. The lab
+  folder must sit in the app's own storage with exactly the pinned layout (`installFrom`). The download will hand
+  `install` its archive's entries the same way. That is its row in `boundaries.json`.
 - **Testing** (lab and debug builds). `ArdiaTalkToMeModels <folder>` loads a voice folder pushed to the app's
   external files folder, and reads `ArdiaTalkToMeSay` (blocks split by ` | `, else a sample line) aloud;
   `ArdiaTalkToMeRecord <path.wav>` writes what the `AudioTrack` was given, with `<path.wav>.txt` listing each block;
-  `ArdiaTalkToMeVoice`, `ArdiaTalkToMeSpeed`, `ArdiaTalkToMeWarmUp false` and `ArdiaTalkToMeStopAfter <s>` set the
+  `ArdiaTalkToMeVoice`, `ArdiaTalkToMeSpeed`, `ArdiaTalkToMeWarmUp false` and `ArdiaTalkToMeStopAfter <s>`, and `ArdiaTalkToMeSwitchVoice <name>` with `ArdiaTalkToMeSwitchAfter <s>` set the
   rest. The log has `TALKTOME` lines: loaded, first audio, utterance, progress, finished, stopped.
 
 ## Pinch to Summarize

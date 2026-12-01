@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-# Usage: phonon-notices.py --root XN_PTTS --metadata METADATA.json --out NOTICES.txt TREE.txt [TREE.txt ...]
-# Writes the third-party notices for every crate linked into libptts_ffi.so. Each TREE.txt is the output of
-# `cargo tree -p ptts-ffi --target <triple> -e normal --prefix none --format "{p}"`, the crates that build links;
-# METADATA.json (`cargo metadata --format-version 1`) gives each one's licence, repository and folder. Each crate gets
-# its name, version, licence expression and repository, and the text of its LICENSE, LICENCE, COPYING, NOTICE and
-# UNLICENSE files, each distinct text written once and referred to by number; a workspace crate without its own files
-# gets the workspace's. Exits 1 when a linked crate is missing from the metadata or its licence expression names a
-# licence outside ALLOWED.
 import argparse
 import json
 import pathlib
 import re
 import sys
+
+HELP = """Writes the third-party notices for every crate linked into libptts_ffi.so. Each TREE.txt is the output of
+`cargo tree -p ptts-ffi --target <triple> -e normal --prefix none --format "{p}"`, the crates that build links;
+METADATA.json (`cargo metadata --format-version 1`) gives each one's licence, repository and folder. Each crate gets
+its name, version, licence expression and repository, and the text of its LICENSE, LICENCE, COPYING, NOTICE and
+UNLICENSE files, each distinct text written once and referred to by number; a workspace crate without its own files
+gets the workspace's. Exits 1 when a linked crate is missing from the metadata or its licence expression names a
+licence outside ALLOWED."""
 
 ALLOWED = {
     "MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib",
@@ -33,7 +33,7 @@ def licence_files(directory):
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", required=True)
     parser.add_argument("--metadata", required=True)
     parser.add_argument("--out", required=True)

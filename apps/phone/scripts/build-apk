@@ -161,17 +161,10 @@ if [ "$r8" = "1" ] && ! names="$(ARDIA_BUILD_ROOT="$root" python3 "$here/../test
   echo "check-names.py found names R8 lost: kept as $name.rejected.apk, not shipped" >&2
   exit 1
 fi
-if [ -n "$phononDir" ] && ! missing="$(python3 -c '
-import sys, zipfile
-names = set(zipfile.ZipFile(sys.argv[1]).namelist())
-wanted = ["assets/phonon/THIRD_PARTY_NOTICES.txt"] + [f"lib/{abi}/{lib}" for abi in sys.argv[2].split(",") for lib in ("libptts_ffi.so", "libardiatalk.so")]
-gone = [name for name in wanted if name not in names]
-print(", ".join(gone))
-sys.exit(1 if gone else 0)
-' "$built" "$abis")"; then
+if [ -n "$phononDir" ] && ! missing="$(python3 -I "$here/phonon-check.py" apk "$built" --abis "$abis" 2>&1)"; then
   mv "$built" "$out/$name.rejected.apk"
   [ "$bundle" = "1" ] && mv "$out/$name.building.aab" "$out/$name.rejected.aab"
-  echo "the APK is missing Talk to Me's engine ($missing): kept as $name.rejected.apk, not shipped" >&2
+  echo "Talk to Me's engine in the APK failed its checks (${missing//$'\n'/; }): kept as $name.rejected.apk, not shipped" >&2
   exit 1
 fi
 if [ "$bundle" = "1" ]; then

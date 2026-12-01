@@ -1,0 +1,220 @@
+package com.ardia.talk
+
+import java.io.File
+import java.util.concurrent.CancellationException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TalkSpeakerTest {
+    private class FakeTrack(val onHead: () -> Unit, private val deadOnPadding: Boolean) : TalkSpeaker.Track {
+        var head = 0L
+        var written = 0L
+        var playing = false
+        var released = false
+
+        override fun write(pcm: FloatArray, offset: Int, count: Int): Int {
+            if (deadOnPadding && count == TalkSpeaker.PAD_FRAMES && pcm.all { it == 0f }) return DEAD_OBJECT
+            written += count
+            return count
+        }
+        override fun play() {
+            playing = true
+        }
+        override fun pause() {
+            playing = false
+        }
+        override fun flush() {}
+        override fun release() {
+            released = true
+        }
+        override fun head(): Long = head
+        override fun setSpeed(rate: Float) {}
+        override fun setMarker(frames: Long) {}
+    }
+
+    private class FakeSeams : TalkSpeaker.Seams {
+        val workQueue = ArrayDeque<() -> Unit>()
+        val mainQueue = ArrayDeque<() -> Unit>()
+        val later = mutableListOf<Pair<Long, () -> Unit>>()
+        val tracks = mutableListOf<FakeTrack>()
+        var clock = 0L
+        var trackFails = false
+        var deadOnPadding = 0
+        var stopped = false
+
+        override fun track(onHead: () -> Unit): TalkSpeaker.Track {
+            if (trackFails) throw UnsupportedOperationException("no audio track")
+            return FakeTrack(onHead, deadOnPadding-- > 0).also { tracks += it }
+        }
+        override fun work(task: () -> Unit): Boolean {
+            if (stopped) return false
+            workQueue.addLast(task)
+            return true
+        }
+        override fun stopWork() {
+            stopped = true
+        }
+        override fun main(task: () -> Unit) {
+            mainQueue.addLast(task)
+        }
+        override fun mainAfter(millis: Long, task: () -> Unit) {
+            later += (clock + millis) to task
+        }
+        override fun now(): Long = clock
+
+        fun runAll() {
+            while (workQueue.isNotEmpty() || mainQueue.isNotEmpty()) {
+                while (workQueue.isNotEmpty()) workQueue.removeFirst()()
+                while (mainQueue.isNotEmpty()) mainQueue.removeFirst()()
+            }
+        }
+
+        fun advance(millis: Long) {
+            val until = clock + millis
+            while (true) {
+                val next = later.filter { it.first <= until }.minByOrNull { it.first } ?: break
+                later.remove(next)
+                clock = maxOf(clock, next.first)
+                next.second()
+                runAll()
+            }
+            clock = until
+        }
+    }
+
+    private class FakeEngine : TalkSpeaker.Engine {
+        override val voices = TalkVoiceFolder.VOICES
+        val setVoiceCalls = mutableListOf<String>()
+        var onSetVoice: (String) -> Unit = {}
+        var duringSpeak: (String) -> Unit = {}
+        var speakFails = false
+
+        override fun setVoice(name: String) {
+            setVoiceCalls += name
+            onSetVoice(name)
+        }
+        override fun speak(text: String, onAudio: (FloatArray) -> Boolean) {
+            if (speakFails) throw IllegalStateException("Phonon could not speak")
+            duringSpeak(text)
+            repeat(3) { if (!onAudio(FloatArray(TalkSpeaker.PREROLL_FRAMES) { 0.1f })) return }
+        }
+        override fun close() {}
+    }
+
+    private val engine = FakeEngine()
+    private val seams = FakeSeams()
+    private val speaker = TalkSpeaker(engine, seams, "Harper")
+    private val failures = mutableListOf<String>()
+
+    init {
+        speaker.onFailure = { failures += it }
+    }
+
+    @Test
+    fun aVoiceRequestArrivingWhileAnotherIsAppliedKeepsItsOwnCallback() {
+        var first: Result<Unit>? = null
+        var second: Result<Unit>? = null
+        var secondSawItsVoice = false
+        engine.onSetVoice = { name ->
+            if (name == "Juniper") speaker.setVoice("Maeve") { result ->
+                second = result
+                secondSawItsVoice = engine.setVoiceCalls.lastOrNull() == "Maeve"
+            }
+        }
+        speaker.setVoice("Juniper") { first = it }
+        seams.runAll()
+        assertEquals(listOf("Juniper", "Maeve"), engine.setVoiceCalls)
+        assertTrue(first!!.isSuccess)
+        assertTrue(second!!.isSuccess)
+        assertTrue("the second request completed only once its own voice was set", secondSawItsVoice)
+        assertEquals("Maeve", speaker.voice)
+    }
+
+    @Test
+    fun aSupersededVoiceRequestIsCancelledAndOnlyTheLatestIsApplied() {
+        var first: Result<Unit>? = null
+        var second: Result<Unit>? = null
+        speaker.setVoice("Juniper") { first = it }
+        speaker.setVoice("Hugh") { second = it }
+        seams.runAll()
+        assertTrue(first!!.exceptionOrNull() is CancellationException)
+        assertTrue(second!!.isSuccess)
+        assertEquals(listOf("Hugh"), engine.setVoiceCalls)
+    }
+
+    @Test
+    fun aVoiceChangeDuringTheLastBlockIsAppliedOnceGenerationEnds() {
+        var changed: Result<Unit>? = null
+        engine.duringSpeak = { text -> if (text == "last") speaker.setVoice("Hugh") { changed = it } }
+        speaker.play(listOf("first", "last"))
+        seams.runAll()
+        assertTrue(changed!!.isSuccess)
+        assertEquals("Hugh", speaker.voice)
+    }
+
+    @Test
+    fun aTrackThatDiesOnTheFinalPaddingRestartsAndFinishes() {
+        var finished = false
+        speaker.onFinished = { finished = true }
+        seams.deadOnPadding = 1
+        speaker.play(listOf("only"))
+        seams.runAll()
+        assertEquals("a fresh track took over", 2, seams.tracks.size)
+        assertTrue(seams.tracks[0].released)
+        val second = seams.tracks[1]
+        second.head = second.written
+        second.onHead()
+        seams.runAll()
+        assertTrue(finished)
+        assertFalse(speaker.isSpeaking)
+        assertTrue(failures.isEmpty())
+    }
+
+    @Test
+    fun aTrackThatStopsConsumingIsReplacedThenGivenUpOn() {
+        speaker.play(listOf("only"))
+        seams.runAll()
+        repeat(20) { seams.advance(TalkSpeaker.WATCH_MILLIS) }
+        assertEquals(TalkSpeaker.MAX_DEAD_RESTARTS + 1, seams.tracks.size)
+        assertEquals(listOf("the audio output stopped"), failures)
+        assertFalse(speaker.isSpeaking)
+        assertTrue(seams.tracks.all { it.released })
+    }
+
+    @Test
+    fun aTrackThatCannotBeMadeReportsAFailureInsteadOfThrowing() {
+        seams.trackFails = true
+        speaker.play(listOf("only"))
+        seams.runAll()
+        assertFalse(speaker.isSpeaking)
+        assertTrue(failures.single().startsWith("the audio output didn't start"))
+    }
+
+    @Test
+    fun anEngineFailureEndsSpeakingAndIsReported() {
+        engine.speakFails = true
+        speaker.play(listOf("only"))
+        seams.runAll()
+        assertFalse(speaker.isSpeaking)
+        assertEquals(listOf("Phonon could not speak"), failures)
+        assertTrue(seams.tracks.single().released)
+    }
+
+    @Test
+    fun aRecordingThatCannotBeOpenedFailsWithoutStoppingSpeech() {
+        val missing = File(File(System.getProperty("java.io.tmpdir"), "talk-no-such-${System.nanoTime()}"), "out.wav")
+        assertTrue(speaker.record(missing).isFailure)
+        assertNull(speaker.finishRecording().exceptionOrNull())
+        speaker.play(listOf("only"))
+        seams.runAll()
+        assertTrue(speaker.isSpeaking)
+        assertTrue(failures.isEmpty())
+    }
+
+    private companion object {
+        const val DEAD_OBJECT = -6
+    }
+}

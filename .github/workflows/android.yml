@@ -13,6 +13,7 @@ on:
       - ".github/actions/phonon-android/**"
       - "apps/phone/scripts/build-phonon-android"
       - "apps/phone/scripts/phonon-notices.py"
+      - "apps/phone/scripts/phonon-check.py"
       - "packages/phone/ios/ArdiaTalk/Package.resolved"
   push:
     branches: [main]
@@ -27,6 +28,7 @@ on:
       - ".github/actions/phonon-android/**"
       - "apps/phone/scripts/build-phonon-android"
       - "apps/phone/scripts/phonon-notices.py"
+      - "apps/phone/scripts/phonon-check.py"
       - "packages/phone/ios/ArdiaTalk/Package.resolved"
 
 permissions:
