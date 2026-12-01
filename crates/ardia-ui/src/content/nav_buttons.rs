@@ -34,7 +34,7 @@ pub const RETURN_ROTATION: f32 = 28.0;
 pub const HANDOFF: Duration = Duration::from_millis(300);
 pub const HANDOFF_INCOMING_DELAY: f32 = 35.0;
 pub const HANDOFF_TRAVEL: f32 = 4.0;
-pub const LONG_PRESS: Duration = Duration::from_millis(500);
+pub const LONG_PRESS: Duration = Duration::from_millis(450);
 
 pub fn back_closes_tab(state: &BrowserState, tab: &Tab) -> bool {
     let Some(opener) = tab.opener_id.as_ref() else {
@@ -292,9 +292,10 @@ fn frame(
 }
 
 type PressHandler = Rc<dyn Fn(OpenMode, &mut Window, &mut App)>;
+type MenuHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Default)]
-struct HistoryButtonState {
+pub(crate) struct HistoryButtonState {
     handoff: Option<Instant>,
     pressed: u64,
     long_fired: bool,
@@ -389,11 +390,48 @@ impl RenderOnce for HistoryButton {
             None => vec![glyph(icon, toolbar::GLYPH, color, Pose::SHOWN).into_any_element()],
         };
         let direction = self.direction;
-        let menu = {
+        let gesture = HistoryGesture {
+            direction,
+            tab: Arc::clone(&self.tab),
+            emit: self.emit.clone(),
+            host: Arc::clone(&self.host),
+            back: self.back.clone(),
+            focus: self.focus.clone(),
+        };
+        let reduce = cx.reduce_motion();
+        frame(self.id, &self.place, &self.ink, enabled, tip.clone())
+            .debug_selector(move || self_selector(direction))
+            .when(enabled, |this| gesture.attach(this, state.clone(), reduce))
+            .when(!enabled, |this| {
+                this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
+            .tooltip(tooltip(tip, &self.p))
+            .children(face)
+    }
+}
+
+pub(crate) struct HistoryGesture {
+    pub direction: HistoryDirection,
+    pub tab: Arc<Tab>,
+    pub emit: Emit,
+    pub host: Arc<dyn UiHost>,
+    pub back: Vec<Msg>,
+    pub focus: Option<Msg>,
+}
+
+impl HistoryGesture {
+    pub(crate) fn attach(
+        self,
+        this: gpui::Stateful<gpui::Div>,
+        state: gpui::Entity<HistoryButtonState>,
+        reduce: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        let direction = self.direction;
+        let menu: MenuHandler = {
             let emit = self.emit.clone();
             let tab = self.tab.id.clone();
             let focus = self.focus.clone();
-            move |window: &mut Window, cx: &mut App| {
+            Rc::new(move |window: &mut Window, cx: &mut App| {
                 if let Some(focus) = focus.clone() {
                     emit.send(focus, window, cx);
                 }
@@ -405,17 +443,15 @@ impl RenderOnce for HistoryButton {
                     window,
                     cx,
                 );
-            }
+            })
         };
-        let menu = Rc::new(menu);
         let press: PressHandler = {
-            let emit = self.emit.clone();
-            let tab = Arc::clone(&self.tab);
-            let host = Arc::clone(&self.host);
-            let back = self.back.clone();
-            let focus = self.focus.clone();
+            let emit = self.emit;
+            let tab = self.tab;
+            let host = self.host;
+            let back = self.back;
+            let focus = self.focus;
             let state = state.clone();
-            let reduce = cx.reduce_motion();
             Rc::new(move |mode, window, cx| {
                 if let Some(focus) = focus.clone() {
                     emit.send(focus, window, cx);
@@ -437,73 +473,98 @@ impl RenderOnce for HistoryButton {
                 window.refresh();
             })
         };
-        frame(self.id, &self.place, &self.ink, enabled, tip.clone())
-            .debug_selector(move || self_selector(direction))
-            .when(enabled, |this| {
-                let press_down = state.clone();
-                let long_menu = Rc::clone(&menu);
-                let click_state = state.clone();
-                let click = Rc::clone(&press);
-                let middle = Rc::clone(&press);
-                let right_menu = Rc::clone(&menu);
-                this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    cx.stop_propagation();
-                    let token = press_down.update(cx, |s, _| {
-                        s.pressed += 1;
-                        s.long_fired = false;
-                        s.pressed
-                    });
-                    let watch = press_down.clone();
-                    let fire = Rc::clone(&long_menu);
-                    window
-                        .spawn(cx, async move |cx| {
-                            cx.background_executor().timer(LONG_PRESS).await;
-                            let _ = cx.update(|window, cx| {
-                                let still = watch.read(cx).pressed == token;
-                                if still {
-                                    watch.update(cx, |s, _| s.long_fired = true);
-                                    fire(window, cx);
-                                }
-                            });
-                        })
-                        .detach();
-                })
-                .on_mouse_up(MouseButton::Left, {
-                    let up = state.clone();
-                    move |_, _, cx| {
-                        up.update(cx, |s, _| s.pressed += 1);
-                    }
-                })
-                .on_mouse_up_out(MouseButton::Left, {
-                    let up = state.clone();
-                    move |_, _, cx| {
-                        up.update(cx, |s, _| s.pressed += 1);
-                    }
-                })
-                .on_click(move |event: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    if click_state.read(cx).long_fired {
-                        click_state.update(cx, |s, _| s.long_fired = false);
-                        return;
-                    }
-                    let m = event.modifiers();
-                    click(open_mode_for(m.platform, m.shift, m.alt, false), window, cx);
-                })
-                .on_mouse_down(MouseButton::Middle, move |event, window, cx| {
-                    cx.stop_propagation();
-                    let m = event.modifiers;
-                    middle(open_mode_for(m.platform, m.shift, m.alt, true), window, cx);
-                })
-                .on_mouse_down(MouseButton::Right, move |_, window, cx| {
-                    cx.stop_propagation();
-                    right_menu(window, cx);
-                })
+        let press_down = state.clone();
+        let long_menu = Rc::clone(&menu);
+        let click_state = state.clone();
+        let click = Rc::clone(&press);
+        let middle = Rc::clone(&press);
+        let right_menu = Rc::clone(&menu);
+        this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .capture_any_mouse_down(move |event, window, cx| {
+                if event.button != MouseButton::Left {
+                    return;
+                }
+                let token = press_down.update(cx, |s, _| {
+                    s.pressed += 1;
+                    s.long_fired = false;
+                    s.pressed
+                });
+                let watch = press_down.clone();
+                let fire = Rc::clone(&long_menu);
+                window
+                    .spawn(cx, async move |cx| {
+                        cx.background_executor().timer(LONG_PRESS).await;
+                        let _ = cx.update(|window, cx| {
+                            let still = watch.read(cx).pressed == token;
+                            if still {
+                                watch.update(cx, |s, _| s.long_fired = true);
+                                fire(window, cx);
+                            }
+                        });
+                    })
+                    .detach();
             })
+            .on_mouse_up(MouseButton::Left, {
+                let up = state.clone();
+                move |_, _, cx| {
+                    up.update(cx, |s, _| s.pressed += 1);
+                }
+            })
+            .on_mouse_up_out(MouseButton::Left, {
+                let up = state;
+                move |_, _, cx| {
+                    up.update(cx, |s, _| s.pressed += 1);
+                }
+            })
+            .on_click(move |event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if click_state.read(cx).long_fired {
+                    click_state.update(cx, |s, _| s.long_fired = false);
+                    return;
+                }
+                let m = event.modifiers();
+                click(open_mode_for(m.platform, m.shift, m.alt, false), window, cx);
+            })
+            .on_mouse_down(MouseButton::Middle, move |event, window, cx| {
+                cx.stop_propagation();
+                let m = event.modifiers;
+                middle(open_mode_for(m.platform, m.shift, m.alt, true), window, cx);
+            })
+            .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                cx.stop_propagation();
+                right_menu(window, cx);
+            })
+    }
+}
+
+#[derive(IntoElement)]
+pub(crate) struct HistoryNav {
+    pub id: &'static str,
+    pub gesture: HistoryGesture,
+    pub enabled: bool,
+    pub child: AnyElement,
+}
+
+impl RenderOnce for HistoryNav {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = self.id;
+        let state = window.use_keyed_state(
+            SharedString::from(format!("{id}:{}", self.gesture.tab.window_id)),
+            cx,
+            |_, _| HistoryButtonState::default(),
+        );
+        let reduce = cx.reduce_motion();
+        let enabled = self.enabled;
+        let gesture = self.gesture;
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .child(self.child)
+            .when(enabled, |this| gesture.attach(this, state, reduce))
             .when(!enabled, |this| {
                 this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             })
-            .tooltip(tooltip(tip, &self.p))
-            .children(face)
     }
 }
 

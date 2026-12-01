@@ -46,7 +46,25 @@ pub struct Chrome<'a> {
     pub toast_focus: Option<&'a [gpui::FocusHandle; 2]>,
 }
 
-impl Chrome<'_> {
+impl<'a> Chrome<'a> {
+    pub fn ink(&self) -> Chrome<'a> {
+        let look = self.look.ink();
+        Chrome {
+            look,
+            p: &look.p,
+            ..*self
+        }
+    }
+
+    pub fn surface(&self) -> Chrome<'a> {
+        let look = self.look.surface();
+        Chrome {
+            look,
+            p: &look.p,
+            ..*self
+        }
+    }
+
     pub fn is_active(&self, tab: &TabId) -> bool {
         self.active.is_some_and(|active| &active.id == tab)
     }

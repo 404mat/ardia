@@ -487,7 +487,10 @@ thread_local! {
 }
 
 pub fn marked_engine(c: &Chrome, tab: &Tab, size: f32) -> Option<ardia_state::model::PageEngine> {
-    if size < ENGINE_MARK_MIN_ICON || !c.host.offers_engine_choice() {
+    if size < ENGINE_MARK_MIN_ICON
+        || !c.host.offers_engine_choice()
+        || c.host.tab_capture(&tab.id).is_some()
+    {
         return None;
     }
     ENGINE_MARKS.with(|cell| {

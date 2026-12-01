@@ -4,7 +4,7 @@ use ardia_state::{Action, TabId};
 use gpui::{AppContext, TestAppContext};
 
 use super::support::Browser;
-use crate::primitives::fade_label::record_painted_labels;
+use crate::primitives::fade_label::take_painted_labels;
 use crate::sidebar::row_look::{SLEEPING_TITLE_OPACITY, row_marks};
 
 fn key(prefix: &str, id: &TabId) -> &'static str {
@@ -21,8 +21,9 @@ fn inspect_region(
     cx: &mut TestAppContext,
     region: gpui::Bounds<gpui::Pixels>,
 ) -> RegionPaint {
-    let (bars, labels) = record_painted_labels(|| {
-        cx.update_window(browser.handle.into(), |_, window, cx| {
+    let _ = take_painted_labels();
+    let bars = cx
+        .update_window(browser.handle.into(), |_, window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
             let scale = window.scale_factor();
@@ -58,21 +59,21 @@ fn inspect_region(
                 })
                 .collect::<Vec<_>>()
         })
-        .expect("the window is open")
-    });
+        .expect("the window is open");
+    let labels = take_painted_labels();
     let left = f32::from(region.origin.x);
     let right = left + f32::from(region.size.width);
     let top = f32::from(region.origin.y);
     let bottom = top + f32::from(region.size.height);
     let title_alphas = labels
         .into_iter()
-        .filter(|label| {
-            let center = label.bounds.center();
+        .filter(|(bounds, _)| {
+            let center = bounds.center();
             let x = f32::from(center.x);
             let y = f32::from(center.y);
             x >= left && x <= right && y >= top && y <= bottom
         })
-        .map(|label| label.alpha)
+        .map(|(_, color)| color.a)
         .collect();
     RegionPaint { bars, title_alphas }
 }
