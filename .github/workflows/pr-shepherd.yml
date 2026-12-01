@@ -42,6 +42,7 @@ jobs:
       - name: ardia-agents App token, for pushes that start CI
         id: app
         if: ${{ vars.LAND_APP_ID != '' && !inputs.dry_run }}
+        continue-on-error: true
         env:
           LAND_APP_ID: ${{ vars.LAND_APP_ID }}
           LAND_APP_PRIVATE_KEY: ${{ secrets.LAND_APP_PRIVATE_KEY }}

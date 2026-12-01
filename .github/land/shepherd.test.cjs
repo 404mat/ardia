@@ -149,7 +149,7 @@ test("a base counts as landed only when its branch still points at the head a PR
       b4: null,
     },
   };
-  assert.deepEqual([...shepherd.landedBases(bases, data, "main", "o/r")], ["stack/a"]);
+  assert.deepEqual([...shepherd.landedBases(bases, data, "main", "o/r")], [["stack/a", "a1"]]);
   const prs = [pr({ number: 1, base: "stack/a" }), pr({ number: 2, base: "stack/b" }), pr({ number: 3 })];
   assert.deepEqual(shepherd.retargets(prs, new Set(["stack/a"]), "main").map((item) => item.number), [1]);
 });
@@ -173,7 +173,8 @@ test("review threads past the first page count as unresolved", () => {
 const conventionsNode = { __typename: "CheckRun", databaseId: 1, name: "conventions", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 10, app: { slug: "github-actions" }, workflowRun: { databaseId: 5, event: "pull_request", workflow: { name: "Conventions" } } } };
 const greptileNode = { __typename: "CheckRun", databaseId: 2, name: "Greptile Review", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 20, app: { slug: "greptile-apps" }, workflowRun: null } };
 const failedNode = { __typename: "CheckRun", databaseId: 3, name: "GPUI crates", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { databaseId: 30, app: { slug: "github-actions" }, workflowRun: { databaseId: 77, event: "pull_request", workflow: { name: "GPUI" } } } };
-const passing = [conventionsNode, greptileNode];
+const linkedNode = { __typename: "CheckRun", databaseId: 4, name: "linked-issue", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 40, app: { slug: "github-actions" }, workflowRun: { databaseId: 6, event: "pull_request_target", workflow: { name: "Linked issue" } } } };
+const passing = [conventionsNode, greptileNode, linkedNode];
 
 function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base = "main", threads = [], totalThreads, labels = ["vouch:trusted"], author = "mantrakp04", autoMerge = true, contexts = passing, hasNextPage = false, state = "OPEN" } = {}) {
   const head = String(number).repeat(40).slice(0, 40);
@@ -197,7 +198,8 @@ function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base =
   };
 }
 
-function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(state), stalledSearch = [], singles = {}, comments = {}, pulls = {}, runs = {}, jobs = {}, logs = {} }) {
+function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(state), stalledSearch = [], singles = {}, comments = {}, pulls = {}, runs = {}, jobs = {}, logs = {}, refs = {} }) {
+  const refShas = { "pr-board": boardBranch ? "board1" : null, ...Object.fromEntries(Object.keys(landed).map((name) => [name, "tip"])), ...refs };
   const calls = [];
   const queue = [...pages];
   const rest = {
@@ -208,16 +210,15 @@ function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(st
       },
     },
     git: {
-      getRef: async () => {
-        if (!boardBranch) throw Object.assign(new Error("missing"), { status: 404 });
-        return { data: {} };
+      getRef: async ({ ref }) => {
+        const name = ref.replace(/^heads\//, "");
+        const value = typeof refShas[name] === "function" ? refShas[name]() : refShas[name];
+        if (!value) throw Object.assign(new Error("missing"), { status: 404 });
+        return { data: { object: { sha: value } } };
       },
       createTree: async (params) => (calls.push({ kind: "tree", params }), { data: { sha: "tree1" } }),
       createCommit: async (params) => (calls.push({ kind: "commit", params }), { data: { sha: "commit1" } }),
-      updateRef: async (params) => {
-        calls.push({ kind: "updateRef", params });
-        throw Object.assign(new Error("missing"), { status: 422 });
-      },
+      updateRef: async (params) => (calls.push({ kind: "updateRef", params }), { data: {} }),
       createRef: async (params) => (calls.push({ kind: "createRef", params }), { data: {} }),
     },
     pulls: {
@@ -278,7 +279,7 @@ test("a run flags a quiet PR with open threads, retargets a landed base after a 
   assert.equal(github.calls.find((call) => call.kind === "retarget").params.pull_number, 2);
   assert.deepEqual(github.calls.filter((call) => call.kind === "label").map((call) => call.params.issue_number), [1]);
   assert.match(github.calls.find((call) => call.kind === "comment" && call.params.issue_number === 1).params.body, /1 unresolved review thread/);
-  assert.deepEqual(kinds.slice(-4), ["tree", "commit", "updateRef", "createRef"]);
+  assert.deepEqual(kinds.slice(-3), ["tree", "commit", "createRef"]);
   const written = JSON.parse(github.calls.find((call) => call.kind === "tree").params.tree[0].content);
   assert.equal(written.prs.length, 3);
   assert.deepEqual(written.prs.find((entry) => entry.number === 1).stalled, ["1 unresolved review thread"]);
@@ -462,4 +463,27 @@ test("the shepherd runs only on a schedule or by hand, from the default branch, 
   assert.match(text, /persist-credentials: false/);
   assert.match(text, /::add-mask::\$token/);
   assert.doesNotMatch(text, /pull_request|workflow_run|issue_comment/);
+});
+
+test("a board run with an existing board replaces it only if nobody moved it meanwhile", async () => {
+  const ok = fakeGithub({ pages: [[node({ number: 1 })]], state: boardState({}) });
+  await shepherd.run({ github: ok, context, core, now: NOW, appToken: "" });
+  assert.deepEqual(ok.calls.filter((call) => call.kind === "updateRef").map((call) => call.params.force), [true]);
+  let reads = 0;
+  const moved = fakeGithub({ pages: [[node({ number: 1 })]], state: boardState({}), refs: { "pr-board": () => (reads++ ? "someone-else" : "board1") } });
+  await assert.rejects(shepherd.run({ github: moved, context, core, now: NOW, appToken: "" }), /moved during this run/);
+  assert.ok(!moved.calls.some((call) => call.kind === "updateRef"));
+});
+
+test("a base branch that moved after the landed check isn't retargeted from", async () => {
+  const github = fakeGithub({ pages: [[node({ number: 2, base: "stack/a" })]], landed: { "stack/a": true }, refs: { "stack/a": "new-work" } });
+  await shepherd.run({ github, context, core, now: NOW, appToken: "" });
+  assert.ok(!github.calls.some((call) => call.kind === "retarget"));
+});
+
+test("the board shows the verdict GitHub will see for a head shared with a held PR", async () => {
+  const shared = node({ number: 1 });
+  const held = { ...node({ number: 2, labels: ["vouch:trusted", "hold"] }), headRefOid: shared.headRefOid, commits: shared.commits };
+  const board = await shepherd.run({ github: fakeGithub({ pages: [[shared, held]] }), context, core, now: NOW, appToken: "", dryRun: true });
+  assert.equal(board.prs.find((entry) => entry.number === 1).gate, "failure");
 });

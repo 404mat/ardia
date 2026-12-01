@@ -56,7 +56,7 @@ const ONE_PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
 }`;
 
 const STALLED_SEARCH_QUERY = `query($search: String!) {
-  search(query: $search, type: ISSUE, first: 50) { nodes { ... on PullRequest { number } } }
+  search(query: $search, type: ISSUE, first: 100) { nodes { ... on PullRequest { number } } }
 }`;
 
 function describe(node, contexts, complete) {
@@ -195,12 +195,12 @@ function mergedBasesQuery(bases) {
 }
 
 function landedBases(bases, data, defaultBranch, repoName) {
-  const landed = new Set();
+  const landed = new Map();
   bases.forEach((base, index) => {
     const ref = data.repository[`b${index}`];
     if (!ref || !ref.target) return;
     const merged = ref.associatedPullRequests.nodes.some((node) => node.baseRefName === defaultBranch && node.headRefOid === ref.target.oid && node.headRepository && node.headRepository.nameWithOwner === repoName);
-    if (merged) landed.add(base);
+    if (merged) landed.set(base, ref.target.oid);
   });
   return landed;
 }
@@ -230,13 +230,19 @@ function boardEntry(pr, verdict, reasons, flagged) {
   };
 }
 
-async function readState(github, repo) {
+async function branchSha(github, repo, branch) {
   try {
-    await github.rest.git.getRef({ owner: repo.owner, repo: repo.repo, ref: `heads/${BOARD_BRANCH}` });
+    const { data } = await github.rest.git.getRef({ owner: repo.owner, repo: repo.repo, ref: `heads/${branch}` });
+    return data.object.sha;
   } catch (error) {
-    if (error.status === 404) return {};
+    if (error.status === 404) return null;
     throw error;
   }
+}
+
+async function readState(github, repo) {
+  const refSha = await branchSha(github, repo, BOARD_BRANCH);
+  if (!refSha) return { state: {}, refSha: null };
   let board;
   try {
     const { data } = await github.rest.repos.getContent({ owner: repo.owner, repo: repo.repo, path: BOARD_FILE, ref: BOARD_BRANCH });
@@ -245,19 +251,25 @@ async function readState(github, repo) {
     throw new Error(`${BOARD_BRANCH} exists but holds no readable ${BOARD_FILE} (${error.message}); refusing to overwrite a branch the shepherd didn't write`);
   }
   if (!board || board.version !== BOARD_VERSION || !board.state) throw new Error(`${BOARD_BRANCH} holds a board the shepherd doesn't know; refusing to overwrite it`);
-  return board.state;
+  return { state: board.state, refSha };
 }
 
-async function writeBoard(github, repo, board) {
+async function writeBoard(github, repo, board, expectedSha) {
   const content = `${JSON.stringify(board, null, 1)}\n`;
   const { data: tree } = await github.rest.git.createTree({ owner: repo.owner, repo: repo.repo, tree: [{ path: BOARD_FILE, mode: "100644", type: "blob", content }] });
   const { data: commit } = await github.rest.git.createCommit({ owner: repo.owner, repo: repo.repo, message: `${BOARD_COMMIT_PREFIX}${board.generatedAt}`, tree: tree.sha, parents: [] });
-  try {
-    await github.rest.git.updateRef({ owner: repo.owner, repo: repo.repo, ref: `heads/${BOARD_BRANCH}`, sha: commit.sha, force: true });
-  } catch (error) {
-    if (error.status !== 422 && error.status !== 404) throw error;
-    await github.rest.git.createRef({ owner: repo.owner, repo: repo.repo, ref: `refs/heads/${BOARD_BRANCH}`, sha: commit.sha });
+  if (!expectedSha) {
+    try {
+      await github.rest.git.createRef({ owner: repo.owner, repo: repo.repo, ref: `refs/heads/${BOARD_BRANCH}`, sha: commit.sha });
+    } catch (error) {
+      if (error.status === 422) throw new Error(`${BOARD_BRANCH} appeared during this run; refusing to overwrite it`);
+      throw error;
+    }
+    return;
   }
+  const current = await branchSha(github, repo, BOARD_BRANCH);
+  if (current !== expectedSha) throw new Error(`${BOARD_BRANCH} moved during this run; refusing to overwrite it`);
+  await github.rest.git.updateRef({ owner: repo.owner, repo: repo.repo, ref: `heads/${BOARD_BRANCH}`, sha: commit.sha, force: true });
 }
 
 async function contextsFor(github, repo, node) {
@@ -411,20 +423,23 @@ async function run({ github, context, core, now = Date.now(), appToken = process
       return undefined;
     }
   };
-  const state = await readState(github, repo);
+  const { state, refSha } = await readState(github, repo);
   const stalledState = { ...(state.stalled || {}) };
   const tried = { ...(state.jsonTried || {}) };
   const examined = [...(state.examinedRuns || [])];
   const { prs, defaultBranch, mainSha, autoMergeAllowed } = await readPrs(github, repo, now);
   const team = loadTeam();
-  const verdicts = new Map(prs.map((pr) => [pr.number, gate.evaluate(pr)]));
+  const byHead = new Map();
+  for (const pr of prs) byHead.set(pr.head, [...(byHead.get(pr.head) || []), pr]);
+  const verdicts = new Map(prs.map((pr) => [pr.number, gate.combineVerdicts(byHead.get(pr.head).map((sibling) => [sibling.number, gate.evaluate(sibling)]))]));
   const actions = [];
 
   const bases = [...new Set(prs.map((pr) => pr.base).filter((base) => base !== defaultBranch))].slice(0, 50);
   if (bases.length) {
     const { query, variables } = mergedBasesQuery(bases);
     const data = await github.graphql(query, { owner: repo.owner, name: repo.repo, ...variables });
-    for (const pr of retargets(prs, landedBases(bases, data, defaultBranch, repoName), defaultBranch)) {
+    const landed = landedBases(bases, data, defaultBranch, repoName);
+    for (const pr of retargets(prs, landed, defaultBranch)) {
       if (dryRun) {
         actions.push({ number: pr.number, action: "retarget", from: pr.base });
         continue;
@@ -432,6 +447,7 @@ async function run({ github, context, core, now = Date.now(), appToken = process
       await attempt(`retarget #${pr.number}`, async () => {
         const { data: current } = await github.rest.pulls.get({ owner: repo.owner, repo: repo.repo, pull_number: pr.number });
         if (current.state !== "open" || current.base.ref !== pr.base) return;
+        if ((await branchSha(github, repo, pr.base)) !== landed.get(pr.base)) return;
         await github.rest.pulls.update({ owner: repo.owner, repo: repo.repo, pull_number: pr.number, base: defaultBranch });
         await github.rest.issues.createComment({ owner: repo.owner, repo: repo.repo, issue_number: pr.number, body: `${RETARGET_MARKER}\n\`${pr.base}\` already landed in \`${defaultBranch}\`, so this PR now targets \`${defaultBranch}\`. Merge \`${defaultBranch}\` into it if GitHub shows conflicts from the squashed base.` });
         actions.push({ number: pr.number, action: "retarget", from: pr.base });
@@ -523,7 +539,7 @@ async function run({ github, context, core, now = Date.now(), appToken = process
     state: { stalled: stalledState, jsonTried: tried, examinedRuns: examined.slice(-EXAMINED_KEEP) },
   };
   if (dryRun) core.info(JSON.stringify({ actions, prs: entries.length }, null, 1));
-  else await writeBoard(github, repo, board);
+  else await writeBoard(github, repo, board, refSha);
   if (failures.length) throw new Error(`The shepherd finished with ${failures.length} failure(s): ${failures.join("; ")}`);
   return board;
 }

@@ -68,7 +68,9 @@ async function mergeMain({ remote, token, branch, expectedHead, defaultBranch = 
   const merged = git("merge", "--no-ff", "-m", mergeMessage(defaultBranch, conflicted), `refs/remotes/origin/${defaultBranch}`);
   if (merged.status !== 0) {
     git("merge", "--abort");
-    return { outcome: "refused", mainSha, files: conflicted, detail: (merged.stderr.match(/json-merge [^\n]+/g) || ["the JSON merge left a conflict"]).join("; ").slice(0, 500) };
+    const refusals = merged.stderr.match(/json-merge [^\n]+/g);
+    if (!refusals) return { outcome: "error", mainSha, files: conflicted, detail: `git merge failed: ${merged.stderr.trim().slice(0, 300)}` };
+    return { outcome: "refused", mainSha, files: conflicted, detail: refusals.join("; ").slice(0, 500) };
   }
   for (const file of conflicted) JSON.parse(fs.readFileSync(path.join(workdir, file), "utf8"));
   const commit = must("rev-parse", "HEAD").trim();

@@ -57,6 +57,7 @@ function insertedTogether(ours, theirs, where) {
   }
   const matched = theirs.length - theirsOnly.length;
   if (matched && theirsOnly.length && matched < ours.length) throw new Conflict(`${where}: both sides inserted some of the same items at one place`);
+  if (matched && !theirsOnly.length && matched === ours.length && !isDeepStrictEqual(ours, theirs)) throw new Conflict(`${where}: both sides inserted the same items in a different order`);
   return [...ours, ...theirsOnly];
 }
 
@@ -100,9 +101,21 @@ function identityField(...lists) {
   return null;
 }
 
+function sharedOrder(list, field, keep) {
+  return list.map((item) => item[field]).filter((key) => keep.has(key));
+}
+
 function mergeKeyed(base, ours, theirs, field, where) {
   const index = (list) => new Map(list.map((item) => [item[field], item]));
   const [baseByKey, ourByKey, theirByKey] = [index(base), index(ours), index(theirs)];
+  const shared = new Set([...baseByKey.keys()].filter((key) => ourByKey.has(key) && theirByKey.has(key)));
+  const baseOrder = sharedOrder(base, field, shared);
+  const ourOrder = sharedOrder(ours, field, shared);
+  const theirOrder = sharedOrder(theirs, field, shared);
+  const ourMoved = !isDeepStrictEqual(baseOrder, ourOrder);
+  const theirMoved = !isDeepStrictEqual(baseOrder, theirOrder);
+  if (ourMoved && theirMoved && !isDeepStrictEqual(ourOrder, theirOrder)) throw new Conflict(`${where}: both sides reordered this list differently`);
+  if (theirMoved && !ourMoved) return mergeKeyed(base, theirs, ours, field, where);
   const order = ours.map((item) => item[field]);
   theirs.forEach((item, position) => {
     const key = item[field];

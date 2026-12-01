@@ -144,3 +144,18 @@ test("a group one side removed and the other changed is a conflict, one only rem
   assert.throws(() => jsonMerge.merge(base, { groups: [{ title: "B", items: [] }] }, { groups: [{ title: "A", items: ["1", "2"] }, { title: "B", items: [] }] }), jsonMerge.Conflict);
   assert.deepEqual(jsonMerge.merge(base, { groups: [{ title: "B", items: [] }] }, { groups: [{ title: "A", items: ["1"] }, { title: "B", items: ["z"] }] }), { groups: [{ title: "B", items: ["z"] }] });
 });
+
+test("a move on one side is kept beside an edit on the other, and two different moves are a conflict", () => {
+  const base = { groups: [{ title: "A", items: ["1"] }, { title: "B", items: [] }, { title: "C", items: [] }] };
+  const edited = { groups: [{ title: "A", items: ["1", "2"] }, { title: "B", items: [] }, { title: "C", items: [] }] };
+  const moved = { groups: [{ title: "B", items: [] }, { title: "A", items: ["1"] }, { title: "C", items: [] }] };
+  const expected = { groups: [{ title: "B", items: [] }, { title: "A", items: ["1", "2"] }, { title: "C", items: [] }] };
+  assert.deepEqual(jsonMerge.merge(base, edited, moved), expected);
+  assert.deepEqual(jsonMerge.merge(base, moved, edited), expected);
+  const otherMove = { groups: [{ title: "A", items: ["1"] }, { title: "C", items: [] }, { title: "B", items: [] }] };
+  assert.throws(() => jsonMerge.merge(base, moved, otherMove), jsonMerge.Conflict);
+});
+
+test("the same items inserted in opposite orders are a conflict", () => {
+  assert.throws(() => jsonMerge.merge([], ["x", "y"], ["y", "x"]), jsonMerge.Conflict);
+});

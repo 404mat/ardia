@@ -203,3 +203,14 @@ test("the token reaches only this repository's URL, through the environment, nev
   assert.deepEqual(mergeMain.authEnv("", "https://github.com/o/r.git"), {});
   assert.deepEqual(mergeMain.authEnv("secret", "/local/path"), {});
 });
+
+test("a merge that fails for a reason other than the JSON driver is an error, not a refusal to remember", async () => {
+  const { root, origin, head } = conflictingSetup();
+  try {
+    const result = await mergeMain.mergeMain({ remote: origin, branch: "pr", expectedHead: head, workdir: path.join(root, "w"), driver: path.join(root, "missing-driver.cjs") });
+    assert.equal(result.outcome, "error");
+    assert.equal(mergeMain.isFinal(result), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
