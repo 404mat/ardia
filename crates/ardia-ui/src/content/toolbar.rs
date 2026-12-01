@@ -1557,6 +1557,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
         }
     }
     controls = controls.child(crate::content::nav_buttons::ReloadButton {
+        id: "toolbar-reload",
         tab: pane.tab.cloned(),
         loading: tab.is_some_and(|t| t.live.loading),
         place: crate::content::nav_buttons::NavPlace::centered(centers[3], row),

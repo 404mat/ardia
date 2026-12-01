@@ -166,7 +166,7 @@ impl EffectMask {
         let Some(layer) = layer else {
             return;
         };
-        let continuous = NSString::from_str("continuous");
+        let circular = NSString::from_str("circular");
         let cut = (!holes.is_empty()).then(|| {
             let pieces = pieces_around(self.shown(size), holes.iter().copied());
             let [width, height] = size;
@@ -215,7 +215,7 @@ impl EffectMask {
                 }
             };
             let _: () = msg_send![&*layer, setCornerRadius: radius];
-            let _: () = msg_send![&*layer, setCornerCurve: &*continuous];
+            let _: () = msg_send![&*layer, setCornerCurve: &*circular];
             let _: () = msg_send![&*layer, setMaskedCorners: corners];
             let _: () = msg_send![&*layer, setMasksToBounds: Bool::new(radius > 0.)];
             let _: () = msg_send![&*layer, setMask: mask.as_deref()];
@@ -256,19 +256,29 @@ impl EffectPlacement {
             width,
             height,
         ];
-        if !frame.iter().all(|value| value.is_finite()) {
+        if !frame.iter().all(|value| value.is_finite()) || width <= 0. || height <= 0. {
             return None;
         }
-        let clip = region.is_clipped().then(|| {
+        let clip = if region.is_clipped() {
             let visible = region.visible_bounds();
+            let visible_width = points(visible.size.width);
             let visible_height = points(visible.size.height);
-            [
+            let rect = [
                 points(visible.origin.x) - x,
                 top + height - points(visible.origin.y) - visible_height,
-                points(visible.size.width),
+                visible_width,
                 visible_height,
-            ]
-        });
+            ];
+            if !rect.iter().all(|value| value.is_finite())
+                || visible_width <= 0.
+                || visible_height <= 0.
+            {
+                return None;
+            }
+            Some(rect)
+        } else {
+            None
+        };
         let radii = region.corner_radii;
         let radii = [
             radii.top_left,
@@ -512,7 +522,10 @@ impl PoolOps<EffectView, EffectPlacement> for EffectOps<'_> {
             }
         }
         if previous.is_none_or(|previous| previous.frame != placement.frame) {
-            view.setFrame(rect(placement.frame));
+            let target = rect(placement.frame);
+            if view.frame() != target {
+                view.setFrame(target);
+            }
         }
         if let Some(effect) = view.downcast_ref::<NSVisualEffectView>() {
             if previous.is_none_or(|previous| previous.material != placement.material) {
@@ -855,6 +868,28 @@ mod tests {
         placement.appearance = BackdropAppearance::System;
         harness.apply(placement);
         assert_eq!(name(&harness), None);
+    }
+
+    #[test]
+    fn a_rounded_material_curves_its_corners_like_the_hole_gpui_cuts_for_it() {
+        let mut harness = Harness::new();
+        let mut placement = panel(VisualEffectMaterial::Raw(29));
+        placement.mask = EffectMask::Rounded {
+            radius: 10.,
+            corners: 15,
+        };
+        harness.apply(placement);
+        let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&*harness.view.view, layer] };
+        let layer = layer.expect("a layer-backed view");
+        let curve: Retained<NSString> = unsafe { msg_send![&*layer, cornerCurve] };
+        let radius: f64 = unsafe { msg_send![&*layer, cornerRadius] };
+        assert_eq!(radius, 10.);
+        assert_eq!(
+            curve.to_string(),
+            "circular",
+            "GPUI's rounded rects and the cutout above the material are circular arcs; a continuous \
+             curve leaves slivers at each corner where the window's grey shows"
+        );
     }
 
     fn sublayers(layer: &AnyObject) -> Vec<*const AnyObject> {

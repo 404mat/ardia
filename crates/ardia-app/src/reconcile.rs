@@ -297,7 +297,7 @@ impl AppCoordinator {
 
     fn retain_host(&self, engine_window: EngineWindowId) -> Option<HostedWindow> {
         let engine = self.engine()?;
-        let side = self.side()?;
+        let _ = self.side()?;
         let native = engine.native_window_handle(engine_window).ok()?;
         let view = engine.window_host_view(engine_window).ok()?;
         let host = HostedWindow {
@@ -307,9 +307,7 @@ impl AppCoordinator {
         if host.window == 0 || host.view == 0 {
             return None;
         }
-        side.borrow_mut()
-            .hosted
-            .insert(engine_window, (native, view));
+        self.host_engine_window(engine_window, native, view);
         Some(host)
     }
 

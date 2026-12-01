@@ -15,17 +15,42 @@ pub enum Pane {
     Advanced,
 }
 
-#[allow(non_upper_case_globals)]
-impl Pane {
-    pub const Privacy: Pane = Pane::General;
-    pub const Sync: Pane = Pane::General;
-    pub const SiteSettings: Pane = Pane::Profiles;
-    pub const Extensions: Pane = Pane::Profiles;
-    pub const Passwords: Pane = Pane::Profiles;
-    pub const Autofill: Pane = Pane::Profiles;
-}
+const SECTION_ALIASES: [(&str, Pane); 19] = [
+    ("people", Pane::Profiles),
+    ("manageprofile", Pane::Profiles),
+    ("syncsetup", Pane::General),
+    ("sync", Pane::General),
+    ("privacy", Pane::General),
+    ("addresses", Pane::Profiles),
+    ("payments", Pane::Profiles),
+    ("cards", Pane::Profiles),
+    ("autofill", Pane::Profiles),
+    ("passwords", Pane::Profiles),
+    ("extensions", Pane::Profiles),
+    ("sites", Pane::Profiles),
+    ("sitesettings", Pane::Profiles),
+    ("search", Pane::Profiles),
+    ("searchengines", Pane::Profiles),
+    ("airtraffic", Pane::Automations),
+    ("livefolders", Pane::Automations),
+    ("calendar", Pane::Automations),
+    ("engines", Pane::Advanced),
+];
 
 impl Pane {
+    pub fn from_section(section: &str) -> Option<Pane> {
+        let section = section.to_lowercase();
+        SECTION_ALIASES
+            .iter()
+            .find(|(alias, _)| *alias == section)
+            .map(|(_, pane)| *pane)
+            .or_else(|| {
+                Pane::ALL
+                    .into_iter()
+                    .find(|pane| pane.title().eq_ignore_ascii_case(&section))
+            })
+    }
+
     pub const ALL: [Pane; 8] = [
         Pane::General,
         Pane::Profiles,
@@ -1425,8 +1450,6 @@ mod tests {
                 "Advanced"
             ]
         );
-        assert_eq!(Pane::SiteSettings, Pane::Profiles);
-        assert_eq!(Pane::Privacy, Pane::General);
     }
 
     #[test]
