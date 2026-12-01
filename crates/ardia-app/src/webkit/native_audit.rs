@@ -380,6 +380,9 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"NSWindow", "windowController", () -> MaybeGot);
     inst!(a, c"NSWindow", "makeKeyAndOrderFront:", (*const AnyObject) -> ());
     inst!(a, c"NSView", "hitTest:", (NSPoint) -> *mut NSView);
+    inst!(a, c"NSResponder", "keyDown:", (&NSEvent) -> ());
+    inst!(a, c"NSView", "performKeyEquivalent:", (&NSEvent) -> Bool);
+    inst!(a, c"NSResponder", "resignFirstResponder", () -> Bool);
     inst!(a, c"NSView", "superview", () -> MaybeGot);
     inst!(a, ?c"WKWebView", "fullscreenState", () -> isize);
     inst!(a, ?c"WKFullScreenWindowController", "requestExitFullScreen", () -> ());

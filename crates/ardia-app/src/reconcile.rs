@@ -996,7 +996,7 @@ impl AppCoordinator {
         let url = if internal.is_some() || plugin_page.is_some() {
             String::new()
         } else {
-            url
+            ardia_state::omnibox::url::to_engine_url(&url)
         };
         match engine.open_tab(
             engine_window,
@@ -1100,10 +1100,11 @@ impl AppCoordinator {
         }
         let engine_tab = match restored {
             Some(engine_tab) => {
-                if let Some(url) = navigation.as_deref()
-                    && let Err(problem) = engine.load_url(engine_tab, url, true)
-                {
-                    log::warn!("{tab} couldn't load {url} after it was restored: {problem}");
+                if let Some(url) = navigation.as_deref() {
+                    let target = ardia_state::omnibox::url::to_engine_url(url);
+                    if let Err(problem) = engine.load_url(engine_tab, &target, true) {
+                        log::warn!("{tab} couldn't load {url} after it was restored: {problem}");
+                    }
                 }
                 Some(engine_tab)
             }
@@ -1112,7 +1113,9 @@ impl AppCoordinator {
                     engine_window,
                     OpenTab {
                         url: match (&internal, &plugin_page) {
-                            (None, None) => navigation.unwrap_or_else(|| listed.url.clone()),
+                            (None, None) => ardia_state::omnibox::url::to_engine_url(
+                                &navigation.unwrap_or_else(|| listed.url.clone()),
+                            ),
                             _ => String::new(),
                         },
                         profile,

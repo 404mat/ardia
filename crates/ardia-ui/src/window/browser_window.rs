@@ -146,7 +146,7 @@ pub struct BrowserWindowView {
     synced: Option<(Arc<ardia_state::settings::Settings>, Arc<Vec<ProfileId>>)>,
     page_full_screen: crate::window::page_full_screen::PageFullScreen,
     full_screen_counts: crate::window::page_full_screen::EntryCounts,
-    peek_source: Option<Option<TabId>>,
+    peek_focus: Option<(TabId, Option<TabId>)>,
     restore_tick: Option<Task<()>>,
     covers: Option<crate::window::page_full_screen::Covers>,
     cover_task: Option<Task<()>>,
@@ -376,7 +376,7 @@ impl BrowserWindowView {
             replace_drafts: Default::default(),
             page_full_screen: Default::default(),
             full_screen_counts: Default::default(),
-            peek_source: None,
+            peek_focus: None,
             restore_tick: None,
             covers: None,
             cover_task: None,
@@ -2607,14 +2607,25 @@ impl BrowserWindowView {
         let shown = self
             .state
             .shown_peek(self.window_id.as_str())
-            .map(|peek| peek.source_tab_id.clone());
-        let Some(closed) = std::mem::replace(&mut self.peek_source, shown) else {
-            return;
-        };
-        if self.peek_source.is_some() {
+            .map(|peek| (peek.tab_id.clone(), peek.source_tab_id.clone()));
+        let previous = std::mem::replace(&mut self.peek_focus, shown);
+        if let Some((peek_tab, _)) = &self.peek_focus {
+            let changed = previous
+                .as_ref()
+                .is_none_or(|(prev_tab, _)| prev_tab != peek_tab);
+            if changed {
+                let non_hero_field = (self.panel.input.focus_handle(cx).is_focused(window)
+                    && !self.panel.is_hero())
+                    || self.find_input.focus_handle(cx).is_focused(window)
+                    || self.replace_input.focus_handle(cx).is_focused(window)
+                    || self.rename_input.focus_handle(cx).is_focused(window);
+                if !non_hero_field && (!self.panel.is_open() || self.panel.is_hero()) {
+                    self.refocus_page(window, cx);
+                }
+            }
             return;
         }
-        let Some(source) = closed else {
+        let Some((_, Some(source))) = previous else {
             return;
         };
         if self.page_may_take_window_focus(&source, cx) && !self.field_holds_focus(window, cx) {

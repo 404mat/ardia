@@ -1480,6 +1480,82 @@ true"#,
                 "fullscreen_window_of with non-zero fullscreenState never allocates a window and only matches a fullscreen window",
                 active_fs_checked,
             );
+
+            let esc_seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let esc_tab = TabId::new("esc-native");
+            let esc_handle = page::open(spec(&esc_tab, format!("{base}/"), &esc_seen));
+            let esc_loaded = wait(5, || {
+                any(
+                    &esc_seen,
+                    |e| matches!(e, WebKitEvent::Navigation(n) if !n.loading && n.title == "Native test"),
+                )
+            });
+            let (plain_emitted, shift_ignored, cmd_dot_ignored) = if let Some(handle) = esc_handle {
+                let web = handle.0.cast::<AnyObject>();
+                unsafe {
+                    let esc_chars = objc2_foundation::NSString::from_str("\u{1b}");
+                    let shift_ev: Retained<AnyObject> = msg_send![
+                        class!(NSEvent),
+                        keyEventWithType: objc2_app_kit::NSEventType::KeyDown,
+                        location: NSPoint::new(0.0, 0.0),
+                        modifierFlags: objc2_app_kit::NSEventModifierFlags::Shift,
+                        timestamp: 0.0f64,
+                        windowNumber: 0isize,
+                        context: std::ptr::null::<AnyObject>(),
+                        characters: &*esc_chars,
+                        charactersIgnoringModifiers: &*esc_chars,
+                        isARepeat: false,
+                        keyCode: 53u16
+                    ];
+                    let _: () = msg_send![web, keyDown: &*shift_ev];
+                    let _: () = msg_send![web, cancelOperation: std::ptr::null::<AnyObject>()];
+                    let after_shift = any(&esc_seen, |e| matches!(e, WebKitEvent::UnclaimedEscape));
+
+                    let dot = objc2_foundation::NSString::from_str(".");
+                    let cmd_dot: Retained<AnyObject> = msg_send![
+                        class!(NSEvent),
+                        keyEventWithType: objc2_app_kit::NSEventType::KeyDown,
+                        location: NSPoint::new(0.0, 0.0),
+                        modifierFlags: objc2_app_kit::NSEventModifierFlags::Command,
+                        timestamp: 0.0f64,
+                        windowNumber: 0isize,
+                        context: std::ptr::null::<AnyObject>(),
+                        characters: &*dot,
+                        charactersIgnoringModifiers: &*dot,
+                        isARepeat: false,
+                        keyCode: 47u16
+                    ];
+                    let _: objc2::runtime::Bool = msg_send![web, performKeyEquivalent: &*cmd_dot];
+                    let _: () = msg_send![web, cancelOperation: std::ptr::null::<AnyObject>()];
+                    let after_cmd_dot =
+                        any(&esc_seen, |e| matches!(e, WebKitEvent::UnclaimedEscape));
+
+                    let plain_ev: Retained<AnyObject> = msg_send![
+                        class!(NSEvent),
+                        keyEventWithType: objc2_app_kit::NSEventType::KeyDown,
+                        location: NSPoint::new(0.0, 0.0),
+                        modifierFlags: objc2_app_kit::NSEventModifierFlags::empty(),
+                        timestamp: 0.0f64,
+                        windowNumber: 0isize,
+                        context: std::ptr::null::<AnyObject>(),
+                        characters: &*esc_chars,
+                        charactersIgnoringModifiers: &*esc_chars,
+                        isARepeat: false,
+                        keyCode: 53u16
+                    ];
+                    let _: () = msg_send![web, keyDown: &*plain_ev];
+                    let _: () = msg_send![web, cancelOperation: std::ptr::null::<AnyObject>()];
+                    let after_plain = any(&esc_seen, |e| matches!(e, WebKitEvent::UnclaimedEscape));
+                    (after_plain, !after_shift, !after_cmd_dot)
+                }
+            } else {
+                (false, false, false)
+            };
+            page::close(&esc_tab);
+            run.check(
+                "ArdiaWKWebView emits UnclaimedEscape only for unmodified Escape, not Shift+Escape or Cmd+.",
+                esc_loaded && plain_emitted && shift_ignored && cmd_dot_ignored,
+            );
         }
 
         let _ = std::fs::remove_dir_all(&scratch);

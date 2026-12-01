@@ -222,16 +222,26 @@ pub fn popups_open_as_tabs_in(enabled: bool, front: Option<WindowKind>) -> bool 
 
 impl AppCoordinator {
     pub fn handle_unclaimed_escape(&self, engine_window: EngineWindowId) -> bool {
-        let (state_window, has_popup, has_gpui) = {
+        let state_window = {
             let Some(bridge) = self.bridge.try_lock() else {
                 return false;
             };
             let Some(window) = bridge.windows.by_right(&engine_window).cloned() else {
                 return false;
             };
-            let has_popup = bridge.popups.contains_key(&window);
-            let has_gpui = bridge.gpui.contains_key(&window);
-            (window, has_popup, has_gpui)
+            window
+        };
+        self.handle_unclaimed_escape_in_window(state_window)
+    }
+
+    pub fn handle_unclaimed_escape_in_window(&self, state_window: ardia_state::WindowId) -> bool {
+        let (has_popup, has_gpui) = {
+            let Some(bridge) = self.bridge.try_lock() else {
+                return false;
+            };
+            let has_popup = bridge.popups.contains_key(&state_window);
+            let has_gpui = bridge.gpui.contains_key(&state_window);
+            (has_popup, has_gpui)
         };
         let state = self.store().snapshot();
         let Some(browser) = state.window(state_window.as_str()) else {
@@ -255,6 +265,12 @@ impl AppCoordinator {
         }
         if let Some(peek) = state.shown_peek(state_window.as_str()) {
             let peek_tab = peek.tab_id.clone();
+            if state
+                .tab(peek_tab.as_str())
+                .is_some_and(|tab| tab.live.fullscreen)
+            {
+                return false;
+            }
             if state
                 .tab(peek_tab.as_str())
                 .is_some_and(|tab| tab.live.find.open)
