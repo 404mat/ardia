@@ -3,6 +3,7 @@ project(ardiahermes CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_link_options("-Wl,-z,max-page-size=16384")
 
 find_package(hermes-engine REQUIRED CONFIG)
 find_package(fbjni REQUIRED CONFIG)
@@ -17,5 +18,4 @@ target_link_libraries(ardiahermes hermes-engine::hermesvm ReactAndroid::jsi fbjn
 
 add_library(ardiatalk SHARED src/main/cpp/ardia_talk.cpp)
 target_compile_options(ardiatalk PRIVATE -Wall -Wextra -Werror -fno-exceptions)
-target_link_options(ardiatalk PRIVATE "-Wl,-z,max-page-size=16384")
 target_link_libraries(ardiatalk dl)
