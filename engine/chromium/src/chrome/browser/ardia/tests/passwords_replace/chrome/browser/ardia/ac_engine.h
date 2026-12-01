@@ -77,16 +77,39 @@ class Reply {
   }
   Outcome* outcome_;
 };
+struct FakeReceiptValue {
+  std::string password;
+  const std::string* GetIfString() const { return &password; }
+};
+
+struct FakeReceiptDict {
+  std::map<std::string, FakeReceiptValue> entries;
+  const auto* GetIfDict() const { return &entries; }
+};
+
+struct FakeArgs {
+  FakeReceiptDict revisions;
+  const FakeReceiptDict* Find(std::string_view key) const {
+    return key == "partialRevisions" ? &revisions : nullptr;
+  }
+};
+
 class Call {
  public:
   bool Bool(std::string_view key) const { return String(key) == "true"; }
   Call(Profile* profile, std::map<std::string, std::string> strings, std::optional<std::string> password,
-       Outcome* outcome, std::optional<std::string> expected = std::nullopt)
+       Outcome* outcome, std::optional<std::string> expected = std::nullopt,
+       std::map<std::string, std::string> revisions = {})
       : profile_(profile),
         strings_(std::move(strings)),
         password_(std::move(password)),
         expected_(std::move(expected)),
-        reply_(outcome) {}
+        reply_(outcome) {
+    for (auto& [revision, password] : revisions) {
+      args_.revisions.entries.emplace(revision, FakeReceiptValue{std::move(password)});
+    }
+  }
+  const FakeArgs& args() const { return args_; }
   Profile* profile() const { return profile_; }
   std::string String(std::string_view key) const {
     auto found = strings_.find(std::string(key));
@@ -105,6 +128,7 @@ class Call {
   std::map<std::string, std::string> strings_;
   std::optional<std::string> password_;
   std::optional<std::string> expected_;
+  FakeArgs args_;
   Reply reply_;
 };
 class ProfileState : public ProfileStateBase {

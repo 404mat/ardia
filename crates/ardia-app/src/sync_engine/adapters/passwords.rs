@@ -5,6 +5,7 @@ use ardia_state::ProfileId;
 use ardia_state::sync_engine::scope::{
     Adapter, ApplyRecords, ExtractContext, Extraction, ScopeState,
 };
+use ardia_state::sync_engine::sync_core::SyncKeys;
 use ardia_state::sync_engine::{IndexMap, IndexSet};
 use serde_json::{Value, json};
 use zeroize::Zeroize;
@@ -31,7 +32,8 @@ pub struct SealedLogin {
     pub created: i64,
 }
 
-type PartialRevisions = IndexMap<String, IndexMap<String, String>>;
+type RevisionSecrets = IndexMap<String, String>;
+type PartialRevisions = IndexMap<String, RevisionSecrets>;
 
 enum SaveResult {
     Saved,
@@ -129,8 +131,7 @@ fn read_logins(
                         first
                     }
                 });
-                let secrets: Vec<String> =
-                    visible.iter().filter_map(|(_, s)| s.as_deref()).collect();
+                let secrets: Vec<&str> = visible.iter().filter_map(|(_, s)| s.as_deref()).collect();
                 let sealed = winner
                     .and_then(|(_, s)| s.as_ref())
                     .filter(|secret| !uncertain(&key, secret, &secrets))
@@ -204,6 +205,27 @@ fn partial_revisions(state: &ScopeState) -> PartialRevisions {
         .unwrap_or_default()
 }
 
+fn revision_args(
+    keys: &SyncKeys,
+    revisions: Option<&RevisionSecrets>,
+    origin: &str,
+    username: &str,
+) -> Option<Value> {
+    let secrets = revisions
+        .into_iter()
+        .flatten()
+        .map(|(revision, sealed)| {
+            Some((revision, keys.open_password(sealed, origin, username).ok()?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Value::Object(
+        secrets
+            .into_iter()
+            .map(|(revision, password)| (revision.clone(), Value::String(password.as_str().into())))
+            .collect(),
+    ))
+}
+
 fn uncertain_password(state: &ScopeState, key: &str, winner: &str, visible: &[&str]) -> bool {
     let secret = |value: Option<&str>| {
         value
@@ -273,6 +295,7 @@ impl PasswordsAdapter {
         username: &str,
         sealed: &str,
         replacing: Option<&str>,
+        revisions: Option<&RevisionSecrets>,
     ) -> SaveResult {
         let Some(keys) = self.cx.keys.clone() else {
             return SaveResult::Failed;
@@ -306,6 +329,11 @@ impl PasswordsAdapter {
         let mut args =
             json!({ "origin": origin, "username": username, "password": password.as_str() });
         if let Some(expected) = &expected {
+            let Some(revisions) = revision_args(&keys, revisions, origin, username) else {
+                wipe(&mut args);
+                return SaveResult::Failed;
+            };
+            args["partialRevisions"] = revisions;
             args["expected"] = Value::String(expected.as_str().to_owned());
             args["reportPartial"] = Value::Bool(true);
         }
@@ -349,7 +377,7 @@ impl PasswordsAdapter {
 }
 
 impl PasswordsAdapter {
-    fn remove(&self, have: &Local) -> bool {
+    fn remove(&self, have: &Local, revisions: Option<&RevisionSecrets>) -> bool {
         let Some(keys) = self.cx.keys.clone() else {
             return false;
         };
@@ -357,7 +385,11 @@ impl PasswordsAdapter {
             log::warn!("[sync] the saved password didn't open for its login; it stays");
             return false;
         };
+        let Some(revisions) = revision_args(&keys, revisions, &have.origin, &have.username) else {
+            return false;
+        };
         let args = json!({
+            "partialRevisions": revisions,
             "origin": have.origin,
             "username": have.username,
             "expected": expected.as_str(),
@@ -452,7 +484,13 @@ impl Adapter for PasswordsAdapter {
                         if have.is_some_and(|h| h.sealed == s) {
                             continue;
                         }
-                        match self.save(&o, &u, &s, have.map(|h| h.sealed.as_str())) {
+                        match self.save(
+                            &o,
+                            &u,
+                            &s,
+                            have.map(|h| h.sealed.as_str()),
+                            partial.get(key),
+                        ) {
                             SaveResult::Saved => records.landed(key),
                             SaveResult::Partial(revisions) => {
                                 partial.entry(key.clone()).or_default().extend(
@@ -466,7 +504,7 @@ impl Adapter for PasswordsAdapter {
                         }
                     }
                     (None, Some(have)) => {
-                        let deleted = self.remove(have);
+                        let deleted = self.remove(have, partial.get(key));
                         if deleted {
                             records.landed(key);
                         }
@@ -645,12 +683,20 @@ mod tests {
                     Some(json!({"logins": logins}))
                 }
                 "ac_passwords_replace" => {
-                    assert_eq!(args["expected"], "old");
-                    assert_eq!(args["password"], "remote");
                     assert_eq!(args["reportPartial"], true);
-                    stored.0 = Some("local edit".into());
-                    stored.1 = "remote".into();
-                    Some(json!({"partial": ["a:1:1054"]}))
+                    match (args["expected"].as_str()?, args["password"].as_str()?) {
+                        ("old", "remote") => {
+                            stored.0 = Some("local edit".into());
+                            stored.1 = "remote".into();
+                            Some(json!({"partial": ["a:1:1054"]}))
+                        }
+                        ("local edit", "new download") => {
+                            assert_eq!(args["partialRevisions"], json!({"a:1:1054": "remote"}));
+                            stored.0 = Some("new download".into());
+                            Some(json!({"ok": true}))
+                        }
+                        _ => panic!("unexpected password write"),
+                    }
                 }
                 _ => None,
             }
@@ -658,13 +704,14 @@ mod tests {
         let profile = ProfileId::from("default");
         let transport = MemoryTransport::default();
         let apply = |state: &mut ScopeState| {
+            let mut clock = Clock::new("AAAA", state.records.get(&key).map(|r| r.h.as_str()));
             sync_scope(SyncScopeArgs {
                 scope: "p:x",
                 state,
                 transport: &transport,
                 device: "AAAA",
                 adapters: &mut [adapter(&cx, &profile, true)],
-                clock: &mut Clock::new("AAAA", None),
+                clock: &mut clock,
                 now: &ardia_state::store::now_ms,
                 options: ScopeOptions {
                     persist_applying: Some(Box::new(|_| Ok(()))),
@@ -694,9 +741,27 @@ mod tests {
         );
         assert_eq!(state.records[&key].v["s"], edit);
 
+        let downloaded = seal("new download");
+        transport.inject_at(
+            "p:x",
+            "BBBB",
+            ardia_state::store::now_ms() + 100,
+            vec![(&key, value(downloaded.clone()))],
+        );
+        apply(&mut state);
+        assert_eq!(state.records[&key].v["s"], downloaded);
+        assert_eq!(
+            *copies.lock(),
+            (
+                Some("new download".into()),
+                "remote".into(),
+                "a:1:1054".into()
+            )
+        );
+
         copies.lock().0 = None;
         apply(&mut state);
-        assert_eq!(state.records[&key].v["s"], edit);
+        assert_eq!(state.records[&key].v["s"], downloaded);
         assert!(
             transport
                 .all_ops()
@@ -710,7 +775,7 @@ mod tests {
                 .iter()
                 .filter(|name| *name == "ac_passwords_replace")
                 .count(),
-            1
+            2
         );
 
         copies.lock().2 = "a:2:1054".into();

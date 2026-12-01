@@ -12,7 +12,7 @@ class PasswordStoreBuiltInBackend {
   virtual void UpdateLoginsIfPasswordIsAsync(std::vector<StoredCredential> creds, PasswordString expected,
                                              base::OnceCallback<void(bool)> callback) = 0;
   virtual void AddLoginIfAbsentAsync(StoredCredential cred, base::OnceCallback<void(bool)> callback) = 0;
-  virtual void RemoveLoginsIfPasswordIsAsync(std::vector<StoredCredential> creds, PasswordString expected,
+  virtual void RemoveLoginsIfUnchangedAsync(std::vector<StoredCredential> creds,
                                             base::OnceCallback<void(bool)> callback) = 0;
 };
 }

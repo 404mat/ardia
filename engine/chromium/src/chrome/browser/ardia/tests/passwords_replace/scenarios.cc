@@ -13,6 +13,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_password_login_revision.h"
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_store/password_store_built_in_backend.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
@@ -190,10 +191,10 @@ class FakeStore : public password_manager::PasswordStoreInterface,
     }), std::move(completion));
   }
 
-  void RemoveLoginsIfPasswordIsAsync(std::vector<StoredCredential> forms, PasswordString expected,
+  void RemoveLoginsIfUnchangedAsync(std::vector<StoredCredential> forms,
                                      base::OnceCallback<void(bool)> completion) override {
     ++removes;
-    Checked(base::OnceCallback<bool()>([this, forms = std::move(forms), expected = std::move(expected)]() mutable {
+    Checked(base::OnceCallback<bool()>([this, forms = std::move(forms)]() mutable {
       const auto matches = [&](const StoredCredential& row) {
         return !row.blocked_by_user && !row.federation_origin.IsValid() &&
                SameOriginAndUsername(row, forms.front());
@@ -201,7 +202,10 @@ class FakeStore : public password_manager::PasswordStoreInterface,
       if (std::ranges::count_if(rows, matches) != static_cast<std::ptrdiff_t>(forms.size()) ||
           !std::ranges::all_of(forms, [&](const StoredCredential& form) {
             return std::ranges::any_of(rows, [&](const StoredCredential& row) {
-              return matches(row) && SameKey(row, form) && row.password_value == expected.value();
+              return matches(row) && SameKey(row, form) &&
+                     row.primary_key == form.primary_key &&
+                     row.date_password_modified == form.date_password_modified &&
+                     row.password_value == form.password_value.value();
             });
           })) {
         return false;
@@ -262,11 +266,12 @@ struct World {
 
 ardia::Outcome Replace(World& world, const std::string& origin, const std::string& username,
                        std::optional<std::string> password, std::optional<std::string> expected = std::nullopt,
-                       bool run = true, bool report_partial = false) {
+                       bool run = true, bool report_partial = false,
+                       std::map<std::string, std::string> revisions = {}) {
   ardia::Outcome outcome;
   ardia::Call call(&world.profile, {{"origin", origin}, {"username", username},
                                     {"reportPartial", report_partial ? "true" : "false"}}, std::move(password), &outcome,
-                   std::move(expected));
+                   std::move(expected), std::move(revisions));
   ac_passwords_replace(call);
   if (run) Runner().RunAll();
   return outcome;
@@ -714,13 +719,50 @@ void LoginAddedToTheAccountStoreDuringTheAddIsReported() {
 }
 
 ardia::Outcome RemoveSynced(World& world, const std::string& origin, const std::string& username,
-                            std::optional<std::string> expected) {
+                            std::optional<std::string> expected,
+                            std::map<std::string, std::string> revisions = {}) {
   ardia::Outcome outcome;
   ardia::Call call(&world.profile, {{"origin", origin}, {"username", username}}, std::nullopt, &outcome,
-                   std::move(expected));
+                   std::move(expected), std::move(revisions));
   ac_passwords_remove_synced(call);
   Runner().RunAll();
   return outcome;
+}
+
+void LaterDownloadsUseOnlyTheReceivedPartialRevision() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.account_store->Seed({{"https://a.test/", u"me", u"old"}});
+  const auto before = base::Time::now;
+  world.profile_store->before_write = [before](FakeStore& store) {
+    base::Time::now = before - 100;
+    store.rows.front().password_value = PasswordString(std::u16string(u"edited"));
+    store.rows.front().date_password_modified = base::Time::Now();
+  };
+  const auto outcome = Replace(world, "https://a.test", "me", "partial", "old", true, true);
+  Ok(outcome);
+  assert(outcome.json.starts_with("{\"partial\":[\"a:1:"));
+  const std::string revision = ardia::PasswordLoginRevision(world.account_store->rows.front(), true);
+  assert(outcome.json.find(revision) != std::string::npos);
+  const std::map<std::string, std::string> revisions{{revision, "partial"}};
+  Failed(Replace(world, "https://a.test", "me", "new", "edited"),
+         "The login changed while it was being saved");
+  Ok(Replace(world, "https://a.test", "me", "new", "edited", true, true, revisions));
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"new");
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"partial");
+
+  world.account_store->before_write = [](FakeStore& store) {
+    store.rows.front().primary_key = StoredCredential::PrimaryKey{2};
+  };
+  Failed(RemoveSynced(world, "https://a.test", "me", "new", revisions),
+         "The login changed while it was being saved");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"new");
+  assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"partial");
+  world.account_store->rows.front().primary_key = StoredCredential::PrimaryKey{1};
+  Ok(RemoveSynced(world, "https://a.test", "me", "new", revisions));
+  assert(world.profile_store->rows.empty());
+  assert(world.account_store->rows.empty());
+  base::Time::now = before + 10;
 }
 
 void SyncedDeletionRemovesEveryCopyHoldingTheSyncedPassword() {
@@ -921,6 +963,7 @@ int main(int argc, char** argv) {
       {"ProfileRefusalLeavesTheLocalEditNewest", &ProfileRefusalLeavesTheLocalEditNewest},
       {"EditsMadeDuringTheWriteStay", &EditsMadeDuringTheWriteStay},
       {"LoginAddedToTheAccountStoreDuringTheAddIsReported", &LoginAddedToTheAccountStoreDuringTheAddIsReported},
+      {"LaterDownloadsUseOnlyTheReceivedPartialRevision", &LaterDownloadsUseOnlyTheReceivedPartialRevision},
       {"SyncedDeletionRemovesEveryCopyHoldingTheSyncedPassword", &SyncedDeletionRemovesEveryCopyHoldingTheSyncedPassword},
       {"SyncedDeletionLeavesALocalEdit", &SyncedDeletionLeavesALocalEdit},
       {"SyncedDeletionUsesOneBatchForBothRealmSpellings", &SyncedDeletionUsesOneBatchForBothRealmSpellings},
