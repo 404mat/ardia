@@ -2589,7 +2589,8 @@ and the page appear only where the native side offers more than the default.
   `choose`) reads the icon the system shows. On iPhone `choose` changes it at once. On Android `choose` saves the
   wanted id, the one thing the app stores, and `current` answers it until the switch has happened ("Android" below
   says why): from the tap until the app is next left, Settings shows the wanted icon while the home screen still
-  shows the old one, and a refused switch keeps that gap open until a retry goes through. Settings moves the ring
+  shows the old one, and a refused switch keeps that gap open until a retry goes through. Telemetry reads `inUse`,
+  the enabled alias, so `setting_app_icon` never reports an icon the launcher isn't showing. Settings moves the ring
   on the press and puts it back, with the "Couldn’t Change the App Icon" toast, when `choose` is refused.
 - **iPhone.** Alternate app icons (`setAlternateIconName`). The primary stays the Icon Composer `AppIcon.icon`; the
   thirteen others are `AppIcon-<id>.appiconset` in `apps/phone/ios/App/Assets.xcassets`, named in the app target's
@@ -2609,8 +2610,8 @@ and the page appear only where the native side offers more than the default.
     closed to the home screen with its process still alive; opened from a launcher shortcut, whose intent names
     `BrowserActivity`, it stayed open. So `choose` only saves the id (`ardia-app-icon` preferences), `current` answers
     that id, and `BrowserActivity.onStop` applies it off the main thread, and only while the app is still away.
-    That check and the switch are two steps, so coming back within the few milliseconds between them would still
-    close the app; nothing the app can call makes them one. The
+    The check runs again right before the switch, but the two stay separate steps, so coming back within the
+    moment between them would still close the app; nothing the app can call makes them one. The
     task is then removed in the background, where nobody sees it: Ardia is missing from Recents until it is next
     opened. The page's footer says "The icon changes when you leave Ardia."
   - The switch enables the new alias before it disables the old one, in one call on Android 13 and later, so the

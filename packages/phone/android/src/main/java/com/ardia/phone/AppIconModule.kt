@@ -23,6 +23,8 @@ class AppIconModule : Module() {
 
         AsyncFunction("current") { -> AppIcons.wanted(context) }
 
+        AsyncFunction("inUse") { -> AppIconChoices.currentId(AppIcons.enabledAliases(context)) }
+
         AsyncFunction("choose") { id: String ->
             if (!AppIcons.want(context, id)) throw CodedException("ERR_UNKNOWN_ICON", "This build offers no such app icon", null)
             id
@@ -72,6 +74,7 @@ object AppIcons {
                     val found = aliases(app)
                     val switch = pending?.let { AppIconChoices.switchTo(it, found) } ?: AppIconChoices.repair(found)
                     if (switch == null || switch.changesNothing) null else {
+                        if (!stillAway()) return@thread
                         apply(app, switch)
                         AppIconChoices.current(aliases(app))
                     }

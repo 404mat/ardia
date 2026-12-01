@@ -155,7 +155,7 @@ export async function reportLaunch(firstScreenAt: number) {
 
 async function launchAppIconSetting() {
   try {
-    const [choices, current] = await Promise.all([appIcon.choices(), appIcon.current()]);
+    const [choices, current] = await Promise.all([appIcon.choices(), appIcon.inUse()]);
     return appIconSettingProps(offeredAppIcons(choices), current);
   } catch {
     return {};
