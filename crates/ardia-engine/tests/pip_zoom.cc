@@ -47,6 +47,21 @@ int main() {
   assert(StepPinch(lock, Phase::Changed, 41, false).begin);
   lock = {};
 
+  for (Phase first : {Phase::Began, Phase::Changed, Phase::None}) {
+    assert(!HoldPinch(lock, first).consume);
+    assert(!StepPinch(lock, Phase::Changed, 40, true).consume);
+    assert(!StepPinch(lock, Phase::Ended, 40, true).consume);
+    assert(StepPinch(lock, Phase::Changed, 40, false).begin);
+    lock = {};
+  }
+
+  StepPinch(lock, Phase::Began, 40, true);
+  BindSession(lock, 40, 13);
+  YieldPinch(lock, 40);
+  assert(StepPinch(lock, Phase::Changed, 41, false).consume && !lock.window);
+  assert(!StallPinch(lock).end && !lock.owned);
+  assert(StepPinch(lock, Phase::Changed, 41, false).begin);
+
   const std::vector<Window> windows{
       {40, 0, frame}, {41, 0, {-450, -100, 300, 200}}};
   assert(WindowUnder(windows, pointer, 41) == 41);

@@ -283,7 +283,7 @@ static long StandInCoverAt(long own, long standIn, long topmost) {
 }
 
 + (void)watchForStall {
-  if (!gPinchLock.owned || !gPinchLock.window || gPinchLock.stalled) {
+  if ((!gPinchLock.owned && !gPinchLock.elsewhere) || gPinchLock.stalled) {
     [gPinchStall invalidate];
     gPinchStall = nil;
     return;

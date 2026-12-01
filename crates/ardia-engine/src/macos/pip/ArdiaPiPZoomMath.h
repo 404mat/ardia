@@ -184,7 +184,11 @@ inline void BindSession(PinchLock &lock, long window, long session) {
 }
 
 inline PinchStep StallPinch(PinchLock &lock) {
-  if (!lock.owned || !lock.window || lock.stalled) return {};
+  if (lock.elsewhere || (lock.owned && !lock.window)) {
+    lock = {};
+    return {};
+  }
+  if (!lock.owned || lock.stalled) return {};
   lock.stalled = true;
   PinchStep step;
   step.window = lock.window;
@@ -204,19 +208,26 @@ inline bool SameSession(long stepSession, long current) { return !stepSession ||
 
 inline PinchStep FinishPending(PinchLock &lock) {
   PinchStep step;
-  if (!lock.owned || !lock.window || lock.stalled) return step;
-  step.finish = lock.window;
-  step.finishSession = lock.session;
+  if (!lock.owned || !lock.window) return step;
+  if (!lock.stalled) {
+    step.finish = lock.window;
+    step.finishSession = lock.session;
+  }
   lock.window = 0;
   lock.session = 0;
+  lock.stalled = false;
   return step;
 }
 
 inline PinchStep HoldPinch(PinchLock &lock, Phase phase) {
   const bool owned = lock.owned;
   PinchStep step = FinishPending(lock);
-  if (IsTerminal(phase)) lock = {};
-  step.consume = owned;
+  if (IsTerminal(phase)) {
+    lock = {};
+  } else if (phase == Phase::Began || !owned) {
+    lock = {0, false, true, false, 0};
+  }
+  step.consume = owned && phase != Phase::Began;
   return step;
 }
 
