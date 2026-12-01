@@ -125,17 +125,20 @@ class TalkVoiceFolderTest {
 
     private fun sharedHostileStrings(): List<Pair<String, String>> {
         val module = File(repo, "scripts/security/hostile-inputs.mjs")
+        val output = Files.createTempFile("hostile", ".json").toFile()
         val process = ProcessBuilder(
             "node",
             "--input-type=module",
             "-e",
             "const m = await import(process.argv[1]); console.log(JSON.stringify(m.HOSTILE_STRINGS.map((v) => [v.id, v.value])))",
             module.toURI().toString(),
-        ).redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader().readText()
-        assertTrue("node finished", process.waitFor(30, TimeUnit.SECONDS))
-        assertEquals(output, 0, process.exitValue())
-        val rows = JSONArray(output.trim())
+        ).redirectErrorStream(true).redirectOutput(output).start()
+        val finished = process.waitFor(30, TimeUnit.SECONDS)
+        if (!finished) process.destroyForcibly()
+        assertTrue("node finished within 30 s", finished)
+        val text = output.readText().also { output.delete() }
+        assertEquals(text, 0, process.exitValue())
+        val rows = JSONArray(text.trim())
         return (0 until rows.length()).map { rows.getJSONArray(it).let { row -> row.getString(0) to row.getString(1) } }
     }
 }

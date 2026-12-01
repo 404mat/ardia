@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TalkSpeakerTest {
-    private class FakeTrack(val onHead: () -> Unit, private val deadOnPadding: Boolean) : TalkSpeaker.Track {
+    private class FakeTrack(val onHead: () -> Unit, private val deadOnPadding: Boolean, private val refuseWith: Int?) : TalkSpeaker.Track {
         var head = 0L
         var written = 0L
         var playing = false
@@ -17,6 +17,7 @@ class TalkSpeakerTest {
 
         override fun write(pcm: FloatArray, offset: Int, count: Int): Int {
             if (deadOnPadding && count == TalkSpeaker.PAD_FRAMES && pcm.all { it == 0f }) return DEAD_OBJECT
+            refuseWith?.let { return it }
             written += count
             return count
         }
@@ -43,11 +44,12 @@ class TalkSpeakerTest {
         var clock = 0L
         var trackFails = false
         var deadOnPadding = 0
+        var refuseWith: Int? = null
         var stopped = false
 
         override fun track(onHead: () -> Unit): TalkSpeaker.Track {
             if (trackFails) throw UnsupportedOperationException("no audio track")
-            return FakeTrack(onHead, deadOnPadding-- > 0).also { tracks += it }
+            return FakeTrack(onHead, deadOnPadding-- > 0, refuseWith).also { tracks += it }
         }
         override fun work(task: () -> Unit): Boolean {
             if (stopped) return false
@@ -185,6 +187,30 @@ class TalkSpeakerTest {
     }
 
     @Test
+    fun aWriteTheTrackRefusesEndsTheAnswerWithoutRetrying() {
+        seams.refuseWith = INVALID_OPERATION
+        speaker.play(listOf("only"))
+        seams.runAll()
+        assertEquals(1, seams.tracks.size)
+        assertEquals(listOf("the audio output refused the audio (error $INVALID_OPERATION)"), failures)
+        assertFalse(speaker.isSpeaking)
+        assertTrue(seams.tracks.single().released)
+    }
+
+    @Test
+    fun aStopFromTheFirstProgressReportReleasesTheNewPlayback() {
+        var stopped = false
+        speaker.onProgress = { if (!stopped) { stopped = true; speaker.stop() } }
+        speaker.play(listOf("first", "second"))
+        seams.runAll()
+        assertFalse(speaker.isSpeaking)
+        assertTrue(seams.tracks.single().released)
+        assertEquals(0L, seams.tracks.single().written)
+        seams.advance(TalkSpeaker.WATCH_MILLIS * 5)
+        assertEquals(1, seams.tracks.size)
+    }
+
+    @Test
     fun aTrackThatCannotBeMadeReportsAFailureInsteadOfThrowing() {
         seams.trackFails = true
         speaker.play(listOf("only"))
@@ -216,5 +242,6 @@ class TalkSpeakerTest {
 
     private companion object {
         const val DEAD_OBJECT = -6
+        const val INVALID_OPERATION = -3
     }
 }

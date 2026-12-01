@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.PlaybackParams
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -213,7 +214,9 @@ class TalkSpeaker internal constructor(
         } finally {
             applyRequestedVoice()
         }
+        val refused = current.refused
         when {
+            refused != null -> seams.main { failed(current, "the audio output refused the audio (error $refused)") }
             current.dead -> seams.main { restartAfterDeadTrack(current) }
             !current.cancelled -> seams.main { settleIfDone(current) }
         }
@@ -317,7 +320,11 @@ class TalkSpeaker internal constructor(
         var dead = false
             private set
 
-        val ended: Boolean get() = cancelled || dead
+        @Volatile
+        var refused: Int? = null
+            private set
+
+        val ended: Boolean get() = cancelled || dead || refused != null
 
         private val track: Track = seams.track { heard(this) }
 
@@ -354,8 +361,15 @@ class TalkSpeaker internal constructor(
                     if (ended || released) return false
                     track.write(pcm, offset, pcm.size - offset)
                 }
-                if (count < 0) {
+                if (count == DEAD_OBJECT) {
                     markDead()
+                    return false
+                }
+                if (count < 0) {
+                    lock.withLock {
+                        refused = count
+                        room.signalAll()
+                    }
                     return false
                 }
                 offset += count
@@ -490,7 +504,7 @@ class TalkSpeaker internal constructor(
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT).setSampleRate(SAMPLE_RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT), BUFFER_FRAMES * 4))
+            .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT) * (MAX_RATE.toInt() + 1), BUFFER_FRAMES * 4))
             .build()
 
         init {
@@ -498,6 +512,7 @@ class TalkSpeaker internal constructor(
                 track.release()
                 throw IllegalStateException("the audio track didn't initialise")
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) track.setStartThresholdInFrames(PREROLL_FRAMES)
             track.setPositionNotificationPeriod(PROGRESS_FRAMES)
             track.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
                 override fun onMarkerReached(track: AudioTrack) = onHead()
@@ -565,6 +580,7 @@ class TalkSpeaker internal constructor(
         internal const val WATCH_MILLIS = 1_000L
         internal const val STALL_MILLIS = 3_000L
         internal const val MAX_DEAD_RESTARTS = 2
+        internal const val DEAD_OBJECT = AudioTrack.ERROR_DEAD_OBJECT
         private const val PROGRESS_FRAMES = SAMPLE_RATE / 10
         private const val BUFFER_FRAMES = SAMPLE_RATE / 2
         private const val WAIT_MILLIS = 20L

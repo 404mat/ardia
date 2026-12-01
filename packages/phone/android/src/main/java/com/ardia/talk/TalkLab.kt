@@ -30,7 +30,11 @@ object TalkLab {
         val arguments = LaunchExtras.arguments(LaunchExtras.of(activity.intent))
         val models = (arguments[MODELS] as? String)?.takeIf { it.isNotBlank() } ?: return
         val roots = listOfNotNull(activity.filesDir, activity.getExternalFilesDir(null))
-        val texts = ((arguments[SAY] as? String) ?: SAMPLE).split(BLOCK_SEPARATOR)
+        val texts = ((arguments[SAY] as? String) ?: SAMPLE).split(BLOCK_SEPARATOR).filter { it.isNotBlank() }
+        if (texts.isEmpty()) {
+            Log.i(TAG, "TALKTOME failed: nothing to say")
+            return
+        }
         val record = (arguments[RECORD] as? String)?.let { File(it) }
         val warmUp = arguments[WARM_UP] != false && arguments[WARM_UP] != "false"
         val speed = (arguments[SPEED] as? Number)?.toFloat() ?: (arguments[SPEED] as? String)?.toFloatOrNull()
@@ -79,7 +83,10 @@ object TalkLab {
             log.append("%.3f\t%d\t%s\n".format((SystemClock.elapsedRealtime() - asked) / 1000.0, index, text))
         }
         loaded.onProgress = { fraction -> Log.i(TAG, "TALKTOME progress %.2f".format(fraction)) }
-        loaded.onFailure = { message -> Log.i(TAG, "TALKTOME failed: $message") }
+        loaded.onFailure = { message ->
+            Log.i(TAG, "TALKTOME failed: $message")
+            finish(loaded, record, log)
+        }
         loaded.onStopped = { waited -> Log.i(TAG, "TALKTOME stopped, generation returned after $waited ms") }
         loaded.onFinished = {
             Log.i(TAG, "TALKTOME finished after ${SystemClock.elapsedRealtime() - asked} ms")

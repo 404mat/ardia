@@ -13,8 +13,8 @@
 # phonon-notices.py and phonon-check.py. A build records the SHA-256 of each file in DIR/<key>/hashes.sha256; a later
 # run with the same key checks those hashes and the ELF rules (phonon-check.py cache) and rebuilds when either fails.
 # --print-dir prints DIR/<key> alone.
-# DIR is $ARDIA_PHONON_CACHE, else ~/.cache/ardia-phonon. Needs rustup, python3 and the NDK under ANDROID_NDK_HOME
-# (else $ANDROID_HOME/ndk/27.1.12297006). The build runs on Linux: corex's bots container or CI, never on a Mac.
+# DIR is $ARDIA_PHONON_CACHE, else ~/.cache/ardia-phonon. Needs rustup, python3 and NDK 27.1.12297006: ANDROID_NDK_HOME
+# when it names that version, else $ANDROID_HOME/ndk/27.1.12297006. The build runs on Linux: corex's bots container or CI, never on a Mac.
 set -euo pipefail
 
 usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
@@ -43,7 +43,7 @@ die() { echo "build-phonon-android: $*" >&2; exit 1; }
 say() { if [ "$printDir" = 1 ]; then echo "$*" >&2; else echo "$*"; fi; }
 sha() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 
-revision="$(sed -n 's/.*"revision" *: *"\([0-9a-f]\{40\}\)".*/\1/p' "$resolved" | head -1)"
+revision="$(sed -n 's/.*"revision" *: *"\([0-9a-f]\{40\}\)".*/\1/p' "$resolved" | awk 'NR == 1')"
 [ -n "$revision" ] || die "no revision in $resolved"
 scriptsSha="$(cat "$here/build-phonon-android" "$here/phonon-notices.py" "$here/phonon-check.py" | { command -v sha256sum >/dev/null && sha256sum || shasum -a 256; } | cut -c1-12)"
 key="${revision:0:12}-$scriptsSha"
@@ -79,8 +79,9 @@ fi
 [ "$(uname)" = Linux ] || die "the library builds on Linux (corex's bots container or CI), not on $(uname)"
 command -v rustup >/dev/null || die "rustup is missing"
 command -v python3 >/dev/null || die "python3 is missing"
-ndk="${ANDROID_NDK_HOME:-${ANDROID_HOME:-$HOME/Android/Sdk}/ndk/$ndkVersion}"
-[ "$(basename "$ndk")" = "$ndkVersion" ] || die "ANDROID_NDK_HOME is $ndk, not NDK $ndkVersion"
+ndk="${ANDROID_NDK_HOME:-}"
+[ "$(basename "${ndk:-none}")" = "$ndkVersion" ] || ndk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}/ndk/$ndkVersion"
+[ -d "$ndk" ] || die "no NDK $ndkVersion: ANDROID_NDK_HOME is ${ANDROID_NDK_HOME:-unset}, and $ndk is missing"
 bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 [ -x "$bin/clang" ] || die "no NDK toolchain at $bin"
 

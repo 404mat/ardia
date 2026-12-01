@@ -56,6 +56,7 @@ class MainActivity : ReactActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         PhoneSystemLinks.receive(intent)
+        TalkLab.startIfAsked(this)
     }
 
     override fun getMainComponentName(): String = "main"
