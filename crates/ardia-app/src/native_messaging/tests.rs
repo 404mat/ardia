@@ -453,3 +453,292 @@ fn a_manifest_that_couldnt_be_removed_is_tried_again() {
     sync_hosts(&s.data, &s.places);
     assert_eq!(manifest(&s, "com.vault.one"), None, "removed on the retry");
 }
+
+fn read_objc_string_literal(bytes: &[u8], start: usize) -> Option<(String, usize)> {
+    let mut index = start;
+    let mut out = String::new();
+    let mut found = false;
+    loop {
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index + 1 >= bytes.len() || bytes[index] != b'@' || bytes[index + 1] != b'"' {
+            break;
+        }
+        found = true;
+        index += 2;
+        while index < bytes.len() && bytes[index] != b'"' {
+            if bytes[index] == b'\\' && index + 1 < bytes.len() {
+                index += 1;
+            }
+            out.push(bytes[index] as char);
+            index += 1;
+        }
+        if index >= bytes.len() {
+            return None;
+        }
+        index += 1;
+    }
+    found.then_some((out, index))
+}
+
+fn read_objc_string_array(bytes: &[u8], start: usize) -> Option<(Vec<String>, usize)> {
+    let mut index = start;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if index + 1 >= bytes.len() || bytes[index] != b'@' || bytes[index + 1] != b'[' {
+        return None;
+    }
+    index += 2;
+    let mut items = Vec::new();
+    loop {
+        while index < bytes.len() && (bytes[index].is_ascii_whitespace() || bytes[index] == b',') {
+            index += 1;
+        }
+        if index < bytes.len() && bytes[index] == b']' {
+            return Some((items, index + 1));
+        }
+        let (item, next) = read_objc_string_literal(bytes, index)?;
+        items.push(item);
+        index = next;
+    }
+}
+
+fn parse_old_app_hosts(source: &str) -> (Vec<KnownHost>, Vec<String>) {
+    let known_start = source.find("KnownHosts()").expect("KnownHosts in mm");
+    let system_start = source
+        .find("SystemRegisteredHosts()")
+        .expect("SystemRegisteredHosts in mm");
+    let known_section = &source.as_bytes()[known_start..system_start];
+    let mut hosts = Vec::new();
+    let mut index = 0;
+    while index + 1 < known_section.len() {
+        if known_section[index] == b'@' && known_section[index + 1] == b'{' {
+            index += 2;
+            let mut name = None;
+            let mut description = None;
+            let mut path = None;
+            let mut host_type = None;
+            let mut origins = None;
+            loop {
+                while index < known_section.len()
+                    && (known_section[index].is_ascii_whitespace() || known_section[index] == b',')
+                {
+                    index += 1;
+                }
+                if index < known_section.len() && known_section[index] == b'}' {
+                    index += 1;
+                    break;
+                }
+                let (key, after_key) =
+                    read_objc_string_literal(known_section, index).expect("dict key");
+                index = after_key;
+                while index < known_section.len() && known_section[index].is_ascii_whitespace() {
+                    index += 1;
+                }
+                assert_eq!(known_section.get(index), Some(&b':'), "dict colon");
+                index += 1;
+                while index < known_section.len() && known_section[index].is_ascii_whitespace() {
+                    index += 1;
+                }
+                if key == "allowed_origins" {
+                    let (list, next) =
+                        read_objc_string_array(known_section, index).expect("origins array");
+                    origins = Some(list);
+                    index = next;
+                } else {
+                    let (val, next) =
+                        read_objc_string_literal(known_section, index).expect("dict value");
+                    match key.as_str() {
+                        "name" => name = Some(val),
+                        "description" => description = Some(val),
+                        "path" => path = Some(val),
+                        "type" => host_type = Some(val),
+                        other => panic!("unexpected manifest key {other}"),
+                    }
+                    index = next;
+                }
+            }
+            assert_eq!(host_type.as_deref(), Some("stdio"));
+            hosts.push(KnownHost {
+                name: name.expect("name"),
+                description: description.expect("description"),
+                path: path.expect("path"),
+                origins: origins.expect("allowed_origins"),
+            });
+        } else {
+            index += 1;
+        }
+    }
+    let system_end = source[system_start..]
+        .find('}')
+        .map(|offset| system_start + offset)
+        .expect("end of SystemRegisteredHosts");
+    let system_section = &source.as_bytes()[system_start..system_end];
+    let arr_pos = source[system_start..system_end]
+        .find("@[")
+        .expect("SystemRegisteredHosts array");
+    let (system_registered, _) =
+        read_objc_string_array(system_section, arr_pos).expect("system host list");
+    (hosts, system_registered)
+}
+
+#[test]
+fn adguard_host_is_registered_when_installed_with_its_expected_origins() {
+    let hosts = known_hosts();
+    let adguard = hosts
+        .iter()
+        .find(|host| host.name == "com.adguard.browser_extension_host.nm")
+        .expect("AdGuard host in known_hosts");
+    assert_eq!(adguard.description, "AdGuard Native message connector");
+    assert_eq!(
+        adguard.path,
+        "/Applications/Adguard.app/Contents/MacOS/adguard-nm"
+    );
+    assert_eq!(
+        adguard.origins,
+        vec![
+            "chrome-extension://fbohpolgemkbfphodcfgnpjcmedcjhpn/",
+            "chrome-extension://hhaeiccdiaojoofohjiennalnphobkaf/",
+            "chrome-extension://mkphddcgnalfkgjbklbepofehokofiek/",
+            "chrome-extension://lcelghcpbepaoamjahfegdgocagfgpdi/",
+            "chrome-extension://calilkfbhgibagenlbchfbiafnacldki/",
+        ]
+    );
+
+    let root = tempfile::tempdir().expect("dir");
+    let data = root.path().join("Chromium");
+    let apps = root.path().join("Applications");
+    let system_dir = root.path().join("system");
+    std::fs::create_dir_all(&system_dir).expect("system");
+    let rel = adguard
+        .path
+        .strip_prefix("/Applications/")
+        .expect("under /Applications");
+    let mut local_adguard = adguard.clone();
+    local_adguard.path = apps.join(rel).to_string_lossy().into_owned();
+    install(&local_adguard.path, 0o755);
+
+    let places = Places {
+        system_dir,
+        known: vec![local_adguard.clone()],
+        system_registered: vec![],
+    };
+    let probe = sync_hosts(&data, &places);
+    assert_eq!(
+        probe,
+        Probe {
+            found: 1,
+            registered: 1,
+            ..Probe::default()
+        }
+    );
+    let written: Value = serde_json::from_slice(
+        &std::fs::read(hosts_dir(&data).join("com.adguard.browser_extension_host.nm.json"))
+            .expect("manifest"),
+    )
+    .expect("json");
+    assert_eq!(written, built_in_manifest(&local_adguard));
+
+    std::fs::set_permissions(&local_adguard.path, std::fs::Permissions::from_mode(0o644))
+        .expect("non-exec");
+    let probe = sync_hosts(&data, &places);
+    assert_eq!(
+        probe,
+        Probe {
+            unusable: 1,
+            ..Probe::default()
+        }
+    );
+    assert!(
+        !hosts_dir(&data)
+            .join("com.adguard.browser_extension_host.nm.json")
+            .exists()
+    );
+}
+
+#[test]
+fn rust_known_hosts_match_the_old_apps_native_messaging_list() {
+    let mm_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/ardiacore/ios/ArdiaNativeMessaging.mm");
+    let mm_source = std::fs::read_to_string(&mm_path).expect("read ArdiaNativeMessaging.mm");
+    let (mm_known, mm_system) = parse_old_app_hosts(&mm_source);
+    assert!(mm_known.len() >= 4, "parsed known hosts from old app");
+    assert!(!mm_system.is_empty(), "parsed system hosts from old app");
+
+    let rs_known = known_hosts();
+    let mut seen_names = BTreeSet::new();
+    for host in &rs_known {
+        assert!(host_name_is_valid(&host.name), "valid name: {}", host.name);
+        assert!(
+            seen_names.insert(host.name.as_str()),
+            "duplicate host: {}",
+            host.name
+        );
+        assert!(!host.description.is_empty(), "description: {}", host.name);
+        assert!(
+            Path::new(&host.path).is_absolute(),
+            "absolute path: {}",
+            host.path
+        );
+        assert!(
+            app_bundle_of(&host.path).is_some(),
+            "app bundle in path: {}",
+            host.path
+        );
+        assert!(!host.origins.is_empty(), "origins: {}", host.name);
+        let mut seen_origins = BTreeSet::new();
+        for origin in &host.origins {
+            assert!(
+                seen_origins.insert(origin.as_str()),
+                "duplicate origin: {origin}"
+            );
+            let id = origin
+                .strip_prefix("chrome-extension://")
+                .and_then(|s| s.strip_suffix('/'))
+                .expect("chrome-extension origin");
+            assert_eq!(id.len(), 32, "extension id length: {id}");
+            assert!(
+                id.bytes().all(|b| (b'a'..=b'p').contains(&b)),
+                "extension id alphabet: {id}"
+            );
+        }
+    }
+
+    for mm_host in &mm_known {
+        let rs_host = rs_known
+            .iter()
+            .find(|h| h.name == mm_host.name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "host {} is in ArdiaNativeMessaging.mm but missing from known_hosts()",
+                    mm_host.name
+                )
+            });
+        assert_eq!(
+            rs_host, mm_host,
+            "host {} differs between native_messaging.rs and ArdiaNativeMessaging.mm",
+            mm_host.name
+        );
+    }
+
+    for rs_host in &rs_known {
+        if rs_host.name == "com.adguard.browser_extension_host.nm" {
+            continue;
+        }
+        let mm_host = mm_known
+            .iter()
+            .find(|h| h.name == rs_host.name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "host {} is in known_hosts() but missing from ArdiaNativeMessaging.mm",
+                    rs_host.name
+                )
+            });
+        assert_eq!(rs_host, mm_host);
+    }
+
+    let rs_system: Vec<String> = SYSTEM_REGISTERED.iter().map(|s| (*s).to_owned()).collect();
+    assert_eq!(rs_system, mm_system);
+}
