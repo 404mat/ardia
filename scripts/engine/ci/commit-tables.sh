@@ -3,7 +3,8 @@
 # isn't there yet (row-mac-arm64 to prebuilt-engines.tsv, row-linux-x64 to prebuilt-engines-linux.tsv), and rewrites
 # scripts/windows/engine/prebuilt.json once a key's windows-engine-<key:12> release holds finished x64 and arm64 engines
 # (windows_pin.py; a row-win-x64 or row-win-arm64 alone only names the release), on the branch engine-tables/<run>,
-# opens an issue for it and a pull request that closes it. A row already on main is skipped; nothing left to add opens
+# opens an issue for it and a pull request that closes it. Where the organization doesn't let Actions open pull requests,
+# the issue says which branch a maintainer opens one from. A row already on main is skipped; nothing left to add opens
 # nothing.
 #
 #   commit-tables.sh --rows-json <json of the jobs' outputs> --run <id> [--retries <n>]
@@ -86,7 +87,12 @@ done
 note=""
 [ -z "$windows" ] || note=$'\n\n'"A Windows engine is published in $windows; prebuilt.json waits for both architectures of that key."
 issue=$(gh issue create -R "$gh_repo" --title "Prebuilt engine rows for ${added[*]}" \
-  --body "Engine CI run $run published engines whose rows aren't in the prebuilt tables yet.$note")
+  --body "Engine CI run $run published engines whose rows aren't in the prebuilt tables yet. The branch $branch adds them.$note")
 number=${issue##*/}
-gh pr create -R "$gh_repo" --head "$branch" --base main --title "Prebuilt engines: ${added[*]}" \
-  --body "Closes #$number"$'\n\n'"Rows published by Engine CI run $run.$note"
+if ! gh pr create -R "$gh_repo" --head "$branch" --base main --title "Prebuilt engines: ${added[*]}" \
+  --body "Closes #$number"$'\n\n'"Rows published by Engine CI run $run.$note" 2>"$repo/.pr-create.err"; then
+  cat "$repo/.pr-create.err" >&2
+  grep -q 'not permitted to create or approve pull requests' "$repo/.pr-create.err" || exit 1
+  gh issue comment "$number" -R "$gh_repo" --body "GitHub Actions may not open pull requests in this organization, so a maintainer opens one: \`gh pr create --head $branch --base main --fill\` with \`Closes #$number\` in its description." >&2
+  echo "::warning::opened #$number for $branch; Actions can't open its pull request here, so a maintainer does"
+fi
