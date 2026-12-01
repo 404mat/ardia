@@ -399,24 +399,26 @@ if [[ -n "$engine_match" ]]; then
   run plutil -replace ArdiaEngineMatch -string "$engine_match" "$contents/Info.plist"
 fi
 dev_icon_source="$repo/apps/browser/macos/Ardia-macOS/AppIcon-Dev.icon"
-dev_icon_cache="$target_dir/gpui-app-icon/dev"
-build_dev_icon() {
-  if [[ -f "$dev_icon_cache/Assets.car" && "$dev_icon_cache/Assets.car" -nt "$dev_icon_source/icon.json" ]]; then
+compile_dev_icon() {
+  local into
+  into="$(mktemp -d "${TMPDIR:-/tmp}/ardia-dev-icon.XXXXXX")" || return 1
+  if xcrun actool --compile "$into" --app-icon AppIcon-Dev --platform macosx \
+    --minimum-deployment-target 12.0 --output-partial-info-plist "$into/partial.plist" \
+    "$dev_icon_source" >/dev/null 2>&1 &&
+    [[ -f "$into/Assets.car" && -f "$into/AppIcon-Dev.icns" ]]; then
+    cp "$into/Assets.car" "$into/AppIcon-Dev.icns" "$contents/Resources/"
+    rm -rf "$into"
     return 0
   fi
-  rm -rf "$dev_icon_cache"
-  mkdir -p "$dev_icon_cache"
-  xcrun actool --compile "$dev_icon_cache" --app-icon AppIcon-Dev --platform macosx \
-    --minimum-deployment-target 12.0 --output-partial-info-plist "$dev_icon_cache/partial.plist" \
-    "$dev_icon_source" >/dev/null 2>&1 && [[ -f "$dev_icon_cache/AppIcon-Dev.icns" ]]
+  rm -rf "$into"
+  return 1
 }
 if [[ "$brand" == dev ]]; then
   run plutil -replace CFBundleName -string "Ardia Dev" "$contents/Info.plist"
   run plutil -replace CFBundleDisplayName -string "Ardia Dev" "$contents/Info.plist"
   if [[ $dry -eq 1 ]]; then
-    run xcrun actool --compile "$dev_icon_cache" --app-icon AppIcon-Dev "$dev_icon_source"
-  elif [[ -d "$dev_icon_source" ]] && build_dev_icon; then
-    cp "$dev_icon_cache/Assets.car" "$dev_icon_cache/AppIcon-Dev.icns" "$contents/Resources/"
+    run xcrun actool --compile "<a temporary folder>" --app-icon AppIcon-Dev "$dev_icon_source"
+  elif [[ -d "$dev_icon_source" ]] && compile_dev_icon; then
     plutil -replace CFBundleIconFile -string AppIcon-Dev "$contents/Info.plist"
     plutil -replace CFBundleIconName -string AppIcon-Dev "$contents/Info.plist"
   else
