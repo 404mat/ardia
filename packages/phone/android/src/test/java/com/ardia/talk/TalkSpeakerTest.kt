@@ -1,6 +1,9 @@
 package com.ardia.talk
 
 import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.file.Files
 import java.util.concurrent.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,6 +48,9 @@ class TalkSpeakerTest {
         var trackFails = false
         var deadOnPadding = 0
         var refuseWith: Int? = null
+        var recordingFailsAfterHeader = false
+        var recordingFailsAtHeader = false
+        var recordingsClosed = 0
         var stopped = false
 
         override fun track(onHead: () -> Unit): TalkSpeaker.Track {
@@ -67,11 +73,40 @@ class TalkSpeakerTest {
         }
         override fun now(): Long = clock
 
+        override fun recordingFile(file: File): RandomAccessFile {
+            val failAt = when {
+                recordingFailsAtHeader -> 1
+                recordingFailsAfterHeader -> 2
+                else -> Int.MAX_VALUE
+            }
+            return object : RandomAccessFile(file, "rw") {
+                private var writes = 0
+
+                override fun write(b: ByteArray) {
+                    if (++writes >= failAt) throw IOException("no space left on device")
+                    super.write(b)
+                }
+
+                override fun close() {
+                    recordingsClosed += 1
+                    super.close()
+                }
+            }
+        }
+
         fun runAll() {
             while (workQueue.isNotEmpty() || mainQueue.isNotEmpty()) {
                 while (workQueue.isNotEmpty()) workQueue.removeFirst()()
                 while (mainQueue.isNotEmpty()) mainQueue.removeFirst()()
             }
+        }
+
+        fun runOneWork() {
+            workQueue.removeFirst()()
+        }
+
+        fun runMain() {
+            while (mainQueue.isNotEmpty()) mainQueue.removeFirst()()
         }
 
         fun advance(millis: Long) {
@@ -127,6 +162,11 @@ class TalkSpeakerTest {
             }
         }
         speaker.setVoice("Juniper") { first = it }
+        seams.runOneWork()
+        seams.runMain()
+        assertTrue(first!!.isSuccess)
+        assertNull("Maeve's request is still pending once Juniper's result is delivered", second)
+        assertEquals("Juniper", speaker.voice)
         seams.runAll()
         assertEquals(listOf("Juniper", "Maeve"), engine.setVoiceCalls)
         assertTrue(first!!.isSuccess)
@@ -211,6 +251,26 @@ class TalkSpeakerTest {
     }
 
     @Test
+    fun aNewAnswerStartedFromTheLastProgressReportKeepsItsOwnCompletion() {
+        val finished = mutableListOf<String>()
+        speaker.onFinished = { finished += "first" }
+        speaker.onProgress = { fraction ->
+            if (fraction == 1.0 && finished.isEmpty()) {
+                speaker.onFinished = { finished += "second" }
+                speaker.play(listOf("again"))
+            }
+        }
+        speaker.play(listOf("only"))
+        seams.runAll()
+        val track = seams.tracks.single()
+        track.head = track.written
+        track.onHead()
+        seams.runAll()
+        assertEquals(listOf("first"), finished)
+        assertTrue(speaker.isSpeaking)
+    }
+
+    @Test
     fun aTrackThatCannotBeMadeReportsAFailureInsteadOfThrowing() {
         seams.trackFails = true
         speaker.play(listOf("only"))
@@ -227,6 +287,33 @@ class TalkSpeakerTest {
         assertFalse(speaker.isSpeaking)
         assertEquals(listOf("Phonon could not speak"), failures)
         assertTrue(seams.tracks.single().released)
+    }
+
+    @Test
+    fun aRecordingThatFailedWhileWritingIsReportedWhenTheNextOneReplacesIt() {
+        val folder = Files.createTempDirectory("talk-record").toFile()
+        val reported = mutableListOf<Throwable>()
+        speaker.onRecordingFailed = { reported += it }
+        seams.recordingFailsAfterHeader = true
+        assertTrue(speaker.record(File(folder, "first.wav")).isSuccess)
+        speaker.play(listOf("only"))
+        seams.runAll()
+        seams.recordingFailsAfterHeader = false
+        assertTrue(speaker.record(File(folder, "second.wav")).isSuccess)
+        assertEquals(listOf("no space left on device"), reported.map { it.message })
+        assertTrue(speaker.finishRecording().isSuccess)
+        folder.deleteRecursively()
+    }
+
+    @Test
+    fun aRecordingWhoseHeaderCannotBeWrittenIsClosedAndReported() {
+        val folder = Files.createTempDirectory("talk-record-header").toFile()
+        seams.recordingFailsAtHeader = true
+        val result = speaker.record(File(folder, "out.wav"))
+        assertEquals("no space left on device", result.exceptionOrNull()?.message)
+        assertEquals(1, seams.recordingsClosed)
+        assertTrue(speaker.finishRecording().isSuccess)
+        folder.deleteRecursively()
     }
 
     @Test

@@ -52,7 +52,8 @@ runs:
         [ -n "$ndk" ] || { echo "::error::build-phonon-android pins no NDK"; exit 1; }
         sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
         [ -d "$sdk" ] || { echo "::error::no Android SDK at ANDROID_HOME"; exit 1; }
-        if [ ! -x "$sdk/ndk/$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]; then
+        installed="$({ sed -n 's/^Pkg\.Revision *= *//p' "$sdk/ndk/$ndk/source.properties" 2>/dev/null || true; } | tr -d '[:space:]')"
+        if [ "$installed" != "$ndk" ] || [ ! -x "$sdk/ndk/$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]; then
           manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$manager" ] || manager="$(command -v sdkmanager)"
           yes | "$manager" --licenses > /dev/null || true

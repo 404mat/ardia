@@ -54,6 +54,7 @@ class TalkSpeaker internal constructor(
         fun mainAfter(millis: Long, task: () -> Unit)
         fun now(): Long
         fun audioPriority() {}
+        fun recordingFile(file: File): RandomAccessFile = RandomAccessFile(file, "rw")
     }
 
     var isSpeaking = false
@@ -74,6 +75,7 @@ class TalkSpeaker internal constructor(
     var onUtterance: ((Int, String) -> Unit)? = null
     var onProgress: ((Double) -> Unit)? = null
     var onStopped: ((Long) -> Unit)? = null
+    var onRecordingFailed: ((Throwable) -> Unit)? = null
 
     var rate: Float = 1f
         set(value) {
@@ -105,8 +107,16 @@ class TalkSpeaker internal constructor(
     }
 
     fun record(file: File): Result<Unit> {
-        finishRecording()
-        return runCatching { Recorder(file) }.onSuccess { recorder = it }.map { }
+        finishRecording().onFailure { onRecordingFailed?.invoke(it) }
+        return runCatching {
+            val opened = seams.recordingFile(file)
+            try {
+                Recorder(opened)
+            } catch (failure: Exception) {
+                runCatching { opened.close() }
+                throw failure
+            }
+        }.onSuccess { recorder = it }.map { }
     }
 
     fun finishRecording(): Result<Unit> {
@@ -211,8 +221,6 @@ class TalkSpeaker internal constructor(
         } catch (failure: Exception) {
             seams.main { failed(current, failure.message ?: failure.javaClass.simpleName) }
             return
-        } finally {
-            applyRequestedVoice()
         }
         val refused = current.refused
         when {
@@ -296,8 +304,10 @@ class TalkSpeaker internal constructor(
         playback = null
         deadRestarts = 0
         if (!seams.work { current.release() }) current.release()
-        onProgress?.invoke(1.0)
-        onFinished?.invoke()
+        val progressed = onProgress
+        val finished = onFinished
+        progressed?.invoke(1.0)
+        finished?.invoke()
     }
 
     private inner class Playback(rate: Float, private val recorder: Recorder?) {
@@ -451,9 +461,9 @@ class TalkSpeaker internal constructor(
         }
     }
 
-    private class Recorder(file: File) {
+    private class Recorder(file: RandomAccessFile) {
         private val lock = Any()
-        private var out: RandomAccessFile? = RandomAccessFile(file, "rw").apply {
+        private var out: RandomAccessFile? = file.apply {
             setLength(0)
             write(ByteArray(WAV_HEADER))
         }

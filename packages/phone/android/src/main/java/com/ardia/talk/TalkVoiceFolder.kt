@@ -1,9 +1,9 @@
 package com.ardia.talk
 
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.security.MessageDigest
@@ -15,6 +15,8 @@ object TalkVoiceFolder {
     const val MARKER = "voice.sha256"
     private const val READY_PREFIX = "voice-"
     private const val INCOMING_PREFIX = "incoming-"
+    private const val LOCK = ".lock"
+    private const val SPACE_MARGIN = 16L shl 20
 
     val VOICES = listOf("Harper", "Juniper", "Miles", "Preston", "Maeve", "Hugh")
 
@@ -47,39 +49,109 @@ object TalkVoiceFolder {
         return ready
     }
 
-    fun install(store: File, files: List<Pinned> = FILES, open: (Pinned) -> InputStream): File {
-        staged(store, files)?.let { return it }
-        val key = key(files)
+    class Lease internal constructor(val folder: File, private val release: () -> Unit) : AutoCloseable {
+        private var closed = false
+
+        override fun close() {
+            synchronized(this) {
+                if (closed) return
+                closed = true
+            }
+            release()
+        }
+    }
+
+    private class StoreState {
+        private val leases = mutableMapOf<String, Int>()
+
+        fun take(name: String) {
+            synchronized(leases) { leases[name] = (leases[name] ?: 0) + 1 }
+        }
+
+        fun give(name: String) {
+            synchronized(leases) {
+                val left = (leases[name] ?: 1) - 1
+                if (left <= 0) {
+                    leases.remove(name)
+                } else {
+                    leases[name] = left
+                }
+            }
+        }
+
+        fun held(name: String): Boolean = synchronized(leases) { name in leases }
+    }
+
+    private val stores = mutableMapOf<String, StoreState>()
+
+    private fun stateOf(store: File): StoreState = synchronized(stores) { stores.getOrPut(store.absoluteFile.normalize().path) { StoreState() } }
+
+    private fun <T> exclusive(store: File, work: (StoreState) -> T): T {
         if (!store.isDirectory && !store.mkdirs()) throw IllegalStateException("the voice store can't be made")
+        val state = stateOf(store)
+        synchronized(state) {
+            RandomAccessFile(File(store, LOCK), "rw").use { file ->
+                file.channel.lock().use { return work(state) }
+            }
+        }
+    }
+
+    private fun lease(state: StoreState, folder: File): Lease {
+        state.take(folder.name)
+        return Lease(folder) { state.give(folder.name) }
+    }
+
+    fun use(store: File, files: List<Pinned> = FILES): Lease? =
+        if (!store.isDirectory) null else exclusive(store) { state -> staged(store, files)?.let { lease(state, it) } }
+
+    fun install(
+        store: File,
+        files: List<Pinned> = FILES,
+        freeBytes: (File) -> Long = { it.usableSpace },
+        open: (Pinned) -> InputStream,
+    ): Lease = exclusive(store) { state ->
+        staged(store, files)?.let { return@exclusive lease(state, it) }
+        val key = key(files)
+        val ready = File(store, READY_PREFIX + key)
+        store.listFiles()?.filter { it.name.startsWith(INCOMING_PREFIX) }?.forEach { it.deleteRecursively() }
+        if (ready.exists() && !state.held(ready.name) && !ready.deleteRecursively()) {
+            throw IllegalStateException("a broken voice copy can't be removed")
+        }
+        val needed = files.sumOf { it.bytes } + SPACE_MARGIN
+        val free = freeBytes(store)
+        if (free < needed) throw IllegalStateException("not enough free space for the voice: $needed bytes needed, $free free")
         val incoming = File(store, INCOMING_PREFIX + UUID.randomUUID())
         try {
             for (pinned in files) copyChecked(pinned, File(incoming, pinned.path), open)
             File(incoming, MARKER).writeText(key)
-            val ready = File(store, READY_PREFIX + key)
-            if (ready.exists() && !ready.deleteRecursively()) throw IllegalStateException("an old voice copy can't be removed")
             if (!incoming.renameTo(ready)) throw IllegalStateException("the voice can't be moved into place")
-            store.listFiles()?.filter { it.name != ready.name && (it.name.startsWith(READY_PREFIX) || it.name.startsWith(INCOMING_PREFIX)) }
-                ?.forEach { it.deleteRecursively() }
-            return ready
         } finally {
             if (incoming.exists()) incoming.deleteRecursively()
         }
+        store.listFiles()
+            ?.filter { it.name != ready.name && it.name.startsWith(READY_PREFIX) && !state.held(it.name) }
+            ?.forEach { it.deleteRecursively() }
+        lease(state, ready)
     }
 
-    fun installFrom(source: File, allowedRoots: List<File>, store: File, files: List<Pinned> = FILES): File {
-        staged(store, files)?.let { return it }
-        check(source, allowedRoots, files)?.let { throw IllegalStateException(it) }
-        val root = source.canonicalFile
-        return install(store, files) { pinned -> FileInputStream(File(root, pinned.path)) }
+    fun installFrom(source: File, allowedRoots: List<File>, store: File, files: List<Pinned> = FILES): Lease {
+        use(store, files)?.let { return it }
+        val root = checkedSource(source, allowedRoots, files).getOrElse { throw IllegalStateException(it.message) }
+        return install(store, files) { pinned -> Files.newInputStream(root.toPath().resolve(pinned.path), LinkOption.NOFOLLOW_LINKS) }
     }
 
-    fun check(folder: File?, allowedRoots: List<File>, files: List<Pinned> = FILES): String? {
-        if (folder == null || folder.path.isEmpty() || folder.path.length > 1024 || folder.path.any { it.code < 0x20 }) return "no voice folder"
+    fun check(folder: File?, allowedRoots: List<File>, files: List<Pinned> = FILES): String? =
+        checkedSource(folder, allowedRoots, files).exceptionOrNull()?.message
+
+    private fun checkedSource(folder: File?, allowedRoots: List<File>, files: List<Pinned>): Result<File> {
+        fun refuse(reason: String) = Result.failure<File>(IllegalStateException(reason))
+        if (folder == null || folder.path.isEmpty() || folder.path.length > 1024 || folder.path.any { it.code < 0x20 }) return refuse("no voice folder")
         val roots = allowedRoots.mapNotNull { root -> runCatching { root.canonicalFile }.getOrNull() }
-        val canonical = runCatching { folder.canonicalFile }.getOrNull() ?: return "the voice folder can't be read"
-        if (roots.none { root -> canonical.path.startsWith(root.path + File.separator) }) return "the voice folder is outside the app's own storage"
-        if (!Files.isDirectory(canonical.toPath(), LinkOption.NOFOLLOW_LINKS)) return "the voice folder is missing"
-        return layoutProblem(canonical, files, extra = emptySet())
+        val canonical = runCatching { folder.canonicalFile }.getOrNull() ?: return refuse("the voice folder can't be read")
+        if (roots.none { root -> canonical.path.startsWith(root.path + File.separator) }) return refuse("the voice folder is outside the app's own storage")
+        if (!Files.isDirectory(canonical.toPath(), LinkOption.NOFOLLOW_LINKS)) return refuse("the voice folder is missing")
+        layoutProblem(canonical, files, extra = emptySet())?.let { return refuse(it) }
+        return Result.success(canonical)
     }
 
     private fun layoutProblem(folder: File, files: List<Pinned>, extra: Set<String>): String? {

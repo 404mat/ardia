@@ -2268,12 +2268,14 @@ xn-ptts' C library `libptts_ffi.so`.
   Phonon, a block at a time, two Rayon threads (`RAYON_NUM_THREADS`, set once before the first load); each play has
   its own float `AudioTrack` (24 kHz mono, media, speech) whose `PlaybackParams` set the speed with pitch kept. It
   starts after 100 ms of audio is queued, so 1.5× keeps ahead, writes without blocking so pause and stop never wait
-  on the track, and follows the block being heard from the playback head. A track that dies (a write error, the
-  final padding included) or stops consuming queued audio for 3 s is replaced, restarting at the block being heard;
-  the third time in one answer it gives up with `onFailure`. A voice change is queued with its own callback and
+  on the track, and follows the block being heard from the playback head. A track whose write reports a dead
+  object (the final padding included) or that stops consuming queued audio for 3 s is replaced, restarting at the
+  block being heard; the third time in one answer it gives up with `onFailure`. Any other write error ends the answer
+  with `onFailure` at once, without a retry. A voice change is queued with its own callback and
   applied before the next block, or once generation ends when it comes during the last one; a later change cancels
   an earlier one still waiting. A track that can't be made or a recording that can't be opened is reported, never
-  thrown. Its seams (engine, track, worker and main scheduling, clock) are injected, and `TalkSpeakerTest` drives
+  thrown, and a recording that failed while writing is reported through `onRecordingFailed` when the next one
+  replaces it. Its seams (engine, track, worker and main scheduling, clock) are injected, and `TalkSpeakerTest` drives
   these interleavings on the JVM. After loading it speaks a short warm-up line nobody hears, which removes the slow
   first sentence.
 - **Measured** on the Pixel 9 emulator (arm64, 4 cores, on an Apple M6 Mac, much faster than most phones), lab R8
@@ -2288,14 +2290,24 @@ xn-ptts' C library `libptts_ffi.so`.
   files from `voices.tsv`, which the CPU engine reads as they are (`TalkVoiceFolderTest` keeps the two lists equal).
   `install` copies each into `filesDir/talk-to-me/incoming-<uuid>/`, hashing the bytes it writes, refuses any file
   that differs from its pin, and moves a complete copy into `voice-<key>` (the key hashes the pinned list) with a
-  `voice.sha256` marker; Phonon loads only that copy, and a later load reuses it without reading the source. The lab
+  `voice.sha256` marker; Phonon loads only that copy, and a later load reuses it without reading the source. One
+  rule owns the store, and the download reuses it: every install holds the store's lock (in-process and a file
+  lock), checks for a staged copy again inside it, reclaims `incoming-*` folders an interrupted copy left behind,
+  refuses to start without room for the files and 16 MB, then copies, hashes and publishes with one rename. A load
+  reads through a lease (`use` or `install` returns one), and no cleanup removes a `voice-*` folder while a lease on
+  it is open, so a newer install never deletes a copy that is still being loaded. The lab
   folder must sit in the app's own storage with exactly the pinned layout (`installFrom`). The download will hand
   `install` its archive's entries the same way. That is its row in `boundaries.json`.
 - **Testing** (lab and debug builds). `ArdiaTalkToMeModels <folder>` loads a voice folder pushed to the app's
   external files folder, and reads `ArdiaTalkToMeSay` (blocks split by ` | `, else a sample line) aloud;
-  `ArdiaTalkToMeRecord <path.wav>` writes what the `AudioTrack` was given, with `<path.wav>.txt` listing each block;
+  `ArdiaTalkToMeRecord <path.wav>` records the PCM Phonon generated, as it was generated: it is written before the
+  `AudioTrack` takes it, so a failed track write can leave samples that never played, and it leaves out the track's
+  final padding. It is not proof of what played. `<path.wav>.txt` lists each block; both paths must resolve inside
+  the app's own storage, or neither is written;
   `ArdiaTalkToMeVoice`, `ArdiaTalkToMeSpeed`, `ArdiaTalkToMeWarmUp false` and `ArdiaTalkToMeStopAfter <s>`, and `ArdiaTalkToMeSwitchVoice <name>` with `ArdiaTalkToMeSwitchAfter <s>` set the
   rest. The log has `TALKTOME` lines: loaded, first audio, utterance, progress, finished, stopped.
+  One lab session runs at a time: a newer launch ends the older one (finishing its recording and block list), and
+  a voice that finishes loading after a newer launch is closed without playing.
 
 ## Pinch to Summarize
 

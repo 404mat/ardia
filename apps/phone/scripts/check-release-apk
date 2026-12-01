@@ -57,7 +57,8 @@ check "versionName" "$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$badging"
 check "versionCode" "$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<<"$badging" | awk 'NR == 1')" "$(sed -n 's/^code=//p' <<<"$planned")"
 check "debuggable" "$(grep -c "^application-debuggable" <<<"$badging" || true)" "0"
 check "the native code" "$(sed -n "s/^native-code: //p" <<<"$badging" | tr -d "'" | tr ' ' ',')" "$abis"
-engine="$(python3 -I "$here/phonon-check.py" apk "$apk" --abis "$abis" 2>&1 | tr '\n' ';' | sed 's/;$//')"
+if engine="$(python3 -I "$here/phonon-check.py" apk "$apk" --abis "$abis" 2>&1)"; then engine=none; fi
+engine="${engine//$'\n'/; }"
 check "Talk to Me's engine problems" "${engine:-none}" "none"
 loose="$(python3 -c '
 import struct, sys, zipfile

@@ -12,12 +12,14 @@ HELP = """Checks Talk to Me's Phonon library before anything uses it.
   phonon-check.py cache DIR --abis arm64-v8a[,x86_64]
                                   check a cached build: every listed file matches hashes.sha256 and every
                                   requested ABI's library passes the ELF checks
+  phonon-check.py elf FILE --abis arm64-v8a       check one library against the ELF rules
   phonon-check.py apk APK --abis arm64-v8a[,x86_64]
                                   check an APK carries the library, libardiatalk.so and the notices, and that its
                                   libptts_ffi.so passes the ELF checks
 
-The ELF checks: a 64-bit little-endian shared object for the ABI's machine, every LOAD segment aligned to at least
-16 KB, and no needed library beyond libc.so, libdl.so and libm.so. Exits 1 with one line per problem."""
+The ELF checks: a 64-bit little-endian shared object for the ABI's machine, every LOAD segment aligned to a power of
+two of at least 16 KB with its file offset congruent to its address, and no needed library beyond libc.so, libdl.so
+and libm.so. Exits 1 with one line per problem."""
 
 MACHINES = {"arm64-v8a": 183, "x86_64": 62}
 ALLOWED_NEEDED = {"libc.so", "libdl.so", "libm.so"}
@@ -48,8 +50,10 @@ def elf_problems(data, abi):
         align = struct.unpack_from("<Q", data, base + 0x30)[0]
         if p_type == 1:
             loads.append((offset, vaddr, filesz))
-            if align < 16384:
-                problems.append(f"a LOAD segment aligned to {align}, not 16 KB")
+            if align < 16384 or align & (align - 1):
+                problems.append(f"a LOAD segment aligned to {align}, not a power of two of at least 16 KB")
+            elif (offset - vaddr) % align:
+                problems.append(f"a LOAD segment at offset {offset} and address {vaddr}, not congruent modulo {align}")
         elif p_type == 2:
             dynamic = (offset, filesz)
     if not loads:
@@ -145,7 +149,7 @@ def check_apk(apk, abis):
 
 def main():
     parser = argparse.ArgumentParser(description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=["record", "cache", "apk"])
+    parser.add_argument("mode", choices=["record", "cache", "apk", "elf"])
     parser.add_argument("target")
     parser.add_argument("--abis", default="arm64-v8a")
     args = parser.parse_args()
@@ -158,6 +162,11 @@ def main():
         problems = record(target)
     elif args.mode == "cache":
         problems = check_cache(target, abis)
+    elif args.mode == "elf":
+        if len(abis) != 1:
+            print("elf takes one ABI", file=sys.stderr)
+            return 64
+        problems = elf_problems(target.read_bytes(), abis[0])
     else:
         problems = check_apk(target, abis)
     for problem in problems:

@@ -3,6 +3,7 @@ package com.ardia.talk
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
@@ -71,16 +72,16 @@ class TalkVoiceFolderTest {
         val link = File(root, "link").toPath()
         Files.createSymbolicLink(link, source.toPath())
         val store = File(root, "store")
-        val staged = TalkVoiceFolder.installFrom(link.toFile(), listOf(root), store, pinned)
+        val staged = TalkVoiceFolder.installFrom(link.toFile(), listOf(root), store, pinned).use { it.folder }
         assertTrue(staged.canonicalPath.startsWith(store.canonicalPath + File.separator))
         File(source, "model.q8.gguf").writeText("weightz")
         Files.delete(link)
         Files.createSymbolicLink(link, File(root, "elsewhere").apply { mkdirs() }.toPath())
         assertEquals("weights", File(staged, "model.q8.gguf").readText())
         var opened = 0
-        assertEquals(staged, TalkVoiceFolder.install(store, pinned) { opened++; error("a staged voice is never read again") })
+        assertEquals(staged, TalkVoiceFolder.install(store, pinned) { opened++; error("a staged voice is never read again") }.use { it.folder })
         assertEquals(0, opened)
-        assertEquals(staged, TalkVoiceFolder.installFrom(link.toFile(), listOf(root), store, pinned))
+        assertEquals(staged, TalkVoiceFolder.installFrom(link.toFile(), listOf(root), store, pinned).use { it.folder })
         root.deleteRecursively()
     }
 
@@ -94,7 +95,7 @@ class TalkVoiceFolderTest {
             }
             assertTrue(served, failure.isFailure)
             assertNull(served, TalkVoiceFolder.staged(store, pinned))
-            assertTrue(served, store.listFiles().orEmpty().isEmpty())
+            assertTrue(served, entries(store).isEmpty())
         }
         val source = File(root, "source").apply { lay(this) }
         File(source, "model.q8.gguf").writeText("weightz")
@@ -102,6 +103,80 @@ class TalkVoiceFolderTest {
         assertNull(TalkVoiceFolder.staged(store, pinned))
         root.deleteRecursively()
     }
+
+    @Test
+    fun twoInstallsAtOnceShareOneCopyAndNeitherRemovesTheOther() {
+        val root = Files.createTempDirectory("talk-race").toFile()
+        val store = File(root, "store")
+        val firstIsCopying = CountDownLatch(1)
+        val letFirstFinish = CountDownLatch(1)
+        var secondOpened = 0
+        val results = arrayOfNulls<Result<File>>(2)
+        val first = Thread {
+            results[0] = runCatching {
+                TalkVoiceFolder.install(store, pinned) { pin ->
+                    firstIsCopying.countDown()
+                    assertTrue(letFirstFinish.await(30, TimeUnit.SECONDS))
+                    contents.getValue(pin.path).byteInputStream()
+                }.use { it.folder }
+            }
+        }
+        val second = Thread {
+            results[1] = runCatching {
+                TalkVoiceFolder.install(store, pinned) { pin -> secondOpened++; contents.getValue(pin.path).byteInputStream() }.use { it.folder }
+            }
+        }
+        first.start()
+        assertTrue(firstIsCopying.await(30, TimeUnit.SECONDS))
+        second.start()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+        while (second.state != Thread.State.BLOCKED && second.state != Thread.State.WAITING && System.nanoTime() < deadline) Thread.onSpinWait()
+        assertTrue("the second install waits for the first", second.state == Thread.State.BLOCKED || second.state == Thread.State.WAITING)
+        letFirstFinish.countDown()
+        first.join(30_000)
+        second.join(30_000)
+        assertTrue(results[0]!!.isSuccess)
+        assertTrue(results[1]!!.isSuccess)
+        assertEquals(results[0]!!.getOrThrow(), results[1]!!.getOrThrow())
+        assertEquals(0, secondOpened)
+        assertEquals(listOf(results[0]!!.getOrThrow().name), entries(store))
+        assertEquals("weights", File(results[0]!!.getOrThrow(), "model.q8.gguf").readText())
+        root.deleteRecursively()
+    }
+
+    @Test
+    fun aLeasedCopyOutlivesANewerInstallAndGoesOnceReleased() {
+        val root = Files.createTempDirectory("talk-lease").toFile()
+        val store = File(root, "store")
+        fun pins(weights: String) = contents.plus("model.q8.gguf" to weights).map { (path, text) -> TalkVoiceFolder.Pinned(path, text.length.toLong(), sha256(text)) }
+        fun serve(weights: String): (TalkVoiceFolder.Pinned) -> java.io.InputStream = { pin -> (if (pin.path == "model.q8.gguf") weights else contents.getValue(pin.path)).byteInputStream() }
+        val old = TalkVoiceFolder.install(store, pins("old"), open = serve("old"))
+        TalkVoiceFolder.install(store, pins("newer"), open = serve("newer")).close()
+        assertTrue("a copy still being loaded stays", File(old.folder, "model.q8.gguf").isFile)
+        old.close()
+        TalkVoiceFolder.install(store, pins("newest"), open = serve("newest")).close()
+        assertFalse(old.folder.exists())
+        assertEquals(1, entries(store).size)
+        root.deleteRecursively()
+    }
+
+    @Test
+    fun abandonedCopiesAreReclaimedAndTooLittleSpaceIsRefusedBeforeCopying() {
+        val root = Files.createTempDirectory("talk-space").toFile()
+        val store = File(root, "store")
+        repeat(3) { File(store, "incoming-abandoned-$it/model.q8.gguf").apply { parentFile!!.mkdirs() }.writeBytes(ByteArray(4096)) }
+        var opened = 0
+        assertTrue(runCatching { TalkVoiceFolder.install(store, pinned, freeBytes = { 1024L }) { opened++; contents.getValue(it.path).byteInputStream() } }.isFailure)
+        assertEquals(0, opened)
+        assertTrue(entries(store).isEmpty())
+        repeat(3) { File(store, "incoming-abandoned-$it/model.q8.gguf").apply { parentFile!!.mkdirs() }.writeBytes(ByteArray(4096)) }
+        TalkVoiceFolder.install(store, pinned) { contents.getValue(it.path).byteInputStream() }.close()
+        assertEquals(1, entries(store).size)
+        assertTrue(entries(store).single().startsWith("voice-"))
+        root.deleteRecursively()
+    }
+
+    private fun entries(store: File): List<String> = store.listFiles().orEmpty().map { it.name }.filter { !it.startsWith(".") }.sorted()
 
     @Test
     fun everySharedHostileValueIsRefusedAsAFolderAndAVoice() {
@@ -117,7 +192,7 @@ class TalkVoiceFolderTest {
             assertFalse(id, Phonon.names(Phonon.plain(value) + byteArrayOf(0, 0)).any { it.isEmpty() || it.contains('\u0000') })
         }
         assertEquals("Harper", TalkVoiceFolder.voiceName("Harper"))
-        assertTrue(File(root, "store").listFiles().orEmpty().isEmpty())
+        assertTrue(entries(File(root, "store")).isEmpty())
         root.deleteRecursively()
     }
 
