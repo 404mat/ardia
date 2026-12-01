@@ -393,6 +393,7 @@ fn tile(
             }
         }
     };
+    let glyph = crate::media::tab_badges::with_badges(c, tab, c.look.icon_points(16.), glyph);
     let hover = if quiet {
         tokens.quiet_wash
     } else {

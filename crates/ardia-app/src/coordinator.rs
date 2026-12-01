@@ -955,6 +955,7 @@ impl AppCoordinator {
                 log::debug!("{window} stays in the session while Ardia quits");
                 return Ok(Outcome::default());
             }
+            crate::little_handoff::close_asked(self, window);
             if self.close_through_engine(window) {
                 return Ok(Outcome::default());
             }
@@ -1399,15 +1400,27 @@ impl AppCoordinator {
 
     #[cfg(target_os = "macos")]
     fn app_main_window(&self) -> Option<WindowId> {
-        let main = crate::hosted_input::main_window()?;
-        let engine_window = {
-            let side = self.side.get()?.try_borrow().ok()?;
-            side.hosted
-                .iter()
-                .find(|(_, (native, _))| native.handle().as_ptr() as usize == main)
-                .map(|(engine_window, _)| *engine_window)?
-        };
+        let engine_window = self.hosted_engine_window(crate::hosted_input::main_window()?)?;
         self.bridge.lock().windows.by_right(&engine_window).cloned()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn window_of_native(&self, native: usize) -> Option<WindowId> {
+        let engine_window = self.hosted_engine_window(native)?;
+        self.bridge
+            .try_lock()?
+            .windows
+            .by_right(&engine_window)
+            .cloned()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn hosted_engine_window(&self, native: usize) -> Option<EngineWindowId> {
+        let side = self.side.get()?.try_borrow().ok()?;
+        side.hosted
+            .iter()
+            .find(|(_, (window, _))| window.handle().as_ptr() as usize == native)
+            .map(|(engine_window, _)| *engine_window)
     }
 
     fn focus_browser_window(&self, window: Option<&WindowId>) {
@@ -1526,6 +1539,7 @@ impl AppCoordinator {
         if let Some(dir) = self.config.data_dir.as_deref() {
             crate::link_sources::note(dir, &source);
         }
+        let return_to = crate::little_handoff::app_for_link(source.bundle_id.as_deref());
         drop(state);
         let ask = crate::control_decide::OpeningAsk {
             url: url.clone(),
@@ -1558,7 +1572,7 @@ impl AppCoordinator {
                     })),
                 );
             }
-            me.route_external_link(url, source, batch);
+            me.route_external_link(url, source, batch, return_to);
         });
     }
 
@@ -1567,6 +1581,7 @@ impl AppCoordinator {
         url: String,
         source: ardia_state::air_traffic::LinkSource,
         batch: Batch,
+        return_to: Option<crate::little_handoff::LinkReturn>,
     ) {
         let state = self.store.snapshot();
         if matches!(
@@ -1574,7 +1589,7 @@ impl AppCoordinator {
             Some(ardia_state::air_traffic::RoutedBy::Rule(_))
         ) {
             let plan = plan_link(&state, &url, &source, batch);
-            return self.settle_planned_link(url, plan, batch);
+            return self.settle_planned_link(url, plan, batch, return_to);
         }
         let routed_source = source.clone();
         let link = url.clone();
@@ -1593,20 +1608,32 @@ impl AppCoordinator {
                 }
                 None => plan_link(&state, &url, &source, batch),
             };
-            me.settle_planned_link(url, plan, batch);
+            me.settle_planned_link(url, plan, batch, return_to);
         });
     }
 
-    fn settle_planned_link(&self, url: String, plan: LinkPlan, batch: Batch) {
+    fn settle_planned_link(
+        &self,
+        url: String,
+        plan: LinkPlan,
+        batch: Batch,
+        return_to: Option<crate::little_handoff::LinkReturn>,
+    ) {
         self.settle_link(
             batch,
             Some(Box::new(move |me: &AppCoordinator| {
-                me.open_planned_link(url, plan, batch.index)
+                me.open_planned_link(url, plan, batch.index, return_to)
             })),
         );
     }
 
-    fn open_planned_link(&self, url: String, plan: LinkPlan, batch_index: usize) {
+    fn open_planned_link(
+        &self,
+        url: String,
+        plan: LinkPlan,
+        batch_index: usize,
+        return_to: Option<crate::little_handoff::LinkReturn>,
+    ) {
         let state = self.store.snapshot();
         let plan = crate::links::revalidated(&state, plan);
         match plan {
@@ -1644,12 +1671,17 @@ impl AppCoordinator {
                 self.effect(ShellEffect::FocusWindow { window });
             }
             LinkPlan::NewWindow { kind, profile } => {
-                self.dispatch_quietly(Action::OpenWindow {
+                let opened = self.dispatch_quietly(Action::OpenWindow {
                     kind,
                     profile: Some(profile),
                     url: Some(url),
                     frame: None,
                 });
+                if kind == WindowKind::LittleArdia
+                    && let Some(window) = opened.and_then(|outcome| outcome.window)
+                {
+                    crate::little_handoff::link_opened(&window, return_to);
+                }
             }
         }
         self.mark_dirty();
