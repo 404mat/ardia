@@ -30,9 +30,17 @@ mod trash {
 
     static MOVED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-    fn pretend_to_move(path: &str) -> bool {
+    fn pretend_to_move(path: &str) -> Option<String> {
         MOVED.lock().expect("moved").push(path.to_owned());
-        true
+        Some(path.to_owned())
+    }
+
+    fn swap_then_trash(path: &str) -> Option<String> {
+        std::fs::rename(path, format!("{path}.ours")).expect("swapped out");
+        std::fs::write(path, b"someone else's file").expect("swapped in");
+        let landed = format!("{path}.trashed");
+        std::fs::rename(path, &landed).expect("trashed");
+        Some(landed)
     }
 
     fn moved(path: &str) -> bool {
@@ -105,6 +113,35 @@ mod trash {
         std::fs::remove_file(&path).expect("gone");
         assert!(!ask(&lab, request), "the file is gone");
         assert!(!moved(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_swapped_in_as_the_download_moves_to_the_trash_is_put_back() {
+        let lab = Lab::new(LabOptions::default());
+        let dir = scratch("trash-swap-lab");
+        let path = dir.join("a.zip").to_string_lossy().into_owned();
+        finish_in_engine(&lab, "trash-d1", &path);
+        let chosen = lab
+            .app
+            .store()
+            .snapshot()
+            .downloads
+            .get("trash-d1")
+            .cloned()
+            .expect("row");
+        let moved = futures::executor::block_on(
+            lab.app
+                .trash_download_with(TrashRequest { download: chosen }, swap_then_trash),
+        )
+        .unwrap_or(false);
+        assert!(!moved, "a swapped-in file moving isn't the download moving");
+        assert_eq!(
+            std::fs::read(&path).expect("put back"),
+            b"someone else's file",
+            "the swapped-in file is back where it was"
+        );
+        assert!(!std::path::Path::new(&format!("{path}.trashed")).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

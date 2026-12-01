@@ -280,7 +280,7 @@ impl PluginService {
                     std::fs::remove_dir_all(&entry).is_ok()
                 }
             } else {
-                crate::native_ui::move_to_trash(&entry.to_string_lossy())
+                crate::native_ui::move_to_trash(&entry.to_string_lossy()).is_some()
             };
             if !gone && trash_free {
                 return Err("Its folder couldn't be deleted.".into());

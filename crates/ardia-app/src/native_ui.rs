@@ -187,16 +187,20 @@ mod mac {
         Some(png.to_vec())
     }
 
-    pub fn move_to_trash(path: &str) -> bool {
+    pub fn move_to_trash(path: &str) -> Option<String> {
         let manager = NSFileManager::defaultManager();
         let ns_path = NSString::from_str(path);
         if !manager.fileExistsAtPath(&ns_path) {
-            return false;
+            return None;
         }
         let url = NSURL::fileURLWithPath(&ns_path);
+        let mut landed: Option<Retained<NSURL>> = None;
         manager
-            .trashItemAtURL_resultingItemURL_error(&url, None)
-            .is_ok()
+            .trashItemAtURL_resultingItemURL_error(&url, Some(&mut landed))
+            .ok()?;
+        landed
+            .and_then(|landed| landed.path())
+            .map(|path| path.to_string())
     }
 }
 
@@ -237,15 +241,17 @@ pub fn file_icon_png(path: &str, points: f64) -> Option<Vec<u8>> {
     None
 }
 
+pub type MoveToTrash = fn(&str) -> Option<String>;
+
 #[cfg(target_os = "macos")]
-pub fn move_to_trash(path: &str) -> bool {
+pub fn move_to_trash(path: &str) -> Option<String> {
     mac::move_to_trash(path)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn move_to_trash(path: &str) -> bool {
+pub fn move_to_trash(path: &str) -> Option<String> {
     let _ = path;
-    false
+    None
 }
 
 #[cfg(test)]
