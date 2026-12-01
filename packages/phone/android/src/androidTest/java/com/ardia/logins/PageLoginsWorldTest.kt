@@ -139,7 +139,7 @@ class PageLoginsWorldTest {
         settled(url)
     }
 
-    private fun settled(url: String) = await { currentUrl() == url && probe("document.readyState") == "\"complete\"" }
+    private fun settled(url: String) = await { currentUrl() == url && probe("location.href + ' ' + document.readyState") == "\"$url complete\"" }
 
     private fun currentUrl(): String? = onMain { web.url }
 
