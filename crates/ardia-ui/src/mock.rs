@@ -307,7 +307,7 @@ struct Recorded {
     settings_values: HashMap<crate::settings::data::SettingsQuery, serde_json::Value>,
     settings_revisions: HashMap<crate::settings::data::SettingsQuery, u64>,
     settings_revision: u64,
-    settings_replies: Vec<(String, serde_json::Value)>,
+    settings_replies: Vec<(String, Result<serde_json::Value, String>)>,
     menu_pick: Option<Option<String>>,
     prompt_answer: Option<Option<String>>,
     arc_themes: Vec<crate::host::ArcThemeChoice>,
@@ -394,7 +394,14 @@ impl MockUiHost {
         self.recorded
             .lock()
             .settings_replies
-            .push((variant.to_owned(), value));
+            .push((variant.to_owned(), Ok(value)));
+    }
+
+    pub fn refuse_settings(&self, variant: &str, problem: &str) {
+        self.recorded
+            .lock()
+            .settings_replies
+            .push((variant.to_owned(), Err(problem.to_owned())));
     }
 
     pub fn settings_calls(&self) -> Vec<crate::settings::data::SettingsCall> {
@@ -1782,7 +1789,7 @@ impl UiHost for MockUiHost {
             at.map(|at| recorded.settings_replies.remove(at).1)
         };
         let (answer, receiver) = futures::channel::oneshot::channel();
-        let _ = answer.send(Ok(reply.unwrap_or_else(|| serde_json::json!({}))));
+        let _ = answer.send(reply.unwrap_or_else(|| Ok(serde_json::json!({}))));
         receiver
     }
 
