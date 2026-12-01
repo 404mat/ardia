@@ -2201,8 +2201,9 @@ phone. The owner chose Phonon over Apple's voices and Kokoro, and the model must
 
 #### Talk to Me on Android: the engine (#5792)
 
-The engine only, with no setting or listen bar yet (the voice download, `SpokenAnswer` and `EarListening`, and the
-UI come in later layers). It is the same Phonon 31M, on the CPU, through xn-ptts' C library `libptts_ffi.so`.
+The engine only, with no setting or listen bar yet: the voice download and the UI come in later layers, and the
+answer text and raise-to-ear rules were ported on their own (#5852). It is the same Phonon 31M, on the CPU, through
+xn-ptts' C library `libptts_ffi.so`.
 
 - **The library is built from source**, at the revision `Package.resolved` pins, by
   `apps/phone/scripts/build-phonon-android` (Rust 1.99.1, NDK 27.1.12297006, API 29, upstream's `android/build.sh`
