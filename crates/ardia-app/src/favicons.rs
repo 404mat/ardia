@@ -54,7 +54,7 @@ pub fn decode(bytes: &[u8]) -> Option<DecodedIcon> {
     if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES || looks_like_svg(bytes) {
         return None;
     }
-    let image = crate::bounded_image::decode(bytes, crate::bounded_image::ICON_BUDGET)?.to_rgba8();
+    let image = ardia_ui::primitives::web_image::thumbnail(bytes, MAX_ICON_SIDE)?;
     let (width, height) = image.dimensions();
     (width > 0 && height > 0).then(|| DecodedIcon {
         width: width as usize,
@@ -636,8 +636,18 @@ pub(crate) mod tests {
             IconTheme::Default
         );
         assert_eq!(theme_for_bytes(&[]), IconTheme::Default);
-        let huge = png(MAX_ICON_SIDE + 1, 1, |_, _| [1, 1, 1, 255]);
-        assert!(decode(&huge).is_none(), "oversized icons aren't decoded");
+        let large = png(MAX_ICON_SIDE * 2, 4, |_, _| [1, 1, 1, 255]);
+        let fitted = decode(&large).expect("a large icon is decoded at the icon size");
+        assert_eq!(fitted.width, MAX_ICON_SIDE as usize);
+        let huge = png(
+            ardia_ui::primitives::web_image::MAX_SOURCE_SIDE + 1,
+            1,
+            |_, _| [1, 1, 1, 255],
+        );
+        assert!(
+            decode(&huge).is_none(),
+            "icons past the source budget aren't decoded"
+        );
         assert!(decode(&vec![0u8; MAX_ICON_BYTES + 1]).is_none());
     }
 

@@ -393,9 +393,7 @@ pub fn is_remote_icon(icon: &str) -> bool {
 }
 
 pub fn icon_png(bytes: &[u8]) -> Option<Vec<u8>> {
-    let source =
-        crate::bounded_image::decode(bytes, crate::bounded_image::NOTIFICATION_ICON_BUDGET)?
-            .to_rgba8();
+    let source = ardia_ui::primitives::web_image::thumbnail(bytes, ICON_SIDE)?;
     let (width, height) = source.dimensions();
     let longest = width.max(height);
     if longest == 0 {
@@ -1000,7 +998,16 @@ impl AppCoordinator {
                 let (file, failure) = if is_remote_icon(&icon) {
                     let bytes = bytes_arrived.recv_timeout(ICON_TIMEOUT).ok().flatten();
                     let failure = fetched_icon_failure(bytes.as_deref());
-                    (fetched_icon_file(&fetched_rich.id, bytes), failure)
+                    let png = if failure.is_none() {
+                        bytes.as_deref().and_then(icon_png)
+                    } else {
+                        None
+                    };
+                    let failure = failure.or_else(|| png.is_none().then_some("undecodable"));
+                    (
+                        png.and_then(|png| write_icon_file(&fetched_rich.id, &png)),
+                        failure,
+                    )
                 } else {
                     (
                         icon_file(&fetched_rich.id, &icon),
@@ -1484,7 +1491,7 @@ mod tests {
         assert_eq!(tall.get_pixel(32, 32)[3], 255);
         assert!(icon_png(b"not an image").is_none());
         assert!(
-            icon_png(&png_of(4096, 1)).is_none(),
+            icon_png(&png_of(4097, 1)).is_none(),
             "an icon past its decode budget is refused before it is decoded"
         );
         assert!(fetched_icon_file("web:a", None).is_none());

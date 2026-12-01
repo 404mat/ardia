@@ -13,7 +13,6 @@ pub mod bookmark_actions;
 pub mod bookmark_engine;
 pub mod bookmark_merge;
 pub mod boot;
-pub mod bounded_image;
 pub mod bundle_icon;
 pub mod busy_tabs;
 pub mod calendar;

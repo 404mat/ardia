@@ -3669,15 +3669,29 @@ pub(crate) fn decode_static_image(
     bytes: &[u8],
     format: image::ImageFormat,
 ) -> Result<SmallVec<[Frame; 1]>> {
-    let decoder = image::ImageReader::with_format(Cursor::new(bytes), format)
-        .into_decoder()
-        .context("creating image decoder")?;
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(decode_limits());
+    let decoder = reader.into_decoder().context("creating image decoder")?;
     decode_static_image_from_decoder(decoder)
+}
+
+const MAX_DECODED_SIDE: u32 = 8192;
+const MAX_DECODED_BYTES: u64 = 256 * 1024 * 1024;
+
+fn decode_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODED_SIDE);
+    limits.max_image_height = Some(MAX_DECODED_SIDE);
+    limits.max_alloc = Some(MAX_DECODED_BYTES);
+    limits
 }
 
 pub(crate) fn decode_static_image_from_decoder(
     mut decoder: impl image::ImageDecoder,
 ) -> Result<SmallVec<[Frame; 1]>> {
+    if decoder.total_bytes() > MAX_DECODED_BYTES {
+        anyhow::bail!("image is over its memory budget");
+    }
     let orientation = decoder
         .orientation()
         .context("reading decoder's orientation")?;
@@ -3692,36 +3706,37 @@ pub(crate) fn decode_static_image_from_decoder(
     Ok(SmallVec::from_elem(Frame::new(data), 1))
 }
 
-const MAX_ANIMATION_BYTES: usize = 256 * 1024 * 1024;
+fn frames_within(canvas: (u32, u32), budget: u64) -> usize {
+    let frame_bytes = u64::from(canvas.0) * u64::from(canvas.1) * 4;
+    if frame_bytes == 0 {
+        return 0;
+    }
+    usize::try_from(budget / frame_bytes).unwrap_or(usize::MAX)
+}
 
 fn decode_animated_frames<'a>(
     decoder: impl image::AnimationDecoder<'a>,
+    canvas: (u32, u32),
     format_name: &str,
 ) -> Result<SmallVec<[Frame; 1]>> {
-    decode_animated_frames_within(decoder, format_name, MAX_ANIMATION_BYTES)
+    decode_animated_frames_within(decoder, canvas, format_name, MAX_DECODED_BYTES)
 }
 
 fn decode_animated_frames_within<'a>(
     decoder: impl image::AnimationDecoder<'a>,
+    canvas: (u32, u32),
     format_name: &str,
-    budget: usize,
+    budget: u64,
 ) -> Result<SmallVec<[Frame; 1]>> {
+    let most = frames_within(canvas, budget);
+    if most == 0 {
+        anyhow::bail!("{format_name} canvas is over its memory budget");
+    }
     let mut frames = SmallVec::new();
-    let mut kept_bytes = 0usize;
 
-    for frame in decoder.into_frames() {
+    for frame in decoder.into_frames().take(most) {
         match frame {
             Ok(mut frame) => {
-                let frame_bytes = frame.buffer().len();
-                if !frames.is_empty() && kept_bytes.saturating_add(frame_bytes) > budget {
-                    log::warn!(
-                        "{format_name} keeps its first {} frames: the rest would pass its memory budget",
-                        frames.len()
-                    );
-                    break;
-                }
-                kept_bytes = kept_bytes.saturating_add(frame_bytes);
-                // Convert from RGBA to BGRA.
                 for pixel in frame.buffer_mut().chunks_exact_mut(4) {
                     pixel.swap(0, 2);
                 }
@@ -3736,21 +3751,28 @@ fn decode_animated_frames_within<'a>(
     if frames.is_empty() {
         anyhow::bail!("{format_name} could not be decoded: all frames failed");
     }
+    if frames.len() == most {
+        log::debug!("{format_name} keeps at most {most} frames within its memory budget");
+    }
 
     Ok(frames)
 }
 
 pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
-    let decoder = GifDecoder::new(Cursor::new(bytes))?;
-    decode_animated_frames(decoder, "GIF")
+    let mut decoder = GifDecoder::new(Cursor::new(bytes))?;
+    image::ImageDecoder::set_limits(&mut decoder, decode_limits())?;
+    let canvas = image::ImageDecoder::dimensions(&decoder);
+    decode_animated_frames(decoder, canvas, "GIF")
 }
 
 pub(crate) fn decode_webp_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
     let mut decoder = WebPDecoder::new(Cursor::new(bytes))?;
+    image::ImageDecoder::set_limits(&mut decoder, decode_limits())?;
 
     if decoder.has_animation() {
         let _ = decoder.set_background_color(Rgba([0, 0, 0, 0]));
-        decode_animated_frames(decoder, "WebP")
+        let canvas = image::ImageDecoder::dimensions(&decoder);
+        decode_animated_frames(decoder, canvas, "WebP")
     } else {
         decode_static_image_from_decoder(decoder)
     }
@@ -3960,24 +3982,22 @@ mod image_tests {
                 encoder.encode_frame(image::Frame::new(buffer)).unwrap();
             }
         }
-        let all = decode_animated_frames_within(
-            GifDecoder::new(Cursor::new(&gif)).unwrap(),
-            "GIF",
-            usize::MAX,
-        )
-        .unwrap();
-        assert_eq!(all.len(), 5);
-        let kept = decode_animated_frames_within(
-            GifDecoder::new(Cursor::new(&gif)).unwrap(),
-            "GIF",
-            2 * 2 * 4 * 3,
-        )
-        .unwrap();
-        assert_eq!(kept.len(), 3);
-        let first_only =
-            decode_animated_frames_within(GifDecoder::new(Cursor::new(&gif)).unwrap(), "GIF", 1)
-                .unwrap();
-        assert_eq!(first_only.len(), 1, "the first frame is always kept");
+        let decode = |budget: u64| {
+            decode_animated_frames_within(
+                GifDecoder::new(Cursor::new(&gif)).unwrap(),
+                (2, 2),
+                "GIF",
+                budget,
+            )
+        };
+        assert_eq!(decode(u64::MAX).unwrap().len(), 5);
+        assert_eq!(decode(2 * 2 * 4 * 3).unwrap().len(), 3);
+        assert!(
+            decode(2 * 2 * 4 - 1).is_err(),
+            "a canvas past the budget decodes no frame at all"
+        );
+        assert_eq!(frames_within((8192, 8192), MAX_DECODED_BYTES), 1);
+        assert_eq!(frames_within((8193, 8192), MAX_DECODED_BYTES), 0);
     }
 
     #[test]

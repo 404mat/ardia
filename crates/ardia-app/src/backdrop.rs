@@ -54,12 +54,10 @@ impl BackdropSource {
         let decoded = match self {
             BackdropSource::Encoded(image) => match image.format {
                 ImageFormat::Svg => crate::favicons::svg_raster(&image.bytes, 64)?,
-                _ => crate::bounded_image::decode(&image.bytes, crate::bounded_image::ICON_BUDGET)?
-                    .to_rgba8(),
+                _ => ardia_ui::primitives::web_image::thumbnail(&image.bytes, MAX_SOURCE_SIDE)?,
             },
             BackdropSource::Site(site, dark) => {
-                crate::bounded_image::decode(site.bytes(*dark), crate::bounded_image::ICON_BUDGET)?
-                    .to_rgba8()
+                ardia_ui::primitives::web_image::thumbnail(site.bytes(*dark), MAX_SOURCE_SIDE)?
             }
         };
         let (width, height) = decoded.dimensions();
@@ -620,7 +618,7 @@ mod tests {
     #[test]
     fn a_favicon_past_the_icon_budget_makes_no_backdrop() {
         let mut wide = Cursor::new(Vec::new());
-        RgbaImage::from_pixel(4096, 1, Rgba([255, 0, 0, 255]))
+        RgbaImage::from_pixel(4097, 1, Rgba([255, 0, 0, 255]))
             .write_to(&mut wide, image::ImageFormat::Png)
             .unwrap();
         let source = BackdropSource::Encoded(Arc::new(Image::from_bytes(

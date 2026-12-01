@@ -19,6 +19,7 @@ use crate::primitives::site_icons::{SiteIcon, site_icon};
 
 const MAX_CACHED: usize = 384;
 pub const MAX_DATA_URI: usize = 256 * 1024;
+pub const DATA_URI_SIDE: u32 = 256;
 
 thread_local! {
     static DECODED: RefCell<HashMap<u64, Option<Arc<Image>>>> = RefCell::new(HashMap::new());
@@ -110,7 +111,19 @@ pub fn decode_data_uri(uri: &str) -> Option<Arc<Image>> {
     } else {
         payload.as_bytes().to_vec()
     };
-    (!bytes.is_empty()).then(|| Arc::new(Image::from_bytes(format, bytes)))
+    if bytes.is_empty() {
+        return None;
+    }
+    if format == ImageFormat::Svg {
+        return Some(Arc::new(Image::from_bytes(format, bytes)));
+    }
+    let raster = super::web_image::thumbnail(&bytes, DATA_URI_SIDE)?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    raster.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        png.into_inner(),
+    )))
 }
 
 fn cached_data_uri(uri: &str) -> Option<Arc<Image>> {
@@ -279,15 +292,14 @@ pub fn white_glyph_image(source: &Image) -> Option<Arc<gpui::RenderImage>> {
     if let Some(found) = white_glyphs().lock().get(&source.id) {
         return found.clone();
     }
-    let format = match source.format {
-        gpui::ImageFormat::Png => image::ImageFormat::Png,
-        gpui::ImageFormat::Jpeg => image::ImageFormat::Jpeg,
-        gpui::ImageFormat::Webp => image::ImageFormat::WebP,
-        _ => return None,
-    };
-    let made = image::load_from_memory_with_format(&source.bytes, format)
-        .ok()
-        .map(|decoded| white_glyph_pixels(&decoded.to_rgba8()))
+    if !matches!(
+        source.format,
+        gpui::ImageFormat::Png | gpui::ImageFormat::Jpeg | gpui::ImageFormat::Webp
+    ) {
+        return None;
+    }
+    let made = super::web_image::thumbnail(&source.bytes, DATA_URI_SIDE)
+        .map(|decoded| white_glyph_pixels(&decoded))
         .map(|pixels| Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)])));
     if made.is_some() {
         ardia_telemetry::counts::count("tile_white_glyphs");
@@ -526,6 +538,32 @@ mod tests {
     use super::*;
 
     const DOT: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    #[test]
+    fn an_inline_icon_reaches_the_ui_as_a_small_png_of_our_own() {
+        use base64::Engine as _;
+        let uri_of = |width: u32, height: u32| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(width, height, image::Rgb([9, 9, 9]))
+                .write_to(&mut out, image::ImageFormat::Png)
+                .unwrap();
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(out.into_inner())
+            )
+        };
+        let image = decode_data_uri(&uri_of(1200, 600)).expect("decoded");
+        assert_eq!(image.format, ImageFormat::Png);
+        let shown = image::load_from_memory(&image.bytes).unwrap();
+        assert_eq!(
+            (shown.width(), shown.height()),
+            (DATA_URI_SIDE, DATA_URI_SIDE / 2)
+        );
+        assert!(
+            decode_data_uri(&uri_of(super::super::web_image::MAX_SOURCE_SIDE + 1, 1)).is_none(),
+            "an inline icon past the source budget never reaches the UI"
+        );
+    }
 
     #[test]
     fn data_uris_decode_once_and_reject_garbage() {
