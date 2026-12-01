@@ -48,12 +48,19 @@ function changedSelections(prev: BrowserState, s: BrowserState): [string, string
 
 export const switchedWindows = (prev: BrowserState, s: BrowserState) => changedSelections(prev, s).map(([windowId]) => windowId);
 
+function forgetSettled(s: BrowserState, now: number) {
+  for (const [windowId, last] of lastSwitch) if (!s.windows[windowId] || now - last.at > BOUNCE_WINDOW_MS) lastSwitch.delete(windowId);
+}
+
 export function recordSelectionByApp(prev: BrowserState, s: BrowserState, consent: ConsentToken | null, now = Date.now()) {
+  forgetSettled(s, now);
   for (const [windowId, from, to] of changedSelections(prev, s))
     lastSwitch.set(windowId, { from, to, at: now, nativePress: switchingPress() > 0, consent, acked: false, judged: false });
 }
 
 export const recordAppSelection = (prev: BrowserState, s: BrowserState) => recordSelectionByApp(prev, s, consentToken());
+
+export const heldSwitchCount = () => lastSwitch.size;
 
 export function judgeStripSelection(prev: BrowserState, s: BrowserState, now = Date.now(), notes: ReadonlyMap<string, StripNote> = new Map()) {
   for (const [windowId, from, to] of changedSelections(prev, s)) {
@@ -63,6 +70,7 @@ export function judgeStripSelection(prev: BrowserState, s: BrowserState, now = D
     if (from !== last.to || now - last.at > BOUNCE_WINDOW_MS) continue;
     noteBounce(s, last, to, now, notes.get(windowId) ?? UNKNOWN_NOTE, false);
   }
+  forgetSettled(s, now);
 }
 
 export function noteChoiceAcked(s: BrowserState, chosen: string) {
