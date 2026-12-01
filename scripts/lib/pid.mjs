@@ -17,18 +17,20 @@ export const isAlive = (pid) => validPid(pid) && signalState(pid) !== "gone";
 function linuxProcessTable() {
   return readdirSync("/proc").flatMap((name) => {
     if (!/^\d+$/.test(name)) return [];
+    let stat;
     try {
-      const stat = readFileSync(`/proc/${name}/stat`, "utf8");
-      const [state, , pgid] = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
-      return [{ pgid: Number(pgid), zombie: state === "Z" }];
-    } catch {
-      return [];
+      stat = readFileSync(`/proc/${name}/stat`, "utf8");
+    } catch (error) {
+      if (error?.code === "ENOENT" || error?.code === "ESRCH") return [];
+      throw error;
     }
+    const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+    return [{ pgid: Number(fields[2]), zombie: fields[0] === "Z" && Number(fields[17]) <= 1 }];
   });
 }
 
 function psProcessTable() {
-  const ps = spawnSync("ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8" });
+  const ps = spawnSync("ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8", timeout: 5000 });
   if (ps.status !== 0) return null;
   return ps.stdout.trim().split("\n").map((line) => {
     const [pgid, stat = ""] = line.trim().split(/\s+/);
@@ -49,11 +51,12 @@ function groupMembers(pgid) {
 export function groupAlive(pgid) {
   if (!Number.isSafeInteger(pgid) || pgid <= 1) return false;
   const state = signalState(-pgid);
-  if (state !== "running") return state === "unsignalable";
-  const members = groupMembers(pgid);
-  if (members === null) return true;
-  if (members.length === 0) return signalState(-pgid) !== "gone";
-  return members.some((member) => !member.zombie);
+  if (state === "gone") return false;
+  const onlyZombiesLeft = () => {
+    const members = groupMembers(pgid);
+    return members !== null && (members.length > 0 || state === "running") && members.every((member) => member.zombie);
+  };
+  return !(onlyZombiesLeft() && onlyZombiesLeft());
 }
 
 export const signalable = (pid) => validPid(pid) && signalState(pid) === "running";

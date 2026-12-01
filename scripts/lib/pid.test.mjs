@@ -27,12 +27,19 @@ test("isAlive answers for real pids and refuses ones that would signal a group",
   for (const pgid of [0, 1, -5, NaN, null]) assert.equal(groupAlive(pgid), false, String(pgid));
 });
 
-test("groupAlive counts a group whose only members are exited but unreaped as gone, though signal 0 still reaches it", { skip: process.platform === "win32" && "no process groups on Windows" }, async (t) => {
+test("groupAlive counts a group whose only members are exited but unreaped as gone, though signal 0 still finds it", { skip: process.platform === "win32" && "no process groups on Windows" }, async (t) => {
   const parent = spawn("perl", ["-e", "$| = 1; my $child = fork // die qq(fork: $!\\n); unless ($child) { setpgrp(0, 0); exit 0 } print qq($child\\n); <STDIN>; waitpid $child, 0;"], { stdio: ["pipe", "pipe", "inherit"] });
   t.after(() => parent.stdin.end());
-  const zombie = Number(await new Promise((resolve) => parent.stdout.once("data", resolve)));
-  for (const end = Date.now() + 5000; Date.now() < end && (signalState(-zombie) !== "running" || groupAlive(zombie)); ) await new Promise((r) => setTimeout(r, 20));
-  assert.equal(signalState(-zombie), "running");
+  const zombie = await new Promise((resolve, reject) => {
+    let printed = "";
+    parent.stdout.on("data", (chunk) => {
+      printed += chunk;
+      if (printed.includes("\n")) resolve(Number(printed));
+    });
+    parent.once("exit", (code) => reject(new Error(`perl exited ${code} before printing its child's pid`)));
+  });
+  for (const end = Date.now() + 5000; Date.now() < end && (signalState(-zombie) === "gone" || groupAlive(zombie)); ) await new Promise((r) => setTimeout(r, 20));
+  assert.notEqual(signalState(-zombie), "gone");
   assert.equal(groupAlive(zombie), false);
   const live = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", detached: true });
   t.after(() => live.kill("SIGKILL"));
