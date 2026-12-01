@@ -21,17 +21,24 @@ function walk(dir) {
 }
 
 test("release scripts and workflows only invoke local scripts that exist", () => {
-  const refPattern = /(?:\$root|\$REPO|\.\.)\/((?:scripts|\.github|\.claude)\/[\w./-]+)/g;
+  const rootRefPattern = /(?:\$root|\$harness_root|\$REPO)\/((?:scripts|\.github|\.claude|packages|apps|crates|engine|infra)\/[\w./-]+)/g;
+  const relRefPattern = /(\$(?:here|stages))\/([\w./-]+)/g;
   const optional = new Set(["scripts/.notary.env"]);
   const missing = [];
   for (const folder of ["scripts/release", ".github/release", ".github/workflows", ".claude/skills/release/scripts"]) {
     for (const file of walk(join(root, folder))) {
       const lines = readFileSync(file, "utf8").split("\n");
       lines.forEach((line, index) => {
-        for (const match of line.matchAll(refPattern)) {
+        for (const match of line.matchAll(rootRefPattern)) {
           const rel = match[1];
           if (optional.has(rel)) continue;
           if (!existsSync(join(root, rel))) missing.push(`${file.slice(root.length + 1)}:${index + 1} -> ${rel}`);
+        }
+        for (const match of line.matchAll(relRefPattern)) {
+          const [, baseVar, rel] = match;
+          const baseDir = baseVar === "$stages" ? join(root, "scripts/release") : dirname(file);
+          const resolved = join(baseDir, rel);
+          if (!existsSync(resolved)) missing.push(`${file.slice(root.length + 1)}:${index + 1} -> ${baseVar}/${rel}`);
         }
       });
     }

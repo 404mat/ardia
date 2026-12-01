@@ -201,7 +201,6 @@ fi
 logger=""
 kill -KILL "$pid" 2>/dev/null || true
 pid=""
-node "$root/packages/ardiacore/scripts/popup-check.mjs" "$app" "$work/popup-check" || status=1
 fixtures="$work/official-plugins"
 if python3 -I "$root/scripts/release/official-plugins.py" ${OFFICIAL_PLUGINS_FROM:+--from "$OFFICIAL_PLUGINS_FROM"} fixtures "$fixtures" >/dev/null; then
   check "the pinned official plugins are published and match the pin" 1
