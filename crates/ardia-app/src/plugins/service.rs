@@ -3040,14 +3040,18 @@ impl PluginService {
                 return None;
             }
         };
-        if !self.send_to(name, run, &line) {
+        let admission = crate::request_ticket::admit_write();
+        if admission.is_err() || !self.send_to(name, run, &line) {
             let call = {
                 let mut state = self.state.lock();
                 state.dropped_unsent.remove(&id);
                 state.calls.remove(&id)
             };
             if let Some(call) = call {
-                (call.done)(Err(format!("Couldn't reach {name}.")));
+                (call.done)(Err(admission.err().map_or_else(
+                    || format!("Couldn't reach {name}."),
+                    |error| error.message,
+                )));
             }
             return None;
         }
