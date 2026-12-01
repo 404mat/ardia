@@ -198,7 +198,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["glass_doze_misses"],
       },
       {
-        text: "In the same daily counts: how often a password from your Mac was filled from the keyboard’s suggestion or from the list of passwords, how often you cancelled the face, fingerprint or passcode check before a fill, and how often a password from your Mac couldn’t be opened or saved on this phone. Counts only, never which site, username or how often each one",
+        text: "In the same daily counts: how often a password from your Mac was filled from the keyboard’s suggestion or from the list of passwords, how often you cancelled the face, fingerprint or passcode check before a fill or it failed, and how often a password from your Mac couldn’t be opened, or couldn’t be set up or removed on this phone. Counts only, never which site, username or how often each one",
         fields: ["autofill_fills_suggestion", "autofill_fills_list", "autofill_auth_cancelled", "autofill_auth_failed", "passwords_open_failed", "passwords_store_failed"],
       },
       {

@@ -184,13 +184,13 @@ class SyncService(
     @Synchronized
     override fun refreshLogins() {
         if (!isEnabled) return
-        engine?.let { mirrorLogins(it, force = true) }
+        engine?.let { mirrorLogins(it) }
     }
 
-    private fun mirrorLogins(current: SyncEngine, force: Boolean) {
+    private fun mirrorLogins(current: SyncEngine) {
         if (engine !== current || !isEnabled) return
         val connection = loginConnection?.takeIf { it.id == meta.deviceId } ?: return
-        runCatching { logins.mirror(connection, snapshot.logins, snapshot.profiles, viewIsCurrent, current::openPassword, force) }
+        runCatching { logins.mirror(connection, snapshot.logins, snapshot.loginsTruncated, snapshot.profiles, viewIsCurrent, current::wrapPasswordKey) }
     }
 
     fun check(phrase: String): PhraseCheck = SyncJoin.check(phrase)
@@ -200,6 +200,7 @@ class SyncService(
     @Synchronized
     override fun connect(phrase: String, pick: SyncFolderPick): ConnectResult {
         if (stopping) return ConnectResult.Busy
+        endLoginConnection()
         foreground = true
         val entropy = try {
             RecoveryPhrase.entropy(phrase)
@@ -260,6 +261,17 @@ class SyncService(
 
     @Synchronized
     override fun changeFolder(pick: SyncFolderPick): ConnectResult {
+        endLoginConnection()
+        val result = moveFolder(pick)
+        val deviceId = meta.deviceId
+        if (isEnabled && engine != null && deviceId != null) {
+            viewIsCurrent = false
+            startLoginConnection(deviceId)
+        }
+        return result
+    }
+
+    private fun moveFolder(pick: SyncFolderPick): ConnectResult {
         val deviceId = meta.deviceId
         val entropy = deviceId?.let(keyStore::load)
         if (!meta.enabled || meta.outOfSync || deviceId == null || entropy == null) return ConnectResult.KeyStoreFailed
@@ -296,6 +308,7 @@ class SyncService(
     @Synchronized
     override fun acknowledgeReset() {
         if (phase != SyncPhase.Reset) return
+        endLoginConnection()
         meta.deviceId?.let(keyStore::delete)
         updateMeta { it.copy(deviceId = null, enabled = false, outOfSync = false, lastSyncedAt = null, visitsSyncedThrough = null) }
         lastSynced = null
@@ -508,7 +521,7 @@ class SyncService(
                     if (!fresh.sameAs(snapshot)) snapshot = fresh
                     viewIsCurrent = true
                 }
-                mirrorLogins(current, force = false)
+                mirrorLogins(current)
                 pendingDownloads = outcome.pending
                 phase = SyncPhase.Updated
                 lastSynced = now()
@@ -563,6 +576,7 @@ class SyncService(
     }
 
     private fun resetFromElsewhere(current: SyncEngine) {
+        endLoginConnection()
         updateMeta { it.copy(outOfSync = true) }
         current.setAside("reset")
         engine = null

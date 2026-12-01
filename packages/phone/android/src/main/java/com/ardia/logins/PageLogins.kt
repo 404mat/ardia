@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 class PageLogins(
     private val context: Context,
     private val committedUrl: () -> String?,
-    private val mirror: () -> LoginMirror = { LoginMirror.shared(context) },
+    private val store: () -> LoginStore = { LoginStore.shared(context) },
     private val clock: () -> Long = SystemClock::uptimeMillis,
 ) {
     class Offer internal constructor(
@@ -68,7 +68,7 @@ class PageLogins(
         val report = LoginFields.parse(data) ?: return true
         if (!accepts(report)) return true
         val origin = LoginFields.pageOrigin(committedUrl(), frameOrigin) ?: return true
-        val logins = mirror()
+        val logins = store()
         if (!logins.ready()) return true.also { notReady(logins) }
         val entries = logins.offers(origin)
         lab("field focused (password ${report.password}): ${entries.size} login(s) for this exact origin")
@@ -93,7 +93,7 @@ class PageLogins(
         return true
     }
 
-    private fun notReady(logins: LoginMirror) {
+    private fun notReady(logins: LoginStore) {
         clear()
         Thread { logins.reconcile() }.start()
     }
@@ -116,16 +116,17 @@ class PageLogins(
     fun fill(activity: Activity, view: Any?) {
         val offer = mutableOffer.value ?: return
         if (filling != null || !current(offer, view)) return
-        val logins = mirror()
+        val logins = store()
         if (!logins.ready()) return notReady(logins)
         val entries = LoginFields.offered(offer.origin, logins.offers(offer.origin))
-        if (entries.isEmpty()) return clear()
+        val activation = entries.firstOrNull()?.activation ?: return clear()
+        if (entries.any { it.activation != activation }) return clear()
         val cipher = try {
-            logins.vault.keys.decrypter()
+            logins.keys.decrypter(activation)
         } catch (invalidated: KeyPermanentlyInvalidatedException) {
-            logins.revoke()
+            notReady(logins)
             SyncController.active?.refreshLogins()
-            return clear()
+            return
         } catch (other: Exception) {
             count(PendingCounts.AUTOFILL_AUTH_FAILED)
             return
@@ -174,7 +175,7 @@ class PageLogins(
 
     private fun put(offer: Offer, view: Any?, entry: LoginEntry, authorized: Cipher, cancellation: CancellationSignal, via: String) {
         if (filling !== cancellation || cancellation.isCanceled || !current(offer, view) || !offer.origin.admits(entry.origin)) return ended(cancellation, null)
-        val sent = mirror().dispatch(entry, authorized) { password ->
+        val sent = store().dispatch(entry, authorized) { password ->
             if (filling !== cancellation || !current(offer, view)) return@dispatch null
             runCatching { offer.reply.postMessage(LoginFields.fill(offer.token, entry.username, password)) }.isSuccess.takeIf { it }
         }

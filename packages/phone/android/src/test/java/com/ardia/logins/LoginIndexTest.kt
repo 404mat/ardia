@@ -1,0 +1,77 @@
+package com.ardia.logins
+
+import com.ardia.sync.SyncedLogin
+import java.io.File
+import java.nio.file.Files
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LoginIndexTest {
+    private val seal = "c2VhbGVk"
+
+    @Test
+    fun aSealIsBase64WithinTheCompanionsBound() {
+        for (fine in listOf("c2VhbGVk", "AAAA", "AAA=", "AA==", "A".repeat(LoginRows.LONGEST_SEALED))) assertTrue(fine, LoginRows.isSeal(fine))
+        for (bad in listOf("", "AAA", "A===", "AA=A", "c2Vh bGVk", "c2VhbGVk\n", "-_-_", "A".repeat(LoginRows.LONGEST_SEALED + 4), "ÄÄÄÄ")) assertFalse(bad, LoginRows.isSeal(bad))
+    }
+
+    @Test
+    fun utf8BytesCountsLikeTheCompanion() {
+        assertEquals(3, LoginRows.utf8Bytes("ada"))
+        assertEquals(2, LoginRows.utf8Bytes("é"))
+        assertEquals(3, LoginRows.utf8Bytes("€"))
+        assertEquals(4, LoginRows.utf8Bytes("😀"))
+        assertEquals(LoginRows.utf8Bytes("adé😀"), "adé😀".toByteArray(Charsets.UTF_8).size)
+    }
+
+    @Test
+    fun theBudgetIsOneListAcrossOwnersInTheCompanionsOrder() {
+        val big = "A".repeat(8_000)
+        val many = (0 until 600).map { SyncedLogin("https://s$it.example", "u", big) }
+        val eligible = LoginRows.eligible(listOf(owner("p2", *many.toTypedArray()), owner("p1", *many.toTypedArray())), emptyList(), false)
+        assertTrue(eligible.truncated)
+        assertTrue(eligible.rows.sumOf { LoginRows.charge(it).toLong() } <= LoginRows.MOST_LOGIN_BYTES)
+        assertEquals("p1", eligible.rows.first().owner)
+        val count = LoginRows.eligible(listOf(owner("p1", *(0 until LoginRows.MOST_LOGINS + 5).map { SyncedLogin("https://s$it.example", "u", seal) }.toTypedArray())), emptyList(), false)
+        assertEquals(LoginRows.MOST_LOGINS, count.rows.size)
+        assertTrue(count.truncated)
+        assertTrue(LoginRows.eligible(emptyList(), emptyList(), true).truncated)
+    }
+
+    @Test
+    fun aRowIsCheckedTheSameWayOnReadAsOnWrite() {
+        val good = LoginRows.eligible(listOf(owner("p1", SyncedLogin("https://shop.example", "ada", seal))), emptyList(), false).rows.single()
+        assertTrue(LoginRows.within(listOf(good)))
+        assertFalse(LoginRows.within(listOf(good, good)))
+        for (bad in listOf(good.copy(id = "x".repeat(22)), good.copy(origin = "http://shop.example"), good.copy(username = "ada‮"), good.copy(sealed = "nope"), good.copy(owner = "bad owner"), good.copy(username = "é".repeat(257)))) {
+            assertFalse(bad.toString(), LoginRows.within(listOf(bad)))
+        }
+    }
+
+    @Test
+    fun filesAreBoundedAndStrict() {
+        val directory: File = Files.createTempDirectory("index").toFile()
+        val files = LoginFiles(directory)
+        assertEquals(Read.Absent, files.readState())
+        File(directory, LoginFiles.STATE).writeText("{")
+        assertEquals(Read.Malformed, files.readState())
+        File(directory, LoginFiles.STATE).writeText("""{"format":1,"activation":"a","connection":"s1","serial":1,"digest":"d","extra":true}""")
+        assertEquals(Read.Malformed, files.readState())
+        File(directory, LoginFiles.STATE).writeText("x".repeat((LoginFiles.MOST_SMALL_BYTES + 1).toInt()))
+        assertEquals(Read.Malformed, files.readState())
+        assertTrue(files.writeState(StateFile(activation = "a".repeat(22), connection = "s1", serial = 3, digest = "d")))
+        assertEquals(Read.Present(StateFile(activation = "a".repeat(22), connection = "s1", serial = 3, digest = "d")), files.readState())
+        assertTrue(files.deleteAll())
+        assertEquals(emptyList<String>(), directory.list()!!.toList())
+    }
+
+    @Test
+    fun theDigestChangesWithAnyFieldOfAnyRow() {
+        val rows = LoginRows.eligible(listOf(owner("p1", SyncedLogin("https://shop.example", "ada", seal))), listOf(profile("p1", "Personal")), false).rows
+        val digest = LoginRows.digest(rows)
+        for (changed in listOf(rows[0].copy(sealed = "c2VhbGVl"), rows[0].copy(profile = "Work"), rows[0].copy(profile = null))) assertFalse(digest == LoginRows.digest(listOf(changed)))
+        assertEquals(digest, LoginRows.digest(rows.toList()))
+    }
+}

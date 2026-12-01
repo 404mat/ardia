@@ -221,14 +221,20 @@ class SyncController(
         return result
     }
 
-    suspend fun changeFolder(pick: SyncFolderPick): ConnectResult = onSyncThread { current ->
+    suspend fun changeFolder(pick: SyncFolderPick): ConnectResult {
+        runCatching { logins.session(null) }
+        return onSyncThread { current -> folderChanged(current, pick) }
+    }
+
+    private fun folderChanged(current: SyncDevice, pick: SyncFolderPick): ConnectResult {
         val result = current.changeFolder(pick)
+        current.loginSession()?.let { session -> runCatching { logins.session(session) } }
         publish()
         if (result == ConnectResult.Connected && !current.isDemo && current.isEnabled && current.isRunning) {
             if (inForeground) startLoop()
             requestCycle()
         }
-        result
+        return result
     }
 
     suspend fun stopSyncing() {
@@ -244,7 +250,12 @@ class SyncController(
         }
     }
 
-    suspend fun acknowledgeReset() = onSyncThread { current ->
+    suspend fun acknowledgeReset() {
+        runCatching { logins.session(null) }
+        onSyncThread { current -> resetAcknowledged(current) }
+    }
+
+    private fun resetAcknowledged(current: SyncDevice) {
         current.acknowledgeReset()
         publish()
         updateBackground()
@@ -530,7 +541,7 @@ class SyncController(
         fun forApp(context: Context, source: LocalBrowsingSource? = null): SyncController {
             val app = context.applicationContext
             val directory = File(app.noBackupFilesDir, "Sync")
-            val logins = com.ardia.logins.LoginMirror.shared(app)
+            val logins = com.ardia.logins.LoginStore.shared(app)
             val controller = SyncController(
                 makeDevice = {
                     SyncService(directory, KeystoreKeyStore(File(directory, "Keys")), app.assets, AndroidSyncFolderAccess(app.contentResolver), logins = logins)

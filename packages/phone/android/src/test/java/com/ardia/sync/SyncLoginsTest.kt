@@ -17,7 +17,7 @@ class SyncLoginsTest {
             return true
         }
 
-        override fun mirror(connection: LoginConnection, owners: List<SyncedLoginOwner>?, profiles: List<SyncedProfile>, current: Boolean, open: (SyncedLogin) -> CharArray?, force: Boolean) {
+        override fun mirror(connection: LoginConnection, owners: List<SyncedLoginOwner>?, truncated: Boolean, profiles: List<SyncedProfile>, current: Boolean, wrapper: PasswordKeyWrapper) {
             calls += "mirror"
         }
 
@@ -77,11 +77,38 @@ class SyncLoginsTest {
     }
 
     @Test
+    fun changingTheFolderEndsTheLoginSessionFirstAndNamesANewOneAfter() = runBlocking {
+        val (device, held, controller) = rig()
+        val changing = launch { controller.changeFolder(SyncFolderPick.Tree("content://other")) }
+        yield()
+        assertEquals(listOf("session null"), device.calls.toList())
+        held.runAll()
+        changing.join()
+        val changed = device.calls.indexOf("changeFolder")
+        assertTrue(device.calls.toString(), changed > 0)
+        assertTrue(device.calls.toString(), device.calls.indexOf("session connection-1") > changed)
+    }
+
+    @Test
+    fun acknowledgingAResetEndsTheLoginSessionBeforeTheSyncThreadRuns() = runBlocking {
+        val (device, held, controller) = rig()
+        val acknowledging = launch { controller.acknowledgeReset() }
+        yield()
+        assertEquals(listOf("session null"), device.calls.toList())
+        held.runAll()
+        acknowledging.join()
+        assertTrue(device.calls.indexOf("session null") < device.calls.indexOf("acknowledgeReset"))
+    }
+
+    @Test
     fun aSnapshotFromAnOlderCacheHasUnknownLogins() {
         val old = syncJson.decodeFromString(SyncSnapshot.serializer(), """{"profiles":[{"syncId":"p1","name":"Personal","isDefault":true}]}""")
         assertNull(old.logins)
         assertNull(old.profiles.single().loginsOwner)
-        val current = syncJson.decodeFromString(SyncSnapshot.serializer(), """{"profiles":[{"syncId":"p1","name":"Personal","isDefault":true,"loginsOwner":"p1"}],"logins":[{"owner":"p1","complete":true,"present":[],"logins":[]}]}""")
-        assertEquals(SyncedLoginOwner("p1", true, emptyList(), emptyList()), current.logins!!.single())
+        val roundTwo = syncJson.decodeFromString(SyncSnapshot.serializer(), """{"logins":[{"owner":"p1","complete":true,"present":[{"origin":"https://shop.example","username":"ada"}],"logins":[]}]}""")
+        assertEquals(SyncedLoginOwner("p1", emptyList()), roundTwo.logins!!.single())
+        val current = syncJson.decodeFromString(SyncSnapshot.serializer(), """{"profiles":[{"syncId":"p1","name":"Personal","isDefault":true,"loginsOwner":"p1"}],"logins":[{"owner":"p1","logins":[{"origin":"https://shop.example","username":"ada","sealed":"c2VhbGVk"}]}],"loginsTruncated":true}""")
+        assertEquals(SyncedLoginOwner("p1", listOf(SyncedLogin("https://shop.example", "ada", "c2VhbGVk"))), current.logins!!.single())
+        assertTrue(current.loginsTruncated)
     }
 }

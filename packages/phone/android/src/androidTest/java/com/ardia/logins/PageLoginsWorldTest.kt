@@ -15,7 +15,6 @@ import com.ardia.browser.PageTestActivity
 import com.ardia.browser.onMain
 import com.ardia.sync.LoginConnection
 import com.ardia.sync.SyncedLogin
-import com.ardia.sync.SyncedLoginKey
 import com.ardia.sync.SyncedLoginOwner
 import com.ardia.sync.SyncedProfile
 import com.ardia.sync.core.SyncKeys
@@ -40,23 +39,18 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PageLoginsWorldTest {
-    private class MemoryKeys : LoginKeys {
-        var pair: KeyPair? = null
+    private class MemoryKeyPairs : LoginKeyPairs {
+        val pairs = HashMap<String, KeyPair>()
 
-        override fun state() = if (pair == null) LoginKeyState.MISSING else LoginKeyState.VALID
+        override fun create(activation: String): PublicKey? = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair().also { pairs[activation] = it }.public
 
-        override fun create(): Boolean {
-            pair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
-            return true
-        }
+        override fun state(activation: String) = if (activation in pairs) Readiness.READY else Readiness.NOT_READY
 
-        override fun publicKey(): PublicKey? = pair?.public
+        override fun decrypter(activation: String): Cipher = Cipher.getInstance(SyncKeys.KEY_WRAP).apply { init(Cipher.DECRYPT_MODE, pairs.getValue(activation).private, SyncKeys.KEY_WRAP_PARAMETERS) }
 
-        override fun decrypter(): Cipher = LoginVault.wrapper(Cipher.DECRYPT_MODE, pair!!.private)
+        override fun delete(activation: String): Boolean = pairs.remove(activation).let { true }
 
-        override fun delete() {
-            pair = null
-        }
+        override fun activations(): List<String> = pairs.keys.toList()
     }
 
     private class Heard(val data: String?, val origin: String, val isMainFrame: Boolean, val reply: JavaScriptReplyProxy)
@@ -68,7 +62,7 @@ class PageLoginsWorldTest {
     private lateinit var scenario: ActivityScenario<PageTestActivity>
     private lateinit var web: WebView
     private lateinit var logins: PageLogins
-    private lateinit var keys: MemoryKeys
+    private lateinit var keys: MemoryKeyPairs
     private var installed: PageLoginScript.Installed? = null
 
     private val pages = mapOf(
@@ -84,26 +78,26 @@ class PageLoginsWorldTest {
     @SuppressLint("SetJavaScriptEnabled")
     @Before
     fun setUp() {
-        assumeTrue("this WebView has no isolated worlds", LoginMirror.isolatedWorldsSupported())
+        assumeTrue("this WebView has no isolated worlds", LoginStore.isolatedWorldsSupported())
         directory.deleteRecursively()
-        keys = MemoryKeys()
-        val mirror = LoginMirror(LoginVault(directory, keys), object : LoginConditions {
+        keys = MemoryKeyPairs()
+        val store = LoginStore(LoginFiles(directory), keys, object : LoginConditions {
             override fun switchedOn() = true
 
-            override fun lockReady() = true
+            override fun lock() = Readiness.READY
         })
         val sync = SyncKeys(ByteArray(32) { it.toByte() })
         val login = SyncedLogin("https://shop.example", "ada", sync.sealPassword(password, "https://shop.example", "ada"))
-        assertTrue(mirror.session(LoginConnection("s1", 1)))
-        mirror.mirror(
+        store.session(LoginConnection("s1", 1))
+        store.mirror(
             LoginConnection("s1", 1),
-            listOf(SyncedLoginOwner("p1", true, listOf(SyncedLoginKey(login.origin, login.username)), listOf(login))),
+            listOf(SyncedLoginOwner("p1", listOf(login))),
+            false,
             listOf(SyncedProfile(syncId = "p1", name = "Personal", isDefault = true, loginsOwner = "p1")),
             true,
-            { runCatching { sync.openPasswordChars(it.sealed, it.origin, it.username) }.getOrNull() },
-            true,
+            { public, binding -> runCatching { sync.wrapPasswordKey(public, binding) }.getOrNull() },
         )
-        assertEquals(1, mirror.offerable)
+        assertEquals(1, store.count)
         scenario = ActivityScenario.launch(PageTestActivity::class.java)
         scenario.onActivity { activity ->
             web = WebView(activity)
@@ -114,7 +108,7 @@ class PageLoginsWorldTest {
                     return WebResourceResponse("text/html", "utf-8", if (body.isEmpty()) 404 else 200, if (body.isEmpty()) "Not Found" else "OK", emptyMap(), body.byteInputStream())
                 }
             }
-            logins = PageLogins(activity, { web.url }, { mirror })
+            logins = PageLogins(activity, { web.url }, { store })
             installed = PageLoginScript.install(web, { true }, { data, origin, isMainFrame, reply ->
                 heard.put(Heard(data, origin, isMainFrame, reply))
                 logins.heard(data, origin, isMainFrame, reply, web)

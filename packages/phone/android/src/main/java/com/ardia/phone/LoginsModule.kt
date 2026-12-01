@@ -1,7 +1,7 @@
 package com.ardia.phone
 
 import android.content.Context
-import com.ardia.logins.LoginMirror
+import com.ardia.logins.LoginStore
 import com.ardia.logins.PageLogins
 import com.ardia.sync.SyncController
 import expo.modules.kotlin.exception.CodedException
@@ -29,16 +29,16 @@ class LoginsModule : Module() {
 
         AsyncFunction("setEnabled") { on: Boolean ->
             val app = context
-            val mirror = LoginMirror.shared(app)
-            lab("switch asked ${if (on) "on" else "off"}: supported ${LoginMirror.supported(app)}, screen lock ${LoginMirror.deviceSecure(app)}, can prove ${LoginMirror.canProve(app)}")
-            if (!LoginMirror.supported(app)) return@AsyncFunction state(app)
+            val store = LoginStore.shared(app)
+            lab("switch asked ${if (on) "on" else "off"}: supported ${LoginStore.supported(app)}, screen lock ${LoginStore.deviceSecure(app)}, can prove ${LoginStore.canProve(app)}")
+            if (!LoginStore.supported(app)) return@AsyncFunction state(app)
             if (on) {
-                if (!LoginMirror.lockReady(app)) return@AsyncFunction state(app) + ("needsScreenLock" to true)
-                LoginMirror.switchOn(app, true)
+                if (!LoginStore.lockReady(app)) return@AsyncFunction state(app) + ("needsScreenLock" to true)
+                LoginStore.switchOn(app, true)
                 SyncController.active?.refreshLogins()
             } else {
-                LoginMirror.switchOn(app, false)
-                mirror.revoke()
+                LoginStore.switchOn(app, false)
+                store.revoke()
             }
             state(app)
         }
@@ -48,7 +48,7 @@ class LoginsModule : Module() {
         OnStartObserving("onLoginsChange") {
             watching?.cancel()
             watching = scope.launch {
-                LoginMirror.changes.drop(1).collect { runCatching { sendEvent("onLoginsChange", state(context)) } }
+                LoginStore.changes.drop(1).collect { runCatching { sendEvent("onLoginsChange", state(context)) } }
             }
         }
 
@@ -61,7 +61,8 @@ class LoginsModule : Module() {
             PageLogins.foreground = true
             scope.launch {
                 val app = context
-                if (LoginMirror.shared(app).reconcile()) SyncController.active?.refreshLogins()
+                LoginStore.shared(app).reconcile()
+                if (LoginStore.switchedOn(app)) SyncController.active?.refreshLogins()
             }
         }
 
@@ -79,16 +80,16 @@ class LoginsModule : Module() {
     }
 
     private fun state(app: Context): Map<String, Any> {
-        val mirror = LoginMirror.shared(app)
-        val supported = LoginMirror.supported(app)
-        val on = supported && LoginMirror.switchedOn(app)
-        val ready = on && mirror.reconcile()
+        val store = LoginStore.shared(app)
+        val supported = LoginStore.supported(app)
+        val on = supported && LoginStore.switchedOn(app)
+        val ready = on && store.reconcile()
         return buildMap {
             put("supported", supported)
             put("providerEnabled", on)
-            put("count", if (ready) mirror.offerable else 0)
-            if (on && !LoginMirror.lockReady(app)) put("needsScreenLock", true)
-            if (mirror.revokeFailed) put("revokeFailed", true)
+            put("count", if (ready) store.count else 0)
+            if (on && !LoginStore.lockReady(app)) put("needsScreenLock", true)
+            if (store.revokeFailed) put("revokeFailed", true)
         }
     }
 }

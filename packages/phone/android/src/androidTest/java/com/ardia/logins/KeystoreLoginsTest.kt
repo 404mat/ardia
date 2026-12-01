@@ -1,11 +1,10 @@
 package com.ardia.logins
 
-import android.app.KeyguardManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ardia.sync.LoginConnection
+import com.ardia.sync.PasswordKeyWrapper
 import com.ardia.sync.SyncedLogin
-import com.ardia.sync.SyncedLoginKey
 import com.ardia.sync.SyncedLoginOwner
 import com.ardia.sync.SyncedProfile
 import com.ardia.sync.core.SyncKeys
@@ -22,59 +21,58 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class KeystoreLoginsTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
-    private val keys = KeystoreLoginKeys("Ardia Logins Test Key")
+    private val keys = KeystoreLoginKeys()
     private val directory get() = File(context.noBackupFilesDir, "LoginsTest")
     private val sync = SyncKeys(ByteArray(32) { it.toByte() })
     private val shop = SyncedLogin("https://shop.example", "ada", sync.sealPassword("correct horse", "https://shop.example", "ada"))
-    private val open = { login: SyncedLogin -> runCatching { sync.openPasswordChars(login.sealed, login.origin, login.username) }.getOrNull() }
+    private val wrapper = PasswordKeyWrapper { public, binding -> runCatching { sync.wrapPasswordKey(public, binding) }.getOrNull() }
+    private val secure: Boolean get() = LoginStore.lock(context) == Readiness.READY
 
     @After
     fun cleanUp() {
-        keys.delete()
+        LoginStore(LoginFiles(directory), keys, object : LoginConditions {
+            override fun switchedOn() = false
+
+            override fun lock() = Readiness.READY
+        }).revoke()
         directory.deleteRecursively()
     }
 
-    private val secure: Boolean get() = context.getSystemService(KeyguardManager::class.java).isDeviceSecure
-
-    private fun mirror(): LoginMirror {
-        val mirror = LoginMirror(LoginVault(directory, keys), object : LoginConditions {
+    private fun store(): LoginStore {
+        val store = LoginStore(LoginFiles(directory), keys, object : LoginConditions {
             override fun switchedOn() = true
 
-            override fun lockReady() = secure
+            override fun lock() = LoginStore.lock(context)
         })
-        assertTrue(mirror.session(LoginConnection("s1", 1)))
-        mirror.mirror(
-            LoginConnection("s1", 1),
-            listOf(SyncedLoginOwner("p1", true, listOf(SyncedLoginKey(shop.origin, shop.username)), listOf(shop))),
-            listOf(SyncedProfile(syncId = "p1", name = "Personal", isDefault = true, loginsOwner = "p1")),
-            true,
-            open,
-            true,
-        )
-        return mirror
+        store.session(LoginConnection("s1", 1))
+        store.mirror(LoginConnection("s1", 1), listOf(SyncedLoginOwner("p1", listOf(shop))), false, listOf(SyncedProfile(syncId = "p1", name = "Personal", isDefault = true, loginsOwner = "p1")), true, wrapper)
+        return store
     }
 
     @Test
-    fun withoutAScreenLockNoKeyIsMadeAndNothingIsStored() {
+    fun withoutAScreenLockNoKeyPairIsMadeAndNothingIsStored() {
         assumeTrue(!secure)
-        val mirror = mirror()
-        assertEquals(0, mirror.offerable)
-        assertEquals(LoginKeyState.MISSING, keys.state())
-        assertFalse(File(directory, LoginVault.STORE).exists())
+        val store = store()
+        assertEquals(0, store.count)
+        assertEquals(emptyList<String>(), keys.activations())
+        assertTrue(directory.list().isNullOrEmpty())
     }
 
     @Test
-    fun withAScreenLockTheMirrorIsWrittenUnattendedNeedsTheUserToOpenAndARevokeLeavesNothing() {
+    fun withAScreenLockTheIndexIsWrittenUnattendedTheKeyNeedsTheUserAndRevokeLeavesNoAliasAndNoFiles() {
         assumeTrue(secure)
-        val mirror = mirror()
-        assertEquals(1, mirror.offerable)
-        assertEquals(LoginKeyState.VALID, keys.state())
-        val entry = mirror.offers(PageOrigin("shop.example", null)).single()
-        assertNull(runCatching { mirror.dispatch(entry, keys.decrypter()) { String(it) } }.getOrNull())
-        assertTrue(mirror.revoke())
-        assertEquals(LoginKeyState.MISSING, keys.state())
-        assertFalse(keys.exists())
-        assertFalse(File(directory, LoginVault.STORE).exists())
-        assertEquals(0, mirror.offerable)
+        val store = store()
+        assertEquals(1, store.count)
+        val activation = store.activation!!
+        assertTrue(keys.exists(activation))
+        assertEquals(listOf(LoginFiles.INDEX, LoginFiles.KEY, LoginFiles.STATE), directory.list()!!.sorted())
+        assertFalse(File(directory, LoginFiles.INDEX).readText().contains("correct horse"))
+        val entry = store.offers(PageOrigin("shop.example", null)).single()
+        assertNull(runCatching { store.dispatch(entry, keys.decrypter(activation)) { String(it) } }.getOrNull())
+        assertTrue(store.revoke())
+        assertFalse(keys.exists(activation))
+        assertEquals(emptyList<String>(), keys.activations())
+        assertTrue(directory.list().isNullOrEmpty())
+        assertEquals(0, store.count)
     }
 }

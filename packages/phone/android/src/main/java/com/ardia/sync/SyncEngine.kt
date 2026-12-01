@@ -99,9 +99,9 @@ class SyncEngine(
         host.coordination?.cancelAll()
     }
 
-    fun openPassword(login: SyncedLogin): CharArray? = try {
-        host.keys.openPasswordChars(login.sealed, login.origin, login.username)
-    } catch (error: SyncKeys.Failure) {
+    fun wrapPasswordKey(public: java.security.PublicKey, binding: ByteArray): ByteArray? = try {
+        host.keys.wrapPasswordKey(public, binding)
+    } catch (error: Exception) {
         null
     }
 

@@ -1,12 +1,13 @@
 package com.ardia.logins
 
 import com.ardia.sync.LoginConnection
+import com.ardia.sync.PasswordKeyWrapper
 import com.ardia.sync.SyncedLogin
-import com.ardia.sync.SyncedLoginKey
 import com.ardia.sync.SyncedLoginOwner
 import com.ardia.sync.SyncedProfile
 import com.ardia.sync.core.SyncKeys
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.security.GeneralSecurityException
 import java.security.KeyPair
@@ -16,50 +17,71 @@ import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import org.json.JSONArray
 
-class SoftwareLoginKeys : LoginKeys {
-    var pair: KeyPair? = null
-    var invalidated = false
+class SoftwareKeyPairs : LoginKeyPairs {
+    val pairs = LinkedHashMap<String, KeyPair>()
+    val invalidated = HashSet<String>()
     var creatable = true
     var stuck = false
-    var made = 0
+    var unreadable = false
+    var unknown = false
 
-    override fun state(): LoginKeyState = when {
-        pair == null -> LoginKeyState.MISSING
-        invalidated -> LoginKeyState.INVALIDATED
-        else -> LoginKeyState.VALID
+    override fun create(activation: String): PublicKey? {
+        if (!creatable) return null
+        return generator.generateKeyPair().also { pairs[activation] = it }.public
     }
 
-    override fun create(): Boolean {
-        if (!creatable) return false
-        pair = generator.generateKeyPair()
-        invalidated = false
-        made++
+    override fun state(activation: String): Readiness = when {
+        unknown -> Readiness.UNKNOWN
+        activation !in pairs || activation in invalidated -> Readiness.NOT_READY
+        else -> Readiness.READY
+    }
+
+    override fun decrypter(activation: String): Cipher {
+        val pair = pairs[activation] ?: throw GeneralSecurityException("no key pair for $activation")
+        if (activation in invalidated) throw GeneralSecurityException("invalidated")
+        return Cipher.getInstance(SyncKeys.KEY_WRAP).apply { init(Cipher.DECRYPT_MODE, pair.private, SyncKeys.KEY_WRAP_PARAMETERS) }
+    }
+
+    override fun delete(activation: String): Boolean {
+        if (stuck) return false
+        pairs.remove(activation)
+        invalidated.remove(activation)
         return true
     }
 
-    override fun publicKey(): PublicKey? = pair?.public
-
-    override fun decrypter(): Cipher {
-        val current = pair ?: throw GeneralSecurityException("no key")
-        if (invalidated) throw GeneralSecurityException("invalidated")
-        return LoginVault.wrapper(Cipher.DECRYPT_MODE, current.private)
-    }
-
-    override fun delete() {
-        if (stuck) return
-        pair = null
-        invalidated = false
-    }
+    override fun activations(): List<String>? = if (unreadable) null else pairs.keys.toList()
 
     companion object {
         private val generator = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
     }
 }
 
-class Conditions(var on: Boolean = true, var ready: Boolean = true) : LoginConditions {
+class Crash(step: String) : Error("process died writing $step")
+
+class FaultyFiles(directory: File) : LoginFiles(directory) {
+    var crashOn: String? = null
+    var failOn: String? = null
+    var unreadable = false
+    var stuckDelete = false
+
+    override fun writeBytes(target: File, bytes: ByteArray): Boolean {
+        if (target.name == crashOn) throw Crash(target.name)
+        if (target.name == failOn) return false
+        return super.writeBytes(target, bytes)
+    }
+
+    override fun readBytes(file: File, most: Long): ByteArray? {
+        if (unreadable) throw IOException("transient read error")
+        return super.readBytes(file, most)
+    }
+
+    override fun delete(file: File): Boolean = if (stuckDelete) false else super.delete(file)
+}
+
+class Conditions(var on: Boolean = true, var lock: Readiness = Readiness.READY) : LoginConditions {
     override fun switchedOn(): Boolean = on
 
-    override fun lockReady(): Boolean = ready
+    override fun lock(): Readiness = lock
 }
 
 class Replica(seed: Int = 0) {
@@ -67,42 +89,44 @@ class Replica(seed: Int = 0) {
 
     fun login(origin: String, username: String, password: String) = SyncedLogin(origin, username, keys.sealPassword(password, origin, username))
 
-    val open: (SyncedLogin) -> CharArray? = { login -> runCatching { keys.openPasswordChars(login.sealed, login.origin, login.username) }.getOrNull() }
+    val wrapper = PasswordKeyWrapper { public, binding -> runCatching { keys.wrapPasswordKey(public, binding) }.getOrNull() }
 }
 
-fun owner(id: String, vararg logins: SyncedLogin, complete: Boolean = true, present: List<SyncedLoginKey>? = null) =
-    SyncedLoginOwner(id, complete, present ?: logins.map { SyncedLoginKey(it.origin, it.username) }, logins.toList())
+fun owner(id: String, vararg logins: SyncedLogin) = SyncedLoginOwner(id, logins.toList())
 
 fun connection(id: String, serial: Long = 1) = LoginConnection(id, serial)
 
 fun profile(id: String, name: String, owner: String = id) = SyncedProfile(syncId = id, name = name, isDefault = id == "p1", loginsOwner = owner)
 
-class Rig(val conditions: Conditions = Conditions(), val keys: SoftwareLoginKeys = SoftwareLoginKeys()) {
-    val directory: File = Files.createTempDirectory("logins").toFile()
+class Rig(
+    val conditions: Conditions = Conditions(),
+    val keys: SoftwareKeyPairs = SoftwareKeyPairs(),
+    val directory: File = Files.createTempDirectory("logins").toFile(),
+) {
     val counted = ArrayList<Pair<String, Int>>()
-    var clock = 1_000_000L
+    val lab = ArrayList<String>()
     val replica = Replica()
-    val vault = LoginVault(directory, keys)
-    val mirror = LoginMirror(vault, conditions, { field, by -> counted += field to by }, { clock })
+    val files = FaultyFiles(directory)
+    val store = LoginStore(files, keys, conditions, { field, by -> counted += field to by }, { lab += it })
     val profiles = listOf(profile("p1", "Personal"), profile("p2", "Work"))
 
-    fun view(vararg owners: SyncedLoginOwner, current: Boolean = true, session: LoginConnection = connection("s1"), open: (SyncedLogin) -> CharArray? = replica.open, force: Boolean = false) =
-        mirror.mirror(session, owners.toList(), profiles, current, open, force)
+    fun view(vararg owners: SyncedLoginOwner, current: Boolean = true, session: LoginConnection = connection("s1"), truncated: Boolean = false, wrapper: PasswordKeyWrapper = replica.wrapper) =
+        store.mirror(session, owners.toList(), truncated, profiles, current, wrapper)
 
     fun offered(origin: String): List<LoginEntry> {
         val parsed = LoginOrigin.parse(origin)!!
-        return mirror.offers(PageOrigin(parsed.host, parsed.port))
+        return store.offers(PageOrigin(parsed.host, parsed.port))
     }
 
-    fun password(entry: LoginEntry): String? = mirror.dispatch(entry, keys.decrypter()) { String(it) }
+    fun authorize(entry: LoginEntry): Cipher = keys.decrypter(entry.activation)
 
-    fun fresh(): Rig {
-        val next = Rig(conditions, keys)
-        directory.copyRecursively(next.directory, overwrite = true)
-        return next
-    }
+    fun password(entry: LoginEntry, cipher: Cipher = authorize(entry)): String? = store.dispatch(entry, cipher) { String(it) }
 
-    val storeFile get() = File(directory, LoginVault.STORE)
+    fun fresh(): Rig = Rig(conditions, keys, directory)
+
+    fun onDisk(): List<String> = directory.list()?.sorted().orEmpty()
+
+    fun fillable(): Boolean = store.count > 0 || onDisk().contains(LoginFiles.STATE)
 }
 
 object SharedFixtures {

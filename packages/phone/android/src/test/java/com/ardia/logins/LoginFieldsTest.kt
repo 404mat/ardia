@@ -8,9 +8,9 @@ import org.junit.Test
 
 class LoginFieldsTest {
     private val token = "0123456789abcdef0123456789abcdef"
-    private val shop = LoginEntry("a".repeat(22), "p1", LoginOrigin.parse("https://shop.example")!!, "ada", "Personal", "v", 1)
-    private val shopPort = LoginEntry("b".repeat(22), "p1", LoginOrigin.parse("https://shop.example:8443")!!, "ada", "Personal", "v", 1)
-    private val other = LoginEntry("c".repeat(22), "p1", LoginOrigin.parse("https://other.example")!!, "ada", "Personal", "v", 1)
+    private val shop = LoginEntry("a".repeat(22), "p1", LoginOrigin.parse("https://shop.example")!!, "ada", "Personal", "a".repeat(22))
+    private val shopPort = LoginEntry("b".repeat(22), "p1", LoginOrigin.parse("https://shop.example:8443")!!, "ada", "Personal", "a".repeat(22))
+    private val other = LoginEntry("c".repeat(22), "p1", LoginOrigin.parse("https://other.example")!!, "ada", "Personal", "a".repeat(22))
     private val index = listOf(shop, shopPort, other)
 
     @Test
