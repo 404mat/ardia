@@ -497,7 +497,7 @@ test("adding or removing the land label re-runs the gate", () => {
   assert.ok(land.includes(`"${gate.LAND}"`));
 });
 
-test("Linked issue never cancels a run in progress, which would show a red cancelled check on every busy PR", () => {
+test("Linked issue never cancels its own runs, running or pending, which would show a red cancelled check on a busy PR", () => {
   const text = fs.readFileSync(path.join(WORKFLOWS, "linked-issue.yml"), "utf8");
-  assert.match(text, /concurrency:\n {2}group: linked-issue-\$\{\{ github\.event\.pull_request\.number \}\}\n {2}cancel-in-progress: false/);
+  assert.doesNotMatch(text, /^\s*concurrency:/m, "a concurrency group keeps one pending run and cancels the rest");
 });
