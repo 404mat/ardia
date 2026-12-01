@@ -198,7 +198,7 @@ function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base =
   };
 }
 
-function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(state), stalledSearch = [], singles = {}, comments = {}, pulls = {}, runs = {}, jobs = {}, logs = {}, refs = {} }) {
+function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(state), stalledSearch = [], singles = {}, comments = {}, pulls = {}, runs = {}, jobs = {}, logs = {}, refs = {}, siblings = {} }) {
   const refShas = { "pr-board": boardBranch ? "board1" : null, ...Object.fromEntries(Object.keys(landed).map((name) => [name, "tip"])), ...refs };
   const calls = [];
   const queue = [...pages];
@@ -251,6 +251,11 @@ function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(st
     rest,
     paginate: async (method, params) => (await method(params)).data,
     graphql: async (query, variables) => {
+      if (query.includes("associatedPullRequests") && /h0: object/.test(query)) {
+        const repository = {};
+        for (const [, index, head] of query.matchAll(/h(\d+): object\(oid: "([0-9a-f]{40})"\)/g)) repository[`h${index}`] = { associatedPullRequests: { nodes: siblings[head] || [] } };
+        return { repository };
+      }
       if (query.includes("qualifiedName")) {
         const repository = {};
         Object.keys(variables).filter((key) => /^b\d+$/.test(key)).forEach((key) => {
@@ -498,4 +503,35 @@ test("a PR the shepherd just merged main into shows its new head and isn't flagg
   assert.equal(entry.gate, "pending");
   assert.deepEqual(entry.stalled, []);
   assert.ok(!github.calls.some((call) => call.kind === "label"));
+});
+
+test("a held PR outside the read that shares a green head turns the board red, as the gate would", async () => {
+  const shown = node({ number: 1 });
+  const github = fakeGithub({ pages: [[shown]], siblings: { [shown.headRefOid]: [{ number: 1, state: "OPEN", isDraft: false, headRefOid: shown.headRefOid, labels: { totalCount: 1, nodes: [{ name: "vouch:trusted" }] } }, { number: 77, state: "OPEN", isDraft: false, headRefOid: shown.headRefOid, labels: { totalCount: 2, nodes: [{ name: "vouch:trusted" }, { name: "hold" }] } }] } });
+  const board = await shepherd.run({ github, context, core, now: NOW, appToken: "", dryRun: true });
+  const entry = board.prs.find((item) => item.number === 1);
+  assert.equal(entry.gate, "failure");
+  assert.match(entry.gateReasons.join("\n"), /#77: On hold/);
+  assert.equal(board.autoMergeAllowed, true);
+});
+
+test("a JSON merge is refused at the last moment when trust was revoked, even with vouch:trusted still on", async () => {
+  for (const veto of ["vouch:unvouched", "vouch:denounced"]) {
+    const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING" })]], pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }, { name: veto }] } } });
+    const confirmed = [];
+    await shepherd.run({ github, context, core, now: NOW, appToken: "t", mergeCandidates: async ({ candidates, confirm }) => (confirmed.push(await confirm(candidates[0])), []) });
+    assert.deepEqual(confirmed, [false], veto);
+  }
+});
+
+test("a workflow that failed before any job ran shows red on the board", async () => {
+  const failedSuite = node({ number: 1 });
+  failedSuite.commits.nodes[0].commit.checkSuites = { totalCount: 1, nodes: [{ databaseId: 99, status: "COMPLETED", conclusion: "STARTUP_FAILURE", app: { slug: "github-actions" }, workflowRun: { databaseId: 9, event: "pull_request", workflow: { name: "Mac" } } }] };
+  const board = await shepherd.run({ github: fakeGithub({ pages: [[failedSuite]] }), context, core, now: NOW, appToken: "", dryRun: true });
+  assert.equal(board.prs[0].gate, "failure");
+});
+
+test("the board reads each check suite's conclusion, which the gate needs to see a workflow that failed before any job ran", () => {
+  const source = fs.readFileSync(path.join(__dirname, "shepherd.cjs"), "utf8");
+  assert.match(source, /checkSuites\(first: 100\) \{ totalCount nodes \{ databaseId status conclusion /);
 });
