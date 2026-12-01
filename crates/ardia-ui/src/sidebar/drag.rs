@@ -255,6 +255,7 @@ pub struct DragState {
     pub kind: Option<DragKind>,
     pub spot: Option<DropSpot>,
     pub over_tiles: bool,
+    over_own_place: bool,
     pub edge: Option<Edge>,
     edge_since: Option<Instant>,
     edge_spent: bool,
@@ -1255,9 +1256,10 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                     if s.kind == Some(DragKind::Group) {
                         y < list_top
                     } else {
-                        let held = match s.spot.as_ref() {
-                            None => source.as_ref().is_some_and(|f| f.lane.pinned),
-                            spot => pins_a_row(&frames, spot),
+                        let held = if s.over_own_place {
+                            source.as_ref().is_some_and(|f| f.lane.pinned)
+                        } else {
+                            pins_a_row(&frames, s.spot.as_ref())
                         };
                         over_pins(y, list_top, held)
                     }
@@ -1283,6 +1285,7 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
             }
         }
         s.over_tiles = over_tiles;
+        s.over_own_place = home;
         let pin_gap_to = if over_tiles && s.pin_zone {
             pin_slot_pitch()
         } else {
