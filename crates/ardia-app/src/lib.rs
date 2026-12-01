@@ -1,3 +1,8 @@
+#![cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, unused_imports, unused_variables, unused_mut)
+)]
+
 pub mod acted_full_screen;
 pub mod adopt;
 pub mod app_commands;
@@ -19,6 +24,7 @@ pub mod calendar;
 pub mod cast;
 pub mod child_cpu;
 pub mod cli;
+pub mod clock;
 pub mod close_warnings;
 pub mod config_problems;
 pub mod config_settings;
@@ -54,9 +60,11 @@ pub mod file_arms;
 pub mod file_coordination;
 pub mod find_replace;
 pub mod folder_watch;
+pub(crate) mod fs_modes;
 pub mod global_hotkey;
 pub mod hidden_frames;
 pub mod hidden_pages;
+pub mod hidden_windows;
 pub mod history_sync;
 mod host_idn;
 #[cfg(target_os = "macos")]
@@ -117,6 +125,8 @@ pub mod pip_telemetry;
 pub mod plugins;
 pub mod pointer_hold;
 pub mod policy;
+#[cfg(unix)]
+pub(crate) mod posix;
 pub mod power_up;
 pub mod private_pasteboard;
 pub mod profile_sync;
@@ -133,6 +143,7 @@ pub mod report;
 pub mod report_draft;
 pub mod report_local;
 pub mod report_telemetry;
+pub mod request_ticket;
 pub mod saved_history;
 pub mod screen_capture;
 pub mod screen_lock;
@@ -150,6 +161,8 @@ pub mod shell;
 pub mod shutdown_watchdog;
 pub mod sidebar_edge;
 pub mod site;
+#[cfg(test)]
+pub(crate) mod sparse_files;
 pub mod strip_follow;
 pub mod symbols;
 pub mod sync_engine;

@@ -1190,3 +1190,135 @@ fn unclaimed_escape_from_a_focused_peek_page_closes_the_peek() {
         "Peek closed on unclaimed Escape"
     );
 }
+
+#[test]
+fn unclaimed_escape_in_window_handles_little_ardia_find_fullscreen_and_peek() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let little = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::LittleArdia,
+            profile: None,
+            url: Some("https://little-esc.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("little ardia window");
+    h.app.pump();
+    let little_tab = h
+        .app
+        .store()
+        .snapshot()
+        .active_tab(little.as_str())
+        .expect("little tab")
+        .id
+        .clone();
+
+    h.app
+        .dispatch_action(Action::UpdatePage {
+            tab: little_tab.clone(),
+            update: ardia_state::PageUpdate {
+                fullscreen: Some(true),
+                ..ardia_state::PageUpdate::default()
+            },
+        })
+        .unwrap();
+    h.app.pump();
+    assert!(
+        !h.app.handle_unclaimed_escape_in_window(little.clone()),
+        "page-fullscreen Little Ardia stays open on unclaimed Escape"
+    );
+    h.app
+        .dispatch_action(Action::UpdatePage {
+            tab: little_tab.clone(),
+            update: ardia_state::PageUpdate {
+                fullscreen: Some(false),
+                ..ardia_state::PageUpdate::default()
+            },
+        })
+        .unwrap();
+    h.app.pump();
+
+    h.app
+        .dispatch_action(Action::SetFind {
+            tab: little_tab.clone(),
+            find: ardia_state::tabs::FindState {
+                open: true,
+                query: "find-me".into(),
+                ..ardia_state::tabs::FindState::default()
+            },
+        })
+        .unwrap();
+    h.app.pump();
+    assert!(
+        h.app.handle_unclaimed_escape_in_window(little.clone()),
+        "first unclaimed Escape closes Little Ardia find bar"
+    );
+    h.app.pump();
+    let after_find = h.app.store().snapshot();
+    assert!(after_find.window(little.as_str()).is_some());
+    let find_state = &after_find.tab(little_tab.as_str()).unwrap().live.find;
+    assert!(!find_state.open);
+    assert_eq!(find_state.query, "find-me");
+
+    assert!(
+        h.app.handle_unclaimed_escape_in_window(little.clone()),
+        "second unclaimed Escape closes Little Ardia"
+    );
+    h.app.pump();
+    assert!(
+        h.app.store().snapshot().window(little.as_str()).is_none(),
+        "Little Ardia closed on unclaimed Escape"
+    );
+}
+
+#[test]
+fn ardia_engine_urls_translate_to_chrome_scheme_for_chromium() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let window = h.window();
+    let opened = h
+        .app
+        .dispatch_action(Action::NewTab {
+            window,
+            tab: ardia_state::actions::NewTab {
+                url: Some("chrome://extensions/shortcuts".into()),
+                ..ardia_state::actions::NewTab::default()
+            },
+        })
+        .unwrap()
+        .tab
+        .expect("shortcuts tab");
+    h.app.pump();
+    let engine_tab = h.app.engine_tab(&opened).expect("engine tab");
+    assert_eq!(
+        h.engine.tab_info(engine_tab).unwrap().url,
+        "chrome://extensions/shortcuts",
+        "materializing ardia://extensions/shortcuts opens chrome://extensions/shortcuts in Chromium"
+    );
+
+    h.app
+        .dispatch_action(Action::Navigate {
+            tab: opened,
+            input: "ardia://flags".into(),
+        })
+        .unwrap();
+    h.app.pump();
+    assert_eq!(
+        h.engine.tab_info(engine_tab).unwrap().url,
+        "chrome://flags",
+        "navigating to ardia://flags loads chrome://flags in Chromium"
+    );
+
+    h.engine.emit(ardia_engine::EngineEvent::AppUrlRequested {
+        tab: engine_tab,
+        url: "ardia://extensions/shortcuts".into(),
+        user_gesture: true,
+    });
+    h.app.pump();
+    assert_eq!(
+        h.engine.tab_info(engine_tab).unwrap().url,
+        "chrome://extensions/shortcuts",
+        "AppUrlRequested for an engine page navigates Chromium to chrome://extensions/shortcuts"
+    );
+}

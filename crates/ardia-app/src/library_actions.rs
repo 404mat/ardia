@@ -34,10 +34,7 @@ fn trash_the_downloaded_file(
         return trash_by_path(request, current, move_to_trash);
     };
     let opened = open_without_following(request.path());
-    let on_disk = opened
-        .as_ref()
-        .and_then(|file| file.metadata().ok())
-        .map(|found| FileIdentity::from_metadata(&found));
+    let on_disk = opened.as_ref().and_then(FileIdentity::of_file);
     let still_there = || {
         FileIdentity::without_following(request.path())
             .is_some_and(|entry| entry.same_file(&downloaded))
@@ -90,9 +87,7 @@ fn downloaded_file(shown: Option<&Download>, download: &Download) -> Option<File
     }
 }
 
-#[cfg(unix)]
 pub(crate) fn put_back(landed: &str, seen: FileIdentity, to: &str) -> bool {
-    use std::os::unix::ffi::OsStrExt;
     let Some(folder) = std::path::Path::new(landed).parent() else {
         return false;
     };
@@ -102,20 +97,15 @@ pub(crate) fn put_back(landed: &str, seen: FileIdentity, to: &str) -> bool {
         .join(format!("Ardia put back {tag}"))
         .to_string_lossy()
         .into_owned();
-    let c_path =
-        |path: &str| std::ffi::CString::new(std::path::Path::new(path).as_os_str().as_bytes());
-    let (Ok(c_landed), Ok(c_held), Ok(c_to)) = (c_path(landed), c_path(&held), c_path(to)) else {
-        return false;
-    };
-    if !exclusive_rename(&c_landed, &c_held) {
+    if !exclusive_rename_path(landed, &held) {
         return false;
     }
     let still_seen =
         FileIdentity::without_following(&held).is_some_and(|entry| entry.same_file(&seen));
-    if still_seen && exclusive_rename(&c_held, &c_to) {
+    if still_seen && exclusive_rename_path(&held, to) {
         return true;
     }
-    if !exclusive_rename(&c_held, &c_landed) {
+    if !exclusive_rename_path(&held, landed) {
         log::warn!(
             "an item Ardia tried to put back stays in the Trash as \"Ardia put back {tag}\", because its old name there was taken"
         );
@@ -123,8 +113,40 @@ pub(crate) fn put_back(landed: &str, seen: FileIdentity, to: &str) -> bool {
     false
 }
 
-#[cfg(not(unix))]
-pub(crate) fn put_back(_: &str, _: FileIdentity, _: &str) -> bool {
+#[cfg(unix)]
+fn exclusive_rename_path(from: &str, to: &str) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path =
+        |path: &str| std::ffi::CString::new(std::path::Path::new(path).as_os_str().as_bytes());
+    let (Ok(c_from), Ok(c_to)) = (c_path(from), c_path(to)) else {
+        return false;
+    };
+    exclusive_rename(&c_from, &c_to)
+}
+
+#[cfg(windows)]
+fn exclusive_rename_path(from: &str, to: &str) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    if from.contains('\0') || to.contains('\0') {
+        return false;
+    }
+    let encode = |path: &str| -> Vec<u16> {
+        std::ffi::OsStr::new(path)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let from = encode(from);
+    let to = encode(to);
+    unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) != 0 }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn exclusive_rename_path(_: &str, _: &str) -> bool {
     false
 }
 
@@ -675,6 +697,21 @@ impl AppCoordinator {
         reply
     }
 
+    pub fn hold_confirmations(&self) {
+        self.bridge.lock().confirm_hold.get_or_insert_with(Vec::new);
+    }
+
+    pub fn held_confirmations(&self) -> usize {
+        self.bridge.lock().confirm_hold.as_ref().map_or(0, Vec::len)
+    }
+
+    pub fn answer_held_confirmations(&self, yes: bool) {
+        let held = self.bridge.lock().confirm_hold.take().unwrap_or_default();
+        for answer in held {
+            let _ = answer.send(yes);
+        }
+    }
+
     pub fn ask_in_window(
         &self,
         window: &WindowId,
@@ -703,6 +740,16 @@ impl AppCoordinator {
             return reply;
         }
         let (answer, reply) = oneshot::channel();
+        let answer = {
+            let mut bridge = self.bridge.lock();
+            match bridge.confirm_hold.as_mut() {
+                Some(held) => {
+                    held.push(answer);
+                    return reply;
+                }
+                None => answer,
+            }
+        };
         #[cfg(target_os = "macos")]
         {
             use ardia_engine::macos::dialogs::Alert;
