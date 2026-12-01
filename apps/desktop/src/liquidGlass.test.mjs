@@ -209,7 +209,7 @@ globalThis.getComputedStyle = (element) => {
   if (element === body) snapshotWalks++;
   if (element?.tagName === "BODY" || element?.tagName === "DIV") colourReads++;
   return new Proxy(
-    { borderTopLeftRadius: "8px", backgroundColor: "rgb(120, 60, 90)", color: "rgb(0, 0, 0)", position: "static", display: "block", visibility: "visible", opacity: "1", overflow: "visible", zIndex: "auto", pointerEvents: "none", colorScheme: "light", backgroundImage: "none", borderTopWidth: "0px", borderTopStyle: "none", clipPath: "none", backgroundClip: "border-box" },
+    { borderTopLeftRadius: "8px", backgroundColor: "rgb(120, 60, 90)", color: "rgb(0, 0, 0)", position: "static", display: "block", visibility: "visible", opacity: "1", overflow: "visible", zIndex: "auto", pointerEvents: "none", colorScheme: "light", backgroundImage: "none", borderTopWidth: "0px", borderTopStyle: "none", clipPath: "none", backgroundClip: "border-box", ...element?.computed },
     { get: (target, key) => (key in target ? target[key] : "none") },
   );
 };
@@ -389,6 +389,37 @@ test("a backdrop change re-reads the surface colour and retakes the page picture
   assert.ok(colourReads > reads, "the surface colour is read again");
   assert.notEqual(backdropKeyOf({ tintColor: "#aa0000" }, true), backdropKeyOf({ tintColor: "#00aa00" }, true), "a new profile tint in the same appearance changes the key");
   glass.stop();
+});
+
+test("a menu open over the glass stays out of its page picture, so closing the menu leaves no ghost of it in the glass", () => {
+  const { glass, outer } = mountTile();
+  const readsOf = (element) => {
+    const read = element.getBoundingClientRect.bind(element);
+    const counter = { count: 0 };
+    element.getBoundingClientRect = () => (counter.count++, read());
+    return counter;
+  };
+  const shell = new FakeElement("div", { left: 0, top: 0, width: 800, height: 600 });
+  shell.computed = { position: "fixed" };
+  outer.remove();
+  shell.appendChild(outer);
+  const shellBehind = new FakeElement("div", { left: 0, top: 30, width: 400, height: 100 });
+  shell.appendChild(shellBehind);
+  body.appendChild(shell);
+  const menu = new FakeElement("div", { left: 10, top: 30, width: 240, height: 200 });
+  menu.computed = { position: "fixed", zIndex: "10000" };
+  const row = new FakeElement("div", { left: 15, top: 50, width: 230, height: 22 });
+  menu.appendChild(row);
+  body.appendChild(menu);
+  const behind = readsOf(shellBehind);
+  const above = readsOf(row);
+  invalidateLiquidGlass();
+  runFrames();
+  assert.ok(behind.count > 0, "the window the glass sits in is still painted behind it");
+  assert.equal(above.count, 0, "the menu above the glass is not painted into its picture");
+  glass.stop();
+  menu.remove();
+  shell.remove();
 });
 
 test("one surface whose upload fails falls back to CSS alone and the shared frame keeps drawing the rest", () => {

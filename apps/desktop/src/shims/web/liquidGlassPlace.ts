@@ -26,10 +26,6 @@ export function ownOpacity(host: HTMLElement, own: Element) {
   return clamp(shown, FADED_RIM_FLOOR, 1);
 }
 
-export function fixedBehind(el: Element, own: Element) {
-  if (el.contains(own)) return false;
-  const style = getComputedStyle(el);
-  if (style.position !== "fixed") return false;
-  const z = parseInt(style.zIndex, 10);
-  return !(z > 0) && (el.compareDocumentPosition(own) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+export function fixedApart(el: Element, own: Element) {
+  return !el.contains(own) && getComputedStyle(el).position === "fixed";
 }
