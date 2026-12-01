@@ -84,8 +84,9 @@ type SiteIconProps = { chosen: Exclude<Chosen, "none" | null>; loads: boolean; p
 function SiteIcon({ chosen, loads, pageUrl, size, corner, onFailed }: SiteIconProps) {
   const [mountedInStandby] = useState(!loads);
   const [missedCache, setMissedCache] = useState(false);
-  if (missedCache && !loads) return <MonogramTile pageUrl={pageUrl} size={size} corner={corner} />;
+  const [fetchedAfterMiss, setFetchedAfterMiss] = useState(false);
   const cacheOnly = mountedInStandby && !missedCache;
+  const coveredByMonogram = missedCache && !fetchedAfterMiss;
   const plate = chosen.backing ? (chosen.backing === "light" ? faviconInk.lightPlate : faviconInk.darkPlate) : null;
   const inset = plate ? size * faviconLayout.plateInset : 0;
   return (
@@ -94,13 +95,22 @@ function SiteIcon({ chosen, loads, pageUrl, size, corner, onFailed }: SiteIconPr
       importantForAccessibility="no-hide-descendants"
       style={[styles.icon, { width: size, height: size, borderRadius: corner, backgroundColor: plate ?? undefined, padding: inset }]}
     >
-      <Image
-        source={{ uri: chosen.url, headers: { "User-Agent": FAVICON_USER_AGENT, Accept: "image/*" }, cache: cacheOnly ? "only-if-cached" : undefined }}
-        onError={() => (cacheOnly ? setMissedCache(true) : onFailed())}
-        style={styles.fill}
-        resizeMode="contain"
-        resizeMethod="resize"
-      />
+      {missedCache && !loads ? null : (
+        <Image
+          source={{ uri: chosen.url, headers: { "User-Agent": FAVICON_USER_AGENT, Accept: "image/*" }, cache: cacheOnly ? "only-if-cached" : undefined }}
+          onError={() => (cacheOnly ? setMissedCache(true) : onFailed())}
+          onLoad={coveredByMonogram ? () => setFetchedAfterMiss(true) : undefined}
+          fadeDuration={mountedInStandby ? 0 : undefined}
+          style={styles.fill}
+          resizeMode="contain"
+          resizeMethod="resize"
+        />
+      )}
+      {coveredByMonogram ? (
+        <View style={StyleSheet.absoluteFill}>
+          <MonogramTile pageUrl={pageUrl} size={size} corner={corner} />
+        </View>
+      ) : null}
     </View>
   );
 }
