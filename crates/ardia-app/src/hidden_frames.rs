@@ -88,6 +88,83 @@ mod tests {
         }
     }
 
+    struct Animating(Rc<Cell<u32>>);
+
+    impl gpui::Render for Animating {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            if self.0.get() > 0 {
+                self.0.set(self.0.get() - 1);
+                window.request_animation_frame();
+            }
+            gpui::div()
+        }
+    }
+
+    #[gpui::test]
+    fn an_animating_hidden_window_is_nudged_for_each_frame_until_it_settles(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let nudged = Rc::new(Cell::new(0));
+        cx.update({
+            let nudged = Rc::clone(&nudged);
+            move |cx| nudge_on_demand(cx, move |_| nudged.set(nudged.get() + 1))
+        });
+        let frames_left = Rc::new(Cell::new(0));
+        let window: AnyWindowHandle = cx
+            .add_window({
+                let frames_left = Rc::clone(&frames_left);
+                move |_, _| Animating(frames_left)
+            })
+            .into();
+        cx.run_until_parked();
+        let deliver = |cx: &mut gpui::TestAppContext| {
+            cx.executor().advance_clock(HIDDEN_FRAME_PACE);
+            cx.run_until_parked();
+            let asked = nudged.replace(0);
+            if asked > 0 {
+                cx.simulate_display_frame(window);
+                cx.run_until_parked();
+            }
+            asked
+        };
+        while deliver(cx) > 0 {}
+
+        frames_left.set(4);
+        cx.update_window(window, |_, window, _| window.refresh())
+            .unwrap();
+        let asks: Vec<u32> = (0..8).map(|_| deliver(cx)).collect();
+        assert_eq!(
+            frames_left.get(),
+            0,
+            "hidden nudges carry an animation to its last frame: {asks:?}"
+        );
+        assert!(
+            asks.iter().filter(|asked| **asked > 0).count() >= 4,
+            "each animation frame asked for the next: {asks:?}"
+        );
+        assert!(
+            asks.iter().all(|asked| *asked <= 1),
+            "a window is nudged once per frame: {asks:?}"
+        );
+        assert_eq!(
+            asks[5..],
+            [0, 0, 0],
+            "nudges stop once the animation settles"
+        );
+        assert!(
+            !cx.executor()
+                .dispatcher()
+                .as_test()
+                .unwrap()
+                .advance_clock_to_next_timer(),
+            "no timer stays armed after the animation settles"
+        );
+    }
+
     #[gpui::test]
     fn idle_hidden_windows_get_no_nudges_and_a_refresh_gets_one_within_a_frame(
         cx: &mut gpui::TestAppContext,
