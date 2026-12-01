@@ -137,6 +137,7 @@ class DevelopmentWebViewEngine(
     private var soundLingers = false
     private val soundGraceEnded = Runnable {
         soundLingers = false
+        for (page in roster.allPages) page.forgetPausedSound()
         webViewLifecycle.holdsChanged()
         PageSoundService.stop()
     }
@@ -185,7 +186,7 @@ class DevelopmentWebViewEngine(
                 soundLingers = true
                 mainHandler.postDelayed(soundGraceEnded, SOUND_GRACE_MILLIS)
             }
-            PageSoundService.paused()
+            PageSoundService.paused(canResume = roster.allPages.any { it.canResumeSound })
             webViewLifecycle.holdsChanged()
             return
         }

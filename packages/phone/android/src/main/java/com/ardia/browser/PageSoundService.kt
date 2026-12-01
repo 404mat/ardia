@@ -30,7 +30,8 @@ internal class PageSoundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_PAUSE, ACTION_PLAY -> {
-                if (requested) (if (intent.action == ACTION_PAUSE) onPause else onPlay)?.invoke()
+                if (requested && intent.action == ACTION_PAUSE) onPause?.invoke()
+                if (requested && resumable && intent.action == ACTION_PLAY) onPlay?.invoke()
                 if (!promoted && !requested) stopSelf(startId)
                 return START_NOT_STICKY
             }
@@ -83,7 +84,7 @@ internal class PageSoundService : Service() {
             }
 
             override fun onPlay() {
-                if (requested) onPlay?.invoke()
+                if (requested && resumable) onPlay?.invoke()
             }
         })
         made.isActive = true
@@ -101,11 +102,16 @@ internal class PageSoundService : Service() {
         val made = openSession()
         val title = source ?: APP_TITLE
         val playingNow = sounding
+        val offersPlay = !playingNow && resumable
         made.setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, title).build())
         made.setPlaybackState(
             PlaybackState.Builder()
                 .setState(if (playingNow) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, PlaybackState.PLAYBACK_POSITION_UNKNOWN, if (playingNow) 1f else 0f)
-                .setActions(PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP or if (playingNow) PlaybackState.ACTION_PAUSE else PlaybackState.ACTION_PLAY)
+                .setActions(PlaybackState.ACTION_STOP or when {
+                    playingNow -> PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE
+                    offersPlay -> PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE
+                    else -> 0L
+                })
                 .build(),
         )
         val action = if (playingNow) ACTION_PAUSE else ACTION_PLAY
@@ -119,8 +125,11 @@ internal class PageSoundService : Service() {
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(if (source == null) Notification.VISIBILITY_PRIVATE else Notification.VISIBILITY_PUBLIC)
-            .addAction(Notification.Action.Builder(icon, if (playingNow) PAUSE_LABEL else PLAY_LABEL, tap).build())
-            .setStyle(Notification.MediaStyle().setMediaSession(made.sessionToken).setShowActionsInCompactView(0))
+            .setStyle(Notification.MediaStyle().setMediaSession(made.sessionToken))
+        if (playingNow || offersPlay) {
+            builder.addAction(Notification.Action.Builder(icon, if (playingNow) PAUSE_LABEL else PLAY_LABEL, tap).build())
+            builder.setStyle(Notification.MediaStyle().setMediaSession(made.sessionToken).setShowActionsInCompactView(0))
+        }
         packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             builder.setContentIntent(PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
@@ -146,6 +155,7 @@ internal class PageSoundService : Service() {
         private var starting = false
         private var requested = false
         private var sounding = false
+        private var resumable = false
         private var source: String? = null
         private var onPause: (() -> Unit)? = null
         private var onPlay: (() -> Unit)? = null
@@ -160,7 +170,8 @@ internal class PageSoundService : Service() {
             source = from
             requested = true
             sounding = true
-            running?.let {
+            resumable = false
+            running?.takeIf { it.promoted }?.let {
                 it.refresh()
                 return
             }
@@ -174,15 +185,17 @@ internal class PageSoundService : Service() {
             }
         }
 
-        fun paused() {
+        fun paused(canResume: Boolean) {
             if (!requested) return
             sounding = false
+            resumable = canResume
             running?.refresh()
         }
 
         fun stop() {
             requested = false
             sounding = false
+            resumable = false
             source = null
             onPause = null
             onPlay = null

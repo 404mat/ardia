@@ -6,6 +6,8 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
 
     val isSounding: Boolean get() = soundingFrames.isNotEmpty()
 
+    val canResume: Boolean get() = pausedFrames.isNotEmpty()
+
     fun heard(data: String?, frame: F): Boolean {
         if (data == null || !data.startsWith(PREFIX)) return false
         val before = isSounding
@@ -31,6 +33,10 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
         val frames = pausedFrames.toList()
         pausedFrames.clear()
         for (frame in frames) runCatching { tell(frame, PREFIX + PLAY) }
+    }
+
+    fun forgetPaused() {
+        pausedFrames.clear()
     }
 
     fun reset() {
@@ -67,7 +73,7 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
   const say = (always) => {
     for (const media of Array.from(sounding)) if (!audible(media)) sounding.delete(media);
     const now = sounding.size > 0;
-    if (now && !recheck) recheck = setInterval(say, $RECHECK_MILLIS);
+    if (now && !recheck) recheck = setInterval(() => say(true), $RECHECK_MILLIS);
     if (!now && recheck) { clearInterval(recheck); recheck = 0; }
     if (now === said && always !== true) return;
     said = now;

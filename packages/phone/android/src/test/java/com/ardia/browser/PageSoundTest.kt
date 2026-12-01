@@ -39,6 +39,17 @@ class PageSoundTest {
     }
 
     @Test
+    fun forgottenPausesAreNotResumed() {
+        sound.heard("sound:1", "top")
+        sound.pause()
+        assertTrue(sound.canResume)
+        sound.forgetPaused()
+        assertFalse(sound.canResume)
+        sound.play()
+        assertEquals(listOf("top" to "sound:pause"), told)
+    }
+
+    @Test
     fun aFrameThatKeepsPlayingAfterPauseIsHeardAgain() {
         sound.heard("sound:1", "top")
         sound.pause()
@@ -51,6 +62,8 @@ class PageSoundTest {
         for (index in 0 until PageSound.MOST_FRAMES + 10) sound.heard("sound:1", "frame$index")
         for (index in 0 until PageSound.MOST_FRAMES) sound.heard("sound:0", "frame$index")
         assertFalse(sound.isSounding)
+        sound.heard("sound:1", "frame${PageSound.MOST_FRAMES + 3}")
+        assertTrue(sound.isSounding)
     }
 
     @Test

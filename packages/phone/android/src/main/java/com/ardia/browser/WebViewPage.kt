@@ -106,7 +106,11 @@ internal class WebViewPage(
 
     internal fun resumeSound() = sound.play()
 
-    override val keepsLive: Boolean get() = sound.isSounding
+    internal val canResumeSound: Boolean get() = sound.canResume
+
+    internal fun forgetPausedSound() = sound.forgetPaused()
+
+    override val keepsLive: Boolean get() = sound.isSounding || sound.canResume
     private val clearHistoryNavigationRunnable = Runnable {
         isNavigatingHistory = false
         webView?.let {
