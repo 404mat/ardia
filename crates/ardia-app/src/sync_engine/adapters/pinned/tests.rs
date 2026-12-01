@@ -1148,3 +1148,30 @@ fn a_pinned_group_home_from_another_mac_lands_only_as_a_web_address() {
         "a web home still arrives"
     );
 }
+
+#[test]
+fn parked_pinned_groups_count_as_local_when_finding_folds() {
+    let mac = Device::new("mac", base_state("wM", "https://start.example/"));
+    let parked = |id: &str, parent: Option<&str>| {
+        serde_json::from_value::<ardia_state::closed::ParkedGroup>(json!({
+            "id": id,
+            "name": id,
+            "parentId": parent,
+        }))
+        .unwrap()
+    };
+    mac.edit(|s| {
+        Arc::make_mut(&mut s.persisted).parked_pins.insert(
+            profile(),
+            ardia_state::closed::ParkedPins {
+                tabs: Vec::new(),
+                groups: vec![parked("P", None), parked("N1", Some("P"))],
+                splits: None,
+            },
+        );
+    });
+    let depths = super::local_group_depths(&mac.state(), &profile(), true);
+    assert_eq!(depths.get("P"), Some(&0));
+    assert_eq!(depths.get("N1"), Some(&1));
+    assert!(super::local_group_depths(&mac.state(), &profile(), false).is_empty());
+}
