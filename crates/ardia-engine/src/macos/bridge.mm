@@ -2677,9 +2677,13 @@ static ACScreenshotStart ACStartScreenshot(NSWindow *window) {
   return {++gLatestScreenshot, NSPasteboard.generalPasteboard.changeCount, window.backingScaleFactor};
 }
 
+static BOOL ACScreenshotOvertaken(ACScreenshotStart start, NSPasteboard *board) {
+  return start.serial != gLatestScreenshot || board.changeCount != start.boardChange;
+}
+
 static NSDictionary *ACCopiedScreenshot(CGImageRef picture, ACScreenshotStart start) {
   NSPasteboard *board = NSPasteboard.generalPasteboard;
-  if (start.serial != gLatestScreenshot || board.changeCount != start.boardChange) return ACScreenshotRefused(@"superseded");
+  if (ACScreenshotOvertaken(start, board)) return ACScreenshotRefused(@"superseded");
   if (!picture || CGImageGetWidth(picture) == 0 || CGImageGetHeight(picture) == 0) return ACScreenshotRefused(@"noPicture");
   NSBitmapImageRep *drawn = [[[NSBitmapImageRep alloc] initWithCGImage:picture] bitmapImageRepByConvertingToColorSpace:NSColorSpace.sRGBColorSpace
                                                                                                    renderingIntent:NSColorRenderingIntentDefault];
@@ -2692,6 +2696,7 @@ static NSDictionary *ACCopiedScreenshot(CGImageRef picture, ACScreenshotStart st
   NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
   if (![item setData:png forType:NSPasteboardTypePNG] || ![item setData:tiff forType:NSPasteboardTypeTIFF])
     return ACScreenshotRefused(@"unwritable");
+  if (ACScreenshotOvertaken(start, board)) return ACScreenshotRefused(@"superseded");
   [board clearContents];
   if (![board writeObjects:@[ item ]]) return ACScreenshotRefused(@"unwritable");
   return @{@"ok" : @YES, @"width" : @(drawn.pixelsWide), @"height" : @(drawn.pixelsHigh)};

@@ -44,8 +44,8 @@ impl AppCoordinator {
     pub(crate) fn copy_page_screenshot(&self, tab: &TabId) -> Result<CommandOutcome, String> {
         let state = self.store().snapshot();
         let listed = state.tab(tab.as_str()).ok_or("there's no tab")?;
-        if !captures_page(&listed.url) {
-            return Ok(CommandOutcome::Ran);
+        if !captures_page(&listed.url) || !self.has_capture_target(tab) {
+            return Err("this tab has no page to capture".to_owned());
         }
         let window = listed.window_id.clone();
         let consent = crate::counted::token();
