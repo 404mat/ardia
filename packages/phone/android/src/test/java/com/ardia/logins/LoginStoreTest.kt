@@ -645,12 +645,12 @@ class LoginStoreTest {
         val rig = Rig()
         rig.connect()
         val names = listOf("ada\ud800", "\udc00x", "a\u202eb", "z\u0000\u2028")
-        rig.view(owner("p1", *names.map { rig.replica.login("https://shop.example", it, "pw-$it") }.toTypedArray()))
+        rig.view(owner("p1", *names.mapIndexed { i, name -> rig.replica.login("https://shop.example", name, "pw-$i") }.toTypedArray()))
         assertEquals(names.size, rig.store.count)
         val restarted = rig.fresh()
         restarted.store.session(connection("s1"))
         assertEquals(names.sorted(), restarted.offered("https://shop.example").map { it.username }.sorted())
-        for (entry in restarted.offered("https://shop.example")) assertEquals("pw-${entry.username}", restarted.password(entry))
+        for (entry in restarted.offered("https://shop.example")) assertEquals("pw-${names.indexOf(entry.username)}", restarted.password(entry))
     }
 
     @Test
