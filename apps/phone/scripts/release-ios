@@ -24,7 +24,7 @@
 # version, four extensions, the stamp, Hermes bytecode, the lab off, the stripped frameworks, the app's
 # dSYM matching its binary, the default browser flag, every privacy API having its purpose string
 # (check-privacy-keys) and, when signed, the entitlements (the app group, the logins keychain group on the app and
-# ArdiaAutoFill, AutoFill's credential provider entitlement, and the web-browser entitlement unless
+# ArdiaAutoFill, AutoFill's credential provider entitlement and app group, and the web-browser entitlement unless
 # --no-default-browser).
 #
 # --unsigned archives without signing and stops after the checks: proof without the Apple account.
@@ -226,6 +226,7 @@ if [ "$unsigned" = 0 ]; then
   autofill_entitlements="$(codesign -d --entitlements - --xml "$autofill" 2>/dev/null)"
   plutil -extract 'com\.apple\.developer\.authentication-services\.autofill-credential-provider' raw -o - - <<<"$autofill_entitlements" 2>/dev/null | grep -qx true || die "ArdiaAutoFill's signature lacks the AutoFill credential provider entitlement"
   plutil -extract 'keychain-access-groups' xml1 -o - - <<<"$autofill_entitlements" | grep -q '\.com\.ardia\.browser\.ios\.logins<' || die "ArdiaAutoFill's signature lacks the logins keychain group"
+  plutil -extract 'com\.apple\.security\.application-groups' xml1 -o - - <<<"$autofill_entitlements" | grep -q 'group.com.ardia.browser.ios' || die "ArdiaAutoFill's signature lacks the app group group.com.ardia.browser.ios"
   signed=NO
   if plutil -extract 'com\.apple\.developer\.web-browser' raw -o - - <<<"$entitlements" 2>/dev/null | grep -qx true; then signed=YES; fi
   [ "$signed" = "$default_browser" ] || die "the app's signature carries the default browser entitlement: $signed, expected $default_browser"

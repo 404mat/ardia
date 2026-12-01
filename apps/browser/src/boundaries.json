@@ -3816,6 +3816,35 @@
     "apps/browser/src/hostileInputs.test.mjs"
    ],
    "detected": false
-  }
+  },
+ {
+  "id": "phone-sync:loginMirror",
+  "source": "sync",
+  "guard": "A desktop login (a sealed pws: record) reaching the iPhone's Keychain and AutoFill identity store. The companion view lists only records whose key is pws:<origin>\\n<username>, whose origin passes fillableOrigin (https, lowercase host labels or a dotted quad, an optional non-default port, nothing else) and whose sealed value is a non-empty string, with the profile that owns them (loginsOwner). Native checks again at the sink: LoginOrigin.fillable is the same rule plus a Foundation round trip (URLComponents and URL must write it back unchanged), and the shipped bundle's fillableOrigin and the Swift rule agree on every shared hostile string and its embeddings (SyncLoginsTests); LoginRecords.collect drops usernames over 512 bytes or with control, format, line or private-use characters, sealed values over 8 KiB, owners that aren't plain ids, and keeps at most 5000 records; the record id is an opaque SHA-256 of the owner and the exact record key. Each seal is opened with the record's own origin and username bytes (SyncKeys.openPassword binds both), and a value that won't open or is empty or over 4096 bytes is skipped and counted, never deleting or blanking a good item. Items are kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly with SecAccessControl .userPresence in a keychain group only the app and ArdiaAutoFill hold; identities carry the origin and username only. A durable manifest (enabled, generation, version per id) is written before identities change: new versions are staged then made live, removals and revocation (provider off, Stop Syncing, sync reset) flip the manifest first, then identities, then items. A view from an old cache with no logins field is unknown and changes nothing",
+  "checks": [
+   "packages/sync/src/companion/logins.ts#fillableOrigin",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginOrigin.swift#fillable",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginRecord.swift#collect",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginMirror.swift#revoke",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/KeychainLoginVault.swift#kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/SyncService.swift#loginsWanted",
+   "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/LoginMirrorTests.swift#noSharedHostileInputBecomesAnOrigin",
+   "packages/phone/ios/ArdiaKit/Tests/ArdiaSyncTests/SyncLoginsTests.swift#theNativeOriginRuleMatchesTheShippedCompanionBundle"
+  ],
+  "detected": false
+ },
+ {
+  "id": "phone-autofill:credentialRequest",
+  "source": "other-app",
+  "guard": "An AutoFill request from any app on the iPhone (Ardia's own tabs, Safari or another app) reaching ArdiaAutoFill. The extension holds no sync key, replica or JavaScript engine and reads only the mirrored Keychain items. A keyboard-bar request is answered only for an identity whose recordIdentifier is a 64-hex id live in the manifest at its current version and whose origin and username match the item's metadata; without user interaction it always returns userInteractionRequired. The interactive fill reads that one item with a fresh LAContext (Face ID or the passcode, enforced by the item's own .userPresence ACL), then rereads the manifest and hands the credential over only when it is still enabled, at the same generation and version, for the same identity (CredentialCheck.handOver); a missing, revoked or replaced item ends the request with an error. The manual list renders from item metadata only (never a password), shows at most 500 live rows, and uses the service identifiers iOS passes (at most 16, https URLs or bare domains) only to put matching sites first; a pick still needs the device check. There is no save or update flow",
+  "checks": [
+   "apps/phone/ios/AutoFill/CredentialProviderViewController.swift#provideCredentialWithoutUserInteraction",
+   "apps/phone/ios/AutoFill/CredentialProviderViewController.swift#liveItem",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginVault.swift#handOver",
+   "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginPicker.swift#RequestedSite",
+   "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/LoginMirrorTests.swift#theExtensionRefusesAfterRevocationOrForAnotherIdentity"
+  ],
+  "detected": false
+ }
  ]
 }
