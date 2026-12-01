@@ -409,6 +409,107 @@ pub fn ctrl_tab_summary(settings: &Settings) -> String {
     format!("{order}{view}")
 }
 
+pub const SWITCH_TABS_KEY: &str = "\u{2303}Tab";
+
+pub fn ctrl_tab_is_custom(view: &SettingsWindowView) -> bool {
+    let map = view.state.shortcut_map(Platform::current());
+    ardia_state::ctrl_tab_keys::ctrl_tab_keys(&map)
+        == ardia_state::ctrl_tab_keys::CtrlTabKeys::Custom
+}
+
+fn command_variant_title(id: &str) -> String {
+    let (command, arg) = id.split_once(':').unwrap_or((id, ""));
+    ardia_state::commands::COMMANDS
+        .iter()
+        .find(|spec| spec.command.id() == command)
+        .and_then(|spec| spec.variants.iter().find(|v| v.arg == arg))
+        .map(|variant| variant.title.to_owned())
+        .unwrap_or_default()
+}
+
+fn custom_ctrl_tab_note(view: &SettingsWindowView) -> Option<AnyElement> {
+    use ardia_state::ctrl_tab_keys as keys;
+    let platform = Platform::current();
+    let map = view.state.shortcut_map(platform);
+    if keys::ctrl_tab_keys(&map) != keys::CtrlTabKeys::Custom {
+        return None;
+    }
+    let p = view.look.p;
+    let query = match keys::ctrl_tab_custom_target(&map) {
+        Some(keys::CtrlTabCustomTarget::Combo(combo)) => combo.format(platform),
+        Some(keys::CtrlTabCustomTarget::Command(id)) => command_variant_title(id),
+        None => String::new(),
+    };
+    let restored = keys::ctrl_tab_combos(&map)
+        .map(|combos| keys::ctrl_tab_overrides(&view.state.settings.shortcuts, combos, &map));
+    let mut use_ctrl_tab = PushButton::new("ctrl-tab-use", format!("Use {SWITCH_TABS_KEY}"), &p);
+    use_ctrl_tab = match restored {
+        Some(shortcuts) => {
+            let emit = view.emit.clone();
+            let restore = patch(
+                SettingsPatch::new().set("shortcuts", ardia_state::settings::to_json(&shortcuts)),
+            );
+            use_ctrl_tab.on_click(move |_, window, cx| {
+                ardia_telemetry::counts::count("ctrl_tab_keys_restored");
+                emit.send(restore.clone(), window, cx);
+            })
+        }
+        None => use_ctrl_tab.disabled(true),
+    };
+    Some(
+        div()
+            .debug_selector(|| "ctrl-tab-custom-note".into())
+            .mt(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(crate::primitives::tokens::type_size::caption()))
+                    .line_height(px(crate::primitives::tokens::line_height::caption()))
+                    .text_color(p.text_secondary)
+                    .child(format!(
+                        "{SWITCH_TABS_KEY} is set to something else in Shortcuts, so these apply to the Tab Switcher's own keys."
+                    )),
+            )
+            .child(
+                PushButton::new("ctrl-tab-show-keys", "Show in Shortcuts", &p).on_click({
+                    let emit = view.emit.clone();
+                    let reveal =
+                        Msg::Command(SharedString::from(format!("{}{query}", super::KEYS_COMMAND)));
+                    move |_, window, cx| {
+                        ardia_telemetry::counts::count("ctrl_tab_keys_shown");
+                        emit.send(reveal.clone(), window, cx);
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "ctrl-tab-use".into())
+                    .child(use_ctrl_tab),
+            )
+            .into_any_element(),
+    )
+}
+
+pub const ADDRESS_BAR_IN_MENU: &str = "Also in View \u{203a} Show Address Bar in Sidebar.";
+
+fn address_bar_menu_note(view: &SettingsWindowView) -> AnyElement {
+    div()
+        .debug_selector(|| "address-bar-menu-note".into())
+        .mt(px(8.))
+        .w_full()
+        .text_center()
+        .text_size(px(crate::primitives::tokens::type_size::caption()))
+        .line_height(px(crate::primitives::tokens::line_height::caption()))
+        .text_color(view.look.p.text_tertiary)
+        .child(ADDRESS_BAR_IN_MENU)
+        .into_any_element()
+}
+
 pub fn description(view: &SettingsWindowView, row: &Row) -> Option<SharedString> {
     let settings = &view.state.settings;
     let dynamic: Option<String> = match row.id {
@@ -468,7 +569,11 @@ pub fn description(view: &SettingsWindowView, row: &Row) -> Option<SharedString>
                 .find(|(value, _, _)| *value == current)
                 .map(|(_, _, text)| (*text).to_owned())
         }
-        "shortcuts.ctrlTab" => Some(ctrl_tab_summary(settings)),
+        "shortcuts.ctrlTab" => Some(if ctrl_tab_is_custom(view) {
+            "Set to your own shortcuts below.".to_owned()
+        } else {
+            ctrl_tab_summary(settings)
+        }),
         "shortcuts.peekModifier" if text_value(settings, "splitLinkModifier") == "alt" => Some(format!(
             "{} ⌥-click opens a split now: choosing it here moves split view back to ⌥⇧-click.",
             row.description
@@ -1096,6 +1201,17 @@ fn cards(
             )
         }))
         .into_any_element();
+    let body = match row.id {
+        "appearance.ctrlTab" => match custom_ctrl_tab_note(view) {
+            Some(note) => div().child(body).child(note).into_any_element(),
+            None => body,
+        },
+        "appearance.addressBar" => div()
+            .child(body)
+            .child(address_bar_menu_note(view))
+            .into_any_element(),
+        _ => body,
+    };
     if labelled {
         form_field(view, row, body)
     } else {
@@ -1710,9 +1826,25 @@ pub fn mouse_title(stored: &[String], platform: Platform) -> Option<String> {
 
 pub(crate) struct ResolvedShortcut {
     entry: ShortcutEntry,
-    title_lower: String,
-    menu_lower: String,
-    shown_lower: String,
+    named_lower: String,
+    keywords_lower: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortcutHit {
+    Named,
+    Keyword,
+}
+
+pub fn shortcut_hit(words: &[&str], named: &str, keywords: &str) -> Option<ShortcutHit> {
+    if words.iter().all(|word| named.contains(word)) {
+        return Some(ShortcutHit::Named);
+    }
+    (!keywords.is_empty()
+        && words
+            .iter()
+            .all(|word| named.contains(word) || keywords.contains(word)))
+    .then_some(ShortcutHit::Keyword)
 }
 
 pub(crate) enum ShortcutPiece {
@@ -1728,10 +1860,15 @@ pub(crate) struct ShortcutSections {
     indices: Vec<usize>,
     pieces: Vec<ShortcutPiece>,
     items: Vec<VirtualItem>,
+    found_by_keyword: bool,
 }
 
 const SHORTCUT_MENU_ESTIMATE: f32 = 42.0;
 const SHORTCUT_ROW_ESTIMATE: f32 = 45.0;
+
+pub fn shortcuts_found_by_keyword(view: &SettingsWindowView) -> bool {
+    shortcut_state(view).1.found_by_keyword
+}
 
 pub fn shortcut_entries(view: &SettingsWindowView) -> Vec<ShortcutEntry> {
     let (resolved, shown) = shortcut_state(view);
@@ -1768,8 +1905,10 @@ fn shortcut_sections(
 ) -> ShortcutSections {
     let platform = Platform::current();
     let filter_query = query.trim().to_lowercase();
+    let words: Vec<&str> = filter_query.split_whitespace().collect();
     let combo_keys = ardia_state::shortcuts::Shortcut::parse_glyphs(query.trim())
         .map(|combo| combo.format(platform));
+    let mut found_by_keyword = false;
     let indices: Vec<usize> = resolved
         .iter()
         .enumerate()
@@ -1780,14 +1919,15 @@ fn shortcut_sections(
         })
         .filter(|(_, found)| match &combo_keys {
             Some(keys) => found.entry.shown == *keys,
-            None => {
-                filter_query.is_empty()
-                    || filter_query.split_whitespace().all(|word| {
-                        found.title_lower.contains(word)
-                            || found.menu_lower.contains(word)
-                            || found.shown_lower.contains(word)
-                    })
-            }
+            None if words.is_empty() => true,
+            None => match shortcut_hit(&words, &found.named_lower, &found.keywords_lower) {
+                Some(ShortcutHit::Keyword) => {
+                    found_by_keyword = true;
+                    true
+                }
+                Some(ShortcutHit::Named) => true,
+                None => false,
+            },
         })
         .map(|(index, _)| index)
         .collect();
@@ -1834,6 +1974,7 @@ fn shortcut_sections(
         indices,
         pieces,
         items,
+        found_by_keyword,
     }
 }
 
@@ -1888,9 +2029,18 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
             }
         })
         .map(|entry| ResolvedShortcut {
-            title_lower: entry.title.to_lowercase(),
-            menu_lower: entry.menu.to_lowercase(),
-            shown_lower: entry.shown.to_lowercase(),
+            named_lower: [
+                entry.title,
+                entry.menu.as_str(),
+                entry.submenu.as_str(),
+                entry.shown.as_str(),
+                entry.mouse.as_deref().unwrap_or_default(),
+            ]
+            .join("\n")
+            .to_lowercase(),
+            keywords_lower: ardia_state::omnibox::bar_keywords::command_bar_keywords(entry.id)
+                .join("\n")
+                .to_lowercase(),
             entry,
         })
         .collect()
@@ -2181,6 +2331,7 @@ fn shortcut_list(view: &SettingsWindowView) -> AnyElement {
             .gap(px(8.))
             .child(
                 crate::primitives::controls::field_box(&p)
+                    .debug_selector(|| "shortcuts-search".into())
                     .flex_1()
                     .gap(px(6.))
                     .child(icon(Icon::Search, 11., p.text_tertiary))

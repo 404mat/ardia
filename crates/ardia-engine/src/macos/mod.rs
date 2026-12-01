@@ -1,4 +1,3 @@
-mod decode;
 pub mod dialogs;
 pub mod dock_menu;
 mod ffi;
@@ -31,7 +30,7 @@ use crate::reply::{Completion, CompletionStatus, Finally, PendingRequests, Reply
 use crate::services::{SecretValue, ServiceArgs, ServiceName};
 use crate::types::*;
 
-pub use decode::decode_bridge_event;
+pub use crate::bridge_event::decode_bridge_event;
 pub use hosted::{
     HostedWindowHooks, HostedWindowRoutes, SuperCall, hosted_hooks_installed,
     install_hosted_window_hooks, style_browser_window,
@@ -83,11 +82,22 @@ fn shielded<T>(fallback: T, body: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(fallback)
 }
 
+static OPEN_URLS_OBSERVER: std::sync::OnceLock<fn(&[String])> = std::sync::OnceLock::new();
+
+pub fn set_open_urls_observer(observer: fn(&[String])) {
+    let _ = OPEN_URLS_OBSERVER.set(observer);
+}
+
 unsafe extern "C" fn host_event(_: *mut c_void, json: *const c_char) {
     shielded((), || {
         if let (Some(shared), Some(json)) = (HOST.current(), text_of(json))
             && let Some(event) = decode_bridge_event(&json)
         {
+            if let (crate::events::EngineEvent::OpenUrls { urls, .. }, Some(observer)) =
+                (&event, OPEN_URLS_OBSERVER.get())
+            {
+                shielded((), || observer(urls));
+            }
             shared.bus.publish(event);
         }
     })
@@ -1482,6 +1492,22 @@ impl BrowserEngine for MacEngine {
         Ok(answer)
     }
 
+    fn page_frame(&self, view: &NativeView) -> EngineResult<PageFrame> {
+        let view = view
+            .live_object()
+            .ok_or_else(|| EngineError::bad_argument("page views must come from the engine"))?;
+        let mut frame = PageFrame::default();
+        let status = unsafe {
+            ffi::ardia_bridge_page_frame(view, &mut frame.mark, &mut frame.widget_hidden)
+        };
+        if status != ffi::OK {
+            return Err(status_error(status, || {
+                EngineError::bad_argument("that isn't a view")
+            }));
+        }
+        Ok(frame)
+    }
+
     fn set_scroll_observer(&self, enabled: bool) -> EngineResult<()> {
         let status = unsafe { ffi::ardia_bridge_set_scroll_observer(enabled) };
         if status == ffi::OK {
@@ -2143,6 +2169,7 @@ mod tests {
                     ContextMenuTarget::Selection(text) => vec![ContextMenuItem {
                         id: "copy".into(),
                         title: format!("Copy {text}"),
+                        replaces: None,
                     }],
                     ContextMenuTarget::Page(_) => Vec::new(),
                 }

@@ -31,7 +31,9 @@ use crate::primitives::favicon::{favicon_of, render_favicon};
 use crate::primitives::glass::GlassState;
 use crate::primitives::glass_states::{GlassBacking, GlassStates, stateful_glass_in};
 use crate::primitives::icons::{Icon, icon};
-use crate::primitives::text_input::{AcceptCompletion, Backspace, InputStyle};
+use crate::primitives::text_input::{
+    AcceptCompletion, Backspace, InputStyle, NextLine, PreviousLine,
+};
 use crate::primitives::theme_bridge::hsla;
 use crate::window::chrome::Chrome;
 use crate::window::layout::{ARC_FIELD_GAP, ARC_FIELD_ROW, Rect};
@@ -225,6 +227,21 @@ pub fn sidebar_field_anchor(c: &Chrome) -> Option<UrlAnchor> {
     })
 }
 
+pub fn dropdown_anchor(c: &Chrome) -> Option<UrlAnchor> {
+    if c.window.kind == WindowKind::LittleArdia {
+        return Some(crate::little_ardia::field_anchor(c));
+    }
+    sidebar_field_anchor(c)
+}
+
+pub fn dropdown_field_row(c: &Chrome) -> f32 {
+    if c.window.kind == WindowKind::LittleArdia {
+        crate::little_ardia::small_chrome::SMALL_FIELD_HEIGHT
+    } else {
+        ARC_FIELD_ROW
+    }
+}
+
 pub fn hero_rect(c: &Chrome) -> Rect {
     crate::ntp::geometry_with_heading(
         c.layout.page(),
@@ -246,7 +263,7 @@ pub fn panel_frame(c: &Chrome, variant: Variant) -> Frame {
             }
         }
         Variant::Floating => centred_frame(c.layout.card, width),
-        Variant::Dropdown => match sidebar_field_anchor(c) {
+        Variant::Dropdown => match dropdown_anchor(c) {
             Some(anchor) => dropdown_frame(anchor, c.layout.trailing, width),
             None => centred_frame(c.layout.card, width),
         },
@@ -429,13 +446,17 @@ fn scope_pulse(c: &Chrome, scope: &SearchScope, radius: f32) -> AnyElement {
     };
     let total = RISE_MS + SETTLE_MS;
     let rise_share = RISE_MS as f32 / total as f32;
-    div()
+    let plate = div()
         .absolute()
         .inset_0()
         .rounded(px(radius))
         .bg(ink.alpha(fill))
         .border(px(RING_WIDTH))
-        .border_color(ink.alpha(ring))
+        .border_color(ink.alpha(ring));
+    if crate::sidebar::motion_clock::still() {
+        return plate.opacity(REST).into_any_element();
+    }
+    plate
         .with_animation(
             SharedString::from(format!("scope-pulse:{}:{}", scope.name, scope.host)),
             Animation::new(Duration::from_millis(total)),
@@ -942,7 +963,9 @@ fn body(c: &Chrome, variant: Variant, panel: Option<&CommandPanel>) -> gpui::Div
         .when_some(scope, |this, scope| this.child(scope_chip(c, scope, hero)))
         .child(field)
         .when(
-            dropdown && c.active.is_some_and(|t| !t.url.is_empty()),
+            dropdown
+                && c.window.kind != WindowKind::LittleArdia
+                && c.active.is_some_and(|t| !t.url.is_empty()),
             |this| this.child(site_controls_button(c)),
         );
     let label = destination_label(panel.and_then(|p| p.chosen()));
@@ -1031,6 +1054,8 @@ pub fn command_panel(c: &Chrome, panel: &CommandPanel) -> AnyElement {
     let keys = c.emit.clone();
     let tab_emit = c.emit.clone();
     let leave_emit = c.emit.clone();
+    let next_emit = c.emit.clone();
+    let previous_emit = c.emit.clone();
     let leaves_scope = panel.scope.is_some() && panel.typed().is_empty();
     let look = super::motion::look();
     let live = look.as_ref().is_none_or(|look| look.live);
@@ -1064,6 +1089,14 @@ pub fn command_panel(c: &Chrome, panel: &CommandPanel) -> AnyElement {
                 .capture_action(move |_: &AcceptCompletion, window, cx| {
                     cx.stop_propagation();
                     tab_emit.send(Msg::Panel(PanelMsg::Key(PanelKey::Tab)), window, cx);
+                })
+                .capture_action(move |_: &NextLine, window, cx| {
+                    cx.stop_propagation();
+                    next_emit.send(Msg::Panel(PanelMsg::Key(PanelKey::Next)), window, cx);
+                })
+                .capture_action(move |_: &PreviousLine, window, cx| {
+                    cx.stop_propagation();
+                    previous_emit.send(Msg::Panel(PanelMsg::Key(PanelKey::Previous)), window, cx);
                 })
                 .capture_action(move |_: &Backspace, window, cx| {
                     if leaves_scope {

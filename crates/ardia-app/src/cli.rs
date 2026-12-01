@@ -40,6 +40,8 @@ pub struct LaunchConfig {
     pub scratch: bool,
     pub engine: EngineChoice,
     pub background: bool,
+    pub allow_audio: bool,
+    pub allow_occlusion: bool,
     pub remote_debugging_port: Option<u16>,
     pub open_urls: Vec<String>,
     pub switches: Vec<String>,
@@ -179,6 +181,29 @@ pub fn default_data_dir(home: Option<&Path>, env: &dyn Fn(&str) -> Option<String
     }
 }
 
+pub const PIPE_REFUSAL: &str = "\
+Ardia opens a DevTools pipe (--remote-debugging-pipe) only on a scratch data folder, never on your own profile, so \
+Playwright's chromium.launch() and Puppeteer's pipe mode would wait forever here.
+Give the launch a scratch folder of its own:
+  chromium.launch({ executablePath, env: { ...process.env, ARDIA_DATA_DIR: \"<scratch folder>\" } })
+or drive your own browser with the ardia command (ardia browse).";
+
+const PIPE_SWITCHES: [&str; 2] = ["remote-debugging-pipe", "remote-debugging-io-pipes"];
+
+fn asks_for_a_devtools_pipe(arg: &str) -> bool {
+    let arg = ardia_engine::launch::as_chromium_reads(arg);
+    let Some(name) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) else {
+        return false;
+    };
+    let name = name.split_once('=').map_or(name, |(name, _)| name);
+    PIPE_SWITCHES.contains(&name)
+}
+
+pub fn pipe_refusal(switches: &[String], mock_keychain: bool) -> Option<&'static str> {
+    (!mock_keychain && switches.iter().any(|arg| asks_for_a_devtools_pipe(arg)))
+        .then_some(PIPE_REFUSAL)
+}
+
 fn exit(code: i32, message: impl Into<String>) -> CliOutcome {
     CliOutcome::Exit {
         code,
@@ -272,6 +297,10 @@ pub fn parse(
         .as_deref()
         .is_some_and(|named| !same_folder(named, &installed));
     let data_dir = named.unwrap_or(installed);
+    let instance = env(ardia_engine::launch::INSTANCE_ENV);
+    let allow_audio = ardia_engine::launch::instance_flag(instance.as_deref(), "allowAudio");
+    let allow_occlusion =
+        ardia_engine::launch::instance_flag(instance.as_deref(), "allowOcclusion");
     CliOutcome::Run(Box::new(LaunchConfig {
         program,
         data_dir,
@@ -282,6 +311,8 @@ pub fn parse(
             EngineChoice::Auto
         },
         background,
+        allow_audio,
+        allow_occlusion,
         remote_debugging_port,
         open_urls,
         switches,
@@ -289,6 +320,10 @@ pub fn parse(
         onboarding,
         ipc,
     }))
+}
+
+fn is_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
 impl LaunchConfig {
@@ -301,13 +336,24 @@ impl LaunchConfig {
     }
 
     pub fn launch_options(&self) -> LaunchOptions {
+        self.launch_options_for(crate::synthetic_input::enabled())
+    }
+
+    pub fn launch_options_for(&self, test_input: bool) -> LaunchOptions {
         let mut options = LaunchOptions::new(self.chromium_data_dir());
         options.program = self.program.clone();
         options.scratch_data_dir = self.scratch;
         options.mock_keychain = self.scratch || !team_signed();
         options.background = self.background;
+        options.allow_audio = self.allow_audio;
+        options.allow_occlusion = self.allow_occlusion;
         options.remote_debugging_port = self.remote_debugging_port;
         options.extra_switches = self.switches.clone();
+        options.page_full_screen_without_key_window = crate::adopt::TEST_BUILD
+            && self.scratch
+            && self.background
+            && test_input
+            && !is_symlink(&self.chromium_data_dir());
         options
     }
 }
@@ -335,6 +381,46 @@ mod tests {
         match run(args, vars) {
             CliOutcome::Run(config) => *config,
             other => panic!("expected a launch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_a_hidden_scratch_test_input_launch_asks_for_page_full_screen_without_a_key_window() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let data = dir.path().to_str().expect("utf8").to_owned();
+        let hidden = config(&["--background"], &[("ARDIA_DATA_DIR", data.as_str())]);
+        assert!(
+            hidden
+                .launch_options_for(true)
+                .page_full_screen_without_key_window
+        );
+        assert!(
+            !hidden
+                .launch_options_for(false)
+                .page_full_screen_without_key_window
+        );
+        let shown = config(&[], &[("ARDIA_DATA_DIR", data.as_str())]);
+        assert!(
+            !shown
+                .launch_options_for(true)
+                .page_full_screen_without_key_window
+        );
+        let installed = config(&["--background"], &[]);
+        assert!(
+            !installed
+                .launch_options_for(true)
+                .page_full_screen_without_key_window
+        );
+        #[cfg(unix)]
+        {
+            let elsewhere = tempfile::tempdir().expect("profile");
+            std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("Chromium"))
+                .expect("link");
+            assert!(
+                !hidden
+                    .launch_options_for(true)
+                    .page_full_screen_without_key_window
+            );
         }
     }
 
@@ -371,6 +457,82 @@ mod tests {
         let args = options.to_args();
         assert!(args.contains(&"--remote-debugging-port=9333".to_owned()));
         assert!(args.contains(&"--use-mock-keychain".to_owned()));
+        assert!(args.contains(&"--mute-audio".to_owned()));
+    }
+
+    #[test]
+    fn a_hidden_instance_keeps_sound_and_occlusion_when_its_instance_list_allows_them() {
+        let allowed = config(
+            &[],
+            &[
+                ("ARDIA_DATA_DIR", "/tmp/a"),
+                ("ARDIA_BACKGROUND", "1"),
+                (
+                    "ARDIA_INSTANCE",
+                    "downloadsDir=/tmp/d,allowAudio,allowOcclusion",
+                ),
+            ],
+        );
+        assert!(allowed.allow_audio && allowed.allow_occlusion);
+        let args = allowed.launch_options().to_args();
+        assert!(args.contains(&"--ardia-background".to_owned()));
+        assert!(!args.contains(&"--mute-audio".to_owned()));
+        assert!(!args.contains(&"--disable-backgrounding-occluded-windows".to_owned()));
+        let plain = config(
+            &[],
+            &[("ARDIA_DATA_DIR", "/tmp/a"), ("ARDIA_BACKGROUND", "1")],
+        );
+        let args = plain.launch_options().to_args();
+        assert!(args.contains(&"--mute-audio".to_owned()));
+        assert!(args.contains(&"--disable-backgrounding-occluded-windows".to_owned()));
+    }
+
+    #[test]
+    fn capture_auto_accept_switches_reach_only_a_visible_test_instance() {
+        let asked = [
+            "--use-fake-ui-for-media-stream",
+            "--auto-accept-camera-and-microphone-capture",
+            "--auto-select-desktop-capture-source=Entire screen",
+            "--auto-accept-this-tab-capture",
+            "--auto-select-tab-capture-source-by-title=Bank",
+            "--auto-select-window-capture-source-by-title=Mail",
+            "--auto-grant-captured-surface-control-prompt",
+            "--use-fake-ui-for-fedcm",
+            "--use-fake-ui-for-digital-identity",
+        ];
+        let mut argv: Vec<&str> = asked.to_vec();
+        argv.extend([
+            "--",
+            "-use-fake-ui-for-media-stream",
+            " \t--auto-accept-camera-and-microphone-capture",
+            "--v=1",
+        ]);
+        let captures = |args: &[String]| -> Vec<String> {
+            args.iter()
+                .filter(|a| a.contains("fake-ui") || a.contains("auto-"))
+                .cloned()
+                .collect()
+        };
+        let installed = config(&argv, &[("HOME", "/Users/x")]);
+        let args = installed.launch_options().to_args();
+        assert_eq!(captures(&args), Vec::<String>::new());
+        assert!(args.contains(&"--v=1".to_owned()));
+        let hidden = config(
+            &argv,
+            &[
+                ("HOME", "/Users/x"),
+                ("ARDIA_DATA_DIR", "/tmp/a"),
+                ("ARDIA_BACKGROUND", "1"),
+            ],
+        );
+        assert_eq!(
+            captures(&hidden.launch_options().to_args()),
+            Vec::<String>::new()
+        );
+        let visible = config(&argv, &[("HOME", "/Users/x"), ("ARDIA_DATA_DIR", "/tmp/a")]);
+        let kept = captures(&visible.launch_options().to_args());
+        assert!(kept.contains(&"--use-fake-ui-for-media-stream".to_owned()));
+        assert!(kept.contains(&"--auto-accept-camera-and-microphone-capture".to_owned()));
     }
 
     #[test]
@@ -454,6 +616,54 @@ mod tests {
             &[("ARDIA_BACKGROUND", "0")],
         );
         assert!(!quiet.onboarding && !quiet.ipc && !quiet.background);
+    }
+
+    #[test]
+    fn a_devtools_pipe_is_refused_only_where_it_would_be_dropped() {
+        for args in [
+            vec!["--remote-debugging-pipe"],
+            vec!["--remote-debugging-pipe=cbor"],
+            vec!["--remote-debugging-io-pipes=3,4"],
+            vec!["--", "  --remote-debugging-pipe\t"],
+            vec!["--", "-remote-debugging-pipe"],
+            vec!["--", "--remote-debugging-pipe"],
+            vec![
+                "--disable-field-trial-config",
+                "--user-data-dir=/tmp/playwright_chromiumdev_profile-x",
+                "--remote-debugging-pipe",
+                "--no-startup-window",
+            ],
+        ] {
+            let launch = config(&args, &[("HOME", "/Users/x")]);
+            assert_eq!(
+                pipe_refusal(&launch.switches, false),
+                Some(PIPE_REFUSAL),
+                "{args:?}"
+            );
+            assert_eq!(pipe_refusal(&launch.switches, true), None, "{args:?}");
+            let mut options = launch.launch_options();
+            options.mock_keychain = true;
+            assert!(
+                options
+                    .to_args()
+                    .iter()
+                    .any(|arg| asks_for_a_devtools_pipe(arg)),
+                "{args:?} reaches a scratch launch's engine"
+            );
+        }
+        for args in [
+            vec![
+                "--remote-debugging-port=9222",
+                "--remote-debugging-pipeline",
+            ],
+            vec!["--Remote-Debugging-Pipe"],
+            vec!["--data-dir", "/tmp/--remote-debugging-pipe"],
+            vec!["https://example.com/?--remote-debugging-pipe"],
+        ] {
+            let launch = config(&args, &[("HOME", "/Users/x")]);
+            assert_eq!(pipe_refusal(&launch.switches, false), None, "{args:?}");
+        }
+        assert!(PIPE_REFUSAL.contains("ARDIA_DATA_DIR"));
     }
 
     #[test]

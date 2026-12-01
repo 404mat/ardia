@@ -30,6 +30,12 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
             return code;
         }
     };
+    if let Some(refusal) =
+        cli::pipe_refusal(&config.switches, config.launch_options().mock_keychain)
+    {
+        eprintln!("{refusal}");
+        return 2;
+    }
     match launch(config) {
         Ok(code) => code,
         Err(problem) => {
@@ -42,6 +48,13 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
 fn prepare_environment(config: &LaunchConfig) {
     if config.background {
         unsafe { std::env::set_var(cli::BACKGROUND_ENV, "1") };
+    }
+    if let Some(name) =
+        crate::private_pasteboard::name_for_hidden_launch(config.background, std::process::id())
+        && !crate::private_pasteboard::isolate(name)
+    {
+        log::error!("a hidden instance couldn't move its clipboard off the general pasteboard");
+        std::process::exit(70);
     }
     if let Some(framework) = &config.framework {
         unsafe { std::env::set_var(cli::FRAMEWORK_ENV, framework) };
@@ -159,6 +172,7 @@ pub fn drain_profile_writers_within(
 
 pub fn shut_down_or_exit(coordinator: &Arc<AppCoordinator>, budget: DrainBudget) {
     let deadline = arm_shutdown_watchdog(budget);
+    crate::webkit::page::close_main_pump();
     let _ = drain_profile_writers_by(coordinator, budget, deadline);
     crate::shutdown_watchdog::conclude(DRAIN_TIMEOUT_EXIT);
 }
@@ -186,6 +200,7 @@ pub fn drain_profile_writers_by(
     budget: DrainBudget,
     deadline: std::time::Instant,
 ) -> bool {
+    let after_updates = stop_after_updates(coordinator, deadline);
     ardia_telemetry::begin_ending();
     crate::updater::stop_retries();
     coordinator.hold_for_quit();
@@ -198,10 +213,42 @@ pub fn drain_profile_writers_by(
             let _counting = carried.enter();
             persist_and_stop_by(&writer, budget, deadline, &done);
         });
-    spawned.is_ok()
+    let drained = spawned.is_ok()
         && finished
             .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-            .unwrap_or(false)
+            .unwrap_or(false);
+    if let Some(stopped) = after_updates {
+        let _ = stopped.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()));
+    }
+    drained
+}
+
+fn stop_after_updates(
+    coordinator: &Arc<AppCoordinator>,
+    deadline: std::time::Instant,
+) -> Option<std::sync::mpsc::Receiver<()>> {
+    use crate::plugins::after_update::{QUIT_BUDGET, QUIT_GRACE, record_quit_stops, runs};
+    runs().begin_quit();
+    if runs().running() == 0 {
+        return None;
+    }
+    let data_dir = coordinator.plugin_service()?.folders().data_dir.clone();
+    let consent = crate::counted::token()
+        .map(|c| c.epoch().to_owned())
+        .unwrap_or_default();
+    let budget = QUIT_BUDGET.min(deadline.saturating_duration_since(std::time::Instant::now()));
+    let (stopped, done) = std::sync::mpsc::sync_channel(1);
+    let carried = crate::counted::carried();
+    std::thread::Builder::new()
+        .name("ardia-drain-after-update".into())
+        .spawn(move || {
+            let _counting = carried.enter();
+            let stops = runs().stop_for_quit(QUIT_GRACE, budget);
+            record_quit_stops(&data_dir, stops, &consent);
+            let _ = stopped.send(());
+        })
+        .ok()
+        .map(|_| done)
 }
 
 type SessionEnding = Option<(ardia_telemetry::SessionEnd, bool)>;
@@ -503,6 +550,7 @@ fn run_standalone(
             scratch: config.scratch,
             favicon_dir: Some(config.data_dir.join("Favicons")),
             delays_new_tab_pages: true,
+            reads_config_at_launch: true,
             ..CoordinatorConfig::default()
         },
     );
@@ -525,6 +573,7 @@ fn run_standalone(
     {
         let coordinator = coordinator.clone();
         app.on_open_urls(move |urls| {
+            crate::link_activation::link_arrived(&urls);
             crate::link_sources::remember(&urls, &crate::link_sources::current_sender());
             coordinator.queue_urls(urls)
         });
@@ -598,7 +647,6 @@ mod chromium {
         wakes: Option<UnboundedReceiver<()>>,
         app: Option<gpui::ApplicationHandle>,
         booted: Arc<AtomicBool>,
-        updates: (bool, bool),
         once_owned: Option<Owned>,
         kept: Vec<Box<dyn std::any::Any>>,
     }
@@ -632,7 +680,6 @@ mod chromium {
             let app = gpui_platform::attached_macos_application()
                 .run_embedded(move |cx| shell::install(cx, coordinator, wakes, ShellMode::Hosted));
             self.app = Some(app);
-            crate::updater::with(self.updates.0, self.updates.1, |_| ());
         }
     }
 
@@ -702,6 +749,7 @@ mod chromium {
                 scratch: config.scratch,
                 favicon_dir: Some(config.data_dir.join("Favicons")),
                 delays_new_tab_pages: true,
+                reads_config_at_launch: true,
                 ..CoordinatorConfig::default()
             },
         );
@@ -736,7 +784,6 @@ mod chromium {
                 wakes: Some(wakes),
                 app: None,
                 booted: booted.clone(),
-                updates: (config.scratch, config.background),
                 once_owned: Some(once_owned),
                 kept: Vec::new(),
             })
@@ -789,6 +836,7 @@ mod chromium {
                 }
                 match own_profile(&config, &engine_for_profile) {
                     Ok((coordinator, booted)) => {
+                        crate::native_messaging::sync_at_launch(user_data_dir);
                         let drained = coordinator.clone();
                         engine_for_profile.on_shutdown_will_begin(|session_ending| {
                             super::arm_shutdown_watchdog(super::drain_budget(session_ending));
@@ -920,6 +968,8 @@ mod launch_session_counts {
             scratch: true,
             engine: crate::cli::EngineChoice::Mock,
             background: true,
+            allow_audio: false,
+            allow_occlusion: false,
             remote_debugging_port: None,
             open_urls: Vec::new(),
             switches: Vec::new(),

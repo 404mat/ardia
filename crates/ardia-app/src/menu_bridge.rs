@@ -213,12 +213,13 @@ impl AppCoordinator {
     pub fn diagnostics(&self) -> String {
         let state = self.store().snapshot();
         format!(
-            "Ardia {}\nengine: {:?}\nwindows: {}\ntabs: {}\nprofiles: {}",
+            "Ardia {}\nengine: {:?}\nwindows: {}\ntabs: {}\nprofiles: {}\n{}",
             crate::cli::APP_VERSION,
             self.backend(),
             state.windows.len(),
             state.tabs.len(),
-            state.profiles.len()
+            state.profiles.len(),
+            self.bridge.lock().media.webkit_faults.line()
         )
     }
 
@@ -295,7 +296,7 @@ impl AppCoordinator {
                 self.copy_text(crate::app_commands::NO_FREEZE_RECORDS.to_owned());
                 ran
             }
-            "videoTour" => Err("there's no video tour for this build".into()),
+            "videoTour" => self.open_video_tour(run_window),
             "undo" => {
                 self.undo_or_reopen_closed_tab();
                 ran
@@ -361,6 +362,17 @@ impl AppCoordinator {
                         .is_some_and(|w| w.chrome.command_bar.open)
                 {
                     self.dismiss_command_bar_to_close(window);
+                    return ran;
+                }
+                if untargeted && state.shown_peek(window.as_str()).is_some() {
+                    ardia_telemetry::counts::count("close_tab_closed_peek");
+                    return act(Action::ClosePeek { window });
+                }
+                if state
+                    .window(window.as_str())
+                    .is_some_and(|w| w.kind == WindowKind::LittleArdia)
+                {
+                    self.request_window_close(window);
                     return ran;
                 }
                 let tab = need_tab()?;
@@ -987,6 +999,7 @@ pub mod native {
                 .collect(),
             extensions: Vec::new(),
             show_onboarding: true,
+            video_tour: crate::app_commands::video_tour_url().is_some(),
         }
     }
 

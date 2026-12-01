@@ -3,7 +3,7 @@ use std::time::Duration;
 use ardia_state::{Action, TabId};
 use gpui::{Modifiers, MouseButton, Point, TestAppContext, VisualTestContext, point, px};
 
-use super::support::Browser;
+use super::support::{Browser, creep, release};
 
 fn selector(prefix: &str, id: &str) -> &'static str {
     Box::leak(format!("{prefix}:{id}").into_boxed_str())
@@ -129,11 +129,6 @@ fn hold_and_drop(browser: &Browser, cx: &mut TestAppContext, from: &TabId, onto:
     lift(&mut visual, start.center(), down(by));
     rest(&mut visual, target.center());
     release(&mut visual, target.center() + point(px(1.), px(0.)));
-}
-
-fn release(visual: &mut VisualTestContext, at: Point<gpui::Pixels>) {
-    visual.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
-    visual.run_until_parked();
 }
 
 fn down(by: f32) -> Point<gpui::Pixels> {
@@ -905,17 +900,6 @@ fn an_armed_hold_survives_the_small_slip_of_a_trackpad_release(cx: &mut TestAppC
     );
 }
 
-fn creep(visual: &mut VisualTestContext, from: Point<gpui::Pixels>, to: Point<gpui::Pixels>) {
-    let steps = (f32::from((to.y - from.y).abs()) / 2.0).ceil().max(1.0) as usize;
-    for i in 1..=steps {
-        let t = i as f32 / steps as f32;
-        let at = point(from.x, from.y + (to.y - from.y) * t);
-        visual.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
-        visual.run_until_parked();
-        std::thread::sleep(Duration::from_millis(8));
-    }
-}
-
 #[gpui::test]
 fn the_owners_first_attempt_creeps_onto_the_row_past_its_own_slot(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
@@ -990,6 +974,11 @@ fn a_row_dropped_just_under_the_last_pinned_group_lands_inside_it(cx: &mut TestA
     glide(&mut visual, under);
     let spot = crate::sidebar::drag::with_drag(browser.window.as_str(), |s| s.spot.clone());
     release(&mut visual, under);
+    assert_eq!(
+        spot,
+        Some(crate::sidebar::drag::DropSpot::AfterRow(t[1].clone())),
+        "the group's tail is aimed"
+    );
     let state = browser.state();
     assert_eq!(
         state.group_of(t[4].as_str()).map(|g| g.id.clone()),
@@ -1070,5 +1059,216 @@ fn a_held_rows_new_group_draws_its_last_frame_unclipped_with_no_more_input(
     assert!(
         drawn.is_some_and(|edge| edge >= held.bottom() - px(2.)),
         "with no more input, the last frame still cuts the held row {held:?} off at {drawn:?}"
+    );
+}
+
+fn spot_now(browser: &Browser) -> Option<crate::sidebar::drag::DropSpot> {
+    crate::sidebar::drag::with_drag(browser.window.as_str(), |s| s.spot.clone())
+}
+
+fn splits_now(browser: &Browser) -> bool {
+    matches!(
+        spot_now(browser),
+        Some(crate::sidebar::drag::DropSpot::Split(..))
+    )
+}
+
+fn groups_now(browser: &Browser) -> bool {
+    matches!(
+        spot_now(browser),
+        Some(crate::sidebar::drag::DropSpot::Group(_))
+    )
+}
+
+fn wander(visual: &mut VisualTestContext, on: Point<gpui::Pixels>, for_ms: u64) {
+    let started = std::time::Instant::now();
+    let mut step = 0;
+    while started.elapsed() < Duration::from_millis(for_ms) {
+        step += 1;
+        let dx = if step % 2 == 0 { -8. } else { 8. };
+        visual.simulate_mouse_move(
+            on + point(px(dx), px(0.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        visual.run_until_parked();
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn wait_still(visual: &mut VisualTestContext, on: Point<gpui::Pixels>, for_ms: u64, nudge: f32) {
+    std::thread::sleep(Duration::from_millis(for_ms));
+    visual.simulate_mouse_move(
+        on + point(px(nudge), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn a_hold_that_keeps_moving_on_the_row_still_reaches_split(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let t = tabs(&browser, cx, 3);
+    let from = row(&browser, cx, &t[2]);
+    let onto = row(&browser, cx, &t[0]);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    lift(&mut visual, from.center(), down(-12.));
+    glide(&mut visual, onto.center());
+    wander(
+        &mut visual,
+        onto.center(),
+        crate::sidebar::drag::SPLIT_HOLD_MS + 60,
+    );
+    assert!(
+        groups_now(&browser),
+        "moving over the row shows the group first: {:?}",
+        spot_now(&browser)
+    );
+    wander(
+        &mut visual,
+        onto.center(),
+        crate::sidebar::drag::SPLIT_STAGE_MS,
+    );
+    assert!(
+        splits_now(&browser),
+        "the split timer runs from the moment the hover began, movement or not: {:?}",
+        spot_now(&browser)
+    );
+    release(&mut visual, onto.center());
+    assert_eq!(
+        panes_of(&browser, &t[0]).map(|p| p.len()),
+        Some(2),
+        "the drop commits the split it showed"
+    );
+}
+
+#[gpui::test]
+fn a_hold_kept_still_on_the_row_reaches_split(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let t = tabs(&browser, cx, 3);
+    let from = row(&browser, cx, &t[2]);
+    let onto = row(&browser, cx, &t[0]);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    lift(&mut visual, from.center(), down(-12.));
+    glide(&mut visual, onto.center());
+    wait_still(
+        &mut visual,
+        onto.center(),
+        crate::sidebar::drag::SPLIT_HOLD_MS + 40,
+        1.0,
+    );
+    assert!(groups_now(&browser), "{:?}", spot_now(&browser));
+    wait_still(
+        &mut visual,
+        onto.center(),
+        crate::sidebar::drag::SPLIT_STAGE_MS - crate::sidebar::drag::SPLIT_HOLD_MS + 40,
+        2.0,
+    );
+    assert!(splits_now(&browser), "{:?}", spot_now(&browser));
+}
+
+#[gpui::test]
+fn a_split_hold_kept_still_stays_split(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let t = tabs(&browser, cx, 3);
+    let from = row(&browser, cx, &t[2]);
+    let onto = row(&browser, cx, &t[0]);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    lift(&mut visual, from.center(), down(-12.));
+    glide(&mut visual, onto.center());
+    wander(
+        &mut visual,
+        onto.center(),
+        crate::sidebar::drag::SPLIT_STAGE_MS + 60,
+    );
+    assert!(splits_now(&browser), "{:?}", spot_now(&browser));
+    for step in 0..6 {
+        wait_still(&mut visual, onto.center(), 250, 1.0 + (step % 2) as f32);
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(16));
+            browser.redraw(cx);
+        }
+        assert!(
+            splits_now(&browser),
+            "holding still after the split never turns it back into a group: {:?}",
+            spot_now(&browser)
+        );
+    }
+}
+
+#[gpui::test]
+fn leaving_the_row_and_coming_back_starts_the_hold_again(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let t = tabs(&browser, cx, 4);
+    let from = row(&browser, cx, &t[3]);
+    let onto = row(&browser, cx, &t[0]);
+    let away = row(&browser, cx, &t[2]);
+    let away = point(away.center().x, away.origin.y + px(2.));
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    lift(&mut visual, from.center(), down(-12.));
+    glide(&mut visual, onto.center());
+    wander(
+        &mut visual,
+        onto.center(),
+        crate::sidebar::drag::SPLIT_STAGE_MS + 60,
+    );
+    assert!(splits_now(&browser), "{:?}", spot_now(&browser));
+    glide(&mut visual, away);
+    assert!(
+        !splits_now(&browser) && !groups_now(&browser),
+        "leaving the row ends its hold: {:?}",
+        spot_now(&browser)
+    );
+    glide(&mut visual, onto.center());
+    assert!(
+        !splits_now(&browser) && !groups_now(&browser),
+        "coming back starts over: {:?}",
+        spot_now(&browser)
+    );
+    wait_still(
+        &mut visual,
+        onto.center(),
+        crate::sidebar::drag::SPLIT_HOLD_MS + 40,
+        1.0,
+    );
+    assert!(
+        groups_now(&browser),
+        "the group shows first again: {:?}",
+        spot_now(&browser)
+    );
+}
+
+fn idle(visual: &mut VisualTestContext, for_ms: u64) {
+    std::thread::sleep(Duration::from_millis(for_ms));
+    visual
+        .executor()
+        .advance_clock(Duration::from_millis(for_ms));
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn a_hold_left_alone_reaches_group_then_split_on_its_own_timers(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let t = tabs(&browser, cx, 3);
+    let from = row(&browser, cx, &t[2]);
+    let onto = row(&browser, cx, &t[0]);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    lift(&mut visual, from.center(), down(-12.));
+    glide(&mut visual, onto.center());
+    idle(&mut visual, crate::sidebar::drag::SPLIT_HOLD_MS + 40);
+    assert!(
+        groups_now(&browser),
+        "with no pointer event the hold's own timer shows the group: {:?}",
+        spot_now(&browser)
+    );
+    idle(
+        &mut visual,
+        crate::sidebar::drag::SPLIT_STAGE_MS - crate::sidebar::drag::SPLIT_HOLD_MS + 40,
+    );
+    assert!(
+        splits_now(&browser),
+        "and then the split: {:?}",
+        spot_now(&browser)
     );
 }

@@ -220,9 +220,8 @@ struct SplitRest {
     at: Point<Pixels>,
     since: Instant,
     armed: bool,
-    still_at: Point<Pixels>,
-    still_since: Instant,
     split: bool,
+    due: Option<Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -275,10 +274,12 @@ pub struct DragState {
     pub tiles_floor: f32,
     pub list_top: Option<f32>,
     pub pinned_tail: Option<f32>,
+    pub group_from_pins: bool,
     pub pin_zone: bool,
     pub tile_target: Option<f32>,
     pub pin_gap: Option<drag_motion::Slide>,
     pub sidebar_px: Option<(f32, f32)>,
+    pub sidebar_shown_px: Option<(f32, f32)>,
     pub lanes: Option<LaneTables>,
     pub scroll: Option<gpui::ScrollHandle>,
     pub scroll_base: f32,
@@ -593,7 +594,13 @@ pub fn note_into(window: &str, group: Option<ardia_state::GroupId>) -> bool {
 }
 
 pub fn end(window: &str) {
-    with_drag(window, |s| *s = DragState::default());
+    with_drag(window, |s| {
+        *s = DragState {
+            sidebar_px: s.sidebar_px,
+            sidebar_shown_px: s.sidebar_shown_px,
+            ..DragState::default()
+        }
+    });
     crate::primitives::haptics::forget_aim(&format!("sidebar:{window}"));
 }
 
@@ -680,6 +687,8 @@ pub fn begin(
     crate::press_telemetry::note_drag_began();
     with_drag(window, |s| {
         *s = DragState {
+            sidebar_px: s.sidebar_px,
+            sidebar_shown_px: s.sidebar_shown_px,
             dragging: Some(tab.clone()),
             kind: Some(kind),
             order: drops.order.clone(),
@@ -920,6 +929,8 @@ fn lift(window: &str, s: &mut DragState) {
     };
     s.list_top = edge(crate::sidebar::list_motion::SectionEdge::ListTop);
     s.pinned_tail = edge(crate::sidebar::list_motion::SectionEdge::PinnedTail);
+    s.group_from_pins = s.kind == Some(DragKind::Group)
+        && block_top.is_some_and(|top| s.list_top.is_some_and(|list_top| top < list_top));
     if let Some(list_top) = s.list_top {
         for f in frames.iter_mut().chain(source.as_mut()) {
             f.pinned_section = f.top < list_top;
@@ -1136,7 +1147,10 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                 .flatten()
                 .filter(|(target, _)| !moving.contains(target))
                 .or_else(|| {
-                    let rest = s.rest.as_ref().filter(|r| r.armed && splits)?;
+                    let rest = s
+                        .rest
+                        .as_ref()
+                        .filter(|r| (r.armed || two_stage) && splits)?;
                     let f = frames.iter().find(|f| f.tab == rest.target)?;
                     let top =
                         drag_motion::shown_top(f, &frames, source.as_ref(), s.gap.as_ref(), m);
@@ -1159,6 +1173,28 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                 s.spot = Some(spot);
             }
             match offered {
+                Some((target, half)) if two_stage => {
+                    let now = crate::sidebar::motion_clock::now();
+                    if !s.rest.as_ref().is_some_and(|rest| rest.target == target) {
+                        s.rest = Some(SplitRest {
+                            target: target.clone(),
+                            at: pointer,
+                            since: now,
+                            armed: false,
+                            split: false,
+                            due: None,
+                        });
+                    }
+                    if let Some(rest) = s.rest.as_mut() {
+                        let (armed_now, next) = two_stage_hold(rest, now);
+                        hold = next;
+                        if armed_now {
+                            armed = Some((target, half));
+                        } else {
+                            waiting = Some(target);
+                        }
+                    }
+                }
                 Some((target, half)) => {
                     let (ready, started) = match &s.rest {
                         Some(rest) if rest.target == target => {
@@ -1167,7 +1203,7 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                                 <= f32::from(crate::scale::px(SPLIT_REST_SLOP));
                             let ready = rest.armed
                                 || (still
-                                    && rest.since.elapsed()
+                                    && crate::sidebar::motion_clock::since(rest.since)
                                         >= Duration::from_millis(SPLIT_HOLD_MS));
                             if ready || still {
                                 (ready, false)
@@ -1184,32 +1220,14 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                             at: pointer,
                             since: now,
                             armed: false,
-                            still_at: pointer,
-                            still_since: now,
                             split: false,
+                            due: None,
                         });
                         hold = Some(Duration::from_millis(SPLIT_HOLD_MS + 5));
                     }
                     if ready {
                         if let Some(rest) = s.rest.as_mut() {
-                            let first = !rest.armed;
                             rest.armed = true;
-                            if two_stage && !rest.split {
-                                let d = pointer - rest.still_at;
-                                let still = f32::from(d.x).hypot(f32::from(d.y))
-                                    <= f32::from(crate::scale::px(SPLIT_REST_SLOP));
-                                if !still {
-                                    rest.still_at = pointer;
-                                    rest.still_since = crate::sidebar::motion_clock::now();
-                                }
-                                let held = rest.still_since.elapsed();
-                                let stage = Duration::from_millis(SPLIT_STAGE_MS);
-                                if held >= stage {
-                                    rest.split = true;
-                                } else if first || !still {
-                                    hold = Some(stage - held + Duration::from_millis(5));
-                                }
-                            }
                         }
                         armed = Some((target, half));
                     } else {
@@ -1239,7 +1257,16 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                         } else {
                             over_pins(y, list_top, pins_a_row(&frames, s.spot.as_ref()))
                         };
-                        aim_section(&frames, source.as_ref(), s.gap.as_ref(), y, m, pinned)
+                        aim_section(
+                            &frames,
+                            source.as_ref(),
+                            s.gap.as_ref(),
+                            y,
+                            m,
+                            pinned,
+                            (pinned && !s.group_from_pins)
+                                .then_some(list_top - PIN_ZONE_HYSTERESIS),
+                        )
                     }
                     None => aim_rows(&frames, source.as_ref(), s.gap.as_ref(), y, m),
                 };
@@ -1283,6 +1310,27 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
         drag_motion::retarget_later(window, after, win, cx);
     }
     changed
+}
+
+fn two_stage_hold(rest: &mut SplitRest, now: Instant) -> (bool, Option<Duration>) {
+    let arm = Duration::from_millis(SPLIT_HOLD_MS);
+    let split = Duration::from_millis(SPLIT_STAGE_MS);
+    let over = now.saturating_duration_since(rest.since);
+    if over >= arm && !rest.armed {
+        rest.armed = true;
+        ardia_telemetry::counts::count("tab_hold_group_previews");
+    }
+    if over >= split && !rest.split {
+        rest.split = true;
+        ardia_telemetry::counts::count("tab_hold_split_previews");
+    }
+    let threshold = if over < arm { arm } else { split };
+    let pending = rest.due.is_some_and(|due| now < due);
+    let next = (over < split && !pending).then(|| threshold - over + Duration::from_millis(5));
+    if let Some(after) = next {
+        rest.due = Some(now + after);
+    }
+    (rest.armed, next)
 }
 
 pub fn point_moved(window: &str, pointer: Point<Pixels>, win: &mut Window, cx: &mut App) {
@@ -1475,7 +1523,7 @@ impl RowTarget {
             window: c.window.id.as_str().to_owned(),
             emit: c.emit.clone(),
             tab: tab.id.clone(),
-            sidebar: c.layout.sidebar.map(|r| (r.x, r.w)),
+            sidebar: c.layout.sidebar.or(c.layout.peek).map(|r| (r.x, r.w)),
             splits: tab.pin.is_none() && c.state.split_of(tab.id.as_str()).is_none(),
         }
     }
@@ -1485,7 +1533,7 @@ impl RowTarget {
             window: c.window.id.as_str().to_owned(),
             emit: c.emit.clone(),
             tab: key.clone(),
-            sidebar: c.layout.sidebar.map(|r| (r.x, r.w)),
+            sidebar: c.layout.sidebar.or(c.layout.peek).map(|r| (r.x, r.w)),
             splits: false,
         }
     }
@@ -1496,6 +1544,23 @@ impl RowTarget {
         note_sidebar(&self.window, self.sidebar);
         point_moved(&self.window, pointer, win, cx);
     }
+}
+
+pub fn over_sidebar(window: &str, x: f32) -> bool {
+    let scale = crate::scale::current();
+    with_drag(window, |s| {
+        s.dragging.is_some()
+            && s.sidebar_shown_px.is_some_and(|(left, width)| {
+                let x = x * scale;
+                x >= left && x <= left + width
+            })
+    })
+}
+
+pub fn note_sidebar_shown(window: &str, sidebar: Option<(f32, f32)>) {
+    let scale = crate::scale::current();
+    let shown = sidebar.map(|(x, w)| (x * scale, w * scale));
+    with_drag(window, |s| s.sidebar_shown_px = shown);
 }
 
 pub fn note_sidebar(window: &str, sidebar: Option<(f32, f32)>) {
@@ -1583,21 +1648,40 @@ pub fn note_cross_move(
 }
 
 pub fn land_cross(window: &ardia_state::WindowId, emit: &Emit, win: &mut Window, cx: &mut App) {
-    if let Some(landing) = crate::sidebar::strip_drag::finish(window) {
-        end(window.as_str());
-        emit.send(
-            Msg::Stores(vec![
-                Action::MoveTab {
-                    tab: landing.tab.clone(),
-                    window: landing.window,
-                    index: landing.index.unwrap_or(usize::MAX),
-                },
-                Action::ActivateTab { tab: landing.tab },
-            ]),
-            win,
-            cx,
-        );
-        cx.refresh_windows();
+    let moving = with_drag(window.as_str(), |s| s.moving.clone());
+    let msg = match crate::sidebar::strip_drag::release(window) {
+        Some(crate::sidebar::strip_drag::Release::Across(landing)) => {
+            let tabs = carried(&moving, &landing.tab);
+            let last = tabs.last().cloned().unwrap_or_else(|| landing.tab.clone());
+            let index = landing.index.unwrap_or(usize::MAX);
+            let mut actions: Vec<Action> = tabs
+                .into_iter()
+                .enumerate()
+                .map(|(i, tab)| Action::MoveTab {
+                    tab,
+                    window: landing.window.clone(),
+                    index: index.saturating_add(i),
+                })
+                .collect();
+            actions.push(Action::ActivateTab { tab: last });
+            Msg::Stores(actions)
+        }
+        Some(crate::sidebar::strip_drag::Release::Outside { tab, at }) => Msg::TearOff {
+            tabs: carried(&moving, &tab),
+            at,
+        },
+        None => return,
+    };
+    end(window.as_str());
+    emit.send(msg, win, cx);
+    cx.refresh_windows();
+}
+
+fn carried(moving: &[TabId], tab: &TabId) -> Vec<TabId> {
+    if moving.len() > 1 && moving.contains(tab) {
+        moving.to_vec()
+    } else {
+        vec![tab.clone()]
     }
 }
 
@@ -1818,6 +1902,37 @@ type DropTables = (
 
 thread_local! {
     static DROP_TABLES: RefCell<Option<(TablesKey, DropTables)>> = const { RefCell::new(None) };
+    static OTHER_PAGE_TABLES: RefCell<Vec<(TablesKey, DropTables)>> = const { RefCell::new(Vec::new()) };
+}
+
+const OTHER_PAGES_KEPT: usize = 4;
+
+thread_local! {
+    static TABLE_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub fn drop_table_builds() -> u64 {
+    TABLE_BUILDS.with(std::cell::Cell::get)
+}
+
+fn other_page_tables(key: &TablesKey, build: impl FnOnce() -> DropTables) -> DropTables {
+    if let Some(found) = OTHER_PAGE_TABLES.with(|cell| {
+        cell.borrow()
+            .iter()
+            .find(|(cached, _)| cached == key)
+            .map(|(_, tables)| tables.clone())
+    }) {
+        return found;
+    }
+    let tables = build();
+    OTHER_PAGE_TABLES.with(|cell| {
+        let mut cached = cell.borrow_mut();
+        cached.retain(|(old, _)| old.4 != key.4 || old.5 != key.5);
+        cached.push((key.clone(), tables.clone()));
+        let over = cached.len().saturating_sub(OTHER_PAGES_KEPT);
+        cached.drain(..over);
+    });
+    tables
 }
 
 impl DropContext {
@@ -1845,7 +1960,7 @@ impl DropContext {
         });
         let (pins, groups, tiles, order, splits, folded) = match cached {
             Some(tables) => tables,
-            None if !current => Self::tables(c),
+            None if !current => other_page_tables(&key, || Self::tables(c)),
             None => {
                 let tables = Self::tables(c);
                 let previous = DROP_TABLES.with(|cell| {
@@ -1953,6 +2068,7 @@ impl DropContext {
     }
 
     fn tables(c: &Chrome) -> DropTables {
+        TABLE_BUILDS.with(|builds| builds.set(builds.get() + 1));
         Self::tables_for(c.state, c.sections)
     }
 
@@ -2098,13 +2214,6 @@ impl DropContext {
             state.spot.is_some(),
             state.lifted,
         );
-        if state.lifted
-            && state.group.is_none()
-            && state.folder.is_none()
-            && pins_a_row(&state.frames, state.spot.as_ref())
-        {
-            crate::press_telemetry::note_pinned_row_drop();
-        }
         if !state.lifted {
             win.refresh();
             return;
@@ -2114,6 +2223,9 @@ impl DropContext {
             .iter()
             .all(|msg| matches!(msg, Msg::Store(Action::PushToast { .. })));
         if !unchanged {
+            if let Some(under) = pinned_row_drop(&state, &messages) {
+                crate::press_telemetry::note_pinned_row_drop(under);
+            }
             note_drop_counts(&state, &messages);
             if let Some(pinned) = split_lane_joined(&messages, &self.pins) {
                 crate::press_telemetry::note_split_joined_lane(pinned);
@@ -2492,6 +2604,37 @@ pub fn split_lane_joined(messages: &[Msg], pins: &HashMap<TabId, Option<TabPin>>
     })
 }
 
+fn pinned_row_drop(state: &DragState, messages: &[Msg]) -> Option<bool> {
+    let other_profile = messages
+        .iter()
+        .any(|m| matches!(m, Msg::Store(Action::DropTabsInProfile { .. })));
+    (!other_profile
+        && state.group.is_none()
+        && state.folder.is_none()
+        && pins_a_row(&state.frames, state.spot.as_ref()))
+    .then(|| up_under_a_pinned_group(state))
+}
+
+pub(crate) fn up_under_a_pinned_group(state: &DragState) -> bool {
+    let from_tab_list = state.kind == Some(DragKind::Row)
+        && state.pane.is_none()
+        && state
+            .page
+            .as_ref()
+            .is_none_or(|p| Some(p) == state.home.as_ref())
+        && state
+            .source
+            .as_ref()
+            .is_some_and(|f| !f.pinned_section && !f.lane.pinned);
+    from_tab_list
+        && state.spot == Some(DropSpot::PinnedEnd)
+        && state
+            .frames
+            .iter()
+            .rfind(|f| f.pinned_section)
+            .is_some_and(|f| f.lane.group.is_some() || folded_group_id(&f.tab).is_some())
+}
+
 fn note_drop_counts(state: &DragState, messages: &[Msg]) {
     let field = match (&state.spot, state.pane.is_some()) {
         (Some(DropSpot::Pane(..)), true) => Some("split_pane_reorders"),
@@ -2760,6 +2903,7 @@ pub struct GridTarget {
     pub emit: Emit,
     pub sidebar: Option<(f32, f32)>,
     pub cells: usize,
+    pub home: Option<usize>,
     pub inner: f32,
     pub balanced: bool,
     pub heads: Rc<Vec<(TabId, bool)>>,
@@ -2855,8 +2999,8 @@ impl GridTarget {
         let folders = self.folders && self.can_folder.contains(&dragged);
         let (gap, held) = with_drag(&self.window, |s| {
             let gap = match (&s.spot, s.over_tiles) {
-                (Some(DropSpot::Tile(g) | DropSpot::Folder(_, g)), true) => Some(*g),
-                _ => None,
+                (Some(DropSpot::Tile(g) | DropSpot::Folder(_, g)), true) => *g,
+                _ => self.home.unwrap_or(self.cells).min(self.cells),
             };
             (
                 gap,
@@ -2866,15 +3010,15 @@ impl GridTarget {
         let (index, part) = tile_part(
             bounds,
             slot,
-            gap,
+            Some(gap),
             columns,
             width,
             pointer,
             folders,
-            index_head(&self.heads, gap, slot).is_some_and(|h| held.as_ref() == Some(&h)),
+            index_head(&self.heads, Some(gap), slot).is_some_and(|h| held.as_ref() == Some(&h)),
         );
-        let spot = match (part, index, gap) {
-            (TilePart::Centre, Some(index), Some(gap)) => {
+        let spot = match (part, index) {
+            (TilePart::Centre, Some(index)) => {
                 let Some((head, is_folder)) = self.heads.get(index).cloned() else {
                     return;
                 };
@@ -2903,17 +3047,17 @@ impl GridTarget {
                     DropSpot::Tile(gap)
                 }
             }
-            (TilePart::Before, Some(index), _) => {
+            (TilePart::Before, Some(index)) => {
                 with_drag(&self.window, |s| s.hold = None);
                 DropSpot::Tile(index)
             }
-            (TilePart::After, Some(index), _) => {
+            (TilePart::After, Some(index)) => {
                 with_drag(&self.window, |s| s.hold = None);
                 DropSpot::Tile(index + 1)
             }
             _ => {
                 with_drag(&self.window, |s| s.hold = None);
-                DropSpot::Tile(gap.unwrap_or(slot))
+                DropSpot::Tile(gap)
             }
         };
         set_spot(&self.window, Some(spot), true, win);
@@ -4039,6 +4183,106 @@ pub fn order(c: &Chrome) -> Rc<Vec<TabId>> {
 
 #[cfg(test)]
 mod tests {
+    fn frame_at(tab: &str, top: f32, pinned: bool, group: Option<&str>) -> super::RowFrame {
+        super::RowFrame {
+            tab: super::TabId::from(tab),
+            top,
+            left: 9.0,
+            width: 172.0,
+            lane: super::Lane {
+                pinned: pinned && group.is_none(),
+                group: group.map(super::GroupId::new),
+            },
+            pinned_section: pinned,
+            splits: true,
+            panes: 1,
+        }
+    }
+
+    #[test]
+    fn a_drop_into_another_profile_is_not_a_pinned_row_drop_here() {
+        use super::*;
+        let state = DragState {
+            kind: Some(DragKind::Row),
+            spot: Some(DropSpot::PinnedEnd),
+            frames: Rc::new(vec![
+                frame_at("m", 40.0, true, Some("g")),
+                frame_at("l", 120.0, false, None),
+            ]),
+            source: Some(frame_at("s", 200.0, false, None)),
+            ..DragState::default()
+        };
+        let home = vec![Msg::DropTab {
+            tab: TabId::from("s"),
+            before: None,
+            group: None,
+            pin: None,
+        }];
+        assert_eq!(pinned_row_drop(&state, &home), Some(true));
+        let away = vec![Msg::Store(Action::DropTabsInProfile {
+            tabs: vec![TabId::from("s")],
+            profile: ardia_state::ProfileId::new("work"),
+            before: None,
+            lane: ardia_state::actions::ProfileLane::Row,
+        })];
+        assert_eq!(pinned_row_drop(&state, &away), None);
+    }
+
+    #[test]
+    fn only_a_tab_list_row_dropped_under_a_pinned_group_or_its_folded_row_counts_as_under_it() {
+        use super::*;
+        let folded = drag_motion::group_row_key(&GroupId::new("g"));
+        let state = |last: RowFrame, source: Option<RowFrame>| DragState {
+            kind: Some(DragKind::Row),
+            spot: Some(DropSpot::PinnedEnd),
+            frames: Rc::new(vec![
+                frame_at("p", 0.0, true, None),
+                last,
+                frame_at("l", 120.0, false, None),
+            ]),
+            source,
+            ..DragState::default()
+        };
+        let from_list = Some(frame_at("s", 200.0, false, None));
+        let member = frame_at("m", 40.0, true, Some("g"));
+        let head = frame_at(folded.as_str(), 40.0, true, None);
+        assert!(up_under_a_pinned_group(&state(
+            member.clone(),
+            from_list.clone()
+        )));
+        assert!(up_under_a_pinned_group(&state(head, from_list.clone())));
+        assert!(!up_under_a_pinned_group(&state(
+            frame_at("r", 40.0, true, None),
+            from_list.clone()
+        )));
+        assert!(!up_under_a_pinned_group(&state(
+            member.clone(),
+            Some(frame_at("s", 10.0, true, None))
+        )));
+        assert!(
+            !up_under_a_pinned_group(&state(member.clone(), None)),
+            "a tile or a tab from another profile has no row here"
+        );
+        let mut pane = state(member.clone(), from_list.clone());
+        pane.pane = Some(PaneDrag {
+            split: TabId::from("~split:x"),
+            panes: Rc::new(vec![TabId::from("s"), TabId::from("o")]),
+            from: 0,
+            lead: 0.0,
+            content: 172.0,
+        });
+        assert!(!up_under_a_pinned_group(&pane), "a split pane dragged out");
+        let mut away = state(member.clone(), from_list.clone());
+        away.home = Some(ardia_state::ProfileId::default_profile());
+        away.page = Some(ardia_state::ProfileId::new("work"));
+        assert!(
+            !up_under_a_pinned_group(&away),
+            "dropped in another profile"
+        );
+        let mut aimed_in = state(member, from_list);
+        aimed_in.spot = Some(DropSpot::AfterRow(TabId::from("m")));
+        assert!(!up_under_a_pinned_group(&aimed_in));
+    }
 
     #[test]
     fn a_drag_that_pages_to_another_profile_measures_that_page_again() {

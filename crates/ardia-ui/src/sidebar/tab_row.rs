@@ -380,7 +380,12 @@ fn icon_face(c: &Chrome, tab: &Tab, active: bool, favicon: &Favicon) -> AnyEleme
         .when(marks.icon_dimmed(), |this| {
             this.opacity(row_look::SLEEPING_ICON_OPACITY)
         })
-        .child(render_favicon(favicon, size, c.p))
+        .child(crate::media::tab_badges::with_badges(
+            c,
+            tab,
+            size,
+            render_favicon(favicon, size, c.p),
+        ))
         .children(
             row_look::marked_engine(c, tab, size)
                 .map(|engine| row_look::engine_mark(c, engine, size)),
@@ -774,8 +779,12 @@ fn keyed_row_wrapper(
         .on_drop({
             let emit = c.emit.clone();
             let window_id = c.window.id.clone();
-            let index = c.window.tab_ids.iter().position(|t| t == &tab.id);
+            let shown = c.state.windows.get(&c.window.id).cloned();
+            let row = tab.id.clone();
             move |paths: &gpui::ExternalPaths, window, cx| {
+                let index = shown
+                    .as_ref()
+                    .and_then(|w| w.tab_ids.iter().position(|t| t == &row));
                 if let Some(msg) = drag::file_drop(&window_id, index, paths) {
                     emit.send(msg, window, cx);
                 }
@@ -798,12 +807,12 @@ fn keyed_row_wrapper(
             let emit = c.emit.clone();
             let window_id = c.window.id.clone();
             let shown = c.state.windows.get(&c.window.id).cloned();
-            let fallback = c.window.tab_ids.iter().position(|t| t == &tab.id);
+            let row = tab.id.clone();
             move |items: &gpui::ExternalItems, window, cx| {
-                let index = shown
-                    .as_ref()
-                    .and_then(|w| drag::external_index(window_id.as_str(), &w.tab_ids))
-                    .or(fallback);
+                let index = shown.as_ref().and_then(|w| {
+                    drag::external_index(window_id.as_str(), &w.tab_ids)
+                        .or_else(|| w.tab_ids.iter().position(|t| t == &row))
+                });
                 if let Some(msg) = drag::items_drop(&window_id, index, items) {
                     emit.send(msg, window, cx);
                 }
@@ -1402,9 +1411,13 @@ fn split_pane(
         .when_some(shown, |this, color| this.bg(color))
         .when(fading, |this| this.child(frame_pump()))
         .active(move |style| style.bg(pressed))
-        .on_hover(move |hovered, window, cx| {
-            row_look::set_hovered(&hover_key, &item, *hovered, redraw, window, cx)
-        })
+        .on_hover(crate::sidebar::scroll_hold::held_hover(
+            c.window.id.as_str().to_owned(),
+            format!("split-half:{item}"),
+            move |hovered, window, cx| {
+                row_look::set_hovered(&hover_key, &item, *hovered, redraw, window, cx)
+            },
+        ))
         .on_mouse_down(MouseButton::Left, pick(c, tab, false))
         .on_mouse_up(MouseButton::Left, |_, _, _| {
             crate::press_telemetry::note_press_released()

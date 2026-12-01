@@ -6,19 +6,19 @@
 
 <p align="center">
   Arc’s sidebar and Dia’s polish on real Chromium.<br>
-  Free and open source. Ads and trackers stay out.
+  Free and open source. Full uBlock Origin built in. Zero built-in AI — bring your own agent with <code>ardia</code> CLI.
 </p>
 
 <h3 align="center">
-  <a href="https://github.com/ardia-browser/ardia/releases/download/v0.2.49/Ardia-0.2.49.dmg">Download Ardia 0.2.49 for Mac</a>
+  <a href="https://github.com/ardia-browser/ardia/releases/download/v0.2.49/Ardia-0.2.49.dmg">Download Ardia 0.2.49 for Mac</a> · <a href="https://ardia.dev/downloads/">Windows, Linux, iPhone &amp; Android</a>
 </h3>
 
 <p align="center">
   136 MB DMG · macOS 14 Sonoma or later · Apple Silicon · Notarized by Apple<br>
   Like your paint wet? <a href="https://ardia.dev/nightly">The nightly</a> has every fix the day it’s made, smudges and all.<br>
   Homebrew: <code>brew install ardia-browser/tap/ardia</code> · nightly: <code>brew install ardia-browser/tap/ardia@nightly</code><br>
-  On your phone: <a href="https://testflight.apple.com/join/yXHasDmr">iPhone (TestFlight)</a> · <a href="https://github.com/ardia-browser/ardia/releases/download/android-v1.0.2/Ardia-1.0.2.apk">Android (APK)</a><br>
-  <a href="https://ardia.dev">ardia.dev</a> · <a href="https://ardia.dev/release-notes">What’s new</a> · <a href="https://github.com/ardia-browser/ardia/releases">All releases</a> · <a href="https://discord.gg/TdhuXrbcA6">Discord</a>
+  Also on: <a href="https://ardia.dev/downloads/">Windows (x64 &amp; Arm64)</a> · <a href="https://ardia.dev/downloads/">Linux (x86-64)</a> · <a href="https://testflight.apple.com/join/yXHasDmr">iPhone (TestFlight)</a> · <a href="https://github.com/ardia-browser/ardia/releases/download/android-v1.0.2/Ardia-1.0.2.apk">Android (APK)</a><br>
+  <a href="https://ardia.dev">ardia.dev</a> · <a href="https://ardia.dev/arc/">Moving from Arc</a> · <a href="https://ardia.dev/cli/">CLI for Claude Code &amp; Codex</a> · <a href="https://ardia.dev/benchmarks/">Benchmarks</a> · <a href="https://ardia.dev/release-notes/">Changelog</a> · <a href="https://discord.gg/TdhuXrbcA6">Discord</a>
 </p>
 
 <p align="center">
@@ -99,19 +99,24 @@ Not WebKit. Not Electron. Every window is Chrome’s own, so sites, extensions a
 # Build it yourself
 
 A macOS browser that looks and feels like [Dia](https://diabrowser.com): Chrome's own framework from our
-patched Chromium with our layer on top (ArdiaCore), an Expo + React Native macOS shell, and Metal shaders
-reconstructed from Dia's own New Tab effects.
+patched Chromium with our layer on top (ArdiaCore), and a native macOS app written in Rust on
+[GPUI](https://www.gpui.rs), Zed's UI framework.
 
 ```
+crates/
+  ardia-app/          The Mac app: the ardia binary, windows, the control socket, plugins, sync, import, updates
+  ardia-ui/           Its views
+  ardia-state/        Its store and files
+  ardia-engine/       The bridge to ArdiaCore (Chromium 158's framework with our layer)
+engine/               ArdiaCore's own code and our Chromium patch series
 apps/
-  browser/            Expo + react-native-macos app (UI in src/, Xcode project in macos/)
-  linux/              Linux desktop entry, window controls and native host integration; shares the browser UI
+  browser/src/        The shared web UI Linux and Windows run until their GPUI port
+  desktop/            Builds that UI for Linux and Windows, with their native host integration
+  phone/              Ardia for iPhone and Android
 packages/
-  ardiacore/             The engine: Chromium 158's framework with our layer (Chrome tabs hosted in our views), JS API in src/
-  shell/              Native menu bar + shortcuts → JS, windows, SF Symbols, native primitives
-  shaders/            Metal: New Tab effects + grained OKLab window backdrop
-  import/             Import from other browsers (bookmarks, history, passwords, Arc spaces)
+  ardiacore/src/      The shared UI's engine API
   core/               Pure TS: omnibox input → URL, suggestions, Dia-style breadcrumbs (tested)
+  core-rs/            The Rust cores (sync, import, updates) the Mac app and the phone link
 ```
 
 
@@ -123,45 +128,30 @@ a Flatpak (`flatpak install --user ./Ardia-<version>-linux-x64.flatpak`), an App
 package (`makepkg -si`), all from the release page: [docs/linux-port.md › Installing on Linux](docs/linux-port.md#installing-on-linux). The same
 file has the source-build and packaging instructions. It builds against the dedicated Linux Chromium host.
 
-The macOS app requires Xcode 26+, CocoaPods, Node 24 (pinned in `.nvmrc`), pnpm 12.
+The macOS app requires Xcode 26+ (for the Metal toolchain) and the Rust toolchain pinned in `rust-toolchain.toml`
+(rustup installs it on the first build). The scripts and the Linux and Windows UI need Node 24 (pinned in `.nvmrc`)
+and pnpm 12.
 
-```bash
-pnpm install
-```
-
-The engine (Chrome's framework, built from our patched Chromium) comes prebuilt: with no local engine build, the app's
-build downloads the one matching your checkout's macOS engine key (`engine/engine-key.sh --platform macos`; about
-110 MB, once; Apple Silicon only) and checks it against `packages/ardiacore/prebuilt-engines.tsv`. Every release whose engine changed publishes one. If `main`'s engine
-is newer than the last release's, work from a release tag (`v0.2.30`, say), or run
-`packages/ardiacore/scripts/fetch-engine.sh --nearest` to build against the newest prebuilt anyway. Passkeys and saved
-cards need our team ID and won't work in a build signed by anyone else.
+The engine (Chrome's framework, built from our patched Chromium) comes prebuilt: the app's build downloads the one
+matching your checkout's macOS engine key (`engine/engine-key.sh --platform macos`; about 110 MB, once; Apple Silicon
+only) and checks it against `packages/ardiacore/prebuilt-engines.tsv`. Passkeys and saved cards need our team ID and
+won't work in a build signed by anyone else.
 
 To change the engine itself (anything under `engine/`), build it from source: Chrome's framework from our patched
 Chromium tree in `~/chromium-build` (Chromium 158.0.8127.88 with the patch series in `engine/patches`;
 `docs/engine-build.md` › "Rebuilding", then `engine/chromium/apply.sh`,
 `engine/ardiacore/apply.sh` and `autoninja -C out/Release_GN_arm64 chrome_framework`; the first build takes about 2
-hours). The app's build stages it from there when it exists.
+hours), and build the app with `--local-engine`.
+
+Build and launch the app on its own data:
 
 ```bash
-pnpm pods
+scripts/build-gpui-macos.sh --out build
+build/Ardia.app/Contents/MacOS/ardia --data-dir /tmp/ardia-dev
 ```
 
-In one terminal, start Metro:
-
-```bash
-pnpm dev
-```
-
-In another, build and launch the Debug app (on its own data, `~/Library/Application Support/Ardia Dev`, or
-`ARDIA_DATA_DIR`):
-
-```bash
-pnpm macos
-```
-
-Other tasks: `pnpm typecheck`, `pnpm test`, `pnpm shaders:check` (compiles the embedded Metal offline),
-`scripts/agent/build-app --config Release` (a Release `.app` with a Hermes bytecode bundle in
-`apps/browser/build-<name>`, under the shared build locks; `--help`).
+Other tasks: `scripts/gpui-checks.sh` (format, clippy, tests and bundle, as CI runs them), `scripts/check-fast.sh`
+(the quick subset), and `pnpm typecheck` and `pnpm test` for the shared UI and the scripts.
 Signed releases (DMG, Sparkle zip and appcast) are built by the Release workflow with `scripts/release.sh`, see
 `docs/releasing.md`.
 
@@ -203,28 +193,18 @@ reconstruction was `AreaLightView.swift` (above).
 The **window backdrop** comes from `ARC_WindowThemeUI.bundle`
 (`gradientFragment` + `renderFragment`). Gradient stops are stored and mixed in **OKLab**, then
 converted to linear sRGB and gamma-encoded in the shader. A tiled grain texture is then
-multiply-blended on top. `WindowBackdropView` does the same with procedural grain.
+multiply-blended on top. Ardia does the same with procedural grain.
 
 Only math and colour values are reused. No Dia images, fonts or binaries are copied into this repo.
 
 ## Architecture notes
 
-- **Why Expo SDK 54:** `react-native-macos` tops out at 0.81, which pairs with Expo SDK 54 (whose
-  `ExpoAppDelegate` / `ExpoReactNativeFactory` have macOS code paths).
-- **Legacy architecture.** react-native-macos 0.81's Fabric support is experimental, so the app runs on
-  the legacy architecture. One consequence: Expo's legacy view-manager adapter instantiates a module's
-  *first* view class for every view it declares, so each native view has its own module.
-- **Metro, not `expo start`.** Metro runs through the react-native-macos CLI. `metro.config.js`
-  redirects `react-native` → `react-native-macos` for `platform=macos`, because defining our own
-  `resolveRequest` replaces the redirect the CLI would install.
-- **No Reanimated.** It has no macOS build for 0.81; animations use RN's `Animated`.
-- **Monorepo paths.** pnpm is set to `nodeLinker: hoisted` because CocoaPods and Metro resolve
-  `react-native-macos` by path. The Podfile rewrites `REACT_NATIVE_PATH` to the hoisted location and
-  raises every pod's deployment target to 14.0, since Xcode 26+ rejects the 11.0 some Expo pods declare.
-- **Native subviews** are sized in `setFrameSize`, not `layout()`. RN macOS assigns frames directly and
-  never autoresizes subviews.
-- **Shaders** are Metal source embedded in Swift and compiled at runtime (once per class, cached). This
-  keeps the pods free of a metallib build phase.
+- **Chromium runs the process.** The app runs inside Chrome's run loop (`NSApp` is Chrome's
+  `BrowserCrApplication`), and each tab is a real Chrome tab whose `WebContents` view is hosted in a GPUI window.
+  `crates/ardia-engine` compiles the bridge against ArdiaCore's public header, so the app and the engine ship together.
+- **One shared web UI for Linux and Windows.** `apps/browser/src` was the React Native Mac app's UI; Linux and Windows
+  still build it with react-native-web (`apps/desktop`) until their own GPUI port. The Mac app's React Native version is
+  in git history.
 
 ## Status
 

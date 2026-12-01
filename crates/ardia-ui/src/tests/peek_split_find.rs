@@ -696,6 +696,64 @@ fn a_pinch_on_the_open_peek_card_is_consumed_and_the_page_keeps_its_zoom(cx: &mu
 }
 
 #[gpui::test]
+fn a_pinch_that_ends_off_the_shrunken_card_still_settles_the_peek(cx: &mut TestAppContext) {
+    use crate::content::peek_motion::PeekPhase;
+    use gpui::TouchPhase;
+
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://pinch-off.example".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    let card = browser.bounds(cx, "peek-card").expect("a card");
+    let corner = card.origin + gpui::point(crate::scale::px(3.), crate::scale::px(3.));
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    assert!(!pinch_at(
+        &mut visual,
+        card.center(),
+        TouchPhase::Started,
+        0.0
+    ));
+    assert!(!pinch_at(
+        &mut visual,
+        card.center(),
+        TouchPhase::Moved,
+        -0.2
+    ));
+    browser.redraw(cx);
+    let (rest, shown) = browser.view(cx, |view| {
+        let geometry = *view.peek_motion.motion().geometry().expect("a stage");
+        let frame = view.peek_motion.frame().expect("a frame");
+        (geometry.card, frame.shown_card(&geometry))
+    });
+    let corner_on_stage = [rest.x + 3.0, rest.y + 3.0];
+    assert!(
+        shown.w < rest.w && !shown.contains(corner_on_stage[0], corner_on_stage[1]),
+        "the pinched card no longer covers its old corner: {rest:?} -> {shown:?}"
+    );
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    assert!(
+        !pinch_at(&mut visual, corner, TouchPhase::Ended, 0.0),
+        "the end of a pinch the Peek holds is the Peek's wherever the pointer is"
+    );
+    assert_eq!(
+        browser.view(cx, |view| view.peek_motion.motion().phase()),
+        PeekPhase::Settling,
+        "a pinch let go between the thresholds springs back open"
+    );
+    browser.open_peek_fully(cx);
+    assert_eq!(
+        browser.view(cx, |view| view.peek_motion.motion().phase()),
+        PeekPhase::Open
+    );
+}
+
+#[gpui::test]
 fn a_pinch_in_little_ardia_is_consumed_and_a_spread_opens_it_in_the_main_window(
     cx: &mut TestAppContext,
 ) {
@@ -1083,4 +1141,70 @@ fn both_split_shortcuts_say_when_the_split_is_full(cx: &mut TestAppContext) {
             .iter()
             .all(|toast| toast.message.starts_with("Cannot Add New Pane"))
     );
+}
+
+#[gpui::test]
+fn close_tab_from_the_menu_closes_the_peek_and_keeps_the_tab_under_it(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let under = browser.new_tab(cx, "https://under-the-peek.example/");
+    browser.act(cx, Action::ActivateTab { tab: under.clone() });
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peeked.example/".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    let before = browser.tab_count();
+    browser.act(
+        cx,
+        Action::SetPopover {
+            window: browser.window.clone(),
+            popover: Some(ardia_state::windows::Popover::Custom(
+                "command:closeTab".into(),
+            )),
+        },
+    );
+    browser.settle_peek(cx);
+    let state = browser.state();
+    assert!(state.shown_peek(browser.window.as_str()).is_none());
+    assert!(
+        state.tab(under.as_str()).is_some(),
+        "Close Peek leaves the tab under the Peek open"
+    );
+    assert_eq!(
+        state
+            .active_tab(browser.window.as_str())
+            .map(|t| t.id.clone()),
+        Some(under)
+    );
+    assert_eq!(browser.tab_count(), before, "the sidebar keeps every tab");
+}
+
+#[gpui::test]
+fn cmd_w_with_a_peek_open_closes_only_the_peek(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let under = browser.new_tab(cx, "https://under-cmd-w.example/");
+    browser.act(cx, Action::ActivateTab { tab: under.clone() });
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peeked-cmd-w.example/".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    let before = browser.tab_count();
+    browser.keys(cx, "cmd-w");
+    browser.settle_peek(cx);
+    let state = browser.state();
+    assert!(state.shown_peek(browser.window.as_str()).is_none());
+    assert!(
+        state.tab(under.as_str()).is_some(),
+        "⌘W closes the Peek, not the tab under it"
+    );
+    assert_eq!(browser.tab_count(), before);
 }

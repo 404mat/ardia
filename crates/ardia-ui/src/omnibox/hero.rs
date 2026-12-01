@@ -67,6 +67,11 @@ pub fn panel_variant(
 ) -> Variant {
     if new_tab || *placement == CommandBarPlacementState::Centred {
         Variant::Floating
+    } else if state
+        .window(window)
+        .is_some_and(|w| w.kind == WindowKind::LittleArdia)
+    {
+        Variant::Dropdown
     } else if state.effective_layout(window) == EffectiveLayout::ArcSidebar {
         if state.minimalism_in(window) {
             Variant::Floating

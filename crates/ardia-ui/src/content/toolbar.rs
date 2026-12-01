@@ -226,6 +226,7 @@ pub struct FieldButtons {
     pub split: bool,
     pub site_controls: bool,
     pub reader: bool,
+    pub translate: bool,
     pub zoom: bool,
     pub popups: bool,
     pub lock: bool,
@@ -237,6 +238,8 @@ pub struct FieldInputs {
     pub in_split: bool,
     pub reader_active: bool,
     pub reader_available: bool,
+    pub translate_offered: bool,
+    pub translated: bool,
     pub zoomed: bool,
     pub zoom_open: bool,
     pub popups: usize,
@@ -251,6 +254,7 @@ pub fn field_buttons(inputs: &FieldInputs) -> FieldButtons {
         split: shown && !inputs.in_split,
         site_controls: shown,
         reader: inputs.reader_active || (inputs.reader_available && !quiet),
+        translate: inputs.translated || (inputs.translate_offered && !quiet),
         zoom: (inputs.zoomed && !quiet) || inputs.zoom_open,
         popups: inputs.popups > 0,
         lock: inputs.insecure,
@@ -261,6 +265,13 @@ struct Bar<'a> {
     c: &'a Chrome<'a>,
     ink: ToolbarInk,
     row: &'static toolbar::ToolbarRow,
+    pressed: Option<&'static str>,
+}
+
+fn note_press(pressed: Option<&'static str>) {
+    if let Some(field) = pressed {
+        ardia_telemetry::counts::count(field);
+    }
 }
 
 impl Bar<'_> {
@@ -290,6 +301,54 @@ impl Bar<'_> {
             .into_any_element()
     }
 
+    fn translate_field(
+        &self,
+        tab: &Tab,
+        view: &crate::site::model::TranslateView,
+        focus: Option<Msg>,
+    ) -> AnyElement {
+        let row = self.row;
+        let ink = &self.ink;
+        let toggle: Vec<Msg> = focus
+            .into_iter()
+            .chain([Msg::Site(crate::site::SiteMsg::Answer(
+                tab.id.clone(),
+                crate::site::SiteAnswer::ToggleTranslation,
+            ))])
+            .collect();
+        let menu_emit = self.c.emit.clone();
+        let menu_tab = tab.id.clone();
+        let button = IconButton::new("url-translate", Icon::Globe, self.c.p)
+            .symbol(Arc::clone(self.c.host), "translate")
+            .square(row.field_button, row.field_button_radius)
+            .glyph(FIELD_GLYPH)
+            .color(if view.translated {
+                self.c.p.accent
+            } else {
+                ink.icon
+            })
+            .fills(ink.hover, ink.pressed)
+            .tooltip(translate_tooltip(view), self.c.p)
+            .on_click(send_all(self.c.emit, toggle))
+            .on_context_menu(move |event, window, cx| {
+                menu_emit.send(
+                    Msg::Menu(Some((
+                        crate::msg::MenuTarget::Site(crate::site::menus::SiteMenu::Translate(
+                            menu_tab.clone(),
+                        )),
+                        event.position(),
+                    ))),
+                    window,
+                    cx,
+                );
+            });
+        div()
+            .flex_none()
+            .debug_selector(|| "url-translate".into())
+            .child(button)
+            .into_any_element()
+    }
+
     fn field(
         &self,
         id: &'static str,
@@ -309,6 +368,14 @@ impl Bar<'_> {
             .tooltip(tip, self.c.p)
             .on_click(send_all(self.c.emit, msgs))
             .into_any_element()
+    }
+}
+
+pub fn translate_tooltip(view: &crate::site::model::TranslateView) -> String {
+    if view.translated {
+        format!("Show Original ({})", view.source_name)
+    } else {
+        "Translate this page".to_owned()
     }
 }
 
@@ -555,12 +622,15 @@ fn address(
         SecurityState::Insecure | SecurityState::Dangerous
     );
     let reader = c.host.reader_status(&tab.id);
+    let translate = c.host.translate_view(&tab.id);
     let shown = field_buttons(&FieldInputs {
         mode: c.state.settings.address_bar_buttons,
         hovered,
         in_split,
         reader_active: reader.active,
         reader_available: reader.available || feed.reader_available.contains(&tab.id),
+        translate_offered: translate.available && translate.source.is_some(),
+        translated: translate.available && translate.translated,
         zoomed: (tab.zoom - 1.0).abs() > 0.001,
         zoom_open: popover_is(c, &Popover::Zoom),
         popups: tab.live.blocked_popups.len(),
@@ -787,6 +857,9 @@ fn address(
                 .when(shown.reader, |this| {
                     this.child(bar.reader_field(reader, focus_first(Msg::command("toggleReader"))))
                 })
+                .when(shown.translate, |this| {
+                    this.child(bar.translate_field(tab, &translate, focus.clone()))
+                })
                 .when(shown.zoom, |this| {
                     this.child(bar.field(
                         "url-zoom",
@@ -902,14 +975,21 @@ fn action_button(
             &c.window.id,
             &action.id,
         ))
-        .on_click(c.emit.click(if action.open {
-            Msg::CloseExtensionPopup
-        } else {
-            Msg::Extension {
-                tab: tab.clone(),
-                extension: action.id.clone(),
+        .on_click({
+            let send = c.emit.click(if action.open {
+                Msg::CloseExtensionPopup
+            } else {
+                Msg::Extension {
+                    tab: tab.clone(),
+                    extension: action.id.clone(),
+                }
+            });
+            let pressed = bar.pressed;
+            move |event, window, cx| {
+                note_press(pressed);
+                send(event, window, cx)
             }
-        }))
+        })
         .child(glyph)
         .when_some(action.badge.clone(), |this, badge| {
             this.child(
@@ -939,15 +1019,83 @@ fn trailing(
     items: TrailingItems,
     layout: Trailing,
 ) -> AnyElement {
+    let row = bar.row;
+    trailing_row(bar, tab, actions, items, "toolbar-trailing")
+        .absolute()
+        .right(px(layout.items_right))
+        .top(px(row.center - row.extension_button / 2.0))
+        .into_any_element()
+}
+
+pub const SIDEBAR_FIELD_ROW: toolbar::ToolbarRow = toolbar::ToolbarRow {
+    field_button: crate::sidebar::FIELD_CONTROL_BOX,
+    field_button_radius: crate::sidebar::FIELD_RADIUS - crate::sidebar::FIELD_CONTROL_INSET,
+    extension_button: crate::sidebar::FIELD_CONTROL_BOX,
+    ..toolbar::REGULAR
+};
+pub const SIDEBAR_FIELD_HOST_ROOM: f32 = 84.0;
+const SIDEBAR_FIELD_EXTENSION_SLACK: f32 = 10.0 + 3.0;
+
+pub fn extensions_fitting(room: f32, button: f32) -> usize {
+    ((room + toolbar::ITEM_GAP) / (button + toolbar::ITEM_GAP))
+        .floor()
+        .max(1.0) as usize
+}
+
+pub fn sidebar_field_extensions_shown(c: &Chrome, hovered: bool) -> bool {
+    c.state.settings.address_bar_buttons == AddressBarButtons::Always
+        || hovered
+        || c.host.extension_popup(&c.window.id).is_some()
+        || crate::content::toolbar_extensions::drag_of(&c.window.id).is_some()
+}
+
+pub fn sidebar_field_extensions(
+    c: &Chrome,
+    tab: &Tab,
+    width: f32,
+    pressed: Option<&'static str>,
+) -> Option<AnyElement> {
+    let feed = crate::content::toolbar_extensions::feed_from_host(
+        c.host.as_ref(),
+        &c.window.id,
+        Some(&tab.id),
+    );
+    let actions = feed.actions_of(&c.window.profile_id);
+    let row = &SIDEBAR_FIELD_ROW;
+    let limit = extensions_fitting(
+        width - SIDEBAR_FIELD_EXTENSION_SLACK - SIDEBAR_FIELD_HOST_ROOM,
+        row.extension_button,
+    );
+    let items = trailing_items(feed.casting.contains(&tab.id), actions.len(), limit);
+    if items.count() == 0 {
+        return None;
+    }
+    let bar = Bar {
+        c,
+        ink: ink_for(c, None),
+        row,
+        pressed,
+    };
+    Some(
+        trailing_row(&bar, tab, actions, items, "sidebar-field-extensions")
+            .flex_none()
+            .into_any_element(),
+    )
+}
+
+fn trailing_row(
+    bar: &Bar,
+    tab: &Tab,
+    actions: &[ToolbarAction],
+    items: TrailingItems,
+    id: &'static str,
+) -> gpui::Stateful<gpui::Div> {
     let c = bar.c;
     let row = bar.row;
     let ink = bar.ink;
     div()
-        .id("toolbar-trailing")
-        .debug_selector(|| "toolbar-trailing".into())
-        .absolute()
-        .right(px(layout.items_right))
-        .top(px(row.center - row.extension_button / 2.0))
+        .id(id)
+        .debug_selector(move || id.into())
         .h(px(row.extension_button))
         .flex()
         .items_center()
@@ -1028,7 +1176,9 @@ fn trailing(
                     .tooltip("Extensions", c.p)
                     .on_click({
                         let emit = c.emit.clone();
+                        let pressed = bar.pressed;
                         move |event, window, cx| {
+                            note_press(pressed);
                             emit.send(
                                 Msg::Menu(Some((
                                     crate::msg::MenuTarget::Extensions,
@@ -1041,7 +1191,6 @@ fn trailing(
                     }),
             )
         })
-        .into_any_element()
 }
 
 pub struct ToolbarPlan {
@@ -1069,6 +1218,22 @@ pub fn plan(
         trailing,
         field_left,
         field_width: (card_width - field_left - trailing.field_right).max(0.0),
+    }
+}
+
+pub fn toolbar_update_fit(
+    field_width: f32,
+    label_slot: f32,
+    icon_slot: f32,
+) -> Option<crate::sidebar::update_button::Fit> {
+    if label_slot <= 0.0 {
+        None
+    } else if field_width - label_slot >= FIELD_MIN_WIDTH {
+        Some(crate::sidebar::update_button::Fit::Label)
+    } else if field_width - icon_slot >= FIELD_MIN_WIDTH / 2.0 {
+        Some(crate::sidebar::update_button::Fit::Icon)
+    } else {
+        None
     }
 }
 
@@ -1260,7 +1425,12 @@ pub struct PaneBar<'a> {
 fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
     let row = toolbar::row(c.state.settings.compact_toolbar);
     let ink = ink_for(c, pane.tab.map(|t| t.as_ref()));
-    let bar = Bar { c, ink, row };
+    let bar = Bar {
+        c,
+        ink,
+        row,
+        pressed: None,
+    };
     let tab = pane.tab.map(|t| t.as_ref());
     let sidebar_toggle = pane.leading && c.state.settings.show_sidebar_button;
     let centers = icon_centers(sidebar_toggle);
@@ -1302,6 +1472,17 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
     }
     let new_tab = is_new_tab_page(tab);
     let tabs_shown = c.layout.sidebar.is_some() || c.layout.strip.is_some();
+    let update_fit = toolbar_update_fit(
+        plan.field_width,
+        crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Label),
+        crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Icon),
+    )
+    .filter(|_| !tabs_shown && pane.leading);
+    let update = update_fit.and_then(|fit| crate::sidebar::update_button::update_button(c, fit));
+    let update_left = update_fit.filter(|_| update.is_some()).map(|fit| {
+        plan.field_width -= crate::sidebar::update_button::slot(c, fit);
+        plan.field_left + plan.field_width + crate::sidebar::update_button::GAP
+    });
     let window_id = c.window.id.as_str();
     let key = pane
         .tab
@@ -1405,6 +1586,15 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
     }
     if let Some((items, _)) = plugin_items {
         controls = controls.child(items);
+    }
+    if let (Some(button), Some(left)) = (update, update_left) {
+        controls = controls.child(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(row.center - crate::sidebar::update_button::HEIGHT / 2.0))
+                .child(button),
+        );
     }
     div()
         .id(SharedString::from(format!("toolbar:{key}")))
@@ -1797,6 +1987,8 @@ mod tests {
             in_split: false,
             reader_active: false,
             reader_available: true,
+            translate_offered: true,
+            translated: false,
             zoomed: true,
             zoom_open: false,
             popups: 0,
@@ -1804,13 +1996,13 @@ mod tests {
         };
         let rest = field_buttons(&base);
         assert!(!rest.page && !rest.split && !rest.site_controls);
-        assert!(!rest.reader && !rest.zoom && !rest.popups && !rest.lock);
+        assert!(!rest.reader && !rest.translate && !rest.zoom && !rest.popups && !rest.lock);
         let hovered = field_buttons(&FieldInputs {
             hovered: true,
             ..base
         });
         assert!(hovered.page && hovered.split && hovered.site_controls);
-        assert!(hovered.reader && hovered.zoom);
+        assert!(hovered.reader && hovered.translate && hovered.zoom);
         let always = field_buttons(&FieldInputs {
             mode: AddressBarButtons::Always,
             in_split: true,
@@ -1825,6 +2017,44 @@ mod tests {
             ..base
         });
         assert!(reading.reader);
+        let translated = field_buttons(&FieldInputs {
+            translate_offered: false,
+            translated: true,
+            ..base
+        });
+        assert!(translated.translate);
+        let plain_page = field_buttons(&FieldInputs {
+            hovered: true,
+            translate_offered: false,
+            ..base
+        });
+        assert!(!plain_page.translate);
+        assert_eq!(
+            translate_tooltip(&crate::site::model::TranslateView::default()),
+            "Translate this page"
+        );
+        assert_eq!(
+            translate_tooltip(&crate::site::model::TranslateView {
+                translated: true,
+                source_name: "French".into(),
+                ..Default::default()
+            }),
+            "Show Original (French)"
+        );
+    }
+
+    #[test]
+    fn the_update_button_never_squeezes_the_address_field_below_its_floor() {
+        use crate::sidebar::update_button::Fit;
+        assert_eq!(toolbar_update_fit(600.0, 70.0, 32.0), Some(Fit::Label));
+        assert_eq!(toolbar_update_fit(200.0, 70.0, 32.0), Some(Fit::Icon));
+        assert_eq!(toolbar_update_fit(100.0, 70.0, 32.0), None);
+        assert_eq!(toolbar_update_fit(0.0, 70.0, 32.0), None);
+        assert_eq!(
+            toolbar_update_fit(600.0, 0.0, 0.0),
+            None,
+            "no update, no room taken"
+        );
     }
 
     #[test]

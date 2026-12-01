@@ -490,6 +490,54 @@ struct DrawnFrame {
     draw_end: Instant,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static FRAME_REQUEST_SITES: RefCell<Vec<&'static std::panic::Location<'static>>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static ANIMATION_FRAME_REQUESTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn note_animation_frame_request(id: &ElementId) {
+    let id = format!("{id:?}");
+    ANIMATION_FRAME_REQUESTS.with(|ids| ids.borrow_mut().push(id));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[allow(missing_docs)]
+pub fn take_animation_frame_requests() -> Vec<String> {
+    ANIMATION_FRAME_REQUESTS.with(|ids| std::mem::take(&mut *ids.borrow_mut()))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[allow(missing_docs)]
+pub fn take_frame_request_sites() -> Vec<&'static std::panic::Location<'static>> {
+    FRAME_REQUEST_SITES.with(|sites| std::mem::take(&mut *sites.borrow_mut()))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PendingFrameDemand {
+    pub dirty: bool,
+    pub next_frame_callbacks: usize,
+    pub scene_animation: bool,
+    pub needs_present: bool,
+    pub layout_nodes_last_frame: usize,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[allow(missing_docs)]
+impl PendingFrameDemand {
+    pub fn wants_frame(&self) -> bool {
+        self.dirty || self.next_frame_callbacks > 0 || self.scene_animation || self.needs_present
+    }
+}
+
 /// Returned when the element arena has been used and so must be cleared before the next draw.
 #[must_use]
 pub struct ArenaClearNeeded {
@@ -2445,7 +2493,7 @@ impl Window {
                 }
 
                 let should_draw = invalidator.is_dirty() || force_render;
-                let needs_present = request_frame_options.require_presentation
+                let present_due = request_frame_options.require_presentation
                     || needs_present.get()
                     || scene_animation_interval.get().is_some()
                     || high_rate_input;
@@ -2481,7 +2529,7 @@ impl Window {
                             })
                             .log_err();
                     })
-                } else if needs_present {
+                } else if present_due {
                     handle
                         .update(&mut cx, |_, window, cx| {
                             window.advance_scene_animations(cx);
@@ -2524,6 +2572,7 @@ impl Window {
                 if invalidator.is_dirty()
                     || !next_frame_callbacks.borrow().is_empty()
                     || scene_animation_interval.get().is_some()
+                    || needs_present.get()
                 {
                     invalidator.wake_platform();
                 }
@@ -2537,7 +2586,19 @@ impl Window {
                 }
             }
         }));
-        invalidator.set_platform_waker(platform_window.frame_waker());
+        invalidator.set_platform_waker(Some({
+            let platform_waker = platform_window.frame_waker();
+            let listener = cx.frame_demand_listener.clone();
+            Rc::new(move || {
+                if let Some(platform_waker) = &platform_waker {
+                    platform_waker();
+                }
+                let listener = listener.borrow().clone();
+                if let Some(listener) = listener {
+                    listener(handle);
+                }
+            })
+        }));
         platform_window.on_visual_viewport_changed(Box::new({
             let mut cx = cx.to_async();
             move || {
@@ -3572,12 +3633,32 @@ impl Window {
     }
 
     /// Schedule the given closure to be run directly after the current frame is rendered.
+    #[track_caller]
     pub fn on_next_frame(&self, callback: impl FnOnce(&mut Window, &mut App) + 'static) {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let site = std::panic::Location::caller();
+            FRAME_REQUEST_SITES.with(|sites| sites.borrow_mut().push(site));
+        }
         RefCell::borrow_mut(&self.next_frame_callbacks).push(Box::new(callback));
         self.platform_window.schedule_frame();
         // Next-frame callbacks create frame demand without dirtying the
         // window, so the platform's frame source must be woken explicitly.
         self.invalidator.request_next_frame();
+    }
+
+    #[allow(missing_docs)]
+    pub fn wants_frame(&self) -> bool {
+        self.invalidator.is_dirty()
+            || !self.next_frame_callbacks.borrow().is_empty()
+            || self.scene_animation_interval.get().is_some()
+            || self.needs_present.get()
+    }
+
+    #[allow(missing_docs)]
+    pub fn draw_this_turn(&mut self) {
+        self.refresh();
+        self.platform_window.draw_with_next_commit();
     }
 
     /// Schedule a frame to be drawn on the next animation frame.
@@ -3592,6 +3673,7 @@ impl Window {
     /// which automatically respects [`App::reduce_motion`]. When using this
     /// method directly for decorative motion, check [`App::reduce_motion`]
     /// and skip the frame request when it is set.
+    #[track_caller]
     pub fn request_animation_frame(&self) {
         let entity = self.current_view();
         self.on_next_frame(move |_, cx| cx.notify(entity));
@@ -3614,6 +3696,21 @@ impl Window {
             callback(self, cx);
         }
         count
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn pending_frame_demand(&self) -> PendingFrameDemand {
+        PendingFrameDemand {
+            dirty: self.invalidator.is_dirty(),
+            next_frame_callbacks: self.next_frame_callbacks.borrow().len(),
+            scene_animation: self.scene_animation_interval.get().is_some(),
+            needs_present: self.needs_present.get(),
+            layout_nodes_last_frame: self
+                .layout_engine
+                .as_ref()
+                .map_or(0, TaffyLayoutEngine::nodes_requested_last_frame),
+        }
     }
 
     /// Spawn the future returned by the given closure on the application thread pool.
@@ -10412,6 +10509,30 @@ mod tests {
         let state = window_state(cx);
         assert_eq!(state["visibility"]["cached"], "Hidden");
         assert_eq!(state["visibility"]["platform"], "Hidden");
+    }
+
+    #[gpui::test]
+    fn frame_demand_reaches_the_app_listener_only_when_a_window_wants_a_frame(
+        cx: &mut TestAppContext,
+    ) {
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        cx.update({
+            let heard = heard.clone();
+            move |cx| cx.on_frame_demand(move |window| heard.borrow_mut().push(window))
+        });
+        let window = cx.add_window(|_, _| EmptyView);
+        let any: AnyWindowHandle = window.into();
+        cx.run_until_parked();
+        cx.update_window(any, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        heard.borrow_mut().clear();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(5));
+        cx.run_until_parked();
+        assert!(heard.borrow().is_empty(), "an idle window asked for frames");
+        cx.update_window(any, |_, window, _| window.refresh())
+            .unwrap();
+        assert_eq!(*heard.borrow(), [any]);
     }
 
     /// Visibility transitions reach observers exactly once each, with the new

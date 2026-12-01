@@ -376,7 +376,14 @@ fn tile(
                                 side,
                                 crate::primitives::cap_letter::RETINA_PIXELS_PER_POINT,
                             )))
-                            .child(render_favicon(&favicon, side, c.p)),
+                            .child(
+                                selection
+                                    .filter(|look| look.white_glyph && tab.custom_icon.is_none())
+                                    .and_then(|_| {
+                                        crate::primitives::favicon::white_glyph(&favicon, side)
+                                    })
+                                    .unwrap_or_else(|| render_favicon(&favicon, side, c.p)),
+                            ),
                     )
                     .children(
                         row_look::marked_engine(c, tab, side)
@@ -386,6 +393,7 @@ fn tile(
             }
         }
     };
+    let glyph = crate::media::tab_badges::with_badges(c, tab, c.look.icon_points(16.), glyph);
     let hover = if quiet {
         tokens.quiet_wash
     } else {
@@ -718,16 +726,20 @@ fn folder_tile(c: &Chrome, folder: &TileFolder, members: &[Arc<Tab>], width: f32
             this.border(px(1.)).border_color(tokens.drag_border)
         })
         .active(move |style| style.bg(pressed))
-        .on_hover(move |hovered, window, cx| {
-            row_look::set_hovered(
-                &hover_window,
-                &hover_key,
-                *hovered,
-                hover_redraw,
-                window,
-                cx,
-            )
-        })
+        .on_hover(crate::sidebar::scroll_hold::held_hover(
+            hover_window.clone(),
+            format!("folder-tile:{hover_key}"),
+            move |hovered, window, cx| {
+                row_look::set_hovered(
+                    &hover_window,
+                    &hover_key,
+                    *hovered,
+                    hover_redraw,
+                    window,
+                    cx,
+                )
+            },
+        ))
         .on_mouse_down(MouseButton::Left, folders::folder_press(c, folder))
         .on_mouse_down(MouseButton::Right, {
             let emit = c.emit.clone();
@@ -952,8 +964,9 @@ pub fn pinned_grid(c: &Chrome, tiles: &[Arc<Tab>], inner_width: f32, floor: f32)
     let target = GridTarget {
         window: c.window.id.as_str().to_owned(),
         emit: c.emit.clone(),
-        sidebar: c.layout.sidebar.map(|r| (r.x, r.w)),
+        sidebar: c.layout.sidebar.or(c.layout.peek).map(|r| (r.x, r.w)),
         cells: cells.len(),
+        home,
         inner: inner_width,
         balanced,
         heads: std::rc::Rc::new(heads),

@@ -311,17 +311,46 @@ pub fn dots_shown(c: &Chrome) -> bool {
         && c.window.kind != WindowKind::Incognito
 }
 
-fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
+pub fn footer_update_fit(c: &Chrome) -> crate::sidebar::update_button::Fit {
+    use crate::sidebar::update_button::Fit;
+    let dots = if dots_shown(c) {
+        c.state.profile_order.len() as f32 * switcher_cell(false)
+    } else {
+        0.0
+    };
+    let room = c.layout.sidebar_width - 2.0 * footer_side_room_for(c, Fit::Label);
+    if room >= dots { Fit::Label } else { Fit::Icon }
+}
+
+pub fn footer_side_room(c: &Chrome) -> f32 {
+    footer_side_room_for(c, footer_update_fit(c))
+}
+
+fn footer_side_room_for(c: &Chrome, fit: crate::sidebar::update_button::Fit) -> f32 {
+    let downloads = has_downloads(c) && downloads_in_footer(c);
+    let update = if in_footer_update(c) {
+        crate::sidebar::update_button::slot(c, fit)
+    } else {
+        0.0
+    };
+    match (downloads, update > 0.0) {
+        (false, false) => sidebar::INSET,
+        (true, false) => side_room_beside_downloads(),
+        (false, true) => footer_downloads_inset() + update,
+        (true, true) => side_room_beside_downloads() + update,
+    }
+}
+
+fn in_footer_update(c: &Chrome) -> bool {
+    downloads_in_footer(c) && crate::sidebar::update_button::pending(c).is_some()
+}
+
+fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
     let p = *c.p;
     let window_id = c.window.id.clone();
     let key = window_id.as_str().to_owned();
     let ids = c.state.profile_order.clone();
     let width = c.layout.sidebar_width;
-    let side_room = if beside_downloads {
-        side_room_beside_downloads()
-    } else {
-        sidebar::INSET
-    };
     let saved: Vec<Option<String>> = ids
         .iter()
         .map(|id| {
@@ -333,7 +362,7 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
     let icons = switcher_icons(saved, width - 2.0 * side_room);
     let widths: Vec<f32> = icons.iter().map(|i| switcher_cell(i.is_some())).collect();
     let row: f32 = widths.iter().sum();
-    let now = Instant::now();
+    let now = crate::sidebar::motion_clock::now();
     let (reorder, hovered, pressed) = with_footer(&key, |s| {
         (s.reorder.clone(), s.hovered.clone(), s.pressed.clone())
     });
@@ -356,7 +385,7 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
             })
             .collect()
     });
-    let left = if beside_downloads {
+    let left = if side_room > sidebar::INSET {
         dots_row_left_inset(width, row, side_room)
     } else {
         0.0
@@ -368,6 +397,7 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
         let widths = widths.clone();
         move |window: &mut gpui::Window, cx: &mut gpui::App| {
             let done = with_footer(&key, |s| s.reorder.take());
+            window.refresh();
             let Some(done) = done.filter(|d| d.started) else {
                 return;
             };
@@ -430,6 +460,7 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
         let cell = switcher_cell(icon.is_some());
         let name = SharedString::from(profile.name.clone());
         let lifted = reorder.as_ref().is_some_and(|r| r.started && r.id == *id);
+        let pressed_here = reorder.as_ref().is_some_and(|r| !r.started && r.id == *id);
         let held = crate::sidebar::drag_profiles::holding(&key, id);
         let dot_target = crate::sidebar::drag_profiles::DotTarget {
             window: window_id.clone(),
@@ -467,10 +498,15 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
                 .flex()
                 .items_center()
                 .justify_center()
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("profile-dot:{id}")
+                })
                 .on_hover(move |hovered, window, _| {
                     with_footer(&hover_key, |s| {
                         if *hovered {
-                            s.hovered = Some((hover_id.clone(), Instant::now()));
+                            s.hovered =
+                                Some((hover_id.clone(), crate::sidebar::motion_clock::now()));
                         } else if s.hovered.as_ref().is_some_and(|(h, _)| *h == hover_id) {
                             s.hovered = None;
                             s.pressed = None;
@@ -478,7 +514,7 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
                     });
                     window.refresh();
                 })
-                .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                     cx.stop_propagation();
                     let x = crate::scale::points(event.position.x);
                     with_footer(&down_key, |s| {
@@ -490,6 +526,7 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
                             to: 0,
                         });
                     });
+                    window.refresh();
                 })
                 .on_drag(DotPayload, |_, _, _, cx| cx.new(|_| EmptyDrag))
                 .on_drag_move::<crate::window::chrome::TabDrag>(move |event, window, cx| {
@@ -531,7 +568,14 @@ fn dots(c: &Chrome, beside_downloads: bool, position: f32) -> AnyElement {
                 .when(lifted || held, |this| {
                     this.child(crate::profiles::hold_plate(icon.is_some(), cell, p.dark))
                 })
-                .child(mark(c.host.as_ref(), icon.as_deref(), p.mark, opacity))
+                .child(
+                    div()
+                        .debug_selector(|| "profile-dot-mark".into())
+                        .when(pressed_here, |this| {
+                            this.scale(crate::primitives::tokens::press_scale::ICON)
+                        })
+                        .child(mark(c.host.as_ref(), icon.as_deref(), p.mark, opacity)),
+                )
                 .into_any_element(),
         )
     });
@@ -601,7 +645,7 @@ fn bottom_field_band(c: &Chrome) -> f32 {
 }
 
 fn dots_band(c: &Chrome) -> f32 {
-    if dots_shown(c) || (has_downloads(c) && downloads_in_footer(c)) {
+    if dots_shown(c) || (has_downloads(c) && downloads_in_footer(c)) || in_footer_update(c) {
         sidebar::FOOTER_HEIGHT
     } else {
         0.0
@@ -618,6 +662,8 @@ pub fn footer(c: &Chrome, position: f32) -> Option<AnyElement> {
         return None;
     }
     let footer_downloads = has_downloads(c) && downloads_in_footer(c);
+    let footer_update = in_footer_update(c);
+    let side_room = footer_side_room(c);
     let emit = c.emit.clone();
     Some(
         window_drag(div())
@@ -645,19 +691,32 @@ pub fn footer(c: &Chrome, position: f32) -> Option<AnyElement> {
                 )
             })
             .when(dots_shown(c), |this| {
-                this.child(div().absolute().left_0().right_0().bottom_0().child(dots(
-                    c,
-                    footer_downloads,
-                    position,
-                )))
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .child(dots(c, side_room, position)),
+                )
             })
-            .when(footer_downloads, |this| {
+            .when(footer_downloads || footer_update, |this| {
                 this.child(
                     div()
                         .absolute()
                         .left(px(footer_downloads_inset()))
                         .bottom(px(footer_downloads_inset()))
-                        .child(downloads_button(c)),
+                        .h(px(DOWNLOADS_SIZE))
+                        .flex()
+                        .items_center()
+                        .gap(px(crate::sidebar::update_button::GAP))
+                        .when(footer_downloads, |this| this.child(downloads_button(c)))
+                        .when(footer_update, |this| {
+                            this.children(crate::sidebar::update_button::update_button(
+                                c,
+                                footer_update_fit(c),
+                            ))
+                        }),
                 )
             })
             .into_any_element(),

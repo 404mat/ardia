@@ -80,6 +80,16 @@ pub trait UiHost: Send + Sync + 'static {
         username: Option<String>,
         password: Option<String>,
     );
+    fn resolve_shown_password_prompt(
+        &self,
+        tab_id: TabId,
+        _generation: u64,
+        action: String,
+        username: Option<String>,
+        password: Option<String>,
+    ) {
+        self.resolve_password_prompt(tab_id, action, username, password);
+    }
     fn resolve_autofill_prompt(&self, tab_id: TabId, prompt_id: i64, action: String);
     fn execute_extension_action(&self, tab_id: TabId, extension_id: String);
     fn open_little_ardia_in_main(&self, window_id: WindowId);
@@ -426,6 +436,11 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = (tab_id, cover, fade);
     }
 
+    fn page_frame(&self, tab_id: &TabId) -> Option<ardia_engine::PageFrame> {
+        let _ = tab_id;
+        None
+    }
+
     fn page_draw_state(
         &self,
         tab_id: TabId,
@@ -571,6 +586,10 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn open_path(&self, path: String) {
         let _ = path;
+    }
+
+    fn open_download(&self, path: String) {
+        self.open_path(path);
     }
 
     fn move_to_trash(
@@ -733,6 +752,20 @@ pub trait UiHost: Send + Sync + 'static {
         None
     }
 
+    fn tab_picture(&self, _tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
+        None
+    }
+
+    fn remember_tab_picture(&self, _tab_id: &TabId) {}
+
+    fn switcher_keys_held(&self) -> bool {
+        true
+    }
+
+    fn video_tour(&self) -> bool {
+        false
+    }
+
     fn page_overlay(&self, tab_id: &TabId) -> crate::window::page_overlays::PageOverlay {
         let _ = tab_id;
         crate::window::page_overlays::PageOverlay::default()
@@ -855,6 +888,12 @@ pub trait UiHost: Send + Sync + 'static {
     }
 
     fn check_for_updates(&self) {}
+
+    fn pending_update(&self) -> Option<PendingUpdate> {
+        None
+    }
+
+    fn install_update(&self) {}
 
     fn plugin_detail(&self, name: &str) -> Option<PluginDetail> {
         let _ = name;
@@ -1455,6 +1494,12 @@ pub struct UpdaterReport {
     pub phase: SwitchPhase,
     pub channel: UpdateChannel,
     pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingUpdate {
+    pub version: String,
+    pub downloaded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

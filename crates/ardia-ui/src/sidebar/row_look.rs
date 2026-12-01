@@ -55,6 +55,7 @@ pub struct SidebarTokens {
     pub split_drop_fill: Hsla,
     pub new_tab_label: Hsla,
     pub new_tab_icon: Hsla,
+    pub badge: Hsla,
     pub tile_glow: Hsla,
     pub quiet_wash: Hsla,
     pub quiet_hover: Hsla,
@@ -79,6 +80,7 @@ pub fn sidebar_tokens(dark: bool, high_contrast: bool) -> SidebarTokens {
             split_drop_fill: white(0.42),
             new_tab_label: white(0x8C as f32 / 255.0),
             new_tab_icon: white(0x40 as f32 / 255.0),
+            badge: white(0.9),
             tile_glow: white(1.0),
             quiet_wash: white(0.073),
             quiet_hover: white(0.045),
@@ -101,6 +103,7 @@ pub fn sidebar_tokens(dark: bool, high_contrast: bool) -> SidebarTokens {
             split_drop_fill: black(0.08),
             new_tab_label: black(0x80 as f32 / 255.0),
             new_tab_icon: black(0x42 as f32 / 255.0),
+            badge: black(0.75),
             tile_glow: black(1.0),
             quiet_wash: black(0.063),
             quiet_hover: black(0.035),
@@ -116,9 +119,11 @@ pub fn sidebar_tokens(dark: bool, high_contrast: bool) -> SidebarTokens {
         if dark {
             tokens.new_tab_label = white(0xD1 as f32 / 255.0);
             tokens.new_tab_icon = white(0xB3 as f32 / 255.0);
+            tokens.badge = white(1.0);
         } else {
             tokens.new_tab_label = black(0xD1 as f32 / 255.0);
             tokens.new_tab_icon = black(0xB3 as f32 / 255.0);
+            tokens.badge = black(1.0);
         }
     }
     tokens
@@ -404,7 +409,7 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
 
 pub fn hover_fade(window_key: &str, item: &str) -> (f32, bool) {
     let shown = is_hovered(window_key, item);
-    let now = std::time::Instant::now();
+    let now = crate::sidebar::motion_clock::now();
     FADES.with(|cell| {
         let mut fades = cell.borrow_mut();
         let key = (window_key.to_owned(), item.to_owned());
@@ -482,7 +487,10 @@ thread_local! {
 }
 
 pub fn marked_engine(c: &Chrome, tab: &Tab, size: f32) -> Option<ardia_state::model::PageEngine> {
-    if size < ENGINE_MARK_MIN_ICON || !c.host.offers_engine_choice() {
+    if size < ENGINE_MARK_MIN_ICON
+        || !c.host.offers_engine_choice()
+        || c.host.tab_capture(&tab.id).is_some()
+    {
         return None;
     }
     ENGINE_MARKS.with(|cell| {

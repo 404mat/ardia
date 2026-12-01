@@ -1721,8 +1721,15 @@ impl AppCoordinator {
                         .sites()
                         .write_storage(&origin, set, &change.remove)
                         .await;
+                    let reply = reply.ok();
+                    if reply
+                        .as_ref()
+                        .and_then(|v| v.get("stoppedByClear").and_then(Value::as_bool))
+                        == Some(true)
+                    {
+                        ardia_telemetry::counts::count("site_data_writes_stopped_by_engine_clear");
+                    }
                     let written = reply
-                        .ok()
                         .and_then(|v| v.get("written").and_then(Value::as_u64))
                         .unwrap_or(0);
                     if written >= wanted {
@@ -2514,8 +2521,25 @@ mod tests {
         let engine: Arc<dyn ardia_engine::BrowserEngine> = mock.clone();
         let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
         app.start();
-        app.dispatch_quietly(ardia_state::Action::OpenLastWindowOrNew);
-        let window = app.store().snapshot().window_order[0].clone();
+        let own_profile = app
+            .dispatch_action(ardia_state::Action::CreateProfile {
+                name: format!("carry {launch}"),
+                color: None,
+                icon: None,
+            })
+            .expect("a profile of this test's own")
+            .profile
+            .expect("its id");
+        let window = app
+            .dispatch_action(ardia_state::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: Some(own_profile),
+                url: None,
+                frame: None,
+            })
+            .expect("a window in it")
+            .window
+            .expect("its id");
         let tab = app
             .dispatch_action(ardia_state::Action::NewTab {
                 window,
@@ -2531,6 +2555,10 @@ mod tests {
         let page = app.engine_tab(&tab).expect("a live Chromium page");
         let state = app.store().snapshot();
         let profile = state.engine_profile(&state.tab(tab.as_str()).expect("listed").profile_id);
+        assert!(
+            !profile.is_empty(),
+            "a carry test keeps its clears and writes off the default profile other tests clear"
+        );
         (app, mock, profile, page)
     }
 

@@ -272,8 +272,8 @@ impl Shell {
                     DownloadsQuestion::new(count, quitting),
                     false,
                     cx,
-                    move |close| {
-                        coordinator.answer_close_with_downloads(request, close);
+                    move |choice: DownloadsChoice| {
+                        coordinator.answer_downloads_question(request, choice.leave, choice.chosen);
                     },
                 );
             }
@@ -284,8 +284,8 @@ impl Shell {
                     DownloadsQuestion::new(count, true),
                     true,
                     cx,
-                    move |quit| {
-                        if quit {
+                    move |choice: DownloadsChoice| {
+                        if choice.leave {
                             coordinator.quit_with_downloads_confirmed(attempt);
                         } else {
                             coordinator.quit_with_downloads_declined(attempt);
@@ -321,6 +321,68 @@ impl Shell {
                     log::debug!("synthetic input for {window} has no GPUI window");
                     return;
                 };
+                if steps
+                    .iter()
+                    .any(crate::synthetic_input::Step::goes_through_appkit_text_input)
+                {
+                    let number = handle
+                        .update(cx, |_, window, _| {
+                            crate::mouse_shortcuts::window_number_of(window)
+                        })
+                        .ok()
+                        .flatten();
+                    let Some(number) = number else {
+                        log::debug!("synthetic input for {window} has no native window");
+                        return;
+                    };
+                    let carried = crate::counted::carried();
+                    cx.spawn(async move |cx| {
+                        let _counting = carried.enter();
+                        let mut focus_may_have_moved = false;
+                        for step in steps {
+                            let is_text =
+                                matches!(step, crate::synthetic_input::Step::NativeText(_));
+                            if is_text && focus_may_have_moved {
+                                let (drawn, frame) = futures::channel::oneshot::channel();
+                                let asked = handle.update(cx, |_, window, _| {
+                                    window.on_next_frame(move |_, _| {
+                                        let _ = drawn.send(());
+                                    });
+                                    window.refresh();
+                                });
+                                if asked.is_ok() {
+                                    let give_up = cx
+                                        .background_executor()
+                                        .timer(std::time::Duration::from_millis(250));
+                                    let _ = futures::future::select(frame, Box::pin(give_up)).await;
+                                }
+                            }
+                            focus_may_have_moved = !is_text;
+                            if step.goes_through_appkit_text_input() || step.native().is_some() {
+                                if let Some(scroll) = step.native() {
+                                    crate::synthetic_input::post_native_scrolls(number, &[scroll]);
+                                } else {
+                                    crate::synthetic_input::deliver_through_appkit(number, &step);
+                                }
+                                continue;
+                            }
+                            let delivered = handle.update(cx, |_, window, cx| match step {
+                                crate::synthetic_input::Step::KeyDown(keystroke) => {
+                                    window.dispatch_keystroke(keystroke, cx);
+                                }
+                                other => {
+                                    window.dispatch_event(other.into_platform_input(), cx);
+                                }
+                            });
+                            if delivered.is_err() {
+                                return;
+                            }
+                        }
+                        let _ = handle.update(cx, |_, window, _| window.refresh());
+                    })
+                    .detach();
+                    return;
+                }
                 let (native, steps): (Vec<_>, Vec<_>) =
                     steps.into_iter().partition(|step| step.native().is_some());
                 let delivered = handle.update(cx, |_, window, cx| {
@@ -437,7 +499,7 @@ impl Shell {
         question: DownloadsQuestion,
         unanswerable: bool,
         cx: &mut App,
-        answer: impl FnOnce(bool) + 'static,
+        answer: impl FnOnce(DownloadsChoice) + 'static,
     ) {
         let shown = window
             .and_then(|window| self.coordinator.gpui_window(&window))
@@ -459,9 +521,12 @@ impl Shell {
         match prompt {
             Some(prompt) => cx
                 .spawn(async move |_| {
-                    let chose = prompt.await.is_ok_and(|choice| choice == 0);
+                    let choice = match prompt.await {
+                        Ok(choice) => DownloadsChoice::chosen(choice == 0),
+                        Err(_) => DownloadsChoice::unchosen(false),
+                    };
                     let _counting = carried.enter();
-                    answer(chose)
+                    answer(choice)
                 })
                 .detach(),
             None => ask_without_a_window(&self.coordinator, question, unanswerable, answer),
@@ -534,8 +599,16 @@ impl Shell {
         };
         self.coordinator
             .register_gpui_window(window.clone(), handle);
+        let opening = (kind == WindowKind::LittleArdia).then(|| {
+            let opening = crate::little_handoff::take_opening(&window);
+            if !opening.from_link || opening.return_to.is_some() {
+                crate::little_handoff::opened(&window, opening.return_to.as_ref());
+            }
+            opening
+        });
         if host.is_some() {
-            self.present(&window, handle, cx);
+            let from_link = opening.is_some_and(|o| o.from_link || o.summoned);
+            self.present(&window, handle, from_link, cx);
         }
         self.presented_browser = true;
         self.opened_browser = true;
@@ -544,11 +617,20 @@ impl Shell {
         }
     }
 
-    fn present(&mut self, window: &WindowId, handle: AnyWindowHandle, cx: &mut App) {
+    fn present(
+        &mut self,
+        window: &WindowId,
+        handle: AnyWindowHandle,
+        opened_from_link: bool,
+        cx: &mut App,
+    ) {
         if self.coordinator.present_window(window) != Presentation::Activate {
             return;
         }
         let _ = handle.update(cx, |_, window, _| window.activate_window());
+        if opened_from_link {
+            crate::link_activation::opened_from_link(&self.coordinator, window);
+        }
     }
 
     fn open_utility(&mut self, kind: UtilityWindowKind, cx: &mut App) {
@@ -797,6 +879,10 @@ pub fn install(
     crate::profiling::observe_keys(cx);
     crate::system_contrast::install(cx, &coordinator);
     crate::screen_lock::install(&coordinator);
+    crate::link_activation::install(&coordinator);
+    crate::little_handoff::install(&coordinator);
+    crate::updater::start_for(&coordinator);
+    crate::menu_tracking::install(&coordinator);
     {
         let coordinator = coordinator.clone();
         cx.on_action(move |action: &MenuCommand, cx| {
@@ -815,6 +901,7 @@ pub fn install(
             let coordinator = coordinator.clone();
             async move {
                 coordinator.begin_shutdown();
+                crate::webkit::page::close_main_pump();
                 if !coordinator.flush() {
                     log::warn!("the session didn't finish saving before quitting");
                 }
@@ -938,12 +1025,34 @@ impl DownloadsQuestion {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct DownloadsChoice {
+    leave: bool,
+    chosen: bool,
+}
+
+impl DownloadsChoice {
+    fn chosen(leave: bool) -> Self {
+        Self {
+            leave,
+            chosen: true,
+        }
+    }
+
+    fn unchosen(leave: bool) -> Self {
+        Self {
+            leave,
+            chosen: false,
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn ask_without_a_window(
     coordinator: &AppCoordinator,
     question: DownloadsQuestion,
     _: bool,
-    answer: impl FnOnce(bool) + 'static,
+    answer: impl FnOnce(DownloadsChoice) + 'static,
 ) {
     use ardia_engine::macos::dialogs::Alert;
     let reply = Alert::confirm(
@@ -954,7 +1063,10 @@ fn ask_without_a_window(
     )
     .show(None);
     coordinator.spawn(async move {
-        answer(reply.await.is_ok_and(|choice| choice.chose(0)));
+        answer(match reply.await {
+            Ok(choice) => DownloadsChoice::chosen(choice.chose(0)),
+            Err(_) => DownloadsChoice::unchosen(false),
+        });
     });
 }
 
@@ -963,10 +1075,10 @@ fn ask_without_a_window(
     _: &AppCoordinator,
     _: DownloadsQuestion,
     unanswerable: bool,
-    answer: impl FnOnce(bool) + 'static,
+    answer: impl FnOnce(DownloadsChoice) + 'static,
 ) {
     log::warn!("there's no window to ask about the downloads in");
-    answer(unanswerable);
+    answer(DownloadsChoice::unchosen(unanswerable));
 }
 
 #[cfg(target_os = "macos")]
@@ -1004,6 +1116,7 @@ impl AppCoordinator {
     }
 
     pub fn reopen(&self, cx: &mut gpui::App) {
+        crate::link_activation::reopened();
         let browser_shown = self.browser_window_shown(cx);
         self.dock_clicked(browser_shown, floating_window_shown);
     }
@@ -1353,7 +1466,7 @@ mod tests {
         );
         let mut shell = super::Shell::new(app, super::ShellMode::Standalone);
         let handle: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
-        cx.update(|cx| shell.present(&focused, handle, cx));
+        cx.update(|cx| shell.present(&focused, handle, false, cx));
         cx.run_until_parked();
         assert_eq!(
             cx.app_activations(),

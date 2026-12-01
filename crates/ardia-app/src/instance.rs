@@ -12,6 +12,7 @@ pub const MAX_QUEUED_LINKS: usize = 64;
 pub const MAX_QUEUE_FILES: usize = 64;
 pub const MAX_QUEUE_FILE: u64 = 1024 * 1024;
 pub const QUEUED_LINKS: &str = "launch_queued_links";
+pub const QUEUE_LINKS_REFUSED: &str = "launch_queue_links_refused";
 const QUEUE_VERSION: u64 = 1;
 
 pub fn queue_in(cache_root: &Path, data_dir: &Path) -> PathBuf {
@@ -399,15 +400,18 @@ fn openable_links(record: Record) -> Vec<String> {
         .collect()
 }
 
+pub fn queueable(urls: &[String]) -> Vec<&String> {
+    urls.iter()
+        .filter(|url| crate::links::is_openable(url))
+        .take(MAX_QUEUED_LINKS)
+        .collect()
+}
+
 #[cfg(unix)]
 pub fn enqueue(queue: &Path, urls: &[String]) -> io::Result<PathBuf> {
     let dir = QueueDir::open(queue, true)?;
     let name = format!("{:020}-{}.json", now_ms(), uuid::Uuid::new_v4().simple());
-    let kept: Vec<&String> = urls
-        .iter()
-        .filter(|url| crate::links::is_openable(url))
-        .take(MAX_QUEUED_LINKS)
-        .collect();
+    let kept = queueable(urls);
     let body = serde_json::to_vec(&serde_json::json!({
         "version": QUEUE_VERSION,
         "queuedAt": now_ms() as u64,
@@ -456,11 +460,13 @@ fn take_queued_each(
     {
         take(urls);
     }
-    for name in dir.names().iter().take(MAX_QUEUE_FILES) {
-        if stop() {
+    let mut claimed = 0;
+    for name in dir.names() {
+        if claimed == MAX_QUEUE_FILES || stop() {
             return;
         }
-        if let Some(urls) = claim_in(&dir, name) {
+        if let Some(urls) = claim_in(&dir, &name) {
+            claimed += 1;
             take(urls);
         }
     }
@@ -664,6 +670,16 @@ pub fn hand_off_with(
 #[cfg(unix)]
 fn leave_for_later(config: &LaunchConfig, queue: Option<&Path>, who: &str) -> Option<i32> {
     let queue = queue.filter(|_| !config.open_urls.is_empty())?;
+    let folder = config.data_dir.display();
+    let asked = config.open_urls.len();
+    let accepted = queueable(&config.open_urls).len();
+    if accepted < asked {
+        ardia_telemetry::counts::add(QUEUE_LINKS_REFUSED, (asked - accepted) as u64);
+    }
+    if accepted == 0 {
+        eprintln!("{who} is still starting with {folder}, and none of these links can be opened.");
+        return Some(1);
+    }
     let file = match enqueue(queue, &config.open_urls) {
         Ok(file) => file,
         Err(problem) => {
@@ -671,35 +687,43 @@ fn leave_for_later(config: &LaunchConfig, queue: Option<&Path>, who: &str) -> Op
             return None;
         }
     };
+    let delivered = || {
+        if accepted == asked {
+            return Some(0);
+        }
+        eprintln!(
+            "{who} is running with {folder}, but it opened only {accepted} of {asked} links."
+        );
+        Some(1)
+    };
     if std::os::unix::net::UnixStream::connect(config.socket_path()).is_ok() {
         let record = file.file_name().and_then(|name| name.to_str());
-        let asked = ask_to_open_queued(&config.socket_path(), record.unwrap_or_default());
+        let reply = ask_to_open_queued(&config.socket_path(), record.unwrap_or_default());
         if std::fs::symlink_metadata(&file)
             .is_err_and(|problem| problem.kind() == io::ErrorKind::NotFound)
         {
-            return Some(0);
+            return delivered();
         }
-        if let Err(problem) = asked {
+        if let Err(problem) = reply {
             log::warn!("the running Ardia didn't take the queued links: {problem}");
             return None;
         }
         log::warn!("the running Ardia reads another launch queue, so the links go over the socket");
-        let urls: Vec<String> = config
-            .open_urls
-            .iter()
-            .filter(|url| crate::links::is_openable(url))
-            .take(MAX_QUEUED_LINKS)
-            .cloned()
-            .collect();
+        let urls: Vec<String> = queueable(&config.open_urls).into_iter().cloned().collect();
         return match forward_each(&config.socket_path(), &urls, Duration::from_secs(2)) {
             Ok((_, confirmed)) if confirmed == urls.len() => {
                 claim_queued(&file);
-                Some(0)
+                delivered()
             }
             _ => None,
         };
     }
-    let folder = config.data_dir.display();
+    if accepted < asked {
+        eprintln!(
+            "{who} is still starting with {folder}; it will open {accepted} of {asked} links when it's ready, and the others can't be opened."
+        );
+        return Some(1);
+    }
     match config.open_urls.len() {
         1 => println!(
             "{who} is still starting with {folder}; it will open the link when it's ready."
@@ -1016,6 +1040,76 @@ mod tests {
         enqueue(&queue, &["https://example.com".to_owned()]).unwrap();
         discard_queued(&queue);
         assert!(take_queued(&queue).is_empty(), "a refused start drops them");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_records_never_use_up_the_claims_of_a_launch() {
+        let cache = tempfile::tempdir().unwrap();
+        let queue = cache.path().join("launch-links-x");
+        enqueue(&queue, &["https://example.com/first".to_owned()]).unwrap();
+        for n in 0..MAX_QUEUE_FILES {
+            std::fs::write(
+                queue.join(format!("{:020}-{:032x}.json", n + 1, n)),
+                b"not a record",
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            take_queued(&queue),
+            vec!["https://example.com/first".to_owned()],
+            "a launch still takes the link behind {MAX_QUEUE_FILES} unreadable files"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_that_queues_only_some_of_its_links_says_so_and_fails() {
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let cache = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let queue = cache.path().join("launch-links-x");
+        let config = |urls: &[&str]| crate::cli::LaunchConfig {
+            program: "ardia".into(),
+            data_dir: data.path().to_path_buf(),
+            scratch: true,
+            engine: crate::cli::EngineChoice::Mock,
+            background: true,
+            allow_audio: false,
+            allow_occlusion: false,
+            remote_debugging_port: None,
+            open_urls: urls.iter().map(|url| (*url).to_owned()).collect(),
+            switches: Vec::new(),
+            framework: None,
+            onboarding: false,
+            ipc: true,
+        };
+        assert_eq!(
+            leave_for_later(&config(&["https://example.com/a"]), Some(&queue), "Ardia"),
+            Some(0)
+        );
+        assert_eq!(
+            leave_for_later(
+                &config(&["https://example.com/b", "   "]),
+                Some(&queue),
+                "Ardia"
+            ),
+            Some(1),
+            "a link the queue refused isn't reported as opened"
+        );
+        assert_eq!(
+            leave_for_later(&config(&["   "]), Some(&queue), "Ardia"),
+            Some(1)
+        );
+        let mut taken = take_queued(&queue);
+        taken.sort();
+        assert_eq!(
+            taken,
+            vec![
+                "https://example.com/a".to_owned(),
+                "https://example.com/b".to_owned()
+            ]
+        );
     }
 
     #[cfg(unix)]

@@ -24,6 +24,13 @@ pub const RESERVED_COMMANDS: &[&str] = &[
     "selectTab",
     "selectLastTab",
     "toggleSidebar",
+    "tabSwitcher",
+    "nextProfile",
+    "previousProfile",
+    "searchTabs",
+    "copyUrl",
+    "devTools",
+    "toggleDevTools",
 ];
 
 pub struct AppPolicy {
@@ -104,6 +111,7 @@ impl HostPolicy for AppPolicy {
 
     fn window_should_close(&self, window: EngineWindowId) -> bool {
         if let Some(coordinator) = self.coordinator.upgrade() {
+            crate::little_handoff::engine_close_asked(&coordinator, window);
             coordinator.engine_window_closing(window);
         }
         true
@@ -129,6 +137,17 @@ impl HostPolicy for AppPolicy {
             .is_some_and(|coordinator| coordinator.holds_system_quit())
     }
 
+    fn context_menu_items(
+        &self,
+        _tab: EngineTabId,
+        target: &ardia_engine::ContextMenuTarget,
+    ) -> Vec<ardia_engine::ContextMenuItem> {
+        self.coordinator
+            .upgrade()
+            .map(|coordinator| coordinator.context_menu_items_for(target))
+            .unwrap_or_default()
+    }
+
     fn run_context_menu(
         &self,
         tab: EngineTabId,
@@ -137,6 +156,7 @@ impl HostPolicy for AppPolicy {
         if let Some(coordinator) = self.coordinator.upgrade()
             && let Some(state_tab) = coordinator.state_tab(tab)
         {
+            coordinator.note_context_menu_point(tab);
             let items = menu
                 .get("items")
                 .and_then(serde_json::Value::as_array)
@@ -146,6 +166,20 @@ impl HostPolicy for AppPolicy {
                 &state_tab,
                 items,
             );
+            let test = std::env::var(crate::control_peer::TEST_ENV).ok();
+            let file = crate::menu_test::page_menu_test_file(
+                coordinator.config.scratch,
+                coordinator.config.data_dir.as_deref(),
+                test.as_deref(),
+            );
+            if let Some((picked, label)) =
+                file.and_then(|file| crate::menu_test::page_menu_answer(menu, &file))
+            {
+                if label == crate::content_blocker::menu_pick::MENU_TITLE {
+                    coordinator.post(|me| me.hide_element_menu_picked());
+                }
+                return Some(picked);
+            }
         }
         None
     }
@@ -192,10 +226,11 @@ impl AppCoordinator {
                     w.kind == WindowKind::Incognito
                         && bridge.profiles.engine_of(&w.profile_id) == profile
                 }
-                Some(ProfileOwner::Regular(profile)) => {
+                Some(ProfileOwner::Regular(owner)) => {
                     w.kind == WindowKind::Main
-                        && (&w.profile_id == profile
-                            || !state.view_tabs(w.id.as_str(), Some(profile)).is_empty())
+                        && (&w.profile_id == owner
+                            || bridge.profiles.engine_of(&w.profile_id) == profile
+                            || !state.view_tabs(w.id.as_str(), Some(owner)).is_empty())
                 }
             })?;
         bridge.windows.by_left(&window.id).copied()
@@ -265,6 +300,38 @@ pub fn reserved_chords(bar: &ardia_engine::macos::menu::MenuBar) -> Vec<KeyChord
             ))
         })
         .collect()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod reserved_tests {
+    use super::*;
+    use ardia_engine::Modifiers;
+
+    #[test]
+    fn a_focused_page_never_takes_the_old_apps_reserved_shortcuts() {
+        let bar = ardia_engine::macos::menu::dia_menu_bar(&Default::default());
+        let reserved = reserved_chords(&bar);
+        for (chord, what) in [
+            (KeyChord::new("\u{9}", Modifiers::CONTROL), "⌃Tab"),
+            (
+                KeyChord::new("\u{9}", Modifiers::CONTROL | Modifiers::SHIFT),
+                "⌃⇧Tab",
+            ),
+            (
+                KeyChord::new("c", Modifiers::SHIFT | Modifiers::COMMAND),
+                "⇧⌘C",
+            ),
+            (
+                KeyChord::new("a", Modifiers::SHIFT | Modifiers::COMMAND),
+                "⇧⌘A",
+            ),
+        ] {
+            assert!(
+                reserved.contains(&chord),
+                "{what} isn't reserved: {reserved:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

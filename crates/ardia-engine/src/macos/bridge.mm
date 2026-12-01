@@ -472,6 +472,26 @@ Class PageViewClass() {
   return NSClassFromString(@"ArdiaCorePageView");
 }
 
+NSView *RenderViewIn(Class pageView, NSView *view) {
+  if (!pageView || !view) return nil;
+  if ([pageView isPageView:view]) return view;
+  NSMutableArray<NSView *> *queue = [NSMutableArray arrayWithArray:view.subviews];
+  for (NSUInteger seen = 0; queue.count && seen < 256; seen++) {
+    NSView *next = queue.firstObject;
+    [queue removeObjectAtIndex:0];
+    if ([pageView isPageView:next]) return next;
+    [queue addObjectsFromArray:next.subviews];
+  }
+  return nil;
+}
+
+NSView *TabViewAround(NSView *renderView) {
+  Class contents = NSClassFromString(@"WebContentsViewCocoa");
+  for (NSView *view = renderView.superview; view && contents; view = view.superview)
+    if ([view isKindOfClass:contents]) return view;
+  return renderView;
+}
+
 ArdiaCoreEngine *SharedEngine() {
   Class engine = EngineClass();
   return engine ? [engine sharedEngine] : nil;
@@ -997,7 +1017,9 @@ NSArray<NSDictionary<NSString *, NSString *> *> *MenuItems(id answer) {
     if (![item isKindOfClass:NSDictionary.class]) continue;
     NSString *ident = OptStr(item, @"id");
     NSString *title = OptStr(item, @"title");
-    if (ident.length && title.length) [items addObject:@{@"id" : ident, @"title" : title}];
+    if (!ident.length || !title.length) continue;
+    NSString *replaces = OptStr(item, @"replaces");
+    [items addObject:replaces.length ? @{@"id" : ident, @"title" : title, @"replaces" : replaces} : @{@"id" : ident, @"title" : title}];
   }
   return items;
 }
@@ -1717,11 +1739,13 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
 @implementation ABScrollObserver
 
 - (void)pageView:(NSView *)view ackedScroll:(ArdiaCorePageScrollAck)ack consumed:(BOOL)consumed {
-  Emit(@{@"event" : @"scrollAck", @"view" : @((uint64_t)(uintptr_t)(__bridge void *)view), @"ack" : @((int)ack), @"consumed" : @(consumed)});
+  NSView *tabView = TabViewAround(view);
+  Emit(@{@"event" : @"scrollAck", @"view" : @((uint64_t)(uintptr_t)(__bridge void *)tabView), @"ack" : @((int)ack), @"consumed" : @(consumed)});
 }
 
 - (void)pageView:(NSView *)view overscrolledAllowingHorizontal:(BOOL)allowed {
-  Emit(@{@"event" : @"overscroll", @"view" : @((uint64_t)(uintptr_t)(__bridge void *)view), @"allowed" : @(allowed)});
+  NSView *tabView = TabViewAround(view);
+  Emit(@{@"event" : @"overscroll", @"view" : @((uint64_t)(uintptr_t)(__bridge void *)tabView), @"allowed" : @(allowed)});
 }
 
 @end
@@ -2719,18 +2743,47 @@ extern "C" ArdiaBridgeStatus ardia_bridge_page_view(void *view, uint32_t query, 
       case 0:
         *out_answer = [pageView isPageView:target];
         break;
-      case 1:
-        *out_answer = [pageView takeSwipes:target];
+      case 1: {
+        NSView *renderView = RenderViewIn(pageView, target);
+        *out_answer = renderView && [pageView takeSwipes:renderView];
         break;
-      case 2:
-        *out_answer = [pageView takesSwipes:target];
+      }
+      case 2: {
+        NSView *renderView = RenderViewIn(pageView, target);
+        *out_answer = renderView && [pageView takesSwipes:renderView];
         break;
+      }
       case 3:
         *out_answer = [pageView isEditingText:target];
         break;
       default:
         return ARDIA_BRIDGE_BAD_ARGUMENT;
     }
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_page_frame(void *view, uint64_t *out_mark, bool *out_widget_hidden) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    if (!out_mark || !out_widget_hidden) return ARDIA_BRIDGE_BAD_ARGUMENT;
+    *out_mark = 0;
+    *out_widget_hidden = false;
+    Class pageView = PageViewClass();
+    if (!pageView) return ARDIA_BRIDGE_NOT_LOADED;
+    if (!view) return ARDIA_BRIDGE_OK;
+    NSView *target = (__bridge NSView *)view;
+    if (![target isKindOfClass:NSView.class]) return ARDIA_BRIDGE_BAD_ARGUMENT;
+    NSView *widget = RenderViewIn(pageView, target);
+    if (!widget) return ARDIA_BRIDGE_OK;
+    *out_widget_hidden = widget.hidden;
+    uint64_t mark = 1469598103934665603ULL;
+    auto mix = [&mark](const void *pointer) { mark = (mark ^ static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pointer))) * 1099511628211ULL; };
+    for (CALayer *tree in widget.layer.sublayers)
+      for (CALayer *content in tree.sublayers) {
+        mix((__bridge const void *)content);
+        mix((__bridge const void *)content.contents);
+      }
+    *out_mark = mark;
     return ARDIA_BRIDGE_OK;
   });
 }
@@ -3128,9 +3181,13 @@ struct MenuRoles {
 
 void ApplyShortcut(NSMenuItem *item, NSDictionary *spec) {
   NSString *key = OptStr(spec, @"key");
-  if (!key.length) return;
+  NSEventModifierFlags modifiers = (NSEventModifierFlags)OptNum(spec, @"modifiers", 0) & NSEventModifierFlagDeviceIndependentFlagsMask;
+  if (!key.length) {
+    if (Flag(spec, @"alternate") && modifiers) item.keyEquivalentModifierMask = modifiers;
+    return;
+  }
   item.keyEquivalent = key;
-  item.keyEquivalentModifierMask = (NSEventModifierFlags)OptNum(spec, @"modifiers", 0) & NSEventModifierFlagDeviceIndependentFlagsMask;
+  item.keyEquivalentModifierMask = modifiers;
 }
 
 NSMenu *BuildMenu(NSDictionary *spec, MenuRoles &roles);
@@ -3160,6 +3217,9 @@ NSMenuItem *BuildItem(NSDictionary *spec, MenuRoles &roles) {
   }
   ApplyShortcut(item, spec);
   item.hidden = Flag(spec, @"hidden");
+  if (item.hidden && [item respondsToSelector:@selector(setAllowsKeyEquivalentWhenHidden:)]) {
+    item.allowsKeyEquivalentWhenHidden = YES;
+  }
   item.alternate = Flag(spec, @"alternate");
   return item;
 }
@@ -3202,6 +3262,7 @@ NSDictionary *DescribeItem(NSMenuItem *item) {
     @"key" : item.keyEquivalent ?: @"",
     @"modifiers" : @(item.keyEquivalent.length ? item.keyEquivalentModifierMask : 0),
     @"hidden" : @(item.hidden),
+    @"keyWhenHidden" : @([item respondsToSelector:@selector(allowsKeyEquivalentWhenHidden)] && item.allowsKeyEquivalentWhenHidden),
     @"alternate" : @(item.alternate),
     @"checked" : @(item.state == NSControlStateValueOn),
     @"action" : item.action ? NSStringFromSelector(item.action) : NSNull.null,
