@@ -49,7 +49,8 @@ export const SuggestionRow = memo(function SuggestionRow({ row, typed, roles, in
   const ripple = useMaterialRipple();
   const twoLine = row.kind !== "query" || Boolean(row.detail);
   const panel = design === "redesigned";
-  const rowStyle = material ? [styles.materialRow, twoLine ? styles.materialRowTwoLine : null] : panel ? [styles.panelRow, bottomRadius === undefined ? null : { borderBottomLeftRadius: bottomRadius, borderBottomRightRadius: bottomRadius }] : styles.row;
+  const lastRowCorners = bottomRadius === undefined ? null : { borderBottomLeftRadius: bottomRadius, borderBottomRightRadius: bottomRadius };
+  const rowStyle = material ? [styles.materialRow, twoLine ? styles.materialRowTwoLine : null] : [panel ? styles.panelRow : styles.row, lastRowCorners];
   const content = panel ? <PanelRowContent row={row} typed={typed} roles={roles} /> : <RowContent row={row} typed={typed} roles={roles} interactive={interactive} onRefine={onRefine} />;
   const menuActions = menu.map((item, index) => ({ name: `${MENU_ACTION}${index}`, label: item.label, run: item.run }));
   if (!interactive) {

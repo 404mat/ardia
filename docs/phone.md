@@ -2737,8 +2737,8 @@ the larger one. A full pill or circle that does not reach the corner keeps its o
   bottom (the screen's corner less its 8 pt inset, `FLOATING_BOTTOM_RADIUS` in `Sheet.tsx`, was a fixed 50);
 - the drawn menu's press pill (30.5 less 10 on Android, 16 less 6 on iPhone) and the menus' and confirmation card's
   frost inside their 0.5 and 0.33 pt rims; the confirmation card takes its own 31 corner, and its buttons 31 less
-  16.3; the toast's tile (16 less 12); the search panel's last row when the panel rounds all four corners (its
-  radius less the 16 pt row inset);
+  16.3; the toast's tile (16 less 12); the search panel's last row and its scrub highlight when the panel rounds all
+  four corners, on iPad and in the command bar (its radius less the 8 pt rows inset);
 - the deck's From Your Mac badge (each card's corner less 10: 3 in the grid, 6 on the pile and Material cards, 10 on
   the arc); the Spaces banner wraps its Fix button (12 + 12, 24); the sync sketch's phone screen (22 less 4);
 - the Search widget's field and mic (`ContainerRelativeShape` on iPhone; 26 less 16, 10 dp, on Android); the share
