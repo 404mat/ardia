@@ -38,12 +38,11 @@ process-wide-mutable-static crates/ardia-app/src/import.rs last save time per im
 process-wide-mutable-static crates/ardia-app/src/intro_music.rs the onboarding track playing on the process's one audio output
 process-wide-mutable-static crates/ardia-app/src/launch_journey.rs the launch timeline of this process run, reported once
 process-wide-mutable-static crates/ardia-app/src/library_actions.rs download flows started from the library; per-coordinator, candidate for Bridge
-process-wide-mutable-static crates/ardia-app/src/link_clicks.rs last input time; moves to control_scope::PerScope in #5762
 process-wide-mutable-static crates/ardia-app/src/link_sources.rs senders of links from other apps waiting to be matched; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/meadow.rs meadow shader events and shown state for the process's one meadow renderer
 process-wide-mutable-static crates/ardia-app/src/mouse_shortcuts.rs page mouse-button presses and held buttons; input state, candidate for control_scope::PerScope
+process-wide-mutable-static crates/ardia-app/src/native_messaging.rs native-messaging launch probe and watched user-data directory for app-activation resyncs; process-wide observer
 process-wide-mutable-static crates/ardia-app/src/page_swipe.rs page swipes in flight; input state, candidate for control_scope::PerScope
-process-wide-mutable-static crates/ardia-app/src/peek_links.rs last mouse-up; moves to control_scope::PerScope in #5762
 process-wide-mutable-static crates/ardia-app/src/plugins/mod.rs plugin commits waiting for their tab to bind; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/plugins/official.rs verified official-plugin stamps by path, a disk-verification cache for the process
 process-wide-mutable-static crates/ardia-app/src/plugins/service.rs page bars already counted per tab; telemetry dedupe, candidate for Bridge
@@ -65,6 +64,7 @@ process-wide-mutable-static crates/ardia-app/src/telemetry_snapshot.rs the lates
 process-wide-mutable-static crates/ardia-app/src/text_services.rs the macOS text-services command channel, one services provider per process
 process-wide-mutable-static crates/ardia-app/src/webkit/autofill.rs WebKit autofill book; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/webkit/certs.rs certificate transport writes for the process's WebKit network session
+process-wide-mutable-static crates/ardia-app/src/webkit/context_menu.rs WebKit context-menu search engine label and test dump path; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/webkit/downloads.rs WebKit download services set up once per process
 process-wide-mutable-static crates/ardia-app/src/webkit/logins.rs WebKit login book; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/webkit/media.rs WebKit media book; per-coordinator, candidate for Bridge

@@ -1359,6 +1359,9 @@ test("a lock take chained with anything but && is blocked, for every lock", () =
     "scripts/agent/locked pointer --take bb3; # note\ndrive",
     "tee >(scripts/agent/locked pointer --take bb3) < log && drive",
     "cat < `scripts/agent/locked pointer --take bb3; drive`",
+    "scripts/agent/locked pointer --take bb3\\ #note; drive",
+    "scripts/agent/locked pointer --take bb3\\\t#note; drive",
+    "scripts/agent/locked pointer --take bb3\\\n#note; drive",
   ]) {
     assert.equal(verdict(command), "blocked", command);
   }
@@ -1385,6 +1388,8 @@ test("a gated take, a take on its own and the single-command form all run", () =
     "(scripts/agent/locked pointer --take bb3) && drive",
     "(scripts/agent/locked pointer --take bb3 --wait 60)",
     "scripts/agent/locked pointer --take bb3 # note",
+    "scripts/agent/locked pointer --take bb3\\\\ # note; drive",
+    "scripts/agent/locked pointer --take bb3\\ #note && drive",
     "{ scripts/agent/locked pointer --take bb3; }",
     "{ scripts/agent/locked pointer --take bb3; } && drive",
     'lock=pointer; scripts/agent/locked "$lock" --take bb3 && drive',
