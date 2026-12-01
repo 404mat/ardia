@@ -84,6 +84,15 @@ published_row() {
   exit 0
 }
 
+tag_has_key() {
+  local tag=$1 key=$2 tagged tagged_key
+  tagged=$(gh api "repos/$gh_repo/commits/refs/tags/$tag" --jq .sha)
+  git -C "$repo" cat-file -e "$tagged^{commit}" 2>/dev/null ||
+    { echo "publish: $tag points at ${tagged:0:12}, which isn't a commit on main; check the tag by hand" >&2; exit 1; }
+  tagged_key=$("$repo/engine/engine-key.sh" --platform win "$tagged")
+  [ "$tagged_key" = "$key" ] || { echo "publish: $tag points at ${tagged:0:12}, whose Windows key isn't ${key:0:12}; check the tag by hand" >&2; exit 1; }
+}
+
 mark_published() {
   local tag=$1 asset=$2 sha=$3 release name marker
   shift 3
@@ -132,6 +141,7 @@ case "$platform" in
     [ -f "$zip" ] || { echo "publish: no $zip (tree.sh package first)" >&2; exit 1; }
     tag="windows-engine-${key:0:12}" asset=$(basename "$zip")
     companions=("$asset.sha256")
+    ! gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1 || tag_has_key "$tag" "$key"
     published_row "$key" "$tag" "$asset" "${companions[@]}" || true
     sha=$(shasum -a 256 "$zip" | awk '{ print $1 }')
     echo "$sha  $asset" >"$zip.sha256"
@@ -140,9 +150,7 @@ case "$platform" in
         --title "Windows engine ${key:0:12}" \
         --notes "Windows x64 and arm64 engines for engine key $key (engine/engine-key.sh --platform win), built by Engine CI from $(git -C "$repo" rev-parse HEAD). scripts/windows/engine/prebuilt.json pins both once both are here. Not an app release." >&2 ||
       gh release view "$tag" -R "$gh_repo" >/dev/null
-    tagged=$(gh api "repos/$gh_repo/commits/$tag" --jq .sha)
-    git -C "$repo" cat-file -e "$tagged^{commit}" 2>/dev/null && [ "$("$repo/engine/engine-key.sh" --platform win "$tagged")" = "$key" ] ||
-      { echo "publish: $tag points at ${tagged:0:12}, whose Windows key isn't ${key:0:12}; check the tag by hand" >&2; exit 1; }
+    tag_has_key "$tag" "$key"
     gh release upload "$tag" -R "$gh_repo" "$zip" "$zip.sha256" >&2
     row=$(printf '%s\t%s\t%s' "$key" "$tag" "$sha")
     ;;

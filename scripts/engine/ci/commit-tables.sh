@@ -53,14 +53,15 @@ for attempt in $(seq 1 "$retries"); do
       win-x64 | win-arm64)
         [ "$pinned_windows" != "$key" ] || continue
         [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["key"])' "$repo/scripts/windows/engine/prebuilt.json")" != "$key" ] || continue
-        if [ "$("$repo/engine/engine-key.sh" --platform win)" != "$key" ]; then
+        main_key=$("$repo/engine/engine-key.sh" --platform win)
+        if [ "$main_key" != "$key" ]; then
           echo "commit-tables: main's Windows key moved past ${key:0:12}; its pin would roll main back, so it's left out"
           continue
         fi
         windows="$tag"
         work=$(mktemp -d)
         gh api "repos/$gh_repo/releases/tags/$tag" >"$work/release.json"
-        gh api "repos/$gh_repo/commits/$tag" --jq .sha >"$work/source"
+        gh api "repos/$gh_repo/commits/refs/tags/$tag" --jq .sha >"$work/source"
         for cpu in x64 arm64; do
           marker="ardia-chromium-win-$cpu.zip.published.json"
           : >"$work/release.json.$cpu"
