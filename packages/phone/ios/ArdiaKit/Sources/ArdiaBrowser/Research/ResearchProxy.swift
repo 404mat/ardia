@@ -13,6 +13,7 @@ public final class ResearchProxy: @unchecked Sendable {
   private let route: Route
   private let onRefused: @Sendable () -> Void
   private var listener: NWListener?
+  private var stopped = false
   private var connections: [ObjectIdentifier: NWConnection] = [:]
 
   public init(resolve: @escaping Resolve = ResearchProxy.systemResolve, route: @escaping Route = ResearchProxy.directRoute, onRefused: @escaping @Sendable () -> Void = {}) {
@@ -26,7 +27,8 @@ public final class ResearchProxy: @unchecked Sendable {
     for connection in connections.values { connection.cancel() }
   }
 
-  public func start() async throws -> NWEndpoint {
+  public func start(timeout: Duration = .seconds(3)) async throws -> NWEndpoint {
+    if queue.sync(execute: { stopped }) { throw CancellationError() }
     let parameters = NWParameters.tcp
     parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
     parameters.acceptLocalOnly = true
@@ -44,12 +46,20 @@ public final class ResearchProxy: @unchecked Sendable {
       }
       queue.async { self.listener = listener }
       listener.start(queue: queue)
+      let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
+      queue.asyncAfter(deadline: .now() + seconds) {
+        if once.take() {
+          listener.cancel()
+          continuation.resume(throwing: CancellationError())
+        }
+      }
     }
     return .hostPort(host: .ipv4(.loopback), port: port)
   }
 
   public func stop() {
     queue.async { [self] in
+      stopped = true
       listener?.cancel()
       listener = nil
       for connection in connections.values { connection.cancel() }
@@ -94,29 +104,43 @@ public final class ResearchProxy: @unchecked Sendable {
   }
 
   private func serve(_ client: NWConnection, head: Data, rest: Data) {
-    guard let request = ProxyRequest(head: head) else { return refuse(client) }
-    guard ResearchAddressPolicy.allows(host: request.host, port: Int(request.port)) else { return refuse(client) }
+    guard !stopped, let request = ProxyRequest(head: head) else { return refuse(client, counted: false) }
+    let portAllowed = request.isTunnel ? (request.port == 443 || request.port == 80) : request.port == 80
+    guard portAllowed, ResearchAddressPolicy.allowsHost(request.host) else { return refuse(client) }
     let resolve = resolve
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let addresses = ResearchAddressPolicy.literalAddress(request.host).map { [$0] } ?? resolve(request.host)
       let checked = !addresses.isEmpty && addresses.allSatisfy(ResearchAddressPolicy.isPublic)
       self?.queue.async {
         guard let self else { return }
-        guard checked, let address = addresses.first else { return self.refuse(client) }
-        self.connect(client, to: self.route(address, request.port), request: request, rest: rest)
+        guard !self.stopped else { return self.forget(client) }
+        guard !addresses.isEmpty else { return self.refuse(client, counted: false) }
+        guard checked, !addresses.isEmpty else { return self.refuse(client) }
+        self.connect(client, trying: addresses, index: 0, deadline: .now() + Self.connectTimeout, request: request, rest: rest)
       }
     }
   }
 
-  private func connect(_ client: NWConnection, to endpoint: NWEndpoint, request: ProxyRequest, rest: Data) {
+  private func connect(_ client: NWConnection, trying addresses: [[UInt8]], index: Int, deadline: DispatchTime, request: ProxyRequest, rest: Data) {
+    guard !stopped, index < addresses.count, DispatchTime.now() < deadline else {
+      sendBadGateway(client)
+      return
+    }
+    let endpoint = route(addresses[index], request.port)
     let parameters = NWParameters.tcp
     if let options = parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
-      options.connectionTimeout = Int(Self.connectTimeout)
+      let remaining = max(1, Int(ceil(Double(deadline.uptimeNanoseconds - DispatchTime.now().uptimeNanoseconds) / 1_000_000_000)))
+      options.connectionTimeout = min(Int(Self.connectTimeout), remaining)
     }
     parameters.preferNoProxies = true
     let upstream = NWConnection(to: endpoint, using: parameters)
     track(upstream)
     let once = Once()
+    queue.asyncAfter(deadline: deadline) { [weak self, weak upstream] in
+      guard let self, let upstream, once.take() else { return }
+      self.forget(upstream)
+      self.sendBadGateway(client)
+    }
     upstream.stateUpdateHandler = { [weak self] state in
       guard let self else { return }
       switch state {
@@ -132,16 +156,30 @@ public final class ResearchProxy: @unchecked Sendable {
         self.pipe(from: upstream, to: client)
       case .failed, .waiting:
         if once.take() {
-          client.send(content: Data("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { [weak self] _ in self?.forget(client) })
+          self.forget(upstream)
+          if index + 1 < addresses.count, !self.stopped, DispatchTime.now() < deadline {
+            self.connect(client, trying: addresses, index: index + 1, deadline: deadline, request: request, rest: rest)
+          } else {
+            self.sendBadGateway(client)
+          }
+        } else {
+          self.forget(upstream)
         }
-        self.forget(upstream)
       case .cancelled:
         self.forget(upstream)
-        self.forget(client)
+        if !once.isTaken {
+          self.forget(client)
+        }
       default: break
       }
     }
     upstream.start(queue: queue)
+  }
+
+  private func sendBadGateway(_ client: NWConnection) {
+    client.send(content: Data("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { [weak self] _ in
+      self?.queue.async { self?.forget(client) }
+    })
   }
 
   private func pipe(from source: NWConnection, to sink: NWConnection) {
@@ -167,8 +205,8 @@ public final class ResearchProxy: @unchecked Sendable {
     forget(second)
   }
 
-  private func refuse(_ client: NWConnection) {
-    onRefused()
+  private func refuse(_ client: NWConnection, counted: Bool = true) {
+    if counted { onRefused() }
     client.send(content: Data("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { [weak self] _ in
       self?.queue.async { self?.forget(client) }
     })
@@ -254,6 +292,8 @@ struct ProxyRequest {
 private final class Once: @unchecked Sendable {
   private let lock = NSLock()
   private var taken = false
+
+  var isTaken: Bool { lock.withLock { taken } }
 
   func take() -> Bool {
     lock.withLock {

@@ -13,6 +13,7 @@ object ResearchAddressPolicy {
     fun allowsUrl(url: HttpUrl): Boolean {
         if (url.scheme != "http" && url.scheme != "https") return false
         if (url.port != HttpUrl.defaultPort(url.scheme)) return false
+        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return false
         return allowsHost(url.host)
     }
 
@@ -20,7 +21,7 @@ object ResearchAddressPolicy {
         val host = rawHost.lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").removeSuffix(".")
         if (host.isEmpty()) return false
         literalAddress(host)?.let { return isPublic(it) }
-        if (host.contains(':') || endsInNumber(host)) return false
+        if (host.contains(':') || host.contains('%') || endsInNumber(host)) return false
         if (!host.contains('.')) return false
         return localSuffixes.none { host == it || host.endsWith(".$it") }
     }
@@ -84,7 +85,7 @@ object ResearchAddressPolicy {
             a == 169 && b == 254 -> false
             a == 172 && b in 16..31 -> false
             a == 192 && b == 168 -> false
-            a == 192 && b == 0 && c == 0 -> false
+            a == 192 && b == 0 && c == 0 -> (address[3].toInt() and 0xff) in 9..10
             a == 192 && b == 0 && c == 2 -> false
             a == 198 && (b == 18 || b == 19) -> false
             a == 198 && b == 51 && c == 100 -> false
@@ -107,6 +108,9 @@ object ResearchAddressPolicy {
             byte(0) == 0x20 && byte(1) == 0x02 -> isPublicV4(embedded(2))
             byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x00 && byte(3) == 0x00 -> false
             byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x0d && byte(3) == 0xb8 -> false
+            byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x00 && byte(3) == 0x02 && byte(4) == 0 && byte(5) == 0 -> false
+            byte(0) == 0x3f && (byte(1) and 0xf0) == 0xf0 -> false
+            byte(0) == 0x5f && byte(1) == 0x00 -> false
             (byte(0) and 0xfe) == 0xfc -> false
             byte(0) == 0xfe && (byte(1) and 0xc0) == 0x80 -> false
             byte(0) == 0xfe && (byte(1) and 0xc0) == 0xc0 -> false

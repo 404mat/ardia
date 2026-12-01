@@ -41,7 +41,7 @@ final class ResearchSession: Identifiable {
   private(set) var answer = ""
   private(set) var writer: Writer?
   private(set) var chatGPTFellBack = false
-  var refusedPrivateAddress: Bool { loader.refusedPrivateAddress }
+  private(set) var refusedPrivateAddress = false
   var onSettled: ((ResearchSession) -> Void)?
 
   @ObservationIgnored private var task: Task<Void, Never>?
@@ -80,6 +80,7 @@ final class ResearchSession: Identifiable {
   func rewrite() {
     guard !sources.isEmpty, isFinished else { return retry() }
     task?.cancel()
+    refusedPrivateAddress = false
     answer = ""
     writer = nil
     phase = .writing
@@ -88,7 +89,7 @@ final class ResearchSession: Identifiable {
         try await write()
         try Task.checkCancellation()
         finish()
-        settle()
+        settle(includeRefusals: false)
       } catch {}
     }
   }
@@ -127,8 +128,9 @@ final class ResearchSession: Identifiable {
     }
   }
 
-  private func settle() {
+  private func settle(includeRefusals: Bool = true) {
     guard isFinished, !Task.isCancelled else { return }
+    refusedPrivateAddress = includeRefusals ? loader.takeRefusedPrivateAddress() : false
     onSettled?(self)
   }
 

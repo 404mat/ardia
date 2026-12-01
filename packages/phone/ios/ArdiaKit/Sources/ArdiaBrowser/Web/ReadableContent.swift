@@ -30,6 +30,22 @@ public struct ReadableContent: Codable, Equatable, Sendable {
     return try JSONDecoder().decode(ReadableContent.self, from: data)
   }
 
+  @MainActor
+  public static func extract(html: String, url: URL, in webView: WKWebView) async throws -> ReadableContent {
+    let wrapped = """
+    const parsed = new DOMParser().parseFromString(html, "text/html");
+    const base = parsed.createElement("base");
+    base.href = pageUrl;
+    parsed.head.prepend(base);
+    return ((document, location) => {
+    \(script)
+    })(parsed, new URL(pageUrl));
+    """
+    let raw = try await webView.callAsyncJavaScript(wrapped, arguments: ["html": html, "pageUrl": url.absoluteString], in: nil, contentWorld: world)
+    guard let json = raw as? String, let data = json.data(using: .utf8) else { throw ReadableContentError.notReadable }
+    return try JSONDecoder().decode(ReadableContent.self, from: data)
+  }
+
   static let script = #"""
   const MAX_CHARS = 200000;
   const POSITIVE = /article|body|content|entry|main|page|post|text|blog|story|prose|recipe|instructions|ingredients/i;

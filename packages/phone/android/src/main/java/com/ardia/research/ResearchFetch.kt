@@ -16,7 +16,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.CookieJar
 import okhttp3.Dns
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -43,15 +42,6 @@ class ResearchFetch(private val dns: Dns = ResearchDns(), socketFactory: SocketF
         .apply { if (socketFactory != null) socketFactory(socketFactory) }
         .build()
 
-    fun resolvesPublic(url: String): Boolean {
-        val parsed = url.toHttpUrlOrNull() ?: return false
-        if (!ResearchAddressPolicy.allowsUrl(parsed)) return false
-        if (ResearchAddressPolicy.literalAddress(parsed.host) != null) return true
-        return runCatching { dns.lookup(parsed.host) }.isSuccess
-    }
-
-    fun open(request: Request, timeoutMillis: Long): Response = open(request, timeoutMillis, Calls())
-
     suspend fun <T> exchange(request: Request, timeoutMillis: Long, read: (Response) -> T): T = coroutineScope {
         val calls = Calls()
         val guard = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
@@ -70,6 +60,7 @@ class ResearchFetch(private val dns: Dns = ResearchDns(), socketFactory: SocketF
 
     private fun open(request: Request, timeoutMillis: Long, calls: Calls): Response {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        if (request.method != "GET" || request.body != null) throw ProtocolException("only GET")
         var current = request
         var hops = 0
         while (true) {
@@ -82,7 +73,8 @@ class ResearchFetch(private val dns: Dns = ResearchDns(), socketFactory: SocketF
             val next = response.header("Location")?.let { current.url.resolve(it) } ?: return response
             response.close()
             if (++hops > MAXIMUM_REDIRECTS) throw ProtocolException("too many redirects")
-            current = current.newBuilder().url(next).apply { if (current.method != "GET" && current.method != "HEAD") get() }.build()
+            val sameOrigin = next.scheme == current.url.scheme && next.host == current.url.host && next.port == current.url.port
+            current = current.newBuilder().url(next).apply { if (!sameOrigin) CROSS_ORIGIN_DROPPED.forEach(::removeHeader) }.build()
         }
     }
 
@@ -106,5 +98,6 @@ class ResearchFetch(private val dns: Dns = ResearchDns(), socketFactory: SocketF
 
     companion object {
         const val MAXIMUM_REDIRECTS = 10
+        private val CROSS_ORIGIN_DROPPED = listOf("Authorization", "Cookie", "Proxy-Authorization")
     }
 }

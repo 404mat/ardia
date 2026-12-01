@@ -11,10 +11,6 @@ public enum ResearchAddressPolicy {
     return allowsHost(host)
   }
 
-  public static func allows(host: String, port: Int) -> Bool {
-    (port == 80 || port == 443) && allowsHost(host)
-  }
-
   public static func allowsHost(_ rawHost: String) -> Bool {
     let host = bare(rawHost)
     guard !host.isEmpty else { return false }
@@ -98,7 +94,8 @@ public enum ResearchAddressPolicy {
     case (169, 254, _): return false
     case (172, 16...31, _): return false
     case (192, 168, _): return false
-    case (192, 0, 0), (192, 0, 2): return false
+    case (192, 0, 0): return address[3] == 9 || address[3] == 10
+    case (192, 0, 2): return false
     case (198, 18...19, _): return false
     case (198, 51, 100), (203, 0, 113): return false
     case (224..., _, _): return false
@@ -117,6 +114,9 @@ public enum ResearchAddressPolicy {
     if address[0] == 0x01, address[1] == 0x00, address[2..<8].allSatisfy({ $0 == 0 }) { return false }
     if address[0] == 0x20, address[1] == 0x02 { return isPublicV4(embedded(2)) }
     if address[0...3] == [0x20, 0x01, 0x00, 0x00] || address[0...3] == [0x20, 0x01, 0x0d, 0xb8] { return false }
+    if address[0...5] == [0x20, 0x01, 0x00, 0x02, 0x00, 0x00] { return false }
+    if address[0] == 0x3f, address[1] & 0xf0 == 0xf0 { return false }
+    if address[0] == 0x5f, address[1] == 0x00 { return false }
     if address[0] & 0xfe == 0xfc { return false }
     if address[0] == 0xfe, address[1] & 0xc0 == 0x80 || address[1] & 0xc0 == 0xc0 { return false }
     if address[0] == 0xff { return false }

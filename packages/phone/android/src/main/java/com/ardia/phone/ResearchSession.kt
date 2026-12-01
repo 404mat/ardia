@@ -61,7 +61,8 @@ internal class ResearchSession(context: Context, val query: String, val forcesEx
         private set
     var isWritingWithChatGPT = false
         private set
-    val refusedPrivateAddress: Boolean get() = loader.refusedPrivateAddress
+    var refusedPrivateAddress = false
+        private set
     var onSettled: ((ResearchSession) -> Unit)? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -92,13 +93,14 @@ internal class ResearchSession(context: Context, val query: String, val forcesEx
         if (sources.isEmpty() || !isFinished && !isWritingWithChatGPT) return retry()
         task?.cancel()
         rewroteAfterGeminiNanoDownload = afterGeminiNanoDownload
+        refusedPrivateAddress = false
         answer = ""
         writer = null
         phase = Phase.Writing
         task = scope.launch {
             write()
             finish()
-            settle()
+            settle(includeRefusals = false)
         }
     }
 
@@ -141,8 +143,11 @@ internal class ResearchSession(context: Context, val query: String, val forcesEx
         }
     }
 
-    private fun settle() {
-        if (isFinished) onSettled?.invoke(this)
+    private fun settle(includeRefusals: Boolean = true) {
+        if (isFinished) {
+            refusedPrivateAddress = if (includeRefusals) loader.takeRefusedPrivateAddress() else false
+            onSettled?.invoke(this)
+        }
     }
 
     private fun finish() {

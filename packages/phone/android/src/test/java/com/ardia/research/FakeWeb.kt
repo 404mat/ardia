@@ -13,11 +13,12 @@ import okhttp3.Dns
 
 class FakeWeb : Closeable {
     private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
-    private val routes = mutableMapOf<String, String>()
+    private val routes = java.util.concurrent.ConcurrentHashMap<String, String>()
     val requested = CopyOnWriteArrayList<String>()
+    val seenHeaders = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
 
-    val names = Dns { host ->
-        when (host) {
+    val names = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> = when (val host = hostname) {
             "public.example", "www.public.example" -> listOf(InetAddress.getByAddress(host, byteArrayOf(93, 184.toByte(), 216.toByte(), 34)))
             "rebind.example" -> listOf(InetAddress.getByAddress(host, byteArrayOf(10, 0, 0, 5)))
             "mixed.example" -> listOf(InetAddress.getByAddress(host, byteArrayOf(93, 184.toByte(), 216.toByte(), 34)), InetAddress.getByAddress(host, byteArrayOf(127, 0, 0, 1)))
@@ -63,12 +64,17 @@ class FakeWeb : Closeable {
         val reader = it.getInputStream().bufferedReader()
         val path = reader.readLine()?.split(' ')?.getOrNull(1) ?: return
         var host = ""
+        val headers = LinkedHashMap<String, String>()
         while (true) {
             val line = reader.readLine() ?: break
             if (line.isEmpty()) break
-            if (line.startsWith("Host:", ignoreCase = true)) host = line.substringAfter(':').trim()
+            val name = line.substringBefore(':').trim().lowercase()
+            val value = line.substringAfter(':', "").trim()
+            headers[name] = value
+            if (name == "host") host = value
         }
         requested += host + path
+        seenHeaders[host + path] = headers
         val reply = routes[host + path] ?: response("404 Not Found", "Content-Type: text/plain", "")
         it.getOutputStream().apply {
             write(reply.toByteArray())

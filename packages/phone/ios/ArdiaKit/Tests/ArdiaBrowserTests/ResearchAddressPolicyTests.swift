@@ -21,15 +21,32 @@ import WebKit
     "ftp://public.example/secret", "file:///etc/hosts", "http://user:pass@public.example/",
   ]
 
+  private static func sharedAddressTable() throws -> [String: [String]] {
+    let url = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("research-addresses.json")
+    let data = try Data(contentsOf: url)
+    return try JSONDecoder().decode([String: [String]].self, from: data)
+  }
+
   @Test func refusesPrivateLoopbackLinkLocalAndLocalNames() throws {
-    for text in Self.privateURLs {
+    let table = try Self.sharedAddressTable()
+    let refused = try #require(table["refused"])
+    #expect(refused.count > 40)
+    for text in refused {
       let url = try #require(URL(string: text), "\(text)")
       #expect(!ResearchAddressPolicy.allows(url), "\(text)")
     }
   }
 
   @Test func allowsPublicAddressesAndNames() throws {
-    for text in ["https://en.wikipedia.org/wiki/Mount_Everest", "http://93.184.216.34/", "https://[2606:4700::1111]/", "https://public.example:443/a", "http://172.32.0.1/", "http://100.128.0.1/", "https://example.com./x"] {
+    let table = try Self.sharedAddressTable()
+    let allowed = try #require(table["allowed"])
+    for text in allowed {
       let url = try #require(URL(string: text))
       #expect(ResearchAddressPolicy.allows(url), "\(text)")
     }
@@ -89,6 +106,7 @@ final class FakeWeb: @unchecked Sendable {
   static let names: ResearchProxy.Resolve = { host in
     switch host {
     case "public.example", "www.public.example": [[93, 184, 216, 34]]
+    case "multi.example": [[93, 184, 216, 35], [93, 184, 216, 34]]
     case "rebind.example": [[10, 0, 0, 5]]
     case "mixed.example": [[93, 184, 216, 34], [127, 0, 0, 1]]
     case "mapped.example": [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 168, 1, 1]]
@@ -98,7 +116,10 @@ final class FakeWeb: @unchecked Sendable {
 
   var route: ResearchProxy.Route {
     let port = port
-    return { _, _ in .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!) }
+    return { address, _ in
+      let targetPort: UInt16 = address == [93, 184, 216, 35] ? 1 : port
+      return .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: targetPort)!)
+    }
   }
 
   func page(_ hostAndPath: String, _ text: String) {
@@ -171,5 +192,22 @@ final class FakeWeb: @unchecked Sendable {
     let content = await loader.read(ResearchLink(url: URL(string: "http://public.example/start")!, title: "Sintra"))
     #expect(content?.text.contains("Sintra palaces") == true)
     #expect(!loader.refusedPrivateAddress)
+  }
+
+  @Test func proxyFallsBackToSecondCheckedPublicAddressWhenFirstFails() async throws {
+    let web = try await FakeWeb()
+    web.page("multi.example/article", "Cascais lighthouse")
+    let loader = ResearchPageLoader(blocker: nil, resolve: FakeWeb.names, route: web.route)
+    let content = await loader.read(ResearchLink(url: URL(string: "http://multi.example/article")!, title: "Cascais"))
+    #expect(content?.text.contains("Cascais lighthouse") == true)
+    #expect(!loader.refusedPrivateAddress)
+  }
+
+  @Test func takeRefusedPrivateAddressConsumesTheFlagOnce() async throws {
+    let web = try await FakeWeb()
+    let loader = ResearchPageLoader(blocker: nil, resolve: FakeWeb.names, route: web.route)
+    #expect(await loader.read(ResearchLink(url: URL(string: "http://127.0.0.1/secret")!, title: "x")) == nil)
+    #expect(loader.takeRefusedPrivateAddress())
+    #expect(!loader.takeRefusedPrivateAddress())
   }
 }

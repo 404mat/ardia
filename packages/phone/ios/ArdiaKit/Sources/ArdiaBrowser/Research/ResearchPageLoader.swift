@@ -1,5 +1,4 @@
 import Foundation
-import Network
 import Synchronization
 import WebKit
 
@@ -7,27 +6,19 @@ import WebKit
 public final class ResearchPageLoader {
   static let searchTimeout: Duration = .seconds(10)
   static let pageTimeout: Duration = .seconds(8)
-  static let settle: Duration = .milliseconds(350)
+  static let inertRulesIdentifier = "ardia-research-inert"
+  static let blockEverything = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#
 
   static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) " + BrowserUserAgent.applicationName
 
-  static let pageGuard = """
-    (() => {
-    for (const name of ["WebSocket", "WebTransport", "RTCPeerConnection", "webkitRTCPeerConnection"]) {
-    try { Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false }); } catch (_) {}
-    }
-    try { Object.defineProperty(Navigator.prototype, "serviceWorker", { get: () => undefined, configurable: false }); } catch (_) {}
-    })();
-    """
-
-  private let dataStore = WKWebsiteDataStore.nonPersistent()
   private let blocker: ContentBlocker?
-  private let blockedResources = BlockedResourceCounter()
-  private let proxy: ResearchProxy
+  private let fetcher: ResearchPageFetcher
   private let refusals: Refusals
-  private var proxyReady: Task<Bool, Never>?
+  private var inertRules: WKContentRuleList?
 
   public var refusedPrivateAddress: Bool { refusals.happened }
+
+  public func takeRefusedPrivateAddress() -> Bool { refusals.take() }
 
   public convenience init(blocker: ContentBlocker?) {
     let refusals = Refusals()
@@ -42,88 +33,63 @@ public final class ResearchPageLoader {
   private init(blocker: ContentBlocker?, refusals: Refusals, proxy: ResearchProxy) {
     self.blocker = blocker
     self.refusals = refusals
-    self.proxy = proxy
+    fetcher = ResearchPageFetcher(proxy: proxy, onRefused: { refusals.record() })
   }
 
   deinit {
-    proxy.stop()
+    fetcher.stop()
+  }
+
+  public func finish() {
+    fetcher.stop()
   }
 
   public func searchLinks(for query: String) async throws -> [ResearchLink] {
     guard let page = ResearchSearch.resultsPage(for: query) else { return [] }
-    var request = URLRequest(url: page, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.searchTimeout.seconds)
-    request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-    request.setValue(Locale.preferredLanguages.prefix(3).joined(separator: ","), forHTTPHeaderField: "Accept-Language")
-    let (data, response) = try await URLSession(configuration: .ephemeral).data(for: request)
-    guard (response as? HTTPURLResponse)?.statusCode == 200 else { return [] }
-    return ResearchSearch.links(fromHTML: String(decoding: data, as: UTF8.self))
+    guard let fetched = try await fetcher.fetch(page, userAgent: Self.userAgent, languages: Self.languages, timeout: Self.searchTimeout, allowsHost: { _ in true }) else { return [] }
+    return ResearchSearch.links(fromHTML: fetched.html)
   }
 
   public func read(_ link: ResearchLink) async -> ReadableContent? {
-    guard ResearchAddressPolicy.allows(link.url) else {
-      refusals.record()
-      return nil
-    }
-    guard await startProxy() else { return nil }
-    let webView = makeWebView()
-    defer { webView.stopLoading() }
     do {
-      let waiter = try await load(link.url, in: webView, timeout: Self.pageTimeout)
-      try await Task.sleep(for: Self.settle)
-      guard !waiter.refused else { return nil }
-      return try await ReadableContent.extract(from: webView)
+      let blocker = blocker
+      guard let page = try await fetcher.fetch(link.url, userAgent: Self.userAgent, languages: Self.languages, timeout: Self.pageTimeout, allowsHost: { host in
+        await MainActor.run { !(blocker?.blocksRequest(toHost: host) ?? false) }
+      }) else { return nil }
+      try Task.checkCancellation()
+      return try await extract(page)
     } catch {
       return nil
     }
   }
 
-  private func startProxy() async -> Bool {
-    if let proxyReady { return await proxyReady.value }
-    let proxy = proxy
-    let dataStore = dataStore
-    let task = Task { @MainActor in
-      guard let endpoint = try? await proxy.start() else { return false }
-      var configuration = ProxyConfiguration(httpCONNECTProxy: endpoint)
-      configuration.allowFailover = false
-      dataStore.proxyConfigurations = [configuration]
-      return true
-    }
-    proxyReady = task
-    return await task.value
-  }
+  private static var languages: String { Locale.preferredLanguages.prefix(3).joined(separator: ",") }
 
-  private func makeWebView() -> WKWebView {
+  private func extract(_ page: ResearchPage) async throws -> ReadableContent? {
+    let rules = try await inertRuleList()
     let configuration = WKWebViewConfiguration()
-    configuration.websiteDataStore = dataStore
-    configuration.applicationNameForUserAgent = BrowserUserAgent.applicationName
+    configuration.websiteDataStore = .nonPersistent()
+    configuration.userContentController.add(rules)
     configuration.mediaTypesRequiringUserActionForPlayback = .all
-    #if os(iOS)
-      configuration.allowsInlineMediaPlayback = false
-    #endif
-    configuration.defaultWebpagePreferences.preferredContentMode = .mobile
-    configuration.userContentController.addUserScript(WKUserScript(source: Self.pageGuard, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-    blocker?.install(on: configuration.userContentController, counter: blockedResources)
-    return WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: configuration)
+    let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: configuration)
+    let waiter = InertPageWaiter()
+    webView.navigationDelegate = waiter
+    defer {
+      webView.stopLoading()
+      webView.navigationDelegate = nil
+    }
+    webView.loadHTMLString("<!doctype html><title></title>", baseURL: nil)
+    guard try await waiter.wait(timeout: Self.pageTimeout) else { return nil }
+    return try await ReadableContent.extract(html: page.html, url: page.url, in: webView)
   }
 
-  private func load(_ url: URL, in webView: WKWebView, timeout: Duration) async throws -> PageLoadWaiter {
-    let waiter = PageLoadWaiter(refusals: refusals)
-    webView.navigationDelegate = waiter
-    try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-        waiter.continuation = continuation
-        blocker?.prepareNavigation(of: webView.configuration.userContentController, toHost: url.host(), isPrivate: true)
-        webView.load(URLRequest(url: url, timeoutInterval: timeout.seconds))
-        Task { @MainActor [weak waiter] in
-          try? await Task.sleep(for: timeout)
-          waiter?.finish(nil)
-        }
-      }
-    } onCancel: {
-      Task { @MainActor in waiter.finish(CancellationError()) }
-    }
-    webView.navigationDelegate = nil
-    return waiter
+  private func inertRuleList() async throws -> WKContentRuleList {
+    if let inertRules { return inertRules }
+    guard let store = WKContentRuleListStore.default() else { throw ReadableContentError.pageNotLoaded }
+    let compiled = try await store.compileContentRuleList(forIdentifier: Self.inertRulesIdentifier, encodedContentRuleList: Self.blockEverything)
+    guard let compiled else { throw ReadableContentError.pageNotLoaded }
+    inertRules = compiled
+    return compiled
   }
 }
 
@@ -135,67 +101,54 @@ final class Refusals: Sendable {
   func record() {
     count.add(1, ordering: .relaxed)
   }
+
+  func take() -> Bool {
+    count.exchange(0, ordering: .relaxed) > 0
+  }
 }
 
 @MainActor
-private final class PageLoadWaiter: NSObject, WKNavigationDelegate {
-  var continuation: CheckedContinuation<Void, Error>?
-  private(set) var refused = false
-  private let refusals: Refusals
+private final class InertPageWaiter: NSObject, WKNavigationDelegate {
+  private var continuation: CheckedContinuation<Bool, Never>?
+  private var finished: Bool?
 
-  init(refusals: Refusals) {
-    self.refusals = refusals
+  func wait(timeout: Duration) async throws -> Bool {
+    if let finished { return finished }
+    let timer = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: timeout)
+      self?.finish(false)
+    }
+    defer { timer.cancel() }
+    return await withCheckedContinuation { continuation in
+      if let finished {
+        continuation.resume(returning: finished)
+      } else {
+        self.continuation = continuation
+      }
+    }
   }
 
-  func finish(_ error: Error?) {
-    guard let continuation else { return }
-    self.continuation = nil
-    if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+  private func finish(_ loaded: Bool) {
+    guard finished == nil else { return }
+    finished = loaded
+    continuation?.resume(returning: loaded)
+    continuation = nil
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    finish(nil)
+    finish(true)
   }
 
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-    failUnlessReplaced(error)
+    finish(false)
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-    failUnlessReplaced(error)
-  }
-
-  func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
-    guard let url = webView.url, !ResearchAddressPolicy.allows(url) else { return }
-    refuse(webView)
-  }
-
-  private func failUnlessReplaced(_ error: Error) {
-    let error = error as NSError
-    let replaced = (error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled) || (error.domain == WKError.errorDomain && error.code == 102)
-    if !replaced || refused { finish(error) }
-  }
-
-  private func refuse(_ webView: WKWebView) {
-    refused = true
-    refusals.record()
-    webView.stopLoading()
-    finish(CancellationError())
+    finish(false)
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-    guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() else { return .cancel }
-    if scheme == "about" { return .allow }
-    guard scheme == "https" || scheme == "http" else { return .cancel }
-    guard ResearchAddressPolicy.allows(url) else {
-      if navigationAction.targetFrame?.isMainFrame ?? true {
-        refused = true
-        finish(CancellationError())
-      }
-      refusals.record()
-      return .cancel
-    }
-    return .allow
+    navigationAction.request.url?.scheme?.lowercased() == "about" ? .allow : .cancel
   }
 }
 

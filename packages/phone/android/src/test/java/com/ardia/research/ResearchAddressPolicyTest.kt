@@ -2,6 +2,7 @@ package com.ardia.research
 
 import kotlinx.coroutines.runBlocking
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -9,60 +10,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ResearchAddressPolicyTest {
-    private val privateUrls = listOf(
-        "http://127.0.0.1/secret",
-        "http://127.1/secret",
-        "http://0x7f000001/secret",
-        "http://0x7f.1/secret",
-        "http://2130706433/secret",
-        "http://017700000001/secret",
-        "http://0177.0.0.1/secret",
-        "http://0/secret",
-        "http://0.0.0.0/secret",
-        "http://[::1]/secret",
-        "http://[::]/secret",
-        "http://[::ffff:127.0.0.1]/secret",
-        "http://[::ffff:7f00:1]/secret",
-        "http://[::ffff:192.168.1.1]/secret",
-        "http://[::127.0.0.1]/secret",
-        "http://[64:ff9b::a9fe:a9fe]/secret",
-        "http://[2002:c0a8:0101::]/secret",
-        "http://169.254.169.254/latest/meta-data/",
-        "http://10.0.0.1/secret",
-        "http://172.16.0.1/secret",
-        "http://172.31.255.255/secret",
-        "http://192.168.1.1/secret",
-        "http://100.64.0.1/secret",
-        "http://100.127.255.255/secret",
-        "http://224.0.0.1/secret",
-        "http://255.255.255.255/secret",
-        "http://[fc00::1]/secret",
-        "http://[fd12:3456::1]/secret",
-        "http://[fe80::1]/secret",
-        "http://[ff02::1]/secret",
-        "http://localhost/secret",
-        "http://LOCALHOST./secret",
-        "http://api.localhost/secret",
-        "http://printer.local/secret",
-        "http://metadata.google.internal/computeMetadata/v1/",
-        "http://router.lan/secret",
-        "http://nas.home.arpa/secret",
-        "http://intranet/secret",
-        "http://public.example:8080/secret",
-        "https://public.example:80/secret",
-        "ftp://public.example/secret",
-        "file:///etc/hosts",
-    )
+    private val table = org.json.JSONObject(java.io.File("../research-addresses.json").readText())
+
+    private fun urls(key: String): List<String> = table.getJSONArray(key).let { list -> (0 until list.length()).map { list.getString(it) } }
 
     @Test
-    fun refusesPrivateLoopbackLinkLocalAndLocalNames() {
-        for (url in privateUrls) assertFalse(url, ResearchAddressPolicy.allowsUrl(url))
+    fun refusesEveryAddressInTheSharedTable() {
+        assertTrue(urls("refused").size > 40)
+        for (url in urls("refused")) assertFalse(url, ResearchAddressPolicy.allowsUrl(url))
     }
 
     @Test
-    fun allowsPublicAddressesAndNames() {
-        for (url in listOf("https://en.wikipedia.org/wiki/Mount_Everest", "http://93.184.216.34/", "https://[2606:4700::1111]/", "https://public.example:443/a", "http://172.32.0.1/", "http://100.128.0.1/", "https://example.com./x")) {
-            assertTrue(url, ResearchAddressPolicy.allowsUrl(url))
+    fun allowsEveryPublicAddressInTheSharedTable() {
+        for (url in urls("allowed")) assertTrue(url, ResearchAddressPolicy.allowsUrl(url))
+    }
+
+    @Test
+    fun onlyGetIsFetched() {
+        FakeWeb().use { web ->
+            val fetch = ResearchFetch(ResearchDns(web.names), web.sockets)
+            val post = Request.Builder().url("http://public.example/form").post("x".toRequestBody()).build()
+            assertTrue(runCatching { runBlocking { fetch.exchange(post, 5_000) { it.code } } }.exceptionOrNull() is java.net.ProtocolException)
+            assertTrue(web.requested.isEmpty())
         }
     }
 
@@ -136,6 +105,27 @@ class ResearchAddressPolicyTest {
             val result = runCatching { runBlocking { fetch.exchange(Request.Builder().url("http://127.0.0.1/secret").build(), 5_000) { it.body?.string() } } }
             assertTrue(result.exceptionOrNull() is ResearchAddressRefused)
             assertTrue(web.requested.isEmpty())
+        }
+    }
+
+    @Test
+    fun crossOriginRedirectDropsCredentialHeaders() {
+        FakeWeb().use { web ->
+            web.redirect("public.example/auth", "http://www.public.example/target")
+            web.page("www.public.example/target", "done")
+            val fetch = ResearchFetch(ResearchDns(web.names), web.sockets)
+            val request = Request.Builder()
+                .url("http://public.example/auth")
+                .header("Authorization", "Bearer secret")
+                .header("Cookie", "sid=123")
+                .header("Proxy-Authorization", "Basic abc")
+                .build()
+            val text = runBlocking { fetch.exchange(request, 5_000) { it.body?.string() } }
+            assertTrue(text.orEmpty().contains("done"))
+            val targetHeaders = web.seenHeaders["www.public.example/target"].orEmpty()
+            assertFalse(targetHeaders.containsKey("authorization"))
+            assertFalse(targetHeaders.containsKey("cookie"))
+            assertFalse(targetHeaders.containsKey("proxy-authorization"))
         }
     }
 }
