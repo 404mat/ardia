@@ -155,7 +155,9 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
   if (!labelsComplete) waits.push(`More than ${LABEL_PAGE} labels, so a hold could be missed`);
   if (!suitesComplete) waits.push(`More than ${SUITE_PAGE} check suites and the rest couldn't be read`);
 
-  const latest = latestContexts(contexts);
+  const waived = names.has(GREPTILE_WAIVED);
+  const isGreptile = (context) => context.kind === "check" && context.app === GREPTILE_APP && context.name === GREPTILE_CHECK;
+  const latest = latestContexts(contexts).filter((context) => !(waived && isGreptile(context)));
   const failed = new Set();
   const running = new Set();
   for (const context of latest) {
@@ -175,8 +177,8 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
     waits.push(`${ANCHOR_WORKFLOW} hasn't started on this head (a fork's workflows wait for a maintainer's approval)`);
   }
 
-  if (!names.has(GREPTILE_WAIVED)) {
-    const greptile = latest.filter((context) => context.kind === "check" && context.app === GREPTILE_APP && context.name === GREPTILE_CHECK);
+  if (!waived) {
+    const greptile = latest.filter(isGreptile);
     if (!greptile.length) waits.push(`Greptile hasn't reviewed this head (add \`${GREPTILE_WAIVED}\` to land without it)`);
     else if (greptile.every((context) => context.status === "COMPLETED") && !greptile.every((context) => context.conclusion === "SUCCESS")) {
       const conclusion = greptile.map((context) => context.conclusion || "no result").join(", ").toLowerCase();
@@ -325,18 +327,21 @@ function listedNumbers(listed, sha) {
   return (listed || []).filter((item) => item && item.head && item.head.sha === sha).map((item) => item.number);
 }
 
-async function sweep(github, repo, core, now = Date.now()) {
+async function sweep(github, repo, core, { now = Date.now(), dispatch }) {
   const since = now - SWEEP_DAYS * DAY_MS;
-  const results = [];
+  const dispatched = [];
   const failed = [];
   const seenHeads = new Set();
-  const guarded = async (label, action) => {
+  const send = async (sha, label) => {
     try {
-      results.push(await action());
+      await dispatch(sha);
+      dispatched.push(sha);
+      if (core) core.info(`${label} ${sha.slice(0, 9)}: verdict changed, gating it in its own run`);
     } catch (error) {
       failed.push(`${label}: ${error.message}`);
     }
   };
+  const unchanged = (pull) => pull && gatePlan(evaluate(pull), latestGateRun(pull.contexts)).action === "none";
   let cursor = null;
   for (let page = 0; page < 50; page += 1) {
     const data = await github.graphql(SWEEP_QUERY, { owner: repo.owner, name: repo.repo, cursor, after: null });
@@ -354,14 +359,9 @@ async function sweep(github, repo, core, now = Date.now()) {
     for (const [sha, nodes] of byHead) {
       if (seenHeads.has(sha)) continue;
       seenHeads.add(sha);
-      await guarded(`#${nodes.map((node) => node.number).join(",")}`, async () => {
-        const pulls = nodes.map(pullFromSweepNode);
-        if (pulls.length === 1 && pulls[0]) {
-          const plan = gatePlan(evaluate(pulls[0]), latestGateRun(pulls[0].contexts));
-          if (plan.action === "none") return plan;
-        }
-        return gateHead(github, repo, sha, nodes.map((node) => node.number), core);
-      });
+      const pulls = nodes.map(pullFromSweepNode);
+      if (pulls.length === 1 && unchanged(pulls[0])) continue;
+      await send(sha, `#${nodes.map((node) => node.number).join(",")}`);
     }
     if (older || !connection.pageInfo.hasNextPage) break;
     cursor = connection.pageInfo.endCursor;
@@ -373,13 +373,19 @@ async function sweep(github, repo, core, now = Date.now()) {
     for (const node of connection.nodes) {
       if (!node.autoMergeRequest || seenHeads.has(node.headRefOid)) continue;
       seenHeads.add(node.headRefOid);
-      await guarded(`#${node.number}`, () => gateHead(github, repo, node.headRefOid, [node.number], core));
+      try {
+        if (unchanged(await readPull(github, repo, node.number))) continue;
+      } catch (error) {
+        failed.push(`#${node.number}: ${error.message}`);
+        continue;
+      }
+      await send(node.headRefOid, `#${node.number}`);
     }
     if (!connection.pageInfo.hasNextPage) break;
     cursor = connection.pageInfo.endCursor;
   }
-  if (failed.length) throw new Error(`The gate couldn't be written on ${failed.length} head(s): ${failed.join("; ")}`);
-  return results;
+  if (failed.length) throw new Error(`The sweep couldn't check ${failed.length} head(s): ${failed.join("; ")}`);
+  return dispatched;
 }
 
 function eventTargets(eventName, payload) {
@@ -400,12 +406,19 @@ async function ensureLabels(github, repo) {
   }
 }
 
-async function run({ github, context, core }) {
+async function run({ github, context, core, sha = "" }) {
   const repo = context.repo;
+  if (sha) {
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`"${sha.slice(0, 60)}" isn't a commit id`);
+    await gateHead(github, repo, sha, [], core);
+    return;
+  }
   const target = eventTargets(context.eventName, context.payload);
   if (target.sweep) {
+    const ref = (context.payload.repository && context.payload.repository.default_branch) || "main";
+    const dispatch = (head) => github.rest.actions.createWorkflowDispatch({ owner: repo.owner, repo: repo.repo, workflow_id: "land.yml", ref, inputs: { sha: head } });
     await ensureLabels(github, repo);
-    await sweep(github, repo, core);
+    await sweep(github, repo, core, { dispatch });
     return;
   }
   await gateHead(github, repo, target.sha, target.numbers, core);

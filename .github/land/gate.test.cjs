@@ -214,8 +214,20 @@ test("the Land workflow never checks out or runs pull request code", () => {
   assert.match(land, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   assert.match(land, /persist-credentials: false/);
   assert.doesNotMatch(land, /head\.ref|head_branch|github\.head_ref|pull_request\.head\.sha \}\}\n\s+persist/);
-  assert.doesNotMatch(land, /contents: write|actions: write|pull-requests: write/);
+  assert.match(land, /^permissions: \{\}$/m);
+  const evaluateJob = /^ {2}evaluate:\n([\s\S]*?)\n {2}sweep:/m.exec(land)[1];
+  const sweepJob = /^ {2}sweep:\n([\s\S]*)$/m.exec(land)[1];
+  assert.doesNotMatch(evaluateJob, /contents: write|actions: write|pull-requests: write|issues: write/);
+  assert.match(evaluateJob, /checks: write/);
+  assert.match(sweepJob, /if: \$\{\{ github\.event_name == 'schedule' \|\| \(github\.event_name == 'workflow_dispatch' && inputs\.sha == ''\) \}\}/);
+  assert.doesNotMatch(sweepJob, /checks: write|contents: write/);
   assert.equal(workflowName(land), gate.GATE_WORKFLOW);
+});
+
+test("the gate re-runs when a check starts or restarts, not only when it finishes", () => {
+  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
+  assert.match(land, /workflow_run:\n {4}types: \[requested, in_progress, completed\]/);
+  assert.match(land, /check_run:\n {4}types: \[created, rerequested, completed\]/);
 });
 
 test("the labels the gate reads are the ones that re-run it", () => {
@@ -357,14 +369,32 @@ test("a fork's run, which lists no pull requests, is found by its head", async (
   assert.deepEqual(await gate.openPullsAtHead(github, REPO, "not-a-sha"), []);
 });
 
-test("the sweep writes only what changed, from a fresh read", async () => {
+test("the sweep writes nothing itself: it hands each changed head to a run serialized with that head's events", async () => {
   const github = fakeGithub({
     sweepPages: [{ nodes: [graphNode({ number: 1, contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }), graphNode({ number: 2, labels: ["hold"] }), graphNode({ number: 3, hasNextPage: true })] }],
-    pulls: { 2: graphNode({ number: 2, labels: ["hold"] }), 3: graphNode({ number: 3, contexts: [conventionsNode] }) },
   });
-  await gate.sweep(github, REPO, null);
-  assert.deepEqual(writes(github).map((call) => [call.params.head_sha, call.params.status]), [[sha(2), "completed"], [sha(3), "in_progress"]]);
-  assert.ok(!github.calls.some((call) => call.kind === "graphql" && call.variables.number === 1), "an unchanged PR isn't re-read");
+  const dispatched = [];
+  await gate.sweep(github, REPO, null, { dispatch: async (head) => dispatched.push(head) });
+  assert.deepEqual(dispatched, [sha(2), sha(3)]);
+  assert.deepEqual(writes(github), []);
+});
+
+test("a scheduled run dispatches land.yml on the default branch with the head, and a dispatched run gates only that head", async () => {
+  const github = fakeGithub({ sweepPages: [{ nodes: [graphNode({ number: 2, labels: ["hold"] })] }], pulls: { 2: graphNode({ number: 2, labels: ["hold"] }) }, search: { [sha(2)]: [2] } });
+  const dispatches = [];
+  github.rest.actions = { createWorkflowDispatch: async (params) => dispatches.push(params) };
+  await gate.run({ github, context: { repo: REPO, eventName: "schedule", payload: { repository: { default_branch: "main" } } }, core: null });
+  assert.deepEqual(dispatches, [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: sha(2) } }]);
+  await gate.run({ github, context: { repo: REPO, eventName: "workflow_dispatch", payload: {} }, core: null, sha: sha(2) });
+  assert.equal(writes(github)[0].params.head_sha, sha(2));
+  await assert.rejects(gate.run({ github, context: { repo: REPO, eventName: "workflow_dispatch", payload: {} }, core: null, sha: "main; echo" }), /isn't a commit id/);
+});
+
+test("greptile-waived also clears a failed or running Greptile check, never another check", () => {
+  for (const options of [{ conclusion: "FAILURE" }, { status: "IN_PROGRESS", conclusion: "" }]) {
+    assert.equal(gate.evaluate({ contexts: [conventions(), greptile(options)], labels: [gate.GREPTILE_WAIVED] }).state, "success", JSON.stringify(options));
+  }
+  assert.equal(gate.evaluate({ contexts: [conventions(), greptile(), run("Mac", "build", { conclusion: "FAILURE" })], labels: [gate.GREPTILE_WAIVED] }).state, "failure");
 });
 
 test("the sweep reads a sweep row's rollup only when it belongs to the head", () => {
@@ -373,15 +403,15 @@ test("the sweep reads a sweep row's rollup only when it belongs to the head", ()
   assert.equal(gate.pullFromSweepNode(graphNode()).complete, true);
 });
 
-test("one head the sweep can't write doesn't stop the rest, and the run still fails", async () => {
-  const github = fakeGithub({ sweepPages: [{ nodes: [graphNode({ number: 1, labels: ["hold"] }), graphNode({ number: 2, labels: ["hold"] })] }], pulls: { 1: graphNode({ number: 1, labels: ["hold"] }), 2: graphNode({ number: 2, labels: ["hold"] }) } });
-  const create = github.rest.checks.create;
-  github.rest.checks.create = async (params) => {
-    if (params.head_sha === sha(1)) throw new Error("boom");
-    return create(params);
+test("one head the sweep can't hand off doesn't stop the rest, and the run still fails", async () => {
+  const github = fakeGithub({ sweepPages: [{ nodes: [graphNode({ number: 1, labels: ["hold"] }), graphNode({ number: 2, labels: ["hold"] })] }] });
+  const dispatched = [];
+  const dispatch = async (head) => {
+    if (head === sha(1)) throw new Error("boom");
+    dispatched.push(head);
   };
-  await assert.rejects(gate.sweep(github, REPO, null), /#1: boom/);
-  assert.deepEqual(writes(github).map((call) => call.params.head_sha), [sha(2)]);
+  await assert.rejects(gate.sweep(github, REPO, null, { dispatch }), /#1: boom/);
+  assert.deepEqual(dispatched, [sha(2)]);
 });
 
 test("the sweep stops at PRs quiet for days but still gates any with auto-merge on", async () => {
@@ -389,9 +419,10 @@ test("the sweep stops at PRs quiet for days but still gates any with auto-merge 
   const old = new Date(now - (gate.SWEEP_DAYS + 1) * 24 * 60 * 60 * 1000).toISOString();
   const github = fakeGithub({
     sweepPages: [{ more: true, nodes: [graphNode({ number: 1, labels: ["hold"], updatedAt: new Date(now).toISOString() }), graphNode({ number: 2, labels: ["hold"], updatedAt: old })] }],
-    listPages: [[{ number: 1, headRefOid: sha(1), autoMergeRequest: { enabledAt: old } }, { number: 2, headRefOid: sha(2), autoMergeRequest: null }, { number: 6, headRefOid: sha(6), autoMergeRequest: { enabledAt: old } }]],
-    pulls: { 1: graphNode({ number: 1, labels: ["hold"] }), 6: graphNode({ number: 6, labels: ["hold"], updatedAt: old }) },
+    listPages: [[{ number: 1, headRefOid: sha(1), autoMergeRequest: { enabledAt: old } }, { number: 2, headRefOid: sha(2), autoMergeRequest: null }, { number: 6, headRefOid: sha(6), autoMergeRequest: { enabledAt: old } }, { number: 7, headRefOid: sha(7), autoMergeRequest: { enabledAt: old } }]],
+    pulls: { 6: graphNode({ number: 6, labels: ["hold"], updatedAt: old }), 7: graphNode({ number: 7, updatedAt: old, contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }) },
   });
-  await gate.sweep(github, REPO, null, now);
-  assert.deepEqual(writes(github).map((call) => call.params.head_sha), [sha(1), sha(6)]);
+  const dispatched = [];
+  await gate.sweep(github, REPO, null, { now, dispatch: async (head) => dispatched.push(head) });
+  assert.deepEqual(dispatched, [sha(1), sha(6)]);
 });
