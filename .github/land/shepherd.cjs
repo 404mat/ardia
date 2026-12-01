@@ -3,30 +3,42 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const gate = require("./gate.cjs");
+const mergeMainModule = require("./merge-main.cjs");
 
 const STALLED = "stalled";
 const STALLED_SPEC = { name: STALLED, color: "fbca04", description: "Quiet for a while and not landing; the PR shepherd's note says why" };
 const STALLED_MARKER = "<!-- ardia-land:stalled";
 const MERGED_MARKER = "<!-- ardia-land:json-merged -->";
 const RETARGET_MARKER = "<!-- ardia-land:retargeted -->";
+const BOT = "github-actions[bot]";
 const QUIET_MS = 30 * 60 * 1000;
 const RECENT_MS = 3 * 24 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_FLAKY_DAYS = 14;
 const MAX_JSON_MERGES = 5;
 const MAX_FLAKE_RUNS = 10;
+const MAX_NEW_FLAGS = 15;
 const EXAMINED_KEEP = 500;
 const BOARD_BRANCH = "pr-board";
 const BOARD_FILE = "board.json";
 const BOARD_VERSION = 1;
+const BOARD_COMMIT_PREFIX = "PR board ";
 const PAGE = 20;
+const THREAD_PAGE = 100;
 const TRUSTED = "vouch:trusted";
 const UNVOUCHED = "vouch:unvouched";
 const DENOUNCED = "vouch:denounced";
-const RUN_CI = "run-ci";
+const PR_EVENTS = new Set(["pull_request", "pull_request_target"]);
 const FLAKY_PATH = path.join(__dirname, "flaky.json");
 const TEAM_PATH = path.join(__dirname, "..", "TEAM.td");
-const MAX_NEW_FLAGS = 15;
+
+const PR_FIELDS = `
+  number title url updatedAt isDraft isCrossRepository headRefName headRefOid baseRefName mergeable state
+  author { login }
+  autoMergeRequest { enabledAt }
+  labels(first: 100) { totalCount nodes { name } }
+  reviewThreads(first: ${THREAD_PAGE}) { totalCount nodes { isResolved } }
+  commits(last: 1) { nodes { commit { oid checkSuites(first: 50) { totalCount nodes { databaseId status app { slug } workflowRun { databaseId event workflow { name } } } } statusCheckRollup { contexts(first: ${gate.CONTEXT_PAGE}) { ${gate.CONTEXT_FIELDS} } } } } }`;
 
 const BOARD_QUERY = `query($owner: String!, $name: String!, $cursor: String) {
   repository(owner: $owner, name: $name) {
@@ -34,51 +46,40 @@ const BOARD_QUERY = `query($owner: String!, $name: String!, $cursor: String) {
     defaultBranchRef { name target { oid } }
     pullRequests(states: OPEN, first: ${PAGE}, after: $cursor, orderBy: { field: UPDATED_AT, direction: DESC }) {
       pageInfo { hasNextPage endCursor }
-      nodes {
-        number title url updatedAt isDraft isCrossRepository headRefName headRefOid baseRefName mergeable state
-        author { login }
-        autoMergeRequest { enabledAt }
-        labels(first: 50) { nodes { name } }
-        reviewThreads(first: 100) { nodes { isResolved } }
-        commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: ${gate.CONTEXT_PAGE}) { ${gate.CONTEXT_FIELDS} } } } } }
-      }
+      nodes { ${PR_FIELDS} }
     }
   }
 }`;
 
+const ONE_PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { ${PR_FIELDS} } }
+}`;
+
+const STALLED_SEARCH_QUERY = `query($search: String!) {
+  search(query: $search, type: ISSUE, first: 50) { nodes { ... on PullRequest { number } } }
+}`;
+
 function describe(node, contexts, complete) {
+  const pull = gate.toPull(node, contexts, complete);
+  const threads = node.reviewThreads;
+  const unread = Math.max(0, (threads.totalCount || 0) - threads.nodes.length);
   return {
-    number: node.number,
+    ...pull,
     title: node.title,
     url: node.url,
-    updatedAt: node.updatedAt,
-    state: node.state || "OPEN",
-    isDraft: node.isDraft,
     crossRepo: Boolean(node.isCrossRepository),
     branch: node.headRefName,
-    head: node.headRefOid,
     base: node.baseRefName,
     mergeable: node.mergeable,
     author: (node.author && node.author.login) || "",
     autoMerge: Boolean(node.autoMergeRequest),
-    labels: node.labels.nodes.map((label) => label.name),
-    threads: node.reviewThreads.nodes.filter((thread) => !thread.isResolved).length,
-    contexts,
-    complete,
+    threads: threads.nodes.filter((thread) => !thread.isResolved).length + unread,
   };
-}
-
-function nodeContexts(node) {
-  const commit = node.commits.nodes[0] && node.commits.nodes[0].commit;
-  const connection = commit && commit.statusCheckRollup && commit.statusCheckRollup.contexts;
-  if (!commit || !connection) return { contexts: [], complete: Boolean(!commit || commit.oid === node.headRefOid) };
-  if (commit.oid !== node.headRefOid || connection.pageInfo.hasNextPage) return null;
-  return { contexts: connection.nodes.map(gate.normalizeContext).filter(Boolean), complete: true };
 }
 
 function untracked(pr) {
   const labels = new Set(pr.labels);
-  return pr.isDraft || labels.has(gate.HOLD) || labels.has(DENOUNCED) || (labels.has(UNVOUCHED) && !labels.has(RUN_CI));
+  return pr.isDraft || labels.has(gate.HOLD) || labels.has(DENOUNCED) || labels.has(UNVOUCHED);
 }
 
 function stalledReasons(pr, verdict, defaultBranch, jsonAttempt, { team = null, autoMergeAllowed = true } = {}) {
@@ -121,6 +122,14 @@ function stalledPlan(pr, reasons, previous, now) {
   return { action: "flag", key, body: stalledBody(pr, reasons, key, now) };
 }
 
+function parseTeam(text) {
+  return new Set(text.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#") && !line.startsWith("-")).map((line) => line.split(/\s+/)[0]));
+}
+
+function loadTeam() {
+  return parseTeam(fs.readFileSync(TEAM_PATH, "utf8"));
+}
+
 function validateFlaky(entries, now = Date.now()) {
   if (!Array.isArray(entries)) throw new Error("flaky.json must hold a list");
   const active = [];
@@ -142,14 +151,6 @@ function validateFlaky(entries, now = Date.now()) {
   return { active, expired };
 }
 
-function parseTeam(text) {
-  return new Set(text.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#") && !line.startsWith("-")).map((line) => line.split(/\s+/)[0]));
-}
-
-function loadTeam() {
-  return parseTeam(fs.readFileSync(TEAM_PATH, "utf8"));
-}
-
 function loadFlaky(now) {
   return validateFlaky(JSON.parse(fs.readFileSync(FLAKY_PATH, "utf8")), now);
 }
@@ -163,19 +164,19 @@ function failedRuns(prs, examined) {
   for (const pr of prs) {
     if (untracked(pr)) continue;
     for (const context of gate.latestContexts(pr.contexts)) {
-      if (context.kind !== "check" || context.app !== "github-actions" || !context.runId) continue;
+      if (context.kind !== "check" || context.app !== "github-actions" || !context.runId || !PR_EVENTS.has(context.event)) continue;
       if (context.status !== "COMPLETED" || !["FAILURE", "TIMED_OUT"].includes(context.conclusion)) continue;
       if (examined.includes(String(context.runId)) || runs.has(context.runId)) continue;
-      runs.set(context.runId, { runId: context.runId, workflow: context.workflow, number: pr.number });
+      runs.set(context.runId, { runId: context.runId, workflow: context.workflow, number: pr.number, head: pr.head });
     }
   }
   return [...runs.values()].slice(0, MAX_FLAKE_RUNS);
 }
 
-function jsonCandidates(prs, tried, mainSha) {
+function jsonCandidates(prs, tried, mainSha, defaultBranch) {
   const candidates = [];
   for (const pr of prs) {
-    if (pr.mergeable !== "CONFLICTING" || pr.crossRepo || untracked(pr) || !pr.labels.includes(TRUSTED)) continue;
+    if (pr.mergeable !== "CONFLICTING" || pr.base !== defaultBranch || pr.crossRepo || untracked(pr) || !pr.labels.includes(TRUSTED)) continue;
     const attempt = tried[pr.number];
     if (attempt && attempt.key === `${pr.head}:${mainSha}`) continue;
     candidates.push({ number: pr.number, branch: pr.branch, head: pr.head });
@@ -183,21 +184,32 @@ function jsonCandidates(prs, tried, mainSha) {
   return candidates.slice(0, MAX_JSON_MERGES);
 }
 
-function retargets(prs, mergedBases, defaultBranch) {
-  return prs.filter((pr) => pr.base !== defaultBranch && mergedBases.has(pr.base));
-}
-
 function mergedBasesQuery(bases) {
   const variables = {};
   const fields = bases.map((base, index) => {
-    variables[`b${index}`] = base;
-    return `b${index}: pullRequests(headRefName: $b${index}, states: MERGED, first: 1, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number baseRefName } }`;
+    variables[`b${index}`] = `refs/heads/${base}`;
+    return `b${index}: ref(qualifiedName: $b${index}) { target { oid } associatedPullRequests(states: MERGED, first: 5) { nodes { number baseRefName headRefOid headRepository { nameWithOwner } } } }`;
   });
   const declared = bases.map((_, index) => `$b${index}: String!`).join(", ");
   return { query: `query($owner: String!, $name: String!${declared ? `, ${declared}` : ""}) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`, variables };
 }
 
-function boardEntry(pr, verdict, reasons, previous) {
+function landedBases(bases, data, defaultBranch, repoName) {
+  const landed = new Set();
+  bases.forEach((base, index) => {
+    const ref = data.repository[`b${index}`];
+    if (!ref || !ref.target) return;
+    const merged = ref.associatedPullRequests.nodes.some((node) => node.baseRefName === defaultBranch && node.headRefOid === ref.target.oid && node.headRepository && node.headRepository.nameWithOwner === repoName);
+    if (merged) landed.add(base);
+  });
+  return landed;
+}
+
+function retargets(prs, landed, defaultBranch) {
+  return prs.filter((pr) => pr.base !== defaultBranch && landed.has(pr.base));
+}
+
+function boardEntry(pr, verdict, reasons, flagged) {
   return {
     number: pr.number,
     title: pr.title,
@@ -214,31 +226,45 @@ function boardEntry(pr, verdict, reasons, previous) {
     mergeable: pr.mergeable,
     autoMerge: pr.autoMerge,
     labels: pr.labels,
-    stalled: pr.labels.includes(STALLED) || Boolean(previous) ? reasons || [] : [],
+    stalled: flagged ? reasons || [] : [],
   };
 }
 
 async function readState(github, repo) {
   try {
-    const { data } = await github.rest.repos.getContent({ owner: repo.owner, repo: repo.repo, path: BOARD_FILE, ref: BOARD_BRANCH });
-    const board = JSON.parse(Buffer.from(data.content, "base64").toString("utf8"));
-    return board.version === BOARD_VERSION && board.state ? board.state : {};
+    await github.rest.git.getRef({ owner: repo.owner, repo: repo.repo, ref: `heads/${BOARD_BRANCH}` });
   } catch (error) {
     if (error.status === 404) return {};
     throw error;
   }
+  let board;
+  try {
+    const { data } = await github.rest.repos.getContent({ owner: repo.owner, repo: repo.repo, path: BOARD_FILE, ref: BOARD_BRANCH });
+    board = JSON.parse(Buffer.from(data.content, "base64").toString("utf8"));
+  } catch (error) {
+    throw new Error(`${BOARD_BRANCH} exists but holds no readable ${BOARD_FILE} (${error.message}); refusing to overwrite a branch the shepherd didn't write`);
+  }
+  if (!board || board.version !== BOARD_VERSION || !board.state) throw new Error(`${BOARD_BRANCH} holds a board the shepherd doesn't know; refusing to overwrite it`);
+  return board.state;
 }
 
 async function writeBoard(github, repo, board) {
   const content = `${JSON.stringify(board, null, 1)}\n`;
   const { data: tree } = await github.rest.git.createTree({ owner: repo.owner, repo: repo.repo, tree: [{ path: BOARD_FILE, mode: "100644", type: "blob", content }] });
-  const { data: commit } = await github.rest.git.createCommit({ owner: repo.owner, repo: repo.repo, message: `PR board ${board.generatedAt}`, tree: tree.sha, parents: [] });
+  const { data: commit } = await github.rest.git.createCommit({ owner: repo.owner, repo: repo.repo, message: `${BOARD_COMMIT_PREFIX}${board.generatedAt}`, tree: tree.sha, parents: [] });
   try {
     await github.rest.git.updateRef({ owner: repo.owner, repo: repo.repo, ref: `heads/${BOARD_BRANCH}`, sha: commit.sha, force: true });
   } catch (error) {
     if (error.status !== 422 && error.status !== 404) throw error;
     await github.rest.git.createRef({ owner: repo.owner, repo: repo.repo, ref: `refs/heads/${BOARD_BRANCH}`, sha: commit.sha });
   }
+}
+
+async function contextsFor(github, repo, node) {
+  const pulled = gate.pullFromSweepNode(node);
+  if (pulled) return { contexts: pulled.contexts, complete: true };
+  const full = await gate.readPull(github, repo, node.number);
+  return full && full.head === node.headRefOid ? { contexts: full.contexts, complete: full.complete } : { contexts: [], complete: false };
 }
 
 async function readPrs(github, repo, now) {
@@ -259,80 +285,99 @@ async function readPrs(github, repo, now) {
         older = true;
         break;
       }
-      let read = nodeContexts(node);
-      if (!read) {
-        const full = await gate.readPull(github, repo, node.number);
-        read = full ? { contexts: full.contexts, complete: full.complete } : { contexts: [], complete: false };
-      }
+      const read = await contextsFor(github, repo, node);
       prs.push(describe(node, read.contexts, read.complete));
     }
     if (older || !connection.pageInfo.hasNextPage) break;
     cursor = connection.pageInfo.endCursor;
   }
+  const seen = new Set(prs.map((pr) => pr.number));
+  const flagged = await github.graphql(STALLED_SEARCH_QUERY, { search: `repo:${repo.owner}/${repo.repo} is:pr is:open label:${STALLED}` });
+  for (const hit of (flagged && flagged.search && flagged.search.nodes) || []) {
+    if (!hit || seen.has(hit.number)) continue;
+    const data = await github.graphql(ONE_PR_QUERY, { owner: repo.owner, name: repo.repo, number: hit.number });
+    const node = data.repository.pullRequest;
+    if (!node || node.state !== "OPEN") continue;
+    const read = await contextsFor(github, repo, node);
+    prs.push(describe(node, read.contexts, read.complete));
+    seen.add(hit.number);
+  }
   return { prs, defaultBranch, mainSha, autoMergeAllowed };
+}
+
+async function ownedStalledComment(github, repo, number, commentId) {
+  if (!commentId) return null;
+  try {
+    const { data } = await github.rest.issues.getComment({ owner: repo.owner, repo: repo.repo, comment_id: commentId });
+    const ours = data.user && data.user.login === BOT && (data.body || "").startsWith(STALLED_MARKER) && (data.issue_url || "").endsWith(`/issues/${number}`);
+    return ours ? commentId : null;
+  } catch (error) {
+    if (error.status === 404) return null;
+    throw error;
+  }
 }
 
 async function findStalledComment(github, repo, number) {
   const comments = await github.paginate(github.rest.issues.listComments, { owner: repo.owner, repo: repo.repo, issue_number: number, per_page: 100 });
-  const found = comments.filter((comment) => comment.user && comment.user.login === "github-actions[bot]" && (comment.body || "").startsWith(STALLED_MARKER));
+  const found = comments.filter((comment) => comment.user && comment.user.login === BOT && (comment.body || "").startsWith(STALLED_MARKER));
   return found.length ? found[found.length - 1].id : null;
+}
+
+async function stalledCommentId(github, repo, number, previous) {
+  return (await ownedStalledComment(github, repo, number, previous && previous.commentId)) || (await findStalledComment(github, repo, number));
 }
 
 async function applyStalled(github, repo, pr, plan, previous, core) {
   const params = { owner: repo.owner, repo: repo.repo, issue_number: pr.number };
+  const ignoreMissing = (error) => {
+    if (error.status !== 404) throw error;
+  };
   if (plan.action === "clear") {
-    if (pr.labels.includes(STALLED)) {
-      await github.rest.issues.removeLabel({ ...params, name: STALLED }).catch((error) => {
-        if (error.status !== 404) throw error;
-      });
-    }
-    const commentId = (previous && previous.commentId) || (await findStalledComment(github, repo, pr.number));
-    if (commentId) {
-      await github.rest.issues.deleteComment({ owner: repo.owner, repo: repo.repo, comment_id: commentId }).catch((error) => {
-        if (error.status !== 404) throw error;
-      });
-    }
+    if (pr.labels.includes(STALLED)) await github.rest.issues.removeLabel({ ...params, name: STALLED }).catch(ignoreMissing);
+    const commentId = await stalledCommentId(github, repo, pr.number, previous);
+    if (commentId) await github.rest.issues.deleteComment({ owner: repo.owner, repo: repo.repo, comment_id: commentId }).catch(ignoreMissing);
     core.info(`#${pr.number}: no longer stalled`);
     return null;
   }
-  let commentId = (previous && previous.commentId) || (await findStalledComment(github, repo, pr.number));
-  if (commentId) {
-    try {
-      await github.rest.issues.updateComment({ owner: repo.owner, repo: repo.repo, comment_id: commentId, body: plan.body });
-    } catch (error) {
-      if (error.status !== 404) throw error;
-      commentId = null;
-    }
-  }
-  if (!commentId) commentId = (await github.rest.issues.createComment({ ...params, body: plan.body })).data.id;
+  let commentId = await stalledCommentId(github, repo, pr.number, previous);
+  if (commentId) await github.rest.issues.updateComment({ owner: repo.owner, repo: repo.repo, comment_id: commentId, body: plan.body });
+  else commentId = (await github.rest.issues.createComment({ ...params, body: plan.body })).data.id;
   if (!pr.labels.includes(STALLED)) await github.rest.issues.addLabels({ ...params, labels: [STALLED] });
   core.info(`#${pr.number}: stalled (${plan.key})`);
   return { key: plan.key, commentId };
 }
 
-async function rerunFlakes(github, repo, runs, entries, examined, core) {
+async function examineRun(github, repo, candidate, entries, dryRun) {
+  const { data: runInfo } = await github.rest.actions.getWorkflowRun({ owner: repo.owner, repo: repo.repo, run_id: candidate.runId });
+  if (!PR_EVENTS.has(runInfo.event) || runInfo.head_sha !== candidate.head) return {};
+  if (runInfo.run_attempt > 1 || runInfo.status !== "completed") return {};
+  const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { owner: repo.owner, repo: repo.repo, run_id: candidate.runId, filter: "latest", per_page: 100 });
+  const failed = jobs.filter((job) => job.conclusion === "failure" || job.conclusion === "timed_out");
+  if (!failed.length) return {};
+  let matched = null;
+  for (const job of failed) {
+    const { data: log } = await github.rest.actions.downloadJobLogsForWorkflowRun({ owner: repo.owner, repo: repo.repo, job_id: job.id });
+    const entry = matchFlake(entries, runInfo.name, job.name, String(log));
+    if (!entry) return {};
+    matched = matched || entry;
+  }
+  if (!dryRun) await github.rest.actions.reRunWorkflowFailedJobs({ owner: repo.owner, repo: repo.repo, run_id: candidate.runId });
+  return { rerun: { runId: candidate.runId, number: candidate.number, issue: matched.issue, workflow: runInfo.name } };
+}
+
+async function rerunFlakes(github, repo, runs, entries, examined, core, dryRun, failures) {
   const rerun = [];
   for (const candidate of runs) {
-    examined.push(String(candidate.runId));
-    const { data: runInfo } = await github.rest.actions.getWorkflowRun({ owner: repo.owner, repo: repo.repo, run_id: candidate.runId });
-    if (runInfo.run_attempt > 1 || runInfo.status !== "completed") continue;
-    const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { owner: repo.owner, repo: repo.repo, run_id: candidate.runId, filter: "latest", per_page: 100 });
-    const failed = jobs.filter((job) => job.conclusion === "failure" || job.conclusion === "timed_out");
-    if (!failed.length) continue;
-    let matched = null;
-    for (const job of failed) {
-      const { data: log } = await github.rest.actions.downloadJobLogsForWorkflowRun({ owner: repo.owner, repo: repo.repo, job_id: job.id });
-      const entry = matchFlake(entries, runInfo.name, job.name, String(log));
-      if (!entry) {
-        matched = null;
-        break;
+    try {
+      const outcome = await examineRun(github, repo, candidate, entries, dryRun);
+      if (!dryRun) examined.push(String(candidate.runId));
+      if (outcome.rerun) {
+        rerun.push(outcome.rerun);
+        core.info(`#${candidate.number}: ${dryRun ? "would re-run" : "re-ran"} ${outcome.rerun.workflow} run ${candidate.runId}, a known flake (#${outcome.rerun.issue})`);
       }
-      matched = matched || entry;
+    } catch (error) {
+      failures.push(`flake check of run ${candidate.runId}: ${error.message}`);
     }
-    if (!matched) continue;
-    await github.rest.actions.reRunWorkflowFailedJobs({ owner: repo.owner, repo: repo.repo, run_id: candidate.runId });
-    rerun.push({ runId: candidate.runId, number: candidate.number, issue: matched.issue });
-    core.info(`#${candidate.number}: re-ran ${runInfo.name} run ${candidate.runId}, a known flake (#${matched.issue})`);
   }
   return rerun;
 }
@@ -346,8 +391,15 @@ async function ensureLabel(github, repo, spec) {
   }
 }
 
-async function run({ github, context, core, now = Date.now(), appToken = process.env.LAND_APP_TOKEN || "", dryRun = false, mergeCandidates }) {
+async function stillMergeable(github, repo, candidate, defaultBranch) {
+  const { data } = await github.rest.pulls.get({ owner: repo.owner, repo: repo.repo, pull_number: candidate.number });
+  const labels = (data.labels || []).map((item) => item.name);
+  return data.state === "open" && !data.draft && data.head.sha === candidate.head && data.base.ref === defaultBranch && !labels.includes(gate.HOLD) && labels.includes(TRUSTED);
+}
+
+async function run({ github, context, core, now = Date.now(), appToken = process.env.LAND_APP_TOKEN || "", dryRun = false, mergeCandidates = mergeMainModule.mergeCandidates }) {
   const repo = context.repo;
+  const repoName = `${repo.owner}/${repo.repo}`;
   const failures = [];
   const attempt = async (label, action) => {
     try {
@@ -364,7 +416,6 @@ async function run({ github, context, core, now = Date.now(), appToken = process
   const examined = [...(state.examinedRuns || [])];
   const { prs, defaultBranch, mainSha, autoMergeAllowed } = await readPrs(github, repo, now);
   const team = loadTeam();
-  let newFlags = 0;
   const verdicts = new Map(prs.map((pr) => [pr.number, gate.evaluate(pr)]));
   const actions = [];
 
@@ -372,13 +423,14 @@ async function run({ github, context, core, now = Date.now(), appToken = process
   if (bases.length) {
     const { query, variables } = mergedBasesQuery(bases);
     const data = await github.graphql(query, { owner: repo.owner, name: repo.repo, ...variables });
-    const merged = new Set(bases.filter((base, index) => data.repository[`b${index}`].nodes.some((node) => node.baseRefName === defaultBranch)));
-    for (const pr of retargets(prs, merged, defaultBranch)) {
+    for (const pr of retargets(prs, landedBases(bases, data, defaultBranch, repoName), defaultBranch)) {
       if (dryRun) {
         actions.push({ number: pr.number, action: "retarget", from: pr.base });
         continue;
       }
       await attempt(`retarget #${pr.number}`, async () => {
+        const { data: current } = await github.rest.pulls.get({ owner: repo.owner, repo: repo.repo, pull_number: pr.number });
+        if (current.state !== "open" || current.base.ref !== pr.base) return;
         await github.rest.pulls.update({ owner: repo.owner, repo: repo.repo, pull_number: pr.number, base: defaultBranch });
         await github.rest.issues.createComment({ owner: repo.owner, repo: repo.repo, issue_number: pr.number, body: `${RETARGET_MARKER}\n\`${pr.base}\` already landed in \`${defaultBranch}\`, so this PR now targets \`${defaultBranch}\`. Merge \`${defaultBranch}\` into it if GitHub shows conflicts from the squashed base.` });
         actions.push({ number: pr.number, action: "retarget", from: pr.base });
@@ -389,30 +441,41 @@ async function run({ github, context, core, now = Date.now(), appToken = process
 
   const flaky = loadFlaky(now);
   if (flaky.expired.length) core.warning(`Expired flaky.json entries, no longer retried: ${flaky.expired.map((entry) => `#${entry.issue}`).join(", ")}`);
-  if (flaky.active.length && !dryRun) {
-    const rerun = await attempt("flaky re-runs", () => rerunFlakes(github, repo, failedRuns(prs, examined), flaky.active, examined, core));
-    for (const item of rerun || []) actions.push({ number: item.number, action: "rerun", runId: item.runId, issue: item.issue });
+  if (flaky.active.length) {
+    const rerun = await rerunFlakes(github, repo, failedRuns(prs, examined), flaky.active, examined, core, dryRun, failures);
+    for (const item of rerun) actions.push({ number: item.number, action: dryRun ? "would-rerun" : "rerun", runId: item.runId, issue: item.issue });
   }
 
-  const candidates = jsonCandidates(prs, tried, mainSha);
-  if (candidates.length && appToken && !dryRun) {
-    const merge = mergeCandidates || require("./merge-main.cjs").mergeCandidates;
+  const candidates = jsonCandidates(prs, tried, mainSha, defaultBranch);
+  if (candidates.length && (appToken || dryRun)) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "land-merge-"));
-    const results = merge({ candidates, remote: `https://github.com/${repo.owner}/${repo.repo}.git`, token: appToken, defaultBranch, root });
-    fs.rmSync(root, { recursive: true, force: true });
-    for (const result of results) {
-      tried[result.number] = { key: `${result.head}:${mainSha}`, outcome: result.outcome, detail: result.detail || "" };
-      actions.push({ number: result.number, action: `json-${result.outcome}`, detail: result.detail || "" });
-      if (result.outcome === "merged") {
-        await attempt(`merge note #${result.number}`, () =>
-          github.rest.issues.createComment({
-            owner: repo.owner,
-            repo: repo.repo,
-            issue_number: result.number,
-            body: `${MERGED_MARKER}\nMerged \`${defaultBranch}\` into this branch (${result.head.slice(0, 9)}) because its only conflicts were in JSON registries: ${result.files.map((file) => `\`${file}\``).join(", ")}. Pull before your next push: \`git pull --no-rebase\`.`,
-          }),
-        );
+    try {
+      const results = await mergeCandidates({
+        candidates,
+        remote: `https://github.com/${repoName}.git`,
+        token: dryRun ? "" : appToken,
+        defaultBranch,
+        root,
+        dryRun,
+        confirm: (candidate) => stillMergeable(github, repo, candidate, defaultBranch),
+      });
+      for (const result of results) {
+        if (!dryRun && mergeMainModule.isFinal(result)) tried[result.number] = { key: `${result.head}:${result.mainSha || mainSha}`, outcome: result.outcome, detail: result.detail || "" };
+        if (result.outcome === "error") failures.push(`JSON merge #${result.number}: ${result.detail}`);
+        actions.push({ number: result.number, action: `json-${result.outcome}`, detail: result.detail || "" });
+        if (result.outcome === "merged") {
+          await attempt(`merge note #${result.number}`, () =>
+            github.rest.issues.createComment({
+              owner: repo.owner,
+              repo: repo.repo,
+              issue_number: result.number,
+              body: `${MERGED_MARKER}\nMerged \`${defaultBranch}\` into this branch (${result.head.slice(0, 9)}) because its only conflicts were in JSON registries: ${result.files.map((file) => `\`${file}\``).join(", ")}. Pull before your next push: \`git pull --no-rebase\`.`,
+            }),
+          );
+        }
       }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   } else if (candidates.length) {
     core.info(`JSON merge candidates waiting for the ardia-agents App: ${candidates.map((candidate) => `#${candidate.number}`).join(", ")}`);
@@ -420,6 +483,7 @@ async function run({ github, context, core, now = Date.now(), appToken = process
 
   if (!dryRun) await attempt("stalled label", () => ensureLabel(github, repo, STALLED_SPEC));
   const entries = [];
+  let newFlags = 0;
   for (const pr of prs) {
     const verdict = verdicts.get(pr.number);
     const jsonAttempt = tried[pr.number] && tried[pr.number].key === `${pr.head}:${mainSha}` ? tried[pr.number] : null;
@@ -430,15 +494,19 @@ async function run({ github, context, core, now = Date.now(), appToken = process
       if (newFlags >= MAX_NEW_FLAGS) plan = { action: "none" };
       else newFlags += 1;
     }
-    if (plan.action !== "none" && !dryRun) {
-      await attempt(`stalled #${pr.number}`, async () => {
-        const next = await applyStalled(github, repo, pr, plan, previous, core);
-        if (next) stalledState[pr.number] = next;
-        else delete stalledState[pr.number];
-      });
+    let flagged = pr.labels.includes(STALLED) || Boolean(previous);
+    if (plan.action !== "none") {
+      actions.push({ number: pr.number, action: plan.action === "flag" ? "stalled" : "unstalled" });
+      flagged = plan.action === "flag";
+      if (!dryRun) {
+        await attempt(`stalled #${pr.number}`, async () => {
+          const next = await applyStalled(github, repo, pr, plan, previous, core);
+          if (next) stalledState[pr.number] = next;
+          else delete stalledState[pr.number];
+        });
+      }
     }
-    if (plan.action !== "none") actions.push({ number: pr.number, action: plan.action === "flag" ? "stalled" : "unstalled" });
-    entries.push(boardEntry(pr, verdict, reasons, stalledState[pr.number]));
+    entries.push(boardEntry(pr, verdict, reasons, flagged));
   }
 
   const open = new Set(prs.map((pr) => String(pr.number)));
@@ -451,7 +519,7 @@ async function run({ github, context, core, now = Date.now(), appToken = process
     mainSha,
     prs: entries,
     actions,
-    state: { stalled: stalledState, jsonTried: tried, examinedRuns: examined.slice(-EXAMINED_KEEP), generatedAt: new Date(now).toISOString() },
+    state: { stalled: stalledState, jsonTried: tried, examinedRuns: examined.slice(-EXAMINED_KEEP) },
   };
   if (dryRun) core.info(JSON.stringify({ actions, prs: entries.length }, null, 1));
   else await writeBoard(github, repo, board);
@@ -470,7 +538,6 @@ module.exports = {
   MAX_NEW_FLAGS,
   describe,
   parseTeam,
-  nodeContexts,
   stalledReasons,
   stalledPlan,
   reasonsKey,
@@ -480,7 +547,9 @@ module.exports = {
   jsonCandidates,
   retargets,
   mergedBasesQuery,
+  landedBases,
   boardEntry,
+  readState,
   readPrs,
   writeBoard,
   run,

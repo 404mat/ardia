@@ -46,8 +46,9 @@ test("the same item inserted at one place by both sides lands once", () => {
   assert.deepEqual(jsonMerge.merge([], [row, { file: "g" }], [row]), [row, { file: "g" }]);
 });
 
-test("a list one side reordered or rewrote while the other inserted is a conflict", () => {
-  assert.throws(() => jsonMerge.merge(["a", "b"], ["b", "a"], ["a", "b", "c"]), jsonMerge.Conflict);
+test("a list item both sides changed is a conflict; changes to different items merge like lines in git", () => {
+  assert.deepEqual(jsonMerge.merge(["a", "b"], ["b", "a"], ["a", "b", "c"]), ["b", "a", "c"]);
+  assert.throws(() => jsonMerge.merge(["a", "b"], ["A", "b"], ["a2", "b"]), jsonMerge.Conflict);
   assert.throws(() => jsonMerge.merge([{ f: 1 }], [{ f: 2 }], [{ f: 1 }, { f: 3 }]), jsonMerge.Conflict);
 });
 
@@ -108,4 +109,38 @@ test("as a git merge driver it resolves added keys and leaves a real conflict in
 
 test("every merged file exists and parses as JSON", () => {
   for (const file of jsonMerge.MERGED_FILES) JSON.parse(fs.readFileSync(path.join(REPO, file), "utf8"));
+});
+
+test("insertions merge as a multiset union, so a second copy is never dropped", () => {
+  assert.deepEqual(jsonMerge.merge([], ["x"], ["x", "x"]), ["x", "x"]);
+  assert.deepEqual(jsonMerge.merge([], ["x", "x"], ["x"]), ["x", "x"]);
+  assert.deepEqual(jsonMerge.merge([], ["x", "x"], ["x", "x"]), ["x", "x"]);
+  assert.throws(() => jsonMerge.merge([], ["x", "y"], ["x", "z"]), jsonMerge.Conflict);
+});
+
+test("items with a unique identity merge by it, and two different items sharing one are a conflict", () => {
+  const base = { groups: [{ title: "A", items: [] }] };
+  assert.deepEqual(jsonMerge.merge(base, { groups: [...base.groups, { title: "B", items: ["1"] }] }, { groups: [...base.groups, { title: "B", items: ["2"] }] }), { groups: [{ title: "A", items: [] }, { title: "B", items: ["1", "2"] }] });
+  assert.throws(() => jsonMerge.merge(base, { groups: [{ title: "A", items: [], note: "x" }] }, { groups: [{ title: "A", items: [], note: "y" }] }), jsonMerge.Conflict);
+  assert.throws(() => jsonMerge.merge({ rows: [{ file: "a", s: 1 }] }, { rows: [{ file: "a", s: 1 }, { file: "b", s: 1 }] }, { rows: [{ file: "a", s: 1 }, { file: "a", s: 2 }] }), jsonMerge.Conflict);
+  assert.deepEqual(jsonMerge.merge({ rows: [] }, { rows: [{ file: "a" }] }, { rows: [{ file: "b" }] }), { rows: [{ file: "a" }, { file: "b" }] });
+});
+
+test("a __proto__ key stays an ordinary key", () => {
+  const text = jsonMerge.mergeTexts('{\n "a": 1\n}\n', '{\n "a": 1,\n "__proto__": {"x": 1}\n}\n', '{\n "a": 1,\n "b": 2\n}\n');
+  assert.deepEqual(Object.keys(JSON.parse(text)), ["a", "__proto__", "b"]);
+  assert.equal(Object.getPrototypeOf(JSON.parse(text)), Object.prototype);
+});
+
+test("one side rewording an item while the other adds one, in a keyed group, merges both (whats_sent.json, #5652)", () => {
+  const base = { groups: [{ title: "Usage", items: ["tabs", "drags: short", "frames"] }, { title: "Other", items: [] }], local: ["x"] };
+  const ours = { groups: [{ title: "Usage", items: ["tabs", "drags: longer wording", "frames"] }, { title: "Other", items: [] }], local: ["x"] };
+  const theirs = { groups: [{ title: "Usage", items: ["tabs", "drags: short", "frames", "moved tabs"] }, { title: "Other", items: ["new"] }], local: ["x", "y"] };
+  assert.deepEqual(jsonMerge.merge(base, ours, theirs), { groups: [{ title: "Usage", items: ["tabs", "drags: longer wording", "frames", "moved tabs"] }, { title: "Other", items: ["new"] }], local: ["x", "y"] });
+});
+
+test("a group one side removed and the other changed is a conflict, one only removed merges", () => {
+  const base = { groups: [{ title: "A", items: ["1"] }, { title: "B", items: [] }] };
+  assert.throws(() => jsonMerge.merge(base, { groups: [{ title: "B", items: [] }] }, { groups: [{ title: "A", items: ["1", "2"] }, { title: "B", items: [] }] }), jsonMerge.Conflict);
+  assert.deepEqual(jsonMerge.merge(base, { groups: [{ title: "B", items: [] }] }, { groups: [{ title: "A", items: ["1"] }, { title: "B", items: ["z"] }] }), { groups: [{ title: "B", items: ["z"] }] });
 });

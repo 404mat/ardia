@@ -108,19 +108,20 @@ test("a flake matches only its own workflow and job", () => {
   assert.equal(shepherd.matchFlake([flake({ job: undefined })], "GPUI", "anything", log).issue, 5384);
 });
 
-const check = (overrides) => ({ kind: "check", id: 1, app: "github-actions", workflow: "GPUI", runId: 99, name: "GPUI crates", status: "COMPLETED", conclusion: "FAILURE", title: "", ...overrides });
+const check = (overrides) => ({ kind: "check", id: 1, suiteId: 1, app: "github-actions", workflow: "GPUI", event: "pull_request", runId: 99, name: "GPUI crates", status: "COMPLETED", conclusion: "FAILURE", title: "", ...overrides });
 
-test("only failed Actions runs not seen before are examined for flakes, once each", () => {
+test("only failed pull request runs not seen before are examined for flakes, once each", () => {
   const prs = [
     pr({ number: 1, contexts: [check({ id: 1, runId: 10 }), check({ id: 2, runId: 11, conclusion: "SUCCESS", name: "other" })] }),
     pr({ number: 2, contexts: [check({ id: 3, runId: 10 }), check({ id: 4, runId: 12, app: "greptile-apps" }), check({ id: 5, runId: 13, conclusion: "CANCELLED", name: "x" })] }),
     pr({ number: 3, contexts: [check({ id: 6, runId: 14 })], labels: ["vouch:unvouched"] }),
     pr({ number: 4, contexts: [check({ id: 7, runId: 15 })] }),
+    pr({ number: 5, contexts: [check({ id: 8, runId: 16, event: "push", name: "push job" })] }),
   ];
   assert.deepEqual(shepherd.failedRuns(prs, ["15"]).map((run) => [run.runId, run.number]), [[10, 1]]);
 });
 
-test("JSON merges are tried on trusted same-repository branches with conflicts, once per head and main", () => {
+test("JSON merges are tried on trusted same-repository branches into main with conflicts, once per head and main", () => {
   const conflicted = (overrides) => pr({ mergeable: "CONFLICTING", ...overrides });
   const prs = [
     conflicted({ number: 1 }),
@@ -129,20 +130,33 @@ test("JSON merges are tried on trusted same-repository branches with conflicts, 
     conflicted({ number: 4, labels: ["vouch:trusted", "hold"] }),
     pr({ number: 5 }),
     conflicted({ number: 6, head: "b".repeat(40) }),
+    conflicted({ number: 7, base: "release" }),
   ];
   const tried = { 6: { key: `${"b".repeat(40)}:main1` } };
-  assert.deepEqual(shepherd.jsonCandidates(prs, tried, "main1").map((candidate) => candidate.number), [1]);
-  assert.deepEqual(shepherd.jsonCandidates(prs, tried, "main2").map((candidate) => candidate.number), [1, 6]);
+  assert.deepEqual(shepherd.jsonCandidates(prs, tried, "main1", "main").map((candidate) => candidate.number), [1]);
+  assert.deepEqual(shepherd.jsonCandidates(prs, tried, "main2", "main").map((candidate) => candidate.number), [1, 6]);
 });
 
-test("PRs whose base already landed are retargeted, others stay", () => {
+test("a base counts as landed only when its branch still points at the head a PR into main merged from this repository", () => {
+  const bases = ["stack/a", "stack/b", "stack/c", "stack/d", "gone"];
+  const merged = (headRefOid, overrides = {}) => ({ number: 1, baseRefName: "main", headRefOid, headRepository: { nameWithOwner: "o/r" }, ...overrides });
+  const data = {
+    repository: {
+      b0: { target: { oid: "a1" }, associatedPullRequests: { nodes: [merged("a1")] } },
+      b1: { target: { oid: "b2" }, associatedPullRequests: { nodes: [merged("b1")] } },
+      b2: { target: { oid: "c1" }, associatedPullRequests: { nodes: [merged("c1", { headRepository: { nameWithOwner: "fork/r" } })] } },
+      b3: { target: { oid: "d1" }, associatedPullRequests: { nodes: [merged("d1", { baseRefName: "release" })] } },
+      b4: null,
+    },
+  };
+  assert.deepEqual([...shepherd.landedBases(bases, data, "main", "o/r")], ["stack/a"]);
   const prs = [pr({ number: 1, base: "stack/a" }), pr({ number: 2, base: "stack/b" }), pr({ number: 3 })];
   assert.deepEqual(shepherd.retargets(prs, new Set(["stack/a"]), "main").map((item) => item.number), [1]);
 });
 
-test("the merged-base query passes branch names as variables", () => {
+test("the landed-base query passes branch names as variables", () => {
   const { query, variables } = shepherd.mergedBasesQuery(["a\"b", "c"]);
-  assert.deepEqual(variables, { b0: "a\"b", b1: "c" });
+  assert.deepEqual(variables, { b0: "refs/heads/a\"b", b1: "refs/heads/c" });
   assert.ok(!query.includes("a\"b"));
   assert.match(query, /\$b0: String!, \$b1: String!/);
 });
@@ -151,7 +165,18 @@ test("the team list skips comments and denounced lines", () => {
   assert.deepEqual([...shepherd.parseTeam("# team\nmantrakp04\n\nshivamhwp extra\n-gone\n")], ["mantrakp04", "shivamhwp"]);
 });
 
-function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base = "main", threads = [], labels = ["vouch:trusted"], author = "mantrakp04", autoMerge = true, contexts = [], hasNextPage = false } = {}) {
+test("review threads past the first page count as unresolved", () => {
+  const described = shepherd.describe(node({ threads: [true, true], totalThreads: 150 }), [], true);
+  assert.equal(described.threads, 148);
+});
+
+const conventionsNode = { __typename: "CheckRun", databaseId: 1, name: "conventions", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 10, app: { slug: "github-actions" }, workflowRun: { databaseId: 5, event: "pull_request", workflow: { name: "Conventions" } } } };
+const greptileNode = { __typename: "CheckRun", databaseId: 2, name: "Greptile Review", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 20, app: { slug: "greptile-apps" }, workflowRun: null } };
+const failedNode = { __typename: "CheckRun", databaseId: 3, name: "GPUI crates", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { databaseId: 30, app: { slug: "github-actions" }, workflowRun: { databaseId: 77, event: "pull_request", workflow: { name: "GPUI" } } } };
+const passing = [conventionsNode, greptileNode];
+
+function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base = "main", threads = [], totalThreads, labels = ["vouch:trusted"], author = "mantrakp04", autoMerge = true, contexts = passing, hasNextPage = false, state = "OPEN" } = {}) {
+  const head = String(number).repeat(40).slice(0, 40);
   return {
     number,
     title: `PR ${number}`,
@@ -160,34 +185,33 @@ function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base =
     isDraft: false,
     isCrossRepository: false,
     headRefName: `branch-${number}`,
-    headRefOid: String(number).repeat(40).slice(0, 40),
+    headRefOid: head,
     baseRefName: base,
     mergeable,
-    state: "OPEN",
+    state,
     author: { login: author },
     autoMergeRequest: autoMerge ? { enabledAt: ago(60) } : null,
-    labels: { nodes: labels.map((name) => ({ name })) },
-    reviewThreads: { nodes: threads.map((isResolved) => ({ isResolved })) },
-    commits: { nodes: [{ commit: { oid: String(number).repeat(40).slice(0, 40), statusCheckRollup: { contexts: { pageInfo: { hasNextPage, endCursor: null }, nodes: contexts } } } }] },
+    labels: { totalCount: labels.length, nodes: labels.map((name) => ({ name })) },
+    reviewThreads: { totalCount: totalThreads === undefined ? threads.length : totalThreads, nodes: threads.map((isResolved) => ({ isResolved })) },
+    commits: { nodes: [{ commit: { oid: head, checkSuites: { totalCount: 0, nodes: [] }, statusCheckRollup: { contexts: { pageInfo: { hasNextPage, endCursor: null }, nodes: contexts } } } }] },
   };
 }
 
-const passing = [
-  { __typename: "CheckRun", databaseId: 1, name: "conventions", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { app: { slug: "github-actions" }, workflowRun: { databaseId: 5, workflow: { name: "Conventions" } } } },
-  { __typename: "CheckRun", databaseId: 2, name: "Greptile Review", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { app: { slug: "greptile-apps" }, workflowRun: null } },
-];
-
-function fakeGithub({ pages, merged = {}, state = null }) {
+function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(state), stalledSearch = [], singles = {}, comments = {}, pulls = {}, runs = {}, jobs = {}, logs = {} }) {
   const calls = [];
   const queue = [...pages];
   const rest = {
     repos: {
       getContent: async () => {
         if (!state) throw Object.assign(new Error("missing"), { status: 404 });
-        return { data: { content: Buffer.from(JSON.stringify({ version: shepherd.BOARD_VERSION, state })).toString("base64") } };
+        return { data: { content: Buffer.from(JSON.stringify(state)).toString("base64") } };
       },
     },
     git: {
+      getRef: async () => {
+        if (!boardBranch) throw Object.assign(new Error("missing"), { status: 404 });
+        return { data: {} };
+      },
       createTree: async (params) => (calls.push({ kind: "tree", params }), { data: { sha: "tree1" } }),
       createCommit: async (params) => (calls.push({ kind: "commit", params }), { data: { sha: "commit1" } }),
       updateRef: async (params) => {
@@ -196,10 +220,23 @@ function fakeGithub({ pages, merged = {}, state = null }) {
       },
       createRef: async (params) => (calls.push({ kind: "createRef", params }), { data: {} }),
     },
-    pulls: { update: async (params) => (calls.push({ kind: "retarget", params }), { data: {} }) },
+    pulls: {
+      get: async ({ pull_number }) => ({ data: pulls[pull_number] || { state: "open", draft: false, base: { ref: "stack/a" }, head: { sha: "" }, labels: [] } }),
+      update: async (params) => (calls.push({ kind: "retarget", params }), { data: {} }),
+    },
+    actions: {
+      getWorkflowRun: async ({ run_id }) => ({ data: runs[run_id] }),
+      listJobsForWorkflowRun: async ({ run_id }) => ({ data: jobs[run_id] || [] }),
+      downloadJobLogsForWorkflowRun: async ({ job_id }) => ({ data: logs[job_id] || "" }),
+      reRunWorkflowFailedJobs: async (params) => (calls.push({ kind: "rerun", params }), { data: {} }),
+    },
     issues: {
       getLabel: async () => ({ data: {} }),
       createLabel: async () => ({ data: {} }),
+      getComment: async ({ comment_id }) => {
+        if (!comments[comment_id]) throw Object.assign(new Error("missing"), { status: 404 });
+        return { data: comments[comment_id] };
+      },
       listComments: async () => ({ data: [] }),
       createComment: async (params) => (calls.push({ kind: "comment", params }), { data: { id: 500 + calls.length } }),
       updateComment: async (params) => (calls.push({ kind: "editComment", params }), { data: {} }),
@@ -213,13 +250,16 @@ function fakeGithub({ pages, merged = {}, state = null }) {
     rest,
     paginate: async (method, params) => (await method(params)).data,
     graphql: async (query, variables) => {
-      if (query.includes("headRefName: $b0")) {
+      if (query.includes("qualifiedName")) {
         const repository = {};
         Object.keys(variables).filter((key) => /^b\d+$/.test(key)).forEach((key) => {
-          repository[key] = { nodes: merged[variables[key]] ? [{ number: 1, baseRefName: "main" }] : [] };
+          const name = variables[key].replace("refs/heads/", "");
+          repository[key] = landed[name] ? { target: { oid: "tip" }, associatedPullRequests: { nodes: [{ number: 1, baseRefName: "main", headRefOid: "tip", headRepository: { nameWithOwner: "o/r" } }] } } : null;
         });
         return { repository };
       }
+      if (query.includes("search(")) return { search: { nodes: stalledSearch.map((number) => ({ number })) } };
+      if (query.includes("pullRequest(number")) return { repository: { pullRequest: singles[variables.number] || null } };
       const page = queue.shift();
       if (!page) throw new Error("unexpected query");
       return { repository: { autoMergeAllowed: true, defaultBranchRef: { name: "main", target: { oid: "mainsha" } }, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: page } } };
@@ -229,15 +269,14 @@ function fakeGithub({ pages, merged = {}, state = null }) {
 
 const core = { info() {}, warning() {} };
 const context = { repo: { owner: "o", repo: "r" } };
+const boardState = (state) => ({ version: shepherd.BOARD_VERSION, state });
 
-test("a run flags a quiet PR with open threads, retargets a landed base, and writes the board", async () => {
-  const github = fakeGithub({ pages: [[node({ number: 1, threads: [false], contexts: passing }), node({ number: 2, base: "stack/a", contexts: passing }), node({ number: 3, contexts: passing })]], merged: { "stack/a": true } });
+test("a run flags a quiet PR with open threads, retargets a landed base after a fresh check, and writes the board", async () => {
+  const github = fakeGithub({ pages: [[node({ number: 1, threads: [false] }), node({ number: 2, base: "stack/a" }), node({ number: 3 })]], landed: { "stack/a": true } });
   const board = await shepherd.run({ github, context, core, now: NOW, appToken: "" });
   const kinds = github.calls.map((call) => call.kind);
-  assert.ok(kinds.includes("retarget"));
   assert.equal(github.calls.find((call) => call.kind === "retarget").params.pull_number, 2);
-  const flagged = github.calls.filter((call) => call.kind === "label").map((call) => call.params.issue_number);
-  assert.deepEqual(flagged, [1]);
+  assert.deepEqual(github.calls.filter((call) => call.kind === "label").map((call) => call.params.issue_number), [1]);
   assert.match(github.calls.find((call) => call.kind === "comment" && call.params.issue_number === 1).params.body, /1 unresolved review thread/);
   assert.deepEqual(kinds.slice(-4), ["tree", "commit", "updateRef", "createRef"]);
   const written = JSON.parse(github.calls.find((call) => call.kind === "tree").params.tree[0].content);
@@ -248,54 +287,136 @@ test("a run flags a quiet PR with open threads, retargets a landed base, and wri
   assert.equal(board.prs.length, 3);
 });
 
-test("a run clears a PR that's no longer held and drops its note", async () => {
-  const github = fakeGithub({ pages: [[node({ number: 1, labels: ["vouch:trusted", "stalled"], updatedAt: ago(2), contexts: passing })]], state: { stalled: { 1: { key: "old", commentId: 42 } } } });
+test("a PR someone retargeted after the read is left alone", async () => {
+  const github = fakeGithub({ pages: [[node({ number: 2, base: "stack/a" })]], landed: { "stack/a": true }, pulls: { 2: { state: "open", base: { ref: "other" } } } });
+  await shepherd.run({ github, context, core, now: NOW, appToken: "" });
+  assert.ok(!github.calls.some((call) => call.kind === "retarget"));
+});
+
+test("a run clears a PR that's no longer held and deletes only a note it owns", async () => {
+  const note = { user: { login: "github-actions[bot]" }, body: `${shepherd.STALLED_MARKER} key=old -->\nx`, issue_url: "https://api.github.com/repos/o/r/issues/1" };
+  const github = fakeGithub({ pages: [[node({ number: 1, labels: ["vouch:trusted", "stalled"], updatedAt: ago(2) })]], state: boardState({ stalled: { 1: { key: "old", commentId: 42 } } }), comments: { 42: note } });
   const board = await shepherd.run({ github, context, core, now: NOW, appToken: "" });
   assert.deepEqual(github.calls.filter((call) => ["unlabel", "deleteComment"].includes(call.kind)).map((call) => call.kind), ["unlabel", "deleteComment"]);
   assert.equal(github.calls.find((call) => call.kind === "deleteComment").params.comment_id, 42);
   assert.deepEqual(board.state.stalled, {});
 });
 
+test("a stored comment id that points at someone else's comment is never edited or deleted", async () => {
+  const foreign = { user: { login: "someone" }, body: "a human comment", issue_url: "https://api.github.com/repos/o/r/issues/1" };
+  const github = fakeGithub({ pages: [[node({ number: 1, labels: ["vouch:trusted", "stalled"], updatedAt: ago(2) })]], state: boardState({ stalled: { 1: { key: "old", commentId: 42 } } }), comments: { 42: foreign } });
+  await shepherd.run({ github, context, core, now: NOW, appToken: "" });
+  assert.ok(!github.calls.some((call) => call.kind === "deleteComment" || call.kind === "editComment"));
+});
+
+test("an old PR still labelled stalled is read and cleared once nothing holds it", async () => {
+  const old = node({ number: 9, updatedAt: ago(10 * 24 * 60), labels: ["vouch:trusted", "stalled"] });
+  const github = fakeGithub({ pages: [[node({ number: 1 })]], stalledSearch: [1, 9], singles: { 9: old } });
+  await shepherd.run({ github, context, core, now: NOW, appToken: "" });
+  assert.deepEqual(github.calls.filter((call) => call.kind === "unlabel").map((call) => call.params.issue_number), [9]);
+});
+
+test("a pr-board branch the shepherd didn't write is never overwritten", async () => {
+  const github = fakeGithub({ pages: [[node({ number: 1 })]], boardBranch: true, state: null });
+  await assert.rejects(shepherd.run({ github, context, core, now: NOW, appToken: "" }), /refusing to overwrite/);
+  const foreign = fakeGithub({ pages: [[node({ number: 1 })]], state: { something: "else" } });
+  await assert.rejects(shepherd.run({ github: foreign, context, core, now: NOW, appToken: "" }), /refusing to overwrite/);
+  assert.ok(!github.calls.some((call) => call.kind === "updateRef") && !foreign.calls.some((call) => call.kind === "updateRef"));
+});
+
 test("a dry run reads and plans but writes nothing", async () => {
-  const github = fakeGithub({ pages: [[node({ number: 1, threads: [false], contexts: passing }), node({ number: 2, base: "stack/a" })]], merged: { "stack/a": true } });
+  const github = fakeGithub({ pages: [[node({ number: 1, threads: [false] }), node({ number: 2, base: "stack/a" })]], landed: { "stack/a": true } });
   const board = await shepherd.run({ github, context, core, now: NOW, appToken: "", dryRun: true });
   assert.deepEqual(github.calls, []);
   assert.deepEqual(board.actions.map((action) => action.action).sort(), ["retarget", "stalled", "stalled"]);
 });
 
-test("conflicting trusted branches go to the JSON merge with the App token, and the result is noted", async () => {
-  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", contexts: passing }), node({ number: 2, mergeable: "CONFLICTING", contexts: passing })]] });
+test("conflicting trusted branches go to the JSON merge with the App token and a fresh eligibility check, and the result is noted", async () => {
+  const github = fakeGithub({
+    pages: [[node({ number: 1, mergeable: "CONFLICTING" }), node({ number: 2, mergeable: "CONFLICTING" })]],
+    pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }] }, 2: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "2".repeat(40) }, labels: [{ name: "vouch:trusted" }, { name: "hold" }] } },
+  });
   const seen = [];
-  const mergeCandidates = ({ candidates, token, defaultBranch }) => {
-    seen.push({ numbers: candidates.map((candidate) => candidate.number), token, defaultBranch });
+  const mergeCandidates = async ({ candidates, token, defaultBranch, confirm }) => {
+    const confirmed = [];
+    for (const candidate of candidates) confirmed.push(await confirm(candidate));
+    seen.push({ numbers: candidates.map((candidate) => candidate.number), token, defaultBranch, confirmed });
     return [
-      { number: 1, head: candidates[0].head, outcome: "merged", files: ["crates/ardia-telemetry/port-fields.json"] },
-      { number: 2, head: candidates[1].head, outcome: "refused", files: ["a.json"], detail: "$.x: both sides set different values" },
+      { number: 1, head: candidates[0].head, outcome: "merged", mainSha: "newmain", files: ["crates/ardia-telemetry/port-fields.json"] },
+      { number: 2, head: candidates[1].head, outcome: "refused", mainSha: "mainsha", files: ["a.json"], detail: "$.x: both sides set different values" },
     ];
   };
   const board = await shepherd.run({ github, context, core, now: NOW, appToken: "app-token", mergeCandidates });
-  assert.deepEqual(seen, [{ numbers: [1, 2], token: "app-token", defaultBranch: "main" }]);
+  assert.deepEqual(seen, [{ numbers: [1, 2], token: "app-token", defaultBranch: "main", confirmed: [true, false] }]);
   assert.match(github.calls.find((call) => call.kind === "comment" && call.params.issue_number === 1).params.body, /git pull --no-rebase/);
   assert.equal(board.state.jsonTried["2"].outcome, "refused");
+  assert.equal(board.state.jsonTried["1"], undefined, "a merge isn't a final outcome to remember");
   assert.match(board.prs.find((entry) => entry.number === 2).stalled.join("\n"), /the JSON merge stopped: \$\.x/);
 });
 
+test("a JSON merge that failed for a passing reason is tried again next run", async () => {
+  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING" })]] });
+  const board = await shepherd.run({ github, context, core, now: NOW, appToken: "t", mergeCandidates: async ({ candidates }) => [{ number: 1, head: candidates[0].head, outcome: "error", detail: "fetch failed" }] }).catch((error) => error);
+  assert.match(String(board.message), /JSON merge #1: fetch failed/);
+});
+
 test("without the App token no branch is touched", async () => {
-  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", contexts: passing })]] });
+  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING" })]] });
   let called = false;
-  await shepherd.run({ github, context, core, now: NOW, appToken: "", mergeCandidates: () => ((called = true), []) });
+  await shepherd.run({ github, context, core, now: NOW, appToken: "", mergeCandidates: async () => ((called = true), []) });
   assert.equal(called, false);
 });
 
+test("a dry run still checks JSON merges, without a token or a push", async () => {
+  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING" })]] });
+  let options = null;
+  await shepherd.run({ github, context, core, now: NOW, appToken: "secret", dryRun: true, mergeCandidates: async (given) => ((options = given), []) });
+  assert.equal(options.dryRun, true);
+  assert.equal(options.token, "");
+});
+
+test("a known flake on a pull request run is re-run once, and anything else is left alone", async () => {
+  const today = new Date(NOW).toISOString().slice(0, 10);
+  const flakyPath = path.join(__dirname, "flaky.json");
+  const saved = fs.readFileSync(flakyPath, "utf8");
+  fs.writeFileSync(flakyPath, JSON.stringify([{ issue: 1, workflow: "GPUI", job: "GPUI crates", pattern: "watcher timed out", added: today, expires: today }]));
+  try {
+    const head = "1".repeat(40);
+    const pages = [[node({ number: 1, contexts: [...passing, failedNode] })]];
+    const runs = { 77: { event: "pull_request", head_sha: head, run_attempt: 1, status: "completed", name: "GPUI" } };
+    const jobs = { 77: [{ id: 700, name: "GPUI crates", conclusion: "failure" }] };
+    const flaky = fakeGithub({ pages, runs, jobs, logs: { 700: "x\nwatcher timed out\n" } });
+    const board = await shepherd.run({ github: flaky, context, core, now: NOW, appToken: "" });
+    assert.deepEqual(flaky.calls.filter((call) => call.kind === "rerun").map((call) => call.params.run_id), [77]);
+    assert.deepEqual(board.state.examinedRuns, ["77"]);
+
+    const real = fakeGithub({ pages: [[node({ number: 1, contexts: [...passing, failedNode] })]], runs, jobs, logs: { 700: "assertion failed" } });
+    await shepherd.run({ github: real, context, core, now: NOW, appToken: "" });
+    assert.ok(!real.calls.some((call) => call.kind === "rerun"));
+
+    const pushRun = fakeGithub({ pages: [[node({ number: 1, contexts: [...passing, failedNode] })]], runs: { 77: { ...runs[77], event: "push" } }, jobs, logs: { 700: "watcher timed out" } });
+    await shepherd.run({ github: pushRun, context, core, now: NOW, appToken: "" });
+    assert.ok(!pushRun.calls.some((call) => call.kind === "rerun"));
+
+    const broken = fakeGithub({ pages: [[node({ number: 1, contexts: [...passing, failedNode] })]], runs: {}, jobs, logs: {} });
+    const error = await shepherd.run({ github: broken, context, core, now: NOW, appToken: "" }).catch((caught) => caught);
+    assert.match(error.message, /flake check of run 77/);
+    const written = JSON.parse(broken.calls.find((call) => call.kind === "tree").params.tree[0].content);
+    assert.deepEqual(written.state.examinedRuns, [], "a run that couldn't be examined is tried again");
+  } finally {
+    fs.writeFileSync(flakyPath, saved);
+  }
+});
+
 test("at most a handful of PRs are newly flagged in one run", async () => {
-  const nodes = Array.from({ length: shepherd.MAX_NEW_FLAGS + 5 }, (_, index) => node({ number: index + 1, threads: [false], contexts: passing }));
+  const nodes = Array.from({ length: shepherd.MAX_NEW_FLAGS + 5 }, (_, index) => node({ number: index + 1, threads: [false] }));
   const github = fakeGithub({ pages: [nodes] });
   await shepherd.run({ github, context, core, now: NOW, appToken: "" });
   assert.equal(github.calls.filter((call) => call.kind === "label").length, shepherd.MAX_NEW_FLAGS);
 });
 
 test("PRs quiet for days end the read", async () => {
-  const github = fakeGithub({ pages: [[node({ number: 1, contexts: passing }), node({ number: 2, updatedAt: ago(5 * 24 * 60) })]] });
+  const github = fakeGithub({ pages: [[node({ number: 1 }), node({ number: 2, updatedAt: ago(5 * 24 * 60) })]] });
   const board = await shepherd.run({ github, context, core, now: NOW, appToken: "", dryRun: true });
   assert.deepEqual(board.prs.map((entry) => entry.number), [1]);
 });
