@@ -176,6 +176,7 @@ pub struct Applied {
     pub zoom: f64,
     pub pinned: bool,
     pub asleep: bool,
+    pub contents_background: Option<ardia_engine::Rgba>,
 }
 
 impl Default for Applied {
@@ -185,6 +186,7 @@ impl Default for Applied {
             zoom: 1.0,
             pinned: false,
             asleep: false,
+            contents_background: None,
         }
     }
 }

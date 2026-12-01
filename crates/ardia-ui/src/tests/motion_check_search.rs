@@ -772,6 +772,31 @@ search_cases! {
     the_sidebar_field_b_morph_moves_cleanly => "sidebar field B morph",
 }
 
+#[gpui::test]
+fn dismissing_the_centered_bar_clears_the_previous_dropdown(cx: &mut TestAppContext) {
+    let browser = stage(cx, Opener::SidebarField);
+    browser.act(
+        cx,
+        ardia_state::Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("newTabOpens", "commandBar"),
+            from_sync: false,
+        },
+    );
+    motion_clock::step_by_hand();
+    browser.keys(cx, "cmd-l");
+    let dropdown = roll(&browser, cx, SETTLE).pop().unwrap();
+    assert_eq!(dropdown.variant, Variant::Dropdown);
+    assert!(dropdown.painted.is_some());
+    browser.keys(cx, "cmd-t");
+    let floating = capture(&browser, cx);
+    assert_eq!(floating.variant, Variant::Floating);
+    assert!(floating.painted.is_some());
+    browser.keys(cx, "escape");
+    let closed = roll(&browser, cx, 8);
+    motion_clock::run_freely();
+    assert!(closed.iter().all(|frame| frame.painted.is_none()));
+}
+
 #[test]
 fn the_checker_catches_an_overshoot_a_jump_and_a_dropped_frame() {
     let out = Series {
