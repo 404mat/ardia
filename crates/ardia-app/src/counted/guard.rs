@@ -232,6 +232,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("webkit/site_data/native.rs write block", "no-telemetry"),
     ("webkit/tabs.rs pause thread", "no-telemetry"),
     ("window_frames.rs after dispatch", "no-telemetry"),
+    ("window_frames.rs run_on_main dispatch", "no-telemetry"),
     ("window_frames.rs restore_and_watch_aux block", "per-event"),
     ("window_frames.rs restore_and_watch_aux block", "per-event"),
     ("window_frames.rs watch block", "per-event"),

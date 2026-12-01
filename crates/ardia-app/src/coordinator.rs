@@ -302,6 +302,15 @@ pub(crate) struct EngineSide {
     parked: Vec<LocalTask>,
 }
 
+#[cfg(target_os = "macos")]
+impl Drop for EngineSide {
+    fn drop(&mut self) {
+        for (_, view) in self.hosted.values() {
+            crate::hidden_pages::mac::forget_host(view.handle().as_ptr());
+        }
+    }
+}
+
 pub const PLUGIN_START_MS: &str = "plugin_start_ms";
 
 const UPDATE_HOLD_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
@@ -1870,7 +1879,16 @@ impl AppCoordinator {
         view: NativeView,
     ) {
         if let Some(side) = self.side.get() {
-            side.borrow_mut().hosted.insert(window, (native, view));
+            let new_ptr = view.handle().as_ptr();
+            let replaced = side.borrow_mut().hosted.insert(window, (native, view));
+            #[cfg(target_os = "macos")]
+            if let Some((_, old_view)) = replaced
+                && old_view.handle().as_ptr() != new_ptr
+            {
+                crate::hidden_pages::mac::forget_host(old_view.handle().as_ptr());
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (new_ptr, replaced);
         }
     }
 
