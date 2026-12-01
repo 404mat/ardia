@@ -215,6 +215,7 @@ pub struct Bridge {
     pub open_when_done: HashSet<String>,
     pub history_loaded: HashSet<ProfileId>,
     pub downloads_watched: HashSet<String>,
+    pub(crate) downloads_relist_pending: HashMap<String, crate::counted::Counted<()>>,
     pub bookmark_sync: crate::bookmark_engine::BookmarkSync,
     pub sync_engine: Option<Arc<crate::sync_engine::SyncEngine>>,
     pub sync_init: crate::sync_engine::ui_bridge::SyncInit,
