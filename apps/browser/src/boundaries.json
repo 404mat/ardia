@@ -1958,15 +1958,6 @@
    "detected": false
   },
   {
-   "id": "pasteboard:addressFieldPaste",
-   "source": "other-app",
-   "guard": "The address and command bar field editor pastes only text: the pasteboard's plain string or URL, else the first item's file: URL (any other scheme under public.file-url is ignored) or the plain text of its RTFD, RTF or HTML with attachment characters removed; RCTUISingleLinePastedText folds every line terminator (CR, LF, VT, FF, NEL, U+2028, U+2029) into one line before the text reaches the field, an image alone beeps, and nothing is opened until the user presses Return through the omnibox's own resolve",
-   "checks": [
-    "apps/browser/src/hostileInputs.test.mjs#a clipboard another app filled reaches the address field"
-   ],
-   "detected": false
-  },
-  {
    "id": "phone-update:findUpdate",
    "source": "release-list",
    "guard": "Android release builds only, in the front; a 10 s deadline and a 1,000,000-character cap on each answer; tags must be refs/tags/android-v<release version> (androidRelease.ts, the parser the release script uses) on the installed build's channel and newer than it, at most 3 looked up a check; a release is offered only when draft is false, its tag_name is that tag, published_at is a real UTC time and an asset in state uploaded named Ardia-<version>.apk has exactly the download URL the app builds itself; stored memory (next check, offered versions, unpublished tags) is re-validated on read; the download request is rebuilt from that URL (updateDownloadRequest) and AppUpdateHandoff.kt checks it again before the DownloadManager or another browser gets it. The shared hostile list runs through every guard and the download request in apps/phone/src/lib/appUpdate.test.ts; the install reads the release's Ardia-<version>.apk.sha256 asset (required for an offer, at the URL the app builds) only as one sha256sum line for that file name, and AppUpdateHandoff.kt installs only a cache copy whose SHA-256 matches it, deleting the download otherwise; GitHub's asset digest is taken only as sha256:<64 lowercase hex> and must agree with the checksum file, standing in for it only when the file can't be reached; the install streams that copy into a PackageInstaller session for Ardia's own package, hashing it again and abandoning the session on a mismatch, and takes the status only from Ardia's own unexported receiver; installer callbacks are taken only for EXTRA_SESSION_ID values Ardia recorded before commit, and the ready notification's install request only with the one-time token it carried",
@@ -1988,6 +1979,23 @@
     "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateInstaller.kt#install",
     "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateInstaller.kt#report",
     "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateHandoff.kt#noteInstallRequest"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-research:pageAddresses",
+   "source": "page",
+   "guard": "Browse for Me's page readers on iPhone and Android fetch every DuckDuckGo search result and redirect hop directly through the app's own checked GET-only client, then extract readable text from the fetched HTML bytes in an inert page view with zero network access. Only http and https on default ports without userinfo are allowed; IP literals in any form (dotted, short, hex, octal, decimal, IPv4-mapped, compatible, NAT64 or 6to4 IPv6) are decoded and refused unless public, and loopback, unspecified, RFC 1918, CGNAT 100.64/10, link-local, ULA, multicast, documentation and benchmark ranges are never public; dotless names and localhost/.local/.internal/.lan/.home/.home.arpa suffixes are refused (ResearchAddressPolicy in Kotlin and Swift, verified against shared packages/phone/research-addresses.json). Names are resolved once, every address must be public, connections go only to checked addresses, redirects are followed manually (max 10 hops) with credential headers dropped cross-origin, and citation chips never issue unchecked favicon fetches. On Android, ResearchFetch uses OkHttp with ResearchDns, NO_COOKIES, NO_PROXY and manual redirects, and ResearchPageLoader extracts HTML via DOMParser inside an inert WebView (blockNetworkLoads=true, every request blocked); on iPhone, ResearchPageFetcher uses an ephemeral URLSession routed solely through ResearchProxy (allowFailover=false, trying all checked public addresses within the connect deadline), and ResearchPageLoader extracts HTML via DOMParser inside a non-persistent WKWebView with a block-all content rule list and InertPageWaiter cancelling all non-about navigations. A refused page returns no source text, and the initial search settled event reports refusedPrivateAddress once for browse_pages_refused",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/research/ResearchAddressPolicy.kt#fun allowsUrl",
+    "packages/phone/android/src/main/java/com/ardia/research/ResearchFetch.kt#class ResearchDns",
+    "packages/phone/android/src/main/java/com/ardia/phone/ResearchPageLoader.kt#private suspend fun extractInert",
+    "packages/phone/android/src/test/java/com/ardia/research/ResearchAddressPolicyTest.kt#redirectHopsToPrivateAddressesReturnNoText",
+    "packages/phone/android/src/test/java/com/ardia/research/ResearchAddressPolicyTest.kt#crossOriginRedirectDropsCredentialHeaders",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Research/ResearchAddressPolicy.swift#public static func allows",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Research/ResearchProxy.swift#private func serve",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Research/ResearchPageFetcher.swift#func fetch",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/ResearchAddressPolicyTests.swift#redirectsToPrivateServicesReturnNoSourceText"
    ],
    "detected": false
   },

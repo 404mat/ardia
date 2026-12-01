@@ -224,7 +224,7 @@ impl TabHoverCard {
                                 size: 13.,
                                 weight: FontWeight::MEDIUM,
                                 height: 18.,
-                                struck: false,
+                                dim_title: false,
                                 max_width: WIDTH - 2.0 * PAD - self.icon_side,
                             },
                         ),

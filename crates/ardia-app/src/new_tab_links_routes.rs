@@ -378,7 +378,7 @@ fn peeked(f: &Fixture, link: EngineTabId) -> Option<bool> {
 #[test]
 fn a_clicked_link_is_matched_and_opens_where_new_tab_links_go() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("matched");
     let opener = page_opener(&f);
     let _ = link_counts();
@@ -402,7 +402,7 @@ fn a_clicked_link_is_matched_and_opens_where_new_tab_links_go() {
 #[test]
 fn a_tab_the_page_noted_no_click_for_waits_then_opens_as_a_tab() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("unmatched");
     let opener = page_opener(&f);
     let _ = link_counts();
@@ -431,7 +431,7 @@ fn a_tab_the_page_noted_no_click_for_waits_then_opens_as_a_tab() {
 #[test]
 fn a_note_that_lands_during_the_wait_still_matches() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("late-note");
     let opener = page_opener(&f);
     let _ = link_counts();
@@ -457,7 +457,7 @@ fn a_note_that_lands_during_the_wait_still_matches() {
 #[test]
 fn a_link_onto_the_blocked_page_opens_behind_its_page() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("blocked-behind");
     let opener = page_opener(&f);
     let main = f.window_of(WindowKind::Main);
@@ -485,7 +485,7 @@ fn a_link_onto_the_blocked_page_opens_behind_its_page() {
 #[test]
 fn a_link_tab_closed_during_its_wait_leaves_the_next_click_its_note() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("closed-wait");
     let opener = page_opener(&f);
     let _ = link_counts();
@@ -519,7 +519,7 @@ fn a_link_tab_closed_during_its_wait_leaves_the_next_click_its_note() {
 #[test]
 fn a_link_peek_that_lands_on_the_blocked_page_goes_behind_its_page() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("blocked-peek");
     let opener = page_opener(&f);
     let main = f.window_of(WindowKind::Main);
@@ -566,7 +566,7 @@ fn a_link_peek_that_lands_on_the_blocked_page_goes_behind_its_page() {
 #[test]
 fn a_blocked_link_peek_left_behind_keeps_the_tab_the_person_switched_to() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("blocked-peek-elsewhere");
     let opener = page_opener(&f);
     let main = f.window_of(WindowKind::Main);
@@ -615,7 +615,7 @@ fn a_blocked_link_peek_left_behind_keeps_the_tab_the_person_switched_to() {
 #[test]
 fn a_page_opened_tab_joins_the_space_it_was_opened_in_when_spaces_share_data() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("shared-space");
     let main = f.window_of(WindowKind::Main);
     let profile_of = |window: &WindowId| {
@@ -719,7 +719,7 @@ fn a_page_opened_tab_joins_the_space_it_was_opened_in_when_spaces_share_data() {
 #[test]
 fn a_window_the_engine_opens_joins_the_space_in_front_when_spaces_share_data() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("shared-space-window");
     f.app
         .dispatch_action(Action::UpdateSettings {

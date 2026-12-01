@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use ardia_engine::{
-    AutofillPrompt, BlockedPopup, EngineEvent, PasswordPrompt, PermissionRequest, PromptKey,
+    AutofillPrompt, BlockedPopup, EngineEvent, EngineTabId, PasswordPrompt, PermissionRequest,
+    PromptKey,
 };
 use ardia_state::TabId;
 use ardia_state::tabs::{AutofillKind, PermissionKind, SitePrompt};
@@ -112,6 +113,13 @@ pub struct PromptBook {
 }
 
 pub const ANSWERED_DOWNLOADS_KEPT: usize = 64;
+
+#[derive(Default)]
+pub struct DroppedTabPrompts {
+    pub installs: Vec<String>,
+    pub cast: bool,
+    pub page: bool,
+}
 
 impl PromptBook {
     pub fn note_downloads_answered(&mut self, request: u64) {
@@ -327,6 +335,25 @@ impl PromptBook {
         self.popups.remove(tab);
         self.requests.retain(|_, (owner, _)| owner != tab);
         self.by_tab.remove(tab).is_some()
+    }
+
+    pub fn forget_engine_tab(&mut self, tab: EngineTabId) -> DroppedTabPrompts {
+        let mut dropped = DroppedTabPrompts::default();
+        self.others.retain(|(_, event)| {
+            if event.tab() != Some(tab) {
+                return true;
+            }
+            match event {
+                EngineEvent::ExtensionInstallPrompt { prompt, .. } => {
+                    dropped.installs.push(prompt.request_id.clone());
+                }
+                EngineEvent::CastDialog { .. } => dropped.cast = true,
+                EngineEvent::DeviceChooser { .. } => dropped.page = true,
+                _ => {}
+            }
+            false
+        });
+        dropped
     }
 
     pub fn clear_requests(&mut self) -> Vec<TabId> {
