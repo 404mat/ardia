@@ -2,6 +2,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import <os/lock.h>
 
 @interface CATransaction (ACMarkPrivate)
 + (void)addCommitHandler:(void (^)(void))block forPhase:(unsigned int)phase;
@@ -39,9 +40,10 @@ static id<CAMetalDrawable> MarkedNextDrawable(CAMetalLayer *layer, SEL selector)
 }
 
 #define TURN_CAPACITY 65536
+static os_unfair_lock gTurnLock = OS_UNFAIR_LOCK_INIT;
 static double gTurnStart[TURN_CAPACITY];
 static float gTurnMs[TURN_CAPACITY];
-static volatile long gTurns;
+static long gTurns;
 static double gTurnBegan;
 static char gTurnsPath[2048];
 
@@ -53,23 +55,47 @@ static void TurnObserved(CFRunLoopObserverRef observer, CFRunLoopActivity activi
   if (activity == kCFRunLoopAfterWaiting) {
     gTurnBegan = NowMs();
   } else if (activity == kCFRunLoopBeforeWaiting && gTurnBegan > 0) {
-    const long n = gTurns;
-    if (n < TURN_CAPACITY) {
-      gTurnStart[n] = gTurnBegan;
-      gTurnMs[n] = (float)(NowMs() - gTurnBegan);
-      gTurns = n + 1;
-    }
+    const double began = gTurnBegan;
+    const float elapsed = (float)(NowMs() - began);
+    os_unfair_lock_lock(&gTurnLock);
+    const long slot = gTurns % TURN_CAPACITY;
+    gTurnStart[slot] = began;
+    gTurnMs[slot] = elapsed;
+    gTurns++;
+    os_unfair_lock_unlock(&gTurnLock);
     gTurnBegan = 0;
   }
 }
 
 static void DumpTurns(void) {
+  double *starts = malloc(sizeof(double) * TURN_CAPACITY);
+  float *ms = malloc(sizeof(float) * TURN_CAPACITY);
+  if (!starts || !ms) {
+    free(starts);
+    free(ms);
+    return;
+  }
+  os_unfair_lock_lock(&gTurnLock);
+  const long total = gTurns;
+  const long count = total > TURN_CAPACITY ? TURN_CAPACITY : total;
+  const long start = total - count;
+  for (long i = 0; i < count; i++) {
+    const long slot = (start + i) % TURN_CAPACITY;
+    starts[i] = gTurnStart[slot];
+    ms[i] = gTurnMs[slot];
+  }
+  os_unfair_lock_unlock(&gTurnLock);
   char tmp[2064];
   snprintf(tmp, sizeof tmp, "%s.tmp", gTurnsPath);
   FILE *out = fopen(tmp, "w");
-  if (!out) return;
-  const long n = gTurns;
-  for (long i = 0; i < n; i++) fprintf(out, "%.1f %.3f\n", gTurnStart[i], gTurnMs[i]);
+  if (!out) {
+    free(starts);
+    free(ms);
+    return;
+  }
+  for (long i = 0; i < count; i++) fprintf(out, "%.1f %.3f\n", starts[i], ms[i]);
+  free(starts);
+  free(ms);
   if (fclose(out) == 0) {
     if (rename(tmp, gTurnsPath) != 0) unlink(tmp);
   } else {

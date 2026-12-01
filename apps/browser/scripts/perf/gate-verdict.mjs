@@ -87,7 +87,7 @@ export function quickRoundProblems(results, { launchRuns = 4, runs = 1 } = {}) {
     if (good(r?.tabSwitch) !== QUICK_COUNTS.switches) problems.push(`quick ${i}: ${good(r?.tabSwitch)} of ${QUICK_COUNTS.switches} tab switches`);
     if (good(r?.newWindow, (w) => Number.isFinite(w?.window)) !== QUICK_COUNTS.windows) problems.push(`quick ${i}: ${good(r?.newWindow, (w) => Number.isFinite(w?.window))} of ${QUICK_COUNTS.windows} new windows`);
     if (!IDLE_FIELDS(r?.idle?.tabs1)) problems.push(`quick ${i}: no idle window`);
-    if (!Number.isFinite(r?.swipe?.p99) || r?.swipe?.switched !== QUICK_COUNTS.swipes) problems.push(`quick ${i}: ${r?.swipe?.switched ?? 0} of ${QUICK_COUNTS.swipes} profile swipes switched the profile, ${r?.swipe?.turns ?? 0} turns measured`);
+    if (!Number.isFinite(r?.swipe?.p99) || !(r?.swipe?.turns > 0) || r?.swipe?.switched !== QUICK_COUNTS.swipes) problems.push(`quick ${i}: ${r?.swipe?.switched ?? 0} of ${QUICK_COUNTS.swipes} profile swipes switched the profile, ${r?.swipe?.turns ?? 0} turns measured`);
   });
   const source = results.meta?.source;
   if (!["version", "build", "cdhash"].every((k) => typeof source?.[k] === "string" && source[k])) problems.push("its build identity is incomplete");

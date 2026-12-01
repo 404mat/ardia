@@ -963,7 +963,7 @@ def write_run_cache(path, runs):
         pass
 
 
-CI_STEPS = ("fmt", "lint", "clippy", "test", "schema", "bundle")
+CI_STEPS = ("fmt", "check", "lint", "clippy", "test", "schema", "bundle")
 
 
 def ci_run_scope(words):
