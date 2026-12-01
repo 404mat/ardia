@@ -278,6 +278,7 @@ struct Recorded {
     content_blocker: Option<crate::site::model::ContentBlockerView>,
     views: HashMap<TabId, (usize, usize)>,
     page_focus_refused: std::collections::HashSet<TabId>,
+    page_frames: HashMap<TabId, ardia_engine::PageFrame>,
     icon_themes: HashMap<TabId, IconTheme>,
     find_matches: u32,
     extensions: Vec<ExtensionItem>,
@@ -623,6 +624,14 @@ impl MockUiHost {
         let page = page.map_or(0, |view| view.as_ptr() as usize);
         let devtools = devtools.map_or(0, |view| view.as_ptr() as usize);
         self.recorded.lock().views.insert(tab, (page, devtools));
+    }
+
+    pub fn set_page_frame(&self, tab: TabId, frame: Option<ardia_engine::PageFrame>) {
+        let mut recorded = self.recorded.lock();
+        match frame {
+            Some(frame) => recorded.page_frames.insert(tab, frame),
+            None => recorded.page_frames.remove(&tab),
+        };
     }
 
     pub fn refuse_page_focus(&self, tab: TabId) {
@@ -1350,6 +1359,10 @@ impl UiHost for MockUiHost {
             .suggestion_asks
             .push(SuggestionAsk { url, answer });
         reply
+    }
+
+    fn page_frame(&self, tab_id: &TabId) -> Option<ardia_engine::PageFrame> {
+        self.recorded.lock().page_frames.get(tab_id).copied()
     }
 
     fn page_draw_state(
