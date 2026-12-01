@@ -191,7 +191,9 @@ export function createDiscordBot(config: BotConfig, assistant: SupportAssistant)
         question,
         history: cleanedPrompt ? history : history.slice(0, -1),
         tools: search.tools,
-        allowGitHubSearch: publicQuestion && !history.length && !referencedQuestion,
+        canSearchGitHub: publicQuestion && !history.length && !referencedQuestion
+          ? async () => (await search.conversationAccess()).publicQuestion
+          : undefined,
         canUseDiscordContext: search.canShare,
       });
 

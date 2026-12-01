@@ -8,6 +8,7 @@ import { SupportAssistant } from "./assistant.js";
 import { CodexAuthManager, parseCodexAuthPayload } from "./codexAuth.js";
 import { loadConfig } from "./config.js";
 import { splitDiscordMessage, stripBotMention } from "./discord.js";
+import { createGitHubTools } from "./github.js";
 import { createCodexFetch } from "./model.js";
 import { RepositoryCache } from "./repository.js";
 import { getBotTracer, recordAnswerAnalytics, shutdownTelemetry, startTelemetry } from "./telemetry.js";
@@ -258,10 +259,17 @@ test("private questions omit GitHub keyword search before the first model reques
     messageId: "message",
     question: "How do I open a new tab?",
   };
-  await assistant.answer({ ...request, allowGitHubSearch: false });
-  await assistant.answer({ ...request, allowGitHubSearch: true });
+  await assistant.answer(request);
+  await assistant.answer({ ...request, canSearchGitHub: async () => true });
   const [privateTools, publicTools] = model.doStreamCalls.map(({ tools }) => tools?.map(({ name }) => name));
   assert.ok(privateTools?.includes("read_github"));
   assert.ok(!privateTools?.includes("search_github"));
   assert.ok(publicTools?.includes("search_github"));
+});
+
+
+test("GitHub keyword lookup honors the current audience decision", async () => {
+  const { search_github } = createGitHubTools(async () => false);
+  const result = await search_github!.execute!({ query: "split view" }, { toolCallId: "test", messages: [] });
+  assert.deepEqual(result, { error: "GitHub keyword search is unavailable for this conversation." });
 });

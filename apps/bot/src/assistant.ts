@@ -30,7 +30,7 @@ export interface SupportRequestContext {
   question: string;
   history?: ModelMessage[];
   tools?: ToolSet;
-  allowGitHubSearch: boolean;
+  canSearchGitHub?: () => Promise<boolean>;
   canUseDiscordContext?: () => Promise<boolean>;
 }
 
@@ -72,12 +72,10 @@ export class SupportAssistant {
       });
 
       try {
-        const { search_github, ...githubTools } = createGitHubTools();
         const tools: ToolSet = {
           ...this.repository.tools(),
-          ...githubTools,
+          ...createGitHubTools(ctx.canSearchGitHub),
           ...ctx.tools,
-          ...(ctx.allowGitHubSearch ? { search_github } : {}),
         };
         const result = streamText({
           model: this.createModel(ctx.canUseDiscordContext),
@@ -85,7 +83,7 @@ export class SupportAssistant {
           messages,
           tools,
           prepareStep: ({ steps }) => {
-            if (ctx.allowGitHubSearch && steps.some((step) => step.toolCalls.some((call) => call.toolName === "search_discord"))) {
+            if (ctx.canSearchGitHub && steps.some((step) => step.toolCalls.some((call) => call.toolName === "search_discord"))) {
               return { activeTools: Object.keys(tools).filter((name) => name !== "search_github") };
             }
             return undefined;

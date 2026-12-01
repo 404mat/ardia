@@ -26,7 +26,7 @@ async function main(): Promise<void> {
       userId: "cli-user",
       messageId: `cli-${Date.now()}`,
       question,
-      allowGitHubSearch: true,
+      canSearchGitHub: async () => true,
     });
     console.log(result.text);
     console.error(

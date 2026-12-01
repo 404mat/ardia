@@ -37,20 +37,23 @@ function summarize(issue: Issue, bodyLimit: number) {
   };
 }
 
-export function createGitHubTools(): ToolSet {
+export function createGitHubTools(canSearch?: () => Promise<boolean>): ToolSet {
   return {
-    search_github: tool({
-      description: "Search public Ardia GitHub issues and pull requests. Use GitHub qualifiers like is:pr or is:open to narrow results.",
-      inputSchema: z.object({ query: z.string().trim().min(1).max(200) }),
-      execute: ({ query }) => lookup("search_github", async () => {
-        const params = new URLSearchParams({
-          q: `${query} repo:${REPOSITORY}`,
-          per_page: "8",
-        });
-        const { items, incomplete_results } = await github<{ items: Issue[]; incomplete_results: boolean }>(
-          `/search/issues?${params}`,
-        );
-        return { results: items.flatMap((issue) => summarize(issue, 600) ?? []), incomplete: incomplete_results };
+    ...(canSearch && {
+      search_github: tool({
+        description: "Search public Ardia GitHub issues and pull requests. Use GitHub qualifiers like is:pr or is:open to narrow results.",
+        inputSchema: z.object({ query: z.string().trim().min(1).max(200) }),
+        execute: ({ query }) => lookup("search_github", async () => {
+          if (!await canSearch()) return { error: "GitHub keyword search is unavailable for this conversation." };
+          const params = new URLSearchParams({
+            q: `${query} repo:${REPOSITORY}`,
+            per_page: "8",
+          });
+          const { items, incomplete_results } = await github<{ items: Issue[]; incomplete_results: boolean }>(
+            `/search/issues?${params}`,
+          );
+          return { results: items.flatMap((issue) => summarize(issue, 600) ?? []), incomplete: incomplete_results };
+        }),
       }),
     }),
     read_github: tool({
