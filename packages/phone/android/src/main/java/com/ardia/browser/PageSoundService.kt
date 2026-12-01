@@ -28,13 +28,10 @@ internal class PageSoundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_PAUSE, ACTION_PLAY -> {
-                if (requested && intent.action == ACTION_PAUSE) onPause?.invoke()
-                if (requested && resumable && intent.action == ACTION_PLAY) onPlay?.invoke()
-                if (!promoted && !requested) stopSelf(startId)
-                return START_NOT_STICKY
-            }
+        if (intent?.action == ACTION_PAUSE) {
+            if (requested) onPause?.invoke()
+            if (!promoted && !requested) stopSelf(startId)
+            return START_NOT_STICKY
         }
         starting = false
         if (!promoted) {
@@ -82,10 +79,6 @@ internal class PageSoundService : Service() {
             override fun onStop() {
                 if (requested) onPause?.invoke()
             }
-
-            override fun onPlay() {
-                if (requested && resumable) onPlay?.invoke()
-            }
         })
         made.isActive = true
         session = made
@@ -102,21 +95,13 @@ internal class PageSoundService : Service() {
         val made = openSession()
         val title = source ?: APP_TITLE
         val playingNow = sounding
-        val offersPlay = !playingNow && resumable
         made.setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, title).build())
         made.setPlaybackState(
             PlaybackState.Builder()
                 .setState(if (playingNow) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, PlaybackState.PLAYBACK_POSITION_UNKNOWN, if (playingNow) 1f else 0f)
-                .setActions(PlaybackState.ACTION_STOP or when {
-                    playingNow -> PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE
-                    offersPlay -> PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE
-                    else -> 0L
-                })
+                .setActions(if (playingNow) PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP else 0L)
                 .build(),
         )
-        val action = if (playingNow) ACTION_PAUSE else ACTION_PLAY
-        val tap = PendingIntent.getService(this, 0, Intent(this, PageSoundService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val icon = Icon.createWithResource(this, if (playingNow) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(title)
@@ -126,8 +111,9 @@ internal class PageSoundService : Service() {
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(if (source == null) Notification.VISIBILITY_PRIVATE else Notification.VISIBILITY_PUBLIC)
             .setStyle(Notification.MediaStyle().setMediaSession(made.sessionToken))
-        if (playingNow || offersPlay) {
-            builder.addAction(Notification.Action.Builder(icon, if (playingNow) PAUSE_LABEL else PLAY_LABEL, tap).build())
+        if (playingNow) {
+            val tap = PendingIntent.getService(this, 0, Intent(this, PageSoundService::class.java).setAction(ACTION_PAUSE), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            builder.addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_media_pause), PAUSE_LABEL, tap).build())
             builder.setStyle(Notification.MediaStyle().setMediaSession(made.sessionToken).setShowActionsInCompactView(0))
         }
         packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
@@ -144,33 +130,27 @@ internal class PageSoundService : Service() {
         private const val NOTIFICATION_ID = 7314
         private const val SESSION_TAG = "ArdiaPageSound"
         private const val ACTION_PAUSE = "com.ardia.browser.sound.PAUSE"
-        private const val ACTION_PLAY = "com.ardia.browser.sound.PLAY"
         private const val APP_TITLE = "Ardia"
         private const val PLAYING_TEXT = "Playing in Ardia"
         private const val PAUSED_TEXT = "Paused in Ardia"
         private const val PAUSE_LABEL = "Pause"
-        private const val PLAY_LABEL = "Play"
 
         private var running: PageSoundService? = null
         private var starting = false
         private var requested = false
         private var sounding = false
-        private var resumable = false
         private var source: String? = null
         private var onPause: (() -> Unit)? = null
-        private var onPlay: (() -> Unit)? = null
         private var onRefused: (() -> Unit)? = null
 
         val isKeepingAppAlive: Boolean get() = running?.promoted == true && sounding
 
-        fun playing(context: Context, from: String?, pause: () -> Unit, play: () -> Unit, refused: () -> Unit) {
+        fun playing(context: Context, from: String?, pause: () -> Unit, refused: () -> Unit) {
             onPause = pause
-            onPlay = play
             onRefused = refused
             source = from
             requested = true
             sounding = true
-            resumable = false
             running?.takeIf { it.promoted }?.let {
                 it.refresh()
                 return
@@ -185,20 +165,17 @@ internal class PageSoundService : Service() {
             }
         }
 
-        fun paused(canResume: Boolean) {
+        fun paused() {
             if (!requested) return
             sounding = false
-            resumable = canResume
             running?.refresh()
         }
 
         fun stop() {
             requested = false
             sounding = false
-            resumable = false
             source = null
             onPause = null
-            onPlay = null
             onRefused = null
             running?.takeIf { it.promoted }?.finish()
         }

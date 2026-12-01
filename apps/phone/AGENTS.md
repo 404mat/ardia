@@ -27,6 +27,7 @@ On iPhone, missing on Android:
 | Mini player for media playing in another tab | absent: no `mediaCommand` or page media reporting |
 | Picture in Picture for web video | absent |
 | Setting for video and music playing on after leaving Ardia | absent: no media pane in Settings |
+| Play from the lock screen, the notification or a headset after pausing there | Pause only: the media notification goes away 10 s after a pause |
 | Talk to Me: Browse for Me answers read aloud, voices, speed, raise to ear | absent |
 | Page Zoom that scales the whole page (#5711) | scales text only (`pageZoomScalesTextOnly`) |
 | Clearing cookies and cache for a time range | all time only; history follows the range |

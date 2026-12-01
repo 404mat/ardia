@@ -99,19 +99,15 @@ internal class WebViewPage(
     private var isNavigatingHistory = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val blobs = PageBlobs({ mainHandler.post(it) })
-    private val sound = PageSound<JavaScriptReplyProxy>({ frame, text -> frame.postMessage(text) }) { engine.soundChanged() }
+    private val sound = PageSound<JavaScriptReplyProxy>({ frame, text -> frame.postMessage(text) }, SystemClock::uptimeMillis) { engine.soundChanged() }
 
     internal val isSounding: Boolean get() = sound.isSounding
 
     internal fun pauseSound() = sound.pause()
 
-    internal fun resumeSound() = sound.play()
+    internal fun forgetSilentSound() = sound.forgetSilentFrames()
 
-    internal val canResumeSound: Boolean get() = sound.canResume
-
-    internal fun forgetPausedSound() = sound.forgetPaused()
-
-    override val keepsLive: Boolean get() = sound.isSounding || sound.canResume
+    override val keepsLive: Boolean get() = sound.isSounding
     private val clearHistoryNavigationRunnable = Runnable {
         isNavigatingHistory = false
         webView?.let {

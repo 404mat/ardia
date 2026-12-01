@@ -8,6 +8,8 @@ import android.content.MutableContextWrapper
 import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -135,13 +137,22 @@ class DevelopmentWebViewEngine(
     override val livePageIds: List<String> get() = roster.liveIds
 
     private val shownPage = ShownPage()
+    private val audio: AudioManager? = appContext.getSystemService(AudioManager::class.java)
+    private val soundIsPlaying: Boolean get() = audio?.activePlaybackConfigurations?.isNotEmpty() == true
     private val pagesSounding: Boolean get() = roster.allPages.any { it.isSounding }
     private var soundLingers = false
     private val soundGraceEnded = Runnable {
         soundLingers = false
-        for (page in roster.allPages) page.forgetPausedSound()
         webViewLifecycle.holdsChanged()
         PageSoundService.stop()
+    }
+    private var watchingForSilence = false
+    private val forgetSilentSound = object : Runnable {
+        override fun run() {
+            for (page in roster.allPages) page.forgetSilentSound()
+            watchingForSilence = pagesSounding
+            if (watchingForSilence) mainHandler.postDelayed(this, SILENCE_CHECK_MILLIS)
+        }
     }
     private val checkKeptPlaying = Runnable {
         if (PageSoundService.isKeepingAppAlive && roster.allPages.any { it.isSounding && !it.isPrivate }) onSoundKeptPlaying?.invoke()
@@ -152,7 +163,7 @@ class DevelopmentWebViewEngine(
         resumeView = WebView::onResume,
         pauseTimers = WebView::pauseTimers,
         resumeTimers = WebView::resumeTimers,
-        timersHeld = { WebViewTimerHolds.held || pagesSounding || soundLingers },
+        timersHeld = { WebViewTimerHolds.held || pagesSounding || soundLingers || soundIsPlaying },
     )
 
     fun isShown(id: String): Boolean = shownPage.isShown(id)
@@ -188,23 +199,23 @@ class DevelopmentWebViewEngine(
                 soundLingers = true
                 mainHandler.postDelayed(soundGraceEnded, SOUND_GRACE_MILLIS)
             }
-            PageSoundService.paused(canResume = roster.allPages.any { it.canResumeSound })
+            PageSoundService.paused()
             webViewLifecycle.holdsChanged()
             return
         }
         mainHandler.removeCallbacks(soundGraceEnded)
         soundLingers = false
         webViewLifecycle.holdsChanged()
+        if (!watchingForSilence) {
+            watchingForSilence = true
+            mainHandler.postDelayed(forgetSilentSound, SILENCE_CHECK_MILLIS)
+        }
         val shownHost = sounding.firstOrNull { !it.isPrivate }?.state?.value?.url?.let(BrowserUrl::host)
-        PageSoundService.playing(appContext, shownHost, ::pauseSound, ::resumeSound) { Log.w(LOG_TAG, "page sound could not keep the app running") }
+        PageSoundService.playing(appContext, shownHost, ::pauseSound) { Log.w(LOG_TAG, "page sound could not keep the app running") }
     }
 
     private fun pauseSound() {
         for (page in roster.allPages) page.pauseSound()
-    }
-
-    private fun resumeSound() {
-        for (page in roster.allPages) page.resumeSound()
     }
 
     private fun recoverIfWaiting(id: String) {
@@ -213,6 +224,11 @@ class DevelopmentWebViewEngine(
 
     init {
         WebViewTimerHolds.changed = { mainHandler.post { webViewLifecycle.holdsChanged() } }
+        audio?.registerAudioPlaybackCallback(object : AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+                webViewLifecycle.holdsChanged()
+            }
+        }, mainHandler)
         Executors.newSingleThreadExecutor().also { executor ->
             executor.execute { runCatching { scripts.preload() } }
             executor.shutdown()
@@ -507,6 +523,7 @@ class DevelopmentWebViewEngine(
         private const val PRIVATE_PROFILE_PREFIX = "ardia-private-"
         private const val LOG_TAG = "ArdiaPageSound"
         private const val SOUND_GRACE_MILLIS = 10_000L
+        private const val SILENCE_CHECK_MILLIS = 30_000L
         private const val KEPT_PLAYING_CHECK_MILLIS = 5_000L
     }
 }

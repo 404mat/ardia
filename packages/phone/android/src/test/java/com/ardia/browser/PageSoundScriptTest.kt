@@ -73,13 +73,16 @@ seen.autoplayHeard = posted[posted.length - 1];
 tell("sound:pause");
 seen.pausedByNative = autoplayed.paused;
 seen.afterNativePause = posted[posted.length - 1];
+const playsBeforeAnythingElse = autoplayed.plays;
 tell("sound:play");
-seen.resumedByNative = !autoplayed.paused;
-seen.afterNativePlay = posted[posted.length - 1];
-tell("sound:play");
-autoplayed.pause();
+tell("sound:1");
+seen.nativeStartedPlayback = autoplayed.plays > playsBeforeAnythingElse || !autoplayed.paused;
+seen.afterUnknownMessages = posted.length;
 context.HTMLMediaElement.prototype.play.call(page);
 seen.recheckRunning = intervals.size;
+tick();
+seen.recheckRepeated = posted[posted.length - 1];
+seen.afterRepeat = posted.length;
 page.paused = true;
 tick();
 seen.staleCleared = posted[posted.length - 1];
@@ -88,18 +91,6 @@ context.HTMLMediaElement.prototype.play.call(page);
 windowListeners.pagehide();
 seen.hideSaid = posted[posted.length - 1];
 seen.total = posted.length;
-const song = new HTMLMediaElement(true);
-context.HTMLMediaElement.prototype.play.call(song);
-tell("sound:pause");
-seen.pausedSongSaid = posted[posted.length - 1];
-context.HTMLMediaElement.prototype.play.call(song);
-song.paused = true;
-song.ended = true;
-song.fire("pause");
-song.fire("ended");
-seen.songEndedSaid = posted[posted.length - 1];
-tell("sound:play");
-seen.endedSongRestarted = !song.paused;
 const broken = new HTMLMediaElement(true);
 context.HTMLMediaElement.prototype.play.call(broken);
 broken.error = { code: 3 };
@@ -111,16 +102,6 @@ finished.ended = true;
 tell("sound:pause");
 seen.finishedPauses = finished.pauses;
 seen.finishedSaid = posted[posted.length - 1];
-const failing = new HTMLMediaElement(true);
-context.HTMLMediaElement.prototype.play.call(failing);
-tell("sound:pause");
-seen.failingPausedSaid = posted[posted.length - 1];
-failing.error = { code: 3 };
-failing.fire("error");
-seen.failedWhilePausedSaid = posted[posted.length - 1];
-const finishedPlays = finished.plays;
-tell("sound:play");
-seen.finishedRestarted = finished.plays > finishedPlays;
 console.log(JSON.stringify(seen));
 """.trimIndent()
 
@@ -161,16 +142,15 @@ console.log(JSON.stringify(seen));
     }
 
     @Test
-    fun nativePausesWhatPlaysAndSaysItCanResume() {
+    fun nativePausesWhatPlaysAndThePageSaysItIsQuiet() {
         assertTrue(seen.getBoolean("pausedByNative"))
-        assertEquals("sound:resumable", seen.getString("afterNativePause"))
+        assertEquals("sound:0", seen.getString("afterNativePause"))
     }
 
     @Test
-    fun aPausedPlayerThatThePageRestartsIsNoLongerResumable() {
-        assertEquals("sound:resumable", seen.getString("pausedSongSaid"))
-        assertEquals("sound:0", seen.getString("songEndedSaid"))
-        assertFalse(seen.getBoolean("endedSongRestarted"))
+    fun nothingNativeSendsCanStartPlayback() {
+        assertFalse(seen.getBoolean("nativeStartedPlayback"))
+        assertEquals(5, seen.getInt("afterUnknownMessages"))
     }
 
     @Test
@@ -179,22 +159,15 @@ console.log(JSON.stringify(seen));
     }
 
     @Test
-    fun aPausedPlayerThatFailsIsNoLongerResumable() {
-        assertEquals("sound:resumable", seen.getString("failingPausedSaid"))
-        assertEquals("sound:0", seen.getString("failedWhilePausedSaid"))
-    }
-
-    @Test
-    fun aPlayerThatJustEndedIsNeitherPausedNorResumed() {
+    fun aPlayerThatJustEndedIsNotPaused() {
         assertEquals(0, seen.getInt("finishedPauses"))
         assertEquals("sound:0", seen.getString("finishedSaid"))
-        assertFalse(seen.getBoolean("finishedRestarted"))
     }
 
     @Test
-    fun nativePlayResumesOnlyWhatItPaused() {
-        assertTrue(seen.getBoolean("resumedByNative"))
-        assertEquals("sound:1", seen.getString("afterNativePlay"))
+    fun aPlayingPageRepeatsItsReport() {
+        assertEquals("sound:1", seen.getString("recheckRepeated"))
+        assertEquals(7, seen.getInt("afterRepeat"))
     }
 
     @Test
@@ -207,6 +180,6 @@ console.log(JSON.stringify(seen));
     @Test
     fun leavingThePageSaysItIsQuiet() {
         assertEquals("sound:0", seen.getString("hideSaid"))
-        assertEquals(11, seen.getInt("total"))
+        assertEquals(10, seen.getInt("total"))
     }
 }

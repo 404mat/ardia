@@ -1,53 +1,39 @@
 package com.ardia.browser
 
-internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private val changed: () -> Unit) {
-    private val soundingFrames = LinkedHashSet<F>()
-    private val pausedFrames = LinkedHashSet<F>()
+internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private val now: () -> Long, private val changed: () -> Unit) {
+    private val soundingFrames = LinkedHashMap<F, Long>()
 
     val isSounding: Boolean get() = soundingFrames.isNotEmpty()
-
-    val canResume: Boolean get() = pausedFrames.isNotEmpty()
 
     fun heard(data: String?, frame: F): Boolean {
         if (data == null || !data.startsWith(PREFIX)) return false
         val before = isSounding
-        val couldResume = canResume
         when (data.removePrefix(PREFIX)) {
-            SOUNDING -> if (frame in soundingFrames || soundingFrames.size < MOST_FRAMES) soundingFrames.add(frame)
-            RESUMABLE -> soundingFrames.remove(frame)
-            QUIET -> {
-                soundingFrames.remove(frame)
-                pausedFrames.remove(frame)
-            }
+            SOUNDING -> if (frame in soundingFrames || soundingFrames.size < MOST_FRAMES) soundingFrames[frame] = now()
+            QUIET -> soundingFrames.remove(frame)
         }
-        if (isSounding != before || canResume != couldResume) changed()
+        if (isSounding != before) changed()
         return true
     }
 
     fun pause() {
         if (soundingFrames.isEmpty()) return
-        val frames = soundingFrames.toList()
-        pausedFrames.clear()
-        pausedFrames.addAll(frames)
+        val frames = soundingFrames.keys.toList()
         soundingFrames.clear()
         for (frame in frames) runCatching { tell(frame, PREFIX + PAUSE) }
         changed()
     }
 
-    fun play() {
-        val frames = pausedFrames.toList()
-        pausedFrames.clear()
-        for (frame in frames) runCatching { tell(frame, PREFIX + PLAY) }
-    }
-
-    fun forgetPaused() {
-        pausedFrames.clear()
+    fun forgetSilentFrames() {
+        if (soundingFrames.isEmpty()) return
+        val oldestKept = now() - SILENT_AFTER_MILLIS
+        soundingFrames.values.removeAll { it < oldestKept }
+        if (soundingFrames.isEmpty()) changed()
     }
 
     fun reset() {
-        if (soundingFrames.isEmpty() && pausedFrames.isEmpty()) return
+        if (soundingFrames.isEmpty()) return
         soundingFrames.clear()
-        pausedFrames.clear()
         changed()
     }
 
@@ -56,10 +42,9 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
         const val MOST_FRAMES = 64
         private const val SOUNDING = "1"
         private const val QUIET = "0"
-        private const val RESUMABLE = "resumable"
         private const val PAUSE = "pause"
-        private const val PLAY = "play"
         private const val RECHECK_MILLIS = 5_000
+        const val SILENT_AFTER_MILLIS = 90_000L
 
         val script: String = """
 (() => {
@@ -72,16 +57,13 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
   const listen = EventTarget.prototype.addEventListener;
   const watched = new WeakSet();
   const sounding = new Set();
-  const resumable = new Set();
   let said = "$QUIET";
   let recheck = 0;
   const audible = (media) => !media.paused && !media.ended && !media.muted && media.volume > 0 && !media.error;
-  const state = () => sounding.size > 0 ? "$SOUNDING" : resumable.size > 0 ? "$RESUMABLE" : "$QUIET";
   const say = (always) => {
     for (const media of Array.from(sounding)) if (!audible(media)) sounding.delete(media);
-    for (const media of Array.from(resumable)) if (media.ended || media.error) resumable.delete(media);
-    const now = state();
-    const playing = now === "$SOUNDING";
+    const playing = sounding.size > 0;
+    const now = playing ? "$SOUNDING" : "$QUIET";
     if (playing && !recheck) recheck = setInterval(() => say(true), $RECHECK_MILLIS);
     if (!playing && recheck) { clearInterval(recheck); recheck = 0; }
     if (now === said && always !== true) return;
@@ -91,10 +73,7 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
   const heard = (event) => {
     const media = event.target;
     if (!(media instanceof HTMLMediaElement)) return;
-    if (audible(media)) {
-      sounding.add(media);
-      resumable.delete(media);
-    }
+    if (audible(media)) sounding.add(media);
     say();
   };
   const names = ["play", "playing", "pause", "ended", "emptied", "volumechange", "error"];
@@ -106,21 +85,14 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
   for (const name of names) listen.call(document, name, heard, true);
   HTMLMediaElement.prototype.play = function () { try { watch(this); } catch (error) {} return play.apply(this, arguments); };
   bridge.addEventListener("message", (event) => {
-    if (event.data === prefix + "$PAUSE") {
-      resumable.clear();
-      for (const media of Array.from(sounding)) {
-        if (!audible(media)) continue;
-        resumable.add(media);
-        try { pause.call(media); } catch (error) { resumable.delete(media); }
-      }
-      say(true);
-    } else if (event.data === prefix + "$PLAY") {
-      for (const media of Array.from(resumable)) { try { play.call(media).catch(() => {}); } catch (error) {} }
-      resumable.clear();
-      say();
+    if (event.data !== prefix + "$PAUSE") return;
+    for (const media of Array.from(sounding)) {
+      if (!audible(media)) continue;
+      try { pause.call(media); } catch (error) {}
     }
+    say(true);
   });
-  addEventListener("pagehide", () => { sounding.clear(); resumable.clear(); say(); });
+  addEventListener("pagehide", () => { sounding.clear(); say(); });
   addEventListener("pageshow", (event) => { if (event.persisted) say(true); });
 })();
 """.trim()

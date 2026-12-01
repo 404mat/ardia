@@ -11,7 +11,8 @@ import org.junit.Test
 class PageSoundTest {
     private val told = mutableListOf<Pair<String, String>>()
     private var changes = 0
-    private val sound = PageSound<String>({ frame, text -> told += frame to text }) { changes++ }
+    private var clock = 0L
+    private val sound = PageSound<String>({ frame, text -> told += frame to text }, { clock }) { changes++ }
 
     @Test
     fun aPageSoundsWhileAnyOfItsFramesSaysItPlays() {
@@ -26,27 +27,14 @@ class PageSoundTest {
     }
 
     @Test
-    fun pauseIsToldOnlyToFramesThatPlay() {
+    fun pauseIsToldOnceAndOnlyToFramesThatPlay() {
         sound.heard("sound:1", "top")
         sound.heard("sound:1", "ad")
         sound.heard("sound:0", "ad")
         sound.pause()
+        sound.pause()
         assertEquals(listOf("top" to "sound:pause"), told)
         assertFalse(sound.isSounding)
-        sound.play()
-        sound.play()
-        assertEquals(listOf("top" to "sound:pause", "top" to "sound:play"), told)
-    }
-
-    @Test
-    fun forgottenPausesAreNotResumed() {
-        sound.heard("sound:1", "top")
-        sound.pause()
-        assertTrue(sound.canResume)
-        sound.forgetPaused()
-        assertFalse(sound.canResume)
-        sound.play()
-        assertEquals(listOf("top" to "sound:pause"), told)
     }
 
     @Test
@@ -58,56 +46,75 @@ class PageSoundTest {
     }
 
     @Test
-    fun aPauseThePageUndoesItselfIsNotOfferedAgain() {
+    fun aReportSentBeforeThePauseLandedIsSettledByTheAnswerToIt() {
         sound.heard("sound:1", "top")
         sound.pause()
-        sound.heard("sound:resumable", "top")
-        assertTrue(sound.canResume)
+        sound.heard("sound:0", "top")
         sound.heard("sound:1", "top")
         sound.heard("sound:0", "top")
-        assertFalse(sound.canResume)
-        sound.play()
+        assertFalse(sound.isSounding)
+    }
+
+    @Test
+    fun aFrameCannotClaimAnythingButSoundAndQuiet() {
+        sound.heard("sound:1", "top")
+        sound.pause()
+        val before = changes
+        assertTrue(sound.heard("sound:resumable", "top"))
+        assertTrue(sound.heard("sound:play", "top"))
+        assertTrue(sound.heard("sound:pause", "top"))
+        assertFalse(sound.isSounding)
+        assertEquals(before, changes)
         assertEquals(listOf("top" to "sound:pause"), told)
     }
 
     @Test
-    fun aReportSentBeforeThePauseLandedKeepsItResumable() {
+    fun aFrameThatStopsReportingIsForgotten() {
         sound.heard("sound:1", "top")
-        sound.pause()
-        sound.heard("sound:1", "top")
-        sound.heard("sound:resumable", "top")
+        clock = PageSound.SILENT_AFTER_MILLIS
+        sound.forgetSilentFrames()
+        assertTrue(sound.isSounding)
+        clock = PageSound.SILENT_AFTER_MILLIS + 1
+        sound.forgetSilentFrames()
         assertFalse(sound.isSounding)
-        assertTrue(sound.canResume)
+        assertEquals(2, changes)
+        sound.forgetSilentFrames()
+        assertEquals(2, changes)
     }
 
     @Test
-    fun aFrameCannotOfferPlayForAPauseItWasNeverSent() {
-        sound.heard("sound:resumable", "top")
-        assertFalse(sound.canResume)
-        assertEquals(0, changes)
-    }
-
-    @Test
-    fun losingWhatCanResumeIsAChange() {
+    fun aFrameThatKeepsReportingIsKept() {
         sound.heard("sound:1", "top")
-        sound.pause()
-        sound.heard("sound:resumable", "top")
-        val before = changes
-        sound.heard("sound:0", "top")
-        assertEquals(before + 1, changes)
+        clock = 60_000
+        sound.heard("sound:1", "top")
+        clock = 120_000
+        sound.forgetSilentFrames()
+        assertTrue(sound.isSounding)
+        assertEquals(1, changes)
     }
 
     @Test
-    fun closingAPausedPageTakesBackItsPlay() {
+    fun onlyTheFrameThatWentSilentIsForgotten() {
+        sound.heard("sound:1", "gone")
+        clock = 60_000
         sound.heard("sound:1", "top")
+        clock = 100_000
+        sound.forgetSilentFrames()
+        assertTrue(sound.isSounding)
+        assertEquals(1, changes)
         sound.pause()
-        sound.heard("sound:resumable", "top")
-        val before = changes
-        sound.reset()
-        assertFalse(sound.canResume)
-        assertEquals(before + 1, changes)
-        sound.reset()
-        assertEquals(before + 1, changes)
+        assertEquals(listOf("top" to "sound:pause"), told)
+    }
+
+    @Test
+    fun framesThatWentSilentGiveTheirPlacesBack() {
+        for (index in 0 until PageSound.MOST_FRAMES) sound.heard("sound:1", "gone$index")
+        sound.heard("sound:1", "top")
+        clock = PageSound.SILENT_AFTER_MILLIS + 1
+        sound.forgetSilentFrames()
+        assertFalse(sound.isSounding)
+        sound.heard("sound:1", "top")
+        assertTrue(sound.isSounding)
     }
 
     @Test
