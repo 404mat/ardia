@@ -21,13 +21,15 @@ internal object Preparser {
 
         fun directive(line: String, isWhole: Boolean = true): Boolean {
             when {
-                line.startsWith("!#if ") -> if (overflow > 0 || conditions.size >= DEEPEST_BLOCKS) overflow++ else conditions += applies to (applies && isWhole && holds(line.substring(5)))
+                opensBlock(line) -> if (overflow > 0 || conditions.size >= DEEPEST_BLOCKS) overflow++ else conditions += applies to (applies && isWhole && holds(line.drop(4)))
                 line.startsWith("!#else") -> if (overflow == 0) conditions.removeLastOrNull()?.let { conditions += it.first to !it.second }
                 line.startsWith("!#endif") -> if (overflow > 0) overflow-- else conditions.removeLastOrNull()
                 else -> return false
             }
             return true
         }
+
+        private fun opensBlock(line: String): Boolean = line.startsWith("!#if") && (line.length == 4 || line[4].isWhitespace())
     }
 
     private class Reader(val text: String) {
