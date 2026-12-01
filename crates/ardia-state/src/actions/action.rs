@@ -437,6 +437,9 @@ pub enum Action {
     SetSyncMark {
         mark: String,
     },
+    RememberFolderLooks {
+        looks: Vec<(BookmarkId, FolderLook)>,
+    },
     ForgetSyncRetired {
         profiles: Vec<String>,
     },

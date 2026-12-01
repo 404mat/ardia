@@ -1,5 +1,6 @@
+use ardia_state::groups::GroupColor;
 use ardia_state::settings::SettingsPatch;
-use ardia_state::{Action, BookmarkId, ProfileId};
+use ardia_state::{Action, BookmarkId, GroupPatch, ProfileId};
 use std::sync::Arc;
 
 use gpui::{TestAppContext, VisualTestContext};
@@ -201,6 +202,102 @@ fn add_to_sidebar_keeps_subfolders_as_nested_pinned_groups(cx: &mut TestAppConte
     assert_eq!(inner.name, "Hotels");
     assert!(inner.pinned);
     assert_eq!(inner.tab_ids.len(), 2);
+}
+
+#[gpui::test]
+fn a_group_sent_to_the_bar_comes_back_with_its_icons_and_color(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let profile = profile(&browser);
+    let a = browser.new_tab(cx, "https://a.example/");
+    let b = browser.new_tab(cx, "https://b.example/");
+    let c = browser.new_tab(cx, "https://c.example/");
+    let named = |name: &str| {
+        browser
+            .state()
+            .groups
+            .values()
+            .find(|g| g.name == name)
+            .map(|g| g.id.clone())
+            .expect("the group")
+    };
+    browser.act(
+        cx,
+        Action::GroupTabs {
+            tabs: vec![a.clone(), b.clone(), c.clone()],
+            name: "Outer".into(),
+            pinned: false,
+        },
+    );
+    let outer = named("Outer");
+    browser.act(
+        cx,
+        Action::GroupTabs {
+            tabs: vec![c.clone()],
+            name: "Nested".into(),
+            pinned: false,
+        },
+    );
+    let nested = named("Nested");
+    assert_eq!(
+        browser
+            .state()
+            .groups
+            .get(&nested)
+            .unwrap()
+            .parent_id
+            .as_ref(),
+        Some(&outer)
+    );
+    for (group, icon, color) in [
+        (&outer, "star.fill", Some(GroupColor::Blue)),
+        (&nested, "book", None),
+    ] {
+        browser.act(
+            cx,
+            Action::UpdateGroup {
+                group: group.clone(),
+                patch: GroupPatch {
+                    icon: Some(Some(icon.into())),
+                    color: Some(color),
+                    ..GroupPatch::default()
+                },
+            },
+        );
+    }
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.group_to_bookmarks_bar(outer.clone(), window, cx)
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    assert!(browser.state().groups.values().all(|g| g.name != "Outer"));
+    let folder = {
+        let state = browser.state();
+        let tree = state.bookmarks_of(&profile).unwrap();
+        tree.children(tree.bar().as_str())
+            .iter()
+            .find(|id| tree.get(id.as_str()).is_some_and(|n| n.title() == "Outer"))
+            .cloned()
+            .expect("Outer is on the bar")
+    };
+    let host: Arc<dyn UiHost> = browser.host.clone();
+    crate::bookmarks_bar::add_folder_to_sidebar(&host, &folder, &browser.window, &profile);
+    cx.run_until_parked();
+    let state = browser.state();
+    let look = |name: &str| {
+        let g = state
+            .groups
+            .values()
+            .find(|g| g.name == name)
+            .expect("restored");
+        (g.icon.clone(), g.color)
+    };
+    assert_eq!(
+        look("Outer"),
+        (Some("star.fill".into()), Some(GroupColor::Blue))
+    );
+    assert_eq!(look("Nested"), (Some("book".into()), None));
 }
 
 #[test]
