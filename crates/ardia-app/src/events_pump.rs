@@ -839,6 +839,7 @@ impl AppCoordinator {
             EngineEvent::DockReopen {
                 has_visible_windows,
             } => {
+                crate::link_activation::reopened();
                 ardia_telemetry::counts::count("dock_reopens");
                 if !has_visible_windows {
                     self.open_last_window_or_new(crate::last_window::LastWindowSource::Dock);
@@ -1891,6 +1892,10 @@ impl AppCoordinator {
     }
 
     fn on_close_cancelled(&self, window: EngineWindowId) {
+        let asked = self.bridge.lock().windows.by_right(&window).cloned();
+        if let Some(asked) = asked {
+            crate::little_handoff::close_cancelled(&asked);
+        }
         let (forced, profiles) = {
             let mut bridge = self.bridge.lock();
             let requested = bridge.closing_windows.remove(&window);
