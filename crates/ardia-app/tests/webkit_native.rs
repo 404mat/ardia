@@ -1009,7 +1009,28 @@ true"#,
                     )
                 }),
         );
+        let opens_with_history = |copy: &TabId| {
+            let copied: Seen = Arc::new(Mutex::new(Vec::new()));
+            page::seed_history(copy, &tab, "native-test");
+            let went_back = page::open(spec(copy, format!("{base}/again"), &copied)).is_some()
+                && wait(15, || {
+                    any(
+                        &copied,
+                        |e| matches!(e, WebKitEvent::Navigation(n) if n.can_go_back),
+                    )
+                });
+            page::close(copy);
+            went_back
+        };
+        run.check(
+            "a copy of an open page starts with its history",
+            opens_with_history(&TabId::new("native-copy-of-open")),
+        );
         page::close(&tab);
+        run.check(
+            "a copy of a closed page starts with its saved history",
+            opens_with_history(&TabId::new("native-copy-of-closed")),
+        );
 
         let origin = format!("http://127.0.0.1:{}", server.port);
         let cookie_seen: Seen = Arc::new(Mutex::new(Vec::new()));

@@ -2220,42 +2220,76 @@ fn restorable_snapshot(folder: &std::path::Path, saved: &serde_json::Value) -> b
         })
 }
 
+struct SeededHistory {
+    url: String,
+    state: Vec<u8>,
+}
+
+thread_local! {
+    static SEEDED_HISTORY: RefCell<HashMap<TabId, SeededHistory>> = RefCell::new(HashMap::new());
+}
+
+pub fn seed_history(copy: &TabId, source: &TabId, profile: &str) {
+    let live = with_page(source, |page| {
+        let private = known_safety(&page.delegate, |s| s.private).unwrap_or(true);
+        (!private)
+            .then(|| page.delegate.web())
+            .flatten()
+            .and_then(|web| live_history(&web))
+    })
+    .flatten();
+    let seeded =
+        live.or_else(|| history_folder(profile).and_then(|folder| saved_history(&folder, source)));
+    if let Some((url, state)) = seeded {
+        SEEDED_HISTORY.with(|seeds| {
+            seeds
+                .borrow_mut()
+                .insert(copy.clone(), SeededHistory { url, state })
+        });
+    }
+}
+
+pub fn keep_seeded_history(open: impl Fn(&TabId) -> bool) {
+    SEEDED_HISTORY.with(|seeds| seeds.borrow_mut().retain(|tab, _| open(tab)));
+}
+
+fn saved_history(folder: &std::path::Path, tab: &TabId) -> Option<(String, Vec<u8>)> {
+    if history_marker(folder, "forgotten").exists() {
+        return None;
+    }
+    let file = folder.join(text::hex_upper(tab.as_str()));
+    let data = std::fs::read(&file).ok()?;
+    if data.len() > 32 * 1024 * 1024 {
+        return None;
+    }
+    let saved = serde_json::from_slice::<serde_json::Value>(&data).ok()?;
+    if !restorable_snapshot(folder, &saved) {
+        return None;
+    }
+    let url = saved.get("url").and_then(serde_json::Value::as_str)?;
+    let state = saved.get("state").and_then(serde_json::Value::as_str)?;
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(state)
+        .ok()?;
+    Some((url.to_owned(), bytes))
+}
+
 fn restore_history(web: &WKWebView, delegate: &PageDelegate, spec: &PageSpec) -> bool {
+    let seeded = SEEDED_HISTORY.with(|seeds| seeds.borrow_mut().remove(&spec.tab));
     if spec.private || spec.url.is_empty() {
         return false;
     }
-    let Some(folder) = history_folder(&spec.profile) else {
+    let restorable = match seeded {
+        Some(seeded) => Some((seeded.url, seeded.state)),
+        None => history_folder(&spec.profile).and_then(|folder| saved_history(&folder, &spec.tab)),
+    };
+    let Some((url, bytes)) = restorable else {
         return false;
     };
-    if history_marker(&folder, "forgotten").exists() {
+    if !text::same_page(&url, &spec.url) {
         return false;
     }
-    let file = folder.join(text::hex_upper(spec.tab.as_str()));
-    let Ok(data) = std::fs::read(&file) else {
-        return false;
-    };
-    if data.len() > 32 * 1024 * 1024 {
-        return false;
-    }
-    let Ok(saved) = serde_json::from_slice::<serde_json::Value>(&data) else {
-        return false;
-    };
-    if !restorable_snapshot(&folder, &saved) {
-        return false;
-    }
-    let (Some(url), Some(state)) = (
-        saved.get("url").and_then(serde_json::Value::as_str),
-        saved.get("state").and_then(serde_json::Value::as_str),
-    ) else {
-        return false;
-    };
-    if !text::same_page(url, &spec.url) {
-        return false;
-    }
-    use base64::Engine as _;
-    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(state) else {
-        return false;
-    };
     let responds: bool = unsafe { msg_send![web, respondsToSelector: sel!(setInteractionState:)] };
     if !responds {
         return false;
@@ -2274,6 +2308,34 @@ fn restore_history(web: &WKWebView, delegate: &PageDelegate, spec: &PageSpec) ->
     }
     let _ = delegate;
     true
+}
+
+fn live_history(web: &WKWebView) -> Option<(String, Vec<u8>)> {
+    let item = (unsafe { web.backForwardList().currentItem() })?;
+    let url = unsafe { item.URL() }
+        .absoluteString()
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    let responds: bool = unsafe { msg_send![web, respondsToSelector: sel!(interactionState)] };
+    if !responds {
+        return None;
+    }
+    let state: Option<Retained<AnyObject>> = unsafe { msg_send![web, interactionState] };
+    let state = state?;
+    let is_data: bool = unsafe { msg_send![&*state, isKindOfClass: objc2::class!(NSData)] };
+    if !is_data {
+        return None;
+    }
+    let bytes = unsafe {
+        let pointer: *const c_void = msg_send![&*state, bytes];
+        let pointer = pointer.cast::<u8>();
+        let length: usize = msg_send![&*state, length];
+        if pointer.is_null() {
+            return None;
+        }
+        std::slice::from_raw_parts(pointer, length).to_vec()
+    };
+    Some((url, bytes))
 }
 
 fn schedule_history_save(delegate: &PageDelegate) {
@@ -2477,30 +2539,7 @@ fn history_snapshot(delegate: &PageDelegate) -> Option<HistorySave> {
     if generation != history_generation(&folder) {
         return None;
     }
-    let item = (unsafe { web.backForwardList().currentItem() })?;
-    let url = unsafe { item.URL() }
-        .absoluteString()
-        .map(|s| s.to_string())
-        .unwrap_or_default();
-    let responds: bool = unsafe { msg_send![&*web, respondsToSelector: sel!(interactionState)] };
-    if !responds {
-        return None;
-    }
-    let state: Option<Retained<AnyObject>> = unsafe { msg_send![&*web, interactionState] };
-    let state = state?;
-    let is_data: bool = unsafe { msg_send![&*state, isKindOfClass: objc2::class!(NSData)] };
-    if !is_data {
-        return None;
-    }
-    let bytes = unsafe {
-        let pointer: *const c_void = msg_send![&*state, bytes];
-        let pointer = pointer.cast::<u8>();
-        let length: usize = msg_send![&*state, length];
-        if pointer.is_null() {
-            return None;
-        }
-        std::slice::from_raw_parts(pointer, length).to_vec()
-    };
+    let (url, bytes) = live_history(&web)?;
     let file = folder.join(text::hex_upper(tab.as_str()));
     let body = serde_json::json!({
         "version": 1,
