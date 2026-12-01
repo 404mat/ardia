@@ -258,6 +258,23 @@ mod trash {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_put_back_works_for_the_longest_names_a_folder_allows() {
+        let dir = scratch("trash-put-back-long");
+        let name = format!("{}.zip", "n".repeat(251));
+        let landed = trash_folder(&dir.join("x").to_string_lossy())
+            .join(&name)
+            .to_string_lossy()
+            .into_owned();
+        let to = dir.join(&name).to_string_lossy().into_owned();
+        std::fs::write(&landed, b"the swapped-in file").expect("landed");
+        let seen = ardia_state::downloads::FileIdentity::without_following(&landed).expect("seen");
+        assert!(crate::library_actions::put_back(&landed, seen, &to));
+        assert_eq!(std::fs::read(&to).expect("back"), b"the swapped-in file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn engine_item(id: &str, path: &str, state: &str) -> ardia_engine::DownloadItem {
         ardia_engine::DownloadItem {
             id: id.into(),

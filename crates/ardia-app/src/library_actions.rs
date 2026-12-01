@@ -93,7 +93,15 @@ fn downloaded_file(shown: Option<&Download>, download: &Download) -> Option<File
 #[cfg(unix)]
 pub(crate) fn put_back(landed: &str, seen: FileIdentity, to: &str) -> bool {
     use std::os::unix::ffi::OsStrExt;
-    let held = format!("{landed}.ardia-{}", uuid::Uuid::new_v4().simple());
+    let Some(folder) = std::path::Path::new(landed).parent() else {
+        return false;
+    };
+    let mut tag = uuid::Uuid::new_v4().simple().to_string();
+    tag.truncate(12);
+    let held = folder
+        .join(format!("Ardia put back {tag}"))
+        .to_string_lossy()
+        .into_owned();
     let c_path =
         |path: &str| std::ffi::CString::new(std::path::Path::new(path).as_os_str().as_bytes());
     let (Ok(c_landed), Ok(c_held), Ok(c_to)) = (c_path(landed), c_path(&held), c_path(to)) else {
@@ -107,7 +115,11 @@ pub(crate) fn put_back(landed: &str, seen: FileIdentity, to: &str) -> bool {
     if still_seen && exclusive_rename(&c_held, &c_to) {
         return true;
     }
-    let _ = exclusive_rename(&c_held, &c_landed);
+    if !exclusive_rename(&c_held, &c_landed) {
+        log::warn!(
+            "an item Ardia tried to put back stays in the Trash as \"Ardia put back {tag}\", because its old name there was taken"
+        );
+    }
     false
 }
 
