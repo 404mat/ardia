@@ -292,8 +292,8 @@ impl LiveHub {
                 break Ok(current.url.clone());
             }
         };
-        drop(awaited);
         forget();
+        drop(awaited);
         let address = outcome?;
         let params = query_of(&address);
         if param(&params, "state") != Some(state.as_str()) {

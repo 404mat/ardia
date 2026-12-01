@@ -382,8 +382,39 @@ fn the_google_sign_in_tab_closes_without_leaving_its_code_in_recently_closed() {
     );
 }
 
+type Deliver =
+    fn(&crate::AppCoordinator, &ardia_engine::MockBrowserEngine, &ardia_state::TabId, String);
+
 #[test]
-fn the_google_redirect_never_reaches_the_tab_history_or_recently_closed() {
+fn the_google_redirect_from_the_engine_never_reaches_the_tab_history_or_recently_closed() {
+    sign_in_through("live-redirect-engine", |app, mock, tab, redirect| {
+        let engine_tab = app.engine_tab(tab).expect("the consent tab has a page");
+        mock.emit(ardia_engine::EngineEvent::UrlChanged {
+            tab: engine_tab,
+            url: redirect,
+        });
+        mock.emit(ardia_engine::EngineEvent::TitleChanged {
+            tab: engine_tab,
+            title: "127.0.0.1".into(),
+        });
+    });
+}
+
+#[test]
+fn the_google_redirect_from_a_webkit_page_or_a_resync_never_reaches_the_tab() {
+    sign_in_through("live-redirect-update", |app, _, tab, redirect| {
+        app.dispatch_quietly(Action::UpdatePage {
+            tab: tab.clone(),
+            update: ardia_state::PageUpdate {
+                url: Some(redirect),
+                title: Some("127.0.0.1".into()),
+                ..Default::default()
+            },
+        });
+    });
+}
+
+fn sign_in_through(launch: &str, deliver: Deliver) {
     let dir = tempfile::tempdir().expect("dir");
     let store = Arc::new(BrowserStore::in_memory(
         ardia_state::BrowserState::from_session(
@@ -392,7 +423,7 @@ fn the_google_redirect_never_reaches_the_tab_history_or_recently_closed() {
             ),
             1_795_000_000_000,
         ),
-        ardia_state::ids::IdGen::with_launch("live-redirect"),
+        ardia_state::ids::IdGen::with_launch(launch),
     ));
     let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
     let engine: Arc<dyn ardia_engine::BrowserEngine> = mock.clone();
@@ -439,7 +470,6 @@ fn the_google_redirect_never_reaches_the_tab_history_or_recently_closed() {
         std::thread::yield_now();
     };
     app.pump();
-    let engine_tab = app.engine_tab(&tab).expect("the consent tab has a page");
     let seen = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
     let _watching = {
         let seen = Arc::clone(&seen);
@@ -454,14 +484,7 @@ fn the_google_redirect_never_reaches_the_tab_history_or_recently_closed() {
         "{}?state={state}&code=4/secret-code",
         super::oauth::GOOGLE_REDIRECT
     );
-    mock.emit(ardia_engine::EngineEvent::UrlChanged {
-        tab: engine_tab,
-        url: redirect,
-    });
-    mock.emit(ardia_engine::EngineEvent::TitleChanged {
-        tab: engine_tab,
-        title: "127.0.0.1".into(),
-    });
+    deliver(&app, &mock, &tab, redirect);
     app.pump();
     let _ = signing_in.join().expect("sign-in thread");
     app.pump();

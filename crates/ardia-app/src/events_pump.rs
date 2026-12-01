@@ -396,19 +396,6 @@ impl AppCoordinator {
             _ => return None,
         };
         let tab = self.state_tab(event.tab()?)?;
-        if let EngineEvent::UrlChanged { url, .. } = event
-            && crate::live::oauth::is_google_redirect(url)
-        {
-            let hub = self
-                .bridge
-                .lock()
-                .live_hub
-                .as_ref()
-                .and_then(std::sync::Weak::upgrade);
-            if hub.is_some_and(|hub| hub.takes_google_redirect(&tab, url)) {
-                return None;
-            }
-        }
         let blank = matches!(event,
             EngineEvent::UrlChanged { url, .. } | EngineEvent::TitleChanged { title: url, .. }
                 if url == "about:blank");

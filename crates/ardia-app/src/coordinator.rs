@@ -800,7 +800,38 @@ impl AppCoordinator {
         report
     }
 
+    fn hand_sign_in_redirect_over(&self, action: Action) -> Option<Action> {
+        if let Action::RecordVisit { url, .. } = &action
+            && crate::live::oauth::is_google_redirect(url)
+        {
+            return None;
+        }
+        let Action::UpdatePage { tab, mut update } = action else {
+            return Some(action);
+        };
+        let redirect = update
+            .url
+            .as_deref()
+            .filter(|url| crate::live::oauth::is_google_redirect(url));
+        if let Some(url) = redirect {
+            let hub = self
+                .bridge
+                .lock()
+                .live_hub
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade);
+            if hub.is_some_and(|hub| hub.takes_google_redirect(&tab, url)) {
+                update.url = None;
+                if update == PageUpdate::default() {
+                    return None;
+                }
+            }
+        }
+        Some(Action::UpdatePage { tab, update })
+    }
+
     pub(crate) fn dispatch_quietly(&self, action: Action) -> Option<Outcome> {
+        let action = self.hand_sign_in_redirect_over(action)?;
         let name = action_name(&action);
         match self.store.dispatch(action) {
             Ok(outcome) => {
@@ -843,6 +874,9 @@ impl AppCoordinator {
     }
 
     pub fn dispatch_action(&self, action: Action) -> Result<Outcome, ActionError> {
+        let Some(action) = self.hand_sign_in_redirect_over(action) else {
+            return Ok(Outcome::default());
+        };
         if let Action::ActivateTab { tab } = &action
             && self.hands_off_pin(tab)
         {
