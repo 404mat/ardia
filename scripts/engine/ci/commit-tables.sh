@@ -89,10 +89,11 @@ note=""
 issue=$(gh issue create -R "$gh_repo" --title "Prebuilt engine rows for ${added[*]}" \
   --body "Engine CI run $run published engines whose rows aren't in the prebuilt tables yet. The branch $branch adds them.$note")
 number=${issue##*/}
+pr_err=$(mktemp)
 if ! gh pr create -R "$gh_repo" --head "$branch" --base main --title "Prebuilt engines: ${added[*]}" \
-  --body "Closes #$number"$'\n\n'"Rows published by Engine CI run $run.$note" 2>"$repo/.pr-create.err"; then
-  cat "$repo/.pr-create.err" >&2
-  grep -q 'not permitted to create or approve pull requests' "$repo/.pr-create.err" || exit 1
+  --body "Closes #$number"$'\n\n'"Rows published by Engine CI run $run.$note" 2>"$pr_err"; then
+  cat "$pr_err" >&2
+  grep -q 'not permitted to create or approve pull requests' "$pr_err" || exit 1
   gh issue comment "$number" -R "$gh_repo" --body "GitHub Actions may not open pull requests in this organization, so a maintainer opens one: \`gh pr create --head $branch --base main --fill\` with \`Closes #$number\` in its description." >&2
   echo "::warning::opened #$number for $branch; Actions can't open its pull request here, so a maintainer does"
 fi
