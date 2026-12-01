@@ -169,6 +169,7 @@ object FilterParser {
         }
 
         fun line(text: String, start: Int, end: Int) {
+            if (text.startsWith("!#", start) && blocks.directive(text.substring(start, minOf(end, start + MAX_LINE_LENGTH)).trim())) return
             if (end - start > MAX_LINE_LENGTH) {
                 if (text.substring(start, minOf(end, start + 64)).trim().let { it.isNotEmpty() && !it.startsWith("!") }) skip(SkipReason.UNSUPPORTED_PATTERN)
                 return
