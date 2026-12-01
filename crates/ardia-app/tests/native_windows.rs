@@ -216,6 +216,90 @@ mod macos {
         pump(Duration::from_millis(50));
     }
 
+    extern "C-unwind" fn always_standard(
+        _this: *mut AnyObject,
+        _cmd: objc2::runtime::Sel,
+    ) -> *mut AnyObject {
+        static STANDARD: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *STANDARD.get_or_init(|| {
+            let text = objc2_foundation::NSString::from_str("AXStandardWindow");
+            objc2::rc::Retained::into_raw(text) as usize
+        }) as *mut AnyObject
+    }
+
+    fn standard_only_class() -> &'static objc2::runtime::AnyClass {
+        let mut builder =
+            objc2::runtime::ClassBuilder::new(c"ArdiaTestStandardOnlyWindow", class!(NSWindow))
+                .expect("a fresh class name");
+        unsafe {
+            builder.add_method(
+                objc2::sel!(accessibilitySubrole),
+                always_standard
+                    as extern "C-unwind" fn(*mut AnyObject, objc2::runtime::Sel) -> *mut AnyObject,
+            );
+        }
+        builder.register()
+    }
+
+    fn window_of(class: &objc2::runtime::AnyClass) -> *mut AnyObject {
+        unsafe {
+            let alloc: *mut AnyObject = msg_send![class, alloc];
+            let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 300.0));
+            let made: *mut AnyObject = msg_send![
+                alloc,
+                initWithContentRect: rect,
+                styleMask: TITLED,
+                backing: 2usize,
+                defer: false
+            ];
+            let _: () = msg_send![made, setReleasedWhenClosed: false];
+            let _: () = msg_send![made, setAlphaValue: 0.0f64];
+            made
+        }
+    }
+
+    fn window_manager_roles(run: &mut Run) {
+        use ardia_app::window_roles::{
+            STANDARD_SUBROLE, WindowRole, browser_role, float_for_window_managers, subrole_of,
+            utility_role,
+        };
+        use ardia_ui::UtilityWindowKind;
+        let main = window(0.0, 0.0, 700.0, 500.0, TITLED);
+        let settings = window(0.0, 0.0, 820.0, 640.0, UTILITY);
+        run.check(
+            "a plain window starts as AXStandardWindow",
+            subrole_of(handle(settings)).as_deref() == Some(STANDARD_SUBROLE),
+        );
+        float_for_window_managers(handle(settings), utility_role(UtilityWindowKind::Settings));
+        run.check(
+            "Settings answers AXDialog so tiling window managers float it",
+            subrole_of(handle(settings)).as_deref() == Some("AXDialog"),
+        );
+        run.check(
+            "the main window keeps AXStandardWindow and keeps tiling",
+            subrole_of(handle(main)).as_deref() == Some(STANDARD_SUBROLE),
+        );
+        let answering = standard_only_class();
+        let little = window_of(answering);
+        let other = window_of(answering);
+        float_for_window_managers(
+            handle(little),
+            browser_role(WindowKind::LittleArdia).unwrap_or(WindowRole::Floating),
+        );
+        run.check(
+            "Little Ardia answers AXSystemFloatingWindow even when its window class answers the subrole itself",
+            subrole_of(handle(little)).as_deref() == Some("AXSystemFloatingWindow"),
+        );
+        run.check(
+            "an unmarked window of that class keeps its own answer",
+            subrole_of(handle(other)).as_deref() == Some(STANDARD_SUBROLE),
+        );
+        for made in [main, settings, little, other] {
+            close(made);
+        }
+        pump(Duration::from_millis(20));
+    }
+
     fn utility_windows(run: &mut Run) {
         use ardia_app::window_frames::{place_utility, rescale_utility};
         use ardia_ui::UtilityWindowKind;
@@ -555,6 +639,7 @@ mod macos {
         pump(Duration::from_millis(50));
 
         utility_windows(&mut run);
+        window_manager_roles(&mut run);
         intro_cover(&mut run);
         hidden_page_shelves(&mut run);
 
