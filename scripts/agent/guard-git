@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import difflib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+import difflib, fcntl, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 
 PRE_PUSH = sys.argv[1:2] == ["--pre-push"]
 CHANGE_BASE = sys.argv[1:2] == ["--change-base"]
@@ -929,15 +929,17 @@ def remember_verified(directory, commit):
     if not path:
         return
     try:
-        with open(path, "a") as record:
-            record.write(f"verified {commit}\n")
-        with open(path) as record:
-            lines = record.readlines()
-        if len(lines) > 2 * VERIFIED_KEEP:
-            scratch = f"{path}.{os.getpid()}"
-            with open(scratch, "w") as trimmed:
-                trimmed.writelines(lines[-VERIFIED_KEEP:])
-            os.replace(scratch, path)
+        with open(f"{path}.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with open(path, "a") as record:
+                record.write(f"verified {commit}\n")
+            with open(path) as record:
+                lines = record.readlines()
+            if len(lines) > 2 * VERIFIED_KEEP:
+                scratch = f"{path}.{os.getpid()}"
+                with open(scratch, "w") as trimmed:
+                    trimmed.writelines(lines[-VERIFIED_KEEP:])
+                os.replace(scratch, path)
     except OSError:
         pass
 
@@ -947,12 +949,20 @@ def main_measure(top, commit, inputs):
     return (lambda sha: merge_base(top, sha)), base, own_changes(top, commit, inputs, base)
 
 
-def records_cover(top, inputs, measures, offline=False):
+def contains_base(top, commit, recorded_base):
+    return recorded_base == EMPTY_TREE or is_ancestor(top, recorded_base, commit)
+
+
+def records_cover(top, inputs, commit, measures, offline=False):
     marker = checked_marker(top)
     if marker is not None:
         tested, changes, recorded_base = marker
         for _, base, pushed in measures:
-            if not untested(tested, changed_paths(pushed)) and same_own_changes(top, changes, recorded_base, pushed, base):
+            if (
+                not untested(tested, changed_paths(pushed))
+                and contains_base(top, commit, recorded_base)
+                and same_own_changes(top, changes, recorded_base, pushed, base)
+            ):
                 return True, False, None
     ci_runs, rate_limited, unreachable = ci_checked(top, offline)
     for tested, sha in ci_runs:
@@ -960,7 +970,7 @@ def records_cover(top, inputs, measures, offline=False):
             if untested(tested, changed_paths(pushed)):
                 continue
             run_base = base_of(sha)
-            if not run_base:
+            if not run_base or not contains_base(top, commit, run_base):
                 continue
             try:
                 changes = own_changes(top, sha, inputs, run_base)
@@ -975,7 +985,12 @@ def base_checked(top, meeting, inputs):
     if meeting in verified_commits(top) or is_ancestor(top, meeting, "origin/main"):
         return True
     measure = main_measure(top, meeting, inputs)
-    return not measure[2] or records_cover(top, inputs, [measure], offline=True)[0]
+    if not measure[2]:
+        return True
+    if records_cover(top, inputs, meeting, [measure], offline=True)[0]:
+        remember_verified(top, meeting)
+        return True
+    return False
 
 
 def stacked_base(top, branch, commit, inputs):
@@ -1017,7 +1032,7 @@ def judge_commit(top, commit, inputs, branch=None):
         if not measures[0][2]:
             remember_verified(top, commit)
             return None
-    covered, rate_limited, unreachable = records_cover(top, inputs, measures)
+    covered, rate_limited, unreachable = records_cover(top, inputs, commit, measures)
     if covered:
         remember_verified(top, commit)
         return None
@@ -1039,6 +1054,11 @@ def judge_commit(top, commit, inputs, branch=None):
     marker = checked_marker(top)
     if marker is None:
         return touched, against, "no passing gpui-checks run is recorded in this checkout"
+    if not contains_base(top, commit, marker[2]):
+        return touched, against, (
+            f"the last passing gpui-checks run was made on top of {marker[2][:10]}, which the pushed commit does not contain, "
+            "so its Rust changes were checked against code this push lacks"
+        )
     if not same_own_changes(top, marker[1], marker[2], pushed, pushed_base):
         return touched, against, "the last passing gpui-checks run checked a different set of Rust changes than this push carries"
     missing_tests = untested(marker[0], touched)

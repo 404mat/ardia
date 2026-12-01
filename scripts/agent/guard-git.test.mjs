@@ -1675,3 +1675,42 @@ test("a stacked branch whose base was squash-merged into main keeps its record a
   assert.match(message, /merge base with origin\/main \(crates\/ardia-ui\/src\/lib\.rs\)/);
   assert.match(message, /origin\/stack-base does not exist here/);
 });
+
+test("a stacked base confirmed by this checkout's own record stays confirmed after the layer's run replaces it", () => {
+  const fixture = stackedFixture();
+  const { tree } = fixture;
+  rustGit(tree, "push", "-q", "-u", "origin", "stack-base");
+  rustGit(tree, "switch", "-q", "-c", "layer", "origin/stack-base");
+  rustGit(tree, "config", "branch.layer.ardiaBase", "stack-base");
+  commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn same_checkout_layer() {}\n");
+  const result = passingChecks(tree);
+  assert.match(result.stderr, /measuring against origin\/stack-base/);
+  assert.match(result.stdout, /touched crates: ardia-ui\n/);
+  assert.equal(push(tree), "allowed", blockMessage(tree));
+});
+
+test("a record made on top of a base the pushed commit lacks does not count, stacked or not", () => {
+  const fixture = stackedFixture();
+  const { tree, layer } = fixture;
+  pushBase(fixture);
+  startLayer(fixture);
+  commitFile(tree, "crates/ardia-state/src/lib.rs", "pub fn api_the_layer_calls() {}\n");
+  passingChecks(tree);
+  pushBase(fixture);
+  rustGit(layer, "fetch", "-q", "origin");
+  rustGit(layer, "merge", "-q", "--no-edit", "origin/stack-base");
+  passingChecks(layer);
+  assert.equal(push(layer), "allowed", blockMessage(layer));
+  rustGit(layer, "reset", "-q", "--hard", "HEAD~1");
+  assert.equal(push(layer), "blocked");
+  assert.match(blockMessage(layer), /was made on top of [0-9a-f]{10}, which the pushed commit does not contain/);
+
+  const plain = rustFixture();
+  commitFile(plain.tree, "crates/ardia-ui/src/lib.rs", "pub fn plain_branch() {}\n");
+  mainMovesOn(plain, "newer_main");
+  rustGit(plain.tree, "merge", "-q", "--no-edit", "origin/main");
+  passingChecks(plain.tree);
+  assert.equal(push(plain.tree), "allowed", blockMessage(plain.tree));
+  rustGit(plain.tree, "reset", "-q", "--hard", "HEAD~1");
+  assert.equal(push(plain.tree), "blocked");
+});
