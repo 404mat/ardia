@@ -190,7 +190,34 @@ fn site_band(c: &Chrome, tab: &Tab) -> Option<Hsla> {
 }
 
 fn selected_shape(c: &Chrome, width: f32, band: Option<Hsla>) -> AnyElement {
-    let p = c.p;
+    SelectedShape {
+        p: *c.p,
+        width,
+        band,
+    }
+    .into_any_element()
+}
+
+#[derive(IntoElement)]
+struct SelectedShape {
+    p: crate::look::Palette,
+    width: f32,
+    band: Option<Hsla>,
+}
+
+impl RenderOnce for SelectedShape {
+    fn render(self, window: &mut gpui::Window, _: &mut gpui::App) -> impl IntoElement {
+        let device = crate::scale::current() * window.scale_factor();
+        selected_shape_on(&self.p, self.width, self.band, device)
+    }
+}
+
+fn selected_shape_on(
+    p: &crate::look::Palette,
+    width: f32,
+    band: Option<Hsla>,
+    device: f32,
+) -> AnyElement {
     if floating() {
         return div()
             .absolute()
@@ -210,28 +237,34 @@ fn selected_shape(c: &Chrome, width: f32, band: Option<Hsla>) -> AnyElement {
     }
     let mut fills = vec![p.card];
     fills.extend(band);
-    let body = (width - 1.0).max(0.0);
+    let grid = selected_grid(width, device);
     let rim = if p.dark {
         gpui::white().opacity(0x3B as f32 / 255.0)
     } else {
         gpui::white().opacity(0xFA as f32 / 255.0)
     };
     let flare = |x: f32, right: bool, color: Hsla| {
-        let outer = FLARE * 2.0;
+        let outer = grid.flare * 2.0;
         div()
+            .debug_selector(move || {
+                format!(
+                    "strip-selected-foot:{}",
+                    if right { "right" } else { "left" }
+                )
+            })
             .absolute()
             .left(px(x))
-            .top(px(STRIP_HEIGHT - FLARE))
-            .size(px(FLARE))
+            .top(px(grid.bottom - grid.flare))
+            .size(px(grid.flare))
             .overflow_hidden()
             .child(
                 div()
                     .absolute()
-                    .left(px(if right { FLARE - outer } else { -outer }))
+                    .left(px(if right { grid.flare - outer } else { -outer }))
                     .top(px(-outer))
                     .size(px(outer * 2.0))
                     .rounded_full()
-                    .border(px(FLARE))
+                    .border(px(grid.flare))
                     .border_color(color),
             )
     };
@@ -264,16 +297,17 @@ fn selected_shape(c: &Chrome, width: f32, band: Option<Hsla>) -> AnyElement {
                 .inset_0()
                 .child(
                     div()
+                        .debug_selector(|| "strip-selected-body".into())
                         .absolute()
-                        .left(px(0.5))
-                        .top(px(TAB_TOP))
-                        .w(px(body))
-                        .h(px(STRIP_HEIGHT - TAB_TOP))
+                        .left(px(grid.inset))
+                        .top(px(grid.top))
+                        .w(px(grid.body))
+                        .h(px(grid.bottom - grid.top))
                         .rounded_t(px(tab_radius()))
                         .bg(fill),
                 )
-                .child(flare(0.5 - FLARE, false, fill))
-                .child(flare(body + 0.5, true, fill))
+                .child(flare(grid.inset - grid.flare, false, fill))
+                .child(flare(grid.inset + grid.body, true, fill))
         }))
         .child(
             div()
