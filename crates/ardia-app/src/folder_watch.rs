@@ -509,9 +509,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_rescan_of_a_missing_folders_parent_counts_for_it() {
+        let dir = std::env::temp_dir().join(format!("ardia-watch-parent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("plugins");
+        let root = Root::new(missing.to_str().unwrap().to_owned());
+        assert_eq!(
+            hits(std::slice::from_ref(&root), std::slice::from_ref(&root.stream)),
+            vec![missing.to_str().unwrap().to_owned()],
+            "FSEvents reports a coalesced or dropped batch as a rescan of the parent, which may hold the folder"
+        );
+        let beside = format!("{}/session.json", root.stream);
+        assert!(hits(std::slice::from_ref(&root), &[beside]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
-    fn writes_beside_a_missing_folder_are_ignored_until_it_appears() {
+    fn a_missing_folder_reports_once_it_appears_after_writes_beside_it() {
         let dir = std::env::temp_dir().join(format!("ardia-watch-appear-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let missing = dir.join("plugins");
@@ -527,7 +543,11 @@ mod tests {
         for n in 0..5 {
             std::fs::write(dir.join(format!("session-{n}.json")), "{}").unwrap();
         }
-        assert!(rx.recv_timeout(Duration::from_millis(1200)).is_err());
+        for _ in 0..20 {
+            if rx.recv_timeout(Duration::from_millis(600)).is_err() {
+                break;
+            }
+        }
         std::fs::create_dir_all(missing.join("demo")).unwrap();
         let got = rx.recv_timeout(Duration::from_secs(10)).expect("no event");
         assert_eq!(got, vec![watched]);
