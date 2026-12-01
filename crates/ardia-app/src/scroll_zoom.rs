@@ -588,7 +588,6 @@ pub(crate) fn page_view_under(
 
 #[cfg(target_os = "macos")]
 fn from_trackpad(event: &objc2_app_kit::NSEvent) -> bool {
-    use objc2::msg_send;
     use std::ffi::{CStr, c_char, c_void};
 
     type CopyHidFn = unsafe extern "C" fn(*const c_void) -> *const c_void;
@@ -629,12 +628,11 @@ fn from_trackpad(event: &objc2_app_kit::NSEvent) -> bool {
         return false;
     };
 
+    let Some(cg) = event.CGEvent() else {
+        return false;
+    };
     let sender = unsafe {
-        let cg: *const c_void = msg_send![event, CGEvent];
-        if cg.is_null() {
-            return false;
-        }
-        let hid = copy_hid(cg);
+        let hid = copy_hid(std::ptr::from_ref(&*cg).cast());
         if hid.is_null() {
             return false;
         }
@@ -780,6 +778,18 @@ pub fn install(coordinator_ref: Weak<AppCoordinator>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_native_scroll_event_without_a_device_can_be_classified() {
+        use objc2_app_kit::NSEvent;
+        use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
+
+        let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, 0, 30, 0)
+            .expect("scroll event");
+        let event = NSEvent::eventWithCGEvent(&event).expect("AppKit scroll event");
+        assert!(!from_trackpad(&event));
+    }
 
     #[test]
     fn a_mouse_wheel_with_command_zooms_but_a_trackpad_gesture_never_does() {
