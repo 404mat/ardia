@@ -21,9 +21,11 @@ const documentListeners = {};
 const windowListeners = {};
 const intervals = new Map();
 let intervalIds = 0;
-class HTMLMediaElement {
-  constructor(attached) { this.attached = attached; this.paused = true; this.ended = false; this.muted = false; this.volume = 1; this.listeners = {}; }
-  addEventListener(type, listener) { (this.listeners[type] = this.listeners[type] || []).push(listener); }
+class EventTarget {
+  addEventListener(type, listener) { this.listeners = this.listeners || {}; (this.listeners[type] = this.listeners[type] || []).push(listener); }
+}
+class HTMLMediaElement extends EventTarget {
+  constructor(attached) { super(); this.attached = attached; this.paused = true; this.ended = false; this.muted = false; this.volume = 1; this.listeners = {}; }
   fire(type) {
     const event = { type, target: this };
     if (this.attached) for (const listener of documentListeners[type] || []) listener(event);
@@ -35,7 +37,8 @@ class HTMLMediaElement {
 const context = {
   ardiaPage: { postMessage: (text) => posted.push(text), addEventListener: (type, listener) => bridgeListeners.push(listener) },
   HTMLMediaElement,
-  document: { addEventListener: (type, listener) => { (documentListeners[type] = documentListeners[type] || []).push(listener); } },
+  EventTarget,
+  document: Object.assign(new EventTarget(), { set listeners(value) {}, get listeners() { return documentListeners; } }),
   addEventListener: (type, listener) => { windowListeners[type] = listener; },
   setInterval: (run) => { intervals.set(++intervalIds, run); return intervalIds; },
   clearInterval: (id) => { intervals.delete(id); },
@@ -69,6 +72,11 @@ seen.autoplayHeard = posted[posted.length - 1];
 tell("sound:pause");
 seen.pausedByNative = autoplayed.paused;
 seen.afterNativePause = posted[posted.length - 1];
+tell("sound:play");
+seen.resumedByNative = !autoplayed.paused;
+seen.afterNativePlay = posted[posted.length - 1];
+tell("sound:play");
+autoplayed.pause();
 context.HTMLMediaElement.prototype.play.call(page);
 seen.recheckRunning = intervals.size;
 page.paused = true;
@@ -125,6 +133,12 @@ console.log(JSON.stringify(seen));
     }
 
     @Test
+    fun nativePlayResumesOnlyWhatItPaused() {
+        assertTrue(seen.getBoolean("resumedByNative"))
+        assertEquals("sound:1", seen.getString("afterNativePlay"))
+    }
+
+    @Test
     fun aPlayerThatStoppedSilentlyIsDroppedOnTheNextRecheck() {
         assertEquals(1, seen.getInt("recheckRunning"))
         assertEquals("sound:0", seen.getString("staleCleared"))
@@ -134,6 +148,6 @@ console.log(JSON.stringify(seen));
     @Test
     fun leavingThePageSaysItIsQuiet() {
         assertEquals("sound:0", seen.getString("hideSaid"))
-        assertEquals(8, seen.getInt("total"))
+        assertEquals(11, seen.getInt("total"))
     }
 }

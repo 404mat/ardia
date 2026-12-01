@@ -10,6 +10,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.WebStorage
@@ -88,6 +89,8 @@ class DevelopmentWebViewEngine(
 
     var onNightShadeVerdict: ((NightShadeVerdictUse) -> Unit)? = null
 
+    var onSoundKeptPlaying: (() -> Unit)? = null
+
     override var isInspectable: Boolean = false
         set(value) {
             if (field == value) return
@@ -131,13 +134,22 @@ class DevelopmentWebViewEngine(
 
     private val shownPage = ShownPage()
     private val pagesSounding: Boolean get() = roster.allPages.any { it.isSounding }
+    private var soundLingers = false
+    private val soundGraceEnded = Runnable {
+        soundLingers = false
+        webViewLifecycle.holdsChanged()
+        PageSoundService.stop()
+    }
+    private val checkKeptPlaying = Runnable {
+        if (PageSoundService.isKeepingAppAlive && roster.allPages.any { it.isSounding && !it.isPrivate }) onSoundKeptPlaying?.invoke()
+    }
     private val webViewLifecycle = WebViewLifecyclePause(
         live = { roster.allPages.mapNotNull { it.webViewOrNull } },
         pauseView = WebView::onPause,
         resumeView = WebView::onResume,
         pauseTimers = WebView::pauseTimers,
         resumeTimers = WebView::resumeTimers,
-        timersHeld = { WebViewTimerHolds.held || pagesSounding },
+        timersHeld = { WebViewTimerHolds.held || pagesSounding || soundLingers },
     )
 
     fun isShown(id: String): Boolean = shownPage.isShown(id)
@@ -155,26 +167,41 @@ class DevelopmentWebViewEngine(
     }
 
     fun hostStarted() {
+        mainHandler.removeCallbacks(checkKeptPlaying)
         webViewLifecycle.enterFront()
+        if (pagesSounding) soundChanged()
     }
 
     fun hostStopped() {
         webViewLifecycle.leaveFront()
+        mainHandler.removeCallbacks(checkKeptPlaying)
+        if (pagesSounding) mainHandler.postDelayed(checkKeptPlaying, KEPT_PLAYING_CHECK_MILLIS)
     }
 
     internal fun soundChanged() {
-        webViewLifecycle.holdsChanged()
         val sounding = roster.allPages.filter { it.isSounding }
         if (sounding.isEmpty()) {
-            PageSoundService.quiet()
+            if (!soundLingers) {
+                soundLingers = true
+                mainHandler.postDelayed(soundGraceEnded, SOUND_GRACE_MILLIS)
+            }
+            PageSoundService.paused()
+            webViewLifecycle.holdsChanged()
             return
         }
+        mainHandler.removeCallbacks(soundGraceEnded)
+        soundLingers = false
+        webViewLifecycle.holdsChanged()
         val shownHost = sounding.firstOrNull { !it.isPrivate }?.state?.value?.url?.let(BrowserUrl::host)
-        PageSoundService.playing(appContext, shownHost, ::pauseSound)
+        PageSoundService.playing(appContext, shownHost, ::pauseSound, ::resumeSound) { Log.w(LOG_TAG, "page sound could not keep the app running") }
     }
 
     private fun pauseSound() {
         for (page in roster.allPages) page.pauseSound()
+    }
+
+    private fun resumeSound() {
+        for (page in roster.allPages) page.resumeSound()
     }
 
     private fun recoverIfWaiting(id: String) {
@@ -471,5 +498,8 @@ class DevelopmentWebViewEngine(
     companion object {
         const val LIVE_LIMIT = 6
         private const val PRIVATE_PROFILE_PREFIX = "ardia-private-"
+        private const val LOG_TAG = "ArdiaPageSound"
+        private const val SOUND_GRACE_MILLIS = 10_000L
+        private const val KEPT_PLAYING_CHECK_MILLIS = 5_000L
     }
 }

@@ -105,6 +105,7 @@ object PhonePages {
         made.onPageNightChange = { night -> pageSink?.invoke(mapOf("name" to "pages.dark", "dark" to night)) }
         made.pageNight = sitePreferences.pageNight
         made.onNightShadeVerdict = { use -> scope.launch(Dispatchers.IO) { PendingCounts.add(context, PendingCounts.nightShadeField(use), UsageConsent.window(context)) } }
+        made.onSoundKeptPlaying = { scope.launch(Dispatchers.IO) { PendingCounts.add(context, PendingCounts.MEDIA_KEPT_PLAYING_BACKGROUND, UsageConsent.window(context)) } }
         if (PhoneLab.isOn) {
             made.desktopTrace = { pageId, line ->
                 android.util.Log.i("PAGELAB", line)

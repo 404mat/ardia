@@ -25,6 +25,7 @@ import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ScriptHandler
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.util.concurrent.atomic.AtomicBoolean
@@ -102,6 +103,10 @@ internal class WebViewPage(
     internal val isSounding: Boolean get() = sound.isSounding
 
     internal fun pauseSound() = sound.pause()
+
+    internal fun resumeSound() = sound.play()
+
+    override val keepsLive: Boolean get() = sound.isSounding
     private val clearHistoryNavigationRunnable = Runnable {
         isNavigatingHistory = false
         webView?.let {
@@ -539,7 +544,7 @@ internal class WebViewPage(
         }
         if (engine.supportsMessageListener) {
             WebViewCompat.addWebMessageListener(web, PageScripts.BRIDGE_NAME, setOf("*")) { _, message, origin, isMainFrame, reply ->
-                val data = message.data
+                val data = if (message.type == WebMessageCompat.TYPE_STRING) message.data else null
                 when {
                     blobs.heard(data, origin.toString(), isMainFrame, reply) { reply.postMessage(it) } -> Unit
                     sound.heard(data, reply) -> Unit

@@ -9,6 +9,7 @@ import org.junit.Test
 class LivePageRosterTest {
     private class FakePage : DiscardablePage {
         override var isLive = false
+        override var keepsLive = false
         var madeLive = 0
         var discarded = 0
 
@@ -88,6 +89,30 @@ class LivePageRosterTest {
         assertEquals(listOf("t1"), roster.liveIds)
         assertEquals("t1", roster.mostRecent)
         assertTrue(roster.page("t0") === pages[0])
+        assertFalse(pages[2].isLive)
+    }
+
+    @Test
+    fun aPagePlayingSoundIsDroppedOnlyAfterTheQuietOnes() {
+        val (roster, pages) = roster(limit = 2, count = 4)
+        roster.activate("t0")
+        pages[0].keepsLive = true
+        roster.activate("t1")
+        roster.activate("t2")
+        assertEquals(listOf("t0", "t2"), roster.liveIds)
+        pages[2].keepsLive = true
+        roster.activate("t3")
+        assertEquals(listOf("t2", "t3"), roster.liveIds)
+    }
+
+    @Test
+    fun discardAllKeepsPagesPlayingSoundAndTheChosenPageLast() {
+        val (roster, pages) = roster(limit = 5, count = 3)
+        pages.indices.forEach { roster.activate("t$it") }
+        pages[0].keepsLive = true
+        roster.discardAll(except = "t1")
+        assertEquals(listOf("t0", "t1"), roster.liveIds)
+        assertEquals("t1", roster.mostRecent)
         assertFalse(pages[2].isLive)
     }
 

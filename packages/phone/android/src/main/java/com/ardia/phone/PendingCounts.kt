@@ -48,6 +48,7 @@ object PendingCounts {
     const val NIGHT_SHADE_VERDICTS_REUSED = "night_shade_verdicts_reused"
     const val NIGHT_SHADE_VERDICTS_LEARNED = "night_shade_verdicts_learned"
     const val NIGHT_SHADE_VERDICTS_CORRECTED = "night_shade_verdicts_corrected"
+    const val MEDIA_KEPT_PLAYING_BACKGROUND = "media_kept_playing_background"
 
     fun nightShadeField(use: NightShadeVerdictUse): String = when (use) {
         NightShadeVerdictUse.Reused -> NIGHT_SHADE_VERDICTS_REUSED

@@ -32,6 +32,25 @@ class PageSoundTest {
         sound.heard("sound:0", "ad")
         sound.pause()
         assertEquals(listOf("top" to "sound:pause"), told)
+        assertFalse(sound.isSounding)
+        sound.play()
+        sound.play()
+        assertEquals(listOf("top" to "sound:pause", "top" to "sound:play"), told)
+    }
+
+    @Test
+    fun aFrameThatKeepsPlayingAfterPauseIsHeardAgain() {
+        sound.heard("sound:1", "top")
+        sound.pause()
+        sound.heard("sound:1", "top")
+        assertTrue(sound.isSounding)
+    }
+
+    @Test
+    fun framesBeyondTheCapAreNotKept() {
+        for (index in 0 until PageSound.MOST_FRAMES + 10) sound.heard("sound:1", "frame$index")
+        for (index in 0 until PageSound.MOST_FRAMES) sound.heard("sound:0", "frame$index")
+        assertFalse(sound.isSounding)
     }
 
     @Test

@@ -3,6 +3,8 @@ package com.ardia.browser
 interface DiscardablePage {
     val isLive: Boolean
 
+    val keepsLive: Boolean get() = false
+
     fun makeLive()
 
     fun discard()
@@ -41,19 +43,21 @@ class LivePageRoster<P : DiscardablePage>(limit: Int) {
     }
 
     fun discardAll(except: String?) {
+        val kept = ArrayList<String>()
         for (id in recency) {
             if (id == except) continue
             val page = pages[id] ?: continue
-            if (page.isLive) page.discard()
+            if (page.keepsLive && page.isLive) kept.add(id) else if (page.isLive) page.discard()
         }
         recency.clear()
+        recency.addAll(kept)
         if (except != null && pages[except]?.isLive == true) recency.add(except)
     }
 
     private fun trim(keeping: String) {
         val live = liveIds.toMutableList()
         while (live.size > limit) {
-            val oldest = live.firstOrNull { it != keeping } ?: break
+            val oldest = live.firstOrNull { it != keeping && pages[it]?.keepsLive != true } ?: live.firstOrNull { it != keeping } ?: break
             pages[oldest]?.discard()
             recency.remove(oldest)
             live.remove(oldest)
