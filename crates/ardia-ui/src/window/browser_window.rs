@@ -509,13 +509,6 @@ impl BrowserWindowView {
             return;
         }
         if !self.removed {
-            if topics.contains(HostTopics::MENU_BAR) {
-                let kept = self.menu_bar_keeps_frame(window);
-                if kept && !self.menu_bar_kept_frame {
-                    ardia_telemetry::counts::count("full_screen_menu_bar_frames_kept");
-                }
-                self.menu_bar_kept_frame = kept;
-            }
             if topics.contains(HostTopics::PLUGINS)
                 && !self
                     .look
@@ -3704,7 +3697,11 @@ impl BrowserWindowView {
         let window_full = self.window_full_screen(window);
         let page_full = self.full_screen_page().is_some();
         let mut layout = self.compute_layout(window, now);
-        self.menu_bar_kept_frame = self.menu_bar_keeps_frame(window);
+        let menu_bar_keeps_frame = self.menu_bar_keeps_frame(window);
+        if menu_bar_keeps_frame && !self.menu_bar_kept_frame {
+            ardia_telemetry::counts::count("full_screen_menu_bar_frames_kept");
+        }
+        self.menu_bar_kept_frame = menu_bar_keeps_frame;
         crate::sidebar::drag::note_sidebar_shown(
             self.window_id.as_str(),
             layout.sidebar.or(layout.peek).map(|rect| (rect.x, rect.w)),

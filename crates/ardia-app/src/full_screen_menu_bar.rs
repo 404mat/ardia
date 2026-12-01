@@ -9,7 +9,7 @@ mod platform {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, msg_send};
-    use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSString};
+    use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSPoint, NSRect, NSString};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     const MENU_CLASS: u32 = u32::from_be_bytes(*b"menu");
@@ -138,6 +138,13 @@ mod platform {
         }
         let screen_frame: NSRect = unsafe { msg_send![screen, frame] };
         let screen_top = screen_frame.origin.y + screen_frame.size.height;
+        let window_frame: NSRect = unsafe { msg_send![ns_window, frame] };
+        let safe_area: NSEdgeInsets = unsafe { msg_send![screen, safeAreaInsets] };
+        let spans_screen = window_frame.size.width >= screen_frame.size.width - 0.5;
+        let window_top = window_frame.origin.y + window_frame.size.height;
+        if spans_screen && window_top < screen_top - safe_area.top - 0.5 {
+            return true;
+        }
         let visible: Bool = unsafe { msg_send![class!(NSMenu), menuBarVisible] };
         let pointer: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
         visible.as_bool()
