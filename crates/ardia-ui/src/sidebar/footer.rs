@@ -29,6 +29,7 @@ pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 pub const TOOLTIP_FADE: Duration = Duration::from_millis(100);
 pub const DOT_DRAG_START: f32 = 4.0;
 pub const DOT_SETTLE: Duration = Duration::from_millis(150);
+pub const SQUEEZED_DOT_GAP: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SwitcherLevels {
@@ -93,12 +94,19 @@ pub fn dots_row_room(width: f32, side_room: f32) -> f32 {
     }
 }
 
-pub fn fitted_cells(icons: &[Option<String>], room: f32) -> Vec<f32> {
+pub fn fitted_cells(icons: &[Option<String>], room: f32, pixel: f32) -> Vec<f32> {
     let natural: Vec<f32> = icons.iter().map(|i| switcher_cell(i.is_some())).collect();
     if natural.iter().sum::<f32>() <= room || icons.iter().any(Option::is_some) {
         return natural;
     }
-    vec![room.max(0.0) / icons.len() as f32; icons.len()]
+    let share = room.max(0.0) / icons.len() as f32;
+    vec![(share / pixel).floor() * pixel; icons.len()]
+}
+
+pub fn dot_size(cell: f32) -> f32 {
+    sidebar::SWITCHER_DOT
+        .min(cell - SQUEEZED_DOT_GAP)
+        .max(cell / 2.0)
 }
 
 pub fn dots_row_left_inset(width: f32, row: f32, side_room: f32) -> f32 {
@@ -313,7 +321,7 @@ fn mark(
             .child(SharedString::from(text.to_owned()))
             .into_any_element(),
         None => div()
-            .size(px(sidebar::SWITCHER_DOT.min(cell)))
+            .size(px(dot_size(cell)))
             .rounded_full()
             .bg(color.opacity(opacity))
             .into_any_element(),
@@ -377,7 +385,11 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
         })
         .collect();
     let icons = switcher_icons(saved, width - 2.0 * side_room);
-    let widths = fitted_cells(&icons, dots_row_room(width, side_room));
+    let widths = fitted_cells(
+        &icons,
+        dots_row_room(width, side_room),
+        1.0 / crate::scale::current(),
+    );
     let row: f32 = widths.iter().sum();
     let now = crate::sidebar::motion_clock::now();
     let (reorder, hovered, pressed) = with_footer(&key, |s| {
@@ -785,6 +797,17 @@ mod tests {
         let icons = vec![Some("🏠".to_owned()), None];
         assert_eq!(switcher_icons(icons.clone(), 100.0), icons);
         assert_eq!(switcher_icons(icons, 30.0), vec![None, None]);
+    }
+
+    #[test]
+    fn squeezed_dots_fill_whole_pixels_inside_the_room() {
+        let dots = vec![None; 13];
+        assert_eq!(fitted_cells(&dots, 85.0, 1.0), vec![6.0; 13]);
+        assert_eq!(fitted_cells(&dots, 85.0, 0.5), vec![6.5; 13]);
+        assert_eq!(fitted_cells(&dots, 200.0, 1.0), vec![12.0; 13]);
+        assert_eq!(dot_size(12.0), 6.0);
+        assert_eq!(dot_size(6.0), 4.0);
+        assert_eq!(dot_size(2.0), 1.0);
     }
 
     #[test]

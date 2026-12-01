@@ -243,7 +243,7 @@ fn the_update_button_shares_a_narrow_sidebar_with_downloads(cx: &mut TestAppCont
     let browser = Browser::open(cx);
     browser.host.set_pending_update(ready());
     with_download(&browser, cx);
-    for n in 2..=10 {
+    for n in 2..=13 {
         browser.act(
             cx,
             Action::CreateProfile {
@@ -276,7 +276,7 @@ fn the_update_button_shares_a_narrow_sidebar_with_downloads(cx: &mut TestAppCont
             for id in browser.state().profile_order.iter() {
                 let dot = browser
                     .bounds(cx, Box::leak(format!("profile-dot:{id}").into_boxed_str()))
-                    .expect("ten profiles show their dots");
+                    .expect("every profile shows its dot");
                 assert!(
                     !overlaps(dot, button)
                         && dot.origin.x + dot.size.width
