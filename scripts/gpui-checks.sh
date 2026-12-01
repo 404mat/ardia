@@ -15,7 +15,8 @@
 # Mac, such as FSEvents under load). GPUI_CHECKS_HERE=1 runs it in this shell without a slot.
 #
 # check compiles every crate in the workspace, third_party/gpui included, with all its targets.
-# Linux and Windows run check, clippy and test; fmt, schema and bundle run on macOS.
+# Linux and Windows run check, clippy and test; fmt, schema and bundle run on macOS. On Windows the test groups
+# run without scripts/agent/deadline, whose process-tree walk needs ps -A (Git Bash lacks it); the CI job timeout bounds them.
 # schema checks crates/ardia-telemetry/old-app-fields.json against the old app's TypeScript (needs node and typescript).
 # CARGO_TARGET_DIR is honoured; bundle writes Ardia.app to $GPUI_CHECKS_OUT (default: a temporary folder).
 # A run whose steps include fmt and clippy and all pass records, in $(git rev-parse --git-dir)/gpui-checks-ok, the Rust
@@ -212,9 +213,11 @@ PY
           local start=$SECONDS
           local status=0
           local selection
+          local bounded=("$repo/scripts/agent/deadline" --timeout 2400 --)
+          case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) bounded=() ;; esac
           for selection in "$@"; do
             read -ra selection <<<"$selection"
-            "$repo/scripts/agent/deadline" --timeout 2400 -- cargo test --locked --no-fail-fast "${flags[@]}" "${selection[@]}" >>"$logs/$name.log" 2>&1 || status=$?
+            ${bounded[@]+"${bounded[@]}"} cargo test --locked --no-fail-fast "${flags[@]}" "${selection[@]}" >>"$logs/$name.log" 2>&1 || status=$?
           done
           echo "$status $((SECONDS - start))" >"$logs/$name.status"
         }
