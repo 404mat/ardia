@@ -8,7 +8,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -36,12 +38,15 @@ class ContentBlocker(
     private val installLock = Mutex()
     private var prepared = false
     private var installedRevision = -1L
+    private val engineRevision = MutableStateFlow(0L)
 
     @Volatile
     var engine: FilterEngine = FilterEngine.build(seeds)
         private set
 
     val state: StateFlow<ContentBlockerState> = mutableState.asStateFlow()
+
+    val scriptletChanges: Flow<Unit> = combine(settings.revision, engineRevision) { _, _ -> }
 
     val isRefreshing: Boolean get() = filterLists.state.value.isUpdating
 
@@ -156,6 +161,7 @@ class ContentBlocker(
         }
         if (next != null) {
             engine = next
+            engineRevision.value += 1
             runCatching { onEngineInstalled?.invoke() }
         }
         installedRevision = latest.revision

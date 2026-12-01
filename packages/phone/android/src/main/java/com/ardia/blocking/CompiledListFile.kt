@@ -39,14 +39,14 @@ internal object CompiledListFile {
         }
     }
 
-    fun read(file: File, sourceSize: Long, sourceModified: Long, budget: ListBudget = ListBudget()): ParsedFilterList? {
+    fun read(file: File, expectedId: String, sourceSize: Long, sourceModified: Long, budget: ListBudget = ListBudget()): ParsedFilterList? {
         if (!file.isFile) return null
         val length = file.length()
         if (length < 40 || length > MAX_FILE_BYTES) return null
         return try {
             if (!checksumMatches(file, length)) return null
             DataInputStream(BufferedInputStream(FileInputStream(file), 64 * 1024)).use { input ->
-                Reader(input, length - 8, budget).list(sourceSize, sourceModified)
+                Reader(input, length - 8, budget).list(expectedId, sourceSize, sourceModified)
             }
         } catch (error: IOException) {
             null
@@ -150,10 +150,11 @@ internal object CompiledListFile {
         private var units = 0
         private var chars = 0L
 
-        fun list(sourceSize: Long, sourceModified: Long): ParsedFilterList? {
+        fun list(expectedId: String, sourceSize: Long, sourceModified: Long): ParsedFilterList? {
             if (int() != MAGIC || int() != FORMAT) return null
             if (long() != sourceSize || long() != sourceModified) return null
-            val id = text()
+            val id = text(counted = false)
+            if (id != expectedId) return null
             val converted = count(Int.MAX_VALUE)
             val skippedLines = count(Int.MAX_VALUE)
             val skipped = HashMap<SkipReason, Int>()
@@ -211,6 +212,7 @@ internal object CompiledListFile {
             repeat(badfilters.size + documentAllows.size + elemhideAllows.size + genericHideAllows.size) { spend() }
             val bodies = List(count(budget.maxRulesPerList)) { texts().also { spend() } }
             val scriptlets = ScriptletTable.restore(bodies, indices(), indices()) ?: return null
+            if (!ScriptletTable.trusts(id) && !scriptlets.isEmpty) return null
             if (consumed != payloadBytes) return null
             return ParsedFilterList(
                 id, converted, skippedLines, network, cosmetic, badfilters, documentAllows, elemhideAllows, genericHideAllows, skipped, units, chars, scriptlets,
@@ -248,22 +250,22 @@ internal object CompiledListFile {
             return value
         }
 
-        fun text(): String {
+        fun text(counted: Boolean = true): String {
             val size = int()
             if (size < 0 || size > MAX_TEXT_BYTES || consumed + size > payloadBytes) throw EOFException("bad length")
             take(size)
             if (buffer.size < size) buffer = ByteArray(maxOf(size, buffer.size * 2))
             input.readFully(buffer, 0, size)
-            chars += size
-            return String(buffer, 0, size, Charsets.UTF_8)
+            val text = String(buffer, 0, size, Charsets.UTF_8)
+            if (counted) chars += text.length
+            return text
         }
 
         fun indices(): Map<String, List<Int>> {
             val map = LinkedHashMap<String, List<Int>>()
             repeat(count(budget.maxRulesPerList)) {
                 val host = text()
-                map[host] = List(count(budget.maxRulesPerList)) { int() }
-                spend()
+                map[host] = List(count(budget.maxRulesPerList)) { int().also { spend() } }
             }
             return map
         }

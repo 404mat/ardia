@@ -232,6 +232,10 @@ class DevelopmentWebViewEngine(
         roster.discardAll(except = roster.mostRecent)
     }
 
+    fun refreshScriptlets() {
+        for (page in roster.allPages) page.refreshScriptlets()
+    }
+
     override fun refreshSitePreferences() {
         for (id in roster.liveIds) roster.page(id)?.applySitePreferences()
     }

@@ -77,8 +77,11 @@ hook like dobreprogramy.pl's `RegExp.prototype.test` one never runs there. Andro
 its network and hiding rules still ignore `!#if`. On Android the table is part of each list's compiled cache
 (`CompiledListFile` format 5, checked again on read), merged by the category switches in `FilterEngine.scriptlets`,
 and registered with `addDocumentStartJavaScript` for all frames before each navigation (`PageScriptlets`, from
-`WebViewPage.prepareNavigation`); a page bound for a trusted site gets it removed first, and a WebView without
-document-start scripts runs none. The first is `trusted-replace-argument`: allrecipes.com and the other People Inc sites
+`WebViewPage.prepareNavigation`, before a popup's WebView is handed over, and from the main-frame request for
+navigations that skip `shouldOverrideUrlLoading`, such as a form POST or a redirect). Every live page registers again
+when a switch, a trusted site (Incognito's own included) or the compiled lists change, so frames created after that
+follow the new setting. A page bound for a trusted site gets it removed, a WebView without document-start scripts runs
+none, and only a page that had it installed is counted. The first is `trusted-replace-argument`: allrecipes.com and the other People Inc sites
 run an ad-recovery script that sees the blocked ads and serves them again through its own rotating hosts
 (`*.stg.bend.owllotus.org` on 2026-11-28), showing the inline and sticky ads EasyList hides. uBlock Origin's lists stop
 it with that scriptlet on `Element.prototype.setAttribute`, and with it the recovery never starts. Watch

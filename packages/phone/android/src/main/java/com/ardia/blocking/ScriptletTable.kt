@@ -23,16 +23,31 @@ class ScriptletTable {
         bodies.size - 1
     }
 
-    internal fun add(body: List<String>, on: List<String>) = put(hosts, body, on)
+    internal class Cost(var units: Int = 0, var chars: Int = 0)
 
-    internal fun except(body: List<String>, on: List<String>) = put(exceptions, body, on)
+    internal fun add(body: List<String>, on: List<String>): Cost = put(hosts, body, on)
 
-    private fun put(map: MutableMap<String, MutableList<Int>>, body: List<String>, on: List<String>) {
+    internal fun except(body: List<String>, on: List<String>): Cost = put(exceptions, body, on)
+
+    private fun put(map: MutableMap<String, MutableList<Int>>, body: List<String>, on: List<String>): Cost {
+        val cost = Cost()
+        val known = bodies.size
         val at = index(body)
-        for (host in on) {
-            val list = map.getOrPut(host) { ArrayList(1) }
-            if (at !in list) list += at
+        if (at == known) {
+            cost.units++
+            cost.chars += body.sumOf { it.length }
         }
+        for (host in on) {
+            val list = map[host] ?: ArrayList<Int>(1).also {
+                map[host] = it
+                cost.chars += host.length
+            }
+            if (at !in list) {
+                list += at
+                cost.units++
+            }
+        }
+        return cost
     }
 
     internal fun merge(other: ScriptletTable) {

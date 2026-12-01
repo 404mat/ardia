@@ -4,6 +4,7 @@ internal object Preparser {
     private val tokens = setOf("ext_ublock", "env_chromium", "env_mobile", "cap_user_stylesheet")
     private const val LONGEST_EXPRESSION = 256
     private const val DEEPEST_NESTING = 16
+    const val DEEPEST_BLOCKS = 64
 
     fun holds(expression: String): Boolean {
         if (expression.length > LONGEST_EXPRESSION) return false
@@ -14,14 +15,15 @@ internal object Preparser {
 
     class Blocks {
         private val conditions = ArrayList<Pair<Boolean, Boolean>>()
+        private var overflow = 0
 
-        val applies: Boolean get() = conditions.lastOrNull()?.let { it.first && it.second } ?: true
+        val applies: Boolean get() = overflow == 0 && (conditions.lastOrNull()?.let { it.first && it.second } ?: true)
 
         fun directive(line: String): Boolean {
             when {
-                line.startsWith("!#if ") -> conditions += applies to (applies && holds(line.substring(5)))
-                line.startsWith("!#else") -> conditions.removeLastOrNull()?.let { conditions += it.first to !it.second }
-                line.startsWith("!#endif") -> conditions.removeLastOrNull()
+                line.startsWith("!#if ") -> if (overflow > 0 || conditions.size >= DEEPEST_BLOCKS) overflow++ else conditions += applies to (applies && holds(line.substring(5)))
+                line.startsWith("!#else") -> if (overflow == 0) conditions.removeLastOrNull()?.let { conditions += it.first to !it.second }
+                line.startsWith("!#endif") -> if (overflow > 0) overflow-- else conditions.removeLastOrNull()
                 else -> return false
             }
             return true

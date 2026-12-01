@@ -113,6 +113,7 @@ object FilterParser {
     private const val HOST_STOPS = "^/*|?:$"
 
     private const val MAX_LINE_LENGTH = 16_384
+    private const val MAX_DIRECTIVE_INDENT = 256
     private const val MAX_PATTERN_LENGTH = 2_048
     private val defaultBudget = ListBudget()
 
@@ -168,8 +169,17 @@ object FilterParser {
             if (units > maxRules || chars > maxChars) throw FilterListTooLargeException(id)
         }
 
+        fun spendScriptlet(cost: ScriptletTable.Cost) {
+            units += cost.units
+            chars += cost.chars
+            if (units > maxRules || chars > maxChars) throw FilterListTooLargeException(id)
+        }
+
         fun line(text: String, start: Int, end: Int) {
-            if (text.startsWith("!#", start) && blocks.directive(text.substring(start, minOf(end, start + MAX_LINE_LENGTH)).trim())) return
+            var first = start
+            val indentLimit = minOf(end, start + MAX_DIRECTIVE_INDENT)
+            while (first < indentLimit && (text[first] == ' ' || text[first] == '\t')) first++
+            if (text.startsWith("!#", first) && blocks.directive(text.substring(first, minOf(end, first + MAX_LINE_LENGTH)).trim())) return
             if (end - start > MAX_LINE_LENGTH) {
                 if (text.substring(start, minOf(end, start + 64)).trim().let { it.isNotEmpty() && !it.startsWith("!") }) skip(SkipReason.UNSUPPORTED_PATTERN)
                 return
@@ -183,7 +193,7 @@ object FilterParser {
                 converted++
                 val key = "||$host^"
                 if (seenNetwork.add(key)) {
-                    spend(key.length + host.length)
+                    spend(key.length + host.length + 1)
                     network += NetworkFilter(
                         key, false, false, false, Party.ANY, RequestType.SUBRESOURCES, Anchor.HOST, false, host, "^", false, emptyList(), emptyList(),
                     )
@@ -237,7 +247,7 @@ object FilterParser {
                     when (result.kind) {
                         HostAllowKind.DOCUMENT -> {
                             documentAllows += result.host
-                            scriptlets.except(emptyList(), listOf(result.host))
+                            if (blocks.applies) spendScriptlet(scriptlets.except(emptyList(), listOf(result.host)))
                         }
                         HostAllowKind.ELEMHIDE -> elemhideAllows += result.host
                         HostAllowKind.GENERICHIDE -> genericHideAllows += result.host
@@ -253,14 +263,12 @@ object FilterParser {
                 ScriptletTable.Filter.Skip -> skip(SkipReason.UNSUPPORTED_COSMETIC)
                 is ScriptletTable.Filter.Run -> {
                     converted++
-                    spend(filter.body.sumOf { it.length } + filter.hosts.sumOf { it.length } + filter.excluded.sumOf { it.length })
-                    scriptlets.add(filter.body, filter.hosts)
-                    scriptlets.except(filter.body, filter.excluded)
+                    spendScriptlet(scriptlets.add(filter.body, filter.hosts))
+                    spendScriptlet(scriptlets.except(filter.body, filter.excluded))
                 }
                 is ScriptletTable.Filter.Exception -> {
                     converted++
-                    spend(filter.body.sumOf { it.length } + filter.hosts.sumOf { it.length })
-                    scriptlets.except(filter.body, filter.hosts)
+                    spendScriptlet(scriptlets.except(filter.body, filter.hosts))
                 }
             }
             return true

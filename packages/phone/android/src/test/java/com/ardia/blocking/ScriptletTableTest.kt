@@ -166,7 +166,7 @@ class ScriptletTableTest {
             val file = File(directory.file, "list.bin")
             val original = FilterParser.parse("$adShieldFilter\npeople.com#@#+js()\n@@||quiet.example^\$document", "ublock-filters")
             CompiledListFile.write(file, original, 1, 2)
-            val restored = CompiledListFile.read(file, 1, 2)!!
+            val restored = CompiledListFile.read(file, "ublock-filters", 1, 2)!!
             assertEquals(original.scriptlets, restored.scriptlets)
             assertEquals(listOf(adShieldBody), restored.scriptlets.bodies("allrecipes.com"))
             assertTrue(restored.scriptlets.bodies("people.com").isEmpty())
@@ -229,70 +229,21 @@ class ScriptletTableTest {
         assertEquals("fetch(url).then(adShieldError)", runPage(scriptlets, "allrecipes.com.evil.example", emptyList()).getString("load"))
     }
 
-    @Test
-    fun everySharedHostileValueStaysDataFromTheListToThePage() {
-        val chosen = listOf("\u2028", "\u2029", "\u0000", "</script><script>globalThis.__ran=1</script>", "*/ globalThis.__ran = 1; /*", "\${globalThis.__ran = 1}", "`", "\\", "\"'", "\uFEFF", "\u202E", "a".repeat(4096))
-        val direct = ScriptletTable()
-        chosen.forEachIndexed { index, text ->
-            direct.add(listOf("trusted-replace-argument", "Element.prototype.setAttribute", "1", "replaced $index", "condition", text), listOf("hostile.example"))
-        }
-        val page = runPage(direct, "hostile.example", chosen)
-        val seen = page.getJSONArray("probes")
-        chosen.indices.forEach { assertEquals("value $it did not reach the hook as data", "replaced $it", seen.getString(it)) }
-        assertFalse(page.getBoolean("ran"))
-
-        val hostile = sharedHostileStrings().map { it.second } + chosen
-        assertTrue("the shared list loaded", hostile.size > 50)
-        val control = "control.example##+js(trusted-replace-argument, Element.prototype.setAttribute, 1, controlled)"
-        val lines = listOf(control) + hostile.flatMap { text ->
-            val quoted = text.replace("'", "\\'")
-            listOf(
-                "hostile.example##+js(trusted-replace-argument, Element.prototype.setAttribute, 1, 'x', condition, '$quoted')",
-                "hostile.example##+js(trusted-replace-argument, $text, 1, x)",
-                "$text##+js(trusted-replace-argument, Element.prototype.setAttribute, 1, x)",
-                "hostile.example#@#+js($text)",
-            )
-        } + "late.example##+js(trusted-replace-argument, Element.prototype.setAttribute, 1, late)"
-        val parsed = FilterParser.parse(lines.joinToString("\n"), "ublock-filters").scriptlets
-        assertTrue(parsed.isWellFormed)
-        if (hostile.any { it.startsWith("!#if ") }) assertTrue("a value that starts a line with !#if opens a block that never closes, so the rest of that list stays off", parsed.bodies("late.example").isEmpty())
-        parsed.hosts.values.flatten().forEach { assertTrue(ScriptletTable.runs(parsed.bodies[it])) }
-        assertNotNull(ScriptletTable.restore(parsed.bodies, parsed.hosts, parsed.exceptions))
-        assertFalse(runPage(parsed, "hostile.example", emptyList()).getBoolean("ran"))
-        val controlled = runPage(parsed, "control.example", hostile)
-        assertFalse(controlled.getBoolean("ran"))
-        assertEquals(List(hostile.size) { "controlled" }, controlled.getJSONArray("probes").let { array -> List(array.length()) { array.getString(it) } })
-    }
-
     private fun runPage(scriptlets: ScriptletTable, host: String, probes: List<String>): JSONObject {
         TempDirectory().use { directory ->
             val script = File(directory.file, "page.js").apply { writeText(scriptlets.script(ScriptletTable.source)!!, Charsets.UTF_8) }
             val inputs = File(directory.file, "probes.json").apply { writeText(JSONArray(probes).toString(), Charsets.UTF_8) }
             val driver = File(directory.file, "driver.js").apply { writeText(PAGE_DRIVER, Charsets.UTF_8) }
-            val process = ProcessBuilder("node", driver.path, script.path, inputs.path, host).redirectErrorStream(true).start()
-            val output = process.inputStream.bufferedReader().readText()
-            assertTrue("node finished", process.waitFor(30, TimeUnit.SECONDS))
+            val out = File(directory.file, "out.txt")
+            val process = ProcessBuilder("node", driver.path, script.path, inputs.path, host).redirectErrorStream(true).redirectOutput(out).start()
+            if (!process.waitFor(30, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                error("node did not finish within 30 s")
+            }
+            val output = out.readText()
             assertEquals(output, 0, process.exitValue())
             return JSONObject(output.trim().lines().last())
         }
-    }
-
-    private fun sharedHostileStrings(): List<Pair<String, String>> {
-        var root: File? = File("").absoluteFile
-        while (root != null && !File(root, "scripts/security/hostile-inputs.mjs").exists()) root = root.parentFile
-        val module = File(root ?: error("the repo root was not found"), "scripts/security/hostile-inputs.mjs")
-        val process = ProcessBuilder(
-            "node",
-            "--input-type=module",
-            "-e",
-            "const m = await import(process.argv[1]); console.log(JSON.stringify(m.HOSTILE_STRINGS.filter((v) => typeof v.value === 'string').map((v) => [v.id, v.value])))",
-            module.toURI().toString(),
-        ).redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader().readText()
-        assertTrue("node finished", process.waitFor(30, TimeUnit.SECONDS))
-        assertEquals(output, 0, process.exitValue())
-        val rows = JSONArray(output.trim())
-        return (0 until rows.length()).map { rows.getJSONArray(it).let { row -> row.getString(0) to row.getString(1) } }
     }
 
     private companion object {

@@ -35,6 +35,8 @@ class PhoneBlocking(context: Context) {
 
     val changes = combine(isEnabled, settings.state, lists.state, blocker.state) { _, _, _, _ -> Unit }
 
+    val scriptletChanges = combine(isEnabled, blocker.scriptletChanges) { _, _ -> }
+
     @Volatile
     private var enabled = mutableEnabled.value
 

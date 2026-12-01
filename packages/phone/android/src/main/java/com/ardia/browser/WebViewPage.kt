@@ -166,6 +166,7 @@ internal class WebViewPage(
         when {
             popup != null -> {
                 pendingVisit = VisitKind.Link
+                installScriptlets(web, popup.url ?: "")
                 val transport = popup.transport.obj as? WebView.WebViewTransport
                 transport?.webView = web
                 popup.transport.sendToTarget()
@@ -656,6 +657,17 @@ internal class WebViewPage(
         if (engine.supportsDocumentStartScripts) scriptlets.install(web, engine.filterFor(isPrivate)?.scriptletsAtDocumentStart(url))
     }
 
+    internal fun refreshScriptlets() {
+        val web = webView ?: return
+        installScriptlets(web, filterPageUrl ?: web.url ?: return)
+    }
+
+    internal fun scriptletsBeforeMainFrameRequest(web: WebView, url: String) {
+        if (!engine.supportsDocumentStartScripts) return
+        val script = engine.filterFor(isPrivate)?.scriptletsAtDocumentStart(url)
+        scriptlets.installBeforeRequest(engine.mainHandler, script) { wanted -> if (web === webView) scriptlets.install(web, wanted) }
+    }
+
     @SuppressLint("RequiresFeature")
     private fun installNightShade(web: WebView, url: String?) {
         nightShadeUrl = url
@@ -714,7 +726,7 @@ internal class WebViewPage(
         installNightShade(web, url)
         val changed = installFilterScripts(web, url)
         installScriptlets(web, url)
-        if (engine.filterFor(isPrivate)?.hasScriptlets(url) == true) engine.onScriptletPage?.invoke(isPrivate)
+        if (scriptlets.isInstalled && engine.filterFor(isPrivate)?.hasScriptlets(url) == true) engine.onScriptletPage?.invoke(isPrivate)
         if (!engine.supportsDocumentStartScripts) {
             nightShadeSource?.let { web.evaluateJavascript(it, null) }
             if (desktopSite) web.evaluateJavascript(PageScripts.desktopViewport, null)
