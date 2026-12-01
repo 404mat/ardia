@@ -737,11 +737,7 @@ impl AppCoordinator {
                 );
             }
             EngineEvent::CastDialog { tab, ref dialog } => {
-                let open = dialog.open;
-                self.hold_or_release(event.clone(), open);
-                self.set_tab_popover(tab, open.then_some(Popover::Cast), |popover| {
-                    *popover == Popover::Cast
-                });
+                self.update_cast_dialog(tab, dialog, event.clone());
                 self.signal.emit(ardia_ui::host_data::HostTopics::CAST);
             }
             EngineEvent::CastRoutes { routes, .. } => {

@@ -1412,6 +1412,7 @@ pub enum PageCommand {
     Print,
     PrintWithSystemDialog,
     SavePage,
+    ViewSource,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

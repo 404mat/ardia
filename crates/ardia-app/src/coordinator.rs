@@ -701,6 +701,13 @@ impl AppCoordinator {
     }
 
     fn note_store_update(&self, update: &Update) {
+        for &id in &update.changes.closed_cast_dialogs {
+            if self.side.is_owner() {
+                self.close_cast_dialog(id);
+            } else {
+                self.post(move |coordinator| coordinator.close_cast_dialog(id));
+            }
+        }
         {
             let mut touched = self.touched.lock();
             touched.extend(update.changes.windows.iter().cloned());
@@ -3005,8 +3012,12 @@ impl UiHost for AppCoordinator {
     }
 
     fn dispatch(&self, action: Action) {
-        if let Action::SetPopover { window, popover } = &action {
-            self.note_popover_change(window, popover.as_ref());
+        if let Action::SetPopover {
+            window,
+            popover: Some(_),
+        } = &action
+        {
+            self.close_popup(window);
         }
         if let Action::ActivateTab { tab } = &action {
             crate::launch_journey::note_switch_asked(&self.store.snapshot(), tab);

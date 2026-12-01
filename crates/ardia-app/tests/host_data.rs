@@ -429,7 +429,7 @@ fn cast_devices_list_and_casting_starts_and_stops() {
             .snapshot()
             .window(window.as_str())
             .and_then(|w| w.chrome.popover.clone()),
-        Some(Popover::Cast)
+        Some(Popover::Cast(tab.clone(), 7))
     );
     let panel = h.app.cast_panel(&tab).expect("the dialog is open");
     assert_eq!(panel.devices.len(), 3);
@@ -512,6 +512,206 @@ fn cast_devices_list_and_casting_starts_and_stops() {
         h.app.cast_panel(&tab).is_none(),
         "dismissing closes the dialog"
     );
+}
+
+fn open_peek_for_cast(h: &Harness) -> TabId {
+    let peek = h
+        .app
+        .dispatch_action(Action::OpenPeek {
+            window: h.window(),
+            url: "https://peek-cast.example/".into(),
+            source: Some(h.active()),
+        })
+        .unwrap()
+        .tab
+        .unwrap();
+    h.pump_until(|app| app.engine_tab(&peek).is_some());
+    peek
+}
+
+fn report_cast(h: &Harness, tab: &TabId, id: i32) {
+    h.engine.emit(EngineEvent::CastDialog {
+        tab: h.app.engine_tab(tab),
+        dialog: CastDialog {
+            id,
+            open: true,
+            ..CastDialog::default()
+        },
+    });
+    h.app.pump();
+}
+
+fn cast_popover(h: &Harness) -> Option<Popover> {
+    h.app
+        .store()
+        .snapshot()
+        .window(h.window().as_str())
+        .and_then(|window| window.chrome.popover.clone())
+}
+
+#[test]
+fn peek_cast_closes_with_its_owner() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let peek = open_peek_for_cast(&h);
+    report_cast(&h, &peek, 7);
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(peek, 7)));
+    h.app
+        .dispatch_action(Action::ClosePeek { window: h.window() })
+        .unwrap();
+    assert_eq!(cast_popover(&h), None);
+}
+
+#[test]
+fn peek_cast_ignores_updates_from_an_older_dialog() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let source = h.active();
+    let peek = open_peek_for_cast(&h);
+    report_cast(&h, &source, 7);
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(source.clone(), 7)));
+    report_cast(&h, &peek, 8);
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(peek.clone(), 8)));
+    assert!(
+        h.engine
+            .calls()
+            .contains(&MockCall::Global(GlobalCommand::CloseCastDialog {
+                dialog_id: 7
+            }))
+    );
+    report_cast(&h, &source, 7);
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(peek.clone(), 8)));
+    h.engine.emit(EngineEvent::CastDialog {
+        tab: h.app.engine_tab(&source),
+        dialog: CastDialog {
+            id: 7,
+            ..CastDialog::default()
+        },
+    });
+    h.app.pump();
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(peek, 8)));
+}
+
+#[test]
+fn peek_cast_native_dialog_closes_when_its_owner_is_hidden() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let peek = open_peek_for_cast(&h);
+    let alternate = h
+        .app
+        .dispatch_action(Action::NewTab {
+            window: h.window(),
+            tab: ardia_state::actions::NewTab {
+                url: Some("https://elsewhere.example/".into()),
+                background: true,
+                ..Default::default()
+            },
+        })
+        .unwrap()
+        .tab
+        .unwrap();
+    report_cast(&h, &peek, 7);
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(peek.clone(), 7)));
+    h.app
+        .dispatch_action(Action::ActivateTab { tab: alternate })
+        .unwrap();
+    assert_eq!(cast_popover(&h), None);
+    assert!(
+        h.app.engine_tab(&peek).is_some(),
+        "the hidden Peek remains live"
+    );
+    assert!(
+        h.engine
+            .calls()
+            .contains(&MockCall::Global(GlobalCommand::CloseCastDialog {
+                dialog_id: 7
+            }))
+    );
+}
+
+#[test]
+fn peek_cast_native_dialog_closes_after_a_direct_foreground_link() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let peek = open_peek_for_cast(&h);
+    report_cast(&h, &peek, 7);
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(peek.clone(), 7)));
+    h.app
+        .store()
+        .dispatch(Action::NewTab {
+            window: h.window(),
+            tab: ardia_state::actions::NewTab {
+                url: Some("https://foreground-link.example/".into()),
+                opener: Some(h.active()),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    h.app.pump();
+    assert_eq!(cast_popover(&h), None);
+    assert!(
+        h.app.engine_tab(&peek).is_some(),
+        "the hidden Peek remains live"
+    );
+    assert!(
+        h.engine
+            .calls()
+            .contains(&MockCall::Global(GlobalCommand::CloseCastDialog {
+                dialog_id: 7
+            }))
+    );
+}
+
+#[test]
+fn peek_cast_retries_after_an_open_report_without_a_mapped_tab() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let peek = open_peek_for_cast(&h);
+    h.engine.emit(EngineEvent::CastDialog {
+        tab: None,
+        dialog: CastDialog {
+            id: 7,
+            open: true,
+            ..CastDialog::default()
+        },
+    });
+    h.app.pump();
+    assert_eq!(cast_popover(&h), None);
+    report_cast(&h, &peek, 7);
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(peek, 7)));
+}
+
+#[test]
+fn peek_cast_rejected_by_settlement_is_dismissed() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let peek = open_peek_for_cast(&h);
+    h.app
+        .dispatch_action(Action::NewTab {
+            window: h.window(),
+            tab: ardia_state::actions::NewTab {
+                url: Some("https://replacement.example/".into()),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let outcome = h
+        .app
+        .store()
+        .dispatch(Action::SetPopover {
+            window: h.window(),
+            popover: Some(Popover::Cast(peek.clone(), 7)),
+        })
+        .unwrap();
+    assert_eq!(cast_popover(&h), None);
+    assert_eq!(outcome.changes.closed_cast_dialogs, [7]);
+
+    report_cast(&h, &h.active(), 8);
+    let outcome = h
+        .app
+        .store()
+        .dispatch(Action::SetPopover {
+            window: h.window(),
+            popover: Some(Popover::Cast(peek, 9)),
+        })
+        .unwrap();
+    let mut dismissed = outcome.changes.closed_cast_dialogs;
+    dismissed.sort_unstable();
+    assert_eq!(dismissed, [8, 9]);
 }
 
 #[test]

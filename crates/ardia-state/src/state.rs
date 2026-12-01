@@ -421,6 +421,14 @@ impl BrowserState {
         (source_shown && own).then_some(peek)
     }
 
+    pub fn tab_is_active_or_peek(&self, window: &str, tab: &TabId) -> bool {
+        self.active_tab(window)
+            .is_some_and(|active| active.id == *tab)
+            || self
+                .shown_peek(window)
+                .is_some_and(|peek| peek.tab_id == *tab)
+    }
+
     pub fn fullscreen_tab(&self, window: &str) -> Option<&Arc<Tab>> {
         let full = |id: &str| self.tabs.get(id).filter(|t| t.live.fullscreen);
         if let Some(peek) = self.shown_peek(window)

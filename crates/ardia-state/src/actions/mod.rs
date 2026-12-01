@@ -50,6 +50,7 @@ mod window_ops;
 use crate::omnibox::url::same_page;
 pub use action::{Action, GroupPatch, NewTab, PageUpdate, ProfileLane, ProfilePatch};
 use changes::push_unique;
+pub(crate) use changes::settle_cast_popovers;
 pub use changes::{ChangeSet, Topics};
 pub use group_moves::can_move_group;
 pub use pin_homes::{away_from_home, keeps_last_page, reopens_at_pinned_url, same_address};
@@ -903,6 +904,14 @@ impl BrowserState {
         if let Some(settled) = peek::settle_stranded_peeks(next) {
             out.changes.note_settled(next, &settled);
             *next = settled;
+        }
+        if changes::settle_cast_popovers(
+            prev,
+            next,
+            out.changes.windows.iter(),
+            &mut out.changes.closed_cast_dialogs,
+        ) {
+            out.changes.note(Topics::CHROME, false);
         }
         crate::closed::fingerprint_fresh_clears(next, prev);
         if crate::pin_tables::settle_pin_tables(next, prev) {

@@ -1126,7 +1126,10 @@ fn trailing_row(
                             .glyph(EXTENSION_GLYPH)
                             .color(c.p.accent)
                             .fills(ink.hover, ink.pressed)
-                            .toggled(popover_is(c, &Popover::Cast).then_some(ink.pressed))
+                            .toggled(
+                                matches!(&c.window.chrome.popover, Some(Popover::Cast(owner, _)) if *owner == tab.id)
+                                    .then_some(ink.pressed),
+                            )
                             .tooltip(
                                 crate::host_data::cast_routes_tooltip(
                                     &c.host.cast_routes(&c.window.id),
