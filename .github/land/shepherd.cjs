@@ -350,7 +350,8 @@ async function applyStalled(github, repo, pr, plan, previous, core) {
 async function examineRun(github, repo, candidate, entries, dryRun) {
   const { data: runInfo } = await github.rest.actions.getWorkflowRun({ owner: repo.owner, repo: repo.repo, run_id: candidate.runId });
   if (!PR_EVENTS.has(runInfo.event) || runInfo.head_sha !== candidate.head) return {};
-  if (runInfo.run_attempt > 1 || runInfo.status !== "completed") return {};
+  if (runInfo.status !== "completed") return { later: true };
+  if (runInfo.run_attempt > 1) return {};
   const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { owner: repo.owner, repo: repo.repo, run_id: candidate.runId, filter: "latest", per_page: 100 });
   const failed = jobs.filter((job) => job.conclusion === "failure" || job.conclusion === "timed_out");
   if (!failed.length) return {};
@@ -370,7 +371,7 @@ async function rerunFlakes(github, repo, runs, entries, examined, core, dryRun, 
   for (const candidate of runs) {
     try {
       const outcome = await examineRun(github, repo, candidate, entries, dryRun);
-      if (!dryRun) examined.push(String(candidate.runId));
+      if (!dryRun && !outcome.later) examined.push(String(candidate.runId));
       if (outcome.rerun) {
         rerun.push(outcome.rerun);
         core.info(`#${candidate.number}: ${dryRun ? "would re-run" : "re-ran"} ${outcome.rerun.workflow} run ${candidate.runId}, a known flake (#${outcome.rerun.issue})`);

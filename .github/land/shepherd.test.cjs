@@ -398,6 +398,11 @@ test("a known flake on a pull request run is re-run once, and anything else is l
     await shepherd.run({ github: pushRun, context, core, now: NOW, appToken: "" });
     assert.ok(!pushRun.calls.some((call) => call.kind === "rerun"));
 
+    const running = fakeGithub({ pages: [[node({ number: 1, contexts: [...passing, failedNode] })]], runs: { 77: { ...runs[77], status: "in_progress" } }, jobs, logs: { 700: "watcher timed out" } });
+    const waiting = await shepherd.run({ github: running, context, core, now: NOW, appToken: "" });
+    assert.ok(!running.calls.some((call) => call.kind === "rerun"));
+    assert.deepEqual(waiting.state.examinedRuns, [], "a run whose other jobs are still going is looked at again once it finishes");
+
     const broken = fakeGithub({ pages: [[node({ number: 1, contexts: [...passing, failedNode] })]], runs: {}, jobs, logs: {} });
     const error = await shepherd.run({ github: broken, context, core, now: NOW, appToken: "" }).catch((caught) => caught);
     assert.match(error.message, /flake check of run 77/);
