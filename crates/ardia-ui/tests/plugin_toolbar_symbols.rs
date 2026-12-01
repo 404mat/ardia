@@ -7,7 +7,9 @@ use ardia_ui::plugins::model::{
     Anchor, PluginHost, PluginNode, PluginPageState, PluginPopover, SidePanelState,
     SidebarViewEntry, SurfaceMount, ToolbarEntry,
 };
-use ardia_ui::plugins::toolbar_items::{ToolbarPlace, toolbar_items};
+use ardia_ui::plugins::toolbar_items::{
+    ToolbarPlace, ToolbarPosition, shown_anchor, toolbar_items,
+};
 use ardia_ui::primitives::symbol_glyphs::{SymbolMask, SymbolRaster, set_symbol_renderer};
 use gpui::{Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, div, px};
 use parking_lot::Mutex;
@@ -29,9 +31,9 @@ fn record_symbol(raster: &SymbolRaster<'_>, _fit: f32) -> Option<SymbolMask> {
     })
 }
 
-struct PaperplaneHost;
+struct ToolbarHost(&'static str);
 
-impl PluginHost for PaperplaneHost {
+impl PluginHost for ToolbarHost {
     fn window_eligible(&self, _: &WindowId) -> bool {
         true
     }
@@ -68,7 +70,7 @@ impl PluginHost for PaperplaneHost {
             plugin: "notes".into(),
             id: "send".into(),
             title: "Send".into(),
-            icon: Some("paperplane".into()),
+            icon: Some(self.0.into()),
             tooltip: None,
             state: Default::default(),
         }]
@@ -98,6 +100,7 @@ impl PluginHost for PaperplaneHost {
 struct ToolbarStripView {
     plugins: Arc<dyn PluginHost>,
     window: WindowId,
+    position: Option<ToolbarPosition>,
 }
 
 impl Render for ToolbarStripView {
@@ -106,10 +109,7 @@ impl Render for ToolbarStripView {
             ardia_state::BrowserState::from_session(SessionData::fresh(Default::default()), 0);
         let p = Look::new(&state, "missing", gpui::WindowAppearance::Light).p;
         let place = ToolbarPlace {
-            top: 8.0,
-            right: 8.0,
-            viewport_width: 400.0,
-            top_offset: 0.0,
+            position: self.position,
             button: 28.0,
             pill: p.toolbar_hover,
             ink: p.icon,
@@ -118,25 +118,42 @@ impl Render for ToolbarStripView {
             .relative()
             .w(px(400.0))
             .h(px(64.0))
-            .children(toolbar_items(&self.plugins, &self.window, &place, &p))
+            .pl(px(18.0))
+            .children(toolbar_items(&self.plugins, &self.window, &place, &p).map(|(row, _)| row))
     }
 }
 
 #[gpui::test]
 fn rendering_a_plugin_toolbar_item_requests_its_sf_symbol_name(cx: &mut TestAppContext) {
     set_symbol_renderer(record_symbol);
-    recorded().lock().clear();
-    let plugins: Arc<dyn PluginHost> = Arc::new(PaperplaneHost);
-    let window = WindowId::new("w-1");
-    let (_, visual) = cx.add_window_view(|_, _| ToolbarStripView { plugins, window });
-    visual.update(|window, cx| window.draw(cx).clear(cx));
-    let names = recorded().lock().clone();
-    assert!(
-        names.iter().any(|name| name == "paperplane"),
-        "expected toolbar render to request SF Symbol `paperplane`, saw: {names:?}"
-    );
-    assert!(
-        !names.iter().any(|name| name == "puzzlepiece.extension"),
-        "expected toolbar render not to collapse `paperplane` to the puzzle fallback, saw: {names:?}"
-    );
+    let position = ToolbarPosition {
+        top: 8.0,
+        right: 8.0,
+        viewport_width: 400.0,
+        top_offset: 0.0,
+    };
+    for (window, position, symbol, x) in [
+        ("toolbar", Some(position), "paperplane", 364.0),
+        ("sidebar", None, "building.2", 18.0),
+    ] {
+        recorded().lock().clear();
+        let plugins: Arc<dyn PluginHost> = Arc::new(ToolbarHost(symbol));
+        let window = WindowId::new(window);
+        let (_, visual) = cx.add_window_view(|_, _| ToolbarStripView {
+            plugins,
+            window: window.clone(),
+            position,
+        });
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let names = recorded().lock().clone();
+        assert!(
+            names.iter().any(|name| name == symbol),
+            "expected toolbar render to request SF Symbol `{symbol}`, saw: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name == "puzzlepiece.extension"),
+            "expected toolbar render to preserve `{symbol}`, saw: {names:?}"
+        );
+        assert_eq!(shown_anchor(&window, "notes", "send").unwrap().x, x);
+    }
 }

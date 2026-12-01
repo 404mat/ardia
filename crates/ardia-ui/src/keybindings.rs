@@ -14,6 +14,7 @@ use crate::primitives::text_input;
 #[action(namespace = ardia_ui, no_json)]
 pub struct RunCommand {
     pub id: SharedString,
+    pub shortcut_modifiers: Option<Modifiers>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, gpui::Action)]
@@ -70,7 +71,10 @@ const LEFT_TO_THE_PLATFORM: &[&str] = &[
 
 impl RunCommand {
     pub fn new(id: impl Into<SharedString>) -> Self {
-        RunCommand { id: id.into() }
+        RunCommand {
+            id: id.into(),
+            shortcut_modifiers: None,
+        }
     }
 }
 
@@ -135,11 +139,14 @@ impl MouseShortcutTable {
     }
 
     pub fn of(state: &BrowserState) -> Self {
+        use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
+
         Self::new(state.settings.mouse_shortcuts.iter(), |id| {
-            id != "tabSwitcher"
-                && ardia_state::commands::COMMANDS
-                    .iter()
-                    .any(|spec| spec.command.id() == id)
+            matches!(id, SWITCHER_FORWARD | SWITCHER_BACKWARD)
+                || (id != "tabSwitcher"
+                    && ardia_state::commands::COMMANDS
+                        .iter()
+                        .any(|spec| spec.command.id() == id))
         })
     }
 
@@ -208,12 +215,34 @@ pub fn handled_by_platform(id: &str) -> bool {
 }
 
 pub fn action_for(id: &str) -> Box<dyn Action> {
-    let id = SharedString::from(id.to_owned());
-    if is_reserved(&id) {
-        Box::new(RunReservedCommand { id })
+    if is_reserved(id) {
+        Box::new(RunReservedCommand::new(id.to_owned()))
     } else {
-        Box::new(RunCommand { id })
+        Box::new(RunCommand::new(id.to_owned()))
     }
+}
+
+pub fn mouse_action_for(id: &str, flags: u64) -> Box<dyn Action> {
+    use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
+
+    if !matches!(id, SWITCHER_FORWARD | SWITCHER_BACKWARD) {
+        return action_for(id);
+    }
+    let relevant = |name| {
+        MOUSE_MODIFIER_FLAGS
+            .iter()
+            .any(|(stored, flag)| *stored == name && flags & flag != 0)
+    };
+    let shortcut_modifiers = Modifiers {
+        control: relevant("control"),
+        command: relevant("command"),
+        option: relevant("option"),
+        ..Modifiers::NONE
+    };
+    Box::new(RunCommand {
+        id: SharedString::from(id.to_owned()),
+        shortcut_modifiers: Some(shortcut_modifiers),
+    })
 }
 
 fn contexts_for(id: &str) -> &'static [&'static str] {
@@ -326,9 +355,7 @@ pub fn fixed_bindings() -> Vec<KeyBinding> {
         } else {
             "ctrl-f"
         },
-        RunCommand {
-            id: SharedString::new_static("findInPage"),
-        },
+        RunCommand::new("findInPage"),
         Some(SETTINGS_CONTEXT),
     ));
     list

@@ -8,7 +8,7 @@ Hosted CI never runs `gclient sync`, GN or a Chromium build.
 
 | Piece | What it does |
 | --- | --- |
-| [`.github/workflows/linux.yml`](../.github/workflows/linux.yml) | Runs on pull requests and pushes to `main` that touch what the Linux build and its fixture suites read (not the Mac, iPhone, Android or Windows native code beyond the few files the parity fixtures compare against, which `scripts/ci/workflow-paths.test.mjs` checks), and by hand: a vouch `gate` job for pull requests from forks, then two `checks` jobs (the UI checks and the engine fixtures) and a `package` job on Blacksmith's `blacksmith-8vcpu-ubuntu-2404`. A pull request packages and smoke-tests the tarball alone unless it changes `scripts/linux`, the workflow or its setup action, or carries the `full-ci` label; pushes and manual runs also build, smoke-test and install the `.deb` and the AppImage and build and smoke-test the `.rpm`, then a `distro-packages` job installs the `.rpm` and builds and installs the Flatpak, one Blacksmith runner each |
+| [`.github/workflows/linux.yml`](../.github/workflows/linux.yml) | Runs on pull requests and pushes to `main` that touch what the Linux build and its fixture suites read (not the Mac, iPhone, Android or Windows native code beyond the few files the parity fixtures compare against, which `scripts/ci/workflow-paths.test.mjs` checks), and by hand: a vouch `gate` job for pull requests from forks, then two `checks` jobs (the UI checks and the engine fixtures) and a `package` job on Blacksmith's `blacksmith-8vcpu-ubuntu-2404`. A pull request packages and smoke-tests the tarball alone unless it changes `scripts/linux`, the workflow or its setup action, or carries the `full-ci` label; pushes and manual runs also build, smoke-test and install the `.deb` and the AppImage and build and smoke-test the `.rpm`, then separate jobs download the package they need. Fedora, AlmaLinux and openSUSE verify the RPM. Ubuntu and Fedora install and smoke-test the same Flatpak bundle in parallel |
 | [`.github/actions/linux-setup`](../.github/actions/linux-setup/action.yml) | Ubuntu packages for the fixtures (clang, dbus, NSS tools, gnome-keyring, PyGObject), Node 24, pnpm and `pnpm install --frozen-lockfile`. Packages go through [`scripts/linux/apt-install.sh`](../scripts/linux/apt-install.sh): no Recommends, and the package lists and `.deb`s a run fetched are kept in the actions cache (one entry per job and package list, renewed weekly), so a run installs them without the Ubuntu mirror and updates the lists only when they no longer suffice. It prints how many MB apt fetched and how long each apt command took |
 | [`scripts/linux/ci-checks.sh`](../scripts/linux/ci-checks.sh) | The engine-free checks. `--part ui` runs the `apps/desktop` and `scripts/linux` checks side by side; `--part engine --shard I/N` runs every Nth Python suite and `engine/ardiacore-linux/tests` module, those in parallel, because the suite takes well over five minutes serially. With no options it runs everything |
 | [`scripts/linux/publish-engine.sh`](../scripts/linux/publish-engine.sh) | Builder side: stages, strips and archives an engine from a Chromium out dir; `--upload` publishes it and adds its table row |
@@ -139,10 +139,10 @@ package job red after almost every merge.
      the 4.0 ABI is, `apt purge` leaves nothing), about a minute; a failure fails the job;
   9. uploads the tarball, the `.deb`, the `.rpm`, the AppImage, their SHA-256 files and `results.json` for seven
      days.
-- **`distro-packages`.** On a full run, after `package`, two runners download its artifact: one runs
-  `scripts/linux/rpm-install-test.sh` on the `.rpm`, the other installs `flatpak` and `flatpak-builder`, builds the
-  Flatpak from the tarball (`linux_formats.py from-tarball --flatpak`), runs `scripts/linux/flatpak-install-test.sh`
-  on it and uploads the bundle for seven days. A failure fails the run.
+- **Distribution packages.** On full runs the RPM verification downloads only the RPM. The Flatpak build downloads
+  only the tarball and uploads one Flatpak bundle for seven days. Separate Ubuntu 24.04 and Fedora 43 jobs
+  download that bundle and run
+  `scripts/linux/flatpak-install-test.sh` in parallel. Each install test gates the workflow.
 
   Its apt list covers the libraries `chrome` links (`readelf -d`) plus GTK and libsecret, which it loads at runtime.
 

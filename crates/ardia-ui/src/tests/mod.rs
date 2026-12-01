@@ -74,6 +74,7 @@ mod settings_extras;
 mod settings_profiles;
 mod settings_subpages;
 pub(crate) mod sharing;
+mod sheet_keys;
 mod shortcut_keywords;
 mod sidebar_edges;
 mod sidebar_holds;
@@ -99,7 +100,9 @@ mod sync_sheets;
 mod tab_hold;
 mod tab_number_keys;
 mod tab_strip_close;
+#[cfg(target_os = "macos")]
 mod tab_switcher_keys;
+#[cfg(target_os = "macos")]
 mod tab_switcher_page_focus;
 mod theme_layout;
 mod theme_mode;

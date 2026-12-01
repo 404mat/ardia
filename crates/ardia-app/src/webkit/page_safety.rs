@@ -1028,6 +1028,9 @@ fn load_failed(delegate: &PageDelegate, web: &WKWebView, error: &NSError, commit
     let (domain, code, failing) = error_parts(error);
     let failing = failing.unwrap_or_else(|| current_url(web));
     if text::is_cancelled(&domain, code) || committed || failing.is_empty() {
+        if !unsafe { web.isLoading() } {
+            reveal_initial_page(web);
+        }
         delegate.queue_navigation();
         return;
     }
@@ -1657,6 +1660,7 @@ unsafe fn exception_check(
 }
 
 fn adopt_download(delegate: &PageDelegate, web: &WKWebView, download: &AnyObject) {
+    reveal_initial_page(web);
     let (_, private) = store_key(delegate);
     let profile = delegate.ivars().profile.borrow().clone();
     downloads::adopt(download, &profile, private, web);

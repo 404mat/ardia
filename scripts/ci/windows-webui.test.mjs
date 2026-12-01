@@ -46,8 +46,22 @@ test("the WebUI jobs are the Windows build, gated for outside pull requests, on 
   assert.ok(arm.includes("      SLUG: arm64\n      TOUR: \"false\"\n"));
   assert.ok(arm.includes("    steps: *webui_steps\n"), "arm64 runs the same steps");
   assert.equal(arm.split("\n    if: ")[1].split("\n")[0], job.split("\n    if: ")[1].split("\n")[0], "arm64 is gated exactly like x64");
-  assert.deepEqual(Object.keys(jobBlocks(WORKFLOW.slice(WORKFLOW.indexOf("\njobs:\n")))), ["gate", "identity", "source", "desktop-ui", "webui", "webui-arm64"], "no React Native Windows job is left");
+  assert.deepEqual(Object.keys(jobBlocks(WORKFLOW.slice(WORKFLOW.indexOf("\njobs:\n")))), ["gate", "identity", "source", "desktop-ui", "native-checks", "webui", "webui-arm64"], "no React Native Windows job is left");
   assert.ok(!/assemble\.ps1|launch-smoke\.ps1|rebundle\.ps1|relaunch-check\.ps1/.test(WORKFLOW), "nothing builds or launches the React Native shell");
+});
+
+test("native Windows fixtures run alongside the UI build", () => {
+  const jobs = jobBlocks(WORKFLOW);
+  const native = jobs["native-checks"];
+  assert.match(native, /needs: gate\n/);
+  assert.match(native, /runs-on: windows-latest\n/);
+  assert.equal(native.split("\n    if: ")[1].split("\n")[0], jobs["desktop-ui"].split("\n    if: ")[1].split("\n")[0]);
+  assert.ok(stepNamed(native, "Check the shell layouts, the WebUI assembly and the installer's refusals").includes("run: scripts/windows/shell-layout.test.ps1"));
+  assert.ok(stepNamed(native, "Check the pilot's waits, log and types on PowerShell 7").includes("shell: pwsh\n"));
+  assert.ok(stepNamed(native, "Check the pilot's waits, log and types on Windows PowerShell").includes("shell: powershell\n"));
+  assert.ok(stepNamed(native, "Check the PE import reader").includes("run: scripts/windows/pe-imports.test.ps1"));
+  assert.ok(stepNamed(native, "Check the Windows update verifier packaging script").includes("run: scripts/windows/update-verify.test.ps1"));
+  assert.ok(!jobs.webui.includes(".test.ps1"));
 });
 
 test("no path of the deleted React Native Windows app starts the workflow", () => {
@@ -61,9 +75,6 @@ test("no path of the deleted React Native Windows app starts the workflow", () =
 test("the WebUI job builds the UI and the migrator, assembles a shippable build and checks it", () => {
   const job = jobBlocks(WORKFLOW).webui;
   const order = [
-    "Check the shell layouts, the WebUI assembly and the installer's refusals",
-    "Check the pilot's waits, log and types on PowerShell 7",
-    "Check the pilot's waits, log and types on Windows PowerShell",
     "The desktop UI for Windows, built once on Linux",
     "Build the migrator",
     "Build the update verifier",
@@ -78,15 +89,12 @@ test("the WebUI job builds the UI and the migrator, assembles a shippable build 
   const at = order.map((name) => job.indexOf(`name: ${name}\n`));
   assert.ok(at.every((index) => index > 0), "every WebUI step is there");
   assert.deepEqual([...at].sort((a, b) => a - b), at, "the steps run in order");
-  assert.ok(stepNamed(job, "Check the shell layouts, the WebUI assembly and the installer's refusals").includes("run: scripts/windows/shell-layout.test.ps1"));
   const ui = jobBlocks(WORKFLOW)["desktop-ui"];
   assert.ok(stepNamed(ui, "Build the desktop UI for Windows").includes("run: pnpm -C apps/desktop build:win"), "one Linux job builds the Windows UI for both CPUs");
   assert.ok(ui.includes("name: desktop-ui-win\n          path: apps/desktop/dist/win\n"));
   assert.equal(ui.split("\n    if: ")[1].split("\n")[0], "${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}", "an unvouched pull request's UI build waits for vouch too");
   assert.ok(stepNamed(job, "The desktop UI for Windows, built once on Linux").includes("name: desktop-ui-win\n          path: apps/desktop/dist/win"), "each CPU assembles the UI the Linux job built");
   assert.ok(!/pnpm install|pnpm -C apps\/desktop build/.test(steps(job).join("\n")), "no Windows job installs the packages or builds the UI");
-  assert.ok(stepNamed(job, "Check the pilot's waits, log and types on PowerShell 7").includes("shell: pwsh\n"));
-  assert.ok(stepNamed(job, "Check the pilot's waits, log and types on Windows PowerShell").includes("shell: powershell\n"));
   assert.match(stepNamed(job, "Build the migrator"), /cargo build --locked --release -p ardia-shell-migration --bin ardia-webui-migrate/);
   assert.ok(job.includes("      MIGRATOR: packages/core-rs/target/release/ardia-webui-migrate.exe\n"));
   const assemble = stepNamed(job, "Assemble the shippable WebUI build");

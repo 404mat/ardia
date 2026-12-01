@@ -1296,7 +1296,11 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
         let grouped = armed.as_ref().filter(|_| groups);
         aim_preview(&mut s.group_preview, grouped.map(|(t, h)| (t, *h)), now);
         let panes_moved = aim_pane_slots(s, now);
-        let targets = room_targets(s.gap.as_ref(), collapse, m);
+        let insertion_gap = s.gap.as_ref().filter(|gap| {
+            **gap != DropSpot::RowsEnd
+                || !matches!(s.spot, Some(DropSpot::Split(..) | DropSpot::Group(_)))
+        });
+        let targets = room_targets(insertion_gap, collapse, m);
         let moved = s.room.aim(&targets, now);
         let after = (
             s.spot.clone(),

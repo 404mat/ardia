@@ -1033,15 +1033,6 @@ pub const SIDEBAR_FIELD_ROW: toolbar::ToolbarRow = toolbar::ToolbarRow {
     extension_button: crate::sidebar::FIELD_CONTROL_BOX,
     ..toolbar::REGULAR
 };
-pub const SIDEBAR_FIELD_HOST_ROOM: f32 = 84.0;
-const SIDEBAR_FIELD_EXTENSION_SLACK: f32 = 10.0 + 3.0;
-
-pub fn extensions_fitting(room: f32, button: f32) -> usize {
-    ((room + toolbar::ITEM_GAP) / (button + toolbar::ITEM_GAP))
-        .floor()
-        .max(1.0) as usize
-}
-
 pub fn sidebar_field_extensions_shown(c: &Chrome, hovered: bool) -> bool {
     c.state.settings.address_bar_buttons == AddressBarButtons::Always
         || hovered
@@ -1049,38 +1040,49 @@ pub fn sidebar_field_extensions_shown(c: &Chrome, hovered: bool) -> bool {
         || crate::content::toolbar_extensions::drag_of(&c.window.id).is_some()
 }
 
-pub fn sidebar_field_extensions(
+pub fn sidebar_field_accessories(
     c: &Chrome,
-    tab: &Tab,
-    width: f32,
+    shown: bool,
+    room: f32,
     pressed: Option<&'static str>,
-) -> Option<AnyElement> {
-    let feed = crate::content::toolbar_extensions::feed_from_host(
-        c.host.as_ref(),
-        &c.window.id,
-        Some(&tab.id),
-    );
-    let actions = feed.actions_of(&c.window.profile_id);
+) -> (Option<AnyElement>, Option<AnyElement>) {
+    let tab = c.active.filter(|_| shown);
+    let feed = tab.map(|tab| {
+        crate::content::toolbar_extensions::feed_from_host(
+            c.host.as_ref(),
+            &c.window.id,
+            Some(&tab.id),
+        )
+    });
+    let actions = feed
+        .as_ref()
+        .map_or(&[][..], |feed| feed.actions_of(&c.window.profile_id));
+    let casting = feed
+        .as_ref()
+        .zip(tab)
+        .is_some_and(|(feed, tab)| feed.casting.contains(&tab.id));
     let row = &SIDEBAR_FIELD_ROW;
-    let limit = extensions_fitting(
-        width - SIDEBAR_FIELD_EXTENSION_SLACK - SIDEBAR_FIELD_HOST_ROOM,
-        row.extension_button,
-    );
-    let items = trailing_items(feed.casting.contains(&tab.id), actions.len(), limit);
-    if items.count() == 0 {
-        return None;
-    }
-    let bar = Bar {
-        c,
-        ink: ink_for(c, None),
-        row,
-        pressed,
-    };
-    Some(
+    let reserved_slots =
+        (usize::from(casting) + usize::from(!actions.is_empty())).min(items_fitting(row, room));
+    let reserved = reserved_slots as f32 * (row.extension_button + toolbar::ITEM_GAP);
+    let plugins = crate::plugins::toolbar_items::mount_sidebar(c, shown, room - reserved);
+    let occupied = plugins
+        .as_ref()
+        .map_or(0.0, |(_, width)| width + toolbar::ITEM_GAP);
+    let limit = items_fitting(row, room - occupied);
+    let items = trailing_items(casting && limit > 0, actions.len(), limit);
+    let extensions = tab.filter(|_| items.count() > 0).map(|tab| {
+        let bar = Bar {
+            c,
+            ink: ink_for(c, None),
+            row,
+            pressed,
+        };
         trailing_row(&bar, tab, actions, items, "sidebar-field-extensions")
             .flex_none()
-            .into_any_element(),
-    )
+            .into_any_element()
+    });
+    (plugins.map(|(element, _)| element), extensions)
 }
 
 fn trailing_row(
