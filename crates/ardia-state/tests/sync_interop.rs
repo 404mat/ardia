@@ -54,6 +54,7 @@ impl Transport for Folder {
             pending: Vec::new(),
             damaged: Vec::new(),
             present: files.keys().cloned().collect(),
+            cut_short: false,
         })
     }
 

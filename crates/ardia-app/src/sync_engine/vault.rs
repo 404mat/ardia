@@ -501,6 +501,7 @@ impl Vault {
                     folder.read_bounded(&name, self.sealed_limit)
                 }) {
                     Err(crate::file_coordination::CoordinationError::TimedOut) => {
+                        listing.cut_short = true;
                         return self.chain_checked(listing);
                     }
                     Err(_) => None,

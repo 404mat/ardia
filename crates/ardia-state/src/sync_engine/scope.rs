@@ -602,6 +602,7 @@ pub struct Listing {
     pub pending: Vec<String>,
     pub damaged: Vec<(String, Millis)>,
     pub present: Vec<String>,
+    pub cut_short: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -1685,16 +1686,15 @@ pub fn pull(
     }
     let present: HashSet<String> = listing.present.iter().cloned().collect();
     for id in &rechecking {
-        if present.contains(id) {
+        if present.contains(id) || !listing.cut_short {
             state.recheck_missing.remove(id);
         } else {
             state.recheck_missing.entry(id.clone()).or_insert(now);
         }
     }
-    let give_up = options.damaged_give_up;
     state
         .recheck_missing
-        .retain(|id, since| rechecking.contains(id) && now - *since <= give_up);
+        .retain(|id, _| rechecking.contains(id));
     let kept_missing: HashSet<String> = state.recheck_missing.keys().cloned().collect();
     state
         .files

@@ -72,6 +72,7 @@ impl Transport for Folder {
                 .filter(|id| !unlisted.contains(*id))
                 .cloned()
                 .collect(),
+            cut_short: !unlisted.is_empty(),
         })
     }
 
@@ -646,10 +647,21 @@ fn a_known_file_left_out_of_a_partial_listing_keeps_the_rescan_open_and_compacti
     assert!(folder.files.borrow().contains_key(&log_id));
     here.local
         .insert("kv:mine".into(), json!({"by": "HERE a third time"}));
+    let past_give_up = ScopeOptions {
+        damaged_give_up: -1,
+        ..compacting()
+    };
+    let compacted = cycle_with(&mut here, &folder, past_give_up);
+    assert!(
+        !here.state.refusals_checked && !compacted,
+        "a second cut-short listing, even past the give-up time, doesn't finish the re-scan"
+    );
+    here.local
+        .insert("kv:mine".into(), json!({"by": "HERE a fourth time"}));
     let compacted = cycle_with(&mut here, &folder, compacting());
     assert!(
         !here.state.refusals_checked && !compacted,
-        "a second cut-short listing still doesn't finish the re-scan"
+        "the file left unread past the give-up time still keeps the re-scan open"
     );
     folder.unlisted.borrow_mut().clear();
     cycle_with(&mut here, &folder, compacting());

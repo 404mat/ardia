@@ -53,6 +53,7 @@ impl Transport for Folder {
             pending: Vec::new(),
             damaged: Vec::new(),
             present: files.iter().map(|(id, _)| id.clone()).collect(),
+            cut_short: false,
         })
     }
 

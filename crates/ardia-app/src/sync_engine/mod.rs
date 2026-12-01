@@ -461,7 +461,6 @@ impl SyncEngine {
     }
 
     pub fn prepare(&self) {
-        self.reset_skipped_profiles();
         {
             let inner = self.inner.lock();
             inner
@@ -490,6 +489,7 @@ impl SyncEngine {
             self.inner.lock().writer.run_launch_effects();
             if unlocked {
                 self.load_saved_state();
+                self.reset_skipped_profiles();
                 self.publish(None);
                 self.schedule(Duration::from_millis(500));
             } else {

@@ -69,6 +69,7 @@ impl Transport for View<'_> {
             pending: Vec::new(),
             damaged: Vec::new(),
             present: Vec::new(),
+            cut_short: false,
         };
         for (id, entry) in self.folder.files.borrow().iter() {
             listing.present.push(id.clone());
