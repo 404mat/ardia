@@ -318,7 +318,7 @@ fn show_watch_notice(store: &BrowserStore) -> bool {
         id: ardia_ui::popovers::toast::next_toast_id(),
         kind: ardia_state::windows::ToastKind::Info,
         message: format!("{WATCH_ENDED_TITLE}\n{}", watch_ended_message(&report)),
-        action: Some(ardia_ui::popovers::toast::OPEN_SETTINGS_ACTION.to_owned()),
+        action: Some(ardia_ui::popovers::toast::open_settings_action("general")),
         icon: Some("checkmark.shield".to_owned()),
         created_at: now,
         expires_at: Some(now + ardia_ui::popovers::toast::TOAST_ACTION_MS),
@@ -596,7 +596,7 @@ pub(crate) mod test_client {
             toasts[0].message,
             "Sharing is off again\nThe 14 days you shared for FB-7 are over. Thanks for helping fix it."
         );
-        assert_eq!(toasts[0].action.as_deref(), Some("openSettings"));
+        assert_eq!(toasts[0].action.as_deref(), Some("openSettings:general"));
     }
 
     #[test]

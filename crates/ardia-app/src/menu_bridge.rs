@@ -302,7 +302,18 @@ impl AppCoordinator {
                 ran
             }
             "openSettings" => {
-                self.effect(ShellEffect::OpenUtility(UtilityWindowKind::Settings));
+                let profile = run_window
+                    .as_ref()
+                    .and_then(|w| state.window(w.as_str()))
+                    .map(|w| w.profile_id.clone());
+                match arg {
+                    Some(section) => {
+                        let destination =
+                            ardia_ui::settings::SettingsDestination::from_section(section, profile);
+                        self.effect(ShellEffect::OpenSettings(destination));
+                    }
+                    None => self.effect(ShellEffect::OpenUtility(UtilityWindowKind::Settings)),
+                }
                 ran
             }
             "importBrowserData" => {

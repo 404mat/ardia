@@ -102,7 +102,7 @@ pub enum ShellEffect {
         window: WindowId,
     },
     OpenUtility(UtilityWindowKind),
-    OpenSettings(Option<ardia_ui::settings::rows::Pane>),
+    OpenSettings(Option<ardia_ui::settings::SettingsDestination>),
     OpenPluginSettings(String),
     ConfirmCloseWithDownloads {
         window: Option<WindowId>,
@@ -1539,12 +1539,12 @@ impl AppCoordinator {
                 }
                 Some(crate::control_decide::Opening::Url(_)) | None => url,
             };
-            if let Some(AppLinkAction::Settings(pane)) = app_link_action(&url) {
+            if let Some(AppLinkAction::Settings(destination)) = app_link_action(&url) {
                 return me.settle_link(
                     batch,
                     Some(Box::new(move |me: &AppCoordinator| {
                         ardia_telemetry::counts::count("incoming_links_settings");
-                        me.effect(ShellEffect::OpenSettings(pane));
+                        me.effect(ShellEffect::OpenSettings(destination));
                     })),
                 );
             }
@@ -3128,6 +3128,15 @@ impl UiHost for AppCoordinator {
     }
 
     fn toast_command(&self, command: &str) -> bool {
+        if command == ardia_ui::popovers::toast::ENGINE_VIDEO_SETTINGS_ACTION {
+            crate::webkit::telemetry::note_engine_mode_video_notice(true);
+            self.effect(ShellEffect::OpenSettings(Some(
+                ardia_ui::settings::SettingsDestination::pane(
+                    ardia_ui::settings::rows::Pane::General,
+                ),
+            )));
+            return true;
+        }
         crate::config_problems::toast_command(command)
             || self.password_app_toast_command(command)
             || self.busy_toast_command(command)
