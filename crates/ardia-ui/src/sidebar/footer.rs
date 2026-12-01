@@ -30,6 +30,7 @@ pub const TOOLTIP_FADE: Duration = Duration::from_millis(100);
 pub const DOT_DRAG_START: f32 = 4.0;
 pub const DOT_SETTLE: Duration = Duration::from_millis(150);
 pub const SQUEEZED_DOT_GAP: f32 = 2.0;
+pub const SQUEEZED_CELL_MIN: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SwitcherLevels {
@@ -94,13 +95,23 @@ pub fn dots_row_room(width: f32, side_room: f32) -> f32 {
     }
 }
 
-pub fn fitted_cells(icons: &[Option<String>], room: f32, pixel: f32) -> Vec<f32> {
-    let natural: Vec<f32> = icons.iter().map(|i| switcher_cell(i.is_some())).collect();
+pub fn fitted_cells(icons: &[Option<String>], room: f32, pixel: f32) -> Option<Vec<f32>> {
+    let natural: Vec<f32> = icons
+        .iter()
+        .map(|i| (switcher_cell(i.is_some()) / pixel).ceil() * pixel)
+        .collect();
     if natural.iter().sum::<f32>() <= room || icons.iter().any(Option::is_some) {
-        return natural;
+        return Some(natural);
     }
     let share = room.max(0.0) / icons.len() as f32;
-    vec![(share / pixel).floor() * pixel; icons.len()]
+    let cell = (share / pixel).floor() * pixel;
+    (cell >= SQUEEZED_CELL_MIN).then(|| vec![cell; icons.len()])
+}
+
+pub fn within_row(widths: &[f32], index: usize, offset: f32) -> f32 {
+    let start: f32 = widths.iter().take(index).sum();
+    let end: f32 = widths.iter().sum::<f32>() - widths.get(index).copied().unwrap_or(0.0);
+    offset.clamp(-start, (end - start).max(-start))
 }
 
 pub fn dot_size(cell: f32) -> f32 {
@@ -385,11 +396,13 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
         })
         .collect();
     let icons = switcher_icons(saved, width - 2.0 * side_room);
-    let widths = fitted_cells(
+    let Some(widths) = fitted_cells(
         &icons,
         dots_row_room(width, side_room),
         1.0 / crate::scale::current(),
-    );
+    ) else {
+        return div().id("profile-switcher").into_any_element();
+    };
     let row: f32 = widths.iter().sum();
     let now = crate::sidebar::motion_clock::now();
     let (reorder, hovered, pressed) = with_footer(&key, |s| {
@@ -412,6 +425,8 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
                 Some((_, targets, _)) => shifted(s, id, targets[j], now),
                 None => shifted(s, id, 0.0, now),
             })
+            .enumerate()
+            .map(|(j, offset)| within_row(&widths, j, offset))
             .collect()
     });
     let left = if side_room > sidebar::INSET {
@@ -802,9 +817,14 @@ mod tests {
     #[test]
     fn squeezed_dots_fill_whole_pixels_inside_the_room() {
         let dots = vec![None; 13];
-        assert_eq!(fitted_cells(&dots, 85.0, 1.0), vec![6.0; 13]);
-        assert_eq!(fitted_cells(&dots, 85.0, 0.5), vec![6.5; 13]);
-        assert_eq!(fitted_cells(&dots, 200.0, 1.0), vec![12.0; 13]);
+        assert_eq!(fitted_cells(&dots, 85.0, 1.0), Some(vec![6.0; 13]));
+        assert_eq!(fitted_cells(&dots, 85.0, 0.5), Some(vec![6.5; 13]));
+        assert_eq!(fitted_cells(&dots, 200.0, 1.0), Some(vec![12.0; 13]));
+        let many = vec![None; 25];
+        assert_eq!(fitted_cells(&many, 300.0, 1.25), Some(vec![11.25; 25]));
+        assert_eq!(fitted_cells(&dots, 50.0, 1.0), None);
+        assert_eq!(within_row(&[6.0; 13], 12, -200.0), -72.0);
+        assert_eq!(within_row(&[6.0; 13], 0, 200.0), 72.0);
         assert_eq!(dot_size(12.0), 6.0);
         assert_eq!(dot_size(6.0), 4.0);
         assert_eq!(dot_size(2.0), 1.0);
