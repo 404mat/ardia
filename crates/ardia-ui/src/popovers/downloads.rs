@@ -41,17 +41,32 @@ const PAD_BOTTOM: f32 = INK_INSET - 12.0;
 thread_local! {
     static PRESSED_AWAY: std::cell::RefCell<Option<(WindowId, Point<Pixels>)>> =
         const { std::cell::RefCell::new(None) };
+    static CLICK_CLOSED_PANEL: std::cell::RefCell<Option<WindowId>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-fn note_pressed_away(window: &WindowId, at: Point<Pixels>) {
-    PRESSED_AWAY.with(|cell| *cell.borrow_mut() = Some((window.clone(), at)));
+fn note_pressed_away(window: &WindowId, event: &gpui::MouseDownEvent) {
+    let pressed =
+        (event.button == gpui::MouseButton::Left).then(|| (window.clone(), event.position));
+    PRESSED_AWAY.with(|cell| *cell.borrow_mut() = pressed);
 }
 
-pub fn closed_by_press(window: &WindowId, at: Point<Pixels>) -> bool {
-    PRESSED_AWAY.with(|cell| {
+pub fn note_button_press(window: &WindowId, event: &gpui::MouseDownEvent) {
+    let closed_here = PRESSED_AWAY.with(|cell| {
+        cell.borrow_mut().take().is_some_and(|(closed, pressed)| {
+            event.button == gpui::MouseButton::Left
+                && &closed == window
+                && pressed == event.position
+        })
+    });
+    CLICK_CLOSED_PANEL.with(|cell| *cell.borrow_mut() = closed_here.then(|| window.clone()));
+}
+
+pub fn click_closed_panel(window: &WindowId) -> bool {
+    CLICK_CLOSED_PANEL.with(|cell| {
         cell.borrow_mut()
             .take()
-            .is_some_and(|(closed, pressed)| &closed == window && pressed == at)
+            .is_some_and(|closed| &closed == window)
     })
 }
 
@@ -62,7 +77,7 @@ fn closes_on_press_away(c: &Chrome, panel: gpui::Stateful<gpui::Div>) -> gpui::S
     let emit = c.emit.clone();
     let window_id = c.window.id.clone();
     panel.on_mouse_down_out(move |event, window, cx| {
-        note_pressed_away(&window_id, event.position);
+        note_pressed_away(&window_id, event);
         emit.send(Msg::Count("downloads_panel_press_closes"), window, cx);
         emit.send(
             Msg::Store(Action::SetPopover {

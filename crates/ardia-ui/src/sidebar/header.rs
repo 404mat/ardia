@@ -320,13 +320,19 @@ pub fn downloads_button(c: &Chrome) -> AnyElement {
         .when(open, |this| this.bg(p.toolbar_pressed))
         .hover(move |style| style.bg(p.toolbar_hover))
         .active(move |style| style.bg(p.toolbar_pressed))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, {
+            let window_id = c.window.id.clone();
+            move |event, _, cx| {
+                crate::popovers::downloads::note_button_press(&window_id, event);
+                cx.stop_propagation();
+            }
+        })
         .on_click({
             let emit = c.emit.clone();
             let window_id = c.window.id.clone();
             move |event, window, cx| {
-                if let gpui::ClickEvent::Mouse(click) = event
-                    && crate::popovers::downloads::closed_by_press(&window_id, click.down.position)
+                if matches!(event, gpui::ClickEvent::Mouse(_))
+                    && crate::popovers::downloads::click_closed_panel(&window_id)
                 {
                     ardia_telemetry::counts::count("downloads_panel_closes_button");
                     return;

@@ -1,4 +1,4 @@
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 use crate::mock::HostCall;
 use crate::site::SitePage;
@@ -121,4 +121,40 @@ fn the_press_on_the_downloads_button_that_closes_the_panel_does_not_reopen_it(
     assert_eq!(popover(&browser), Some(Popover::Downloads));
     browser.click(cx, "downloads-button");
     assert_eq!(popover(&browser), None);
+}
+
+#[gpui::test]
+fn a_right_press_that_closed_the_panel_does_not_swallow_the_next_click_on_the_button(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    open_downloads_as_a_download_does(&browser, cx);
+    let button = browser
+        .bounds(cx, "downloads-button")
+        .expect("the Downloads button shows");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(button.center(), MouseButton::Right, Modifiers::none());
+    visual.simulate_mouse_up(button.center(), MouseButton::Right, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(popover(&browser), None);
+    browser.keys(cx, "escape");
+    browser.click(cx, "downloads-button");
+    assert_eq!(popover(&browser), Some(Popover::Downloads));
+}
+
+#[gpui::test]
+fn a_press_on_the_button_that_slid_off_does_not_swallow_the_next_click(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    open_downloads_as_a_download_does(&browser, cx);
+    let button = browser
+        .bounds(cx, "downloads-button")
+        .expect("the Downloads button shows");
+    let page = browser.bounds(cx, "page").expect("the page is laid out");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_up(page.center(), MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(popover(&browser), None);
+    browser.click(cx, "downloads-button");
+    assert_eq!(popover(&browser), Some(Popover::Downloads));
 }
