@@ -720,7 +720,6 @@ jobs:
       contents: write
       pull-requests: read
     uses: ./.github/workflows/windows.yml
-    secrets: inherit
     with:
       version: ${{ inputs.version }}
 

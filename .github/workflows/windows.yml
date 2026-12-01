@@ -223,10 +223,6 @@ jobs:
         if: env.SLUG == 'x64'
         shell: pwsh
         run: scripts/windows/pe-imports.test.ps1
-      - name: Check the signing helpers
-        if: env.SLUG == 'x64'
-        shell: pwsh
-        run: scripts/windows/signing.test.ps1
       - name: Check the Windows update verifier packaging script
         if: env.SLUG == 'x64'
         shell: pwsh
@@ -267,36 +263,15 @@ jobs:
         if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
         shell: pwsh
         run: scripts/windows/dependency-check.ps1 -App "${{ runner.temp }}/ArdiaWebUI"
-      - name: Sign every program the WebUI build ships
-        id: sign
-        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && env.FULL == 'true' }}
-        shell: pwsh
-        env:
-          ARDIA_SIGN_ENDPOINT: ${{ secrets.ARDIA_SIGN_ENDPOINT }}
-          ARDIA_SIGN_ACCOUNT: ${{ secrets.ARDIA_SIGN_ACCOUNT }}
-          ARDIA_SIGN_PROFILE: ${{ secrets.ARDIA_SIGN_PROFILE }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-        run: scripts/windows/sign-build.ps1 -Path "${{ runner.temp }}/ArdiaWebUI"
       - name: Make the WebUI installer
         id: installer
-        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && steps.sign.outcome == 'success' && env.FULL == 'true' }}
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && env.FULL == 'true' }}
         shell: pwsh
-        env:
-          ARDIA_SIGN_ENDPOINT: ${{ secrets.ARDIA_SIGN_ENDPOINT }}
-          ARDIA_SIGN_ACCOUNT: ${{ secrets.ARDIA_SIGN_ACCOUNT }}
-          ARDIA_SIGN_PROFILE: ${{ secrets.ARDIA_SIGN_PROFILE }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         run: scripts/windows/make-installer.ps1 -Source "${{ runner.temp }}/ArdiaWebUI" -Out "${{ runner.temp }}/installer-webui" -Cpu $env:SLUG -Version $env:VERSION
       - name: Install and uninstall the WebUI build
         if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
         shell: pwsh
-        env:
-          ARDIA_SIGN_ENDPOINT: ${{ secrets.ARDIA_SIGN_ENDPOINT }}
-        run: scripts/windows/installer-check.ps1 -Setup "${{ runner.temp }}/installer-webui/Ardia-Setup-$env:SLUG.exe" -RequireSigned:([bool]$env:ARDIA_SIGN_ENDPOINT)
+        run: scripts/windows/installer-check.ps1 -Setup "${{ runner.temp }}/installer-webui/Ardia-Setup-$env:SLUG.exe"
       - name: Tour the WebUI build
         if: ${{ !cancelled() && steps.assemble.outcome == 'success' && env.FULL == 'true' && env.TOUR == 'true' }}
         timeout-minutes: 15
