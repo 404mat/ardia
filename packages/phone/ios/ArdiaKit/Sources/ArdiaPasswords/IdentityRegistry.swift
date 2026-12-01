@@ -26,25 +26,68 @@ public protocol IdentityRegistry: Sendable {
   func removeAll() async throws
 }
 
+public struct IdentityStoreTimedOut: Error {}
+
+public enum Bounded {
+  public static let identityStoreSeconds: Double = 5
+
+  public static func run<Value: Sendable>(within seconds: Double, _ work: @escaping @Sendable () async throws -> Value) async throws -> Value {
+    let settled = Settled()
+    return try await withCheckedThrowingContinuation { continuation in
+      Task {
+        do {
+          let value = try await work()
+          if settled.claim() { continuation.resume(returning: value) }
+        } catch {
+          if settled.claim() { continuation.resume(throwing: error) }
+        }
+      }
+      Task {
+        try? await Task.sleep(for: .seconds(seconds))
+        if settled.claim() { continuation.resume(throwing: IdentityStoreTimedOut()) }
+      }
+    }
+  }
+
+  private final class Settled: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+
+    func claim() -> Bool {
+      lock.withLock {
+        guard !done else { return false }
+        done = true
+        return true
+      }
+    }
+  }
+}
+
 #if os(iOS)
 public struct SystemIdentityRegistry: IdentityRegistry {
-  public init() {}
+  private let seconds: Double
+
+  public init(seconds: Double = Bounded.identityStoreSeconds) {
+    self.seconds = seconds
+  }
 
   public func isEnabled() async -> Bool {
-    await ASCredentialIdentityStore.shared.state().isEnabled
+    (try? await Bounded.run(within: seconds) { await ASCredentialIdentityStore.shared.state().isEnabled }) ?? false
   }
 
   public func replace(with identities: [LoginIdentity]) async throws {
-    try await ASCredentialIdentityStore.shared.replaceCredentialIdentities(identities.map(Self.system))
+    let system = identities.map(Self.system)
+    try await Bounded.run(within: seconds) { try await ASCredentialIdentityStore.shared.replaceCredentialIdentities(system) }
   }
 
   public func remove(_ identities: [LoginIdentity]) async throws {
     guard !identities.isEmpty else { return }
-    try await ASCredentialIdentityStore.shared.removeCredentialIdentities(identities.map(Self.system))
+    let system = identities.map(Self.system)
+    try await Bounded.run(within: seconds) { try await ASCredentialIdentityStore.shared.removeCredentialIdentities(system) }
   }
 
   public func removeAll() async throws {
-    try await ASCredentialIdentityStore.shared.removeAllCredentialIdentities()
+    try await Bounded.run(within: seconds) { try await ASCredentialIdentityStore.shared.removeAllCredentialIdentities() }
   }
 
   static func system(_ identity: LoginIdentity) -> any ASCredentialIdentity {

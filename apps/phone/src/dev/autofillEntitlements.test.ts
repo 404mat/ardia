@@ -16,9 +16,9 @@ test("only the app and its AutoFill extension can read the mirrored passwords' k
   for (const other of ["Share.entitlements", "Widgets.entitlements", "Open.entitlements"]) assert.deepEqual(groups(entitlements(other)), [], other);
 });
 
-test("the AutoFill extension is a password provider with no configuration screen, and only it claims the provider entitlement", () => {
-  assert.match(entitlements("AutoFill.entitlements"), new RegExp(`<key>${AUTOFILL.replaceAll(".", "\\.")}</key>\\s*<true/>`));
-  for (const other of ["Ardia.entitlements", "Share.entitlements", "Widgets.entitlements", "Open.entitlements"]) assert.equal(entitlements(other).includes(AUTOFILL), false, other);
+test("the AutoFill extension is a password provider with no configuration screen; the app holds the provider entitlement too, which iOS needs to list and turn on its extension", () => {
+  for (const holder of ["AutoFill.entitlements", "Ardia.entitlements", "Ardia-DefaultBrowser.entitlements"]) assert.match(entitlements(holder), new RegExp(`<key>${AUTOFILL.replaceAll(".", "\\.")}</key>\\s*<true/>`), holder);
+  for (const other of ["Share.entitlements", "Widgets.entitlements", "Open.entitlements"]) assert.equal(entitlements(other).includes(AUTOFILL), false, other);
   const info = read("../../ios/Config/AutoFill-Info.plist");
   assert.match(info, /<string>com\.apple\.authentication-services-credential-provider-ui<\/string>/);
   assert.match(info, /<key>ProvidesPasswords<\/key>\s*<true\/>/);

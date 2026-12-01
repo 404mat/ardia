@@ -18,7 +18,7 @@ final class PhoneLogins {
   }
 
   private let mirror: LoginMirror?
-  private let registry = SystemIdentityRegistry()
+  private let registry: any IdentityRegistry = PhoneTestBuild.flag("ArdiaLoginsAssumeProvider") ? ProviderAssumedRegistry() : SystemIdentityRegistry()
   private var running = false
   private var again = false
   private(set) var state: State
@@ -47,6 +47,10 @@ final class PhoneLogins {
         let enabled = await registry.isEnabled()
         let wanted = enabled ? service.loginsWanted : .off
         let report = await mirror.run(wanted) { record in await service.openLogin(record) }
+        if PhoneTestBuild.isOn {
+          let kind = switch wanted { case .off: "off"; case .unknown: "unknown"; case .on(let records): "on \(records.count)" }
+          NSLog("PAGELAB logins provider=%@ wanted=%@ live=%d opened=%d openFailed=%d storeFailed=%d", enabled ? "on" : "off", kind, report.live, report.opened, report.openFailed, report.storeFailed)
+        }
         publish(State(supported: true, providerEnabled: enabled, count: enabled ? report.live : 0))
       } while again
     }
@@ -112,4 +116,13 @@ public final class LoginsModule: Module {
       }
     }
   }
+}
+
+struct ProviderAssumedRegistry: IdentityRegistry {
+  private let system = SystemIdentityRegistry()
+
+  func isEnabled() async -> Bool { true }
+  func replace(with identities: [LoginIdentity]) async throws { try await system.replace(with: identities) }
+  func remove(_ identities: [LoginIdentity]) async throws { try await system.remove(identities) }
+  func removeAll() async throws { try await system.removeAll() }
 }

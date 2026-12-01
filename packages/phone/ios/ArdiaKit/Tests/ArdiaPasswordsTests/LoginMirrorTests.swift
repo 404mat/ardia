@@ -316,3 +316,18 @@ import Testing
     #expect(counts.take() == [:])
   }
 }
+
+@Suite struct BoundedTests {
+  @Test func anIdentityStoreCallThatNeverAnswersGivesUpAtItsDeadline() async {
+    let started = ContinuousClock.now
+    await #expect(throws: IdentityStoreTimedOut.self) {
+      try await Bounded.run(within: 0.05) { () async throws -> Bool in
+        try await Task.sleep(for: .seconds(60))
+        return true
+      }
+    }
+    #expect(ContinuousClock.now - started < .seconds(5))
+    let value = try? await Bounded.run(within: 5) { 7 }
+    #expect(value == 7)
+  }
+}
