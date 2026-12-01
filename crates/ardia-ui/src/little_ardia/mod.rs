@@ -863,33 +863,71 @@ impl LittleArdiaWindowView {
         };
         let active = state.active_tab(self.window_id.as_str()).cloned();
         let background = self.look.p.card;
-        let page = match &active {
+        let (page, devtools, dt_layout) = match &active {
             Some(tab) => {
                 let views = self.host.tab_native_views(tab.id.clone());
                 let attached = self.natives.attach(
                     &tab.id,
                     false,
-                    views.and_then(|v| v.page_view),
+                    views.as_ref().and_then(|v| v.page_view),
                     background,
                     window,
                     cx,
                 );
-                if attached.is_some() {
-                    self.natives.round(
-                        &tab.id,
-                        false,
-                        SlotCorners {
-                            top: card_top_radius,
-                            bottom: card_bottom_radius,
-                        }
-                        .native(),
-                        window,
-                        cx,
-                    );
+                let devtools = self.natives.attach(
+                    &tab.id,
+                    true,
+                    views.as_ref().and_then(|v| v.devtools_view),
+                    background,
+                    window,
+                    cx,
+                );
+                let shape = SlotCorners {
+                    top: card_top_radius,
+                    bottom: card_bottom_radius,
                 }
-                attached
+                .native();
+                let scale = crate::scale::current();
+                let dt_size = [card.w * scale, card.h * scale];
+                let dt_layout = devtools
+                    .as_ref()
+                    .and_then(|_| self.host.devtools_layout(tab.id.clone(), dt_size));
+                if let Some(dt_layout) = dt_layout
+                    && dt_layout.devtools.width > 0.0
+                    && dt_layout.devtools.height > 0.0
+                {
+                    if attached.is_some() {
+                        self.natives.round(
+                            &tab.id,
+                            false,
+                            crate::content::web_slot::docked_corners(
+                                shape,
+                                dt_layout.page,
+                                dt_size,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }
+                    if devtools.is_some() {
+                        self.natives.round(
+                            &tab.id,
+                            true,
+                            crate::content::web_slot::docked_corners(
+                                shape,
+                                dt_layout.devtools,
+                                dt_size,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }
+                } else if attached.is_some() {
+                    self.natives.round(&tab.id, false, shape, window, cx);
+                }
+                (attached, devtools, dt_layout)
             }
-            None => None,
+            None => (None, None, None),
         };
         let ui = ChromeUi {
             profile_alpha: 1.0,
@@ -936,7 +974,8 @@ impl LittleArdiaWindowView {
                 &chrome,
                 tab,
                 page,
-                None,
+                devtools,
+                dt_layout,
                 SlotCorners {
                     top: card_top_radius,
                     bottom: card_bottom_radius,

@@ -896,3 +896,34 @@ fn a_suggestion_request_nobody_waits_for_stops_its_engine_fetch() {
         "the kept request still gets its answer"
     );
 }
+
+#[test]
+fn devtools_changed_notifies_page_topic_and_reports_engine_layout() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let tab = h.active();
+    let engine_tab = h.app.engine_tab(&tab).expect("engine tab");
+    let window = h.window();
+    let engine_window = h.app.engine_window(&window).expect("engine window");
+    let (hits, _subscription) = h.counter(HostTopics::PAGE);
+    assert!(
+        h.app
+            .devtools_layout(tab.clone(), [1000.0, 600.0])
+            .is_none()
+    );
+
+    h.engine.emit(EngineEvent::DevToolsChanged {
+        window: engine_window,
+        tab: engine_tab,
+        open: true,
+    });
+    h.app.pump();
+    assert!(
+        hits.load(Ordering::SeqCst) >= 1,
+        "DevToolsChanged notifies PAGE topic"
+    );
+    let layout = h
+        .app
+        .devtools_layout(tab, [1000.0, 600.0])
+        .expect("devtools layout when open");
+    assert_eq!(layout.page.height, 600.0);
+}
