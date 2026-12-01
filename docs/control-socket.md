@@ -639,9 +639,15 @@ generation it was given and asks again when a connection is refused.
   one removed in Settings, closes the connection, so the client sees the stream end rather than a reply. Before
   starting each line, native checks the approval, so a line queued behind a slow reader never starts after it ends; a line already being written then is finished, as for every reply, and the token in it was
   given while the approval held.
-- **A token outlives the approval.** The engine checks only the token, not the doorbell, so a program that got it
-  (even one allowed once) can use it until the token connection restarts: control off and on, or Ardia quitting.
-  Removing a program's approval stops it asking again; it doesn't take back a token it already has.
+- **A token lives as long as its approval and control connection** (GPUI app, #5814). The engine hands out more than one
+  token (`ac_cli_devtools_endpoint {grant?, until?}`, `ac_cli_token_grants.cc`): its own server token only to Ardia's
+  own code and same-user test instances, and a per-connection granted token for every program the doorbell lets in
+  (carrying the 30-minute deadline when the approval has one, and proving the grant id in the reply so an older engine
+  that ignores `grant` is refused). Removing or evicting the approval, turning off program control, the deadline
+  passing, or the control connection closing revokes that token (`ac_cli_token_revoke {grant}`): the engine refuses it
+  from then on, checks liveness synchronously on every CDP command and event, and closes every DevTools connection
+  opened with it. A granted connection never falls back to `ArdiaControl.json`. The file still holds the server token
+  until #3928 moves it off disk, so a program that reads the file isn't held by this.
 - **Control off** answers `failed` "Control is off.", when the request arrives and again when the read comes back.
   Turning it off first cuts native off, synchronously and before the rest of the stop (`ArdiaAutomation.cutOff`): from
   then on native writes no line that hasn't started, hands out no token and admits no connection, until the socket
@@ -667,9 +673,24 @@ generation it was given and asks again when a connection is refused.
   logs and every other reply or event drop it (`secretContainment.test.mjs`).
 - **Rollout.** The command doesn't ask for it yet: it reads `ArdiaControl.json`. Next, the command asks here and falls
   back to the file as above; then the engine stops writing the token into the file.
+- **Private stays private on the token connection too** (#5813). A target in a private profile, a WebUI page, a
+  `chrome://`, `chrome-untrusted://`, `devtools://`, `chrome-search://` or `ardia://` address, or one the DevTools
+  availability policy blocks, is refused the way `devtools.attach` refuses it (`ac_cli_token_policy.cc`): no attach by
+  any path (a `/devtools/page/<id>` socket, flattened `Target.attachToTarget`, auto-attach), a session detached when its
+  page navigates there, left out of `Target.getTargets`, `getTargetInfo` and the `setDiscoverTargets` events (a target
+  that becomes refused is reported destroyed, and created again when it stops being refused), and any command naming a
+  refused `targetId` or any `browserContextId` is refused. Non-flattened `Target.attachToTarget`/`setAutoAttach`,
+  `Target.sendMessageToTarget`, `Target.exposeDevToolsProtocol`, `Target.{create,dispose,get}BrowserContexts`, and
+  cross-profile browser-target commands (`Fetch.enable`, `Security.enable`, `Browser.setDownloadBehavior`,
+  `Browser.cancelDownload`, `Browser.*Permission*`, `Storage.*Cookies`, `Network.getAllCookies`/`clearBrowserCookies`)
+  are refused on a token connection; `Tracing.start` is refused while a private profile exists and closes the connection
+  if one opens during tracing, and `Browser.download*`/`Tracing.*` events are suppressed while a private profile exists.
+  Peek's tabs in a regular window are ordinary engine tabs and stay reachable; the engine can't tell them apart.
 - **Telemetry.** `usage_counts.cli_socket_devtools_endpoint_<outcome>`: `given` (read and handed to the socket to
   write; a peer that leaves or loses its approval at that moment may not receive it), `control_off`, `unsupported`,
   `server_off`, `unreadable`, `stale`, `left`. Never the token, the port or which program asked.
+  `cli_socket_devtools_grants_revoked` counts tokens taken back, `cli_cdp_commands_refused` commands, targets and frames
+  kept from a token connection, and `cli_cdp_sessions_closed` token connections closed because their approval ended.
 
 ## Secrets
 

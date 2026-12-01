@@ -725,13 +725,30 @@ impl LittleArdiaWindowView {
                     });
                 }
             }
-            other => match other.strip_prefix("switchProfile:") {
-                Some(profile) => self.host.dispatch(Action::SwitchProfile {
-                    window: self.window_id.clone(),
-                    profile: ardia_state::ProfileId::new(profile),
-                }),
-                None => log::debug!("{other} does nothing in Little Ardia"),
-            },
+            other => {
+                if let Some(profile) = other.strip_prefix("switchProfile:") {
+                    self.host.dispatch(Action::SwitchProfile {
+                        window: self.window_id.clone(),
+                        profile: ardia_state::ProfileId::new(profile),
+                    });
+                } else if let Some(target) = ardia_state::commands::Command::parse_id(other)
+                    .and_then(|(cmd, arg)| {
+                        let profile = self
+                            .state
+                            .window(self.window_id.as_str())
+                            .map(|w| w.profile_id.clone());
+                        crate::settings::SettingsDestination::from_command(cmd, arg, profile)
+                    })
+                {
+                    if let Some(destination) = target {
+                        crate::settings::request(destination, cx);
+                    }
+                    self.host
+                        .open_utility_window(crate::host::UtilityWindowKind::Settings);
+                } else {
+                    log::debug!("{other} does nothing in Little Ardia");
+                }
+            }
         }
         self.sync(Topics::ALL, window, cx);
     }

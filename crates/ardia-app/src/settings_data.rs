@@ -12,6 +12,21 @@ pub struct SettingsData {
     downloads: HashMap<ProfileId, DownloadSettings>,
     asked: HashSet<ProfileId>,
     waiting: HashSet<ProfileId>,
+    generations: HashMap<ProfileId, u64>,
+}
+
+impl SettingsData {
+    pub(crate) fn forget_profile(&mut self, profile: &ProfileId) -> bool {
+        let had_downloads = self.downloads.remove(profile).is_some();
+        let had_asked = self.asked.remove(profile);
+        let generation = self.generations.entry(profile.clone()).or_default();
+        *generation = generation.wrapping_add(1);
+        had_downloads || had_asked
+    }
+
+    fn generation(&self, profile: &ProfileId) -> u64 {
+        self.generations.get(profile).copied().unwrap_or(0)
+    }
 }
 
 pub fn download_settings_of(reply: &Value) -> Option<DownloadSettings> {
@@ -49,6 +64,7 @@ impl AppCoordinator {
             let Some(me) = me.upgrade() else {
                 return;
             };
+            let generation = me.bridge.lock().settings_data.generation(&profile);
             let (Some(engine), Some(dir)) = (me.engine(), me.service_profile_dir(&profile)) else {
                 me.bridge
                     .lock()
@@ -69,18 +85,30 @@ impl AppCoordinator {
                     None
                 }
             };
-            {
+            let emit = {
                 let mut bridge = me.bridge.lock();
-                match found {
-                    Some(found) => {
-                        bridge.settings_data.downloads.insert(profile, found);
+                if bridge.settings_data.generation(&profile) != generation {
+                    false
+                } else if bridge.profile_paths.get(&profile).map(String::as_str)
+                    != Some(dir.as_str())
+                {
+                    bridge.settings_data.asked.remove(&profile);
+                    true
+                } else {
+                    match found {
+                        Some(found) => {
+                            bridge.settings_data.downloads.insert(profile, found);
+                        }
+                        None => {
+                            bridge.settings_data.asked.remove(&profile);
+                        }
                     }
-                    None => {
-                        bridge.settings_data.asked.remove(&profile);
-                    }
+                    true
                 }
+            };
+            if emit {
+                me.signal.emit(HostTopics::SYNC);
             }
-            me.signal.emit(HostTopics::SYNC);
         });
     }
 

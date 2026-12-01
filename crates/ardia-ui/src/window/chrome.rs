@@ -12,7 +12,7 @@ use gpui::{
 use crate::host::UiHost;
 use crate::look::{Look, Palette};
 use crate::msg::{Emit, MenuTarget, RenameTarget};
-use crate::primitives::favicon::{Favicon, render_favicon, resolve_favicon};
+use crate::primitives::favicon::{Favicon, FaviconInker, render_favicon, resolve_favicon};
 use crate::primitives::text_input::TextInput;
 use crate::sidebar::model::Sections;
 use crate::window::layout::ChromeLayout;
@@ -79,13 +79,23 @@ impl<'a> Chrome<'a> {
 
     pub fn favicon(&self, tab: &Tab) -> Favicon {
         let favicon = crate::primitives::favicon::tab_favicon_of(tab);
-        crate::primitives::favicon::resolve_tab_favicon(
+        let resolved = crate::primitives::favicon::resolve_tab_favicon(
             favicon,
             &tab.url,
             tab.live.engine_tab_id.is_some(),
             self.host.as_ref(),
             &tab.profile_id,
-        )
+        );
+        if !self.look.glass
+            && self.p.dark
+            && let Favicon::Template {
+                inker: FaviconInker::DarkClassic(image),
+                ..
+            } = resolved
+        {
+            return Favicon::Image(image);
+        }
+        resolved
     }
 
     pub fn resolve_favicon(&self, favicon: Favicon, profile: &ardia_state::ProfileId) -> Favicon {
