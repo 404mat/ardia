@@ -181,3 +181,4 @@ pub mod update_cadence;
 pub mod updater;
 pub mod window_frames;
 pub mod window_occlusion;
+pub mod window_roles;

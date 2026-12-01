@@ -144,7 +144,7 @@
       true,
     );
   }
-  const knownActions = ["play", "pause", "stop", "seekbackward", "seekforward", "seekto", "previoustrack", "nexttrack", "skipad", "enterpictureinpicture"];
+  const knownActions = ["play", "pause", "stop", "seekbackward", "seekforward", "seekto", "previoustrack", "nexttrack", "skipad", "enterpictureinpicture", "togglemicrophone", "togglecamera", "hangup"];
   document.addEventListener(
     "ardia:media-session",
     (e) => {
