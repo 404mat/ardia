@@ -176,7 +176,7 @@ pub fn set(id: &str, apply: bool) {
     }
     platform::save(id);
     if apply {
-        platform::apply(shown(), true);
+        platform::apply(shown(), Some(id));
     }
     platform::announce(id);
 }
@@ -184,12 +184,12 @@ pub fn set(id: &str, apply: bool) {
 pub fn restore() {
     platform::note_launch();
     platform::watch_icon_style();
-    platform::apply(shown(), false);
+    platform::apply(shown(), None);
 }
 
 pub fn restyle() {
     ardia_telemetry::counts::count("app_icon_restyles");
-    platform::apply(shown(), false);
+    platform::apply(shown(), None);
 }
 
 pub fn on_bundle() -> Option<&'static str> {
@@ -211,7 +211,7 @@ mod platform {
     use objc2_foundation::{NSArray, NSData, NSPoint, NSRect, NSSize, NSString};
 
     use super::{DEFAULTS_KEY, PREVIEW_PIXELS, VARIANTS};
-    use crate::bundle_icon::{BundleIconWriter, IconDisk, WRITTEN_KEY};
+    use crate::bundle_icon::{BundleIconWriter, Fork, IconDisk, Step, WRITTEN_KEY};
 
     fn defaults() -> Option<Retained<AnyObject>> {
         unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] }
@@ -287,6 +287,17 @@ mod platform {
         let bundle = main_bundle()?;
         let name = NSString::from_str("AppIcon");
         unsafe { msg_send![&*bundle, imageForResource: &*name] }
+    }
+
+    fn default_icon() -> Option<Retained<AnyObject>> {
+        let path = bundle_path()?;
+        if crate::bundle_icon::has_custom_icon(&path) {
+            return resource_icon();
+        }
+        let workspace: Retained<AnyObject> =
+            unsafe { msg_send![class!(NSWorkspace), sharedWorkspace] };
+        let file = NSString::from_str(&path.to_string_lossy());
+        unsafe { msg_send![&*workspace, iconForFile: &*file] }
     }
 
     fn set_app_icon(image: Option<&AnyObject>) {
@@ -369,8 +380,32 @@ mod platform {
             let _: () = unsafe { msg_send![&*defaults, setObject: &*list, forKey: &*key] };
         }
 
-        fn fingerprint(&self) -> Option<String> {
-            crate::bundle_icon::fingerprint(&self.path)
+        fn chosen(&self) -> Option<String> {
+            let defaults = defaults()?;
+            let key = NSString::from_str(&crate::bundle_icon::chosen_key(&self.path));
+            let value: Option<Retained<NSString>> =
+                unsafe { msg_send![&*defaults, stringForKey: &*key] };
+            value.map(|value| value.to_string())
+        }
+
+        fn choose(&self, id: Option<&str>) {
+            let Some(defaults) = defaults() else {
+                return;
+            };
+            let key = NSString::from_str(&crate::bundle_icon::chosen_key(&self.path));
+            match id {
+                Some(id) => {
+                    let value = NSString::from_str(id);
+                    let _: () = unsafe { msg_send![&*defaults, setObject: &*value, forKey: &*key] };
+                }
+                None => {
+                    let _: () = unsafe { msg_send![&*defaults, removeObjectForKey: &*key] };
+                }
+            }
+        }
+
+        fn fork(&self) -> Fork {
+            crate::bundle_icon::fork(&self.path)
         }
 
         fn writable(&self) -> bool {
@@ -475,8 +510,48 @@ mod platform {
             fn changed(&self) {
                 super::restyle();
             }
+
+            #[unsafe(method(ardiaAppearanceChanged:))]
+            fn appearance_changed(&self, _note: Option<&AnyObject>) {
+                show(super::shown());
+            }
+
+            #[unsafe(method(ardiaShowAgain))]
+            fn show_again(&self) {
+                show(super::shown());
+            }
         }
     );
+
+    pub const APPEARANCE_CHANGED: &str = "AppleInterfaceThemeChangedNotification";
+
+    fn observe_appearance(watcher: &IconStyleWatcher) {
+        let center: Option<Retained<AnyObject>> =
+            unsafe { msg_send![class!(NSDistributedNotificationCenter), defaultCenter] };
+        let Some(center) = center else {
+            return;
+        };
+        let name = NSString::from_str(APPEARANCE_CHANGED);
+        let _: () = unsafe {
+            msg_send![&*center, addObserver: watcher, selector: sel!(ardiaAppearanceChanged:), name: &*name, object: std::ptr::null::<AnyObject>()]
+        };
+    }
+
+    fn show_again_on_main() {
+        let watcher: Option<Retained<IconStyleWatcher>> =
+            unsafe { msg_send![IconStyleWatcher::alloc(), init] };
+        let Some(watcher) = watcher else {
+            return;
+        };
+        unsafe {
+            let _: () = msg_send![
+                &*watcher,
+                performSelectorOnMainThread: sel!(ardiaShowAgain),
+                withObject: None::<&AnyObject>,
+                waitUntilDone: false
+            ];
+        }
+    }
 
     pub fn observe_icon_style(defaults: &AnyObject) -> Option<Retained<IconStyleWatcher>> {
         let watcher: Option<Retained<IconStyleWatcher>> =
@@ -498,6 +573,7 @@ mod platform {
             return;
         };
         if let Some(watcher) = observe_icon_style(&defaults) {
+            observe_appearance(&watcher);
             std::mem::forget(watcher);
         }
     }
@@ -511,21 +587,29 @@ mod platform {
         }
     }
 
-    pub fn apply(id: &str, chosen: bool) {
+    fn show(id: &str) {
         if id == "default" {
             let restored = LAUNCHED_WITH_CUSTOM_ICON
                 .load(Ordering::Relaxed)
-                .then(resource_icon)
+                .then(default_icon)
                 .flatten();
             set_app_icon(restored.as_deref());
         } else {
             set_app_icon(image_of(id).as_deref());
         }
+    }
+
+    pub fn apply(id: &str, picked: Option<&str>) {
+        show(id);
         if let Some(writer) = writer() {
-            writer.sync(id, chosen);
+            writer.sync(id, picked, |synced| {
+                if synced.step == Step::Clear && synced.ok {
+                    show_again_on_main();
+                }
+            });
         }
         for helper in helper_writers() {
-            helper.sync(id, chosen);
+            helper.sync(id, picked, |_| {});
         }
     }
 
@@ -614,7 +698,7 @@ mod platform {
 
     pub fn save(_id: &str) {}
 
-    pub fn apply(_id: &str, _chosen: bool) {}
+    pub fn apply(_id: &str, _picked: Option<&str>) {}
 
     pub fn note_launch() {}
 

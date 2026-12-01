@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use sha2::{Digest, Sha256};
 
 pub const WRITTEN_KEY: &str = "ACAppIconWritten";
+pub const CHOSEN_KEY: &str = "ACAppIconChosen";
 pub const CUSTOM_ICON_FILE: &str = "Icon\r";
 pub const WRITTEN_LIMIT: usize = 32;
 
@@ -80,25 +81,42 @@ pub fn has_custom_icon(bundle: &Path) -> bool {
     custom_icon_path(bundle).exists()
 }
 
-pub fn fingerprint(bundle: &Path) -> Option<String> {
+pub fn chosen_key(bundle: &Path) -> String {
+    format!("{CHOSEN_KEY}:{}", bundle.display())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fork {
+    Absent,
+    Unreadable,
+    Icon(String),
+}
+
+pub fn fork(bundle: &Path) -> Fork {
     let file = custom_icon_path(bundle);
     if !file.exists() {
-        return None;
+        return Fork::Absent;
     }
     let mut fork = file.into_os_string();
     fork.push("/..namedfork/rsrc");
-    let bytes = std::fs::read(fork).ok().filter(|b| !b.is_empty())?;
-    Some(
-        Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    )
+    match std::fs::read(fork) {
+        Ok(bytes) if bytes.is_empty() => Fork::Absent,
+        Ok(bytes) => Fork::Icon(
+            Sha256::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        ),
+        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => Fork::Absent,
+        Err(_) => Fork::Unreadable,
+    }
 }
 
-pub fn disk_of(fingerprint: Option<&str>, written: &[(String, String)]) -> Disk {
-    let Some(current) = fingerprint else {
-        return Disk::None;
+pub fn disk_of(fork: &Fork, written: &[(String, String)]) -> Disk {
+    let current = match fork {
+        Fork::Absent => return Disk::None,
+        Fork::Unreadable => return Disk::Foreign,
+        Fork::Icon(current) => current,
     };
     match written.iter().rev().find(|(fp, _)| fp == current) {
         Some((_, id)) => Disk::Ours(id.clone()),
@@ -125,7 +143,9 @@ pub fn remembered(
 pub trait IconDisk: Send + Sync {
     fn written(&self) -> Vec<(String, String)>;
     fn remember(&self, written: Vec<(String, String)>);
-    fn fingerprint(&self) -> Option<String>;
+    fn chosen(&self) -> Option<String>;
+    fn choose(&self, id: Option<&str>);
+    fn fork(&self) -> Fork;
     fn writable(&self) -> bool;
     fn set_icon(&self, id: Option<&str>) -> bool;
 }
@@ -133,7 +153,6 @@ pub trait IconDisk: Send + Sync {
 #[derive(Default)]
 struct Queue {
     latest: u64,
-    pending_chosen: bool,
 }
 
 pub struct BundleIconWriter {
@@ -158,7 +177,7 @@ impl BundleIconWriter {
     }
 
     fn disk_now(&self) -> Disk {
-        disk_of(self.disk.fingerprint().as_deref(), &self.disk.written())
+        disk_of(&self.disk.fork(), &self.disk.written())
     }
 
     pub fn state_now(&self, shown: &str) -> &'static str {
@@ -166,31 +185,37 @@ impl BundleIconWriter {
         state(shown, &self.disk_now())
     }
 
-    fn ticket(&self, chosen: bool) -> u64 {
+    fn ticket(&self, picked: Option<&str>) -> u64 {
         let mut queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
         queue.latest += 1;
-        queue.pending_chosen |= chosen;
+        if picked.is_some() {
+            self.disk.choose(picked);
+        }
         queue.latest
     }
 
-    fn claim(&self, ticket: u64) -> Option<bool> {
-        let mut queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
-        if ticket != queue.latest {
-            return None;
+    fn claim(&self, ticket: u64) -> Option<Option<String>> {
+        let queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+        (ticket == queue.latest).then(|| self.disk.chosen())
+    }
+
+    fn landed(&self, ticket: u64, pick: &str) {
+        let queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+        if ticket == queue.latest && self.disk.chosen().as_deref() == Some(pick) {
+            self.disk.choose(None);
         }
-        Some(std::mem::take(&mut queue.pending_chosen))
     }
 
     pub fn sync_now(&self, ticket: u64, shown: &str) -> Option<Synced> {
         let _turn = self.work.lock().unwrap_or_else(|p| p.into_inner());
-        let chosen = self.claim(ticket)?;
+        let chosen = self.claim(ticket)?.as_deref() == Some(shown);
         let step = step(shown, &self.disk_now(), chosen);
         let can_write = step == Step::Keep || self.disk.writable();
         let ok = match step {
             Step::Keep => true,
             Step::Write => {
                 let ok = can_write && self.disk.set_icon(Some(shown));
-                if ok && let Some(written) = self.disk.fingerprint() {
+                if ok && let Fork::Icon(written) = self.disk.fork() {
                     self.disk
                         .remember(remembered(&self.disk.written(), &written, shown));
                 }
@@ -204,11 +229,19 @@ impl BundleIconWriter {
                 if step == Step::Clear { "remove" } else { "set" }
             );
         }
+        if ok && chosen {
+            self.landed(ticket, shown);
+        }
         Some(Synced { step, ok })
     }
 
-    pub fn sync(self: &Arc<Self>, shown: &str, chosen: bool) {
-        let ticket = self.ticket(chosen);
+    pub fn sync(
+        self: &Arc<Self>,
+        shown: &str,
+        picked: Option<&str>,
+        then: impl FnOnce(Synced) + Send + 'static,
+    ) {
+        let ticket = self.ticket(picked);
         let me = Arc::clone(self);
         let shown = shown.to_owned();
         let carried = crate::counted::carried();
@@ -216,7 +249,9 @@ impl BundleIconWriter {
             .name("ardia-bundle-icon".into())
             .spawn(move || {
                 let _counting = carried.enter();
-                me.sync_now(ticket, &shown);
+                if let Some(synced) = me.sync_now(ticket, &shown) {
+                    then(synced);
+                }
             });
         if let Err(problem) = spawned {
             log::warn!("the bundle icon sync didn't start: {problem}");
@@ -289,15 +324,21 @@ mod tests {
         let again = remembered(&written, "fp8", "noir");
         assert_eq!(again.last(), Some(&("fp8".to_owned(), "noir".to_owned())));
         assert_eq!(again.len(), WRITTEN_LIMIT);
-        assert_eq!(disk_of(Some("fp8"), &again), Disk::Ours("noir".into()));
-        assert_eq!(disk_of(Some("zz"), &again), Disk::Foreign);
-        assert_eq!(disk_of(None, &again), Disk::None);
+        assert_eq!(
+            disk_of(&Fork::Icon("fp8".into()), &again),
+            Disk::Ours("noir".into())
+        );
+        assert_eq!(disk_of(&Fork::Icon("zz".into()), &again), Disk::Foreign);
+        assert_eq!(disk_of(&Fork::Absent, &again), Disk::None);
+        assert_eq!(disk_of(&Fork::Unreadable, &again), Disk::Foreign);
     }
 
     struct FakeDisk {
         icon: Mutex<Option<String>>,
         written: Mutex<Vec<(String, String)>>,
+        chosen: Mutex<Option<String>>,
         writable: bool,
+        failing: std::sync::atomic::AtomicBool,
     }
 
     impl IconDisk for FakeDisk {
@@ -307,17 +348,25 @@ mod tests {
         fn remember(&self, written: Vec<(String, String)>) {
             *self.written.lock().unwrap() = written;
         }
-        fn fingerprint(&self) -> Option<String> {
-            self.icon
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map(|id| format!("fp-{id}"))
+        fn chosen(&self) -> Option<String> {
+            self.chosen.lock().unwrap().clone()
+        }
+        fn choose(&self, id: Option<&str>) {
+            *self.chosen.lock().unwrap() = id.map(str::to_owned);
+        }
+        fn fork(&self) -> Fork {
+            match self.icon.lock().unwrap().as_ref() {
+                Some(id) => Fork::Icon(format!("fp-{id}")),
+                None => Fork::Absent,
+            }
         }
         fn writable(&self) -> bool {
             self.writable
         }
         fn set_icon(&self, id: Option<&str>) -> bool {
+            if self.failing.load(std::sync::atomic::Ordering::Relaxed) {
+                return false;
+            }
             *self.icon.lock().unwrap() = id.map(str::to_owned);
             true
         }
@@ -327,7 +376,9 @@ mod tests {
         Arc::new(FakeDisk {
             icon: Mutex::new(icon.map(str::to_owned)),
             written: Mutex::new(Vec::new()),
+            chosen: Mutex::new(None),
             writable,
+            failing: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -335,7 +386,7 @@ mod tests {
     fn a_pick_writes_owns_and_clears_only_its_own_icon() {
         let disk = fake(None, true);
         let writer = BundleIconWriter::new(disk.clone());
-        let t = writer.ticket(true);
+        let t = writer.ticket(Some("plum"));
         assert_eq!(
             writer.sync_now(t, "plum"),
             Some(Synced {
@@ -344,7 +395,7 @@ mod tests {
             })
         );
         assert_eq!(writer.state_now("plum"), "picked");
-        let t = writer.ticket(false);
+        let t = writer.ticket(None);
         assert_eq!(
             writer.sync_now(t, "default").map(|s| s.step),
             Some(Step::Clear)
@@ -357,11 +408,11 @@ mod tests {
     fn a_users_finder_icon_is_replaced_only_by_a_pick() {
         let disk = fake(Some("mine"), true);
         let writer = BundleIconWriter::new(disk);
-        let t = writer.ticket(false);
+        let t = writer.ticket(None);
         assert_eq!(writer.sync_now(t, "plum").map(|s| s.step), Some(Step::Keep));
         assert_eq!(writer.state_now("plum"), "other");
-        let picked = writer.ticket(true);
-        let launch = writer.ticket(false);
+        let picked = writer.ticket(Some("plum"));
+        let launch = writer.ticket(None);
         assert_eq!(writer.sync_now(picked, "plum"), None, "a later sync wins");
         assert_eq!(
             writer.sync_now(launch, "plum").map(|s| s.step),
@@ -371,10 +422,70 @@ mod tests {
     }
 
     #[test]
+    fn a_pick_that_cant_land_yet_keeps_its_right_to_replace_the_users_icon() {
+        let disk = fake(Some("mine"), true);
+        let picked_under_tinted = BundleIconWriter::new(disk.clone());
+        let t = picked_under_tinted.ticket(Some("plum"));
+        assert_eq!(
+            picked_under_tinted.sync_now(t, "default").map(|s| s.step),
+            Some(Step::Keep)
+        );
+        let relaunched = BundleIconWriter::new(disk.clone());
+        disk.failing
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let t = relaunched.ticket(None);
+        assert_eq!(
+            relaunched.sync_now(t, "plum"),
+            Some(Synced {
+                step: Step::Write,
+                ok: false
+            })
+        );
+        disk.failing
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let superseded = relaunched.ticket(None);
+        let t = relaunched.ticket(None);
+        assert_eq!(relaunched.sync_now(superseded, "plum"), None);
+        assert_eq!(
+            relaunched.sync_now(t, "plum").map(|s| s.step),
+            Some(Step::Write)
+        );
+        assert_eq!(relaunched.state_now("plum"), "picked");
+        assert_eq!(*disk.chosen.lock().unwrap(), None);
+        *disk.icon.lock().unwrap() = Some("set after the pick landed".into());
+        let t = relaunched.ticket(None);
+        assert_eq!(
+            relaunched.sync_now(t, "plum").map(|s| s.step),
+            Some(Step::Keep)
+        );
+        assert_eq!(relaunched.state_now("plum"), "other");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_icon_file_without_a_fork_is_none_and_one_that_cant_be_read_is_someone_elses() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Ardia.app");
+        std::fs::create_dir_all(&app).unwrap();
+        let icon = custom_icon_path(&app);
+        std::fs::write(&icon, b"").unwrap();
+        assert_eq!(fork(&app), Fork::Absent);
+        let mut rsrc = icon.clone().into_os_string();
+        rsrc.push("/..namedfork/rsrc");
+        std::fs::write(&rsrc, b"an icon").unwrap();
+        assert!(matches!(fork(&app), Fork::Icon(_)));
+        std::fs::set_permissions(&icon, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = fork(&app);
+        std::fs::set_permissions(&icon, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(unreadable, Fork::Unreadable);
+    }
+
+    #[test]
     fn a_read_only_install_is_left_alone() {
         let disk = fake(None, false);
         let writer = BundleIconWriter::new(disk.clone());
-        let t = writer.ticket(true);
+        let t = writer.ticket(Some("plum"));
         assert_eq!(
             writer.sync_now(t, "plum"),
             Some(Synced {
