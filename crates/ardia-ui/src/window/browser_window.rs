@@ -3118,6 +3118,9 @@ impl BrowserWindowView {
     }
 
     fn menu_bar_keeps_frame(&self, window: &Window) -> bool {
+        if !window.is_fullscreen() {
+            return false;
+        }
         let full_screen = self.window_full_screen(window);
         self.inset(window) > 0.0
             && self
@@ -3701,6 +3704,7 @@ impl BrowserWindowView {
         let window_full = self.window_full_screen(window);
         let page_full = self.full_screen_page().is_some();
         let mut layout = self.compute_layout(window, now);
+        self.menu_bar_kept_frame = self.menu_bar_keeps_frame(window);
         crate::sidebar::drag::note_sidebar_shown(
             self.window_id.as_str(),
             layout.sidebar.or(layout.peek).map(|rect| (rect.x, rect.w)),

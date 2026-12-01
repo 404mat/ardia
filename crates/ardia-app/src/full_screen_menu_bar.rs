@@ -9,7 +9,7 @@ mod platform {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, msg_send};
-    use objc2_foundation::NSString;
+    use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSString};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     const MENU_CLASS: u32 = u32::from_be_bytes(*b"menu");
@@ -51,14 +51,19 @@ mod platform {
     }
 
     extern "C" fn menu_bar_moved(_: *mut c_void, _: *mut c_void, _: *mut c_void) -> i32 {
-        changed();
+        if std::panic::catch_unwind(changed).is_err() {
+            log::error!("full screen: a menu bar listener panicked");
+        }
         NOT_HANDLED
     }
 
     pub fn watch(on_change: impl Fn() + 'static) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        CHANGED.with(|changed| *changed.borrow_mut() = Some(Box::new(on_change)));
         static ONCE: Once = Once::new();
         ONCE.call_once(|| {
-            CHANGED.with(|changed| *changed.borrow_mut() = Some(Box::new(on_change)));
             let kinds = [MENU_BAR_SHOWN, MENU_BAR_HIDDEN].map(|event_kind| EventTypeSpec {
                 event_class: MENU_CLASS,
                 event_kind,
@@ -109,6 +114,9 @@ mod platform {
     }
 
     pub fn shown_over(window: &gpui::Window) -> bool {
+        if MainThreadMarker::new().is_none() {
+            return false;
+        }
         let Ok(handle) = HasWindowHandle::window_handle(window) else {
             return false;
         };
@@ -121,8 +129,22 @@ mod platform {
             return false;
         }
         let on_active_space: Bool = unsafe { msg_send![ns_window, isOnActiveSpace] };
+        if !on_active_space.as_bool() {
+            return false;
+        }
+        let screen: *mut AnyObject = unsafe { msg_send![ns_window, screen] };
+        if screen.is_null() {
+            return false;
+        }
+        let screen_frame: NSRect = unsafe { msg_send![screen, frame] };
+        let screen_top = screen_frame.origin.y + screen_frame.size.height;
         let visible: Bool = unsafe { msg_send![class!(NSMenu), menuBarVisible] };
-        on_active_space.as_bool() && visible.as_bool()
+        let pointer: NSPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
+        visible.as_bool()
+            && pointer.x >= screen_frame.origin.x
+            && pointer.x < screen_frame.origin.x + screen_frame.size.width
+            && pointer.y >= screen_frame.origin.y
+            && pointer.y <= screen_top
     }
 }
 
