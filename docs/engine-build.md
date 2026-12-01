@@ -1,7 +1,7 @@
 # Building the engine from source
 
 Ardia runs on ArdiaCore: Chrome's own framework (`//chrome:chrome_framework`) built from our Chromium tree, with our
-layers linked in (`docs/ardiacore-spike.md`). The tree is **Chromium 158.0.8127.88** (`CHROMIUM_VERSION` in
+layers linked in. The tree is **Chromium 158.0.8127.88** (`CHROMIUM_VERSION` in
 `env.sh`), plus **Helium** 0.22.4 (helium-chromium) and 0.22.4.1 (helium-macos) minus a short skip list, then our
 patch series. Nothing of CEF's is checked out or built. CEF left the tree
 on 2026-10-09: its 117 patches to Chrome are gone, except a few kept as `chromium-cef-carryover.patch`
@@ -189,9 +189,8 @@ Removed, all in git history:
 
 ## Using it
 
-The app's build (`apps/browser/macos`) stages `out/Release_GN_arm64/Chromium Framework.framework` itself
-(`packages/ardiacore/scripts/stage-framework.sh`, under the chromium lock) and embeds it (`embed.sh`). A checkout without a
-Chromium tree downloads the prebuilt engine matching its macOS engine key instead (`engine/engine-key.sh --platform
+The GPUI app's build (`scripts/build-gpui-macos.sh --local-engine`) bundles `out/Release_GN_arm64/Chromium
+Framework.framework` from the tree. Without that flag it downloads the prebuilt engine matching its macOS engine key instead (`engine/engine-key.sh --platform
 macos`: one hash of every file the framework is built from, which is `engine/` but for the lines of
 `engine/patches/series` only for other platforms (`linux`, `win`, `linux,win`; read with `series.py`'s parser), their
 patches and layers, and the translation units a `BUILD.gn` lists only under conditions the Mac never takes (`is_linux`,
@@ -338,7 +337,7 @@ the signature again, so a new writer fails the release.
 
 ## ArdiaCore's layer: `//ardia/core`
 
-ArdiaCore (`docs/ardiacore-spike.md`) is our own layer over Chrome. `engine/ardiacore/apply.sh` copies `engine/ardiacore/src` to
+ArdiaCore is our own layer over Chrome. `engine/ardiacore/apply.sh` copies `engine/ardiacore/src` to
 `//ardia/core` and adds its hooks: in files only Chrome's framework compiles (`chrome/BUILD.gn`'s macOS
 `chrome_dll`, `chrome/app/chrome_main.cc`), H1–H6 ([above](#our-hooks-in-chromes-code)), and a few `CHECK`s made
 tolerant of a Browser without a `BrowserView` (`read_anything_side_panel_controller.cc`, `sad_tab_controller.cc`…).
@@ -349,8 +348,8 @@ missing. `series.py check` doesn't replace it: it runs `apply.sh` itself, so a h
 copy too. Changing or removing a hook means restoring its file from the series (`series.py check --keep <dir>` writes
 the expected files) before `apply.sh` runs again.
 
-The engine reads no environment variable. The app turns its launch variables into switches (`ArdiaLaunchConfig`
-`engineSwitches`: `--ardia-background`, `--ardia-data-dir`, `--ardia-downloads-dir`, `--ardia-switches`, and
+The engine reads no environment variable. The app turns its launch variables into switches (`crates/ardia-engine`'s
+`launch.rs`: `--ardia-background`, `--ardia-data-dir`, `--ardia-downloads-dir`, `--ardia-switches`, and
 `--ardia-test`/`--ardia-trace` in a test instance), and `//ardia/core:launch_switches` (`ac_launch_switches.{h,cc}`,
 also used by `chrome/browser/ardia`) reads them: `BackgroundInstance()`, `InstanceValue()`, `SwitchOn()`,
 `Traced()` and `TestValue()`/`TestFlag()`. Test and trace values count only past one gate, `TestInstance()`: the browser
@@ -412,8 +411,8 @@ framework.
   An engine without them answers `{"error": "the engine has no …"}` (`ArdiaEngineBridge`), and the WebKit copy keeps
   its own storage, alarms, grants (from the Preferences file) and rules, as before.
 - **The app** includes `public/ac_engine.h` from the repo and looks each export up with `dlsym` on the engine
-  framework (`packages/ardiacore/ios/ArdiaEngineBridge.mm`). A missing export aborts: the app bundles an engine it wasn't built
-  for. Add each new call to `docs/ardiacore-parity.md`.
+  framework (`crates/ardia-engine/src/macos/bridge.mm`). A missing export aborts: the app bundles an engine it wasn't built
+  for.
 
 ## The patch series
 
@@ -598,12 +597,19 @@ pathbuilder, which doesn't read CRLSets.
 
 Engine CI builds engine changes incrementally on Blacksmith and publishes main's engines ([engine-ci.md](engine-ci.md)); the builders below seed and back it.
 
-Everything lives outside the repo in `~/chromium-build`, which carries `.metadata_never_index`.
+Everything lives outside the repo in a tree like `~/chromium-build`, which carries `.metadata_never_index`. **Main's
+Mac tree today is `mbp2:~/chromium-build-158-88`** (Chromium 158.0.8127.88); the `~/chromium-build` trees on the Macs
+are still 158.0.8127.36. Build in the current tree by naming it on each command (`AC_CHROMIUM_BUILD`, `CHROMIUM_SRC`,
+`AC_SERIES_BASE`, and `AC_LOCK_ROOT=~/chromium-build-158-88/lock`, the one lock root every agent uses for that tree; the
+exact command is in `docs/agent-brief.md` › The engine), and check `engine/patches/build/env.sh`'s `CHROMIUM_VERSION`
+against its `chrome/VERSION` first. Linux x64 and Windows x64 engines are built on CI ([engine-ci.md](engine-ci.md)),
+and Windows arm64 on `mini` until main publishes it from CI (#5616).
 Fresh Mac Chromium builds (clean rebuilds and Chromium version bumps) run on **`mbp1`** (MacBook M5 Pro, 18 cores,
 48 GB RAM, on AC power) and are synced over to **`mbp2`** and **`mini`** (holding the destination's chromium lock while
 syncing). Incremental builds run on whichever Mac (`mbp1`, `mbp2`, `mini`) has free CPU, RAM and disk, prioritizing
 plugged-in machines (`pmset -g batt`; if both MacBooks are on battery, build on **`mini`**).
-The step scripts are copied in `engine/patches/build/`, and each expects `~/chromium-build`. Each refuses to run
+The step scripts are copied in `engine/patches/build/`, and each defaults to `~/chromium-build` unless
+`AC_CHROMIUM_BUILD` names another tree. Each refuses to run
 without `--apply` and the chromium lock (`scripts/agent/locked chromium`); `--help` prints its usage. Run them in the
 order 1, 3, 4, 2, 5 on a fresh checkout (`gn gen` once the tree is patched). Run step 3 as one full
 `scripts/engine/run-step3.py --apply` run (same arguments as `03-helium.py`), then `scripts/engine/run-capture.py`
@@ -611,13 +617,14 @@ order 1, 3, 4, 2, 5 on a fresh checkout (`gn gen` once the tree is patched). Run
 step 3 read, the second records the base it captured. A series base can be published only from a tree and base made
 that way ([The series base archive](#the-series-base-archive)).
 Helium's checkouts are
-`~/chromium-build/helium` and `~/chromium-build/helium-macos` (`HELIUM_DIR`, `HELIUM_MACOS_DIR`), at the commits
+`<root>/helium` and `<root>/helium-macos` (`HELIUM_DIR`, `HELIUM_MACOS_DIR`), where `<root>` is the tree you build
+(`AC_CHROMIUM_BUILD`, else `~/chromium-build`), at the commits
 `helium-pins.ini` names.
 
 A second tree can live beside the live one (the move to Chromium 158 was built in `~/chromium-build-158` while main
 kept building 157 from `~/chromium-build`): set `AC_CHROMIUM_BUILD` to its root, `CHROMIUM_SRC` to its
-`chromium_git/chromium/src` and `AC_LOCK_ROOT` to a directory of its own, so its chromium lock is separate from the
-live tree's. Every step script, `series.py`, both `apply.sh` and `engine-build` follow those three. `03-helium.py`
+`chromium_git/chromium/src` and `AC_LOCK_ROOT` to a directory of its own (`<root>/lock`, the same for every agent, so
+they share that tree's lock), so its chromium lock is separate from the live tree's. Every step script, `series.py`, both `apply.sh` and `engine-build` follow those three. `03-helium.py`
 then needs `--work`, `--domsub-cache` and `--report` pointed inside that root (its defaults for a tree that isn't the
 live one are in a temp dir). Seed it with copy-on-write clones of `depot_tools` and `src/.git` from the live tree
 (`cp -c -R`; reading the live tree needs no lock) and fresh clones of Helium's repos, then run step 1: it fetches the
@@ -668,7 +675,7 @@ Rules for editing the tree after the first build:
      `gclient sync --reset --force -D` too. Set `.helium-stages-src` aside as well: step 3 refuses a tree whose
      stages it has recorded.
   2. Set `CHROMIUM_VERSION`, `HELIUM_TAG` and `HELIUM_MACOS_TAG` in `env.sh`, and the version, tags and commits in
-     `helium-pins.ini`, and check those commits out in `~/chromium-build/helium{,-macos}`. Helium's patches and
+     `helium-pins.ini`, and check those commits out in `<root>/helium{,-macos}` of the tree you build. Helium's patches and
      lists are made for exactly one Chromium version: step 3's `pins` stage fails unless `env.sh`, the pins, Helium's
      `chromium_version.txt` and the tree agree.
   3. Delete `out/`, re-run `01-sync.sh`, then steps 3, 4, 2 and 5.

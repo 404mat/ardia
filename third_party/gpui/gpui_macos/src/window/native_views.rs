@@ -3180,6 +3180,7 @@ mod tests {
                         }
                     }
                 }
+                assert!(count > 0, "rendered layer produced no red pixels");
                 let red_at = |x: usize, y: usize| pixels[(y * width + x) * 4];
                 let corner_red = red_at(min_x, min_y);
                 let center_red = red_at(width / 2, height / 2);
