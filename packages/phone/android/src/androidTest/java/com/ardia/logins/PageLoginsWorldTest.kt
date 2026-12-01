@@ -136,13 +136,23 @@ class PageLoginsWorldTest {
 
     private fun load(url: String) {
         onMain { web.loadUrl(url) }
-        await { main("document.readyState") == "\"complete\"" && main("location.href") == "\"$url\"" }
+        settled(url)
+    }
+
+    private fun settled(url: String) = await { currentUrl() == url && probe("document.readyState") == "\"complete\"" }
+
+    private fun currentUrl(): String? = onMain { web.url }
+
+    private fun probe(script: String): String? {
+        val result = LinkedBlockingQueue<String>()
+        onMain { web.evaluateJavascript(script) { result.put(it ?: "null") } }
+        return result.poll(2, TimeUnit.SECONDS)
     }
 
     private fun main(script: String): String {
-        val result = LinkedBlockingQueue<String>()
-        onMain { web.evaluateJavascript(script) { result.put(it ?: "null") } }
-        return result.poll(10, TimeUnit.SECONDS) ?: error("no answer to $script")
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline) probe(script)?.let { return it }
+        error("no answer to $script")
     }
 
     private fun await(probe: () -> Boolean) {
@@ -270,14 +280,15 @@ class PageLoginsWorldTest {
         offered()
         onMain { web.reload() }
         await { logins.offer.value == null }
-        await { main("document.readyState") == "\"complete\"" }
+        settled("https://shop.example/login")
         offered()
-        load("https://shop.example/leave")
-        await { logins.offer.value == null && main("location.href") == "\"https://other.example/login\"" }
+        onMain { web.loadUrl("https://shop.example/leave") }
+        await { logins.offer.value == null && currentUrl() == "https://other.example/login" }
+        settled("https://other.example/login")
         onMain { web.goBack() }
-        await { main("location.host") == "\"shop.example\"" && main("document.readyState") == "\"complete\"" }
-        if (main("location.pathname") == "\"/leave\"") onMain { web.goBack() }
-        await { main("location.pathname") == "\"/login\"" && main("document.readyState") == "\"complete\"" }
+        await { currentUrl()?.startsWith("https://shop.example/") == true }
+        if (currentUrl() == "https://shop.example/leave") onMain { web.goBack() }
+        settled("https://shop.example/login")
         offered()
         onMain { web.goForward() }
         await { logins.offer.value == null }
