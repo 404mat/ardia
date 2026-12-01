@@ -1,5 +1,5 @@
-use ardia_state::Action;
 use ardia_state::model::TabPin;
+use ardia_state::{Action, TabId};
 use gpui::AppContext as _;
 use gpui::TestAppContext;
 
@@ -464,6 +464,58 @@ fn a_webkit_page_asking_to_share_is_offered_no_tabs(cx: &mut TestAppContext) {
             .calls()
             .iter()
             .any(|call| matches!(call, HostCall::ShareTabWith { .. }))
+    );
+}
+
+#[gpui::test]
+fn the_share_picker_offers_no_webkit_tab_to_share(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let asking = browser.active();
+    let chromium = browser.new_tab(cx, "https://docs.example/notes");
+    let webkit = browser.new_tab(cx, "https://video.example/watch");
+    for tab in [&asking, &chromium, &webkit] {
+        browser.act(
+            cx,
+            Action::UpdatePage {
+                tab: tab.clone(),
+                update: ardia_state::PageUpdate {
+                    url: Some(
+                        browser
+                            .state()
+                            .tab(tab.as_str())
+                            .map(|t| t.url.clone())
+                            .filter(|url| url.starts_with("https:"))
+                            .unwrap_or_else(|| "https://meet.example/room".into()),
+                    ),
+                    ..Default::default()
+                },
+            },
+        );
+    }
+    browser.act(
+        cx,
+        Action::SetEngine {
+            tab: webkit.clone(),
+            engine: Some(ardia_state::model::PageEngine::Webkit),
+        },
+    );
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: asking.clone(),
+        },
+    );
+    browser.host.set_display_request(&asking, display_request());
+    browser.redraw(cx);
+    let card = |tab: &TabId| -> &'static str {
+        Box::leak(format!("share-card:tab:{tab}").into_boxed_str())
+    };
+    assert!(browser.bounds(cx, "share-picker").is_some());
+    assert!(browser.bounds(cx, card(&asking)).is_some());
+    assert!(browser.bounds(cx, card(&chromium)).is_some());
+    assert!(
+        browser.bounds(cx, card(&webkit)).is_none(),
+        "a tab whose page is in WebKit can't be captured, so it gets no card"
     );
 }
 

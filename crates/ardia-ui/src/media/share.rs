@@ -203,9 +203,11 @@ pub fn shareable_tabs(c: &Chrome, tab: &TabId) -> Vec<Arc<Tab>> {
     let Some(asking) = c.state.tab(tab.as_str()) else {
         return Vec::new();
     };
-    if ardia_state::engines::tab_engine(c.state, tab.as_str())
-        == ardia_state::model::PageEngine::Webkit
-    {
+    let on_webkit = |id: &TabId| {
+        ardia_state::engines::tab_engine(c.state, id.as_str())
+            == ardia_state::model::PageEngine::Webkit
+    };
+    if on_webkit(tab) {
         return Vec::new();
     }
     let engine = |t: &Tab| c.state.engine_profile(&t.profile_id);
@@ -217,6 +219,7 @@ pub fn shareable_tabs(c: &Chrome, tab: &TabId) -> Vec<Arc<Tab>> {
         .filter(|t| {
             t.page.has_page()
                 && engine(t) == profile
+                && !on_webkit(&t.id)
                 && (t.url.starts_with("http:")
                     || t.url.starts_with("https:")
                     || t.url.starts_with("file:"))
