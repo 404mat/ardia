@@ -63,7 +63,7 @@ object SpokenAnswer {
     private val marks = setOf(Character.NON_SPACING_MARK.toInt(), Character.ENCLOSING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt())
     private val closers = setOf('"', '\'', '”', '’', ')', ']')
     private val newlines = Regex("[\\n\\u000B\\u000C\\r\\u0085\\u2028\\u2029]")
-    private val listNumberPattern = Regex("(?U)^\\d{1,3}[.)]\\s+")
+    private val listNumberPattern = Regex("^\\p{Nd}{1,3}[.)][\\s\\p{Z}]+")
     private val linkPattern = Regex("\\[([^\\]\\[]+)\\]\\([^)\\s]*\\)")
     private val spacesPattern = Regex("[ \\t]{2,}")
 }
