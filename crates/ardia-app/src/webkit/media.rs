@@ -1535,6 +1535,7 @@ const shown = video("shown", { paused: false });
 const presented = pageWithVideos([shown]);
 shown.webkitPresentationMode = "picture-in-picture";
 presented.listeners.webkitpresentationmodechanged({ target: shown, isTrusted: false });
+out.presented_forged_enter = presented.pips();
 presented.listeners.webkitpresentationmodechanged({ target: shown, isTrusted: true });
 shown.webkitPresentationMode = "inline";
 presented.listeners.webkitpresentationmodechanged({ target: shown, isTrusted: false });
@@ -1583,6 +1584,7 @@ process.stdout.write(JSON.stringify(out));
                 "forged": [
                     {"active": true}
                 ],
+                "presented_forged_enter": [],
                 "presented": [
                     {"active": true}
                 ]
