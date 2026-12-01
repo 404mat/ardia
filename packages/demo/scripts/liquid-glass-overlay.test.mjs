@@ -49,8 +49,10 @@ test("a menu opened over liquid glass leaves no ghost of itself in the glass onc
   const menu = await page.locator(".ardia-menu").boundingBox();
   assert.ok(menu && menu.y < field.y + field.height && menu.y + menu.height > field.y && menu.x < field.x + field.width, "the menu opens over the glass");
   const fade = await page.locator("#fade").boundingBox();
+  const faded = page.evaluate(() => new Promise((done) => document.getElementById("fade").addEventListener("transitionend", () => done(), { once: true })));
   await page.mouse.move(fade.x + fade.width / 2, fade.y + fade.height / 2, { steps: 6 });
-  await page.waitForTimeout(400);
+  await faded;
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   await page.keyboard.press("Escape");
   await page.waitForTimeout(400);
   assert.equal(await page.locator(".ardia-menu").count(), 0, "the menu closed");
