@@ -899,8 +899,9 @@ impl Tx<'_> {
             return;
         }
         let mut order: Vec<WindowId> = Vec::new();
+        let mut seen_windows: HashSet<&WindowId> = HashSet::new();
         for id in self.s.focus_order.iter().chain(self.s.window_order.iter()) {
-            if !order.contains(id) && is_regular(self.s.windows.get(id)) {
+            if is_regular(self.s.windows.get(id)) && seen_windows.insert(id) {
                 order.push(id.clone());
             }
         }

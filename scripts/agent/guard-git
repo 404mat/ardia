@@ -285,15 +285,14 @@ def outcomes(shell, name, words, isolated):
     return [(shell, OK), (shell, FAILED)]
 
 
-AGENT_SCRIPTS = ("scripts/gpui-checks.sh", "scripts/agent/run", "scripts/agent/build-app", "scripts/agent/locked")
+AGENT_SCRIPTS = ("scripts/gpui-checks.sh", "scripts/agent/run", "scripts/agent/locked")
 AGENT_SCRIPT_MENTIONS = {
     "scripts/gpui-checks.sh": re.compile(r"gpui-checks\.sh"),
     "scripts/agent/run": re.compile(r"(?:agent|\.)/run\b"),
-    "scripts/agent/build-app": re.compile(r"(?:agent|\.)/build-app\b"),
     "scripts/agent/locked": re.compile(r"(?:agent|\.)/locked\b"),
 }
 ABSOLUTE_PATH = re.compile(r"(?:^|[\s'\"=:(])(/[^\s'\";&|()<>]+)")
-SCRIPT_PATH = re.compile(r"[^\s'\";&|()<>`=]*(?:gpui-checks\.sh|(?:agent|\.)/(?:run|build-app|locked)\b)")
+SCRIPT_PATH = re.compile(r"[^\s'\";&|()<>`=]*(?:gpui-checks\.sh|(?:agent|\.)/(?:run|locked)\b)")
 VISITED_DIRECTORIES = set()
 
 
@@ -766,18 +765,31 @@ def run_by_rest(top, run_id):
 SHARED_CI_FRESH_FOR = 300
 
 
+def shared_run_order(run):
+    return (str(run.get("updated_at") or ""), float(run.get("fetched_at") or 0))
+
+
 def shared_ci_runs(top):
     url = output_of(top, "remote", "get-url", "origin") or ""
     found = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", url)
     repo = found.group(1) if found else "ardia-browser/ardia"
     root = os.environ.get("AC_CI_CACHE") or os.path.expanduser("~/.cache/ardia-ci")
-    path = os.path.join(root, re.sub(r"[^A-Za-z0-9._-]", "-", repo.replace("/", "--")), "status.json")
+    name = re.sub(r"[^A-Za-z0-9._-]", "-", repo.replace("/", "--"))
     try:
-        with open(path) as cache:
-            status = json.load(cache)
-        runs = status.get("runs", {}) if status.get("repo") == repo else {}
-    except (OSError, ValueError, AttributeError):
+        folders = [entry for entry in os.listdir(root) if entry == name or entry.startswith(name + "@")]
+    except OSError:
         return {}
+    runs = {}
+    for folder in folders:
+        try:
+            with open(os.path.join(root, folder, "status.json")) as cache:
+                status = json.load(cache)
+            found = status.get("runs", {}) if status.get("repo") == repo else {}
+            for key, run in found.items():
+                if isinstance(run, dict) and shared_run_order(run) > shared_run_order(runs.get(key, {})):
+                    runs[key] = run
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
     now = time.time()
     return {
         key: {field: run.get(field) or "" for field in ("path", "event", "conclusion", "head_branch", "display_title")}
@@ -1127,7 +1139,7 @@ def shown_paths(paths):
 
 GENERATED_COPIES = (
     {
-        "what": "the meadow copies packages/shaders/ios/Meadow and packages/shaders/windows/meadow/page.ts",
+        "what": "the meadow copies packages/shaders/assets/meadow and packages/shaders/windows/meadow/page.ts",
         "generator": "packages/shaders/scripts/meadow.mjs",
         "check": ("node", "packages/shaders/scripts/meadow.mjs", "--check"),
         "regenerate": "node packages/shaders/scripts/meadow.mjs",
@@ -1140,7 +1152,7 @@ GENERATED_COPIES = (
             "apps/browser/assets/app-icon.png",
             "packages/shaders/scripts/meadow.mjs",
             "packages/shaders/src/meadowPage",
-            "packages/shaders/ios/Meadow",
+            "packages/shaders/assets/meadow",
             "packages/shaders/windows/meadow/page.ts",
         ),
         "reads": ("apps/site/src/scripts", "apps/site/src/data", "apps/site/src/assets/hero", "apps/browser/assets/app-icon.png", "packages/shaders"),
@@ -1343,7 +1355,7 @@ def rust_message(top, touched, against, reason):
     measured = f"origin/{stack['name']} (this branch's stacked base)" if stack else "origin/main"
     return (
         f"Blocked: this push carries Rust changes against its merge base with {measured} ({shown_paths(touched)}) and {reason}. "
-        f"Run `{CHECK_COMMAND}` in {top} (it lints every crate and runs the tests of the crates you touched), "
+        f"Run `{CHECK_COMMAND}` in {top} (it checks workspace formatting and runs Clippy and tests on the crates you touched), "
         "then push again. It takes a free cargo slot on this Mac, or runs on CI (the Agent check workflow) when every "
         "slot is busy, and either passing run counts. If a test fails only because of this Mac (load, FSEvents), run "
         f"`GPUI_CHECKS_CI=1 {CHECK_COMMAND}`; its passing run counts. Or run "
@@ -1565,7 +1577,8 @@ def ci_polling_hint(text):
     return (
         "This polls GitHub in a loop. Every agent on this Mac shares one GitHub token (5,000 REST calls an hour), "
         "and loops like this ran it dry three times on 2026-11-30, stopping every agent's checks and merges. "
-        "Read the shared cache instead, which costs no calls: `scripts/agent/ci-status <pr>`, "
+        "Read shared state instead, which costs no calls: for a PR, `scripts/agent/land --watch <pr>` (the PR board, "
+        "exits when it lands or needs you), or `scripts/agent/ci-status <pr>`, "
         "`scripts/agent/ci-status --wait <pr> --until green --deadline 540`, or `scripts/agent/ci-status --run <id> --wait`."
     )
 

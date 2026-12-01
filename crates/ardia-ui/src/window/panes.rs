@@ -91,6 +91,22 @@ impl ChromeProps {
             toast_focus: self.toast_focus.as_ref(),
         }
     }
+
+    pub fn with_window<R>(
+        &self,
+        window: &mut Window,
+        f: impl FnOnce(&Chrome<'_>, &mut Window) -> R,
+    ) -> R {
+        let mut ui = self.ui.clone();
+        ui.scale_bits = window.scale_factor().to_bits();
+        ui.snapshot_epoch = window.scene_snapshot_epoch();
+        ui.a11y_active = window.is_a11y_active();
+        let chrome = Chrome {
+            ui: &ui,
+            ..self.chrome()
+        };
+        f(&chrome, window)
+    }
 }
 
 pub trait PaneSpec: PartialEq + Clone + 'static {}
@@ -135,7 +151,9 @@ impl<S: PaneSpec> Render for Pane<S> {
         let body = drawing_in(pane, || {
             self.props.as_ref().map(|(props, spec)| {
                 crate::window::parts::building_in(pane, props, stamp, || {
-                    (self.draw)(&props.chrome(), spec, window, cx)
+                    props.with_window(window, |chrome, window| {
+                        (self.draw)(chrome, spec, window, cx)
+                    })
                 })
             })
         });

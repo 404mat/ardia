@@ -153,8 +153,10 @@ impl AutoPip {
         } else if on == self.full_screen {
             return;
         } else {
-            self.settling_from_full_screen =
-                !on && (self.full_screen || self.settling_from_full_screen);
+            self.settling_from_full_screen = !on
+                && (self.full_screen || self.settling_from_full_screen)
+                && !self.auto_opened
+                && !self.reported_active;
         }
         self.full_screen = on;
         self.seen_in_full_screen = false;
@@ -409,15 +411,17 @@ mod sight {
         !unsafe { ardia_pip_user_in_another_app() }
     }
 
+    type SightChanged = std::rc::Rc<dyn Fn(bool)>;
+
     thread_local! {
         static SIGHTS: RefCell<super::WindowSights> = RefCell::new(super::WindowSights::default());
-        static CHANGED: RefCell<Option<std::rc::Rc<dyn Fn()>>> = const { RefCell::new(None) };
+        static CHANGED: RefCell<Option<SightChanged>> = const { RefCell::new(None) };
     }
 
     pub fn full_screen_changed() {
         let changed = CHANGED.with(|changed| changed.borrow().clone());
         if let Some(changed) = changed {
-            changed();
+            changed(false);
         }
     }
 
@@ -477,9 +481,9 @@ mod sight {
         Some(SIGHTS.with(|sights| sights.borrow().seen(window as usize)))
     }
 
-    pub fn watch(changed: impl Fn() + 'static) {
+    pub fn watch(changed: impl Fn(bool) + 'static) {
         static ONCE: Once = Once::new();
-        let changed: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(changed);
+        let changed: SightChanged = std::rc::Rc::new(changed);
         CHANGED.with(|slot| {
             slot.borrow_mut().get_or_insert_with(|| changed.clone());
         });
@@ -497,7 +501,10 @@ mod sight {
                     ("NSApplicationDidHideNotification", Scope::App),
                     ("NSApplicationDidUnhideNotification", Scope::App),
                     ("NSApplicationDidResignActiveNotification", Scope::App),
-                    ("NSApplicationDidBecomeActiveNotification", Scope::App),
+                    (
+                        "NSApplicationDidBecomeActiveNotification",
+                        Scope::BecameActive,
+                    ),
                 ] {
                     let changed = changed.clone();
                     let block = RcBlock::new(move |note: *mut AnyObject| {
@@ -511,9 +518,9 @@ mod sight {
                             Scope::Closing => {
                                 SIGHTS.with(|sights| sights.borrow_mut().forget(object as usize))
                             }
-                            Scope::App => note_every_window(),
+                            Scope::App | Scope::BecameActive => note_every_window(),
                         }
-                        changed()
+                        changed(matches!(scope, Scope::BecameActive))
                     });
                     let observer: Option<Retained<AnyObject>> = msg_send![
                         &*center,
@@ -533,6 +540,7 @@ mod sight {
         Window,
         Closing,
         App,
+        BecameActive,
     }
 }
 
@@ -562,7 +570,7 @@ mod sight {
         None
     }
 
-    pub fn watch(_: impl Fn() + 'static) {}
+    pub fn watch(_: impl Fn(bool) + 'static) {}
 }
 
 pub fn page_full_screen_changed() {
@@ -736,13 +744,38 @@ impl AppCoordinator {
         }
     }
 
-    fn webkit_watch_sight(&self) {
+    pub(crate) fn webkit_watch_sight(&self) {
         let me = self.weak();
-        sight::watch(move || {
+        sight::watch(move |became_active| {
             if let Some(c) = me.upgrade() {
+                if became_active {
+                    services::later(&c, std::time::Duration::ZERO, |c| {
+                        c.webkit_focus_held_full_screen();
+                        c.webkit_reconsider_sight();
+                    });
+                }
                 c.webkit_reconsider_sight();
             }
         });
+    }
+
+    fn webkit_focus_held_full_screen(&self) {
+        let state = self.store().snapshot();
+        let Some(window_id) = crate::menu_bridge::focused_window(&state) else {
+            return;
+        };
+        let Some(window) = state.window(window_id.as_str()) else {
+            return;
+        };
+        let owner = self
+            .engine_window(&window.id)
+            .and_then(|engine_window| self.hosted_native_window(engine_window))
+            .map(|native| native.handle());
+        for tab in crate::reconcile::shown_tabs(&state, window) {
+            if crate::webkit::page::focus_fullscreen_window(&tab, owner) {
+                break;
+            }
+        }
     }
 
     pub(crate) fn webkit_reconsider_sight(&self) {
@@ -1091,6 +1124,20 @@ mod tests {
         assert!(rule.seen_in_full_screen);
         assert_eq!(look(&mut rule, false, true, true), Open);
         assert_eq!(look(&mut rule, true, true, true), SightAction::Close);
+    }
+
+    #[test]
+    fn full_screen_ending_after_automatic_picture_in_picture_opened_over_it_keeps_picture_in_picture_open()
+     {
+        let mut rule = AutoPip::default();
+        rule.page_full_screen(true, &tab(1));
+        assert_eq!(look(&mut rule, false, true, true), HeldForFullScreen);
+        assert_eq!(look(&mut rule, true, true, true), Nothing);
+        assert_eq!(away(&mut rule, false, false), Open);
+        rule.page_full_screen(false, &tab(1));
+        assert_eq!(away(&mut rule, false, false), Nothing);
+        assert!(!report(&mut rule, true).close_again);
+        assert_eq!(away(&mut rule, true, true), SightAction::Close);
     }
 
     #[test]

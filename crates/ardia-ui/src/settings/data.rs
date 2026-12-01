@@ -618,12 +618,21 @@ pub fn percent(level: f64) -> String {
 }
 
 pub fn cleared_status(reply: &Value) -> String {
-    match reply.get("cookies").and_then(Value::as_u64) {
-        Some(count) => format!(
+    let storage = reply
+        .get("storage")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    match (reply.get("cookies").and_then(Value::as_u64), storage) {
+        (Some(count), true) => format!(
             "Cleared {count} cookie{} and site data.",
             if count == 1 { "" } else { "s" }
         ),
-        None => "Site data cleared.".to_owned(),
+        (None, true) => "Site data cleared.".to_owned(),
+        (Some(count), false) if count > 0 => format!(
+            "Cleared {count} cookie{}, but some site data couldn't be cleared.",
+            if count == 1 { "" } else { "s" }
+        ),
+        (_, false) => "Some site data couldn't be cleared.".to_owned(),
     }
 }
 
@@ -1102,6 +1111,14 @@ mod tests {
         assert_eq!(
             cleared_status(&json!({"cookies": false})),
             "Site data cleared."
+        );
+        assert_eq!(
+            cleared_status(&json!({"cookies": 2, "storage": false})),
+            "Cleared 2 cookies, but some site data couldn't be cleared."
+        );
+        assert_eq!(
+            cleared_status(&json!({"cookies": 0, "storage": false})),
+            "Some site data couldn't be cleared."
         );
     }
 

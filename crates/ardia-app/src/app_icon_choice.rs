@@ -16,9 +16,9 @@ macro_rules! art {
     ($name:literal) => {
         Some(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../apps/browser/macos/Ardia-macOS/Assets.xcassets/AppIcon-",
+            "/resources/app-icons/",
             $name,
-            ".imageset/icon.png"
+            ".png"
         )) as &'static [u8])
     };
 }
