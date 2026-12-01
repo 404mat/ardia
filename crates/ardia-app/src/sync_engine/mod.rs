@@ -113,8 +113,8 @@ pub struct SyncEngine {
     scratch: bool,
     host: SyncHost,
     ubiquity: Arc<dyn Ubiquity>,
-    schedule: Mutex<Schedule>,
-    wake: Condvar,
+    schedule: Arc<Mutex<Schedule>>,
+    wake: Arc<Condvar>,
     stopping: AtomicBool,
     folder_op: AtomicBool,
     quitting: Arc<AtomicBool>,
@@ -142,6 +142,7 @@ struct TestHooks {
     edit_clock_held: Option<TestHook>,
     retired: Option<TestHook>,
     setting_edit_held: Option<TestHook>,
+    setting_staged: Option<TestHook>,
     publication_built: Option<TestHook>,
     cycle_began: Option<DocHook>,
     snapshot_taken: Option<TestHook>,
@@ -359,8 +360,8 @@ impl SyncEngine {
             scratch,
             host,
             ubiquity,
-            schedule: Mutex::new(Schedule::default()),
-            wake: Condvar::new(),
+            schedule: Arc::new(Mutex::new(Schedule::default())),
+            wake: Arc::new(Condvar::new()),
             stopping: AtomicBool::new(false),
             folder_op: AtomicBool::new(false),
             quitting,
@@ -452,9 +453,11 @@ impl SyncEngine {
 
     pub fn start_loop(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
+        let schedule = Arc::clone(&self.schedule);
+        let wake = Arc::clone(&self.wake);
         let spawned = std::thread::Builder::new()
             .name("ardia-sync".into())
-            .spawn(move || run_loop(me));
+            .spawn(move || run_loop(me, schedule, wake));
         if let Err(problem) = spawned {
             log::warn!("[sync] the sync thread couldn't start: {problem}");
         }
@@ -819,11 +822,12 @@ impl SyncEngine {
     fn queue_setting_edit(
         self: &Arc<Self>,
         preview: impl Fn(&mut summary::Published) + Send + 'static,
-        edit: impl FnOnce(&SyncEngine) -> bool + Send + 'static,
+        edit: impl FnOnce(&SyncEngine, Option<ui_bridge::ChoiceAck>) -> bool + Send + 'static,
+        ack: Option<ui_bridge::ChoiceAck>,
     ) {
         let consent = ardia_telemetry::counts::consent_in_scope();
         let edit = move |engine: &SyncEngine| {
-            let landed = edit(engine);
+            let landed = edit(engine, ack);
             if !landed {
                 ardia_telemetry::counts::add_for(consent.as_ref(), SETTING_EDITS_REFUSED, 1);
             }
@@ -884,17 +888,36 @@ impl SyncEngine {
     }
 
     pub fn queue_type_synced(self: &Arc<Self>, data_type: &str, on: bool) {
+        self.queue_type_synced_then(data_type, on, None);
+    }
+
+    pub fn queue_type_synced_then(
+        self: &Arc<Self>,
+        data_type: &str,
+        on: bool,
+        ack: Option<ui_bridge::ChoiceAck>,
+    ) {
         let shown = data_type.to_owned();
         let data_type = data_type.to_owned();
         self.queue_setting_edit(
             move |published| {
                 published.types.insert(shown.clone(), on);
             },
-            move |engine| engine.set_type_synced(&data_type, on),
+            move |engine, ack| engine.set_type_synced_then(&data_type, on, ack),
+            ack,
         );
     }
 
     pub fn queue_profile_synced(self: &Arc<Self>, profile: &ProfileId, on: bool) {
+        self.queue_profile_synced_then(profile, on, None);
+    }
+
+    pub fn queue_profile_synced_then(
+        self: &Arc<Self>,
+        profile: &ProfileId,
+        on: bool,
+        ack: Option<ui_bridge::ChoiceAck>,
+    ) {
         let shown = profile.clone();
         let profile = profile.clone();
         self.queue_setting_edit(
@@ -903,15 +926,26 @@ impl SyncEngine {
                     found.1 = on;
                 }
             },
-            move |engine| engine.set_profile_synced(&profile, on),
+            move |engine, ack| engine.set_profile_synced_then(&profile, on, ack),
+            ack,
         );
     }
 
     pub fn queue_open_tabs_synced(self: &Arc<Self>, profile: &ProfileId, on: bool) {
+        self.queue_open_tabs_synced_then(profile, on, None);
+    }
+
+    pub fn queue_open_tabs_synced_then(
+        self: &Arc<Self>,
+        profile: &ProfileId,
+        on: bool,
+        ack: Option<ui_bridge::ChoiceAck>,
+    ) {
         let profile = profile.clone();
         self.queue_setting_edit(
             |_| {},
-            move |engine| engine.set_open_tabs_synced(&profile, on),
+            move |engine, ack| engine.set_open_tabs_synced_then(&profile, on, ack),
+            ack,
         );
     }
 
@@ -1921,11 +1955,11 @@ impl SyncEngine {
                     self.fs.as_ref(),
                     fresh.clone(),
                     target,
-                )
-                .map_err(|problem| CommitError::Io(problem.to_string())),
+                ),
                 _ => writer.with_store(|store, at| store.stop(at, fresh.clone(), target)),
             };
-            if let Some(handle) = stalled.filter(|_| made.is_ok()) {
+            let landed = matches!(made, Ok(_) | Err(CommitError::Unsynced(_)));
+            if let Some(handle) = stalled.filter(|_| landed) {
                 *writer = Writer::new(Ok(handle), writer.outside().clone(), None);
                 writer.consent_from(consent);
             }
@@ -2002,7 +2036,7 @@ impl SyncEngine {
         }
     }
 
-    fn save_setting_alone(&self, before: &SyncDoc, after: &SyncDoc) -> Result<(), CommitError> {
+    fn save_setting_alone(&self, op: &commits::DocOp) -> Result<(), CommitError> {
         for attempt in 0..2 {
             let mut inner = self.inner.lock();
             inner
@@ -2015,7 +2049,7 @@ impl SyncEngine {
                 ..
             } = &mut *inner;
             let step = Step {
-                doc_alone: Some(commits::replay_edits(before, after, &writer.based_on().doc)),
+                doc_edit: Some(commits::DocEdit(op.clone())),
                 ..Step::default()
             };
             match writer.commit(doc, scopes, Live::None, step) {
@@ -2031,26 +2065,24 @@ impl SyncEngine {
         Err(CommitError::Stale)
     }
 
-    fn edit_setting(&self, edit: impl FnOnce(&mut SyncDoc) -> bool) -> bool {
-        let (before, after) = {
-            let inner = self.inner.lock();
-            let mut doc = inner.doc.lock();
-            let before = doc.clone();
-            if !edit(&mut doc) {
-                return true;
-            }
-            (before, doc.clone())
-        };
-        if let Err(problem) = self.save_setting_alone(&before, &after) {
-            log::warn!("[sync] the sync setting couldn't be saved, so it was undone: {problem}");
-            let inner = self.inner.lock();
-            let mut doc = inner.doc.lock();
-            let undone = commits::replay_edits(&after, &before, &doc);
-            merge_back(&mut doc, undone);
-            drop(doc);
-            drop(inner);
+    fn edit_setting(&self, op: commits::DocOp, ack: Option<ui_bridge::ChoiceAck>) -> bool {
+        #[cfg(test)]
+        if let Some(staged) = self.hooks.lock().setting_staged.take() {
+            staged();
+        }
+        if let Err(problem) = self.save_setting_alone(&op) {
+            log::warn!(
+                "[sync] the sync setting couldn't be saved, so it wasn't applied: {problem}"
+            );
             self.publish(None);
+            if let Some(ack) = ack {
+                ack.answer(false);
+            }
             return false;
+        }
+        self.publish(None);
+        if let Some(ack) = ack {
+            ack.answer(true);
         }
         self.doc_changed();
         true
@@ -2069,10 +2101,23 @@ impl SyncEngine {
     }
 
     pub fn set_type_synced(&self, data_type: &str, on: bool) -> bool {
-        let landed = self.edit_setting(|doc| {
-            doc.types.insert(data_type.to_owned(), on);
-            true
-        });
+        self.set_type_synced_then(data_type, on, None)
+    }
+
+    fn set_type_synced_then(
+        &self,
+        data_type: &str,
+        on: bool,
+        ack: Option<ui_bridge::ChoiceAck>,
+    ) -> bool {
+        let named = data_type.to_owned();
+        let landed = self.edit_setting(
+            Arc::new(move |doc: &mut SyncDoc| {
+                doc.types.insert(named.clone(), on);
+                true
+            }),
+            ack,
+        );
         if landed && data_type == "settings" && !on {
             self.settle_settings_without_sync();
         }
@@ -2080,14 +2125,45 @@ impl SyncEngine {
     }
 
     pub fn set_profile_synced(&self, profile: &ProfileId, on: bool) -> bool {
-        self.edit_setting(|doc| crate::profile_sync::mark_profile_synced(doc, profile, on))
+        self.set_profile_synced_then(profile, on, None)
+    }
+
+    fn set_profile_synced_then(
+        &self,
+        profile: &ProfileId,
+        on: bool,
+        ack: Option<ui_bridge::ChoiceAck>,
+    ) -> bool {
+        let profile = profile.clone();
+        self.edit_setting(
+            Arc::new(move |doc: &mut SyncDoc| {
+                crate::profile_sync::mark_profile_synced(doc, &profile, on)
+            }),
+            ack,
+        )
     }
 
     pub fn set_open_tabs_synced(&self, profile: &ProfileId, on: bool) -> bool {
-        self.edit_setting(|doc| {
-            crate::profile_sync::mark_open_tabs_synced(doc, profile, on);
-            true
-        })
+        self.set_open_tabs_synced_then(profile, on, None)
+    }
+
+    fn set_open_tabs_synced_then(
+        &self,
+        profile: &ProfileId,
+        on: bool,
+        ack: Option<ui_bridge::ChoiceAck>,
+    ) -> bool {
+        let profile = profile.clone();
+        self.edit_setting(
+            Arc::new(move |doc: &mut SyncDoc| {
+                if !doc.profiles.contains_key(profile.as_str()) {
+                    return false;
+                }
+                crate::profile_sync::mark_open_tabs_synced(doc, &profile, on);
+                true
+            }),
+            ack,
+        )
     }
 
     pub fn set_folder(&self, path: &str) {
@@ -2471,44 +2547,53 @@ pub fn phrase_entropy(text: &str) -> Result<Zeroizing<[u8; 32]>, PhraseProblem> 
     }
 }
 
-fn run_loop(engine: std::sync::Weak<SyncEngine>) {
+impl Drop for SyncEngine {
+    fn drop(&mut self) {
+        self.schedule.lock().stop = true;
+        self.wake.notify_all();
+    }
+}
+
+fn run_loop(
+    engine: std::sync::Weak<SyncEngine>,
+    schedule_lock: Arc<Mutex<Schedule>>,
+    wake: Arc<Condvar>,
+) {
     loop {
-        let Some(me) = engine.upgrade() else { return };
-        let job = {
-            let mut schedule = me.schedule.lock();
+        let (me, job) = {
+            let mut schedule = schedule_lock.lock();
             loop {
                 if schedule.stop {
                     return;
                 }
                 if schedule.running {
-                    me.wake.wait_for(&mut schedule, Duration::from_millis(200));
+                    wake.wait(&mut schedule);
                     continue;
                 }
                 match schedule.due {
                     Some(due) if due <= Instant::now() => break,
                     Some(due) => {
-                        let wait = due.min(Instant::now() + Duration::from_secs(5));
-                        me.wake.wait_until(&mut schedule, wait);
+                        wake.wait_until(&mut schedule, due);
                     }
                     None => {
-                        me.wake.wait_for(&mut schedule, Duration::from_secs(5));
+                        wake.wait(&mut schedule);
                     }
                 }
-                if engine.strong_count() <= 1 && schedule.due.is_none() {
-                    continue;
-                }
             }
+            let Some(me) = engine.upgrade() else {
+                return;
+            };
             schedule.due = None;
             schedule.running = true;
             let force = std::mem::take(&mut schedule.force_passwords);
             schedule.again = false;
-            force
+            (me, force)
         };
         me.cycle(false, job);
-        let mut schedule = me.schedule.lock();
+        let mut schedule = schedule_lock.lock();
         schedule.running = false;
         let enabled = me.inner.try_lock().is_none_or(|i| i.doc.lock().enabled);
-        if enabled && schedule.due.is_none() {
+        if enabled && schedule.due.is_none() && !schedule.stop {
             let delay = if std::mem::take(&mut schedule.again) {
                 Duration::ZERO
             } else {
@@ -2516,7 +2601,7 @@ fn run_loop(engine: std::sync::Weak<SyncEngine>) {
             };
             schedule.due = Some(Instant::now() + delay);
         }
-        me.wake.notify_all();
+        wake.notify_all();
         drop(schedule);
         drop(me);
     }

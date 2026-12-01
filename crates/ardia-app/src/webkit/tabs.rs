@@ -229,7 +229,7 @@ pub fn confirm_for_mode(mode: EngineMode, unsaved: usize) -> (String, String, St
     )
 }
 
-pub const OPEN_SETTINGS: &str = "openSettings";
+pub const OPEN_SETTINGS: &str = ardia_ui::popovers::toast::ENGINE_VIDEO_SETTINGS_ACTION;
 
 pub fn chromium_mode_toast(site: &str) -> String {
     format!(
@@ -752,6 +752,9 @@ impl AppCoordinator {
                 });
             }
             WebKitEvent::Fullscreen(on) => {
+                if on {
+                    self.webkit_watch_sight();
+                }
                 self.dispatch_quietly(Action::UpdatePage {
                     tab,
                     update: PageUpdate {
@@ -795,6 +798,7 @@ impl AppCoordinator {
                     },
                 });
             }
+            WebKitEvent::Menu(command) => self.on_webkit_menu(&listed, command),
             WebKitEvent::ProtectedMedia { .. } | WebKitEvent::Unsaved(_) => {}
         }
     }

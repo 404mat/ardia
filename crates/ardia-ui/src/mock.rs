@@ -245,6 +245,7 @@ pub struct Staged {
     pub video_tour: bool,
     pub ntp_extras: Option<ardia_state::ntp_extras::NtpExtras>,
     pub new_tab_notice: Option<crate::window::page_overlays::NewTabNotice>,
+    pub navigation: HashMap<TabId, Vec<crate::window::page_overlays::NavigationStep>>,
     pub program_control: Option<crate::window::page_overlays::ProgramControl>,
     pub open_at_login: Option<crate::host::LoginItemState>,
     pub app_icons: Vec<crate::host::AppIconChoice>,
@@ -256,6 +257,7 @@ pub struct Staged {
 #[derive(Default)]
 struct Recorded {
     tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
+    media_access: HashMap<TabId, crate::host_data::MediaCapture>,
     remembered_pictures: Vec<TabId>,
     switcher_keys_up: bool,
     launch_cards: std::collections::HashSet<TabId>,
@@ -277,7 +279,10 @@ struct Recorded {
     hook_asks: Vec<HookAsk>,
     content_blocker: Option<crate::site::model::ContentBlockerView>,
     views: HashMap<TabId, (usize, usize)>,
+    devtools_layouts: HashMap<TabId, ardia_engine::DevToolsLayout>,
     page_focus_refused: std::collections::HashSet<TabId>,
+    page_frames: HashMap<TabId, ardia_engine::PageFrame>,
+    page_overlays: HashMap<TabId, crate::window::page_overlays::PageOverlay>,
     icon_themes: HashMap<TabId, IconTheme>,
     find_matches: u32,
     extensions: Vec<ExtensionItem>,
@@ -302,7 +307,7 @@ struct Recorded {
     settings_values: HashMap<crate::settings::data::SettingsQuery, serde_json::Value>,
     settings_revisions: HashMap<crate::settings::data::SettingsQuery, u64>,
     settings_revision: u64,
-    settings_replies: Vec<(String, serde_json::Value)>,
+    settings_replies: Vec<(String, Result<serde_json::Value, String>)>,
     menu_pick: Option<Option<String>>,
     prompt_answer: Option<Option<String>>,
     arc_themes: Vec<crate::host::ArcThemeChoice>,
@@ -389,7 +394,14 @@ impl MockUiHost {
         self.recorded
             .lock()
             .settings_replies
-            .push((variant.to_owned(), value));
+            .push((variant.to_owned(), Ok(value)));
+    }
+
+    pub fn refuse_settings(&self, variant: &str, problem: &str) {
+        self.recorded
+            .lock()
+            .settings_replies
+            .push((variant.to_owned(), Err(problem.to_owned())));
     }
 
     pub fn settings_calls(&self) -> Vec<crate::settings::data::SettingsCall> {
@@ -488,6 +500,14 @@ impl MockUiHost {
         self.shares
             .lock()
             .insert(tab.clone(), (capturer.clone(), share));
+        self.signal.emit(crate::host_data::HostTopics::PAGE);
+    }
+
+    pub fn set_media_access(&self, tab: &TabId, access: crate::host_data::MediaCapture) {
+        self.recorded
+            .lock()
+            .media_access
+            .insert(tab.clone(), access);
         self.signal.emit(crate::host_data::HostTopics::PAGE);
     }
 
@@ -623,6 +643,26 @@ impl MockUiHost {
         let page = page.map_or(0, |view| view.as_ptr() as usize);
         let devtools = devtools.map_or(0, |view| view.as_ptr() as usize);
         self.recorded.lock().views.insert(tab, (page, devtools));
+    }
+
+    pub fn set_devtools_layout(&self, tab: TabId, layout: Option<ardia_engine::DevToolsLayout>) {
+        let mut recorded = self.recorded.lock();
+        match layout {
+            Some(layout) => recorded.devtools_layouts.insert(tab, layout),
+            None => recorded.devtools_layouts.remove(&tab),
+        };
+    }
+
+    pub fn set_page_frame(&self, tab: TabId, frame: Option<ardia_engine::PageFrame>) {
+        let mut recorded = self.recorded.lock();
+        match frame {
+            Some(frame) => recorded.page_frames.insert(tab, frame),
+            None => recorded.page_frames.remove(&tab),
+        };
+    }
+
+    pub fn set_page_overlay(&self, tab: TabId, overlay: crate::window::page_overlays::PageOverlay) {
+        self.recorded.lock().page_overlays.insert(tab, overlay);
     }
 
     pub fn refuse_page_focus(&self, tab: TabId) {
@@ -839,6 +879,17 @@ impl UiHost for MockUiHost {
         self.staged().new_tab_notice
     }
 
+    fn navigation_steps(
+        &self,
+        tab_id: &TabId,
+    ) -> Vec<crate::window::page_overlays::NavigationStep> {
+        self.staged()
+            .navigation
+            .get(tab_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     fn program_control(&self) -> crate::window::page_overlays::ProgramControl {
         self.staged().program_control.unwrap_or_default()
     }
@@ -976,6 +1027,15 @@ impl UiHost for MockUiHost {
         &self.store
     }
 
+    fn media_access(&self, tab_id: &TabId) -> crate::host_data::MediaCapture {
+        self.recorded
+            .lock()
+            .media_access
+            .get(tab_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
     fn media_session(&self, tab_id: &TabId) -> Option<crate::media::session::Session> {
         self.media.lock().session(tab_id).cloned()
     }
@@ -1033,7 +1093,19 @@ impl UiHost for MockUiHost {
     }
 
     fn share_bar(&self, tab_id: &TabId) -> Option<(TabId, crate::media::share::TabShare)> {
-        self.shares.lock().get(tab_id).cloned()
+        self.shares
+            .lock()
+            .get(tab_id)
+            .filter(|(_, share)| !share.dismissed.contains(tab_id))
+            .cloned()
+    }
+
+    fn tab_capture(&self, tab_id: &TabId) -> Option<crate::host_data::CaptureBadge> {
+        self.shares
+            .lock()
+            .iter()
+            .any(|(shared, (capturer, _))| shared == tab_id || capturer == tab_id)
+            .then_some(crate::host_data::CaptureBadge::Screen)
     }
 
     fn unlock_import(
@@ -1054,7 +1126,9 @@ impl UiHost for MockUiHost {
     }
 
     fn dismiss_share_bar(&self, _capturer: TabId, tab_id: TabId) {
-        self.shares.lock().remove(&tab_id);
+        if let Some((_, share)) = self.shares.lock().get_mut(&tab_id) {
+            share.dismissed.insert(tab_id.clone());
+        }
     }
 
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {
@@ -1241,6 +1315,14 @@ impl UiHost for MockUiHost {
         })
     }
 
+    fn devtools_layout(
+        &self,
+        tab_id: TabId,
+        _size: [f32; 2],
+    ) -> Option<ardia_engine::DevToolsLayout> {
+        self.recorded.lock().devtools_layouts.get(&tab_id).copied()
+    }
+
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {
         let recorded = self.recorded.lock();
         let (page, _) = *recorded.views.get(&tab_id)?;
@@ -1350,6 +1432,19 @@ impl UiHost for MockUiHost {
             .suggestion_asks
             .push(SuggestionAsk { url, answer });
         reply
+    }
+
+    fn page_overlay(&self, tab_id: &TabId) -> crate::window::page_overlays::PageOverlay {
+        self.recorded
+            .lock()
+            .page_overlays
+            .get(tab_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn page_frame(&self, tab_id: &TabId) -> Option<ardia_engine::PageFrame> {
+        self.recorded.lock().page_frames.get(tab_id).copied()
     }
 
     fn page_draw_state(
@@ -1694,7 +1789,7 @@ impl UiHost for MockUiHost {
             at.map(|at| recorded.settings_replies.remove(at).1)
         };
         let (answer, receiver) = futures::channel::oneshot::channel();
-        let _ = answer.send(Ok(reply.unwrap_or_else(|| serde_json::json!({}))));
+        let _ = answer.send(reply.unwrap_or_else(|| Ok(serde_json::json!({}))));
         receiver
     }
 

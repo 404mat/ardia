@@ -13,7 +13,7 @@ use crate::host::{DevToolsPanel, PageCommand, UtilityWindowKind};
 use crate::msg::{FindMsg, Msg, RenameTarget};
 use crate::pages::{OpenPlan, PageKind, plan_open};
 use crate::popovers::menu_items::link_text;
-use crate::settings::rows::Pane;
+use crate::settings::SettingsDestination;
 use crate::window::browser_window::BrowserWindowView;
 
 fn is_web_page(url: &str) -> bool {
@@ -67,6 +67,12 @@ impl BrowserWindowView {
             window,
             cx,
         );
+    }
+
+    fn window_profile(&self) -> Option<ProfileId> {
+        self.state
+            .window(self.window_id.as_str())
+            .map(|w| w.profile_id.clone())
     }
 
     fn profile_step(&self, delta: i32) -> Option<ProfileId> {
@@ -414,11 +420,18 @@ impl BrowserWindowView {
                     .filter(|c| c.parent_id.as_ref() == Some(&at.id))
                     .cloned()
                     .collect();
-                let mut filed = Vec::new();
+                let mut child_by_tab: std::collections::HashMap<&TabId, usize> =
+                    std::collections::HashMap::new();
+                for (ix, child) in children.iter().enumerate() {
+                    for tab in &child.tab_ids {
+                        child_by_tab.entry(tab).or_insert(ix);
+                    }
+                }
+                let mut filed = std::collections::HashSet::new();
                 for tab in &at.tab_ids {
-                    if let Some(child) = children.iter().find(|c| c.tab_ids.contains(tab)) {
-                        if !filed.contains(&child.id) {
-                            filed.push(child.id.clone());
+                    if let Some(&ix) = child_by_tab.get(tab) {
+                        let child = &children[ix];
+                        if filed.insert(child.id.clone()) {
                             stack.push((Arc::clone(child), Some(folder.clone())));
                         }
                         continue;
@@ -849,6 +862,12 @@ impl BrowserWindowView {
             Command::CloseTab if arg.is_none() && self.panel.is_open() && !self.panel.is_hero() => {
                 self.close_panel(window, cx)
             }
+            Command::CloseTab
+                if arg.is_none() && self.state.shown_peek(window_id.as_str()).is_some() =>
+            {
+                ardia_telemetry::counts::count("close_tab_closed_peek");
+                self.dispatch(Action::ClosePeek { window: window_id }, window, cx)
+            }
             Command::CloseTab if self.selected_tabs().len() > 1 => {
                 let tabs = self.selected_tabs();
                 ardia_telemetry::counts::count("selection_close_keys");
@@ -1173,16 +1192,23 @@ impl BrowserWindowView {
                 window,
                 cx,
             ),
-            Command::OpenSettings => {
-                send(self, Msg::Utility(UtilityWindowKind::Settings), window, cx)
+            Command::OpenSettings
+            | Command::ManagePlugins
+            | Command::ManageExtensions
+            | Command::Autofill
+            | Command::KeyboardShortcuts => {
+                let msg =
+                    match SettingsDestination::from_command(command, arg, self.window_profile()) {
+                        Some(Some(destination)) => Msg::SettingsTo(destination),
+                        _ => Msg::Utility(UtilityWindowKind::Settings),
+                    };
+                send(self, msg, window, cx)
             }
             Command::ClearBrowsingData => {
                 crate::pages::history::request_clear_data(&window_id);
                 self.open_internal(PageKind::History, window, cx);
                 cx.notify();
             }
-            Command::ManagePlugins => send(self, Msg::SettingsAt(Pane::Plugins), window, cx),
-            Command::ManageExtensions => send(self, Msg::SettingsAt(Pane::Extensions), window, cx),
             Command::PinExtensions => send(self, Msg::PinDialog(true), window, cx),
             Command::AddExtension => send(
                 self,
@@ -1209,8 +1235,6 @@ impl BrowserWindowView {
                     );
                 }
             }
-            Command::Autofill => send(self, Msg::SettingsAt(Pane::Autofill), window, cx),
-            Command::KeyboardShortcuts => send(self, Msg::SettingsAt(Pane::Shortcuts), window, cx),
             Command::ImportBrowserData => {
                 send(self, Msg::Utility(UtilityWindowKind::Import), window, cx)
             }

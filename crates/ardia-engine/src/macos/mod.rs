@@ -82,11 +82,22 @@ fn shielded<T>(fallback: T, body: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(fallback)
 }
 
+static OPEN_URLS_OBSERVER: std::sync::OnceLock<fn(&[String])> = std::sync::OnceLock::new();
+
+pub fn set_open_urls_observer(observer: fn(&[String])) {
+    let _ = OPEN_URLS_OBSERVER.set(observer);
+}
+
 unsafe extern "C" fn host_event(_: *mut c_void, json: *const c_char) {
     shielded((), || {
         if let (Some(shared), Some(json)) = (HOST.current(), text_of(json))
             && let Some(event) = decode_bridge_event(&json)
         {
+            if let (crate::events::EngineEvent::OpenUrls { urls, .. }, Some(observer)) =
+                (&event, OPEN_URLS_OBSERVER.get())
+            {
+                shielded((), || observer(urls));
+            }
             shared.bus.publish(event);
         }
     })
@@ -927,6 +938,26 @@ impl BrowserEngine for MacEngine {
 
     fn global(&self, command: GlobalCommand) -> EngineResult<()> {
         command.validate()?;
+        if let GlobalCommand::AnswerTerminate { ref attempt, .. } = command {
+            let open = self.shared.bus.open_quit();
+            if let Some(answered) = attempt.as_deref()
+                && open.as_ref().and_then(|(arg, _)| arg.as_deref()) != Some(answered)
+            {
+                return Err(EngineError::failed(
+                    "the engine was no longer waiting on that quit",
+                ));
+            }
+            let accepted = self.engine_call(&command)?;
+            if accepted != Value::Bool(true) {
+                return Err(EngineError::failed(
+                    "the engine was no longer waiting on that quit",
+                ));
+            }
+            if let Some((_, request)) = open {
+                self.shared.bus.settle_quit(request);
+            }
+            return Ok(());
+        }
         self.engine_call(&command)?;
         if let Some(prompt) = command.settles() {
             self.shared.bus.settle_prompt(&prompt);
@@ -1479,6 +1510,22 @@ impl BrowserEngine for MacEngine {
             }));
         }
         Ok(answer)
+    }
+
+    fn page_frame(&self, view: &NativeView) -> EngineResult<PageFrame> {
+        let view = view
+            .live_object()
+            .ok_or_else(|| EngineError::bad_argument("page views must come from the engine"))?;
+        let mut frame = PageFrame::default();
+        let status = unsafe {
+            ffi::ardia_bridge_page_frame(view, &mut frame.mark, &mut frame.widget_hidden)
+        };
+        if status != ffi::OK {
+            return Err(status_error(status, || {
+                EngineError::bad_argument("that isn't a view")
+            }));
+        }
+        Ok(frame)
     }
 
     fn set_scroll_observer(&self, enabled: bool) -> EngineResult<()> {
