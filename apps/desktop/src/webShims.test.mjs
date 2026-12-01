@@ -109,7 +109,7 @@ test("the meadow starts on the poster the Mac picks for the window's shape, dawn
   assert.equal(nearestMeadowPoster(1, false)?.file, "dawn-mid-1600.webp");
   assert.equal(nearestMeadowPoster(1.6, true)?.file, "morning-laptop-1625.webp");
   assert.deepEqual(Object.keys(MEADOW_POSTER_URLS).sort(), MEADOW_POSTERS.map((poster) => poster.file).sort());
-  for (const url of Object.values(MEADOW_POSTER_URLS)) assert.match(url, /\/packages\/shaders\/ios\/Meadow\/(dawn|morning)-[a-z]+-\d+\.webp$/);
+  for (const url of Object.values(MEADOW_POSTER_URLS)) assert.match(url, /\/packages\/shaders\/assets\/meadow\/(dawn|morning)-[a-z]+-\d+\.webp$/);
 });
 
 test("the meadow reports the text tone and halo the scene sets, and the opening tone until it has set one", () => {
