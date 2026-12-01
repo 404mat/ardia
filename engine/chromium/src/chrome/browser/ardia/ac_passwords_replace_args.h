@@ -1,9 +1,11 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -47,6 +49,32 @@ inline bool SameLogin(const password_manager::StoredCredential& credential, cons
 inline base::Time PasswordModified(const password_manager::StoredCredential& credential) {
   return credential.date_password_modified.is_null() ? credential.date_created
                                                      : credential.date_password_modified;
+}
+
+inline bool IsRankedLogin(const password_manager::StoredCredential& row, const Login& login) {
+  return SameLogin(row, login) && !row.blocked_by_user && !row.password_value.empty();
+}
+
+inline bool RetainedLoginsAreUnchanged(
+    const std::vector<password_manager::StoredCredential>& retained,
+    const std::vector<password_manager::StoredCredential>& live,
+    const Login& login,
+    const std::u16string& password) {
+  const auto key = [](const password_manager::StoredCredential& row) {
+    return std::tie(row.primary_key, row.signon_realm, row.url, row.username_element,
+                    row.username_value, row.password_element);
+  };
+  const auto matches = [&](const auto& before, const auto& after) {
+    return IsRankedLogin(after, login) && key(before) == key(after) &&
+           PasswordModified(before) == PasswordModified(after) &&
+           before.password_value == after.password_value.value();
+  };
+  return std::ranges::all_of(retained, [&](const auto& before) {
+    return std::ranges::any_of(live, [&](const auto& after) { return matches(before, after); });
+  }) && std::ranges::all_of(live, [&](const auto& after) {
+    return !IsRankedLogin(after, login) || after.password_value == password ||
+           std::ranges::any_of(retained, [&](const auto& before) { return matches(before, after); });
+  });
 }
 
 inline bool Replaceable(const password_manager::StoredCredential& credential, const Login& login) {

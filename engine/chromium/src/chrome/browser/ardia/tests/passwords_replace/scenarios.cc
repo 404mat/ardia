@@ -106,9 +106,7 @@ class FakeStore : public password_manager::PasswordStoreInterface,
 
   void Seed(const std::vector<Row>& seeded) {
     for (const Row& row : seeded) {
-      auto credential = Make(row);
-      credential.primary_key = StoredCredential::PrimaryKey{static_cast<int>(rows.size()) + 1};
-      rows.push_back(std::move(credential));
+      Insert(Make(row));
     }
   }
 
@@ -137,7 +135,7 @@ class FakeStore : public password_manager::PasswordStoreInterface,
           return;
         }
       }
-      rows.push_back(std::move(form));
+      Insert(std::move(form));
     }), std::move(completion));
   }
 
@@ -191,7 +189,7 @@ class FakeStore : public password_manager::PasswordStoreInterface,
           })) {
         return false;
       }
-      rows.push_back(std::move(form));
+      Insert(std::move(form));
       return true;
     }), std::move(completion));
   }
@@ -221,6 +219,13 @@ class FakeStore : public password_manager::PasswordStoreInterface,
   }
 
  private:
+  void Insert(StoredCredential row) {
+    row.primary_key = StoredCredential::PrimaryKey{next_primary_key_++};
+    rows.push_back(std::move(row));
+  }
+
+  int next_primary_key_ = 1;
+
   using OnceWrite = base::OnceClosure;
 
   void Checked(base::OnceCallback<bool()> write, base::OnceCallback<void(bool)> completion) {
@@ -504,6 +509,61 @@ void SlashlessRealmEditRefusesAStaleReplacement() {
   assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"old");
   Ok(Replace(world, "https://a.test", "me", "synced", "edited"));
   assert(PasswordOf(*world.account_store, "https://a.test", u"me") == u"synced");
+}
+
+void SkippedAccountRowChangesReturnTheCommittedProfileRevision() {
+  for (bool recreated : {false, true}) {
+    World world;
+    world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+    world.account_store->Seed({{"https://a.test/", u"me", u"new"}});
+    const auto now = base::Time::now;
+    base::Time::now = now + 10;
+    world.account_store->rows.front().date_password_modified = base::Time::Now();
+    world.profile_store->rows.front().date_password_modified = base::Time::Now();
+    auto account = world.account_store;
+    world.profile_store->before_write = [account, now, recreated](FakeStore&) {
+      if (recreated) {
+        account->rows.front().primary_key = StoredCredential::PrimaryKey{900};
+      } else {
+        base::Time::now = now;
+        account->rows.front().password_value = PasswordString(std::u16string(u"local"));
+        account->rows.front().date_password_modified = base::Time::Now();
+      }
+    };
+
+    const auto outcome = Replace(world, "https://a.test", "me", "new", "old", true, true);
+    Ok(outcome);
+    assert(outcome.json.starts_with("{\"partial\":[\"p:1:"));
+    assert(PasswordOf(*account, "https://a.test/", u"me") == (recreated ? u"new" : u"local"));
+    assert(account->updates == 0);
+    assert(world.profile_store->updates == 1);
+    base::Time::now = now + 30;
+  }
+}
+
+void SkippedAccountRowWithTheRequestedPasswordNeedsNoWrite() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+  world.account_store->Seed({{"https://a.test/", u"me", u"new"}});
+  world.account_store->rows.front().date_password_modified = base::Time::Now();
+  world.profile_store->rows.front().date_password_modified = base::Time::Now();
+
+  const auto outcome = Replace(world, "https://a.test", "me", "new", "old", true, true);
+  Ok(outcome);
+  assert(outcome.json.empty());
+  assert(world.account_store->updates == 0);
+  assert(world.profile_store->updates == 1);
+}
+
+void FakeStoreDoesNotReuseAnExistingRowId() {
+  FakeStore store;
+  store.Seed({{"https://a.test/", u"first", u"old"},
+              {"https://a.test/", u"second", u"old"}});
+  store.rows.erase(store.rows.begin());
+  const auto existing = store.rows.front().primary_key;
+  store.Seed({{"https://a.test/", u"third", u"old"}});
+  assert(existing && store.rows.back().primary_key &&
+         existing != store.rows.back().primary_key);
 }
 
 void ClockRollbackDoesNotBuryAReplacement() {
@@ -976,6 +1036,9 @@ int main(int argc, char** argv) {
       {"TiedCopiesKeepTheProfileStoreFirst", &TiedCopiesKeepTheProfileStoreFirst},
       {"ANewerEmptyPasswordDoesNotBlockAReplacement", &ANewerEmptyPasswordDoesNotBlockAReplacement},
       {"SlashlessRealmEditRefusesAStaleReplacement", &SlashlessRealmEditRefusesAStaleReplacement},
+      {"SkippedAccountRowChangesReturnTheCommittedProfileRevision", &SkippedAccountRowChangesReturnTheCommittedProfileRevision},
+      {"SkippedAccountRowWithTheRequestedPasswordNeedsNoWrite", &SkippedAccountRowWithTheRequestedPasswordNeedsNoWrite},
+      {"FakeStoreDoesNotReuseAnExistingRowId", &FakeStoreDoesNotReuseAnExistingRowId},
       {"ClockRollbackDoesNotBuryAReplacement", &ClockRollbackDoesNotBuryAReplacement},
       {"ClockRollbackLeavesConcurrentProfileEditAheadOfPartialWrite", &ClockRollbackLeavesConcurrentProfileEditAheadOfPartialWrite},
       {"LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone", &LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone},

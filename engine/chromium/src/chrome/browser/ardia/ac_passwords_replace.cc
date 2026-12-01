@@ -94,6 +94,8 @@ class Replace : public password_manager::PasswordStoreConsumer {
     ForgetExpected();
     ForgetRead();
     ForgetSteps();
+    Forget(retained_profile_);
+    Forget(retained_account_);
     if (!settled_) {
       ReplyError("closed");
     }
@@ -184,11 +186,12 @@ class Replace : public password_manager::PasswordStoreConsumer {
   bool Changes(Credentials& credentials, Step& step) {
     bool found = false;
     for (StoredCredential& credential : credentials) {
-      if (!Eligible(credential, step.account)) {
-        continue;
-      }
-      found = true;
-      if (credential.password_value == password_) {
+      const bool eligible = Eligible(credential, step.account);
+      found |= eligible;
+      if (!eligible || credential.password_value == password_) {
+        if (IsRankedLogin(credential, login_)) {
+          (step.account ? retained_account_ : retained_profile_).push_back(std::move(credential));
+        }
         continue;
       }
       StoredCredential update;
@@ -250,8 +253,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
     double newest_modified = 0;
     for (const Credentials* store : {&*profile_, &*account_}) {
       for (const StoredCredential& credential : *store) {
-        if (!SameLogin(credential, login_) || credential.blocked_by_user ||
-            credential.password_value.empty() || IsPartialRevision(credential, store == &*account_)) {
+        if (!IsRankedLogin(credential, login_) || IsPartialRevision(credential, store == &*account_)) {
           continue;
         }
         const bool will_replace = view == LoginView::kAfterReplacement &&
@@ -389,6 +391,10 @@ class Replace : public password_manager::PasswordStoreConsumer {
         return written.IsFormOf(credential) && credential.password_value == password_;
       });
     });
+    if (expected_ && (!RetainedLoginsAreUnchanged(retained_profile_, *profile_, login_, password_) ||
+                      !RetainedLoginsAreUnchanged(retained_account_, *account_, login_, password_))) {
+      return Finish(kChanged);
+    }
     if (replace_receipts_) {
       bool found = false;
       for (const Credentials* read : {&*profile_, &*account_}) {
@@ -459,6 +465,8 @@ class Replace : public password_manager::PasswordStoreConsumer {
   const PartialRevisions partial_revisions_;
   std::optional<Credentials> profile_;
   std::optional<Credentials> account_;
+  Credentials retained_profile_;
+  Credentials retained_account_;
   std::vector<Written> written_;
   std::vector<Step> steps_;
   size_t next_ = 0;
