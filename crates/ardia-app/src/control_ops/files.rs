@@ -278,6 +278,40 @@ impl AppCoordinator {
             return ArmedPanel::NotArmed;
         };
         let state = self.store().snapshot();
+        self.answer_armed_panel_in(&state, state_window.as_str(), None, ask)
+    }
+
+    pub fn answer_armed_webkit_panel(
+        &self,
+        tab: &ardia_state::TabId,
+        ask: crate::webkit::file_panel::UploadAsk,
+    ) -> ArmedPanel {
+        if ask.directories {
+            return ArmedPanel::NotArmed;
+        }
+        let state = self.store().snapshot();
+        if !crate::control_methods::eligible_tab(&state, tab.as_str()) {
+            return ArmedPanel::NotArmed;
+        }
+        let Some(window) = state.tab(tab.as_str()).map(|t| t.window_id.clone()) else {
+            return ArmedPanel::NotArmed;
+        };
+        let ask = FilePanelAsk {
+            save: false,
+            multiple: ask.multiple,
+            files: true,
+            ..FilePanelAsk::default()
+        };
+        self.answer_armed_panel_in(&state, window.as_str(), Some(tab.as_str()), &ask)
+    }
+
+    fn answer_armed_panel_in(
+        &self,
+        state: &BrowserState,
+        state_window: &str,
+        tab: Option<&str>,
+        ask: &FilePanelAsk,
+    ) -> ArmedPanel {
         let fallback = self.config.data_dir.as_ref().map(|dir| {
             dir.join(DOWNLOAD_STAGING_ROOT)
                 .to_string_lossy()
@@ -292,8 +326,9 @@ impl AppCoordinator {
             name: ask.name.clone(),
         };
         let place = PanelPlace {
-            state: &state,
-            window: state_window.as_str(),
+            state,
+            window: state_window,
+            tab,
             fallback_root: fallback.as_deref(),
         };
         let (answer, counts) = self

@@ -285,15 +285,14 @@ def outcomes(shell, name, words, isolated):
     return [(shell, OK), (shell, FAILED)]
 
 
-AGENT_SCRIPTS = ("scripts/gpui-checks.sh", "scripts/agent/run", "scripts/agent/build-app", "scripts/agent/locked")
+AGENT_SCRIPTS = ("scripts/gpui-checks.sh", "scripts/agent/run", "scripts/agent/locked")
 AGENT_SCRIPT_MENTIONS = {
     "scripts/gpui-checks.sh": re.compile(r"gpui-checks\.sh"),
     "scripts/agent/run": re.compile(r"(?:agent|\.)/run\b"),
-    "scripts/agent/build-app": re.compile(r"(?:agent|\.)/build-app\b"),
     "scripts/agent/locked": re.compile(r"(?:agent|\.)/locked\b"),
 }
 ABSOLUTE_PATH = re.compile(r"(?:^|[\s'\"=:(])(/[^\s'\";&|()<>]+)")
-SCRIPT_PATH = re.compile(r"[^\s'\";&|()<>`=]*(?:gpui-checks\.sh|(?:agent|\.)/(?:run|build-app|locked)\b)")
+SCRIPT_PATH = re.compile(r"[^\s'\";&|()<>`=]*(?:gpui-checks\.sh|(?:agent|\.)/(?:run|locked)\b)")
 VISITED_DIRECTORIES = set()
 
 
@@ -1140,7 +1139,7 @@ def shown_paths(paths):
 
 GENERATED_COPIES = (
     {
-        "what": "the meadow copies packages/shaders/ios/Meadow and packages/shaders/windows/meadow/page.ts",
+        "what": "the meadow copies packages/shaders/assets/meadow and packages/shaders/windows/meadow/page.ts",
         "generator": "packages/shaders/scripts/meadow.mjs",
         "check": ("node", "packages/shaders/scripts/meadow.mjs", "--check"),
         "regenerate": "node packages/shaders/scripts/meadow.mjs",
@@ -1153,7 +1152,7 @@ GENERATED_COPIES = (
             "apps/browser/assets/app-icon.png",
             "packages/shaders/scripts/meadow.mjs",
             "packages/shaders/src/meadowPage",
-            "packages/shaders/ios/Meadow",
+            "packages/shaders/assets/meadow",
             "packages/shaders/windows/meadow/page.ts",
         ),
         "reads": ("apps/site/src/scripts", "apps/site/src/data", "apps/site/src/assets/hero", "apps/browser/assets/app-icon.png", "packages/shaders"),

@@ -502,6 +502,7 @@ impl AppCoordinator {
                 bridge.gpui_requested.remove(&window);
             }
             self.forget_closed_window(&window);
+            self.rehome_waiting_links(&window, state, engine);
             if let Err(problem) = engine.close_window(engine_window)
                 && !problem.is_gone()
             {
@@ -1201,6 +1202,7 @@ impl AppCoordinator {
 
 impl AppCoordinator {
     pub(crate) fn forget_closed_window(&self, window: &WindowId) {
+        crate::little_handoff::closed(window);
         self.close_popup(window);
         self.shut_side_panel(window);
         let mut bridge = self.bridge.lock();

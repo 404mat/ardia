@@ -449,6 +449,9 @@ mod mac {
 impl AppCoordinator {
     pub(crate) fn open_little_ardia_from_shortcut(&self) {
         ardia_telemetry::counts::count("little_ardia_global_shortcut_opens");
+        if !app_in_front() {
+            crate::little_handoff::summon_pressed();
+        }
         let before = little_windows(&self.store().snapshot());
         if let Err(problem) = self.run_command(COMMAND, None) {
             log::warn!("the Little Ardia shortcut didn't open it: {problem}");
