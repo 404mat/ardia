@@ -224,29 +224,29 @@ class DevelopmentWebViewEngine(
 
     private val mediaParking = PageMediaParking({ hostActivity() }, { pageSize })
 
-    private val mediaSettle = Runnable { settleMedia() }
+    private val mediaSettle = Runnable { mediaSettler.settle() }
 
-    internal fun mediaChanged(pageId: String, claim: PageMediaKeeper.Claim?, payload: Map<String, Any?>) {
-        mediaKeeper.claim(pageId, claim, android.os.SystemClock.uptimeMillis())
-        onPageMedia?.invoke(payload)
-        mediaSettleSoon()
+    private val mediaSettler = PageMediaSettler(
+        keeper = mediaKeeper,
+        roster = roster,
+        clock = android.os.SystemClock::uptimeMillis,
+        scheduleAt = { at ->
+            mainHandler.removeCallbacks(mediaSettle)
+            if (at != null) mainHandler.postAtTime(mediaSettle, at)
+        },
+        parkAll = { now -> for (page in roster.allPages) settleParking(page, now) },
+        refresh = { id -> roster.page(id)?.media?.refresh() },
+    )
+
+    internal fun mediaHeard(pageId: String, heard: PageMediaIntake.Heard<*>, payload: Map<String, Any?>?) {
+        mediaKeeper.take(pageId, heard, android.os.SystemClock.uptimeMillis())
+        payload?.let { onPageMedia?.invoke(it) }
+        if (heard.publish) mediaSettleSoon()
     }
 
     internal fun mediaSettleSoon() {
         mainHandler.removeCallbacks(mediaSettle)
         mainHandler.post(mediaSettle)
-    }
-
-    private fun settleMedia() {
-        mainHandler.removeCallbacks(mediaSettle)
-        val now = android.os.SystemClock.uptimeMillis()
-        roster.retrim()
-        for (page in roster.allPages) settleParking(page, now)
-        for (id in mediaKeeper.refreshDue(now)) {
-            mediaKeeper.refreshed(id, now)
-            roster.page(id)?.media?.refresh()
-        }
-        mediaKeeper.nextCheckAt(now)?.let { at -> mainHandler.postAtTime(mediaSettle, at) }
     }
 
     private fun settleParking(page: WebViewPage, now: Long) {

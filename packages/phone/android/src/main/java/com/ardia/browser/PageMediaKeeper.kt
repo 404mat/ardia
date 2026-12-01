@@ -23,6 +23,15 @@ class PageMediaKeeper {
         if (claim.playing) playAsked.remove(id)
     }
 
+    fun take(id: String, heard: PageMediaIntake.Heard<*>, now: Long) {
+        val frame = heard.frame
+        if (heard.publish) {
+            claim(id, frame?.let { Claim(it.report.state == PageMediaState.Playing, it.report.hasVideo, it.startedAt, it.pausedAt) }, now)
+        } else if (heard.renewed) {
+            claims[id]?.let { claims[id] = Heard(it.claim, now, now) }
+        }
+    }
+
     fun forget(id: String) {
         claims.remove(id)
         playAsked.remove(id)

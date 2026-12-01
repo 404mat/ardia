@@ -1,0 +1,91 @@
+package com.ardia.browser
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PageMediaIntakeTest {
+    private fun report(state: String, plays: Int, position: Int = 5) =
+        PageMediaScript.PREFIX + """{"type":"media","token":"aaaaaaaa","state":"$state","plays":$plays,"duration":900,"position":$position,"hasVideo":true}"""
+
+    private class Page(val id: String) : DiscardablePage {
+        override var isLive = false
+        override fun makeLive() {
+            isLive = true
+        }
+        override fun discard() {
+            isLive = false
+        }
+    }
+
+    @Test
+    fun aPauseAndResumeCoalescedWhileTheWebViewMovesKeepTheSession() {
+        val intake = PageMediaIntake<String>()
+        assertTrue(intake.offer("top", report("playing", 1), 10, 10.0)!!.publish)
+        intake.frames.transferring(610)
+        assertEquals(null, intake.offer("top", report("paused", 1), 20, 20.0))
+        assertEquals(null, intake.offer("top", report("playing", 2), 30, 30.0))
+        val drained = intake.drain(intake.drainAt!!, 110.0)
+        assertNotNull(drained)
+        assertEquals(PageMediaState.Playing, intake.frames.best()!!.report.state)
+        assertEquals(10L, intake.frames.best()!!.startedAt)
+        assertEquals(10.0, intake.frames.best()!!.startedWallMs, 0.0)
+    }
+
+    @Test
+    fun aPauseOutsideAMoveStillEndsTheSessionThroughTheGate() {
+        val intake = PageMediaIntake<String>()
+        intake.offer("top", report("playing", 1), 10, 10.0)
+        intake.offer("top", report("paused", 1), 20, 20.0)
+        intake.offer("top", report("playing", 2), 30, 30.0)
+        intake.drain(intake.drainAt!!, 110.0)
+        assertEquals(110L, intake.frames.best()!!.startedAt)
+    }
+
+    @Test
+    fun anUnchangedAnswerToARefreshRenewsTheClaimThroughTheSettler() {
+        var now = 0L
+        var scheduled: Long? = null
+        val keeper = PageMediaKeeper()
+        val intake = PageMediaIntake<String>()
+        val roster = LivePageRoster<Page>(6) { keeper.kept(now) }
+        roster.register(Page("music"), "music")
+        roster.activate("music")
+        val refreshed = ArrayList<String>()
+        val settler = PageMediaSettler(keeper, roster, { now }, { scheduled = it }, { }, { id ->
+            refreshed += id
+            intake.offer("player", report("playing", 1), now, now.toDouble())?.let { keeper.take(id, it, now) }
+        })
+        keeper.take("music", intake.offer("player", report("playing", 1), now, now.toDouble())!!, now)
+        settler.settle()
+        repeat(4) {
+            now = scheduled!!
+            settler.settle()
+        }
+        assertEquals(listOf("music", "music", "music", "music"), refreshed)
+        assertTrue(now >= PageMediaKeeper.CLAIM_LIFETIME_MS)
+        assertEquals(setOf("music"), keeper.kept(now).firm)
+    }
+
+    @Test
+    fun aPausedPageKeptPastTheLimitLeavesAtTheScheduledCheckWithoutATabChange() {
+        var now = 0L
+        var scheduled: Long? = null
+        val keeper = PageMediaKeeper()
+        val roster = LivePageRoster<Page>(2) { keeper.kept(now) }
+        val pages = List(3) { Page("t$it").also { page -> roster.register(page, page.id) } }
+        keeper.claim("t0", PageMediaKeeper.Claim(playing = false, hasVideo = true, startedAt = 0, pausedAt = 0), now)
+        keeper.claim("t1", PageMediaKeeper.Claim(playing = false, hasVideo = true, startedAt = 0, pausedAt = 10), now)
+        for (page in pages) roster.activate(page.id)
+        assertEquals(3, roster.liveIds.size)
+        val settler = PageMediaSettler(keeper, roster, { now }, { scheduled = it }, { }, { })
+        settler.settle()
+        now = scheduled!!
+        assertEquals(PageMediaKeeper.PAUSED_FOR_MS, now)
+        settler.settle()
+        assertFalse(pages[0].isLive)
+        assertEquals(listOf("t1", "t2"), roster.liveIds)
+    }
+}
