@@ -35,6 +35,7 @@ type ViewProfile = {
   bookmarks: ViewBookmark[];
   history: ViewHistory[];
   logins: ViewLogin[];
+  loginsOwner: string;
 };
 type ViewSearch = { engineId: string; customURL: string | null; customEngines: { id: string; name: string; keyword: string; url: string }[] };
 type ViewLook = { interfaceStyle: "glass" | "classic" | null; appearance: "auto" | "light" | "dark" | null };
@@ -370,6 +371,7 @@ export function buildView(scopes: Record<string, ScopeState>, me: string): View 
       bookmarks: bookmarkTree(data),
       history: historyList(data),
       logins: sealedLogins(data),
+      loginsOwner: dataOwner(app, syncId),
     };
   });
   const rank = new Map(spaceOrder(app, me).map((id, i) => [id, i]));

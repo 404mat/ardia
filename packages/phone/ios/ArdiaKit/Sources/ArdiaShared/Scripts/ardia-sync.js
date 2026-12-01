@@ -2174,6 +2174,7 @@ const MAX_BOOKMARK_DEPTH = 100;
                             
                          
                       
+                      
   
                                                                                                                                               
                                                                                                              
@@ -2509,6 +2510,7 @@ function buildView(scopes                            , me        )       {
       bookmarks: bookmarkTree(data),
       history: historyList(data),
       logins: sealedLogins(data),
+      loginsOwner: dataOwner(app, syncId),
     };
   });
   const rank = new Map(spaceOrder(app, me).map((id, i) => [id, i]));

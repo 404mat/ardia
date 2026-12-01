@@ -1273,6 +1273,21 @@ test("the view hands each profile its sealed logins, sorted, and drops a record 
   assert.deepEqual(synced?.profiles.find((p) => p.syncId === P1)?.logins, [{ origin: "https://bank.example", username: "luke", sealed: "sealed-login" }]);
 });
 
+test("a linked profile shows its owner's logins and names the owner, so a phone mirrors them once", () => {
+  const app = emptyScope();
+  const put = (scope: ScopeState, key: string, v: unknown) => (scope.records[key] = { h: "a", v, o: ["x", 1] });
+  put(app, `prof:${P1}`, { n: "Personal", c: "blue", i: null, d: true });
+  put(app, `prof:${P2}`, { n: "Work", c: "red", i: null, d: false });
+  put(app, `share:${P2}`, { o: P1 });
+  const owner = emptyScope();
+  put(owner, "pws:https://shop.example\nada", { o: "https://shop.example", u: "ada", s: "sealed-ada" });
+  const view = buildView({ app, [`p:${P1}`]: owner, [`p:${P2}`]: emptyScope() }, PHONE);
+  const byId = new Map(view.profiles.map((p) => [p.syncId, p]));
+  assert.deepEqual(byId.get(P2)?.logins, byId.get(P1)?.logins);
+  assert.equal(byId.get(P1)?.loginsOwner, P1);
+  assert.equal(byId.get(P2)?.loginsOwner, P1);
+});
+
 test("only an origin a browser would write back unchanged, over https, can be filled", () => {
   const fine = ["https://shop.example", "https://shop.example:8443", "https://a.b-c.shop.example", "https://xn--bcher-kva.example", "https://my_host.example", "https://shop.example.", "https://192.168.1.10", "https://192.168.1.10:8443", "https://localhost"];
   const refused = [
