@@ -1184,7 +1184,7 @@ impl AppCoordinator {
         if self.is_popup_tab(tab) {
             return;
         }
-        if disposition == "adopted" && self.bridge.lock().pending_links.contains_key(&tab) {
+        if self.bridge.lock().pending_links.contains_key(&tab) {
             return;
         }
         let Some(state_window) = self.state_window(window) else {

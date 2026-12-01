@@ -645,6 +645,20 @@ fn a_page_opened_tab_waiting_for_its_address_survives_little_ardia_opening_in_ar
         .dispatch_action(Action::PromoteLittleArdia { window: little })
         .expect("open in Ardia");
     f.pump();
+    let home_window = f
+        .app
+        .store()
+        .snapshot()
+        .tab(opener.as_str())
+        .map(|t| t.window_id.clone())
+        .expect("the page's new window");
+    f.engine.emit(EngineEvent::TabInserted {
+        window: f.app.engine_window(&home_window).expect("engine window"),
+        tab: link,
+        opener: None,
+        disposition: "background_tab".into(),
+    });
+    f.pump();
     assert!(
         f.app.state_tab(link).is_none(),
         "moved with its page, the tab still waits for its address instead of being listed blank"
@@ -679,6 +693,11 @@ fn a_page_opened_tab_waiting_for_its_address_survives_little_ardia_opening_in_ar
             .and_then(|t| t.opener_id.clone()),
         Some(opener.clone()),
         "it is listed as the page's link, opened by it"
+    );
+    assert_eq!(
+        f.active_in(&home_window),
+        listed,
+        "a native move's background insert doesn't turn the page's foreground link into a background one"
     );
     let counts = link_counts();
     assert_eq!(
