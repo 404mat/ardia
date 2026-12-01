@@ -797,6 +797,7 @@ fn sync_status_reads_the_data_folder() {
     assert_eq!(status.errors.len(), 1);
     assert_eq!(status.devices.len(), 1);
     assert!(hits.load(Ordering::SeqCst) >= 1);
+    h.app.begin_shutdown();
 
     let unset = Harness::new(CoordinatorConfig::default(), |_| {});
     unset.app.refresh_sync_status();
@@ -820,15 +821,30 @@ fn sync_status_answers_from_the_last_folder_check_and_rechecks_off_the_caller() 
         },
         |_| {},
     );
+    let expected = folder.to_str();
     h.app.refresh_sync_status();
-    h.pump_until(|app| app.sync_status().loaded && app.sync_status().folder_exists);
+    h.pump_until(|app| {
+        let status = app.sync_status();
+        status.loaded
+            && status.folder_exists
+            && ardia_app::sync_engine::ui_bridge::running(app).is_some()
+            && ardia_app::sync_status::folder_probe_settled(app, expected)
+    });
     std::fs::remove_dir(&folder).unwrap();
     assert!(
         h.app.sync_status().folder_exists,
         "reading the status never touches the sync folder"
     );
+    assert!(
+        ardia_app::sync_status::folder_probe_settled(&h.app, expected),
+        "reading a fresh status starts no background folder probe"
+    );
     h.app.refresh_sync_status();
-    h.pump_until(|app| !app.sync_status().folder_exists);
+    h.pump_until(|app| {
+        !app.sync_status().folder_exists
+            && ardia_app::sync_status::folder_probe_settled(app, expected)
+    });
+    h.app.begin_shutdown();
 }
 
 #[test]
@@ -1059,6 +1075,7 @@ fn the_what_syncs_checklist_saves_each_choice() {
     assert_eq!(saved["deviceId"], "dev", "the rest of the document is kept");
     h.app.set_sync_type("not-a-type".into(), false);
     assert!(h.app.sync_status().folder_exists);
+    h.app.begin_shutdown();
 }
 
 #[test]
