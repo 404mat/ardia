@@ -743,7 +743,7 @@ function templateCache(side) {
     log(`${side.label}: not caching its template (--env or --control-env changes what the template's launch ran with)`);
     return null;
   }
-  const key = templateKey({ identity: appIdentity(side.app), bundleSha: side.results.meta.bundleSha, pagePort: server.address().port === +opt["page-port"] ? +opt["page-port"] : 0 });
+  const key = templateKey({ identity: appIdentity(side.app), bundleSha: side.results.meta.bundleSha, pagePort: server.address().port === +opt["page-port"] ? +opt["page-port"] : 0, recipe: opt.quick ? "quick" : "session" });
   const problems = keyProblems(key);
   if (problems.length) {
     log(`${side.label}: not caching its template (${problems.join("; ")})`);
