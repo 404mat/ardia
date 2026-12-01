@@ -194,6 +194,7 @@ fn selected_shape(c: &Chrome, width: f32, band: Option<Hsla>) -> AnyElement {
         p: *c.p,
         width,
         band,
+        floating: floating(),
     }
     .into_any_element()
 }
@@ -203,12 +204,13 @@ struct SelectedShape {
     p: crate::look::Palette,
     width: f32,
     band: Option<Hsla>,
+    floating: bool,
 }
 
 impl RenderOnce for SelectedShape {
     fn render(self, window: &mut gpui::Window, _: &mut gpui::App) -> impl IntoElement {
         let device = crate::scale::current() * window.scale_factor();
-        selected_shape_on(&self.p, self.width, self.band, device)
+        selected_shape_on(&self.p, self.width, self.band, self.floating, device)
     }
 }
 
@@ -216,9 +218,10 @@ fn selected_shape_on(
     p: &crate::look::Palette,
     width: f32,
     band: Option<Hsla>,
+    floating: bool,
     device: f32,
 ) -> AnyElement {
-    if floating() {
+    if floating {
         return div()
             .absolute()
             .left_0()
