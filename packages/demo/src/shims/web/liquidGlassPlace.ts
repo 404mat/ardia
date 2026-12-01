@@ -28,11 +28,13 @@ export function ownOpacity(host: HTMLElement, own: Element) {
 
 const overlaps = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
-export function paintsInFront(el: Element, own: Element) {
-  if (el.contains(own)) return false;
-  const style = getComputedStyle(el);
-  if (style.position === "fixed") return true;
-  if (style.position !== "absolute" || parseInt(style.zIndex, 10) < 0) return false;
-  if (!(own.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
-  return overlaps(el.getBoundingClientRect(), own.getBoundingClientRect());
+export function inFrontOf(own: Element) {
+  const box = own.getBoundingClientRect();
+  let passed = false;
+  return (el: Element) => {
+    if (el === own) return (passed = true);
+    if (el.contains(own)) return false;
+    if (getComputedStyle(el).position === "fixed") return true;
+    return passed && overlaps(el.getBoundingClientRect(), box);
+  };
 }
