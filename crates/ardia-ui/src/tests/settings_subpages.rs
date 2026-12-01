@@ -667,6 +667,59 @@ fn shown_profile(
 }
 
 #[gpui::test]
+fn allowing_subdomains_after_a_focus_change_grants_only_the_opening_profile(
+    cx: &mut TestAppContext,
+) {
+    let (host, handle) = settings(cx);
+    let opener = profile(&host);
+    let first_window = host
+        .store()
+        .snapshot()
+        .main_window_for(None)
+        .cloned()
+        .expect("the first window");
+    let (work, work_window) = open_second_profile_window(&host, cx);
+    for profile in [opener.clone(), work.clone()] {
+        host.set_settings_value(
+            SettingsQuery::Extensions(profile),
+            json!({"extensions": [{"id": "abc", "name": "Dark Reader", "version": "4.9", "enabled": true,
+                "fromWebStore": true, "mayModify": true, "permissions": ["storage"],
+                "siteAccess": "ON_SPECIFIC_SITES", "sites": []}]}),
+        );
+    }
+    focus(&host, cx, &first_window);
+    assert_eq!(shown_profile(cx, handle), Some(opener.clone()));
+    click(cx, handle.into(), "settings-pane:Profiles");
+    send(cx, handle, "settings:sub:open:extension:abc");
+    host.refuse_settings(
+        "ConfigureExtension",
+        ardia_state::extension_rules::NOT_ASKED,
+    );
+    send(cx, handle, "settings:sub:ext:addSite");
+    click(cx, handle.into(), "add-site-field");
+    cx.simulate_input(handle.into(), "facebook.com");
+    click(cx, handle.into(), "sub-sheet-save");
+    assert!(shown(cx, handle.into(), "add-site-subdomains"));
+
+    focus(&host, cx, &work_window);
+    assert_eq!(shown_profile(cx, handle), Some(work));
+    click(cx, handle.into(), "add-site-subdomains");
+    let granted_to: Vec<_> = host
+        .settings_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            SettingsCall::ConfigureExtension {
+                profile,
+                id,
+                options,
+            } if id == "abc" && options["grantSite"] == "*://*.facebook.com/*" => Some(profile),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(granted_to, [opener]);
+}
+
+#[gpui::test]
 fn focusing_another_profiles_window_moves_settings_to_that_profile(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
     let first = profile(&host);

@@ -145,6 +145,35 @@ pub fn extension_site_pattern(typed: &str) -> Option<String> {
     Some(format!("{scheme}://{star}{host}{port}/*"))
 }
 
+pub const NOT_ASKED: &str = "This extension doesn't ask for that site";
+pub const COVERS_EVERY_SITE: &str = "That covers every site";
+pub const NOT_ASKED_WITH_SUBDOMAINS: &str =
+    "This extension doesn't ask for that site or any of its subdomains.";
+pub const TOO_WIDE: &str = "That name is shared by sites run by others, so its subdomains can't be given together. Enter the full site instead.";
+
+pub fn extension_site_with_subdomains(pattern: &str) -> Option<String> {
+    let label = extension_site_label(pattern);
+    if label.contains("*.") {
+        return None;
+    }
+    let widened = match label.split_once("://") {
+        Some((scheme, rest)) => format!("{scheme}://*.{rest}"),
+        None => format!("*.{label}"),
+    };
+    extension_site_pattern(&widened)
+}
+
+pub fn subdomain_offer(label: &str) -> String {
+    format!(
+        "This extension doesn't ask for {label} itself. Allow {label} and all its subdomains? It gets the ones it asks for, now and after it updates."
+    )
+}
+
+pub fn engine_refusal(problem: &str) -> &str {
+    let trimmed = problem.trim();
+    trimmed.strip_suffix('.').unwrap_or(trimmed)
+}
+
 pub fn extension_site_label(pattern: &str) -> String {
     let without_scheme = pattern.strip_prefix("*://").unwrap_or(pattern);
     without_scheme
@@ -357,6 +386,33 @@ mod tests {
             "https://*.example.com"
         );
         assert_eq!(extension_site_label("<all_urls>"), "<all_urls>");
+    }
+
+    #[test]
+    fn a_site_widens_to_its_subdomains_only_when_that_is_a_site_too() {
+        let wide = |pattern: &str| extension_site_with_subdomains(pattern);
+        assert_eq!(
+            wide("*://facebook.com/*").as_deref(),
+            Some("*://*.facebook.com/*")
+        );
+        assert_eq!(
+            wide("https://facebook.com/*").as_deref(),
+            Some("https://*.facebook.com/*")
+        );
+        assert_eq!(
+            wide("http://example.com:8080/*").as_deref(),
+            Some("http://*.example.com:8080/*")
+        );
+        assert_eq!(wide("*://*.facebook.com/*"), None);
+        assert_eq!(wide("*://localhost/*"), None);
+        assert_eq!(wide("*://192.168.1.4/*"), None);
+        assert_eq!(
+            engine_refusal(" This extension doesn't ask for that site. "),
+            NOT_ASKED
+        );
+        assert!(subdomain_offer("facebook.com").starts_with(
+            "This extension doesn't ask for facebook.com itself. Allow facebook.com and all its subdomains?"
+        ));
     }
 
     #[test]

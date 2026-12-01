@@ -66,6 +66,7 @@ mod popover_motion;
 mod profile_swipe;
 mod reduced_motion;
 mod selected_glow;
+mod settings_destinations;
 mod settings_engines;
 mod settings_extensions;
 mod settings_extras;

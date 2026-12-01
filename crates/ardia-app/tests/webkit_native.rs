@@ -1197,6 +1197,194 @@ true"#,
             answers_stay_with_the_asked_origin(&base, &origin),
         );
 
+        {
+            use objc2::rc::{Allocated, Retained};
+            use objc2::runtime::{AnyClass, NSObjectProtocol};
+            use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class};
+            use objc2_app_kit::NSView;
+            use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+            define_class!(
+                #[unsafe(super(NSView))]
+                #[thread_kind = MainThreadOnly]
+                #[name = "VKCImageSubjectHighlightView"]
+                struct FakeSubjectHighlightView;
+
+                unsafe impl NSObjectProtocol for FakeSubjectHighlightView {}
+            );
+
+            let hit_seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let hit_tab = TabId::new("native-hit-overlay");
+            let opened = page::open(spec(&hit_tab, "about:blank".into(), &hit_seen));
+            let passed = MainThreadMarker::new()
+                .zip(opened)
+                .is_some_and(|(mtm, handle)| unsafe {
+                    let web = handle.0.cast::<AnyObject>();
+                    let class_name = (*web).class().name().to_string_lossy().into_owned();
+                    let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(800.0, 600.0));
+                    let overlay_class = AnyClass::get(c"VKCImageSubjectHighlightView")
+                        .unwrap_or_else(FakeSubjectHighlightView::class);
+                    let overlay_alloc: Allocated<AnyObject> = msg_send![overlay_class, alloc];
+                    let overlay: Retained<AnyObject> =
+                        msg_send![overlay_alloc, initWithFrame: frame];
+                    let _: () = msg_send![web, addSubview: &*overlay];
+                    let hit_overlay: *mut AnyObject =
+                        msg_send![web, hitTest: NSPoint::new(400.0, 300.0)];
+                    let button = NSView::initWithFrame(NSView::alloc(mtm), frame);
+                    let _: () = msg_send![web, addSubview: &*button];
+                    let hit_button: *mut AnyObject =
+                        msg_send![web, hitTest: NSPoint::new(400.0, 300.0)];
+                    class_name.contains("WKWebView")
+                        && hit_overlay == web
+                        && hit_button == Retained::as_ptr(&button).cast::<AnyObject>().cast_mut()
+                });
+            let app_windows = || -> usize {
+                unsafe {
+                    let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                    if app.is_null() {
+                        return 0;
+                    }
+                    let list: *mut AnyObject = msg_send![app, windows];
+                    if list.is_null() {
+                        return 0;
+                    }
+                    msg_send![list, count]
+                }
+            };
+            let windows_before = app_windows();
+            let held = page::is_held_in_fullscreen(&hit_tab);
+            let exited = page::exit_fullscreen(&hit_tab);
+            let focused = page::focus_fullscreen_window(&hit_tab, None);
+            let waited = page::when_fullscreen_exits(&hit_tab, || {});
+            let windows_after = app_windows();
+            page::close(&hit_tab);
+            run.check(
+                "paused video subject overlay passes clicks through to WKWebView while other subviews keep hit testing",
+                passed,
+            );
+            run.check(
+                "fullscreen queries on a non-fullscreen WKWebView return false without allocating a window",
+                !held && !exited && !focused && !waited && windows_before == windows_after,
+            );
+
+            use ardia_engine::NativeViewHandle;
+            use objc2_app_kit::NSWindow;
+            use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
+            use std::sync::atomic::{AtomicIsize, Ordering};
+
+            static FAKE_FS_STATE: AtomicIsize = AtomicIsize::new(1);
+
+            define_class!(
+                #[unsafe(super(WKWebView, NSView))]
+                #[thread_kind = MainThreadOnly]
+                #[name = "FakeFullscreenStateWebView"]
+                struct FakeFullscreenStateWebView;
+
+                unsafe impl NSObjectProtocol for FakeFullscreenStateWebView {}
+
+                impl FakeFullscreenStateWebView {
+                    #[unsafe(method(fullscreenState))]
+                    fn fullscreen_state(&self) -> isize {
+                        FAKE_FS_STATE.load(Ordering::Relaxed)
+                    }
+                }
+            );
+
+            define_class!(
+                #[unsafe(super(NSView))]
+                #[thread_kind = MainThreadOnly]
+                #[name = "GPUINativeViewContainer"]
+                struct FakeNativeViewContainer;
+
+                unsafe impl NSObjectProtocol for FakeNativeViewContainer {}
+            );
+
+            define_class!(
+                #[unsafe(super(NSWindow))]
+                #[thread_kind = MainThreadOnly]
+                #[name = "FakeWebCoreFullScreenWindow"]
+                struct FakeWebCoreFullScreenWindow;
+
+                unsafe impl NSObjectProtocol for FakeWebCoreFullScreenWindow {}
+            );
+
+            let active_fs_checked = MainThreadMarker::new().is_some_and(|mtm| unsafe {
+                let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 300.0));
+                let config = WKWebViewConfiguration::new(mtm);
+                let web_alloc: Allocated<AnyObject> =
+                    msg_send![FakeFullscreenStateWebView::class(), alloc];
+                let web: Retained<AnyObject> = msg_send![
+                    web_alloc,
+                    initWithFrame: frame,
+                    configuration: &*config
+                ];
+                let web_handle =
+                    NativeViewHandle(Retained::as_ptr(&web).cast::<std::ffi::c_void>().cast_mut());
+
+                FAKE_FS_STATE.store(1, Ordering::Relaxed);
+                let before_detached = app_windows();
+                let detached_held = page::view_has_fullscreen_window(web_handle);
+                let after_detached = app_windows();
+
+                let normal_alloc: *mut AnyObject = msg_send![class!(NSWindow), alloc];
+                let normal_win: *mut AnyObject = msg_send![
+                    normal_alloc,
+                    initWithContentRect: frame,
+                    styleMask: 1usize | 2 | 4 | 8,
+                    backing: 2usize,
+                    defer: false
+                ];
+                let _: () = msg_send![normal_win, setReleasedWhenClosed: false];
+                let _: () = msg_send![normal_win, setAlphaValue: 0.0f64];
+                let container_class = AnyClass::get(c"GPUINativeViewContainer")
+                    .unwrap_or_else(FakeNativeViewContainer::class);
+                let container_alloc: Allocated<AnyObject> = msg_send![container_class, alloc];
+                let container: Retained<AnyObject> =
+                    msg_send![container_alloc, initWithFrame: frame];
+                let _: () = msg_send![&*container, addSubview: &*web];
+                let normal_content: *mut AnyObject = msg_send![normal_win, contentView];
+                let _: () = msg_send![normal_content, addSubview: &*container];
+                let before_inline = app_windows();
+                let inline_held = page::view_has_fullscreen_window(web_handle);
+                let after_inline = app_windows();
+                let _: () = msg_send![&*web, removeFromSuperview];
+                let _: () = msg_send![normal_win, close];
+                let _: () = msg_send![normal_win, release];
+
+                FAKE_FS_STATE.store(2, Ordering::Relaxed);
+                let fs_alloc: *mut AnyObject =
+                    msg_send![FakeWebCoreFullScreenWindow::class(), alloc];
+                let fs_win: *mut AnyObject = msg_send![
+                    fs_alloc,
+                    initWithContentRect: frame,
+                    styleMask: 1usize | 2 | 4 | 8,
+                    backing: 2usize,
+                    defer: false
+                ];
+                let _: () = msg_send![fs_win, setReleasedWhenClosed: false];
+                let _: () = msg_send![fs_win, setAlphaValue: 0.0f64];
+                let fs_content: *mut AnyObject = msg_send![fs_win, contentView];
+                let _: () = msg_send![fs_content, addSubview: &*web];
+                let before_fs = app_windows();
+                let fs_held = page::view_has_fullscreen_window(web_handle);
+                let after_fs = app_windows();
+                let _: () = msg_send![&*web, removeFromSuperview];
+                let _: () = msg_send![fs_win, close];
+                let _: () = msg_send![fs_win, release];
+
+                !detached_held
+                    && before_detached == after_detached
+                    && !inline_held
+                    && before_inline == after_inline
+                    && fs_held
+                    && before_fs == after_fs
+            });
+            run.check(
+                "fullscreen_window_of with non-zero fullscreenState never allocates a window and only matches a fullscreen window",
+                active_fs_checked,
+            );
+        }
+
         let _ = std::fs::remove_dir_all(&scratch);
         eprintln!("{} passed, {} failed", run.passed, run.failures.len());
         if run.failures.is_empty() { 0 } else { 1 }

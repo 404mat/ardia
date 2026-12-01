@@ -50,6 +50,11 @@ void WatchSight();
 
 extern "C" bool ardia_pip_user_in_another_app(void) { return !NSApp.isActive || ardia_pip::ActiveOnlyForPictureInPicture(); }
 
+extern "C" bool ardia_pip_window_is_key(void) {
+  NSWindow *key = NSApp.keyWindow;
+  return NSApp.isActive && key && [ArdiaPiPController forWindow:key] != nil;
+}
+
 extern "C" void ardia_bridge_set_consent_epoch(const char *epoch) {
   NSString *copied = epoch ? [NSString stringWithUTF8String:epoch] ?: @"" : @"";
   os_unfair_lock_lock(&gConsentEpochLock);

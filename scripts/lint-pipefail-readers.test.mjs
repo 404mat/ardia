@@ -12,7 +12,6 @@ const RELEASE_PATH_UNTIL_NIGHTLY_2 = new Set([
   ".claude/skills/release/scripts/delta-test.sh",
   ".claude/skills/release/scripts/feed.sh",
   ".claude/skills/release/scripts/gpui-smoke.sh",
-  ".claude/skills/release/scripts/handoff-race.sh",
   ".claude/skills/release/scripts/smoke.sh",
   ".claude/skills/release/scripts/update-test.sh",
   ".github/release/signing.sh",
