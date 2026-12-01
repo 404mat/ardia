@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ardia_engine::{EngineTabId, ExtensionActionStates, ExtensionViewKind, Services, TabCommand};
+use ardia_state::extension_rules::ExtensionInstallSource;
 use ardia_state::{ProfileId, TabId, WindowId};
 use ardia_ui::host_data::{ExtensionItem, ExtensionList, ExtensionPopupView, HostTopics};
 use ardia_ui::primitives::favicon::decode_data_uri;
@@ -480,7 +481,8 @@ pub fn parse_list(reply: &Value, private: bool) -> Vec<ExtensionItem> {
                 action_enabled: true,
                 may_modify: flag(row, "mayModify"),
                 options_url: Some(text(row, "optionsUrl")).filter(|url| !url.is_empty()),
-                from_web_store: flag(row, "fromWebStore"),
+                from_web_store: ExtensionInstallSource::from_engine_row(row)
+                    == ExtensionInstallSource::WebStore,
                 side_panel: !text(row, "sidePanel").is_empty(),
             })
         })
