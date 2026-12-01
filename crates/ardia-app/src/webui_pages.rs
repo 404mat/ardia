@@ -204,11 +204,8 @@ pub fn settings_shown(pane: Option<&'static str>) {
     }
 }
 
-fn shown_page(state: &BrowserState) -> Option<String> {
-    let settings = *SETTINGS_PANE.lock();
-    settings
-        .map(|pane| format!("settings/{pane}"))
-        .or_else(|| active_page(state))
+fn settings_page() -> Option<String> {
+    SETTINGS_PANE.lock().map(|pane| format!("settings/{pane}"))
 }
 
 pub fn active_page(state: &BrowserState) -> Option<String> {
@@ -280,7 +277,7 @@ pub fn start(store: &Arc<BrowserStore>, session_start: i64) {
         .and_then(|value| read_saved(&value))
         .filter(|sample| sample.session_start < session_start);
     let state = store.snapshot();
-    let shown = shown_page(&state);
+    let shown = settings_page().or_else(|| active_page(&state));
     let weak = Arc::downgrade(store);
     let watch = store.subscribe(
         Interest::Topics(Topics::TABS | Topics::WINDOWS | Topics::FOCUS | Topics::PROFILES),
@@ -315,13 +312,14 @@ fn state_changed(state: &BrowserState) {
 }
 
 fn page_maybe_changed(state: &BrowserState) {
-    let page = shown_page(state);
+    let tab_page = active_page(state);
     let sharing = sharing();
     let wait = {
         let mut guard = SAMPLER.lock();
         let Some(sampler) = guard.as_mut() else {
             return;
         };
+        let page = settings_page().or(tab_page);
         if sampler.shown == page {
             return;
         }
@@ -364,10 +362,10 @@ pub fn record() {
     else {
         return;
     };
-    let page = store
+    let tab_page = store
         .as_ref()
         .and_then(std::sync::Weak::upgrade)
-        .and_then(|store| shown_page(&store.snapshot()));
+        .and_then(|store| active_page(&store.snapshot()));
     let sample = {
         let mut guard = SAMPLER.lock();
         let Some(sampler) = guard.as_mut() else {
@@ -376,6 +374,7 @@ pub fn record() {
         if !ardia_telemetry::still_valid(consent.as_ref()) {
             return;
         }
+        let page = settings_page().or(tab_page);
         let Some(sample) = sampler.take_sample(began, page.as_deref(), now_ms()) else {
             return;
         };

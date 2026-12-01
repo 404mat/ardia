@@ -311,7 +311,10 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     profile, comes back.
     The GPUI app (#5121, `crates/ardia-app/src/webui_pages.rs`) keeps the same pages, samples and rules and sends
     `ctx_webui_pages` with native crashes; it saves them as `webuiPages` in telemetry.json. It doesn't send the
-    other `ctx_*` fields yet.
+    other `ctx_*` fields yet. Settings is its own window there, not a tab page, so while the Settings window is the
+    active window its pane counts as the page `settings/<pane>` (`general`, `profiles`, `tabs`, `appearance`,
+    `automations`, `plugins`, `shortcuts`, `advanced`; #5381), and the front tab's page counts again once another
+    window is active or Settings closes. Watch `settings/*` entries in `ctx_webui_pages` on native crashes.
   - Chromium Framework frames are named from the engine's own symbols, which the engine release publishes with
     their UUIDs (#1054: `publish-engine.sh` uploads the build's dSYMs, `scripts/symbolicate-crash.sh` resolves a
     crash event's frames by the `crash_images` UUID). Nothing is sent from the app for this.
