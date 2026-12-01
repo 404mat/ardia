@@ -4,7 +4,7 @@ import { holdsBack, noteFileHealth } from "./fileHealth.ts";
 import { baseKeysWith, baseWritesUnder, dropBase, dropRecord, putBase, putRecord, visible } from "./scopeKeys.ts";
 export * from "./scopeKeys.ts";
 import { covered, isApplied, markApplied, raiseApplied } from "./applied.ts";
-import { awaitsRecovery, cancelIfRaced, countReapplied, failedTargets, finishBatch, settleOwedRetirements, startApplying, takeReapplied, writeAhead, type WriteAhead } from "./applyBatches.ts";
+import { awaitsRecovery, cancelIfRaced, countReapplied, failedTargets, finishWriteAhead, settleOwedRetirements, startApplying, takeReapplied, writeAhead, type WriteAhead } from "./applyBatches.ts";
 import { recoverBatches } from "./applyRecovery.ts";
 import { ingestOrder, parseSyncFile } from "./syncFile.ts";
 import { queueOutgoing, settleDurable, settleWhenDurable, utf8Size } from "./outgoing.ts";
@@ -377,7 +377,7 @@ export async function syncScope(args: {
     journalFailed ||= !!ahead?.failed;
     heldApply ||= !!ahead?.failed;
     const applied = !heldApply && !rebaseWaits && !cancelled && (await applyAdapter(state, adapter, keys, now(), 2 * (options?.tombstoneTTL ?? DEFAULTS.tombstoneTTL), applyHeld, deferred));
-    finishBatch(ahead?.batch ?? null, applied, options);
+    finishWriteAhead(ahead, applied, keys, deferred, options);
     if (applied && !deferred.size && !held) noteRebased(state, adapter);
     heldApply ||= applyHeld();
     if (!applied) for (const key of keys) if (key.startsWith(adapter.prefix)) unapplied.push(key);
