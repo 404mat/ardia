@@ -1201,6 +1201,7 @@ impl AppCoordinator {
 
 impl AppCoordinator {
     pub(crate) fn forget_closed_window(&self, window: &WindowId) {
+        crate::little_handoff::closed(window);
         self.close_popup(window);
         self.shut_side_panel(window);
         let mut bridge = self.bridge.lock();
