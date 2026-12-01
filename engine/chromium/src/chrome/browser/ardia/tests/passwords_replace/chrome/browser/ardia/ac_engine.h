@@ -45,6 +45,7 @@ struct Outcome {
   int replies = 0;
   bool ok = false;
   std::string error;
+  std::string json;
 };
 class Reply {
  public:
@@ -59,6 +60,12 @@ class Reply {
   }
   void Ok() { Answer(true, {}); }
   void Error(std::string_view message) { Answer(false, message); }
+  void SendSecretJSON(std::string& json) {
+    if (outcome_) {
+      outcome_->json = json;
+    }
+    Answer(true, {});
+  }
 
  private:
   void Answer(bool ok, std::string_view error) {
@@ -72,6 +79,7 @@ class Reply {
 };
 class Call {
  public:
+  bool Bool(std::string_view key) const { return String(key) == "true"; }
   Call(Profile* profile, std::map<std::string, std::string> strings, std::optional<std::string> password,
        Outcome* outcome, std::optional<std::string> expected = std::nullopt)
       : profile_(profile),

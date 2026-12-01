@@ -6,8 +6,9 @@ use ardia_state::sync_engine::scope::{
     Adapter, ApplyRecords, ExtractContext, Extraction, ScopeState,
 };
 use ardia_state::sync_engine::{IndexMap, IndexSet};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 use super::{CycleContext, data_engine};
 
@@ -15,6 +16,7 @@ pub const PASSWORD: &str = "pws:";
 pub const LEGACY_PASSWORD: &str = "pw:";
 pub const READ_INTERVAL_MS: i64 = 30_000;
 pub const QUIET_MS: i64 = 30_000;
+const PARTIAL_REPLACES: &str = "passwordPartialReplaces";
 const SETTLE_TRIES: usize = 20;
 const SETTLE_PAUSE: Duration = Duration::from_millis(250);
 
@@ -28,7 +30,26 @@ pub struct SealedLogin {
     pub username: String,
     pub sealed: Option<String>,
     pub created: i64,
-    pending_conflict: bool,
+    pending_conflict: Option<PendingCopy>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct PartialReplace {
+    original: String,
+    written: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PendingCopy {
+    written: String,
+    confirmed: bool,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SaveResult {
+    Saved,
+    Partial,
+    Failed,
 }
 
 struct LoginCandidate<'a> {
@@ -59,13 +80,13 @@ pub fn sealed_logins(
     reply: &str,
     seal: &dyn Fn(&str, &str, &str) -> Option<String>,
 ) -> Option<Vec<SealedLogin>> {
-    sealed_logins_with_pending(reply, seal, |_| None)
+    sealed_logins_with_pending(reply, seal, |_, _| None)
 }
 
 fn sealed_logins_with_pending(
     reply: &str,
     seal: &dyn Fn(&str, &str, &str) -> Option<String>,
-    pending: impl Fn(&str) -> Option<(String, String)>,
+    pending: impl Fn(&str, &str) -> Option<(String, PendingCopy)>,
 ) -> Option<Vec<SealedLogin>> {
     let mut parsed: Value = serde_json::from_str(reply).ok()?;
     let result = (|| {
@@ -100,10 +121,10 @@ fn sealed_logins_with_pending(
                     }
                 })?;
                 let mut sealed = seal(chosen.password, &origin, username);
-                let mut pending_conflict = false;
+                let mut pending_conflict = None;
                 if candidates.len() > 1
-                    && let Some((base, remote)) = pending(&key_of(&origin, username))
-                    && sealed.as_deref() == Some(remote.as_str())
+                    && let Some(winner) = sealed.as_deref()
+                    && let Some((base, pending)) = pending(&key_of(&origin, username), winner)
                 {
                     let local = candidates
                         .iter()
@@ -112,7 +133,8 @@ fn sealed_logins_with_pending(
                                 return None;
                             }
                             let secret = seal(candidate.password, &origin, username)?;
-                            (secret != base && secret != remote).then_some((candidate, secret))
+                            (secret != base && secret != pending.written)
+                                .then_some((candidate, secret))
                         })
                         .reduce(|first, next| {
                             if next.0.modified > first.0.modified {
@@ -124,7 +146,7 @@ fn sealed_logins_with_pending(
                     if let Some((local, secret)) = local {
                         chosen = local;
                         sealed = Some(secret);
-                        pending_conflict = true;
+                        pending_conflict = Some(pending);
                     }
                 }
                 Some(SealedLogin {
@@ -156,7 +178,7 @@ struct Local {
     username: String,
     sealed: String,
     created: i64,
-    pending_conflict: bool,
+    pending_conflict: Option<PendingCopy>,
 }
 
 pub struct PasswordsAdapter {
@@ -184,28 +206,54 @@ fn password_value(value: Option<&Value>) -> Option<(String, String, String)> {
     ))
 }
 
-fn pending_passwords(base: Option<Value>, remote: Option<&Value>) -> Option<(String, String)> {
-    let base = base?.get("s")?.as_str()?.to_owned();
-    let remote = remote?.get("s")?.as_str()?;
-    (base != remote).then(|| (base, remote.to_owned()))
+fn confirmed_partial_replaces(state: &ScopeState) -> IndexMap<String, PartialReplace> {
+    state
+        .other
+        .get(PARTIAL_REPLACES)
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default()
 }
 
-fn replacement_may_have_landed(state: &ScopeState, key: &str, base: &str, remote: &str) -> bool {
+fn pending_password(
+    state: &ScopeState,
+    confirmed: &IndexMap<String, PartialReplace>,
+    key: &str,
+    base: Option<Value>,
+    winner: &str,
+) -> Option<(String, PendingCopy)> {
+    let (_, _, base) = password_value(base.as_ref())?;
+    if base == winner {
+        return None;
+    }
+    let confirmed = confirmed
+        .get(key)
+        .is_some_and(|write| write.original == base && write.written == winner);
     let secret_matches = |value: Option<&str>, expected: &str| {
         value
             .and_then(|value| serde_json::from_str::<Value>(value).ok())
             .and_then(|value| password_value(Some(&value)))
             .is_some_and(|(_, _, secret)| secret == expected)
     };
-    state.applying.iter().flatten().any(|batch| {
-        batch.p == PASSWORD
-            && batch.ok.is_none()
-            && (batch.f.is_some() || batch.r.is_some())
-            && !batch.settled.contains(key)
-            && !batch.superseded.contains(key)
-            && batch.k.get(key).is_some_and(|(from, to)| {
-                secret_matches(from.as_deref(), base) && secret_matches(to.as_deref(), remote)
-            })
+    let uncertain = || {
+        state.applying.iter().flatten().any(|batch| {
+            batch.p == PASSWORD
+                && batch.ok.is_none()
+                && (batch.f.is_some() || batch.l != ardia_state::sync_engine::scope::this_launch())
+                && !batch.settled.contains(key)
+                && !batch.superseded.contains(key)
+                && batch.k.get(key).is_some_and(|(from, to)| {
+                    secret_matches(from.as_deref(), &base) && secret_matches(to.as_deref(), winner)
+                })
+        })
+    };
+    (confirmed || uncertain()).then(|| {
+        (
+            base,
+            PendingCopy {
+                written: winner.to_owned(),
+                confirmed,
+            },
+        )
     })
 }
 
@@ -217,7 +265,7 @@ impl PasswordsAdapter {
 
     fn read(
         &self,
-        pending: impl Fn(&str) -> Option<(String, String)>,
+        pending: impl Fn(&str, &str) -> Option<(String, PendingCopy)>,
     ) -> Option<IndexMap<String, Local>> {
         let keys = self.cx.keys.clone()?;
         let reply =
@@ -251,13 +299,19 @@ impl PasswordsAdapter {
         )
     }
 
-    fn save(&self, origin: &str, username: &str, sealed: &str, replacing: Option<&str>) -> bool {
+    fn save(
+        &self,
+        origin: &str,
+        username: &str,
+        sealed: &str,
+        replacing: Option<&str>,
+    ) -> SaveResult {
         let Some(keys) = self.cx.keys.clone() else {
-            return false;
+            return SaveResult::Failed;
         };
         let Ok(password) = keys.open_password(sealed, origin, username) else {
             log::warn!("[sync] a synced password didn't open for its login; not saving it");
-            return false;
+            return SaveResult::Failed;
         };
         let consent = ardia_telemetry::counts::consent_in_scope();
         let replaced = |saved: bool| {
@@ -276,7 +330,7 @@ impl PasswordsAdapter {
                 Err(_) => {
                     log::warn!("[sync] the saved password didn't open for its login; it stays");
                     replaced(false);
-                    return false;
+                    return SaveResult::Failed;
                 }
             },
             None => None,
@@ -285,21 +339,33 @@ impl PasswordsAdapter {
             json!({ "origin": origin, "username": username, "password": password.as_str() });
         if let Some(expected) = &expected {
             args["expected"] = Value::String(expected.as_str().to_owned());
+            args["reportPartial"] = Value::Bool(true);
         }
-        let saved: Option<Zeroizing<String>> =
-            data_engine::call_secret(&self.cx, &self.profile, "ac_passwords_replace", args);
+        let reply = data_engine::call_secret(&self.cx, &self.profile, "ac_passwords_replace", args);
+        let result = match reply
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<Value>(json).ok())
+        {
+            Some(value) if value["partial"] == Value::Bool(true) => SaveResult::Partial,
+            Some(value) => match ardia_engine::services::reply_error(&value) {
+                None => SaveResult::Saved,
+                Some(_) => SaveResult::Failed,
+            },
+            None => SaveResult::Failed,
+        };
+        let saved = result == SaveResult::Saved;
         if expected.is_some() {
-            replaced(saved.is_some());
-            if saved.is_none() {
-                log::warn!("[sync] replacing a saved password failed; the saved one stays");
+            replaced(saved);
+            if !saved {
+                log::warn!("[sync] a saved login couldn't be fully updated");
             }
         } else {
             ardia_telemetry::counts::add_for(consent.as_ref(), "sync_password_adds", 1);
-            if saved.is_none() {
+            if !saved {
                 ardia_telemetry::counts::add_for(consent.as_ref(), "sync_password_add_failures", 1);
             }
         }
-        saved.is_some()
+        result
     }
 }
 
@@ -333,7 +399,10 @@ impl Adapter for PasswordsAdapter {
         if now < quiet_until || (now - last_read < READ_INTERVAL_MS && !self.forced) {
             return None;
         }
-        let local = self.read(|key| pending_passwords(cx.base(key), cx.remote(key)))?;
+        let confirmed = confirmed_partial_replaces(cx.state());
+        let local = self.read(|key, winner| {
+            pending_password(cx.state(), &confirmed, key, cx.base(key), winner)
+        })?;
         let mut blocked = self.with_memory(|m| {
             m.last_read = now;
             m.created = local.iter().map(|(k, l)| (k.clone(), l.created)).collect();
@@ -342,12 +411,12 @@ impl Adapter for PasswordsAdapter {
         blocked.extend(
             local
                 .iter()
-                .filter(|(_, login)| login.pending_conflict)
+                .filter(|(_, login)| login.pending_conflict.is_some())
                 .map(|(key, _)| key.clone()),
         );
         let values: IndexMap<String, Value> = local
             .into_iter()
-            .filter(|(_, login)| !login.pending_conflict)
+            .filter(|(_, login)| login.pending_conflict.is_none())
             .map(|(k, l)| (k, json!({ "o": l.origin, "u": l.username, "s": l.sealed })))
             .collect();
         Some(Extraction::of(values).ignoring(move |key| blocked.contains(key)))
@@ -369,90 +438,135 @@ impl Adapter for PasswordsAdapter {
         changed: &IndexSet<String>,
         records: &ApplyRecords,
     ) -> bool {
-        let Some(local) = self.read(|key| pending_passwords(records.base(key), visible.get(key)))
-        else {
+        let confirmed = confirmed_partial_replaces(records.state());
+        let Some(local) = self.read(|key, winner| {
+            pending_password(records.state(), &confirmed, key, records.base(key), winner)
+        }) else {
             return false;
         };
-        let passwordless = self.with_memory(|m| m.passwordless.clone());
-        let mut ok = true;
-        for key in changed {
-            if records.held() {
-                return false;
-            }
-            if passwordless.contains(key) {
-                records.defer(key);
-                continue;
-            }
-            if let Some(have) = local.get(key).filter(|login| login.pending_conflict) {
-                if let Some((base, remote)) = pending_passwords(records.base(key), visible.get(key))
-                    && replacement_may_have_landed(records.state(), key, &base, &remote)
-                {
-                    self.save(&have.origin, &have.username, &have.sealed, Some(&remote));
-                }
-                records.defer(key);
-                continue;
-            }
-            let value = password_value(visible.get(key));
-            if visible.contains_key(key) && value.is_none() {
-                return false;
-            }
-            let have = local.get(key);
-            let known = password_value(records.base(key).as_ref()).map(|(_, _, s)| s);
-            if let Some(have) = have
-                && known.as_deref() != Some(have.sealed.as_str())
-            {
-                continue;
-            }
-            match (value, have) {
-                (Some((o, u, s)), have) => {
-                    if have.is_some_and(|h| h.sealed == s) {
-                        continue;
-                    }
-                    let saved = self.save(&o, &u, &s, have.map(|h| h.sealed.as_str()));
-                    if saved {
-                        records.landed(key);
-                    }
-                    ok = saved && ok;
-                }
-                (None, Some(have)) => {
-                    let deleted = self.remove(have);
-                    if deleted {
-                        records.landed(key);
-                    }
-                    ok = deleted && ok;
-                }
-                (None, None) => {}
-            }
-        }
-        let landed = |now: &IndexMap<String, Local>, key: &str| match visible.get(key) {
-            None => !now.contains_key(key),
-            Some(value) => password_value(Some(value))
-                .is_none_or(|(_, _, s)| now.get(key).is_some_and(|l| l.sealed == s)),
-        };
-        let mut settled = false;
-        for attempt in 0..SETTLE_TRIES {
-            if records.held() {
-                return false;
-            }
+        let mut partial = confirmed.clone();
+        let result = (|| {
             let passwordless = self.with_memory(|m| m.passwordless.clone());
-            settled = self.read(|_| None).is_some_and(|now| {
-                changed.iter().all(|k| {
-                    passwordless.contains(k)
-                        || local.get(k).is_some_and(|login| login.pending_conflict)
-                        || landed(&now, k)
-                })
-            });
-            if settled {
-                break;
+            let mut ok = true;
+            for key in changed {
+                if records.held() {
+                    return false;
+                }
+                if passwordless.contains(key) {
+                    records.defer(key);
+                    continue;
+                }
+                if let Some(have) = local.get(key)
+                    && let Some(pending) = &have.pending_conflict
+                {
+                    if pending.confirmed
+                        && self.save(
+                            &have.origin,
+                            &have.username,
+                            &have.sealed,
+                            Some(&pending.written),
+                        ) == SaveResult::Saved
+                    {
+                        partial.shift_remove(key);
+                    }
+                    records.defer(key);
+                    continue;
+                }
+                let known = password_value(records.base(key).as_ref()).map(|(_, _, s)| s);
+                if partial
+                    .get(key)
+                    .is_some_and(|entry| Some(&entry.original) != known.as_ref())
+                {
+                    partial.shift_remove(key);
+                }
+                let value = password_value(visible.get(key));
+                if visible.contains_key(key) && value.is_none() {
+                    return false;
+                }
+                let have = local.get(key);
+                if let Some(have) = have
+                    && known.as_deref() != Some(have.sealed.as_str())
+                {
+                    continue;
+                }
+                match (value, have) {
+                    (Some((o, u, s)), have) => {
+                        if have.is_some_and(|h| h.sealed == s) {
+                            continue;
+                        }
+                        match self.save(&o, &u, &s, have.map(|h| h.sealed.as_str())) {
+                            SaveResult::Saved => {
+                                partial.shift_remove(key);
+                                records.landed(key);
+                            }
+                            SaveResult::Partial => {
+                                if let Some(original) = known {
+                                    partial.insert(
+                                        key.clone(),
+                                        PartialReplace {
+                                            original,
+                                            written: s,
+                                        },
+                                    );
+                                }
+                                ok = false;
+                            }
+                            SaveResult::Failed => ok = false,
+                        }
+                    }
+                    (None, Some(have)) => {
+                        let deleted = self.remove(have);
+                        if deleted {
+                            records.landed(key);
+                        }
+                        ok = deleted && ok;
+                    }
+                    (None, None) => {}
+                }
             }
-            if attempt + 1 < SETTLE_TRIES {
-                std::thread::sleep(SETTLE_PAUSE);
+            let landed = |now: &IndexMap<String, Local>, key: &str| match visible.get(key) {
+                None => !now.contains_key(key),
+                Some(value) => password_value(Some(value))
+                    .is_none_or(|(_, _, s)| now.get(key).is_some_and(|l| l.sealed == s)),
+            };
+            let mut settled = false;
+            for attempt in 0..SETTLE_TRIES {
+                if records.held() {
+                    return false;
+                }
+                let passwordless = self.with_memory(|m| m.passwordless.clone());
+                settled = self.read(|_, _| None).is_some_and(|now| {
+                    changed.iter().all(|k| {
+                        passwordless.contains(k)
+                            || local
+                                .get(k)
+                                .is_some_and(|login| login.pending_conflict.is_some())
+                            || landed(&now, k)
+                    })
+                });
+                if settled {
+                    break;
+                }
+                if attempt + 1 < SETTLE_TRIES {
+                    std::thread::sleep(SETTLE_PAUSE);
+                }
             }
+            if !settled {
+                self.with_memory(|m| m.quiet_until = ardia_state::store::now_ms() + QUIET_MS);
+            }
+            ok
+        })();
+        if partial != confirmed {
+            records.set_local_metadata(
+                PARTIAL_REPLACES,
+                if partial.is_empty() {
+                    Value::Null
+                } else {
+                    json!(partial)
+                },
+            );
         }
-        if !settled {
-            self.with_memory(|m| m.quiet_until = ardia_state::store::now_ms() + QUIET_MS);
-        }
-        ok
+        result
     }
 }
 
@@ -535,69 +649,90 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_remote_write_cannot_be_republished_after_recovering_the_local_edit() {
-        use ardia_state::sync_engine::apply_batches::ApplyBatch;
+    fn a_confirmed_partial_password_write_recovers_before_publishing_even_after_a_new_remote_update()
+     {
         use ardia_state::sync_engine::scope::SyncRecord;
 
         let (cx, engine) = fake::context(BrowserState::default(), "AAAA");
         let origin = "https://a.com";
         let username = "ann";
         let key = key_of(origin, username);
-        let keys = cx.keys.as_ref().unwrap();
-        let sealed = |password| keys.seal_password(password, origin, username).unwrap();
-        let old = sealed("old");
-        let remote = sealed("remote");
-        let edit = sealed("local edit");
+        let seal = |password| {
+            cx.keys
+                .as_ref()
+                .unwrap()
+                .seal_password(password, origin, username)
+                .unwrap()
+        };
         let value = |secret| json!({"o": origin, "u": username, "s": secret});
+        let old = seal("old");
+        let remote = seal("remote");
+        let update = seal("remote again");
+        let edit = seal("local edit");
         let mut state = ScopeState {
             joined: true,
             ..ScopeState::default()
         };
-        let from = value(old).to_string();
-        let to = value(remote.clone());
-        state.put_base(&key, from.clone());
+        state.put_base(&key, value(old.clone()).to_string());
         state.records.insert(
             key.clone(),
             SyncRecord {
                 h: "000000000001054:0000:BBBB".into(),
-                v: to.clone(),
+                v: value(remote.clone()),
                 o: ("BBBB".into(), 1),
             },
         );
         state.unapplied.push(key.clone());
-        state.applying = Some(vec![ApplyBatch {
-            id: 1,
-            p: PASSWORD.into(),
-            l: "previous-launch".into(),
-            at: 1054,
-            done: Some(11.0),
-            r: None,
-            f: Some(1),
-            ok: None,
-            cut: None,
-            k: IndexMap::from([(key.clone(), (Some(from), Some(to.to_string())))]),
-            settled: HashSet::new(),
-            superseded: HashSet::new(),
-        }]);
-        let account = Arc::new(Mutex::new("remote".to_owned()));
-        let stored = account.clone();
-        engine.answer(move |name, args| match name {
-            "ac_passwords_logins" => Some(json!({"logins": [
-                {"realm": "https://a.com/", "username": "ann", "password": "local edit", "created": 1000, "modified": 1042},
-                {"realm": "https://a.com/", "username": "ann", "password": *stored.lock(), "created": 1000, "modified": 1054}
-            ]})),
-            "ac_passwords_replace" => {
-                let mut stored = stored.lock();
-                if args["expected"].as_str()? != *stored {
-                    return None;
-                }
-                *stored = args["password"].as_str()?.to_owned();
-                Some(json!({"ok": true}))
+        let copies = Arc::new(Mutex::new(("old".to_owned(), "old".to_owned())));
+        let stored = copies.clone();
+        engine.answer(move |name, args| {
+            let mut stored = stored.lock();
+            match name {
+                "ac_passwords_logins" => Some(json!({"logins": [
+                    {"realm": "https://a.com/", "username": "ann", "password": stored.0, "created": 1000, "modified": 1042},
+                    {"realm": "https://a.com/", "username": "ann", "password": stored.1, "created": 1000, "modified": 1054}
+                ]})),
+                "ac_passwords_replace" => match (args["expected"].as_str()?, args["password"].as_str()?) {
+                    ("old", "remote") => {
+                        assert_eq!(args["reportPartial"], true);
+                        *stored = ("local edit".into(), "remote".into());
+                        Some(json!({"partial": true}))
+                    }
+                    ("remote", "local edit") => {
+                        stored.1 = "local edit".into();
+                        Some(json!({"ok": true}))
+                    }
+                    _ => panic!("unexpected password write"),
+                },
+                _ => None,
             }
-            _ => None,
         });
         let profile = ProfileId::from("default");
         let transport = MemoryTransport::default();
+        run_cycle(
+            &transport,
+            "p:x",
+            &mut state,
+            "AAAA",
+            vec![adapter(&cx, &profile, true)],
+        );
+        let mut state: ScopeState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(
+            confirmed_partial_replaces(&state)[&key],
+            PartialReplace {
+                original: old,
+                written: remote.clone()
+            }
+        );
+        state.records.insert(
+            key.clone(),
+            SyncRecord {
+                h: "000000000001056:0000:BBBB".into(),
+                v: value(update),
+                o: ("BBBB".into(), 2),
+            },
+        );
         for _ in 0..3 {
             run_cycle(
                 &transport,
@@ -607,8 +742,9 @@ mod tests {
                 vec![adapter(&cx, &profile, true)],
             );
         }
-        assert_eq!(*account.lock(), "local edit");
+        assert_eq!(*copies.lock(), ("local edit".into(), "local edit".into()));
         assert_eq!(state.records[&key].v["s"], edit);
+        assert!(confirmed_partial_replaces(&state).is_empty());
         assert!(
             transport
                 .all_ops()
@@ -621,8 +757,41 @@ mod tests {
                 .iter()
                 .filter(|name| *name == "ac_passwords_replace")
                 .count(),
-            1
+            2
         );
+    }
+
+    #[test]
+    fn a_failed_apply_step_without_an_engine_receipt_cannot_authorize_a_repair() {
+        use ardia_state::sync_engine::apply_batches::ApplyBatch;
+        let key = "pws:https://a.com\nann";
+        let value = |s| json!({"o": "https://a.com", "u": "ann", "s": s});
+        let state = ScopeState {
+            applying: Some(vec![ApplyBatch {
+                id: 1,
+                p: PASSWORD.into(),
+                l: "prior-launch".into(),
+                at: 10,
+                done: Some(1.0),
+                r: None,
+                f: Some(1),
+                ok: None,
+                cut: None,
+                k: IndexMap::from([(
+                    key.into(),
+                    (
+                        Some(value("base").to_string()),
+                        Some(value("remote").to_string()),
+                    ),
+                )]),
+                settled: HashSet::new(),
+                superseded: HashSet::new(),
+            }]),
+            ..ScopeState::default()
+        };
+        let (_, copy) =
+            pending_password(&state, &IndexMap::new(), key, Some(value("base")), "remote").unwrap();
+        assert!(!copy.confirmed);
     }
 
     #[test]

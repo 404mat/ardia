@@ -150,13 +150,15 @@ class Replace : public password_manager::PasswordStoreConsumer {
           scoped_refptr<PasswordStoreInterface> account_store,
           Login login,
           std::optional<std::u16string> password,
-          std::optional<std::u16string> expected)
+          std::optional<std::u16string> expected,
+          bool report_partial)
       : owner_(owner),
         reply_(std::move(reply)),
         profile_store_(std::move(profile_store)),
         account_store_(std::move(account_store)),
         login_(std::move(login)),
         removing_(!password),
+        report_partial_(report_partial),
         password_(password.value_or(std::u16string())),
         expected_(std::move(expected)) {
     if (password) {
@@ -170,7 +172,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
     ForgetRead();
     ForgetSteps();
     if (!settled_) {
-      reply_.Error("closed");
+      ReplyError("closed");
     }
   }
 
@@ -404,6 +406,9 @@ class Replace : public password_manager::PasswordStoreConsumer {
     if (!applied) {
       return Finish(kChanged);
     }
+    if (steps_[next_ - 1].kind == Step::Kind::kUpdate) {
+      replacement_landed_ = true;
+    }
     Next();
   }
 
@@ -450,15 +455,26 @@ class Replace : public password_manager::PasswordStoreConsumer {
 
   void Finish(std::string_view error);
 
+  void ReplyError(std::string_view error) {
+    if (report_partial_ && replacement_landed_) {
+      std::string partial = "{\"partial\":true}";
+      reply_.SendSecretJSON(partial);
+    } else {
+      reply_.Error(error);
+    }
+  }
+
   static constexpr std::string_view kChanged = "The login changed while it was being saved";
 
   const raw_ref<ReplacesState> owner_;
   Reply reply_;
   bool settled_ = false;
+  bool replacement_landed_ = false;
   scoped_refptr<PasswordStoreInterface> profile_store_;
   scoped_refptr<PasswordStoreInterface> account_store_;
   const Login login_;
   const bool removing_;
+  const bool report_partial_;
   std::u16string password_;
   std::optional<std::u16string> expected_;
   std::optional<Credentials> profile_;
@@ -481,10 +497,11 @@ class ReplacesState : public ProfileState {
              scoped_refptr<PasswordStoreInterface> account_store,
              Login login,
              std::optional<std::u16string> password,
-             std::optional<std::u16string> expected) {
+             std::optional<std::u16string> expected,
+             bool report_partial = false) {
     replaces_.push_back(std::make_unique<Replace>(*this, std::move(reply), std::move(profile_store),
                                                   std::move(account_store), std::move(login),
-                                                  std::move(password), std::move(expected)));
+                                                  std::move(password), std::move(expected), report_partial));
     replaces_.back()->Start();
   }
 
@@ -515,7 +532,7 @@ void Replace::Finish(std::string_view error) {
   if (error.empty()) {
     reply_.Ok();
   } else {
-    reply_.Error(error);
+    ReplyError(error);
   }
   owner_->Done(this);
 }
@@ -550,7 +567,7 @@ AC_PROFILE_CALL(ac_passwords_replace, ardia::Sensitive{ardia::kMaxReplaceArgsByt
   }
   ardia::StateFor<ardia::ReplacesState>(call.profile())
       .Start(call.TakeReply(), std::move(profile_store), std::move(account_store), std::move(*login), password16,
-             expected16);
+             expected16, call.Bool("reportPartial"));
   ardia::Cleanse(password16);
   if (expected16) {
     ardia::Cleanse(*expected16);

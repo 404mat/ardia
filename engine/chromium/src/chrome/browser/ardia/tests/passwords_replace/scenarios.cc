@@ -256,9 +256,10 @@ struct World {
 
 ardia::Outcome Replace(World& world, const std::string& origin, const std::string& username,
                        std::optional<std::string> password, std::optional<std::string> expected = std::nullopt,
-                       bool run = true) {
+                       bool run = true, bool report_partial = false) {
   ardia::Outcome outcome;
-  ardia::Call call(&world.profile, {{"origin", origin}, {"username", username}}, std::move(password), &outcome,
+  ardia::Call call(&world.profile, {{"origin", origin}, {"username", username},
+                                    {"reportPartial", report_partial ? "true" : "false"}}, std::move(password), &outcome,
                    std::move(expected));
   ac_passwords_replace(call);
   if (run) Runner().RunAll();
@@ -519,7 +520,9 @@ void ClockRollbackLeavesConcurrentProfileEditAheadOfPartialWrite() {
     store.rows.front().date_password_modified = base::Time::Now();
   };
 
-  Failed(Replace(world, "https://a.test", "me", "synced", "old"), "The login changed while it was being saved");
+  const auto outcome = Replace(world, "https://a.test", "me", "synced", "old", true, true);
+  Ok(outcome);
+  assert(outcome.json == "{\"partial\":true}");
   assert(PasswordOf(*world.account_store, "https://a.test/", u"me") == u"synced");
   assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"local");
   assert(world.profile_store->rows.front().date_password_modified >
