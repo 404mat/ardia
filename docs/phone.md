@@ -81,7 +81,11 @@ and registered with `addDocumentStartJavaScript` for all frames before each navi
 navigations that skip `shouldOverrideUrlLoading`, such as a form POST or a redirect). That request waits at most 500 ms
 for the main thread, which works out the script from the settings and lists of that moment and skips it after a newer
 navigation; when the main thread is busier than that, the page starts under the previous registration and the change
-reaches the frames and navigations that follow (logged as "main thread busy"). Every live page registers again
+reaches the frames and navigations that follow (logged as "main thread busy"). The request path is best effort:
+WebView gives a request no navigation identity, so a request from a navigation that was just replaced can arrive after
+the newer one was prepared and can't be told apart from it; the newer page can then start under the older request's
+registration, and `onPageStarted` registers again for the page's own address, so frames and navigations after that are
+right. Every live page registers again
 when a switch, a trusted site (Incognito's own included) or the compiled lists change, so frames created after that
 follow the new setting. A page bound for a trusted site gets it removed, a WebView without document-start scripts runs
 none, and only a page that had it installed is counted. The first is `trusted-replace-argument`: allrecipes.com and the other People Inc sites

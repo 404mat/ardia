@@ -18,7 +18,7 @@ internal object CompiledListFile {
     private const val MAGIC = 0x41524442
     private const val MAX_FILE_BYTES = 96L * 1024 * 1024
     private const val MAX_TEXT_BYTES = 1 shl 20
-    private const val MAX_TEXTS_PER_RULE = FilterParser.MAX_LINE_LENGTH / 2 + 1
+    private const val MAX_TEXTS_PER_RULE = FilterParser.MAX_LINE_LENGTH + 1
 
     fun write(file: File, list: ParsedFilterList, sourceSize: Long, sourceModified: Long) {
         file.parentFile?.mkdirs()

@@ -122,6 +122,24 @@ class ScriptletReviewTest {
     }
 
     @Test
+    fun anExceptionWithAnArgumentForEveryCommaIsStillServedFromItsCache() = runBlocking {
+        val text = "example.com#@#+js(trusted-ra" + ",".repeat(9000) + ")"
+        val parsed = FilterParser.parse(text, "ublock-filters")
+        assertEquals(1, parsed.convertedLines)
+        assertEquals(9001, parsed.scriptlets.bodies.single().size)
+        val catalog = FilterListCatalog("test", listOf(Fixture.entry("ublock-filters")))
+        Fixture(catalog).use { fixture ->
+            fixture.downloader.serve("https://lists.test/ublock-filters.txt", text)
+            fun lists() = FilterLists(fixture.directory.file, fixture.store, fixture.downloader, listOf("en-US"), isMobile = true, catalog = catalog, clock = { fixture.clock.now }, scope = fixture.scope)
+            lists().updateNow()
+            val again = lists()
+            again.loadCompiled()
+            assertEquals(1, again.lastBuildStats.reused)
+            assertEquals(0, again.lastBuildStats.parsed)
+        }
+    }
+
+    @Test
     fun eachSharedHostileValueIsRefusedOrReachesThePageAsData() {
         val hostile = sharedHostileStrings() + listOf("\u2028", "\u2029", "\u0000", "</script><script>globalThis.__ran=1</script>", "*/ globalThis.__ran = 1; /*", "\${globalThis.__ran = 1}", "`", "\\", "\"'", "\uFEFF", "\u202E", "a".repeat(4096))
         assertTrue("the shared list loaded", hostile.size > 50)

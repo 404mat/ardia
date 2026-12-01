@@ -79,7 +79,7 @@ internal class WebViewPage(
     private var filterHandler: ScriptHandler? = null
     private var desktopViewportHandler: ScriptHandler? = null
     private var nightShadeHandler: ScriptHandler? = null
-    private val scriptlets = PageScriptlets(register = { script -> webView?.let { registerScriptlets(it, script) } }, post = { engine.mainHandler.post(it) })
+    private val scriptlets = PageScriptlets(register = { script -> webView?.let { registerScriptlets(it, script) } }, post = { engine.mainHandler.post(it) }, policyFor = ::scriptletsFor)
     private var nightShadeSource: String? = null
     private var nightShadeUrl: String? = null
     private var desktopRewritesShown = 0
@@ -647,11 +647,10 @@ internal class WebViewPage(
     }
 
     internal fun prepareNavigation(web: WebView, url: String) {
-        scriptlets.navigationStarted()
         filterPageUrl = url
         installNightShade(web, url)
         installFilterScripts(web, url)
-        installScriptlets(web, url)
+        if (web === webView && engine.supportsDocumentStartScripts) scriptlets.navigate(url)
     }
 
     private fun scriptletsFor(url: String): String? = engine.filterFor(isPrivate)?.scriptletsAtDocumentStart(url)
@@ -663,17 +662,16 @@ internal class WebViewPage(
     }
 
     private fun installScriptlets(web: WebView, url: String) {
-        if (web === webView && engine.supportsDocumentStartScripts) scriptlets.install(scriptletsFor(url))
+        if (web === webView && engine.supportsDocumentStartScripts) scriptlets.show(url)
     }
 
     internal fun refreshScriptlets() {
-        val web = webView ?: return
-        installScriptlets(web, filterPageUrl ?: web.url ?: return)
+        if (webView != null && engine.supportsDocumentStartScripts) scriptlets.refresh()
     }
 
     internal fun scriptletsBeforeMainFrameRequest(web: WebView, url: String) {
         if (web !== webView || !engine.supportsDocumentStartScripts) return
-        if (scriptlets.beforeRequest { scriptletsFor(url) } == PageScriptlets.BeforeRequest.LATE) {
+        if (scriptlets.beforeRequest(url) { web === webView } == PageScriptlets.BeforeRequest.LATE) {
             Log.w(LOG_TAG, "main thread busy: this page started before its scriptlets caught up; later frames and navigations get the current state")
         }
     }
