@@ -655,8 +655,15 @@ pub fn is_rotating_session_cookie(name: &str) -> bool {
     )
 }
 
-fn authoritative_webkit_sites(before: Vec<String>, after: Vec<String>) -> Vec<String> {
-    before.into_iter().filter(|s| after.contains(s)).collect()
+fn authoritative_webkit_sites(
+    before: Vec<(String, u64)>,
+    after: Vec<(String, u64)>,
+) -> Vec<String> {
+    before
+        .into_iter()
+        .filter(|entry| after.contains(entry))
+        .map(|(site, _)| site)
+        .collect()
 }
 
 fn has_newly_authoritative_site(domains: &[String], at_read: &[String], now: &[String]) -> bool {
@@ -2105,9 +2112,9 @@ impl AppCoordinator {
         domains: &[String],
         origins: &[String],
     ) -> (Option<WebKitRead>, Vec<String>) {
-        let before = shown::sites_in_webkit(&self.store().snapshot(), profile);
+        let before = shown::sites_in_webkit_with_generations(&self.store().snapshot(), profile);
         let read = self.read_webkit(profile, domains, origins).await;
-        let after = shown::sites_in_webkit(&self.store().snapshot(), profile);
+        let after = shown::sites_in_webkit_with_generations(&self.store().snapshot(), profile);
         (read, authoritative_webkit_sites(before, after))
     }
 
@@ -5750,22 +5757,47 @@ mod tests {
         shown::note_webkit_shown_at(&state, &tab, "https://grace-4979.test/account", t0);
         shown::forget_webkit_shown_tab_at(&tab, t0);
 
-        let before_in_grace =
-            shown::sites_in_webkit_at(&state, &profile, t0 + Duration::from_secs(4));
-        let after_in_grace =
-            shown::sites_in_webkit_at(&state, &profile, t0 + Duration::from_millis(4200));
-        let authority_in_grace = authoritative_webkit_sites(before_in_grace, after_in_grace);
+        let before_in_grace = shown::sites_in_webkit_with_generations_at(
+            &state,
+            &profile,
+            t0 + Duration::from_secs(4),
+        );
+        let after_in_grace = shown::sites_in_webkit_with_generations_at(
+            &state,
+            &profile,
+            t0 + Duration::from_millis(4200),
+        );
+        let authority_in_grace =
+            authoritative_webkit_sites(before_in_grace.clone(), after_in_grace);
         assert!(authority_in_grace.contains(&"grace-4979.test".to_owned()));
 
-        let after_grace =
-            shown::sites_in_webkit_at(&state, &profile, t0 + Duration::from_millis(5500));
-        assert!(!after_grace.contains(&"grace-4979.test".to_owned()));
-
-        let crossing_grace = authoritative_webkit_sites(
-            shown::sites_in_webkit_at(&state, &profile, t0 + Duration::from_secs(4)),
-            after_grace,
+        let after_grace = shown::sites_in_webkit_with_generations_at(
+            &state,
+            &profile,
+            t0 + Duration::from_millis(5500),
         );
+        assert!(!after_grace.iter().any(|(s, _)| s == "grace-4979.test"));
+
+        let crossing_grace = authoritative_webkit_sites(before_in_grace.clone(), after_grace);
         assert!(!crossing_grace.contains(&"grace-4979.test".to_owned()));
+
+        shown::note_webkit_shown_at(
+            &state,
+            &tab,
+            "https://grace-4979.test/reopened",
+            t0 + Duration::from_secs(6),
+        );
+        let after_reopen = shown::sites_in_webkit_with_generations_at(
+            &state,
+            &profile,
+            t0 + Duration::from_secs(6),
+        );
+        let reopened_aba = authoritative_webkit_sites(before_in_grace, after_reopen);
+        assert!(
+            !reopened_aba.contains(&"grace-4979.test".to_owned()),
+            "a site that left grace and reopened during the read must not inherit old deletion authority"
+        );
+        shown::forget_webkit_shown_tab_at(&tab, t0 + Duration::from_secs(20));
 
         let sid = PageCookie {
             name: "sid".into(),
@@ -6106,6 +6138,74 @@ mod tests {
             );
         });
         shown::forget_webkit_shown_tab(&tab);
+    }
+
+    #[test]
+    fn reverse_guard_blocks_known_parent_domain_cookie_for_unresolved_departed_host() {
+        let (app, _mock, profile, _page) = carry_app("unresolved-parent-4979");
+        remember_domain("parent-4979.test", "parent-4979.test");
+        remember_domain("unrelated-primary-4979.test", "unrelated-primary-4979.test");
+        with_book(|book| {
+            book.domains.remove("accounts.parent-4979.test");
+        });
+        let state = app.store().snapshot();
+        let tab = state
+            .tabs
+            .values()
+            .find(|t| state.engine_profile(&t.profile_id) == profile && t.page.has_page())
+            .map(|t| t.id.clone())
+            .expect("tab");
+        app.dispatch_quietly(ardia_state::Action::SetEngine {
+            tab: tab.clone(),
+            engine: Some(PageEngine::Webkit),
+        });
+        let state = app.store().snapshot();
+        let t0 = Instant::now();
+        shown::note_webkit_shown_at(&state, &tab, "https://accounts.parent-4979.test/login", t0);
+        shown::forget_webkit_shown_tab_at(&tab, t0);
+
+        let parent_domain_cookie = PageCookie {
+            name: "sid".into(),
+            value: "stale".into(),
+            domain: ".parent-4979.test".into(),
+            path: "/".into(),
+            session: true,
+            ..PageCookie::default()
+        };
+        let primary_cookie = PageCookie {
+            name: "app_sid".into(),
+            value: "fresh".into(),
+            domain: ".unrelated-primary-4979.test".into(),
+            path: "/".into(),
+            session: true,
+            ..PageCookie::default()
+        };
+        let parent_key = cookie_key(&parent_domain_cookie);
+        let primary_key = cookie_key(&primary_cookie);
+
+        let blocked_sites = shown::reverse_blocked_sites_at(&state, &profile, t0);
+        assert!(
+            shown::cookie_matches_any_site(
+                &parent_key,
+                "unrelated-primary-4979.test",
+                &blocked_sites
+            ),
+            "reverse guard must block known parent-domain cookies reaching an unresolved departed host"
+        );
+        assert!(
+            !shown::cookie_matches_any_site(
+                &primary_key,
+                "unrelated-primary-4979.test",
+                &blocked_sites
+            ),
+            "unrelated primary-site cookies remain eligible"
+        );
+
+        let drops = shown::webkit_drops_count_for(shown::sites_in_webkit_at(&state, &profile, t0));
+        assert!(
+            !drops(&parent_key),
+            "unresolved host does not gain authority to delete known parent-domain cookies in Chromium"
+        );
     }
 
     #[test]

@@ -31,6 +31,7 @@ struct ShownState {
     shown: HashMap<TabId, Shown>,
     left: HashMap<String, Left>,
     loading: HashMap<String, usize>,
+    generations: HashMap<String, u64>,
 }
 
 static SHOWN: Mutex<Option<ShownState>> = Mutex::new(None);
@@ -136,6 +137,17 @@ pub fn note_webkit_shown_at(state: &BrowserState, tab: &TabId, url: &str, now: I
         }
         if let Some(host) = host {
             let site = site_of_host(&host);
+            let already_live = shown_state.shown.iter().any(|(other_tab, shown)| {
+                shown.profile == profile
+                    && resolved_site(&shown.host, &shown.site) == site
+                    && still_shown(state, other_tab, &profile)
+            });
+            if !already_live {
+                *shown_state
+                    .generations
+                    .entry(format!("{profile}|{site}"))
+                    .or_insert(0) += 1;
+            }
             shown_state.shown.insert(
                 tab.clone(),
                 Shown {
@@ -288,7 +300,11 @@ impl Drop for LoadingIntoWebKit {
 pub fn begin_loading_into_webkit(profile: &str, site: &str) -> LoadingIntoWebKit {
     let key = format!("{profile}|{site}");
     with_shown(|shown_state| {
-        *shown_state.loading.entry(key.clone()).or_insert(0) += 1;
+        let count = shown_state.loading.entry(key.clone()).or_insert(0);
+        if *count == 0 {
+            *shown_state.generations.entry(key.clone()).or_insert(0) += 1;
+        }
+        *count += 1;
     });
     LoadingIntoWebKit { key }
 }
@@ -298,6 +314,21 @@ pub fn sites_in_webkit(state: &BrowserState, profile: &str) -> Vec<String> {
 }
 
 pub fn sites_in_webkit_at(state: &BrowserState, profile: &str, now: Instant) -> Vec<String> {
+    sites_in_webkit_with_generations_at(state, profile, now)
+        .into_iter()
+        .map(|(site, _)| site)
+        .collect()
+}
+
+pub fn sites_in_webkit_with_generations(state: &BrowserState, profile: &str) -> Vec<(String, u64)> {
+    sites_in_webkit_with_generations_at(state, profile, Instant::now())
+}
+
+pub fn sites_in_webkit_with_generations_at(
+    state: &BrowserState,
+    profile: &str,
+    now: Instant,
+) -> Vec<(String, u64)> {
     with_shown(|shown_state| {
         let gone: Vec<TabId> = shown_state
             .shown
@@ -326,10 +357,14 @@ pub fn sites_in_webkit_at(state: &BrowserState, profile: &str, now: Instant) -> 
         }
         sites
             .into_iter()
-            .filter(|site| {
-                !shown_state
-                    .loading
-                    .contains_key(&format!("{profile}|{site}"))
+            .filter_map(|site| {
+                let key = format!("{profile}|{site}");
+                if shown_state.loading.contains_key(&key) {
+                    None
+                } else {
+                    let generation = shown_state.generations.get(&key).copied().unwrap_or(0);
+                    Some((site, generation))
+                }
             })
             .collect()
     })
@@ -349,10 +384,15 @@ fn cookie_matches_site(domain: &str, site: &str) -> bool {
     }
 }
 
+fn cookie_blocks_site(domain: &str, site: &str) -> bool {
+    cookie_matches_site(domain, site)
+        || (!knows_host(site) && domain.starts_with('.') && cookie_reaches(domain, site))
+}
+
 pub fn cookie_matches_any_site(key: &str, fallback: &str, sites: &[String]) -> bool {
     let domain = domain_of_key(key);
     let target = if domain.is_empty() { fallback } else { domain };
-    sites.iter().any(|site| cookie_matches_site(target, site))
+    sites.iter().any(|site| cookie_blocks_site(target, site))
 }
 
 pub fn webkit_drops_count_for(sites: Vec<String>) -> impl Fn(&str) -> bool {
