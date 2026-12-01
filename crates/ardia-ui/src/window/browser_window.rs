@@ -3871,6 +3871,8 @@ impl BrowserWindowView {
             || popover.as_ref().is_some_and(|popover| {
                 crate::site::render::closes_on_outside_press(popover, self.site.zoom_bubble)
             });
+        let downloads_press_away =
+            downloads_open && !command_bar_open && !catcher_occludes && !self.confirm_close;
         let catcher_emit = self.emit.clone();
         let catcher_closes_popover = self.ui.menu.is_none()
             && !self.overlays.history_open()
@@ -4142,7 +4144,10 @@ impl BrowserWindowView {
                 ))
             })
             .when(downloads_open || downloads_appear > 0.0, |this| {
-                this.child(deferred(downloads(&chrome, downloads_appear)).with_priority(2))
+                this.child(
+                    deferred(downloads(&chrome, downloads_appear, downloads_press_away))
+                        .with_priority(2),
+                )
             })
             .children(crate::popovers::downloads::flight(
                 &chrome,
