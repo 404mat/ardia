@@ -102,19 +102,10 @@ jobs:
           rustup component add clippy rustfmt
           rustc --version && cargo --version
           scripts/ci/metal-toolchain.sh
-      - name: Format
-        run: scripts/gpui-checks.sh fmt
       - name: Clippy
         run: scripts/gpui-checks.sh clippy
       - name: Test
         run: scripts/gpui-checks.sh test
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: 24
-      - name: Old app telemetry schema
-        run: |
-          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/typescript" typescript@5.9.3
-          TYPESCRIPT_DIR="$RUNNER_TEMP/typescript/node_modules/typescript" scripts/gpui-checks.sh schema
       - name: The app bundles without Chromium
         env:
           GPUI_CHECKS_OUT: ${{ runner.temp }}/gpui-app
@@ -128,6 +119,28 @@ jobs:
             ~/.cargo/git/db
             target
           key: gpui-crates-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+
+  portable-checks:
+    name: GPUI format and schema
+    needs: gate
+    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Rustfmt
+        run: |
+          rustup toolchain install --profile minimal --component rustfmt
+          scripts/gpui-checks.sh fmt
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - name: Old app telemetry schema
+        run: |
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/typescript" typescript@5.9.3
+          TYPESCRIPT_DIR="$RUNNER_TEMP/typescript/node_modules/typescript" scripts/gpui-checks.sh schema
 
   attached-linux:
     name: GPUI attached (Linux x64)
