@@ -66,9 +66,15 @@ test("energy rows are judged only from runs on an awake, unlocked screen, and a 
   });
   const withEnergy = (mW, display) => ({ ...results(), energy: [energy(mW, display)] });
   const round = (control, candidate) => ({ control: summary(control), candidate: summary(candidate) });
-  const locked = gateVerdict([round(withEnergy(100, { locked: true }), withEnergy(400, { locked: true }))], { rows: QUICK_GATE_ROWS });
+  const locked = gateVerdict([round(withEnergy(100, { locked: true }), withEnergy(400, { locked: true })), round(withEnergy(100, { locked: true }), withEnergy(400, { locked: true }))], { rows: QUICK_GATE_ROWS });
   assert.deepEqual(locked.problems, []);
   assert.equal(locked.rows.find((r) => r.label === "idle power, visible window").missing, true);
   const awake = gateVerdict([round(withEnergy(100), withEnergy(400)), round(withEnergy(110), withEnergy(420))], { rows: QUICK_GATE_ROWS });
   assert.ok(awake.fails.includes("idle power, visible window"));
+});
+
+test("a quick verdict with fewer than two rounds is invalid", () => {
+  const round = { control: summary(results()), candidate: summary(results({ wakeups: 99 })) };
+  const v = gateVerdict([round], { rows: QUICK_GATE_ROWS });
+  assert.match(v.problems.join(), /at least 2 rounds/);
 });

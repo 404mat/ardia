@@ -1550,8 +1550,8 @@ const FRAME_PHASES = ["frames", "framecounts"];
 const PHASES = ["energy", "quick", "launch", "session", ...SESSION_PARTS, ...JOURNEY_PHASES, ...FRAME_PHASES, "profiles", "windows", "throttle", "churn", "loading", "sample", "prepare"];
 if (opt.quick) {
   if (!process.argv.some((a) => a === "--only" || a.startsWith("--only="))) opt.only = "launch,quick,energy";
-  if (!process.argv.includes("--launch-runs")) opt["launch-runs"] = "4";
-  if (!process.argv.includes("--runs")) opt.runs = "1";
+  if (!process.argv.some((a) => a === "--launch-runs" || a.startsWith("--launch-runs="))) opt["launch-runs"] = "4";
+  if (!process.argv.some((a) => a === "--runs" || a.startsWith("--runs="))) opt.runs = "1";
 }
 const only = new Set(opt.only.split(",").map((p) => p.trim()).filter(Boolean));
 for (const p of only) if (!PHASES.includes(p)) fail(`--only: no phase "${p}"; phases: ${PHASES.join(", ")}`);

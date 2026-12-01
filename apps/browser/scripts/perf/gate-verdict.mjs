@@ -200,6 +200,7 @@ export function rowVerdict(rounds) {
 
 export function gateVerdict(rounds, { notApplicable = [], rows: judged = GATE_ROWS, reported = true } = {}) {
   const problems = [];
+  if (judged.some(([, , limit]) => limit) && rounds.length < 2) problems.push(`a quick gate needs at least 2 rounds, got ${rounds.length}`);
   const rows = judged.map(([label, name, limit]) => {
     if (notApplicable.includes(name)) return { label, name, notApplicable: true, fail: false };
     const perRound = rounds.map((round, i) => {
