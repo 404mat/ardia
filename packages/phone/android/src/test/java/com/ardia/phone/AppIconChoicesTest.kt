@@ -38,6 +38,21 @@ class AppIconChoicesTest {
     }
 
     @Test
+    fun aChosenIconIsWantedUntilTheAppIsLeftAndThenTheEnabledOneIs() {
+        assertEquals("plum", AppIconChoices.wanted("plum", aliases("default")))
+        assertEquals("default", AppIconChoices.wanted(null, aliases("default")))
+        assertEquals("plum-flat", AppIconChoices.wanted(null, aliases("plum-flat")))
+        assertEquals("a saved id this build no longer carries falls back to the icon in use", "plum-flat", AppIconChoices.wanted("midnight", aliases("plum-flat")))
+    }
+
+    @Test
+    fun choosingTheIconInUseAgainDropsWhatWasWaiting() {
+        assertEquals("plum", AppIconChoices.pendingAfterChoosing("plum", aliases("default")))
+        assertNull(AppIconChoices.pendingAfterChoosing("default", aliases("default")))
+        assertNull(AppIconChoices.pendingAfterChoosing("plum-flat", aliases("plum-flat")))
+    }
+
+    @Test
     fun choosingTheCurrentIconChangesNothing() {
         assertTrue(AppIconChoices.switchTo("default", aliases("default"))!!.changesNothing)
         assertTrue(AppIconChoices.switchTo("plum-flat", aliases("plum-flat"))!!.changesNothing)

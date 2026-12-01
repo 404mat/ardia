@@ -20,6 +20,10 @@ object AppIconChoices {
 
     fun currentId(aliases: List<AppIconAlias>): String = current(aliases)?.id ?: DEFAULT
 
+    fun wanted(pending: String?, aliases: List<AppIconAlias>): String = pending?.let { offered(it, aliases) }?.id ?: currentId(aliases)
+
+    fun pendingAfterChoosing(id: String, aliases: List<AppIconAlias>): String? = id.takeUnless { it == currentId(aliases) }
+
     fun offered(id: String, aliases: List<AppIconAlias>): AppIconAlias? {
         if (id.isEmpty() || id.length > LONGEST_ID) return null
         return aliases.firstOrNull { it.id == id }

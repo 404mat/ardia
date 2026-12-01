@@ -23,6 +23,9 @@ class BrowserActivity : ReactActivity() {
     @Suppress("DEPRECATION")
     private val reactBack = ReactBack { onBackPressed() }
 
+    @Volatile
+    private var away = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         JsProfiler.profileStart(this)
         RestorableState.restore(savedInstanceState)
@@ -42,9 +45,21 @@ class BrowserActivity : ReactActivity() {
         super.onConfigurationChanged(newConfig)
     }
 
+    override fun onStart() {
+        away = false
+        super.onStart()
+    }
+
     override fun onResume() {
         super.onResume()
         SystemBars.apply(window)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (isChangingConfigurations) return
+        away = true
+        AppIcons.applyWanted(this) { away }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

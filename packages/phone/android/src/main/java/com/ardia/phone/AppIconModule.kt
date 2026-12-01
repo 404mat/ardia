@@ -14,8 +14,6 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import kotlin.concurrent.thread
 
 class AppIconModule : Module() {
-    private val switching = Any()
-
     private val context: Context get() = appContext.reactContext ?: throw CodedException("ERR_NO_CONTEXT", "The app context is gone", null)
 
     override fun definition() = ModuleDefinition {
@@ -23,28 +21,65 @@ class AppIconModule : Module() {
 
         AsyncFunction("choices") { -> AppIconChoices.choices(AppIcons.aliases(context)) }
 
-        AsyncFunction("current") { -> AppIconChoices.currentId(AppIcons.enabledAliases(context)) }
+        AsyncFunction("current") { -> AppIcons.wanted(context) }
 
         AsyncFunction("choose") { id: String ->
-            val context = context
-            val chosen = synchronized(switching) {
-                val aliases = AppIcons.aliases(context)
-                val switch = AppIconChoices.switchTo(id, aliases) ?: throw CodedException("ERR_UNKNOWN_ICON", "This build offers no such app icon", null)
-                if (switch.changesNothing) return@AsyncFunction id
-                try {
-                    AppIcons.apply(context, switch)
-                } catch (refused: RuntimeException) {
-                    throw CodedException("ERR_ICON_NOT_CHANGED", "Android didn't switch the app icon", refused)
-                }
-                aliases.first { it.id == id }
-            }
-            appContext.currentActivity?.let { activity -> activity.runOnUiThread { AppIcons.showInRecents(activity, chosen) } }
+            if (!AppIcons.want(context, id)) throw CodedException("ERR_UNKNOWN_ICON", "This build offers no such app icon", null)
             id
         }
     }
 }
 
 object AppIcons {
+    private const val PREFERENCES = "ardia-app-icon"
+    private const val PENDING = "pending"
+    private const val CHANGES_FAILED = "app_icon_changes_failed"
+
+    private val switching = Any()
+
+    @Volatile
+    private var mayHavePending = true
+
+    private fun preferences(context: Context) = (context.applicationContext ?: context).getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+
+    fun wanted(context: Context): String = synchronized(switching) {
+        AppIconChoices.wanted(preferences(context).getString(PENDING, null), aliases(context))
+    }
+
+    fun want(context: Context, id: String): Boolean = synchronized(switching) {
+        val aliases = aliases(context)
+        if (AppIconChoices.offered(id, aliases) == null) return@synchronized false
+        val pending = AppIconChoices.pendingAfterChoosing(id, aliases)
+        val edit = preferences(context).edit()
+        if (pending == null) edit.remove(PENDING) else edit.putString(PENDING, pending)
+        edit.commit()
+        mayHavePending = pending != null
+        true
+    }
+
+    fun applyWanted(context: Context, stillAway: () -> Boolean) {
+        if (!mayHavePending) return
+        val app = context.applicationContext ?: context
+        thread(name = "ArdiaAppIcon", isDaemon = true) {
+            synchronized(switching) {
+                val pending = preferences(app).getString(PENDING, null)
+                if (pending == null) {
+                    mayHavePending = false
+                    return@thread
+                }
+                if (!stillAway()) return@thread
+                try {
+                    val switch = AppIconChoices.switchTo(pending, aliases(app))
+                    if (switch != null && !switch.changesNothing) apply(app, switch)
+                } catch (refused: RuntimeException) {
+                    PendingCounts.add(app, CHANGES_FAILED, UsageConsent.window(app))
+                }
+                preferences(app).edit().remove(PENDING).commit()
+                mayHavePending = false
+            }
+        }
+    }
+
     fun aliases(context: Context): List<AppIconAlias> {
         val enabled = launcherActivities(context, 0).map { it.name }.toSet()
         return launcherActivities(context, PackageManager.MATCH_DISABLED_COMPONENTS).mapNotNull { info -> alias(info, info.name in enabled) }

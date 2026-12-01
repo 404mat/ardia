@@ -2525,20 +2525,34 @@ and the page appear only where the native side offers more than the default.
   (`docs/brand/ardia/README.md`). It writes the iPhone alternates and their Settings pictures, Android's adaptive
   icons and the pictures React Native shows, and prints how closely each matches the Mac's render.
 - **The system holds the choice.** No preference stores it: `ArdiaPhoneAppIcon` (`choices`, `current`, `choose`) reads
-  and writes the icon the system shows, so Settings can't disagree with the home screen. Settings moves the ring on
+  and writes the icon the system shows (on Android, the one it will show once the app is left), so Settings can't disagree
+  with the home screen. Settings moves the ring on
   the press and puts it back, with the "Couldn’t Change the App Icon" toast, when the system refuses.
 - **iPhone.** Alternate app icons (`setAlternateIconName`). The primary stays the Icon Composer `AppIcon.icon`; the
   thirteen others are `AppIcon-<id>.appiconset` in `apps/phone/ios/App/Assets.xcassets`, named in the app target's
   `ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES`, and offered only when the built Info.plist lists them. iOS shows
   its own "You have changed the icon" alert after every change. An alternate is one picture: unlike the default it
   doesn't follow the Home Screen's dark and tinted looks, as on the Mac, where each choice is one picture too.
-- **Android.** One launcher `activity-alias` per icon ("System entry points on Android" has the manifest's shape);
-  choosing enables the new alias before it disables the old one, in one call on Android 13 and later, so the app
-  always has a launcher entry. Each icon is an adaptive icon (`mipmap-anydpi-v26/ic_launcher_<id>.xml`: a gradient
-  plate, the hills and sun as a 432 px WebP, and the shared themed-icon layer). Recents takes its icon from the
-  activity, not the alias, so `BrowserActivity` sets a task description with the chosen icon.
-  A launcher may drop Ardia from the home screen when its entry changes; the page's footer says so. Android's
-  Default stays the launcher vector it was, so it has no paint texture where the other six painted ones do.
+- **Android.** One launcher `activity-alias` per icon ("System entry points on Android" has the manifest's shape).
+  Each icon is an adaptive icon (`mipmap-anydpi-v26/ic_launcher_<id>.xml`: a gradient plate, the hills and sun as a
+  432 px WebP, and the shared themed-icon layer). Recents takes its icon from the activity, not the alias, so
+  `BrowserActivity` sets a task description with the chosen icon.
+  - **The switch waits until the app is left.** Android removes every task whose launch intent names a component
+    that gets disabled (`RecentTasks.cleanupDisabledPackageTasksLocked`), `DONT_KILL_APP` or not, and a task opened
+    from the launcher names the alias. On the POCO F4 (Android 14) the first build switched on the tap, and Ardia
+    closed to the home screen with its process still alive; opened from a launcher shortcut, whose intent names
+    `BrowserActivity`, it stayed open. So `choose` only saves the id (`ardia-app-icon` preferences), `current` answers
+    that id, and `BrowserActivity.onStop` applies it off the main thread, and only while the app is still away. The
+    task is then removed in the background, where nobody sees it: Ardia is missing from Recents until it is next
+    opened. The page's footer says "The icon changes when you leave Ardia."
+  - The switch enables the new alias before it disables the old one, in one call on Android 13 and later, so the
+    app always has a launcher entry. A refusal there has no screen to show a toast on, so it counts
+    `app_icon_changes_failed` through `PendingCounts`.
+  - POCO Launcher kept the icon in its place on the home screen, both across the update from a build without
+    aliases and across icon changes, and the static shortcuts work from the new alias. Another launcher may drop
+    Ardia from the home screen when its entry changes; the footer says that too.
+  - Android's Default stays the launcher vector it was, so it has no paint texture where the other six painted
+    ones do.
 
 ## Telemetry
 

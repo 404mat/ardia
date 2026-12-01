@@ -30,7 +30,7 @@ export const APP_ICON_IDS = APP_ICONS.map((icon) => icon.id);
 export const APP_ICON_COPY = {
   title: "App Icon",
   failed: "Couldn’t Change the App Icon",
-  androidFooter: "Your home screen may take a moment to show the new icon. If Ardia disappears from it, add it again from the app list.",
+  androidFooter: "The icon changes when you leave Ardia. If Ardia disappears from your home screen, add it again from the app list.",
 } as const;
 
 const iconOf = (id: string) => APP_ICONS.find((icon) => icon.id === id);
