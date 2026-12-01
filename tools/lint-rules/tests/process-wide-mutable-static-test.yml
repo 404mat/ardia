@@ -59,6 +59,18 @@ valid:
   - |
     #[cfg(all(unix, test))]
     static UNIX_SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+  - |
+    static READ_GATE: RwLock<()> = RwLock::new(());
+  - |
+    static LAZY_READ_GATE: LazyLock<parking_lot::RwLock<()>> = LazyLock::new(Default::default);
+  - |
+    #[cfg(all( test, unix))]
+    static SPACED_SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+  - |
+    #[cfg(all( test, unix))]
+    mod spaced_checks {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
 invalid:
   - |
     static MOUSE: Mutex<MouseUp> = Mutex::new(MouseUp::new());
@@ -94,3 +106,8 @@ invalid:
     static LIVE_UNIX: Mutex<Vec<String>> = Mutex::new(Vec::new());
   - |
     static NOT_A_GATE: Mutex<((),)> = Mutex::new(((),));
+  - |
+    static READ_STATE: RwLock<Vec<String>> = RwLock::new(Vec::new());
+  - |
+    #[cfg(all( not(test), unix))]
+    static SPACED_LIVE: Mutex<Vec<String>> = Mutex::new(Vec::new());
