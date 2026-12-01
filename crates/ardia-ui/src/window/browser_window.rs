@@ -691,6 +691,7 @@ impl BrowserWindowView {
                 DockMove::Slide => (Duration::from_millis(DOCK_SLIDE_MS), Curve::DockSlide),
             };
             if !duration.is_zero() {
+                window.hold_interactive_motion();
                 ardia_telemetry::counts::count("sidebar_slides");
                 if cx.power_mode() == gpui::PowerMode::LowPower {
                     ardia_telemetry::counts::count("sidebar_slides_low_power");

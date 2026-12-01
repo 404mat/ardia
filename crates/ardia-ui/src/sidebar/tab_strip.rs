@@ -3098,6 +3098,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                             !was_out
                         });
                         if opened {
+                            w.hold_interactive_motion();
                             ardia_telemetry::counts::count("tab_strip_peeks");
                             if !auto_hide_tabs {
                                 ardia_telemetry::counts::count("tab_peeks_with_auto_hide_off");

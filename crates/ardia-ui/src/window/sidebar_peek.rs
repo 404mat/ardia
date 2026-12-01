@@ -469,6 +469,9 @@ impl BrowserWindowView {
             } else {
                 (Duration::from_millis(PEEK_IN_MS), Curve::EaseOut)
             };
+            if !reduce {
+                window.hold_interactive_motion();
+            }
             if wanted {
                 if !reduce && cx.power_mode() == gpui::PowerMode::LowPower {
                     ardia_telemetry::counts::count("sidebar_peeks_low_power");

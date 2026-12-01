@@ -168,7 +168,7 @@
  ],
  "port_only": {
   "usage_counts.sidebar_slide_frames": "Frames the main windows drew while the sidebar slid in or out (Auto-Hide Tabs, ⌘S), summed over each slide",
-  "usage_counts.sidebar_slide_late_frames": "Of the frames drawn while the sidebar slid in or out, how many reached the screen after the refresh they were drawn for",
+  "usage_counts.sidebar_slide_late_frames": "Of the frames drawn while the sidebar slid in or out, how many were submitted past the refresh they were aimed at (judged when the frame is handed over, from its target time, or from its duration against a fixed budget when there is none; not when it reached the screen)",
   "usage_counts.sidebar_slide_dropped_frames": "Refreshes the main windows skipped while the sidebar slid in or out, counted against the display's own refresh rate",
   "usage_counts.sidebar_slides_low_power": "Sidebar slides in or out (Auto-Hide Tabs, ⌘S) that started while the Mac was in Low Power Mode",
   "usage_counts.sidebar_slides_inactive_window": "Sidebar slides in or out that started in a window that was not the key window (another app or window in front)",
