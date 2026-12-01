@@ -886,7 +886,10 @@ impl Adapter for HomesAdapter {
             if Some(home.as_str()) == current {
                 return None;
             }
-            let synced = synced_home(records.base(&format!("{PIN_HOME}{key}")).as_ref());
+            let synced = records
+                .base(&format!("{PIN_HOME}{key}"))
+                .and_then(|base| base.as_str().map(str::to_owned))
+                .filter(|base| !base.is_empty());
             (records.rebasing
                 || current.is_none_or(str::is_empty)
                 || synced.is_none()
