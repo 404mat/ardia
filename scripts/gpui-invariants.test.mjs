@@ -38,7 +38,7 @@ const ui = "crates/ardia-ui/src";
 const state = "crates/ardia-state/src";
 const desktop = "apps/desktop/src";
 const browser = "apps/browser/src";
-const production = (text) => withoutComments(text.split(/^#\[cfg\(test\)\]\s*\nmod tests\b/m)[0]);
+const production = (text) => withoutComments(text.split(/^#\[cfg\((?:test|all\([^)]*\btest\b[^)]*\))\)\]\s*\nmod tests\b/m)[0]);
 
 const settingsTargets = () => {
   const rows = read(`${ui}/settings/rows.rs`);
