@@ -11,13 +11,15 @@ public struct VaultLock: Sendable {
     FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AutoFillCounts.appGroup).map { VaultLock(url: $0.appending(path: "logins.lock")) }
   }
 
-  public func held<Value>(_ body: () throws -> Value) rethrows -> Value? {
+  public func held<Value>(within seconds: Double, _ body: () throws -> Value) rethrows -> Value? {
     let descriptor = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
     guard descriptor >= 0 else { return nil }
     defer { close(descriptor) }
-    var locked = flock(descriptor, LOCK_EX)
-    while locked != 0, errno == EINTR { locked = flock(descriptor, LOCK_EX) }
-    guard locked == 0 else { return nil }
+    let deadline = Date().addingTimeInterval(max(0, seconds))
+    while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+      guard errno == EWOULDBLOCK || errno == EINTR, Date() < deadline else { return nil }
+      usleep(5_000)
+    }
     defer { flock(descriptor, LOCK_UN) }
     return try body()
   }

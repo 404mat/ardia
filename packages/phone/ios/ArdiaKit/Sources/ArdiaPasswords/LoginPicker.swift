@@ -54,28 +54,28 @@ public enum RequestedOrigin {
 }
 
 public struct PickerRow: Sendable, Equatable, Identifiable {
-  public var item: VaultItem
+  public var entry: IndexEntry
 
-  public var id: String { item.id }
+  public var id: String { entry.id }
 }
 
 public enum LoginPicker {
   public static let mostRows = 500
   public static let longestSearch = 200
 
-  public static func rows(manifest: MirrorManifest?, requestOrigin: String?, search: String, lookup: (String, MirrorManifest) -> VaultItem?) -> [PickerRow] {
-    guard let manifest, let requestOrigin, LoginOrigin.fillable(requestOrigin) else { return [] }
+  public static func rows(entries: [IndexEntry], requestOrigin: String?, search: String) -> [PickerRow] {
+    guard let requestOrigin, LoginOrigin.fillable(requestOrigin) else { return [] }
     var rows: [PickerRow] = []
-    for id in manifest.ids(origin: requestOrigin).prefix(mostRows) {
-      guard let item = lookup(id, manifest), item.origin == requestOrigin, manifest.isLive(item), item.isWellFormed else { continue }
-      rows.append(PickerRow(item: item))
+    for entry in entries where entry.origin == requestOrigin && entry.isWellFormed {
+      rows.append(PickerRow(entry: entry))
+      if rows.count >= mostRows { break }
     }
-    return matching(rows.sorted { a, b in a.item.username != b.item.username ? a.item.username < b.item.username : a.item.profile < b.item.profile }, search: search)
+    return matching(rows.sorted { a, b in a.entry.username != b.entry.username ? a.entry.username < b.entry.username : a.entry.profile < b.entry.profile }, search: search)
   }
 
   public static func matching(_ rows: [PickerRow], search: String) -> [PickerRow] {
     let needle = String(search.prefix(longestSearch)).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
     guard !needle.isEmpty else { return rows }
-    return rows.filter { row in [row.item.username.lowercased(), row.item.profile.lowercased()].contains { $0.contains(needle) } }
+    return rows.filter { row in [row.entry.username.lowercased(), row.entry.profile.lowercased()].contains { $0.contains(needle) } }
   }
 }

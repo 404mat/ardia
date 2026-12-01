@@ -5,6 +5,7 @@ public struct AutoFillCounts: Sendable {
     case fillsSuggestion = "autofill_fills_suggestion"
     case fillsList = "autofill_fills_list"
     case authCancelled = "autofill_auth_cancelled"
+    case openFailed = "passwords_open_failed"
   }
 
   public static let appGroup = "group.com.ardia.browser.ios"

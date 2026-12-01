@@ -7,11 +7,13 @@ public struct SyncSnapshot: Codable, Equatable, Sendable {
   public var look: SyncedLook?
   public var syncedAt: Date?
   public var logins: [SyncedLoginOwner]?
+  public var loginsTruncated: Bool?
 
-  public init(devices: [SyncedDevice] = [], profiles: [SyncedProfile] = [], search: SyncedSearch? = nil, look: SyncedLook? = nil, syncedAt: Date? = nil, logins: [SyncedLoginOwner]? = nil) {
+  public init(devices: [SyncedDevice] = [], profiles: [SyncedProfile] = [], search: SyncedSearch? = nil, look: SyncedLook? = nil, syncedAt: Date? = nil, logins: [SyncedLoginOwner]? = nil, loginsTruncated: Bool? = nil) {
     self.devices = devices
     self.profiles = profiles
     self.logins = logins
+    self.loginsTruncated = loginsTruncated
     self.search = search
     self.look = look
     self.syncedAt = syncedAt
@@ -81,26 +83,12 @@ public struct SyncedProfile: Codable, Equatable, Hashable, Identifiable, Sendabl
   }
 }
 
-public struct SyncedLoginKey: Codable, Equatable, Hashable, Sendable {
-  public var origin: String
-  public var username: String
-
-  public init(origin: String, username: String) {
-    self.origin = origin
-    self.username = username
-  }
-}
-
 public struct SyncedLoginOwner: Codable, Equatable, Hashable, Sendable {
   public var owner: String
-  public var complete: Bool
-  public var present: [SyncedLoginKey]
   public var logins: [SyncedLogin]
 
-  public init(owner: String, complete: Bool, present: [SyncedLoginKey], logins: [SyncedLogin]) {
+  public init(owner: String, logins: [SyncedLogin]) {
     self.owner = owner
-    self.complete = complete
-    self.present = present
     self.logins = logins
   }
 }

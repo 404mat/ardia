@@ -7,28 +7,28 @@ public final class LoginsDriver {
   public typealias Provider = @MainActor () async -> ProviderState
 
   public let service: SyncService
-  public let mirror: LoginMirror
+  public let publisher: LoginsPublisher
   private let provider: Provider
-  private let open: LoginMirror.Opener
+  private let key: LoginsPublisher.KeySource
   private var running = false
   private var again = false
   private var waiters: [CheckedContinuation<Void, Never>] = []
   private var generation = 0
   public var canRun: () -> Bool = { true }
-  public var onReport: ((LoginsInputs, MirrorReport) -> Void)?
+  public var onReport: ((LoginsInputs, PublishReport) -> Void)?
   public private(set) var lastInputs: LoginsInputs?
-  public private(set) var lastReport = MirrorReport()
+  public private(set) var lastReport = PublishReport()
 
-  public init(service: SyncService, mirror: LoginMirror, provider: @escaping Provider, open: LoginMirror.Opener? = nil) {
+  public init(service: SyncService, publisher: LoginsPublisher, provider: @escaping Provider, key: LoginsPublisher.KeySource? = nil) {
     self.service = service
-    self.mirror = mirror
+    self.publisher = publisher
     self.provider = provider
-    self.open = open ?? { [weak service] record in await service?.openLogin(record) }
+    self.key = key ?? { @MainActor [weak service] in service?.loginsPasswordKey() }
   }
 
   public func start() {
     generation += 1
-    service.loginsRevoker = { [mirror] serial in await mirror.revoke(serial: serial) }
+    service.loginsRevoker = { [publisher] serial in await publisher.revoke(serial: serial) }
     track(generation)
     refresh()
   }
@@ -50,7 +50,7 @@ public final class LoginsDriver {
         again = false
         let state = await provider()
         let inputs = LoginsInputs(provider: state, connection: service.loginsConnection, view: service.loginsView)
-        let report = await mirror.run(inputs, open: open)
+        let report = await publisher.run(inputs, key: key)
         lastInputs = inputs
         lastReport = report
         onReport?(inputs, report)

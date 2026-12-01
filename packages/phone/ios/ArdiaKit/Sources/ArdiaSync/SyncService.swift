@@ -120,13 +120,17 @@ public final class SyncService {
     func name(_ owner: String) -> String {
       profiles.first { $0.syncId == owner }?.name ?? profiles.first { $0.loginsOwner == owner }?.name ?? "Profile"
     }
-    return .current(LoginRecords.collect(owners: owners.map { entry in
-      OwnerLogins(
-        owner: entry.owner, ownerName: name(entry.owner), complete: entry.complete,
-        present: entry.present.map { LoginKeyInput(origin: $0.origin, username: $0.username) },
-        logins: entry.logins.map { SyncedLoginInput(origin: $0.origin, username: $0.username, sealed: $0.sealed) }
-      )
-    }))
+    return .current(LoginRecords.offered(owners.map { entry in
+      OwnerLogins(owner: entry.owner, ownerName: name(entry.owner), logins: entry.logins.map { SyncedLoginInput(origin: $0.origin, username: $0.username, sealed: $0.sealed) })
+    }, truncated: snapshot.loginsTruncated ?? false))
+  }
+
+  public func loginsPasswordKey() -> Data? {
+    guard !isDemo, meta.enabled, !meta.outOfSync, !stopping, let deviceId = meta.deviceId, deviceId == loginsConnection.id,
+          var entropy = keyStore.load(account: deviceId)
+    else { return nil }
+    defer { VaultSecrets.wipe(&entropy) }
+    return PasswordKey.derive(entropy: entropy)
   }
 
   private func dropLoginsConnection() async -> Bool {
@@ -150,11 +154,6 @@ public final class SyncService {
   private func clearSnapshot() {
     snapshot = .empty
     snapshotConnection = nil
-  }
-
-  public func openLogin(_ record: LoginRecord) async -> Data? {
-    guard !isDemo, isEnabled, let engine else { return nil }
-    return await engine.openPassword(record.sealed, origin: record.origin, username: record.username)
   }
 
   public func isPinned(_ url: URL, profileSyncId: String? = nil) -> Bool {
@@ -553,6 +552,8 @@ public final class SyncService {
     stopping = true
     engineGeneration += 1
     defer { stopping = false }
+    meta.enabled = false
+    saveMeta()
     let loginsRevoked = await dropLoginsConnection()
     let deviceId = meta.deviceId
     foregroundLoop?.cancel()

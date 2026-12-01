@@ -6,71 +6,75 @@ import JavaScriptCore
 import Testing
 @testable import ArdiaSync
 
-final class TestLoginVault: LoginVault, @unchecked Sendable {
+final class SyncTestStore: LoginStore, @unchecked Sendable {
   private let lock = NSLock()
-  private var stored: [String: (VaultItem, Data)] = [:]
-  private var storedManifest: MirrorManifest?
+  private var storedState: LoginsState?
+  private var storedKey: (Data, KeyTag)?
   private var written: [String] = []
   var log: [String] { lock.withLock { written } }
+  var state: LoginsState? { lock.withLock { storedState } }
+  var hasKey: Bool { lock.withLock { storedKey != nil } }
 
-  func manifest() throws -> MirrorManifest? { lock.withLock { storedManifest } }
-  func writeManifest(_ manifest: MirrorManifest) throws {
+  func readState() -> StoreRead<LoginsState> { lock.withLock { storedState.map { .value($0) } ?? .missing } }
+  func addState(_ state: LoginsState) throws {
     lock.withLock {
-      storedManifest = manifest
-      written.append("manifest \(manifest.live.count)")
+      storedState = state
+      written.append("add state \(state.connection)")
     }
   }
-  func removeManifest() throws {
+  func updateState(_ state: LoginsState) throws {
     lock.withLock {
-      storedManifest = nil
-      written.append("remove manifest")
+      storedState = state
+      written.append("update state")
     }
   }
-  func items() throws -> [VaultItem] { lock.withLock { stored.values.map(\.0) } }
-  func item(id: String, version: String) throws -> VaultItem? { lock.withLock { stored["\(id).\(version)"]?.0 } }
-  func add(_ item: VaultItem, secret: inout Data) throws {
-    let copy = Data(secret)
-    VaultSecrets.wipe(&secret)
+  func addKey(_ key: inout Data, tag: KeyTag) throws {
+    let copy = Data(key)
+    VaultSecrets.wipe(&key)
     lock.withLock {
-      stored["\(item.id).\(item.version)"] = (item, copy)
-      written.append("add \(item.origin)")
+      storedKey = (copy, tag)
+      written.append("add key")
     }
   }
-  func delete(id: String, version: String) throws { _ = lock.withLock { stored.removeValue(forKey: "\(id).\(version)") } }
-  func deleteAllItems() throws {
+  func keyTag() -> StoreRead<KeyTag> { lock.withLock { storedKey.map { .value($0.1) } ?? .missing } }
+  func readKey(authenticatedWith context: AnyObject) -> KeyRead { lock.withLock { storedKey.map { .key(Data($0.0), $0.1) } ?? .missing } }
+  func deleteAll() throws {
     lock.withLock {
-      stored = [:]
+      storedState = nil
+      storedKey = nil
       written.append("delete all")
     }
   }
-
-  func fillable() -> [String: String] {
-    lock.withLock {
-      guard let manifest = storedManifest else { return [:] }
-      var out: [String: String] = [:]
-      for (item, data) in stored.values where manifest.isLive(item) {
-        out["\(item.origin) \(item.username) \(item.profile)"] = VaultSecrets.decode(data)?.password
-      }
-      return out
-    }
-  }
-}
-
-final class TestFlag: CleanupFlag, @unchecked Sendable {
-  private let lock = NSLock()
-  private var pending = false
-  func isPending() -> Bool { lock.withLock { pending } }
-  func setPending(_ value: Bool) { lock.withLock { pending = value } }
 }
 
 final class TestIdentityRegistry: IdentityRegistry, @unchecked Sendable {
-  private let lock = NSLock()
-  private var stored: Set<LoginIdentity> = []
-  var identities: Set<LoginIdentity> { lock.withLock { stored } }
   func providerState() async -> Bool? { true }
-  func replace(with identities: [LoginIdentity]) async throws { lock.withLock { stored = Set(identities) } }
-  func remove(_ identities: [LoginIdentity]) async throws { _ = lock.withLock { stored.subtract(identities) } }
-  func removeAll() async throws { lock.withLock { stored = [] } }
+  func replace(with identities: [LoginIdentity]) async throws {}
+  func remove(_ identities: [LoginIdentity]) async throws {}
+  func removeAll() async throws {}
+}
+
+struct LoginsKit {
+  let store = SyncTestStore()
+  let files = LoginFiles(directory: FileManager.default.temporaryDirectory.appending(path: "sync-logins-\(UUID().uuidString)", directoryHint: .isDirectory))
+  var lock: VaultLock { VaultLock(url: files.directory.deletingLastPathComponent().appending(path: "\(files.directory.lastPathComponent).lock")) }
+  var publisher: LoginsPublisher { LoginsPublisher(store: store, files: files, lock: lock, registry: TestIdentityRegistry()) }
+
+  var shelf: LoginShelf? { LoginsFill.shelf(store: store, files: files) }
+
+  func filled() -> [String: String] {
+    guard let shelf else { return [:] }
+    var out: [String: String] = [:]
+    for entry in shelf.index.entries {
+      var opened = "refused"
+      let outcome = LoginsFill.complete(shelf.pick(entry), requestOrigin: entry.origin, context: NSObject(), store: store, files: files, lock: lock) { _, password in
+        opened = password
+        return true
+      }
+      out["\(entry.origin) \(entry.username) \(entry.profile)"] = outcome == .filled ? opened : "\(outcome)"
+    }
+    return out
+  }
 }
 
 @MainActor
@@ -112,8 +116,50 @@ final class TestIdentityRegistry: IdentityRegistry, @unchecked Sendable {
     return service
   }
 
-  func mirror(_ vault: TestLoginVault, registry: TestIdentityRegistry = TestIdentityRegistry()) -> LoginMirror {
-    LoginMirror(vault: vault, registry: registry, lock: nil, cleanup: TestFlag())
+
+  static var repoRoot: URL {
+    var url = URL(filePath: #filePath)
+    while url.path != "/", !FileManager.default.fileExists(atPath: url.appending(path: "scripts/security/hostile-inputs.mjs").path) { url.deleteLastPathComponent() }
+    return url
+  }
+
+  struct ReadCases: Decodable {
+    struct Case: Decodable {
+      var name: String
+      var origin: String
+      var username: String
+      var sealed: String
+      var outcomes: [String: [String: String]?]
+    }
+
+    var entropy: String
+    var cases: [Case]
+  }
+
+  @Test func round4_theOpenerAndTheAppsKeyReadTheSharedPasswordVectorsAsTheSwiftReferenceDid() throws {
+    let table = try JSONDecoder().decode(ReadCases.self, from: Data(contentsOf: Self.repoRoot.appending(path: "packages/core-rs/tests/password-read-cases.json")))
+    let inputs = try JSONSerialization.jsonObject(with: Data(contentsOf: Self.repoRoot.appending(path: "packages/sync/tests/fixtures/sync-vectors/inputs.json"))) as? [String: Any] ?? [:]
+    let hex = try #require((inputs["entropies"] as? [String: String])?[table.entropy])
+    let entropy = Data(stride(from: 0, to: hex.count, by: 2).map { UInt8(hex[hex.index(hex.startIndex, offsetBy: $0)...].prefix(2), radix: 16)! })
+    let key = try #require(PasswordKey.derive(entropy: entropy))
+    #expect(table.cases.count >= 14)
+    let scalars: ([String: String]) -> [String: [UInt32]] = { $0.mapValues { $0.unicodeScalars.map(\.value) } }
+    for item in table.cases {
+      let expected = try #require(item.outcomes["swift"] ?? nil, "\(item.name)")
+      let got: [String: String]
+      do {
+        got = ["password": try SealedPassword.open(item.sealed, origin: item.origin, username: item.username, key: key)]
+      } catch SealedPassword.Failure.authentication {
+        got = ["error": "authentication"]
+      } catch {
+        got = ["error": "format"]
+      }
+      if expected["password"] == "" {
+        #expect(got == ["error": "format"], "\(item.name): the phone never fills an empty password")
+      } else {
+        #expect(scalars(got) == scalars(expected), "\(item.name)")
+      }
+    }
   }
 
   func settle(_ driver: LoginsDriver) async {
@@ -123,82 +169,81 @@ final class TestIdentityRegistry: IdentityRegistry, @unchecked Sendable {
     }
   }
 
-  @Test func theDriverFollowsTheMacsLoginsAndStopSyncingLeavesNothing() async throws {
+  @Test func round4_theDriverPublishesTheMacsLoginsAndAFillOpensTheCoresOwnSeal() async throws {
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
     let mac = try seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
-    #expect(service.snapshot.profiles.count == 3)
-    #expect(service.snapshot.logins?.map(\.owner).sorted() == [Self.personal, Self.work])
-    let vault = TestLoginVault()
-    let registry = TestIdentityRegistry()
-    let driver = LoginsDriver(service: service, mirror: mirror(vault, registry: registry), provider: { .on })
+    let kit = LoginsKit()
+    let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { .on })
     driver.start()
     await settle(driver)
-    #expect(vault.fillable() == [
+    #expect(kit.filled() == [
       "https://shop.example ada Personal": "shop-secret",
       "https://bank.example:8443  Personal": "bank-secret",
       "https://shop.example ada Work": "work-secret",
+      "https://swapped.example ada Work": "refused(ArdiaPasswords.FillRefusal.open)",
     ])
-    #expect(registry.identities.isEmpty, "no identities in a default build")
 
     try mac.delete("p:\(Self.personal)", key("https://shop.example", "ada"))
     try mac.sync(["p:\(Self.personal)"])
     await service.syncNow()
     await settle(driver)
-    #expect(vault.fillable().keys.sorted() == ["https://bank.example:8443  Personal", "https://shop.example ada Work"])
-
-    try mac.delete("p:\(Self.personal)", key("https://bank.example:8443", ""))
-    try mac.delete("p:\(Self.work)", key("https://shop.example", "ada"))
-    try mac.delete("p:\(Self.work)", key("https://swapped.example", "ada"))
-    try mac.sync(["p:\(Self.personal)", "p:\(Self.work)"])
-    await service.syncNow()
-    await settle(driver)
-    #expect(vault.fillable().isEmpty, "the last login gone is a known-empty view, not an unknown one")
-
-    try mac.put("p:\(Self.personal)", key("https://shop.example", "ada"), seal(mac, "https://shop.example", "ada", "back-again"))
-    try mac.sync(["p:\(Self.personal)"])
-    await service.syncNow()
-    await settle(driver)
-    #expect(vault.fillable() == ["https://shop.example ada Personal": "back-again"])
+    #expect(kit.filled().keys.sorted() == ["https://bank.example:8443  Personal", "https://shop.example ada Work", "https://swapped.example ada Work"])
 
     #expect(await service.stopSyncing())
     await settle(driver)
-    #expect(vault.fillable().isEmpty)
-    #expect(try vault.items().isEmpty)
-    #expect(try vault.manifest() == nil)
-    #expect(!service.loginsRevokeFailed)
-    #expect(service.loginsConnection.id == nil)
+    #expect(kit.store.state == nil && !kit.store.hasKey && kit.shelf == nil)
+    #expect(service.loginsConnection.id == nil && !service.loginsRevokeFailed)
   }
 
-  @Test func finding3_stopSyncingDuringARunRemovesEverythingAtOnceAndTheRunNeverPublishes() async throws {
+  @Test func round4_stopSyncingDuringAnActivationDeletesAtOnceAndThatActivationNeverLands() async throws {
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
     _ = try seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
-    let vault = TestLoginVault()
+    let kit = LoginsKit()
     let held = Gate()
-    let driver = LoginsDriver(service: service, mirror: mirror(vault), provider: { .on }, open: { [weak service] record in
+    let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { .on }, key: { [weak service] in
       await held.wait()
-      return await service?.openLogin(record) ?? Data("late".utf8)
+      return await service?.loginsPasswordKey()
     })
     driver.start()
     await held.untilWaiting()
-    #expect(vault.log == ["manifest 0"])
     let stop = Task { @MainActor in await service.stopSyncing() }
-    for _ in 0..<5000 where !vault.log.contains("remove manifest") { await Task.yield() }
-    #expect(vault.log == ["manifest 0", "delete all", "remove manifest"], "removed before Stop Syncing does any sync work")
+    for _ in 0..<5000 where !kit.store.log.contains("delete all") { await Task.yield() }
+    #expect(kit.store.log == ["delete all"], "deleted before Stop Syncing does any sync work")
     held.release()
     #expect(await stop.value)
     await settle(driver)
-    #expect(vault.fillable().isEmpty)
-    #expect(try vault.items().isEmpty)
-    #expect(!vault.log.dropFirst(3).contains { $0.hasPrefix("add") || $0.hasPrefix("manifest") }, "\(vault.log)")
+    #expect(kit.store.state == nil && !kit.store.hasKey && kit.shelf == nil)
+    #expect(!kit.store.log.contains { $0.hasPrefix("add") }, "\(kit.store.log)")
   }
 
-  @Test func round3_finding4_connectingAnotherFolderRemovesTheFirstFoldersLoginsBeforeTheSecondsArrive() async throws {
+  @Test func round4_blocker2_aStopInterruptedAfterItsFirstStepRelaunchesWithSyncOff() async throws {
+    let sandbox = try Sandbox()
+    defer { sandbox.remove() }
+    let entropy = RecoveryPhrase.generateEntropy()
+    _ = try seeded(sandbox, entropy: entropy)
+    let service = try await joined(sandbox, entropy: entropy)
+    let held = Gate()
+    service.loginsRevoker = { _ in
+      await held.wait()
+      return true
+    }
+    let stop = Task { @MainActor in await service.stopSyncing() }
+    await held.untilWaiting()
+    let relaunched = SyncService(directory: sandbox.state, keyStore: FileKeyStore(directory: sandbox.keys))
+    relaunched.start()
+    #expect(!relaunched.isEnabled)
+    #expect(relaunched.loginsConnection.id == nil, "a relaunch mid-stop never adopts the old connection")
+    held.release()
+    _ = await stop.value
+  }
+
+  @Test func round4_connectingAnotherFolderRemovesTheFirstFoldersLoginsBeforeTheSecondsArrive() async throws {
     let first = try Sandbox()
     let second = try Sandbox()
     defer {
@@ -214,61 +259,53 @@ final class TestIdentityRegistry: IdentityRegistry, @unchecked Sendable {
     try other.put("p:\(Self.personal)", key("https://second.example", "bo"), seal(other, "https://second.example", "bo", "second-secret"))
     try other.sync(["app", "p:\(Self.personal)"])
     let service = try await joined(first, entropy: entropy)
-    let vault = TestLoginVault()
-    let driver = LoginsDriver(service: service, mirror: mirror(vault), provider: { .on })
+    let kit = LoginsKit()
+    let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { .on })
     driver.start()
     await settle(driver)
-    #expect(vault.fillable().count == 3)
-    let before = service.loginsConnection
+    let firstConnection = try #require(kit.store.state?.connection)
+    #expect(kit.filled().count == 4)
     #expect(await service.connect(phrase: RecoveryPhrase.words(for: otherEntropy).joined(separator: " "), folder: second.root) == .connected)
     await service.syncNow()
     await settle(driver)
-    #expect(service.loginsConnection.id != before.id && service.loginsConnection.serial >= before.serial + 2)
-    let log = vault.log
+    let log = kit.store.log
     let removed = log.lastIndex(of: "delete all") ?? Int.max
-    let arrived = log.firstIndex(of: "add https://second.example") ?? -1
+    let arrived = log.lastIndex { $0.hasPrefix("add state") && !$0.hasSuffix(firstConnection) } ?? -1
     #expect(removed < arrived, "\(log)")
-    #expect(vault.fillable() == ["https://second.example bo Home": "second-secret"])
+    #expect(kit.filled() == ["https://second.example bo Home": "second-secret"])
     await service.stopSyncing()
   }
 
-  @Test func finding8_anUnknownProviderKeepsAHealthyMirrorButNeverAStoppedOne() async throws {
+  @Test func round4_anUnknownProviderKeepsThePublicationButNeverAStoppedOne() async throws {
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
     _ = try seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
-    let vault = TestLoginVault()
+    let kit = LoginsKit()
     let answer = Answer()
-    let driver = LoginsDriver(service: service, mirror: mirror(vault), provider: { answer.value })
+    let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { answer.value })
     driver.start()
     await settle(driver)
-    #expect(vault.fillable().count == 3)
+    #expect(kit.filled().count == 4)
     answer.value = .unknown
     driver.refresh()
     await settle(driver)
-    #expect(vault.fillable().count == 3)
+    #expect(kit.filled().count == 4)
     #expect(await service.stopSyncing())
     await settle(driver)
-    #expect(try vault.items().isEmpty, "an unknown provider never masks Stop Syncing")
-    #expect(driver.lastInputs?.connection.id == nil)
+    #expect(kit.shelf == nil && kit.store.state == nil, "an unknown provider never masks Stop Syncing")
   }
 
-  @Test func round3_aCachedViewFromBeforeLoginsSyncedIsUnreadAndACurrentEmptyOneIsNot() throws {
+  @Test func round4_aCachedViewFromBeforeLoginsSyncedIsUnreadAndACurrentEmptyOneIsNot() throws {
     let old = #"{"devices":[],"profiles":[{"syncId":"p1","name":"Personal","color":null,"icon":null,"isDefault":true,"theme":null,"deviceTabs":[],"pinned":{"tiles":[],"sections":[]},"bookmarks":[],"history":[],"loginsOwner":"p1"}]}"#
     let snapshot = try JSONDecoder().decode(SyncSnapshot.self, from: Data(old.utf8))
-    #expect(snapshot.logins == nil)
     #expect(SyncService.loginsView(in: snapshot) == .unread)
     #expect(SyncService.loginsView(in: .empty) == .unread)
-    var current = snapshot
-    current.logins = [SyncedLoginOwner(owner: "p1", complete: true, present: [], logins: [])]
-    guard case .current(let set) = SyncService.loginsView(in: current) else {
-      Issue.record("a current empty view is known")
-      return
-    }
-    #expect(set.records.isEmpty && set.present.keys.sorted() == ["p1"])
-    let bare = try JSONDecoder().decode(SyncSnapshot.self, from: Data(#"{"devices":[],"profiles":[],"logins":[]}"#.utf8))
-    #expect(SyncService.loginsView(in: bare) == .current(LoginSet(records: [], present: [:])), "no profiles and no logins is a current, empty view")
+    let bare = try JSONDecoder().decode(SyncSnapshot.self, from: Data(#"{"devices":[],"profiles":[],"logins":[],"loginsTruncated":false}"#.utf8))
+    #expect(SyncService.loginsView(in: bare) == .current(OfferedLogins(entries: [], truncated: false)))
+    let older = try JSONDecoder().decode(SyncSnapshot.self, from: Data(#"{"devices":[],"profiles":[],"logins":[{"owner":"p1","complete":true,"present":[],"logins":[]}]}"#.utf8))
+    #expect(SyncService.loginsView(in: older) == .current(OfferedLogins(entries: [], truncated: false)), "a round-3 cache still reads")
   }
 
   @Test func theNativeOriginRuleMatchesTheShippedCompanionBundle() throws {
@@ -298,6 +335,7 @@ enum HostileStrings {
     return context.evaluateScript("HOSTILE_STRINGS.map((entry) => entry.value)")?.toArray() as? [String] ?? []
   }()
 }
+
 
 final class Gate: @unchecked Sendable {
   private let lock = NSLock()

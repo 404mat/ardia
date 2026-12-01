@@ -89,3 +89,11 @@ test("an unreadable app or extension signature is a failure, not a pass", () => 
   assert.match(check(good(), { failing: { "Ardia.app": { status: 1, stdout: "" } } }).join("\n"), /Ardia.app's signature can't be read/);
   assert.match(check(good(), { failing: { "ArdiaAutoFill.appex": { status: 0, stdout: " " } } }).join("\n"), /ArdiaAutoFill's signature can't be read/);
 });
+
+test("entitlements whose root isn't a dictionary are a failure", () => {
+  for (const stdout of ['<plist version="1.0"><array><string>x</string></array></plist>', '<plist version="1.0"><string>x</string></plist>', '<plist version="1.0"><true/></plist>']) {
+    const problems = check(good(), { failing: { "ArdiaOpen.appex": { status: 0, stdout } } });
+    assert.equal(problems.length, 1, stdout);
+    assert.match(problems[0], /ArdiaOpen's entitlements aren't a readable plist/);
+  }
+});

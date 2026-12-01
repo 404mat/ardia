@@ -14,8 +14,8 @@ public struct LoginIdentity: Sendable, Hashable {
     self.username = username
   }
 
-  public init(_ item: VaultItem) {
-    self.init(recordId: item.id, origin: item.origin, username: item.username)
+  public init(_ entry: IndexEntry) {
+    self.init(recordId: entry.id, origin: entry.origin, username: entry.username)
   }
 }
 

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { logins, type LoginsState } from "../../platform/logins";
 import { settled } from "../pages/store";
-import { passwordsLeftAfterStop, passwordsOffered, passwordsStillOnPhone } from "../../lib/passwords";
+import { passwordsLeftAfterStop, passwordsLeftByStopAfter, passwordsOffered, passwordsStillOnPhone } from "../../lib/passwords";
 import { useSyncEnabled } from "../sync/hooks";
 
 export const usePasswords = create<{ state: LoginsState | null; leftByStop: boolean }>()(() => ({ state: null, leftByStop: false }));
@@ -28,7 +28,7 @@ export function usePasswordsOffered() {
 
 export async function refreshPasswords(): Promise<LoginsState | null> {
   const state = await settled(() => logins.state(), null);
-  usePasswords.setState({ state });
+  usePasswords.setState((s) => ({ state, leftByStop: passwordsLeftByStopAfter(s.leftByStop, state) }));
   return state;
 }
 
@@ -36,7 +36,7 @@ let watching: { remove(): void } | null = null;
 
 export function watchPasswords() {
   if (watching) return;
-  watching = logins.onChange((state) => usePasswords.setState({ state }));
+  watching = logins.onChange((state) => usePasswords.setState((s) => ({ state, leftByStop: passwordsLeftByStopAfter(s.leftByStop, state) })));
   void refreshPasswords();
 }
 

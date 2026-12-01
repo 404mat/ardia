@@ -54,11 +54,11 @@ function signed(read, path, name, problems) {
     return null;
   }
   try {
-    return parsePlist(stdout);
-  } catch {
-    problems.push(`${name}'s entitlements aren't a readable plist`);
-    return null;
-  }
+    const root = parsePlist(stdout);
+    if (root && typeof root === "object" && !Array.isArray(root)) return root;
+  } catch {}
+  problems.push(`${name}'s entitlements aren't a readable plist`);
+  return null;
 }
 
 export function signingProblems({ app, defaultBrowser, entitlementsOf, infoValue }) {

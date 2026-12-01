@@ -134,7 +134,7 @@ public final class PhoneSyncHost {
     announced = []
     incoming = []
     listener?(.incoming)
-    if !loginsRevoked { NSLog("Stop Syncing couldn't revoke the AutoFill mirror; the next launch revokes it again") }
+    if !loginsRevoked { NSLog("Stop Syncing couldn't delete the AutoFill items; fills stay denied and every pass retries") }
     return loginsRevoked
   }
 
@@ -155,6 +155,22 @@ public final class PhoneSyncHost {
     trackStatus(current)
     trackView(current)
     if isDemo { PhoneLogins.shared.drive(nil) } else { PhoneLogins.shared.drive(service) }
+    scheduleLabStop()
+  }
+
+  private var labStopScheduled = false
+
+  private func scheduleLabStop() {
+    let value = PhoneTestBuild.launchArguments["ArdiaLabStopSyncingAfter"]
+    guard !isDemo, !labStopScheduled, let seconds = (value as? String).flatMap(Double.init) ?? (value as? Double), seconds > 0 else { return }
+    labStopScheduled = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+      Task { @MainActor [weak self] in
+        NSLog("PAGELAB lab stop syncing begins")
+        let removed = await self?.stopSyncing() ?? false
+        NSLog("PAGELAB lab stop syncing done removed=%@", removed ? "yes" : "no")
+      }
+    }
   }
 
   private func trackStatus(_ current: Int) {

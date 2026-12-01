@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { passwordsLeftAfterStop, passwordsLeftCopy, passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsStillOnPhone, passwordsTelemetry } from "./passwords.ts";
+import { passwordsLeftAfterStop, passwordsLeftByStopAfter, passwordsLeftCopy, passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsStillOnPhone, passwordsTelemetry } from "./passwords.ts";
 import { buildRecord, EVENT_FIELDS, recordProblems } from "./telemetrySchema.ts";
 
 test("the mirrored count is sent only as a coarse bucket", () => {
@@ -61,4 +61,12 @@ test("a Stop Syncing that left passwords on the phone keeps saying so, with a wa
     assert.ok(copy.title && copy.footer && copy.action);
     assert.doesNotMatch(`${copy.title} ${copy.footer}`, platform === "ios" ? /Android|phone’s lock/ : /iPhone|Face ID/);
   }
+});
+
+test("the row a failed Stop Syncing left clears once a later retry removed the passwords", () => {
+  const left = { supported: true, providerEnabled: false, count: 0, leftOnPhone: true };
+  assert.equal(passwordsLeftByStopAfter(true, left), true);
+  assert.equal(passwordsLeftByStopAfter(true, { ...left, leftOnPhone: false }), false, "an automatic retry succeeded");
+  assert.equal(passwordsLeftByStopAfter(true, null), true, "no fresh state yet");
+  assert.equal(passwordsLeftByStopAfter(false, left), false);
 });

@@ -21,26 +21,28 @@ final class PhoneLogins {
   static var assumesProvider: Bool { PhoneTestBuild.launchArguments["ArdiaLoginsAssumeProvider"] as? Bool == true }
   static var registersIdentities: Bool { PhoneTestBuild.launchArguments["ArdiaLoginsRegisterIdentities"] as? Bool == true }
 
-  private let mirror: LoginMirror?
+  private let publisher: LoginsPublisher?
   private let registry = SystemIdentityRegistry()
   private var driver: LoginsDriver?
   private(set) var state: State
   var listener: ((State) -> Void)?
 
   private init() {
-    if let vault = KeychainLoginVault.fromBundle() {
-      mirror = LoginMirror(vault: vault, registry: registry, lock: VaultLock.shared, cleanup: DefaultsCleanupFlag(), registersIdentities: Self.registersIdentities, note: { PendingCounts.add($0.rawValue) })
+    if let store = KeychainLoginStore.fromBundle(), let files = LoginFiles.shared {
+      publisher = LoginsPublisher(store: store, files: files, lock: VaultLock.shared, registry: registry, registersIdentities: Self.registersIdentities, note: { PendingCounts.add($0.rawValue) })
     } else {
-      mirror = nil
+      publisher = nil
     }
-    state = State(supported: mirror != nil, providerEnabled: false, count: 0, leftOnPhone: false)
+    state = State(supported: publisher != nil, providerEnabled: false, count: 0, leftOnPhone: false)
   }
 
   func providerState() async -> ProviderState {
     if Self.assumesProvider { return .on }
     switch await registry.providerState() {
     case true?: return .on
-    case false?: return .off
+    case false?:
+      await publisher?.providerTurnedOff()
+      return .off
     case nil: return .unknown
     }
   }
@@ -48,17 +50,17 @@ final class PhoneLogins {
   func drive(_ service: SyncService?) {
     driver?.stop()
     driver = nil
-    guard let mirror, let service else { return }
-    let next = LoginsDriver(service: service, mirror: mirror, provider: { [weak self] in await self?.providerState() ?? .unknown })
+    guard let publisher, let service else { return }
+    let next = LoginsDriver(service: service, publisher: publisher, provider: { [weak self] in await self?.providerState() ?? .unknown })
     next.canRun = { UIApplication.shared.isProtectedDataAvailable }
     next.onReport = { [weak self] inputs, report in
       if PhoneTestBuild.isOn {
-        let view = switch inputs.view { case .unread: "unread"; case .current(let set): "current \(set.records.count)" }
-        NSLog("PAGELAB logins provider=%@ connection=%@ serial=%d view=%@ decision=%@ live=%d opened=%d openFailed=%d storeFailed=%d superseded=%@ stale=%@ leftOnPhone=%@", inputs.provider.rawValue, inputs.connection.id == nil ? "none" : "set", inputs.connection.serial, view, report.decision?.rawValue ?? "none", report.live, report.opened, report.openFailed, report.storeFailed, report.superseded ? "yes" : "no", report.stale ? "yes" : "no", report.leftOnPhone ? "yes" : "no")
+        let view = switch inputs.view { case .unread: "unread"; case .current(let offered): "current \(offered.entries.count)" }
+        NSLog("PAGELAB logins provider=%@ connection=%@ serial=%d view=%@ decision=%@ published=%d storeFailed=%d superseded=%@ stale=%@ lockBusy=%@ leftOnPhone=%@ revokeAwaitingLock=%@", inputs.provider.rawValue, inputs.connection.id == nil ? "none" : "set", inputs.connection.serial, view, report.decision?.rawValue ?? "none", report.published, report.storeFailed, report.superseded ? "yes" : "no", report.stale ? "yes" : "no", report.lockBusy ? "yes" : "no", report.leftOnPhone ? "yes" : "no", report.revokeAwaitingLock ? "yes" : "no")
       }
       guard let self, !report.stale else { return }
       let enabled = switch inputs.provider { case .on: true; case .off: false; case .unknown: self.state.providerEnabled }
-      self.publish(State(supported: true, providerEnabled: enabled, count: enabled ? report.live : 0, leftOnPhone: report.leftOnPhone))
+      self.publish(State(supported: true, providerEnabled: enabled, count: enabled ? report.published : 0, leftOnPhone: report.leftOnPhone))
     }
     driver = next
     next.start()
@@ -69,25 +71,27 @@ final class PhoneLogins {
   }
 
   func currentState() async -> State {
-    guard let mirror else { return state }
-    let left = await mirror.revokeFailed
+    guard let publisher else { return state }
+    let left = await publisher.leftOnPhone
     let enabled: Bool
     switch await providerState() {
     case .on: enabled = true
-    case .off: enabled = false
+    case .off:
+      enabled = false
+      refresh()
     case .unknown:
       let held = State(supported: true, providerEnabled: state.providerEnabled, count: state.count, leftOnPhone: left)
       publish(held)
       return held
     }
-    let fresh = State(supported: true, providerEnabled: enabled, count: enabled ? await mirror.liveCount() : 0, leftOnPhone: left)
+    let fresh = State(supported: true, providerEnabled: enabled, count: enabled ? await publisher.publishedCount() : 0, leftOnPhone: left)
     publish(fresh)
     return fresh
   }
 
   func removeFromPhone() async -> State {
-    guard let mirror else { return state }
-    _ = await mirror.revoke()
+    guard let publisher else { return state }
+    _ = await publisher.revoke()
     refresh()
     return await currentState()
   }
@@ -97,7 +101,7 @@ final class PhoneLogins {
   }
 
   func openProviderSettings() async {
-    guard mirror != nil else { return }
+    guard publisher != nil else { return }
     if await providerState() == .on {
       try? await ASSettingsHelper.openCredentialProviderAppSettings()
       return

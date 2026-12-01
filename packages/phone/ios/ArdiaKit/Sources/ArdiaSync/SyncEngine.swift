@@ -134,11 +134,6 @@ public actor SyncEngine {
     case unreadable
   }
 
-  public func openPassword(_ sealed: String, origin: String, username: String) -> Data? {
-    guard let password = try? host.keys.openPassword(sealed, origin: origin, username: username), !password.isEmpty else { return nil }
-    return Data(password.utf8)
-  }
-
   public func cachedSnapshot() -> CachedSnapshot {
     guard !retired else { return .unreadable }
     switch host.files.read(host.files.snapshotURL, keys: host.keys, fileId: SyncFiles.snapshotFile) {

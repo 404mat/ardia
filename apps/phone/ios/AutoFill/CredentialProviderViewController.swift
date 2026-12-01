@@ -4,9 +4,10 @@ import LocalAuthentication
 import UIKit
 
 final class CredentialProviderViewController: ASCredentialProviderViewController {
-  private let vault = KeychainLoginVault.fromBundle()
-  private let counts = AutoFillCounts.shared
+  private let store = KeychainLoginStore.fromBundle()
+  private let files = LoginFiles.shared
   private let lock = VaultLock.shared
+  private let counts = AutoFillCounts.shared
   private let gate = FillGate()
   private var context: AuthContext?
   private var fillTask: Task<Void, Never>?
@@ -18,7 +19,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
   }()
 
   override func provideCredentialWithoutUserInteraction(for credentialRequest: any ASCredentialRequest) {
-    guard let identity = credentialRequest.credentialIdentity as? ASPasswordCredentialIdentity, liveItem(for: identity) != nil else {
+    guard let identity = credentialRequest.credentialIdentity as? ASPasswordCredentialIdentity, pick(for: identity) != nil else {
       return end(.credentialIdentityNotFound)
     }
     end(.userInteractionRequired)
@@ -26,10 +27,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
   override func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
     showWaiting()
-    guard let identity = credentialRequest.credentialIdentity as? ASPasswordCredentialIdentity, let item = liveItem(for: identity) else {
+    guard let identity = credentialRequest.credentialIdentity as? ASPasswordCredentialIdentity, let pick = pick(for: identity) else {
       return end(.credentialIdentityNotFound)
     }
-    fill(item, requestOrigin: Self.origin(of: identity), username: identity.user, counting: .fillsSuggestion)
+    fill(pick, requestOrigin: Self.origin(of: identity), counting: .fillsSuggestion)
   }
 
   override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
@@ -42,9 +43,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
       }
       NSLog("PAGELAB autofill request count=%d %@ exact=%@", requests.count, kinds.joined(separator: " | "), requestOrigin == nil ? "no" : "yes")
     }
-    let list = LoginListController(vault: vault, requestOrigin: requestOrigin)
-    list.onPick = { [weak self] item in
-      self?.fill(item, requestOrigin: requestOrigin, username: nil, counting: .fillsList)
+    let shelf = store.flatMap { store in files.flatMap { LoginsFill.shelf(store: store, files: $0) } }
+    let list = LoginListController(shelf: shelf, requestOrigin: requestOrigin)
+    list.onPick = { [weak self] pick in
+      self?.fill(pick, requestOrigin: requestOrigin, counting: .fillsList)
     }
     list.onCancel = { [weak self] in self?.cancelFill() }
     let navigation = UINavigationController(rootViewController: list)
@@ -64,20 +66,20 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     identity.serviceIdentifier.type == .URL ? RequestedOrigin.canonical(identity.serviceIdentifier.identifier) : nil
   }
 
-  private func liveItem(for identity: ASPasswordCredentialIdentity) -> VaultItem? {
-    guard let vault, let recordId = identity.recordIdentifier, LoginRecords.isRecordId(recordId), let origin = Self.origin(of: identity),
-          let manifest = (try? vault.manifest()) ?? nil, let item = vault.liveItem(id: recordId, in: manifest)
+  private func pick(for identity: ASPasswordCredentialIdentity) -> LoginPick? {
+    guard let store, let files, let recordId = identity.recordIdentifier, LoginRecords.isRecordId(recordId), let origin = Self.origin(of: identity),
+          let shelf = LoginsFill.shelf(store: store, files: files), let entry = shelf.entry(id: recordId), entry.origin == origin, entry.username == identity.user
     else { return nil }
-    return item.origin == origin && item.username == identity.user ? item : nil
+    return shelf.pick(entry)
   }
 
-  private func fill(_ item: VaultItem, requestOrigin: String?, username: String?, counting field: AutoFillCounts.Field) {
+  private func fill(_ pick: LoginPick, requestOrigin: String?, counting field: AutoFillCounts.Field) {
     guard fillTask == nil, !finished else { return }
-    guard let vault, let lock, let attempt = gate.begin() else { return end(.credentialIdentityNotFound) }
+    guard let store, let files, let lock, let attempt = gate.begin() else { return end(.credentialIdentityNotFound) }
     let context = AuthContext()
     self.context = context
     let windowAtStart = counts?.window()
-    let reason = "Fill your password for \(LoginOrigin.host(of: item.origin) ?? "this site")"
+    let reason = "Fill your password for \(LoginOrigin.host(of: pick.origin) ?? "this site")"
     fillTask = Task { [weak self] in
       let auth = await Task.detached { () -> (authenticated: Bool, cancelled: Bool) in
         do {
@@ -88,32 +90,39 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
           return (false, false)
         }
       }.value
-      guard let self else { return }
-      let handed = lock.held { () -> (outcome: FillGate.Outcome, window: Int?) in
-        let manifest = (try? vault.manifest()) ?? nil
-        let current = manifest.flatMap { vault.liveItem(id: item.id, in: $0) }
-        let secret = auth.authenticated ? current.flatMap { try? vault.secret(for: $0, authenticatedWith: context.context) } : nil
-        let outcome = self.gate.decide(attempt: attempt, authenticated: auth.authenticated && !Task.isCancelled, requestOrigin: requestOrigin, recordId: item.id, username: username, item: current, secret: secret, manifest: manifest)
-        guard outcome == .fill, let current, let secret, !self.finished else { return (outcome == .fill ? .refused : outcome, nil) }
-        self.finished = true
-        let window = self.counts?.window()
-        self.extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: current.username, password: secret.password), completionHandler: nil)
-        return (.fill, window)
-      } ?? (.refused, nil)
+      guard let self, !self.gate.isEnded, !Task.isCancelled else { return }
       let counts = self.counts
-      let windowAtHandoff = handed.window
-      switch handed.outcome {
-      case .fill:
-        Task.detached { counts?.add(field, window: windowAtHandoff) }
-      case .cancelled:
-        return
-      case .refused:
+      guard auth.authenticated else {
         if auth.cancelled {
           self.end(.userCanceled)
           Task.detached { counts?.add(.authCancelled, window: windowAtStart) }
         } else {
           self.end(.credentialIdentityNotFound)
         }
+        return
+      }
+      var windowAtHandoff: Int?
+      let outcome = LoginsFill.complete(pick, requestOrigin: requestOrigin, context: context.context, store: store, files: files, lock: lock) { user, password in
+        guard self.gate.claim(attempt), !self.finished else { return false }
+        self.finished = true
+        windowAtHandoff = counts?.window()
+        self.extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: user, password: password), completionHandler: nil)
+        return true
+      }
+      let window = windowAtHandoff
+      switch outcome {
+      case .filled:
+        Task.detached { counts?.add(field, window: window) }
+      case .refused(.cancelled):
+        self.end(.userCanceled)
+        Task.detached { counts?.add(.authCancelled, window: windowAtStart) }
+      case .refused(.claimed):
+        return
+      case .refused(.open):
+        self.end(.credentialIdentityNotFound)
+        Task.detached { counts?.add(.openFailed, window: windowAtStart) }
+      case .refused:
+        self.end(.credentialIdentityNotFound)
       }
     }
   }
@@ -146,16 +155,16 @@ nonisolated final class AuthContext: @unchecked Sendable {
 }
 
 final class LoginListController: UITableViewController, UISearchResultsUpdating {
-  var onPick: ((VaultItem) -> Void)?
+  var onPick: ((LoginPick) -> Void)?
   var onCancel: (() -> Void)?
-  private let vault: KeychainLoginVault?
+  private let shelf: LoginShelf?
   private let requestOrigin: String?
   private var all: [PickerRow] = []
   private var rows: [PickerRow] = []
   private var picked = false
 
-  init(vault: KeychainLoginVault?, requestOrigin: String?) {
-    self.vault = vault
+  init(shelf: LoginShelf?, requestOrigin: String?) {
+    self.shelf = shelf
     self.requestOrigin = requestOrigin
     super.init(style: .insetGrouped)
   }
@@ -166,8 +175,8 @@ final class LoginListController: UITableViewController, UISearchResultsUpdating 
     super.viewDidLoad()
     title = "Passwords"
     navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in self?.onCancel?() })
-    if let vault {
-      all = LoginPicker.rows(manifest: (try? vault.manifest()) ?? nil, requestOrigin: requestOrigin, search: "") { id, manifest in vault.liveItem(id: id, in: manifest) }
+    if let shelf {
+      all = LoginPicker.rows(entries: shelf.index.entries, requestOrigin: requestOrigin, search: "")
     }
     reload(search: "")
     if all.count > 6 {
@@ -204,8 +213,8 @@ final class LoginListController: UITableViewController, UISearchResultsUpdating 
     let row = rows[indexPath.row]
     let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
     var content = cell.defaultContentConfiguration()
-    content.text = row.item.username.isEmpty ? "No username" : row.item.username
-    content.secondaryText = "\(row.item.origin) · \(row.item.profile)"
+    content.text = row.entry.username.isEmpty ? "No username" : row.entry.username
+    content.secondaryText = "\(row.entry.origin) · \(row.entry.profile)"
     content.secondaryTextProperties.color = .secondaryLabel
     cell.contentConfiguration = content
     cell.accessibilityLabel = "\(content.text ?? ""), \(content.secondaryText ?? "")"
@@ -216,6 +225,7 @@ final class LoginListController: UITableViewController, UISearchResultsUpdating 
     tableView.deselectRow(at: indexPath, animated: true)
     guard !picked else { return }
     picked = true
-    onPick?(rows[indexPath.row].item)
+    guard let shelf else { return }
+    onPick?(shelf.pick(rows[indexPath.row].entry))
   }
 }

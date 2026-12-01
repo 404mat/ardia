@@ -1,0 +1,115 @@
+import Foundation
+import Security
+
+public struct KeychainLoginStore: LoginStore {
+  public static let groupInfoKey = "ArdiaLoginsAccessGroup"
+  static let service = "com.ardia.browser.ios.logins"
+  static let stateAccount = "state"
+  static let keyAccount = "key"
+
+  public let accessGroup: String
+
+  public init(accessGroup: String) {
+    self.accessGroup = accessGroup
+  }
+
+  public static func fromBundle(_ bundle: Bundle = .main) -> KeychainLoginStore? {
+    guard let group = bundle.object(forInfoDictionaryKey: groupInfoKey) as? String, group.hasSuffix(".com.ardia.browser.ios.logins") || group == "com.ardia.browser.ios.logins" else { return nil }
+    return KeychainLoginStore(accessGroup: group)
+  }
+
+  private var group: [String: Any] {
+    [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrAccessGroup as String: accessGroup,
+      kSecAttrSynchronizable as String: false,
+      kSecUseDataProtectionKeychain as String: true,
+    ]
+  }
+
+  private func item(_ account: String) -> [String: Any] {
+    var query = group
+    query[kSecAttrService as String] = Self.service
+    query[kSecAttrAccount as String] = account
+    return query
+  }
+
+  public func readState() -> StoreRead<LoginsState> {
+    var query = item(Self.stateAccount)
+    query[kSecReturnData as String] = true
+    query[kSecMatchLimit as String] = kSecMatchLimitOne
+    var found: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &found)
+    if status == errSecItemNotFound { return .missing }
+    guard status == errSecSuccess else { return .unavailable }
+    guard let data = found as? Data, data.count <= 4096, let state = try? JSONDecoder().decode(LoginsState.self, from: data), state.isWellFormed else { return .malformed }
+    return .value(state)
+  }
+
+  public func addState(_ state: LoginsState) throws {
+    guard state.isWellFormed else { throw StoreFailure(errSecParam) }
+    var query = item(Self.stateAccount)
+    query[kSecValueData as String] = try JSONEncoder().encode(state)
+    query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
+    let status = SecItemAdd(query as CFDictionary, nil)
+    guard status == errSecSuccess else { throw StoreFailure(status) }
+  }
+
+  public func updateState(_ state: LoginsState) throws {
+    guard state.isWellFormed else { throw StoreFailure(errSecParam) }
+    let status = SecItemUpdate(item(Self.stateAccount) as CFDictionary, [kSecValueData as String: try JSONEncoder().encode(state)] as CFDictionary)
+    guard status == errSecSuccess else { throw StoreFailure(status) }
+  }
+
+  public func addKey(_ key: inout Data, tag: KeyTag) throws {
+    defer { VaultSecrets.wipe(&key) }
+    guard key.count == 32 else { throw StoreFailure(errSecParam) }
+    var error: Unmanaged<CFError>?
+    guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .userPresence, &error) else { throw StoreFailure(errSecParam) }
+    var query = item(Self.keyAccount)
+    query[kSecAttrGeneric as String] = try JSONEncoder().encode(tag)
+    query[kSecAttrAccessControl as String] = access
+    query[kSecValueData as String] = key
+    let status = SecItemAdd(query as CFDictionary, nil)
+    guard status == errSecSuccess else { throw StoreFailure(status) }
+  }
+
+  public func keyTag() -> StoreRead<KeyTag> {
+    var query = item(Self.keyAccount)
+    query[kSecReturnAttributes as String] = true
+    query[kSecMatchLimit as String] = kSecMatchLimitOne
+    var found: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &found)
+    if status == errSecItemNotFound { return .missing }
+    guard status == errSecSuccess else { return .unavailable }
+    guard let row = found as? [String: Any], let generic = row[kSecAttrGeneric as String] as? Data, generic.count <= 1024, let tag = try? JSONDecoder().decode(KeyTag.self, from: generic) else { return .malformed }
+    return .value(tag)
+  }
+
+  public func readKey(authenticatedWith context: AnyObject) -> KeyRead {
+    var query = item(Self.keyAccount)
+    query[kSecReturnData as String] = true
+    query[kSecReturnAttributes as String] = true
+    query[kSecMatchLimit as String] = kSecMatchLimitOne
+    query[kSecUseAuthenticationContext as String] = context
+    var found: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &found)
+    switch status {
+    case errSecSuccess: break
+    case errSecItemNotFound: return .missing
+    case errSecUserCanceled: return .cancelled
+    default: return .refused
+    }
+    guard let row = found as? [String: Any], var key = row[kSecValueData as String] as? Data else { return .refused }
+    guard key.count == 32, let generic = row[kSecAttrGeneric as String] as? Data, let tag = try? JSONDecoder().decode(KeyTag.self, from: generic) else {
+      VaultSecrets.wipe(&key)
+      return .refused
+    }
+    return .key(key, tag)
+  }
+
+  public func deleteAll() throws {
+    let status = SecItemDelete(group as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else { throw StoreFailure(status) }
+  }
+}

@@ -1,12 +1,6 @@
 import Foundation
 
 public final class FillGate: @unchecked Sendable {
-  public enum Outcome: Equatable {
-    case fill
-    case refused
-    case cancelled
-  }
-
   private let lock = NSLock()
   private var attempt = 0
   private var ended = false
@@ -30,17 +24,11 @@ public final class FillGate: @unchecked Sendable {
     }
   }
 
-  public func decide(attempt: Int, authenticated: Bool, requestOrigin: String?, recordId: String, username: String? = nil, item: VaultItem?, secret: VaultSecret?, manifest: MirrorManifest?) -> Outcome {
+  public func claim(_ attempt: Int) -> Bool {
     lock.withLock {
-      guard !ended, attempt == self.attempt else { return .cancelled }
-      guard authenticated, let item, let secret,
-            CredentialCheck.handOver(requestOrigin: requestOrigin, recordId: recordId, username: username, item: item, secret: secret, manifest: manifest)
-      else {
-        ended = true
-        return .refused
-      }
+      guard !ended, attempt == self.attempt else { return false }
       ended = true
-      return .fill
+      return true
     }
   }
 }

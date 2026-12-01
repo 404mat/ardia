@@ -25,6 +25,8 @@ export function passwordsCopy(platform: "android" | "ios"): PasswordsCopy {
 
 export const passwordsLeftAfterStop = (removed: unknown) => removed === false;
 
+export const passwordsLeftByStopAfter = (leftByStop: boolean, state: PasswordsState | null) => leftByStop && state?.leftOnPhone !== false;
+
 export const passwordsStillOnPhone = (state: PasswordsState | null, leftByStop: boolean) => leftByStop || state?.leftOnPhone === true;
 
 export type PasswordsLeftCopy = { title: string; footer: string; action: string };
