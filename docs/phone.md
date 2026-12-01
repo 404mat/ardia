@@ -270,8 +270,10 @@ Where it can be shared, it is the app's own code:
   is pending; below Android 11 (no long-lived shortcuts) nothing is published. A result opens `ardia://tab/<id>`
   through `ShortcutActivity` with source `systemSearch`: the id must be 1 to 64 of `A-Z a-z 0-9 _ -`, and the app
   switches to it only if it is a stored open tab, or restores it from the Archive, never navigating to anything the
-  intent carries. The shortcuts also fill the app icon's long-press menu after Search, Voice Search and Incognito
-  Tab, so the most recent tab shows there as the fourth row in a release build.
+  intent carries. The shortcuts also reach the app icon's long-press menu: Launcher3 keeps two manifest and two
+  dynamic shortcuts once an app has more than four (`PopupPopulator.sortAndFilterShortcuts`), so with two or more
+  tabs indexed the menu shows Search, Voice Search and the two newest tabs, and New Incognito Tab drops out of it
+  (Pixel 9 emulator, 2026-12-01). The order of the manifest shortcuts decides which two stay.
 
 **What the Codex review of 15 November changed.**
 - A share sent with Ardia cold waits for sync to load before it gives up. It is recorded before the wait, and a

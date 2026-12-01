@@ -32,7 +32,7 @@ On iPhone, missing on Android:
 | Page Zoom that scales the whole page (#5711) | scales text only (`pageZoomScalesTextOnly`) |
 | Clearing cookies and cache for a time range | all time only; history follows the range |
 | Incognito on every phone | needs a System WebView with profiles, else it asks for a WebView update |
-| Open and archived tabs in system search (#5712) | absent |
+| Open and archived tabs in system search (#5712) | in the launcher's search as app shortcuts, only on launchers that list them (Pixel Launcher yes; the POCO's launcher unchecked) and only the newest tabs the 15-shortcut budget leaves room for, about 11 |
 | Assistant phrases for search, voice search, Incognito, open a link (#5713) | launcher shortcuts and `WEB_SEARCH` only |
 
 On Android, missing on iPhone:
