@@ -1578,7 +1578,8 @@ def ci_polling_hint(text):
     return (
         "This polls GitHub in a loop. Every agent on this Mac shares one GitHub token (5,000 REST calls an hour), "
         "and loops like this ran it dry three times on 2026-11-30, stopping every agent's checks and merges. "
-        "Read the shared cache instead, which costs no calls: `scripts/agent/ci-status <pr>`, "
+        "Read shared state instead, which costs no calls: for a PR, `scripts/agent/land --watch <pr>` (the PR board, "
+        "exits when it lands or needs you), or `scripts/agent/ci-status <pr>`, "
         "`scripts/agent/ci-status --wait <pr> --until green --deadline 540`, or `scripts/agent/ci-status --run <id> --wait`."
     )
 
