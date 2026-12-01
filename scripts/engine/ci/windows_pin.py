@@ -6,7 +6,7 @@
 The release must be a published prerelease holding ardia-chromium-win-x64.zip and ardia-chromium-win-arm64.zip as
 complete uploads with SHA-256 digests, each with the .published.json publish.sh uploads last naming that digest
 (their contents come in as <file>.x64 and <file>.arm64 beside --release-json), and its target commit must be one
-whose Windows engine key is --key. Prints written=true, or written=false and reason=.
+whose Windows engine key is --key. The Chromium version is read at that commit, not from the checkout. Prints written=true, or written=false and reason=.
 """
 
 import argparse
@@ -38,7 +38,7 @@ def main():
     if not isinstance(release, dict) or release.get("prerelease") is not True or release.get("draft") is not False:
         refuse(f"{a.tag} isn't a published prerelease")
     assets = {asset.get("name"): asset for asset in release.get("assets") or [] if isinstance(asset, dict)}
-    pins = {}
+    engines = {}
     for cpu in CPUS:
         name = f"ardia-chromium-win-{cpu}.zip"
         asset = assets.get(name) or {}
@@ -52,21 +52,22 @@ def main():
             recorded = None
         if recorded != digest.removeprefix("sha256:"):
             refuse(f"{a.tag}'s {name}.published.json doesn't name its digest")
-        pins[cpu] = {"asset": name, "sha256": digest.removeprefix("sha256:")}
+        engines[cpu] = {"asset": name, "sha256": digest.removeprefix("sha256:")}
     source = release.get("target_commitish") or ""
     if not re.fullmatch(r"[0-9a-f]{40}", source):
         refuse(f"{a.tag} doesn't name its source commit")
     keyed = subprocess.run([f"{a.repo}/engine/engine-key.sh", "--platform", "win", source], capture_output=True, text=True)
     if keyed.returncode != 0 or keyed.stdout.strip() != a.key:
         refuse(f"the Windows key of {source[:12]} isn't {a.key[:12]}")
-    pins_file = pathlib.Path(a.repo) / "scripts/windows/engine/helium-pins.ini"
-    version = re.search(r"^\[chromium\]\s*\n(?:.*\n)*?version\s*=\s*(\S+)", pins_file.read_text(), re.M)
+    pins = subprocess.run(["git", "-C", a.repo, "show", f"{source}:scripts/windows/engine/helium-pins.ini"],
+                          capture_output=True, text=True)
+    version = re.search(r"^\[chromium\]\s*\n(?:.*\n)*?version\s*=\s*(\S+)", pins.stdout, re.M) if pins.returncode == 0 else None
     if not version:
-        sys.exit("windows_pin: scripts/windows/engine/helium-pins.ini names no Chromium version")
-    pin = {"release": a.tag, "chromium": version.group(1), "source": source, "key": a.key, **pins}
+        refuse(f"scripts/windows/engine/helium-pins.ini at {source[:12]} names no Chromium version")
+    pin = {"release": a.tag, "chromium": version.group(1), "source": source, "key": a.key, **engines}
     lines = ["{"] + [f'  "{k}": {json.dumps(pin[k])},' for k in ("release", "chromium", "source", "key")]
-    lines += [f'  "x64": {json.dumps(pins["x64"]).replace("{", "{ ").replace("}", " }")},',
-              f'  "arm64": {json.dumps(pins["arm64"]).replace("{", "{ ").replace("}", " }")}', "}"]
+    lines += [f'  "x64": {json.dumps(engines["x64"]).replace("{", "{ ").replace("}", " }")},',
+              f'  "arm64": {json.dumps(engines["arm64"]).replace("{", "{ ").replace("}", " }")}', "}"]
     pathlib.Path(a.out).write_text("\n".join(lines) + "\n")
     print("written=true")
 

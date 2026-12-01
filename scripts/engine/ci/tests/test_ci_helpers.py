@@ -3,6 +3,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -389,6 +390,18 @@ class WindowsPinTest(Scratch):
         self.assertEqual(pin["x64"], {"asset": "ardia-chromium-win-x64.zip", "sha256": "1" * 64})
         self.assertEqual(pin["arm64"]["sha256"], "2" * 64)
         self.assertRegex(pin["chromium"], r"^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$")
+
+    def test_the_chromium_version_comes_from_the_source_commit_not_the_checkout(self):
+        clone = self.tmp / "clone"
+        subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", str(self.repo), str(clone)], check=True)
+        subprocess.run(["git", "-C", str(clone), "checkout", "-q", self.source], check=True)
+        pins = clone / "scripts/windows/engine/helium-pins.ini"
+        seeded = re.search(r"^version\s*=\s*(\S+)", pins.read_text(), re.M).group(1)
+        pins.write_text(pins.read_text().replace(f"version = {seeded}", "version = 999.0.0.1", 1))
+        self.repo = clone
+        stdout, out = self.pin()
+        self.assertIn("written=true", stdout)
+        self.assertEqual(json.loads(out.read_text())["chromium"], seeded)
 
     def test_a_missing_or_unfinished_engine_or_another_source_waits(self):
         for name, kwargs in {
