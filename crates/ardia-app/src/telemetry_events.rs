@@ -1401,6 +1401,42 @@ pub fn hang_bucket(ms: i64) -> &'static str {
         .map_or("renderer_unresponsive_over_2m", |(_, field)| field)
 }
 
+const ENGINE_COUNTS: [(&str, &str); 4] = [
+    ("keptFramesHeld", "kept_frames_held"),
+    ("keptFramesReleasedAtLimit", "kept_frames_released_at_limit"),
+    (
+        "keptFramesReleasedUnderPressure",
+        "kept_frames_released_under_pressure",
+    ),
+    ("memorySaverKeptPageRearms", "memory_saver_kept_tab_rearms"),
+];
+
+const MOST_PER_ENGINE_COUNT: u64 = 10_000;
+
+pub(crate) fn note_engine_counts(payload: &Value) {
+    let Some(counts) = payload.get("counts").and_then(Value::as_object) else {
+        return;
+    };
+    let Some(at) = payload
+        .get("at")
+        .and_then(Value::as_f64)
+        .filter(|at| at.is_finite())
+    else {
+        return;
+    };
+    let Some(consent) = ardia_telemetry::consent::consent_for_engine_count(at) else {
+        return;
+    };
+    if ardia_telemetry::counts::consent_in_scope().as_ref() != Some(&consent) {
+        return;
+    }
+    for (key, field) in ENGINE_COUNTS {
+        if let Some(by) = counts.get(key).and_then(Value::as_u64) {
+            ardia_telemetry::counts::add_for(Some(&consent), field, by.min(MOST_PER_ENGINE_COUNT));
+        }
+    }
+}
+
 fn close_hang(tab: &str, exited: bool, consent: Option<&Consent>) {
     let mut hangs = HANGS.lock();
     let Some((at, epoch)) = hangs.open.as_mut().and_then(|open| open.remove(tab)) else {
