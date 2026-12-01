@@ -1910,7 +1910,7 @@ impl BrowserWindowView {
             InputEvent::Submit(SubmitKind::Shift) => self.find(FindMsg::Previous, window, cx),
             InputEvent::Submit(_) => self.find(FindMsg::Next, window, cx),
             InputEvent::Cancel => self.find(FindMsg::Close, window, cx),
-            InputEvent::Up | InputEvent::Down | InputEvent::Tab => {}
+            InputEvent::Up | InputEvent::Down | InputEvent::Tab | InputEvent::BackTab => {}
         }
     }
 

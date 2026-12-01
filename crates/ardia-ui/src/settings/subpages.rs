@@ -1730,9 +1730,11 @@ fn new_field(
     view.sub.subscriptions.push(cx.subscribe_in(
         &input,
         window,
-        |view, _, event: &InputEvent, window, cx| match event {
+        |view, input, event: &InputEvent, window, cx| match event {
             InputEvent::Submit(_) => save_sheet(view, window, cx),
             InputEvent::Cancel => close_sheet(view, window, cx),
+            InputEvent::Tab => step_sheet_field(view, input, false, window, cx),
+            InputEvent::BackTab => step_sheet_field(view, input, true, window, cx),
             InputEvent::Changed { .. } => {
                 match view.sub.sheet.as_mut() {
                     Some(Sheet::Card { error, .. })
@@ -1746,6 +1748,32 @@ fn new_field(
         },
     ));
     input
+}
+
+fn step_sheet_field(
+    view: &mut SettingsWindowView,
+    from: &Entity<TextInput>,
+    back: bool,
+    window: &mut Window,
+    cx: &mut Context<SettingsWindowView>,
+) {
+    let fields = &view.sub.fields;
+    let Some(at) = fields
+        .iter()
+        .position(|field| field.entity_id() == from.entity_id())
+    else {
+        return;
+    };
+    if fields.len() < 2 {
+        return;
+    }
+    let step = if back { fields.len() - 1 } else { 1 };
+    let Some(next) = fields.get((at + step) % fields.len()).cloned() else {
+        return;
+    };
+    next.update(cx, |input, cx| input.select_all_text(cx));
+    focus_input(&next, window, cx);
+    ardia_telemetry::counts::count("settings_sheet_tab_steps");
 }
 
 pub(crate) fn open_sheet(

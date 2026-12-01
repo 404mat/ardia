@@ -420,7 +420,7 @@ pub fn open(view: &BrowserWindowView, window: &mut Window, cx: &mut Context<Brow
                         closing = true;
                     }
                     InputEvent::Cancel => closing = true,
-                    InputEvent::Tab => {}
+                    InputEvent::Tab | InputEvent::BackTab => {}
                 }
             });
             if closing {

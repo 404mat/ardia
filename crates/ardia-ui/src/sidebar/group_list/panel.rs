@@ -177,7 +177,7 @@ impl GroupPanel {
                 cx.stop_propagation();
                 window.blur(cx);
             }
-            InputEvent::Tab => {}
+            InputEvent::Tab | InputEvent::BackTab => {}
         }
         cx.notify();
     }

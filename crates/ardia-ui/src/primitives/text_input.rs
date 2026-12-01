@@ -53,6 +53,7 @@ actions!(
         MoveUp,
         MoveDown,
         AcceptCompletion,
+        BackTab,
         ShowCharacterPalette,
         SelectUp,
         SelectDown,
@@ -242,6 +243,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("up", MoveUp, context),
         KeyBinding::new("down", MoveDown, context),
         KeyBinding::new("tab", AcceptCompletion, context),
+        KeyBinding::new("shift-tab", BackTab, context),
         KeyBinding::new("shift-up", SelectUp, context),
         KeyBinding::new("shift-down", SelectDown, context),
     ];
@@ -358,6 +360,7 @@ pub enum InputEvent {
     Up,
     Down,
     Tab,
+    BackTab,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2386,6 +2389,10 @@ impl TextInput {
         }
     }
 
+    fn back_tab(&mut self, _: &BackTab, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(InputEvent::BackTab);
+    }
+
     fn show_character_palette(
         &mut self,
         _: &ShowCharacterPalette,
@@ -3252,6 +3259,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::move_up))
             .on_action(cx.listener(Self::move_down))
             .on_action(cx.listener(Self::accept))
+            .on_action(cx.listener(Self::back_tab))
             .on_action(cx.listener(Self::show_character_palette))
             .on_action(cx.listener(Self::select_up))
             .on_action(cx.listener(Self::select_down))
