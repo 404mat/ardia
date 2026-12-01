@@ -40,6 +40,7 @@ impl Write for Lines {
 }
 
 struct Fixture {
+    _quiet: Option<ardia_telemetry::counts::CountingNothing>,
     app: Arc<AppCoordinator>,
     engine: Arc<MockBrowserEngine>,
     data: PathBuf,
@@ -91,6 +92,7 @@ impl Fixture {
         app.set_waker(|| {});
         app.start();
         let fixture = Self {
+            _quiet: crate::telemetry::test_client::quiet_unless_counting(),
             app,
             engine,
             data,
