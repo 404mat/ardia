@@ -115,6 +115,14 @@ class ScopeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing crates: ardia-new"):
             self.plan("crates/ardia-new/src/lib.rs")
 
+    def test_plugin_host_changes_build_the_macos_helper_without_the_bundle(self):
+        paths = ("packages/plugin-broker/crates/host/src/host.rs",)
+        scope = self.plan(*paths)
+        self.assertTrue(scope["plugin_host"])
+        self.assertFalse(scope["bundle"])
+        self.assertFalse(self.plan(*paths, "Cargo.lock")["plugin_host"])
+        self.assertFalse(self.plan("crates/ardia-app/src/main.rs")["plugin_host"])
+
     def test_packaging_and_full_matrix(self):
         scope = self.plan("crates/ardia-app/resources/logo.icns")
         self.assertTrue(scope["bundle"])

@@ -88,10 +88,12 @@ def plan(packages, paths, full=False):
     for job in native:
         cores = 12 if job["lane"].startswith("app-") or job["lane"] == "visual" else 6
         job["runner"] = f"blacksmith-{cores}vcpu-macos-27"
+    bundle = full or any(matches(path, BUNDLE) for path in paths)
     return {
         "native": {"include": native},
         "portable": {"include": portable},
-        "bundle": full or any(matches(path, BUNDLE) for path in paths),
+        "bundle": bundle,
+        "plugin_host": not bundle and any(path.startswith("packages/plugin-broker/") for path in paths),
         "desktop": full or not paths or not all(matches(path, MAC_ONLY) for path in paths),
         "crates": names,
     }

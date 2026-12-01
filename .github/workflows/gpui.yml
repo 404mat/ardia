@@ -86,6 +86,7 @@ jobs:
       portable: ${{ steps.scope.outputs.portable }}
       has_portable: ${{ steps.scope.outputs.has_portable }}
       bundle: ${{ steps.scope.outputs.bundle }}
+      plugin_host: ${{ steps.scope.outputs.plugin_host }}
       desktop: ${{ steps.scope.outputs.desktop }}
       lanes: ${{ steps.scope.outputs.lanes }}
     steps:
@@ -172,6 +173,9 @@ jobs:
           GPUI_LANE: ${{ matrix.lane }}
           GPUI_CRATES: ${{ matrix.crates }}
         run: python3 -I scripts/ci/gpui-tests.py run "$GPUI_LANE" "$RUNNER_TEMP/$GPUI_LANE.json" --crates "$GPUI_CRATES"
+      - name: Build macOS plugin host
+        if: matrix.lane == 'attached' && needs.plan.outputs.plugin_host == 'true'
+        run: cargo build --locked --manifest-path packages/plugin-broker/Cargo.toml --target-dir target -p ardia-plugin-host
       - &test-report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
