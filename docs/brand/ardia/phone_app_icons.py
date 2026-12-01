@@ -10,8 +10,9 @@ the colour map that turns the default painting into the Mac's render of that cho
 A minimal choice is the Mac flat render's three shapes, traced at 1024 px, in that render's colours.
 
 Writes, for each id: the iPhone alternate icon and its Settings picture (apps/phone/ios/App/Assets.xcassets), the
-Android adaptive icon (apps/phone/android/app/src/main/res; the minimal ones share one themed-icon layer) and the Settings picture React Native shows
-(apps/phone/assets/appIcons)."""
+Android adaptive icon (apps/phone/android/app/src/main/res; the minimal ones share one themed-icon layer, and each
+takes its painted twin's plate, which the Mac's renders put within 2 of 255 of its own; Default has none to share) and
+the Settings picture React Native shows (apps/phone/assets/appIcons)."""
 import json
 import sys
 from pathlib import Path
@@ -44,6 +45,7 @@ ADAPTIVE_VISIBLE = (18, 90)
 TRACE = 4
 PAINTED_MONOCHROME = "ic_launcher_monochrome"
 MINIMAL_MONOCHROME = "ic_launcher_minimal_monochrome"
+SHARES_NO_PLATE = "default-flat"
 COMPARE_EDGE = 12
 COMPARE_CORNER = 110
 
@@ -101,8 +103,11 @@ def stacked(layers):
     return np.concatenate([np.clip(colour / np.clip(alpha, 1e-6, 1), 0, 1), alpha], -1)
 
 
-def rms(a, b):
-    return float(np.sqrt(((a - b) ** 2).mean()))
+def composed(top, bottom, layers):
+    picture = plate(CANVAS, top, bottom)
+    for layer in layers:
+        picture = over(picture, layer)
+    return picture
 
 
 def away_from_corners(rows, columns):
@@ -111,6 +116,12 @@ def away_from_corners(rows, columns):
 
     within = (rows > COMPARE_EDGE) & (rows < TILE - 1 - COMPARE_EDGE) & (columns > COMPARE_EDGE) & (columns < TILE - 1 - COMPARE_EDGE)
     return within & ~(near_edge(rows) & near_edge(columns))
+
+
+def match(name, top, bottom, layers):
+    inside = away_from_corners(*np.mgrid[0:TILE, 0:TILE])
+    small = scaled(np.concatenate([composed(top, bottom, layers), np.ones((CANVAS, CANVAS, 1))], -1), TILE)[..., :3]
+    return float(np.sqrt(((small[inside] - mac_tile(name)[inside]) ** 2).mean()))
 
 
 class Painting:
@@ -125,7 +136,6 @@ class Painting:
             "back": (back > 0.995) & (front < 0.003) & (sun < 0.003),
         }
         self.bare = (sun < 0.002) & (front < 0.002) & (back < 0.002) & (columns > 100) & (columns < 312) & (rows > 8) & (rows < 404)
-        self.inside = away_from_corners(rows, columns)
 
     def choice(self, name):
         tile = mac_tile(name)
@@ -139,13 +149,6 @@ class Painting:
                 layer[..., :3] = np.clip(terms(layer[..., :3]) @ recolour, 0, 1)
             layers.append(layer)
         return top, bottom, layers
-
-    def match(self, name, top, bottom, layers):
-        picture = plate(CANVAS, top, bottom)
-        for layer in layers:
-            picture = over(picture, layer)
-        small = scaled(np.concatenate([picture, np.ones((CANVAS, CANVAS, 1))], -1), TILE)[..., :3]
-        return rms(small[self.inside], mac_tile(name)[self.inside])
 
 
 class Tracing:
@@ -165,7 +168,6 @@ class Tracing:
         front = next(label for label in kept if label not in (sun, back))
         self.region = {"sun": labels == sun, "back": labels == back, "front": labels == front}
         self.core = {part: ndimage.binary_erosion(region, iterations=4) for part, region in self.region.items()}
-        self.inside = away_from_corners(self.rows, self.columns)
         self.mask = {}
         for part in PARTS:
             near = ndimage.binary_dilation(self.region[part], iterations=3)
@@ -199,13 +201,6 @@ class Tracing:
             layers.append(layer)
         return top, bottom, layers
 
-    def match(self, name, top, bottom, layers):
-        picture = plate(CANVAS, top, bottom)
-        for layer in layers:
-            picture = over(picture, layer)
-        small = scaled(np.concatenate([picture, np.ones((CANVAS, CANVAS, 1))], -1), TILE)[..., :3]
-        return rms(small[self.inside], mac_tile(name)[self.inside])
-
 
 def bytes_of(colour):
     return (np.clip(colour, 0, 1) * 255).round().astype(np.uint8)
@@ -217,14 +212,11 @@ def hex_of(colour):
 
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2).replace('": ', '" : ') + "\n")
+    path.write_text(json.dumps(value, separators=(",", ":")) + "\n")
 
 
 def square(top, bottom, layers, size):
-    picture = plate(CANVAS, top, bottom)
-    for layer in layers:
-        picture = over(picture, layer)
-    image = Image.fromarray(bytes_of(picture), "RGB")
+    image = Image.fromarray(bytes_of(composed(top, bottom, layers)), "RGB")
     return image if size == CANVAS else image.resize((size, size), Image.LANCZOS)
 
 
@@ -242,24 +234,15 @@ def write_picture(name, top, bottom, layers):
     square(top, bottom, layers, PICTURE).save(PICTURES / f"{name}.png", optimize=True)
 
 
-BACKGROUND = """<?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
+BACKGROUND = """<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
     <path android:pathData="M0,0 H108 V108 H0 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient android:type="linear" android:startX="0" android:startY="{start}" android:endX="0" android:endY="{end}" android:startColor="{top}" android:endColor="{bottom}" />
-        </aapt:attr>
+        <aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="0" android:startY="{start}" android:endX="0" android:endY="{end}" android:startColor="{top}" android:endColor="{bottom}" /></aapt:attr>
     </path>
 </vector>
 """
 
-ADAPTIVE_ICON = """<?xml version="1.0" encoding="utf-8"?>
-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@drawable/ic_launcher_{resource}_background" />
+ADAPTIVE_ICON = """<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_{plate}_background" />
     <foreground android:drawable="@drawable/ic_launcher_{resource}_foreground" />
     <monochrome android:drawable="@drawable/{monochrome}" />
 </adaptive-icon>
@@ -294,9 +277,11 @@ def write_android(name, top, bottom, layers, lossless):
     else:
         image.save(bitmaps / f"ic_launcher_{resource}_foreground.webp", quality=92, alpha_quality=100, method=6)
     start, end = ADAPTIVE_VISIBLE
-    (ANDROID_RES / "drawable" / f"ic_launcher_{resource}_background.xml").write_text(BACKGROUND.format(start=start, end=end, top=hex_of(top), bottom=hex_of(bottom)))
+    plate_of = resource if resource in PAINTED or name == SHARES_NO_PLATE else resource.removesuffix("_flat")
+    if plate_of == resource:
+        (ANDROID_RES / "drawable" / f"ic_launcher_{resource}_background.xml").write_text(BACKGROUND.format(start=start, end=end, top=hex_of(top), bottom=hex_of(bottom)))
     monochrome = MINIMAL_MONOCHROME if lossless else PAINTED_MONOCHROME
-    (ANDROID_RES / "mipmap-anydpi-v26" / f"ic_launcher_{resource}.xml").write_text(ADAPTIVE_ICON.format(resource=resource, monochrome=monochrome))
+    (ANDROID_RES / "mipmap-anydpi-v26" / f"ic_launcher_{resource}.xml").write_text(ADAPTIVE_ICON.format(resource=resource, plate=plate_of, monochrome=monochrome))
 
 
 def main():
@@ -309,7 +294,7 @@ def main():
     for name in PAINTED + MINIMAL:
         source = tracing if name in MINIMAL else painting
         top, bottom, layers = source.choice(name)
-        print(f"{name:14s} matches the Mac's render within {source.match(name, top, bottom, layers) * 255:.1f} of 255 (rms)")
+        print(f"{name:14s} matches the Mac's render within {match(name, top, bottom, layers) * 255:.1f} of 255 (rms)")
         if report_only:
             continue
         write_picture(name, top, bottom, layers)

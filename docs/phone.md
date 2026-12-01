@@ -297,13 +297,11 @@ The Expo app has the Compose app's entry points, beside the iPhone's:
 | Handoff of the current page | none: Android has no counterpart |
 
 Where it can be shared, it is the app's own code:
-- **Launcher entry.** The real activity is `BrowserActivity`. `.MainActivity` is now an `activity-alias` of it: the
+- **Launcher entry.** The real activity is `BrowserActivity`. `.MainActivity` is an `activity-alias` of it, the
   default app icon's launcher entry, keeping the old name so home-screen icons and pinned shortcuts survive the
-  update. Each other icon is a disabled alias, `.icon.<Name>`, and exactly one alias is enabled. Every alias
-  carries the launcher filter and the static shortcuts; `BrowserActivity` keeps every other filter, and widgets,
-  tiles, share and shortcuts start `BrowserActivity`, never an alias. The `am start -n …/com.ardia.browser.android.MainActivity`
-  commands in this file go through the default alias, so they fail on a phone whose user picked another icon:
-  pick the default again, or start `…/com.ardia.browser.android.BrowserActivity`.
+  update; each other icon is a disabled alias, `.icon.<Name>` ("App Icon"). Aliases carry only the launcher filter
+  and the static shortcuts, and everything else starts `BrowserActivity`. The `am start -n …/MainActivity` commands
+  in this file fail on a phone whose user picked another icon: start `…/BrowserActivity` there.
 - **Links.** `BrowserActivity` hands every intent to `PhoneSystemLinks` (`@ardia/phone-native`), which maps it to
   a `SystemLink` with the Compose app's `SystemLink` parser and queues it until the app listens
   (`system.initialLink()`, `system.addLinkListener`). http and https `VIEW` (default browser) is `open`, source
@@ -2573,66 +2571,44 @@ the whole page as a PDF, opened at the part that was on screen (#4706).
 
 ## App Icon
 
-Settings › Appearance › App Icon lets people pick the app's icon: the Mac's fourteen (#5723), with the Mac's ids, so
-`setting_app_icon` reads the same on every platform. The page has a Paint | Minimal switch and under it that style's
-seven icons (Default, Midnight, Daylight, Plum, Ocean, Mono, Noir; the minimal ones are `<id>-flat`). The switch only
-changes which seven are shown and starts on the style of the icon in use; a tap on an icon chooses it: at once on iPhone, when the app is next left on Android. The row
-and the page appear only where the native side offers more than the default.
+Settings › Appearance › App Icon offers the Mac's fourteen icons (#5723) under the Mac's ids, so `setting_app_icon`
+reads the same on every platform: a Paint | Minimal switch, and under it that style's seven (Default, Midnight,
+Daylight, Plum, Ocean, Mono, Noir; the minimal ones are `<id>-flat`). The row and the page appear only where the
+native side offers more than the default.
 
-- **One list, checked.** The Mac's `VARIANTS` (`crates/ardia-app/src/app_icon_choice.rs`) is the source.
-  `apps/phone/scripts/appIconSet.test.mjs` fails when the phone's catalog (`src/lib/appIcons.ts`), the iPhone's
-  alternates and build setting, Android's aliases and adaptive icons, or the Settings pictures list anything else.
-- **The artwork is generated**, not exported by hand: `python3 docs/brand/ardia/phone_app_icons.py`
-  (`docs/brand/ardia/README.md`). It writes the iPhone alternates and their Settings pictures, Android's adaptive
-  icons and the pictures React Native shows, and prints how closely each matches the Mac's render.
-- **The system holds the icon in use.** The app keeps no copy of it: `ArdiaPhoneAppIcon` (`choices`, `current`,
-  `choose`) reads the icon the system shows. On iPhone `choose` changes it at once. On Android `choose` saves the
-  wanted id, the one thing the app stores, and `current` answers it until the switch has happened ("Android" below
-  says why): from the tap until the app is next left, Settings shows the wanted icon while the home screen still
-  shows the old one, and a refused switch keeps that gap open until a retry goes through. Telemetry reads `inUse`,
-  the enabled alias, so `setting_app_icon` never reports an icon the launcher isn't showing. Settings moves the ring
-  on the press and puts it back, with the "Couldn’t Change the App Icon" toast, when `choose` is refused.
-- **iPhone.** Alternate app icons (`setAlternateIconName`). The primary stays the Icon Composer `AppIcon.icon`; the
-  thirteen others are `AppIcon-<id>.appiconset` in `apps/phone/ios/App/Assets.xcassets`, named in the app target's
-  `ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES`, and offered only when the built Info.plist lists them. iOS shows
-  its own "You have changed the icon" alert after every change. An alternate is one picture: unlike the default it
-  doesn't follow the Home Screen's dark and tinted looks, as on the Mac, where each choice is one picture too.
-- **Android.** One launcher `activity-alias` per icon ("System entry points on Android" has the manifest's shape).
-  Each icon is an adaptive icon (`mipmap-anydpi-v26/ic_launcher_<id>.xml`: a gradient plate, the hills and sun as a
-  432 px WebP, and a themed-icon layer). With themed icons on, Android 13 and later draw only that layer in the
-  wallpaper's colours, so a choice's own colours can't show there; the painted icons share the joined hills and the
-  minimal ones share the split hills (`ic_launcher_minimal_monochrome`), so the style still reads. Recents takes its icon from the activity, not the alias, so
-  `BrowserActivity` sets a task description with the chosen icon when it opens, and the switch sets it again, the
-  default's included, on a task that outlives it (one a link or a shortcut opened); both post while they hold the
-  switch's lock, so the later read is the one that lands. Checked on the POCO F4 in
-  `dumpsys activity recents`: such a task's description went from Plum's icon to Ocean's, then to the default's.
-  POCO Launcher's own Recents screen ignores the description and draws the icon of the entry the task was opened
-  from, so there the change shows only on tasks opened from the launcher.
+- **One list, checked.** The Mac's `VARIANTS` (`crates/ardia-app/src/app_icon_choice.rs`) is the source, and
+  `apps/phone/scripts/appIconSet.test.mjs` fails when the phone's catalog, the iPhone's alternates and build setting,
+  Android's aliases and adaptive icons, or the Settings pictures list anything else.
+- **The artwork is generated** from the Mac's renders by `python3 docs/brand/ardia/phone_app_icons.py`, which prints
+  how closely each icon matches (`docs/brand/ardia/README.md`).
+- **The system holds the icon in use.** `ArdiaPhoneAppIcon` (`choices`, `current`, `choose`) reads it from the
+  system; the app stores only Android's wanted id. Settings moves the ring on the press and puts it back, with the
+  "Couldn’t Change the App Icon" toast, when `choose` is refused.
+- **iPhone.** Alternate app icons (`setAlternateIconName`): thirteen `AppIcon-<id>.appiconset` in
+  `apps/phone/ios/App/Assets.xcassets`, named in the app target's `ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES`;
+  the primary stays the Icon Composer `AppIcon.icon`. An alternate is one picture, so unlike the default it doesn't
+  follow the Home Screen's dark and tinted looks.
+- **Android.** One launcher `activity-alias` per icon ("System entry points on Android"), each an adaptive icon: a
+  gradient plate, the hills and sun as a 432 px WebP, and a themed-icon layer the painted icons share and the minimal
+  ones share. Android's Default stays the launcher vector it was.
   - **The switch waits until the app is left.** Android removes every task whose launch intent names a component
     that gets disabled (`RecentTasks.cleanupDisabledPackageTasksLocked`), `DONT_KILL_APP` or not, and a task opened
-    from the launcher names the alias. On the POCO F4 (Android 14) the first build switched on the tap, and Ardia
-    closed to the home screen with its process still alive; opened from a launcher shortcut, whose intent names
-    `BrowserActivity`, it stayed open. So `choose` only saves the id (`ardia-app-icon` preferences), `current` answers
-    that id, and `BrowserActivity.onStop` applies it off the main thread, and only while the app is still away.
-    The check runs again right before the switch, but the two stay separate steps, so coming back within the
-    moment between them would still close the app; nothing the app can call makes them one. The
-    task is then removed in the background, where nobody sees it: Ardia is missing from Recents until it is next
-    opened. The page's footer says "The icon changes when you leave Ardia."
-  - The switch enables the new alias before it disables the old one, in one call on Android 13 and later, so the
-    app always has a launcher entry. A refusal there has no screen to show a toast on, so it counts
-    `app_icon_changes_failed` through `PendingCounts`, once per choice, and the choice stays saved and is tried
-    again each time the app is left.
-  - **It repairs itself** (`AppIconChoices.repair`). Before Android 13 the two writes are separate, so a switch cut
-    short leaves two launcher entries: the next time the app is left, every enabled alias but the chosen one is
-    turned off. An app with no enabled alias (a release that drops an icon someone had chosen leaves `.MainActivity`
-    off) gets the default one back as soon as `BrowserActivity` opens by any other way: a link, a widget, a tile.
-    Enabling removes no task, so that one runs at once. Don't remove a shipped alias without a release that moves
-    its users first: until that repair runs they have no icon to open Ardia with.
-  - POCO Launcher kept the icon in its place on the home screen, both across the update from a build without
-    aliases and across icon changes, and the static shortcuts work from the new alias. Another launcher may drop
-    Ardia from the home screen when its entry changes; the footer says that too.
-  - Android's Default stays the launcher vector it was, so it has no paint texture where the other six painted
-    ones do.
+    from the launcher names the alias: switching on the tap closed Ardia on the POCO F4. So `choose` saves the id
+    (`ardia-app-icon` preferences), `current` answers it, and `BrowserActivity.onStop` applies it off the main
+    thread while the app is still away. Ardia is then missing from Recents until it is next opened; the page's
+    footer says the icon changes when you leave. Coming back in the moment between the last check and the switch
+    would still close the app; nothing the app can call closes that gap. Telemetry reads `inUse`, the enabled
+    alias, never the wanted id.
+  - **A refused switch** has no screen for a toast, so it counts `app_icon_changes_failed` (`PendingCounts`), once
+    per choice, and is tried again each time the app is left.
+  - **It repairs itself** (`AppIconChoices.repair`). Before Android 13 enabling and disabling are two writes, so a
+    switch cut short leaves two launcher entries, and the next leave turns off all but the chosen one. An app with
+    no enabled alias gets the default back as soon as `BrowserActivity` opens another way (a link, a widget, a
+    tile). Don't remove a shipped alias without a release that moves its users first.
+  - **Recents** takes its icon from the activity, not the alias, so `BrowserActivity` sets a task description with
+    the chosen icon when it opens and after a switch. POCO Launcher's Recents ignores it.
+  - POCO Launcher kept the icon in its place across the update and across changes; another launcher may drop it
+    from the home screen, and the footer says so.
 
 ## Telemetry
 
