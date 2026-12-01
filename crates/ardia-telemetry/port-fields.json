@@ -247,6 +247,8 @@
   "usage_counts.update_checks_overdue_at_launch": "Update checks run at launch because the last one was longer ago than the channel's interval (the Mac was asleep or Ardia was quit)",
   "usage_counts.update_stale_downloads_replaced": "Downloaded updates dropped before install because the feed already had a newer build for this channel, so the newer one was downloaded instead",
   "tab_presses.drops_gap_pinned_row": "Of drops_gap, the accepted drops of a tab from the same profile that land it as a pinned row, beside a plain pinned row or at the pinned rows' end (joining a pinned group isn't counted; a tab from another profile is counted under drops_other_profile instead, as its move can still be cancelled)",
-  "tab_presses.drops_gap_under_pinned_group": "Of those pinned-row drops, a row dragged up from this profile's tab list (not a Top Apps tile, a split pane, another profile's tab or a pinned row) into the space under a pinned group, expanded or collapsed, that ends the pinned rows"
+  "tab_presses.drops_gap_under_pinned_group": "Of those pinned-row drops, a row dragged up from this profile's tab list (not a Top Apps tile, a split pane, another profile's tab or a pinned row) into the space under a pinned group, expanded or collapsed, that ends the pinned rows",
+  "usage_counts.page_tabs_kept_in_their_space": "Times a tab a page opened (a ⌘-click, middle-click, target=_blank or window.open) was kept in the space it was opened from, where spaces share browsing data, instead of the space the shared data was last opened in",
+  "usage_counts.page_windows_kept_in_their_space": "Times a window the browser engine opened for a page (a shift-click or a pop-up) opened in the space in front, where spaces share browsing data, instead of the space the shared data was last opened in"
  }
 }
