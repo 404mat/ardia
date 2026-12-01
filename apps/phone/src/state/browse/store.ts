@@ -81,7 +81,7 @@ import { beginInteraction, cutInteraction, INTERACTION_WINDOW_MS, markNextUiFram
 import { refreshHiddenDeck, wantDeckStandby } from "./deckStandby";
 import { launchOpensPage } from "../app/launchFlags";
 import { sendDeckCommand } from "./deckCommands";
-import { countUsage } from "../telemetry/telemetry";
+import { countUsage, reportLaunchPage } from "../telemetry/telemetry";
 import { startBrowseForMe } from "../browseForMe/store";
 import { rememberPageTones, restorePageTones } from "../pages/toneMemory";
 import { followColorInWidgets } from "../settings/widgetColor";
@@ -467,6 +467,7 @@ function coverMatches(expected: string | null, cover: string | undefined, found:
 }
 
 export function pageCoverHidden(id: string, reason: "drawn" | "cap", cover?: string, found = true, document?: number) {
+  if (found || reason === "cap") void reportLaunchPage(Date.now(), reason);
   const waiting = coverWaiters.get(id);
   if (!waiting || waiting.size === 0) {
     earlyCoverHides.set(id, { cover, reason, found, document });
@@ -500,6 +501,15 @@ export function whenPageLaidOut(id: string, capMs: number, then: (inPlace: boole
   };
   const cap = setTimeout(() => wait.done(false), capMs);
   laidOutWaiters.set(id, wait);
+  if (laidOutPage !== id) return;
+  wait.laidOut = true;
+  releaseIfInPlace(id);
+}
+
+let laidOutPage: string | null = null;
+
+export function pageLayoutLeft(id: string) {
+  if (laidOutPage === id) laidOutPage = null;
 }
 
 function releaseIfInPlace(id: string) {
@@ -508,6 +518,7 @@ function releaseIfInPlace(id: string) {
 }
 
 export function pageLaidOut(id: string) {
+  laidOutPage = id;
   const wait = laidOutWaiters.get(id);
   if (!wait) return;
   wait.laidOut = true;

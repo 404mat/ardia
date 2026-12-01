@@ -167,6 +167,7 @@ pub struct WebKitBook {
     pub engine_back: HashMap<TabId, (PageEngine, String)>,
     real_can_go_back: HashMap<TabId, bool>,
     webkit_sites: HashMap<TabId, String>,
+    pub(crate) committed_sites: super::site_sync::WebKitVisits,
     policies_loaded: bool,
     private_sessions: HashSet<String>,
 }
@@ -229,7 +230,7 @@ pub fn confirm_for_mode(mode: EngineMode, unsaved: usize) -> (String, String, St
     )
 }
 
-pub const OPEN_SETTINGS: &str = "openSettings";
+pub const OPEN_SETTINGS: &str = ardia_ui::popovers::toast::ENGINE_VIDEO_SETTINGS_ACTION;
 
 pub fn chromium_mode_toast(site: &str) -> String {
     format!(
@@ -347,6 +348,8 @@ impl AppCoordinator {
     }
 
     pub(crate) fn forget_webkit_page(&self, tab: &TabId) {
+        self.end_upload_arms_for_unbound_tab(tab);
+        self.leave_webkit_site(tab);
         self.webkit_services_closed(tab);
         let mut bridge = self.bridge.lock();
         bridge.webkit.visited.remove(tab);
@@ -674,6 +677,13 @@ impl AppCoordinator {
                     tab: tab.clone(),
                     update,
                 });
+                if !listed.is_incognito() {
+                    self.note_webkit_commit(
+                        &tab,
+                        &state.engine_profile(&listed.profile_id),
+                        &nav.committed_url,
+                    );
+                }
                 self.note_webkit_visit(&tab, &nav);
                 crate::control_events::note_webkit_navigation(
                     &self.store().snapshot(),
@@ -698,13 +708,24 @@ impl AppCoordinator {
                     self.dispatch_quietly(Action::UpdatePage { tab, update });
                 }
             }
-            WebKitEvent::Committed => {
+            WebKitEvent::Committed {
+                url,
+                finished_pending,
+            } => {
+                if !listed.is_incognito() {
+                    self.note_webkit_commit(&tab, &state.engine_profile(&listed.profile_id), &url);
+                }
+                if finished_pending {
+                    self.finish_webkit_load(&tab);
+                }
                 self.note_document(&tab, PageEngine::Webkit);
+                self.note_document_committed_for_file_arms();
                 crate::control_events::note_webkit_commit(&tab);
                 self.note_plugin_webkit_commit(&tab);
                 self.bridge.lock().webkit.visited.remove(&tab);
                 self.webkit_services_committed(&tab);
             }
+            WebKitEvent::PendingLoadEnded => self.finish_webkit_load(&tab),
             WebKitEvent::Message(message) => self.on_webkit_message(&tab, message),
             WebKitEvent::Zoom(zoom) => {
                 self.bridge
@@ -752,6 +773,9 @@ impl AppCoordinator {
                 });
             }
             WebKitEvent::Fullscreen(on) => {
+                if on {
+                    self.webkit_watch_sight();
+                }
                 self.dispatch_quietly(Action::UpdatePage {
                     tab,
                     update: PageUpdate {
@@ -759,6 +783,17 @@ impl AppCoordinator {
                         ..PageUpdate::default()
                     },
                 });
+            }
+            WebKitEvent::ActivateForPictureInPicture { from_other_app } => {
+                crate::pip_telemetry::note_back_to_tab(true, from_other_app);
+                self.dispatch_quietly(Action::ActivateTab { tab });
+                self.dispatch_quietly(Action::FocusWindow {
+                    window: listed.window_id.clone(),
+                });
+                self.effect(ShellEffect::FocusWindow {
+                    window: listed.window_id.clone(),
+                });
+                self.mark_dirty();
             }
             WebKitEvent::OpenUrl { url, background } => {
                 self.dispatch_quietly(Action::NewTab {
@@ -786,6 +821,7 @@ impl AppCoordinator {
                 self.mark_dirty();
             }
             WebKitEvent::Crashed => {
+                self.finish_webkit_load(&tab);
                 self.dispatch_quietly(Action::UpdatePage {
                     tab,
                     update: PageUpdate {
@@ -794,6 +830,10 @@ impl AppCoordinator {
                         ..PageUpdate::default()
                     },
                 });
+            }
+            WebKitEvent::Menu(command) => self.on_webkit_menu(&listed, command),
+            WebKitEvent::UnclaimedEscape => {
+                self.handle_unclaimed_escape_in_window(listed.window_id.clone());
             }
             WebKitEvent::ProtectedMedia { .. } | WebKitEvent::Unsaved(_) => {}
         }

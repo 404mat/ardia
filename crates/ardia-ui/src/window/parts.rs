@@ -53,7 +53,11 @@ fn drawn_live(pane: EntityId) -> bool {
 const ACTIVE_FOR: Duration = Duration::from_millis(1000);
 
 pub fn note_activity(pane: EntityId) {
-    ACTIVE.with(|active| active.borrow_mut().insert(pane, Instant::now()));
+    ACTIVE.with(|active| {
+        active
+            .borrow_mut()
+            .insert(pane, crate::sidebar::motion_clock::now())
+    });
 }
 
 pub fn note_building_activity() {
@@ -67,7 +71,7 @@ pub fn active(pane: EntityId) -> bool {
         active
             .borrow()
             .get(&pane)
-            .is_some_and(|at| at.elapsed() < ACTIVE_FOR)
+            .is_some_and(|at| crate::sidebar::motion_clock::since(*at) < ACTIVE_FOR)
     })
 }
 
@@ -221,7 +225,7 @@ impl Part {
 }
 
 impl Render for Part {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         if let Some(pane) = self.pane.filter(|pane| drawn_live(*pane)) {
             note_activity(pane);
@@ -235,7 +239,9 @@ impl Render for Part {
             .flex()
             .flex_col()
             .relative()
-            .child(in_part(cx.entity_id(), || build(&props.chrome())))
+            .child(in_part(cx.entity_id(), || {
+                props.with_window(window, |chrome, _| build(chrome))
+            }))
             .child(
                 canvas(
                     move |bounds, _, _| content.set(Some(bounds.size)),
@@ -330,7 +336,9 @@ impl Element for PartElement {
                     .flex()
                     .flex_col()
                     .relative()
-                    .children(build.map(|build| build(&props.chrome())))
+                    .children(
+                        build.map(|build| props.with_window(window, |chrome, _| build(chrome))),
+                    )
                     .into_any_element()
             });
             let layout = in_inline_part(|| element.request_layout(window, cx));

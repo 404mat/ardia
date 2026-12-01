@@ -2,8 +2,8 @@ use ardia_engine::TabAction;
 use ardia_state::commands::Command;
 use ardia_state::windows::WindowKind;
 use ardia_state::{TabId, WindowId};
-use ardia_ui::DevToolsPanel;
 use ardia_ui::window::command_home::{CommandHome, home};
+use ardia_ui::{DevToolsPanel, UtilityWindowKind};
 
 use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::menu_bridge::{CommandOutcome, focused_window};
@@ -70,6 +70,48 @@ pub fn about_links(version: &str) -> [(&'static str, String); 3] {
     ]
 }
 
+pub const VIDEO_TOUR_KEY: &str = "ACVideoTourURL";
+
+pub fn video_tour_url_of(raw: Option<&str>) -> Option<String> {
+    let url = raw?.trim();
+    let lower = url.to_ascii_lowercase();
+    let scheme_ends = lower.find("://")?;
+    (lower[..scheme_ends].starts_with("http") && url.len() > scheme_ends + 3)
+        .then(|| url.to_owned())
+}
+
+pub fn video_tour_url() -> Option<String> {
+    static URL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    URL.get_or_init(|| video_tour_url_of(info_string(VIDEO_TOUR_KEY).as_deref()))
+        .clone()
+}
+
+#[cfg(target_os = "macos")]
+fn info_string(key: &str) -> Option<String> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    let bundle: Option<Retained<AnyObject>> = unsafe { msg_send![class!(NSBundle), mainBundle] };
+    let bundle = bundle?;
+    let key = NSString::from_str(key);
+    let value: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&*bundle, objectForInfoDictionaryKey: &*key] };
+    let value = value?;
+    let is_string: bool = unsafe { msg_send![&*value, isKindOfClass: class!(NSString)] };
+    if !is_string {
+        return None;
+    }
+    let text: Retained<NSString> = unsafe { Retained::cast_unchecked(value) };
+    Some(text.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn info_string(_key: &str) -> Option<String> {
+    None
+}
+
 pub fn release_notes_url(page: &str, version: &str) -> Option<String> {
     let lower = page.to_ascii_lowercase();
     if !(lower.starts_with("https://") || lower.starts_with("http://")) {
@@ -134,19 +176,270 @@ fn joined(command: &str, arg: Option<&str>) -> String {
     }
 }
 
+pub fn leaves_webkit_full_screen(command: Command) -> bool {
+    use Command::*;
+    matches!(
+        command,
+        NewTab
+            | NewWindow
+            | NewIncognitoWindow
+            | NewLittleArdia
+            | ReopenClosedTab
+            | FocusCommandBar
+            | CloseTab
+            | CloseAllTabs
+            | CloseDuplicateTabs
+            | CloseTabGroup
+            | CloseWindow
+            | NextTab
+            | PreviousTab
+            | SelectTab
+            | SelectLastTab
+            | DuplicateTab
+            | RenameTab
+            | ChangeTabIcon
+            | TabSwitcher
+            | SearchTabs
+            | NewTabInGroup
+            | ToggleSidebar
+            | ToggleFullScreen
+            | OpenSplitPane
+            | OpenSplitPaneBelow
+            | FocusNextPane
+            | FocusPreviousPane
+            | FindInPage
+            | FindNext
+            | FindPrevious
+            | FindAndReplace
+            | DevTools
+            | ToggleDevTools
+            | JavaScriptConsole
+            | InspectElements
+            | ViewSource
+            | OpenSettings
+            | ImportBrowserData
+            | ShowHistory
+            | ClearBrowsingData
+            | ManageBookmarks
+            | Downloads
+            | KeyboardShortcuts
+            | ShowOnboarding
+            | ToolTour
+            | ManageExtensions
+            | ManagePlugins
+            | Autofill
+            | ReportProblem
+            | SwitchProfile
+            | NextProfile
+            | PreviousProfile
+            | NewProfile
+            | OpenProfileMenu
+            | Minimize
+            | Print
+            | PrintWithSystemDialog
+            | SavePage
+            | OpenFile
+    )
+}
+
+pub fn defers_until_webkit_full_screen_exits(command: Command) -> bool {
+    use Command::*;
+    matches!(
+        command,
+        NewWindow
+            | NewIncognitoWindow
+            | NewLittleArdia
+            | CloseWindow
+            | OpenSettings
+            | ImportBrowserData
+            | KeyboardShortcuts
+            | ShowOnboarding
+            | ManageExtensions
+            | ManagePlugins
+            | Autofill
+            | Minimize
+            | Print
+            | PrintWithSystemDialog
+            | SavePage
+            | OpenFile
+    )
+}
+
+pub fn deferred_fullscreen_deadline_fires(any_still_in_fullscreen: bool) -> bool {
+    !any_still_in_fullscreen
+}
+
 impl AppCoordinator {
     pub fn run_menu_command(
         &self,
         command: &str,
         arg: Option<&str>,
     ) -> Result<CommandOutcome, String> {
-        match self.window_for_menu(&joined(command, arg)) {
+        if command == Command::FindInPage.id() && arg.is_none() && self.settings_is_key() {
+            ardia_telemetry::counts::count("menu_find_in_settings");
+            self.effect(ShellEffect::UtilityCommand {
+                kind: UtilityWindowKind::Settings,
+                command: command.to_owned(),
+            });
+            return Ok(CommandOutcome::Ran);
+        }
+        if let Some(field) =
+            crate::menu_marks::menu_list_field(&self.store().snapshot(), command, arg)
+        {
+            ardia_telemetry::counts::count(field);
+        }
+        let full_id = joined(command, arg);
+        let parsed = Command::parse_id(&full_id).map(|(cmd, _)| cmd);
+        match self.window_for_menu(&full_id) {
             Some(window) => {
+                if let Some(cmd) = parsed
+                    && leaves_webkit_full_screen(cmd)
+                {
+                    let exited_tabs = self.leave_webkit_full_screen_in(&window);
+                    if !exited_tabs.is_empty() {
+                        ardia_telemetry::counts::count("webkit_fullscreen_exited_for_command");
+                        if cmd == Command::ToggleFullScreen {
+                            self.effect(ShellEffect::FocusWindow { window });
+                            return Ok(CommandOutcome::Ran);
+                        }
+                        if defers_until_webkit_full_screen_exits(cmd) {
+                            ardia_telemetry::counts::count("menu_commands_run_in_window");
+                            self.run_after_webkit_full_screen_exits(
+                                window,
+                                exited_tabs,
+                                command.to_owned(),
+                                arg.map(str::to_owned),
+                            );
+                            return Ok(CommandOutcome::ForUi);
+                        }
+                        self.effect(ShellEffect::FocusWindow {
+                            window: window.clone(),
+                        });
+                    }
+                }
                 ardia_telemetry::counts::count("menu_commands_run_in_window");
                 self.for_ui(Some(window), command, arg)
             }
             None => self.run_command(command, arg),
         }
+    }
+
+    fn leave_webkit_full_screen_in(&self, window_id: &WindowId) -> Vec<TabId> {
+        let state = self.store().snapshot();
+        let Some(window) = state.window(window_id.as_str()) else {
+            return Vec::new();
+        };
+        let mut exited = Vec::new();
+        for tab in crate::reconcile::shown_tabs(&state, window) {
+            if crate::webkit::page::exit_fullscreen(&tab) {
+                exited.push(tab);
+            }
+        }
+        exited
+    }
+
+    fn run_after_webkit_full_screen_exits(
+        &self,
+        window: WindowId,
+        tabs: Vec<TabId>,
+        command: String,
+        arg: Option<String>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Weak};
+
+        type Pending = Arc<
+            parking_lot::Mutex<Option<(Weak<AppCoordinator>, WindowId, String, Option<String>)>>,
+        >;
+
+        let pending: Pending = Arc::new(parking_lot::Mutex::new(Some((
+            self.weak(),
+            window,
+            command,
+            arg,
+        ))));
+        let watched_tabs = Arc::new(tabs);
+        let fire = {
+            let watched_tabs = watched_tabs.clone();
+            move |pending: &Pending| {
+                let Some((weak, window, command, arg)) = pending.lock().take() else {
+                    return;
+                };
+                if let Some(coordinator) = weak.upgrade() {
+                    let check_tabs = watched_tabs.clone();
+                    crate::webkit::services::later(
+                        &coordinator,
+                        std::time::Duration::ZERO,
+                        move |coordinator| {
+                            if !check_tabs.iter().any(crate::webkit::page::is_in_fullscreen)
+                                && coordinator
+                                    .store()
+                                    .snapshot()
+                                    .window(window.as_str())
+                                    .is_some()
+                            {
+                                let _ = coordinator.for_ui(Some(window), &command, arg.as_deref());
+                            }
+                        },
+                    );
+                }
+            }
+        };
+        let remaining = Arc::new(AtomicUsize::new(0));
+        for tab in watched_tabs.iter() {
+            remaining.fetch_add(1, Ordering::AcqRel);
+            let pending_cb = pending.clone();
+            let remaining_cb = remaining.clone();
+            let fire_cb = fire.clone();
+            let registered = crate::webkit::page::when_fullscreen_exits(tab, move || {
+                if remaining_cb.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    fire_cb(&pending_cb);
+                }
+            });
+            if !registered {
+                remaining.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        if remaining.load(Ordering::Acquire) == 0 {
+            fire(&pending);
+            return;
+        }
+        let deadline_tabs = watched_tabs;
+        crate::webkit::services::later(
+            self,
+            std::time::Duration::from_millis(1500),
+            move |coordinator| {
+                let still_full_screen: Vec<TabId> = deadline_tabs
+                    .iter()
+                    .filter(|tab| crate::webkit::page::is_in_fullscreen(tab))
+                    .cloned()
+                    .collect();
+                if deferred_fullscreen_deadline_fires(!still_full_screen.is_empty()) {
+                    fire(&pending);
+                    return;
+                }
+                if pending.lock().is_none() {
+                    return;
+                }
+                for tab in &still_full_screen {
+                    let _ = crate::webkit::page::exit_fullscreen(tab);
+                }
+                crate::webkit::services::later(
+                    coordinator,
+                    std::time::Duration::from_millis(1500),
+                    move |_| {
+                        let still_full_screen = deadline_tabs
+                            .iter()
+                            .any(crate::webkit::page::is_in_fullscreen);
+                        if deferred_fullscreen_deadline_fires(still_full_screen) {
+                            fire(&pending);
+                        } else {
+                            let _ = pending.lock().take();
+                        }
+                    },
+                );
+            },
+        );
     }
 
     fn window_for_menu(&self, id: &str) -> Option<WindowId> {
@@ -225,6 +518,15 @@ impl AppCoordinator {
         )
         .ok_or("release notes aren't set for this build")?;
         ardia_telemetry::counts::count("release_notes_opens_from_menu");
+        self.open_in_tab_of(window, &url)?;
+        Ok(CommandOutcome::Ran)
+    }
+
+    pub(crate) fn open_video_tour(
+        &self,
+        window: Option<WindowId>,
+    ) -> Result<CommandOutcome, String> {
+        let url = video_tour_url().ok_or("there's no video tour for this build")?;
         self.open_in_tab_of(window, &url)?;
         Ok(CommandOutcome::Ran)
     }
@@ -422,6 +724,23 @@ mod tests {
             Some("https://ardia.dev/release-notes#0.9.1")
         );
         assert_eq!(release_notes_url("ftp://x/notes", "0.9.1"), None);
+    }
+
+    #[test]
+    fn the_video_tour_shows_only_for_a_web_address_like_the_old_menu() {
+        assert_eq!(
+            video_tour_url_of(Some("https://diabrowser.com/tour")).as_deref(),
+            Some("https://diabrowser.com/tour")
+        );
+        assert_eq!(
+            video_tour_url_of(Some(" HTTP://ardia.dev/tour ")).as_deref(),
+            Some("HTTP://ardia.dev/tour")
+        );
+        assert_eq!(video_tour_url_of(Some("")), None);
+        assert_eq!(video_tour_url_of(None), None);
+        assert_eq!(video_tour_url_of(Some("file:///tmp/tour.mp4")), None);
+        assert_eq!(video_tour_url_of(Some("javascript:alert(1)")), None);
+        assert_eq!(video_tour_url_of(Some("https://")), None);
     }
 
     #[test]
@@ -672,6 +991,54 @@ mod tests {
                 .active_tab(window.as_str())
                 .map(|t| t.url.clone());
             assert_eq!(shown.as_deref(), Some("https://home.example/"));
+        }
+
+        #[test]
+        fn navigation_and_tab_commands_leave_webkit_full_screen_while_playback_commands_stay() {
+            use super::super::{defers_until_webkit_full_screen_exits, leaves_webkit_full_screen};
+            use ardia_state::commands::Command;
+            assert!(leaves_webkit_full_screen(Command::NewTab));
+            assert!(leaves_webkit_full_screen(Command::FocusCommandBar));
+            assert!(leaves_webkit_full_screen(Command::CloseTab));
+            assert!(leaves_webkit_full_screen(Command::CloseWindow));
+            assert!(leaves_webkit_full_screen(Command::NextTab));
+            assert!(leaves_webkit_full_screen(Command::SelectTab));
+            assert!(leaves_webkit_full_screen(Command::RenameTab));
+            assert!(leaves_webkit_full_screen(Command::ChangeTabIcon));
+            assert!(leaves_webkit_full_screen(Command::ToggleSidebar));
+            assert!(leaves_webkit_full_screen(Command::ToggleFullScreen));
+            assert!(leaves_webkit_full_screen(Command::FindInPage));
+            assert!(leaves_webkit_full_screen(Command::OpenSettings));
+            assert!(!leaves_webkit_full_screen(Command::ToggleMute));
+            assert!(!leaves_webkit_full_screen(Command::Reload));
+            assert!(!leaves_webkit_full_screen(Command::CopyUrl));
+            assert!(!leaves_webkit_full_screen(Command::ZoomIn));
+            assert!(defers_until_webkit_full_screen_exits(Command::NewWindow));
+            assert!(defers_until_webkit_full_screen_exits(
+                Command::NewIncognitoWindow
+            ));
+            assert!(defers_until_webkit_full_screen_exits(
+                Command::NewLittleArdia
+            ));
+            assert!(defers_until_webkit_full_screen_exits(Command::OpenSettings));
+            assert!(defers_until_webkit_full_screen_exits(
+                Command::ImportBrowserData
+            ));
+            assert!(defers_until_webkit_full_screen_exits(
+                Command::KeyboardShortcuts
+            ));
+            assert!(defers_until_webkit_full_screen_exits(Command::CloseWindow));
+            assert!(defers_until_webkit_full_screen_exits(Command::Minimize));
+            assert!(!defers_until_webkit_full_screen_exits(Command::NewTab));
+            assert!(!defers_until_webkit_full_screen_exits(
+                Command::FocusCommandBar
+            ));
+            assert!(!defers_until_webkit_full_screen_exits(Command::CloseTab));
+            assert!(!defers_until_webkit_full_screen_exits(
+                Command::ToggleFullScreen
+            ));
+            assert!(super::super::deferred_fullscreen_deadline_fires(false));
+            assert!(!super::super::deferred_fullscreen_deadline_fires(true));
         }
     }
 }

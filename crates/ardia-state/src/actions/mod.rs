@@ -53,6 +53,7 @@ use changes::push_unique;
 pub use changes::{ChangeSet, Topics};
 pub use group_moves::can_move_group;
 pub use pin_homes::{away_from_home, keeps_last_page, reopens_at_pinned_url, same_address};
+pub(crate) use window_ops::parked_tab_snapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ActionError {
@@ -360,6 +361,9 @@ impl<'a> Tx<'a> {
                 }
                 Ok(())
             }
+            Action::TearOffTabs { tabs, frame } => self
+                .open_torn_off_window(&tabs, frame)
+                .and_then(|(window, blank)| self.move_torn_off(&tabs, &window, &blank)),
             Action::OpenLastWindowOrNew => self.open_last_window_or_new().map(|_| ()),
             Action::FocusWindow { window } => self.focus_window(&window),
             Action::SetWindowFrame {
@@ -788,7 +792,19 @@ impl BrowserState {
     pub(crate) fn settled_at_load(mut self, now: Millis) -> BrowserState {
         let empty = BrowserState::default();
         let ids = IdGen::with_launch(format!("{}s", crate::ids::to_base36(now.max(0) as u64)));
+        let active_windows: Vec<(WindowId, ProfileId)> = self
+            .window_order
+            .iter()
+            .filter_map(|id| self.windows.get(id))
+            .filter(|w| w.kind == WindowKind::Main)
+            .map(|w| (w.id.clone(), w.profile_id.clone()))
+            .collect();
         let mut tx = Tx::new(&mut self, now, &ids);
+        for (window, profile) in &active_windows {
+            if tx.s.persisted.parked_pins.contains_key(profile) {
+                tx.adopt_parked_pins(window, profile);
+            }
+        }
         tx.settle_pin_homes(&empty);
         tx.mirror_pins(&empty);
         tx.mirror_top_apps(&empty);
@@ -802,11 +818,36 @@ impl BrowserState {
         now: Millis,
         ids: &IdGen,
     ) -> Result<(BrowserState, Outcome), ActionError> {
+        if let Action::TearOffTabs { tabs, frame } = &action {
+            return self.tear_off(tabs, *frame, now, ids);
+        }
         let mut next = self.clone();
         let mut tx = Tx::new(&mut next, now, ids);
         tx.run(action)?;
         let out = std::mem::take(&mut tx.out);
         Ok(next.settled_with(self, now, ids, out))
+    }
+
+    fn tear_off(
+        &self,
+        tabs: &[TabId],
+        frame: Option<Frame>,
+        now: Millis,
+        ids: &IdGen,
+    ) -> Result<(BrowserState, Outcome), ActionError> {
+        let mut seen = HashSet::new();
+        let tabs: Vec<TabId> = tabs.iter().filter(|t| seen.insert(*t)).cloned().collect();
+        let mut next = self.clone();
+        let mut tx = Tx::new(&mut next, now, ids);
+        let (window, blank) = tx.open_torn_off_window(&tabs, frame)?;
+        let out = std::mem::take(&mut tx.out);
+        let (opened, out) = next.settled_with(self, now, ids, out);
+        let mut next = opened.clone();
+        let mut tx = Tx::new(&mut next, now, ids);
+        tx.out = out;
+        tx.move_torn_off(&tabs, &window, &blank)?;
+        let out = std::mem::take(&mut tx.out);
+        Ok(next.settled_with(&opened, now, ids, out))
     }
 
     pub fn settled_after(self, prev: &BrowserState, now: Millis, ids: &IdGen) -> BrowserState {

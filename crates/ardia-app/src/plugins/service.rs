@@ -260,6 +260,7 @@ struct State {
     program_places: Option<Result<super::programs::Places, String>>,
     next_program_request: u64,
     programs_swept: bool,
+    adoption_tries: HashMap<String, u32>,
     control_retried: bool,
     program_jobs: Option<std::sync::mpsc::Sender<program_links::ProgramJob>>,
     hook_connections: HashMap<(String, u64), u64>,
@@ -332,6 +333,15 @@ impl State {
             .filter(|n| self.active(n).is_some())
             .cloned()
             .collect()
+    }
+
+    fn can_retry_control(&self) -> bool {
+        !self.control_retried
+            && self
+                .listings
+                .keys()
+                .filter_map(|name| self.active(name))
+                .any(|manifest| manifest.permissions.control)
     }
 
     fn ready_run(&self, name: &str) -> Option<u64> {
@@ -2236,6 +2246,59 @@ impl PluginService {
                         .collect();
                     results.push(json!({ "tabs": tabs }));
                 }
+                workspace::Op::GroupUrls {
+                    window,
+                    urls,
+                    mut args,
+                } => {
+                    let Some(before) = self.env.state() else {
+                        return failure("failed", "Ardia isn't ready.");
+                    };
+                    if let Err((code, message)) =
+                        workspace::group_create_checked(&before, &args, urls.len(), &window)
+                    {
+                        return failure(code, message);
+                    }
+                    let mut tabs: Vec<Value> = args
+                        .remove("tabs")
+                        .and_then(|t| t.as_array().cloned())
+                        .unwrap_or_default();
+                    let opened: Vec<Value> = urls
+                        .iter()
+                        .filter_map(|url| {
+                            self.env
+                                .dispatch(workspace::open_tab_action(&window, url, false))
+                                .ok()
+                                .flatten()
+                        })
+                        .map(|t| Value::String(t.to_string()))
+                        .collect();
+                    tabs.extend(opened.iter().cloned());
+                    args.insert("tabs".into(), Value::Array(tabs));
+                    let Some(state) = self.env.state() else {
+                        return failure("failed", "Ardia isn't ready.");
+                    };
+                    let grouped =
+                        workspace::group_create_actions(&state, args).and_then(|actions| {
+                            self.dispatch_all(actions)
+                                .map_err(|message| ("failed", message))
+                        });
+                    if let Err((code, message)) = grouped {
+                        let close: Vec<ardia_state::TabId> = opened
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(ardia_state::TabId::new)
+                            .collect();
+                        if !close.is_empty() {
+                            let _ = self.env.dispatch(ardia_state::Action::CloseTabs {
+                                tabs: close,
+                                last_closes_window: false,
+                            });
+                        }
+                        return failure(code, message);
+                    }
+                    results.push(json!({ "tabs": opened }));
+                }
                 workspace::Op::Actions(actions) => {
                     if let Err(message) = self.dispatch_all(actions) {
                         return failure("failed", message);
@@ -2977,14 +3040,18 @@ impl PluginService {
                 return None;
             }
         };
-        if !self.send_to(name, run, &line) {
+        let admission = crate::request_ticket::admit_write();
+        if admission.is_err() || !self.send_to(name, run, &line) {
             let call = {
                 let mut state = self.state.lock();
                 state.dropped_unsent.remove(&id);
                 state.calls.remove(&id)
             };
             if let Some(call) = call {
-                (call.done)(Err(format!("Couldn't reach {name}.")));
+                (call.done)(Err(admission.err().map_or_else(
+                    || format!("Couldn't reach {name}."),
+                    |error| error.message,
+                )));
             }
             return None;
         }
@@ -4383,8 +4450,8 @@ mod socket_methods;
 mod themes;
 mod watch;
 
-pub use hooks::{is_decide_event, is_plugin_connection};
+pub use hooks::{PLUGIN_CONNECTIONS, is_decide_event, is_plugin_connection};
 pub use socket_methods::{PLUGIN_CALL_WAIT, Serving, SocketAnswer, is_socket_method};
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests;

@@ -79,11 +79,11 @@ fn every_old_event_and_field_is_sent_not_applicable_or_listed_as_not_yet() {
     }
     assert!(
         unaccounted.is_empty(),
-        "the old app sends these but nothing in crates/ names them; send them under the old name, or list them in crates/ardia-telemetry/port-fields.json: {unaccounted:?}"
+        "the old app sends these but nothing in crates/ names them; send them under the old name, or add a file for each under crates/ardia-telemetry/port-fields/not_applicable/ (holding the reason) or not_yet/: {unaccounted:?}"
     );
     assert!(
         now_sent.is_empty(),
-        "these are named in crates/ now; take them off port-fields.json's not_yet list: {now_sent:?}"
+        "these are named in crates/ now; delete their files from crates/ardia-telemetry/port-fields/not_yet/: {now_sent:?}"
     );
 }
 
@@ -204,7 +204,12 @@ fn a_full_usage_snapshot_carries_every_old_key_the_port_measures() {
         .iter()
         .map(|field| (*field).to_owned())
         .collect();
-    let missing: Vec<&String> = measured.difference(&keys).collect();
+    let missing: Vec<&String> = measured
+        .difference(&keys)
+        .filter(|field| {
+            !schema::SENT_ONLY_WHEN_SET.contains(&format!("usage_counts.{field}").as_str())
+        })
+        .collect();
     assert!(missing.is_empty(), "missing from the payload: {missing:?}");
     let unmeasured_sent: Vec<&String> = old
         .difference(&measured)

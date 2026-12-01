@@ -1,6 +1,7 @@
 import { asSecret, type Secret } from "@ardia/core";
 import { create } from "zustand";
 import * as engine from "../../browser/src/state/sync/engine";
+import { resetExtensionIntents } from "../../browser/src/state/sync/extensions";
 import type { DataType, SendTarget, SyncUi } from "../../browser/src/state/sync/syncDoc";
 import type { FolderInfo, PhraseResult } from "../../browser/src/platform/sync";
 import { pickSyncFolder, type FolderMoveResult, type TurnOnFolder } from "../../browser/src/state/sync/folderMove";
@@ -185,6 +186,7 @@ async function becomeAuthority(host: ArdiaHost) {
   const consent = consentToken();
   try {
     await refreshSyncDocuments({ refresh: refreshDocument, remove: deleteDocument });
+    resetExtensionIntents();
   } catch (error) {
     useSync.setState({ status: "stalled", error: "Ardia couldn’t read this device’s sync files, so sync is paused to keep them." });
     throw error;
@@ -218,6 +220,7 @@ export function startLinuxSync(options: { host?: ArdiaHost; candidate: boolean; 
     },
     onRole: (role) => {
       if (role !== "authority") {
+        resetExtensionIntents();
         dropHeldLogins();
         stopKeyringWatch();
       }

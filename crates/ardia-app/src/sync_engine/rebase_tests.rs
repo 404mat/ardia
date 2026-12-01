@@ -1,11 +1,14 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use ardia_state::actions::Action;
 use ardia_state::ids::IdGen;
 use ardia_state::model::TabPin;
 use ardia_state::persistence::session::{LoadOptions, SessionData};
 use ardia_state::{BrowserState, BrowserStore, ProfileId};
+use ardia_ui::sync_api::SyncState;
 use serde_json::Value;
 
 use super::SyncEngine;
@@ -15,6 +18,8 @@ use super::crash_tests::{FaultFs, edit_stored_doc, stored_doc};
 use super::keys::FileKeyStore;
 use super::profile_scope;
 use super::session_marks::session_mark;
+use super::store::codec::LOCK;
+use super::store::{Durable, RealFs, store_root};
 use super::vault::PlainFolders;
 
 struct Mac {
@@ -51,6 +56,29 @@ fn engine_for(data: &std::path::Path, store: Arc<BrowserStore>, name: &str) -> A
     engine
 }
 
+fn shut_down(engine: &SyncEngine, wait: Duration) -> Result<(), String> {
+    let again = engine.quitting.load(Ordering::Acquire);
+    let settled = engine.shutdown_by(Instant::now() + wait);
+    if settled.finished && (settled.succeeded || again) {
+        return Ok(());
+    }
+    Err(format!(
+        "the engine didn't shut down cleanly within {wait:?}: settled and closed its store {}, saved its state {}, so its sync store may still be open",
+        settled.finished, settled.succeeded,
+    ))
+}
+
+fn reopened(engine: &SyncEngine) -> Result<(), String> {
+    let status = engine.status();
+    if status.state != SyncState::Stalled {
+        return Ok(());
+    }
+    Err(format!(
+        "the relaunched engine stalled opening its saved sync state: {}",
+        status.error.as_deref().unwrap_or("no reason given"),
+    ))
+}
+
 fn mac(name: &str) -> Mac {
     let quiet = crate::telemetry::test_client::quiet_unless_counting();
     let data = tempfile::tempdir().unwrap();
@@ -81,9 +109,32 @@ impl Mac {
     }
 
     fn relaunch(&mut self, session: BrowserState, launch: &str) {
-        self.engine.shutdown();
+        if let Err(why) = shut_down(&self.engine, super::QUIT_WAIT) {
+            panic!("relaunching {}: {why}", self.name);
+        }
         self.store = store_of(session, launch);
         self.engine = engine_for(self.data.path(), self.store.clone(), &self.name);
+        if let Err(why) = reopened(&self.engine) {
+            panic!("relaunching {}: {why}", self.name);
+        }
+    }
+
+    fn quit(&self) {
+        if let Err(why) = shut_down(&self.engine, super::QUIT_WAIT) {
+            panic!("quitting {}: {why}", self.name);
+        }
+    }
+
+    fn saved_state(&self) -> String {
+        let status = self.engine.status();
+        let inner = self.engine.inner.lock();
+        format!(
+            "sync state {:?}, status error {:?}, open problem {:?}, saved state initialized {}",
+            status.state,
+            status.error,
+            inner.writer.problem(),
+            inner.writer.initialized(),
+        )
     }
 
     fn create_profile(&self, name: &str) -> ProfileId {
@@ -240,6 +291,7 @@ pub(super) fn default_profile() -> ProfileId {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_profile_missing_from_the_session_at_launch_keeps_its_link_is_offered_back_and_lines_up_again()
 {
     let started = crate::telemetry::test_client::start(true);
@@ -284,6 +336,7 @@ fn a_profile_missing_from_the_session_at_launch_keeps_its_link_is_offered_back_a
 }
 
 #[test]
+#[cfg(unix)]
 fn adding_a_missing_profile_back_from_sync_gives_it_its_old_id() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("readd-a");
@@ -305,6 +358,7 @@ fn adding_a_missing_profile_back_from_sync_gives_it_its_old_id() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_profile_added_back_under_a_new_id_leaves_one_link_to_its_scope() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("fallback-a");
@@ -338,6 +392,7 @@ fn a_profile_added_back_under_a_new_id_leaves_one_link_to_its_scope() {
 }
 
 #[test]
+#[cfg(unix)]
 fn deleting_a_profile_on_this_mac_still_takes_it_out_of_sync() {
     let folder = tempfile::tempdir().unwrap();
     let a = mac("deleted-a");
@@ -360,6 +415,7 @@ fn deleting_a_profile_on_this_mac_still_takes_it_out_of_sync() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_session_restored_from_an_older_copy_publishes_no_pin_deletions_and_gets_the_newer_pins_back() {
     let started = crate::telemetry::test_client::start(true);
     taken("sync_session_rebases");
@@ -408,6 +464,7 @@ fn a_session_restored_from_an_older_copy_publishes_no_pin_deletions_and_gets_the
 }
 
 #[test]
+#[cfg(unix)]
 fn a_backup_from_the_same_launch_older_than_the_pins_synced_since_publishes_no_pin_deletions() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("same-a");
@@ -444,6 +501,7 @@ fn a_backup_from_the_same_launch_older_than_the_pins_synced_since_publishes_no_p
 }
 
 #[test]
+#[cfg(unix)]
 fn a_rebase_cut_short_right_after_launch_still_runs_on_the_next_launch() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("cut-a");
@@ -479,6 +537,7 @@ fn a_rebase_cut_short_right_after_launch_still_runs_on_the_next_launch() {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_first_launch_with_a_sync_base_but_no_mark_rebases_a_session_without_the_newer_pins() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("legacy-a");
@@ -488,7 +547,7 @@ fn the_first_launch_with_a_sync_base_but_no_mark_rebases_a_session_without_the_n
     let older = a.session();
     a.pin(&["https://two.example/"], &me);
     a.cycles(2);
-    a.engine.shutdown();
+    a.quit();
     edit_stored_doc(a.data.path(), |doc| {
         doc.extra.shift_remove("sessionMark");
     });
@@ -513,6 +572,7 @@ fn the_first_launch_with_a_sync_base_but_no_mark_rebases_a_session_without_the_n
 }
 
 #[test]
+#[cfg(unix)]
 fn a_profile_added_back_keeps_its_scope_sequence_so_the_other_mac_takes_its_next_edit() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("queued-a");
@@ -567,6 +627,7 @@ fn links_to(mac: &Mac, sync_id: &str) -> Vec<String> {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_profile_deleted_while_sync_is_busy_or_closed_reaches_sync_through_the_session() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("busy-a");
@@ -611,6 +672,7 @@ fn a_profile_deleted_while_sync_is_busy_or_closed_reaches_sync_through_the_sessi
 }
 
 #[test]
+#[cfg(unix)]
 fn adding_through_a_link_that_is_still_retiring_is_refused_and_keeps_one_link() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("retiring-a");
@@ -628,6 +690,12 @@ fn adding_through_a_link_that_is_still_retiring_is_refused_and_keeps_one_link() 
     let side_sync = a.sync_id(&side).unwrap();
     a.relaunch(without(&a.session(), &side), "retiring-a2");
     a.cycle();
+    assert_eq!(
+        links_to(&a, &work_sync),
+        vec![work.as_str().to_owned()],
+        "Work's link was already missing after the relaunch and its cycle: {}",
+        a.saved_state(),
+    );
     a.engine.set_profile_synced(&work, false);
     assert_eq!(
         a.engine.add_remote_profile(&work_sync),
@@ -639,11 +707,59 @@ fn adding_through_a_link_that_is_still_retiring_is_refused_and_keeps_one_link() 
         None,
         "Side shares Work's data, so it waits for Work's retirement too"
     );
-    assert_eq!(links_to(&a, &work_sync), vec![work.as_str().to_owned()]);
-    assert_eq!(links_to(&a, &side_sync), vec![side.as_str().to_owned()]);
+    assert_eq!(
+        links_to(&a, &work_sync),
+        vec![work.as_str().to_owned()],
+        "after Work's turn-off and the refused adds: {}",
+        a.saved_state(),
+    );
+    assert_eq!(
+        links_to(&a, &side_sync),
+        vec![side.as_str().to_owned()],
+        "after Work's turn-off and the refused adds: {}",
+        a.saved_state(),
+    );
 }
 
 #[test]
+#[cfg(unix)]
+fn a_relaunch_that_cannot_open_the_saved_state_says_why() {
+    let folder = tempfile::tempdir().unwrap();
+    let a = mac("busy-store-a");
+    turn_on(&a, &folder);
+    assert_eq!(reopened(&a.engine), Ok(()));
+    a.quit();
+    let held_like_a_forked_child = RealFs.lock(&store_root(a.data.path()).join(LOCK)).unwrap();
+    let relaunched = engine_for(
+        a.data.path(),
+        store_of(a.session(), "busy-store-a2"),
+        &a.name,
+    );
+    let why = reopened(&relaunched).unwrap_err();
+    assert!(
+        why.contains("another copy of Ardia is using this sync state"),
+        "{why}"
+    );
+    assert!(why.contains("relaunched engine stalled"), "{why}");
+    drop(held_like_a_forked_child);
+    relaunched.shutdown();
+}
+
+#[test]
+fn a_relaunch_whose_engine_is_still_busy_says_it_did_not_shut_down() {
+    let folder = tempfile::tempdir().unwrap();
+    let a = mac("unsettled-a");
+    turn_on(&a, &folder);
+    let why = {
+        let _busy = a.engine.inner.lock();
+        shut_down(&a.engine, Duration::from_millis(50)).unwrap_err()
+    };
+    assert!(why.contains("didn't shut down cleanly"), "{why}");
+    assert!(why.contains("closed its store false"), "{why}");
+}
+
+#[test]
+#[cfg(unix)]
 fn a_session_backed_apply_the_app_never_answered_keeps_its_rebase_open() {
     let folder = tempfile::tempdir().unwrap();
     let a = mac("unanswered-a");
@@ -695,6 +811,7 @@ fn a_session_backed_apply_the_app_never_answered_keeps_its_rebase_open() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_profile_added_back_journals_its_scope_whole_so_a_crash_keeps_no_stale_record() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("whole-a");
@@ -736,7 +853,7 @@ fn a_cold_start_that_finishes_after_quit_saved_sync_off_leaves_sync_json_off() {
     let folder = tempfile::tempdir().unwrap();
     let a = mac("cold-a");
     turn_on(&a, &folder);
-    a.engine.shutdown();
+    a.quit();
     edit_stored_doc(a.data.path(), |doc| {
         doc.extra.shift_remove("sessionMark");
     });
@@ -797,6 +914,7 @@ fn a_mark_posted_while_the_app_quits_never_reaches_the_closing_session() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_crash_right_after_adding_a_profile_back_never_restores_its_old_scope() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("gen-a");
@@ -891,6 +1009,7 @@ fn a_stop_that_cant_save_sync_json_keeps_the_key_and_the_state() {
 }
 
 #[test]
+#[cfg(unix)]
 fn adding_a_dependent_never_recreates_an_owner_deleted_here_before_sync_took_the_deletion() {
     let folder = tempfile::tempdir().unwrap();
     let mut a = mac("owner-a");

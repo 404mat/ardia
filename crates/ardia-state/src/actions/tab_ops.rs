@@ -208,6 +208,21 @@ impl Tx<'_> {
         if leaving {
             self.leave_profile_chrome(&tab.window_id, &tab.profile_id);
         }
+        if kind == Some(WindowKind::Main)
+            && self.s.persisted.parked_pins.contains_key(&tab.profile_id)
+        {
+            self.adopt_parked_pins(&tab.window_id, &tab.profile_id);
+        }
+        if leaving
+            && kind == Some(WindowKind::Main)
+            && self.s.focus_order.first() == Some(&tab.window_id)
+        {
+            self.s.last_profile_id = Some(tab.profile_id.clone());
+            self.out.changes.note(Topics::FOCUS, false);
+            self.out
+                .counts
+                .push(("focused_tab_activation_profile_updates", 1));
+        }
         if let Some(w) = self.window_mut(&tab.window_id) {
             if kind != Some(WindowKind::Incognito) {
                 w.profile_id = tab.profile_id.clone();
@@ -614,18 +629,31 @@ impl Tx<'_> {
         update: PageUpdate,
     ) -> Result<(), ActionError> {
         let tab = self.require_tab(id)?;
+        let filled_blank_little = tab.url.is_empty()
+            && update.url.as_deref().is_some_and(|u| !u.is_empty())
+            && self.s.windows.get(&tab.window_id).is_some_and(|w| {
+                w.kind == WindowKind::LittleArdia
+                    && w.chrome.command_bar.open
+                    && w.chrome.command_bar.initial_text.is_empty()
+            });
+        let window_id = tab.window_id.clone();
         if !tab.live.peek && update.url.as_ref().is_some_and(|u| !same_page(u, &tab.url)) {
             self.settle_peeks(&HashSet::from([id.clone()]));
         }
         let persisted = update.url.as_ref().is_some_and(|u| *u != tab.url);
         let cosmetic = update.title.as_ref().is_some_and(|t| *t != tab.title)
             || update.favicon.as_ref().is_some_and(|f| *f != tab.favicon);
-        let topics = if persisted || cosmetic {
+        let restore_taken =
+            matches!(update.engine_tab_id, Some(Some(_))) && tab.page.pending_restore().is_some();
+        let topics = if persisted || cosmetic || restore_taken {
             Topics::TABS | Topics::LIVE
         } else {
             Topics::LIVE
         };
-        self.edit_tab(id, topics, !persisted, |t| {
+        self.edit_tab(id, topics, !persisted && !restore_taken, |t| {
+            if restore_taken {
+                t.page.wake = None;
+            }
             if let Some(url) = update.url {
                 if url != t.url {
                     t.page.wake = None;
@@ -684,6 +712,11 @@ impl Tx<'_> {
                 live.fullscreen = v;
             }
         })?;
+        if filled_blank_little {
+            self.edit_window(&window_id, Topics::CHROME, |w| {
+                w.chrome.command_bar.open = false;
+            })?;
+        }
         if self.out.changes.tabs.len() <= 1 && self.out.changes.windows.is_empty() {
             let after = self.require_tab(id)?;
             self.out.changes.page_details_only = only_page_details_changed(&tab, &after);

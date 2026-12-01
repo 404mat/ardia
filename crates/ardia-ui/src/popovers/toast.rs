@@ -25,12 +25,25 @@ pub const BOTTOM: f32 = 24.0;
 pub const REVEAL_ACTION: &str = "reveal:";
 pub const SHOW_SYNCED_TAB: &str = "showSyncedTab:";
 pub const OPEN_SETTINGS_ACTION: &str = "openSettings";
+pub const ENGINE_VIDEO_SETTINGS_ACTION: &str = "engineVideoSettings";
 pub const BUSY_TAB_ACTION: &str = "busyTab:";
+
+pub fn open_settings_action(section: &str) -> String {
+    format!("{OPEN_SETTINGS_ACTION}:{section}")
+}
 pub const BUSY_TAB_SLEEP: &str = "busyTabSleep:";
 pub const BUSY_TAB_KEEP: &str = "busyTabKeep:";
 pub const QUOTE_LINK_ACTION: &str = "copyQuoteLink:";
+pub const PASSWORD_APP_OPEN: &str = "openPasswordApp:";
+pub const PASSWORD_APP_DISMISS: &str = "passwordAppPairing.dismiss";
 
 pub fn toast_buttons(action: &str) -> Vec<(&'static str, String)> {
+    if action.starts_with(PASSWORD_APP_OPEN) {
+        return vec![
+            ("Open 1Password", action.to_owned()),
+            ("Dismiss", PASSWORD_APP_DISMISS.to_owned()),
+        ];
+    }
     match action.strip_prefix(BUSY_TAB_ACTION) {
         Some(warning) => vec![
             ("Keep Running", format!("{BUSY_TAB_KEEP}{warning}")),
@@ -59,8 +72,15 @@ fn action_title(toast: &Toast, action: &str) -> &'static str {
         } else {
             "Show in File Explorer"
         }
-    } else if action == OPEN_SETTINGS_ACTION {
-        "Open Settings"
+    } else if action == OPEN_SETTINGS_ACTION
+        || action == ENGINE_VIDEO_SETTINGS_ACTION
+        || action.starts_with("openSettings:")
+    {
+        if action == "openSettings:advanced" {
+            "Settings"
+        } else {
+            "Open Settings"
+        }
     } else if action == CONFIG_PROBLEMS_ACTION {
         "Dismiss"
     } else if toast.kind == ToastKind::Undo {
@@ -224,11 +244,14 @@ pub fn holds_on_hover(toast: &Toast) -> bool {
 }
 
 pub fn title_lines(toast: &Toast) -> Option<usize> {
-    toast
-        .action
-        .as_deref()
-        .filter(|action| action.starts_with(BUSY_TAB_ACTION))
-        .map(|_| BUSY_TAB_TITLE_LINES)
+    let action = toast.action.as_deref()?;
+    if action.starts_with(BUSY_TAB_ACTION) {
+        Some(BUSY_TAB_TITLE_LINES)
+    } else if action.starts_with(PASSWORD_APP_OPEN) {
+        Some(1)
+    } else {
+        None
+    }
 }
 
 pub fn toast_opacity_now(toast: &Toast, hold: &ToastHold, now: i64, entered: bool) -> f32 {

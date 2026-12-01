@@ -1,9 +1,10 @@
 use std::sync::Weak;
 
 use ardia_engine::{
-    ArmedPanel, DefaultPolicy, EngineProfileId, EngineTabId, EngineWindowId, FilePanelAsk,
-    HostPolicy, KeyChord, NewBrowserKind, NewBrowserWindow,
+    ArmedPanel, DefaultPolicy, EngineProfileId, EngineTabId, EngineWindowId, FileChooserAsk,
+    FilePanelAsk, HostPolicy, KeyChord, NewBrowserKind, NewBrowserWindow,
 };
+use ardia_state::WindowId;
 use ardia_state::windows::WindowKind;
 
 use crate::coordinator::AppCoordinator;
@@ -24,6 +25,13 @@ pub const RESERVED_COMMANDS: &[&str] = &[
     "selectTab",
     "selectLastTab",
     "toggleSidebar",
+    "tabSwitcher",
+    "nextProfile",
+    "previousProfile",
+    "searchTabs",
+    "copyUrl",
+    "devTools",
+    "toggleDevTools",
 ];
 
 pub struct AppPolicy {
@@ -102,8 +110,18 @@ impl HostPolicy for AppPolicy {
         }
     }
 
+    fn handle_key(&self, window: EngineWindowId, event: &ardia_engine::KeyEvent) -> bool {
+        if !is_unmodified_escape(event) {
+            return false;
+        }
+        self.coordinator
+            .upgrade()
+            .is_some_and(|coordinator| coordinator.handle_unclaimed_escape(window))
+    }
+
     fn window_should_close(&self, window: EngineWindowId) -> bool {
         if let Some(coordinator) = self.coordinator.upgrade() {
+            crate::little_handoff::engine_close_asked(&coordinator, window);
             coordinator.engine_window_closing(window);
         }
         true
@@ -123,10 +141,29 @@ impl HostPolicy for AppPolicy {
             })
     }
 
+    fn armed_file_chooser(&self, tab: EngineTabId, ask: &FileChooserAsk) -> ArmedPanel {
+        self.coordinator
+            .upgrade()
+            .map_or(ArmedPanel::NotArmed, |coordinator| {
+                coordinator.answer_armed_chooser(tab, ask)
+            })
+    }
+
     fn holds_terminate(&self) -> bool {
         self.coordinator
             .upgrade()
             .is_some_and(|coordinator| coordinator.holds_system_quit())
+    }
+
+    fn context_menu_items(
+        &self,
+        _tab: EngineTabId,
+        target: &ardia_engine::ContextMenuTarget,
+    ) -> Vec<ardia_engine::ContextMenuItem> {
+        self.coordinator
+            .upgrade()
+            .map(|coordinator| coordinator.context_menu_items_for(target))
+            .unwrap_or_default()
     }
 
     fn run_context_menu(
@@ -137,6 +174,7 @@ impl HostPolicy for AppPolicy {
         if let Some(coordinator) = self.coordinator.upgrade()
             && let Some(state_tab) = coordinator.state_tab(tab)
         {
+            coordinator.note_context_menu_point(tab);
             let items = menu
                 .get("items")
                 .and_then(serde_json::Value::as_array)
@@ -146,9 +184,37 @@ impl HostPolicy for AppPolicy {
                 &state_tab,
                 items,
             );
+            let test = std::env::var(crate::control_peer::TEST_ENV).ok();
+            let file = crate::menu_test::page_menu_test_file(
+                coordinator.config.scratch,
+                coordinator.config.data_dir.as_deref(),
+                test.as_deref(),
+            );
+            if let Some((picked, label)) =
+                file.and_then(|file| crate::menu_test::page_menu_answer(menu, &file))
+            {
+                if label == crate::content_blocker::menu_pick::MENU_TITLE {
+                    coordinator.post(|me| me.hide_element_menu_picked());
+                }
+                return Some(picked);
+            }
         }
         None
     }
+}
+
+fn is_unmodified_escape(event: &ardia_engine::KeyEvent) -> bool {
+    if event.kind != ardia_engine::KeyEventKind::Down || event.is_repeat {
+        return false;
+    }
+    let blocked = ardia_engine::Modifiers::COMMAND
+        | ardia_engine::Modifiers::OPTION
+        | ardia_engine::Modifiers::CONTROL
+        | ardia_engine::Modifiers::SHIFT;
+    if (event.modifiers.0 & blocked.0) != 0 {
+        return false;
+    }
+    event.key_code == 53 || event.characters_ignoring_modifiers == "\u{1b}"
 }
 
 pub fn popups_open_as_tabs_in(enabled: bool, front: Option<WindowKind>) -> bool {
@@ -156,6 +222,118 @@ pub fn popups_open_as_tabs_in(enabled: bool, front: Option<WindowKind>) -> bool 
 }
 
 impl AppCoordinator {
+    pub fn handle_unclaimed_escape(&self, engine_window: EngineWindowId) -> bool {
+        let state_window = {
+            let Some(bridge) = self.bridge.try_lock() else {
+                return false;
+            };
+            let Some(window) = bridge.windows.by_right(&engine_window).cloned() else {
+                return false;
+            };
+            window
+        };
+        self.handle_unclaimed_escape_in_window(state_window)
+    }
+
+    pub fn handle_unclaimed_escape_in_window(&self, state_window: ardia_state::WindowId) -> bool {
+        let (has_popup, has_gpui) = {
+            let Some(bridge) = self.bridge.try_lock() else {
+                return false;
+            };
+            let has_popup = bridge.popups.contains_key(&state_window);
+            let has_gpui = bridge.gpui.contains_key(&state_window);
+            (has_popup, has_gpui)
+        };
+        let state = self.store().snapshot();
+        let Some(browser) = state.window(state_window.as_str()) else {
+            return false;
+        };
+        if browser.chrome.command_bar.open {
+            return false;
+        }
+        if has_popup {
+            self.post(move |coordinator| coordinator.close_popup(&state_window));
+            return true;
+        }
+        if browser.chrome.popover.is_some() {
+            self.post(move |coordinator| {
+                coordinator.dispatch_quietly(ardia_state::Action::SetPopover {
+                    window: state_window,
+                    popover: None,
+                });
+            });
+            return true;
+        }
+        if let Some(peek) = state.shown_peek(state_window.as_str()) {
+            let peek_tab = peek.tab_id.clone();
+            if state
+                .tab(peek_tab.as_str())
+                .is_some_and(|tab| tab.live.fullscreen)
+            {
+                return false;
+            }
+            if state
+                .tab(peek_tab.as_str())
+                .is_some_and(|tab| tab.live.find.open)
+            {
+                self.post(move |coordinator| {
+                    coordinator.close_find_bar(peek_tab);
+                });
+                return true;
+            }
+            if has_gpui {
+                self.post(move |coordinator| {
+                    let _ = coordinator.for_ui(Some(state_window), "closePeek", None);
+                });
+            } else {
+                self.post(move |coordinator| {
+                    let _ = coordinator.dispatch_action(ardia_state::Action::ClosePeek {
+                        window: state_window,
+                    });
+                });
+            }
+            return true;
+        }
+        if let Some(active) = state.active_tab(state_window.as_str())
+            && active.live.find.open
+        {
+            let tab_id = active.id.clone();
+            self.post(move |coordinator| {
+                coordinator.close_find_bar(tab_id);
+            });
+            return true;
+        }
+        if browser.kind == WindowKind::LittleArdia
+            && state.fullscreen_tab(state_window.as_str()).is_none()
+            && !browser.is_full_screen()
+        {
+            self.post(move |coordinator| {
+                ardia_telemetry::counts::count("little_ardia_escape_closes");
+                ardia_ui::host::UiHost::request_window_close(coordinator, state_window);
+            });
+            return true;
+        }
+        false
+    }
+
+    fn close_find_bar(&self, tab: ardia_state::TabId) {
+        let find = self
+            .store()
+            .snapshot()
+            .tab(tab.as_str())
+            .map(|entry| entry.live.find.clone())
+            .unwrap_or_default();
+        ardia_ui::host::UiHost::stop_finding(self, tab.clone());
+        self.dispatch_quietly(ardia_state::Action::SetFind {
+            tab,
+            find: ardia_state::tabs::FindState {
+                open: false,
+                count: None,
+                active: 0,
+                ..find
+            },
+        });
+    }
     pub fn popups_open_as_tabs(&self) -> bool {
         let state = self.store().snapshot();
         let front = state
@@ -192,10 +370,11 @@ impl AppCoordinator {
                     w.kind == WindowKind::Incognito
                         && bridge.profiles.engine_of(&w.profile_id) == profile
                 }
-                Some(ProfileOwner::Regular(profile)) => {
+                Some(ProfileOwner::Regular(owner)) => {
                     w.kind == WindowKind::Main
-                        && (&w.profile_id == profile
-                            || !state.view_tabs(w.id.as_str(), Some(profile)).is_empty())
+                        && (&w.profile_id == owner
+                            || bridge.profiles.engine_of(&w.profile_id) == profile
+                            || !state.view_tabs(w.id.as_str(), Some(owner)).is_empty())
                 }
             })?;
         bridge.windows.by_left(&window.id).copied()
@@ -217,16 +396,39 @@ impl AppCoordinator {
     pub fn command_enabled(&self, command: &str, arg: Option<&str>) -> bool {
         let state = self.store().snapshot();
         let window = self.command_window(&state);
-        let tab = window.as_ref().and_then(|w| state.active_tab(w.as_str()));
+        let marks = self.menu_marks(&state);
+        self.command_enabled_in(&state, window.as_ref(), &marks, command, arg)
+    }
+
+    pub(crate) fn command_enabled_in(
+        &self,
+        state: &ardia_state::BrowserState,
+        window: Option<&WindowId>,
+        marks: &crate::menu_marks::MenuMarks,
+        command: &str,
+        arg: Option<&str>,
+    ) -> bool {
+        let tab = window.and_then(|w| state.active_tab(w.as_str()));
+        if command == "findInPage" && arg.is_none() && self.settings_is_key() {
+            return true;
+        }
+        if marks.is_disabled(command, arg) {
+            return false;
+        }
         match command {
             "noop" => false,
+            "addFolderToSidebar" | "restoreArcFolders" => window
+                .and_then(|id| state.window(id.as_str()))
+                .is_some_and(|window| window.kind.shows_sidebar()),
             "togglePin" if arg == Some("tile") => {
                 tab.is_some_and(|t| t.pin.as_ref().is_some_and(|pin| !pin.is_tile()))
             }
-            "reopenClosedTab" => state.newest_closed(window.as_ref()).is_some(),
-            "reopenClosedWindow" => !state.closed.windows.is_empty(),
+            "reopenClosedTab" => state.newest_closed(window).is_some(),
+            "reopenClosedWindow" => {
+                crate::menu_bridge::newest_closed_window_in(state, window).is_some()
+            }
             "clearRecentlyClosed" => {
-                !ardia_state::closed::recently_closed_to_clear(&state, window.as_ref()).is_empty()
+                !ardia_state::closed::recently_closed_to_clear(state, window).is_empty()
             }
             "closeTab" | "duplicateTab" | "togglePin" | "togglePinnedRow" | "reload"
             | "forceReload" | "stop" | "copyUrl" | "copyUrlAsMarkdown" | "share" | "toggleMute"
@@ -265,6 +467,38 @@ pub fn reserved_chords(bar: &ardia_engine::macos::menu::MenuBar) -> Vec<KeyChord
             ))
         })
         .collect()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod reserved_tests {
+    use super::*;
+    use ardia_engine::Modifiers;
+
+    #[test]
+    fn a_focused_page_never_takes_the_old_apps_reserved_shortcuts() {
+        let bar = ardia_engine::macos::menu::dia_menu_bar(&Default::default());
+        let reserved = reserved_chords(&bar);
+        for (chord, what) in [
+            (KeyChord::new("\u{9}", Modifiers::CONTROL), "⌃Tab"),
+            (
+                KeyChord::new("\u{9}", Modifiers::CONTROL | Modifiers::SHIFT),
+                "⌃⇧Tab",
+            ),
+            (
+                KeyChord::new("c", Modifiers::SHIFT | Modifiers::COMMAND),
+                "⇧⌘C",
+            ),
+            (
+                KeyChord::new("a", Modifiers::SHIFT | Modifiers::COMMAND),
+                "⇧⌘A",
+            ),
+        ] {
+            assert!(
+                reserved.contains(&chord),
+                "{what} isn't reserved: {reserved:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
