@@ -1471,7 +1471,10 @@ pub fn withdraw(plugin: &str, places: &Places, keep_copy: bool) {
 
 #[cfg(not(unix))]
 pub fn remove(plugin: &str, places: &Places) -> bool {
-    !places.plugin_store(plugin).exists()
+    matches!(
+        std::fs::symlink_metadata(places.plugin_store(plugin)),
+        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 #[cfg(not(unix))]

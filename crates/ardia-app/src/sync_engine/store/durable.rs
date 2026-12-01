@@ -204,7 +204,7 @@ fn full_fsync(file: &std::fs::File) -> io::Result<()> {
 #[cfg(windows)]
 fn flush_dir(dir: &Path) -> io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt as _;
-    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const ACCESS_DENIED: i32 = 5;
     const INVALID_FUNCTION: i32 = 1;
     const INVALID_PARAMETER: i32 = 87;
@@ -224,38 +224,6 @@ fn flush_dir(dir: &Path) -> io::Result<()> {
         }
         other => other,
     }
-}
-
-#[cfg(windows)]
-fn rename_through(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt as _;
-    use windows_sys::Win32::Storage::FileSystem::{
-        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-    };
-    let wide = |path: &Path| -> Vec<u16> {
-        path.as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
-    };
-    let (from, to) = (wide(from), wide(to));
-    let moved = unsafe {
-        MoveFileExW(
-            from.as_ptr(),
-            to.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if moved == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(not(windows))]
-fn rename_through(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::rename(from, to)
 }
 
 #[cfg(windows)]
@@ -325,7 +293,7 @@ impl Durable for RealFs {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        rename_through(from, to)
+        std::fs::rename(from, to)
     }
 
     fn fsync_dir(&self, dir: &Path) -> io::Result<()> {
@@ -367,11 +335,15 @@ impl Durable for RealFs {
             }
         }
         #[cfg(not(unix))]
-        if file.try_lock().is_err() {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "another Ardia holds this sync store",
-            ));
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "another Ardia holds this sync store",
+                ));
+            }
+            Err(std::fs::TryLockError::Error(problem)) => return Err(problem),
         }
         Ok(Box::new(FileLock { _file: file }))
     }

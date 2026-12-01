@@ -142,12 +142,13 @@ impl FetchCause {
         const HANDLE_DISK_FULL: i32 = 39;
         const FILE_EXISTS: i32 = 80;
         const DISK_FULL: i32 = 112;
+        const WRITE_PROTECT: i32 = 19;
         const DIR_NOT_EMPTY: i32 = 145;
         const ALREADY_EXISTS: i32 = 183;
         const DIRECTORY: i32 = 267;
         match code {
             ACCESS_DENIED => FetchCause::Permission,
-            HANDLE_DISK_FULL | DISK_FULL => FetchCause::Disk,
+            HANDLE_DISK_FULL | DISK_FULL | WRITE_PROTECT => FetchCause::Disk,
             NOT_SAME_DEVICE | FILE_EXISTS | DIR_NOT_EMPTY | ALREADY_EXISTS | DIRECTORY => {
                 FetchCause::Folder
             }
@@ -1783,6 +1784,13 @@ pub fn fetch(
     cancel: &Arc<AtomicBool>,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Fetched, FetchFailure> {
+    if cfg!(windows) {
+        return Err(failed(
+            FetchCode::Unsupported,
+            FetchCause::Other,
+            "official plugins need Ardia on macOS or Linux for now".to_owned(),
+        ));
+    }
     let (Some(url), Some(file)) = (entry.url.as_deref(), entry.file.as_deref()) else {
         return Err(failed(
             FetchCode::Unsupported,

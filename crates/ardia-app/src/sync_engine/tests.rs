@@ -268,6 +268,7 @@ fn two_macs_pair_through_a_temporary_folder_and_send_a_tab() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_restart_keeps_the_synced_state_and_a_missing_key_locks() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().to_string_lossy().into_owned();
@@ -466,6 +467,7 @@ fn a_vanished_folder_is_unavailable_and_recreate_uploads_this_macs_data() {
 }
 
 #[test]
+#[cfg(unix)]
 fn recreate_never_writes_into_a_folder_that_came_back() {
     use ardia_ui::sync_api::FolderRecreateResult;
     let root = tempfile::tempdir().unwrap();
@@ -620,9 +622,10 @@ fn a_write_never_makes_a_vanished_folder_again() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_cycle_counts_under_the_consent_it_started_with() {
     use std::time::Duration;
-    let started = crate::telemetry::test_client::start(false);
+    let started = crate::telemetry::test_client::start_shared(false);
     let folder = tempfile::tempdir().unwrap();
     let a = mac("Late consent");
     a.engine.turn_on(&folder.path().to_string_lossy()).unwrap();
@@ -789,6 +792,7 @@ fn a_joining_mac_waits_for_files_still_downloading() {
 }
 
 #[test]
+#[cfg(unix)]
 fn turning_on_in_an_unusable_folder_fails_and_forgets_the_key() {
     let a = mac("A");
     let file = tempfile::NamedTempFile::new().unwrap();
@@ -1021,6 +1025,7 @@ fn a_sync_setting_never_waits_for_a_running_cycle() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_cycle_waits_for_a_sync_setting_queued_before_it() {
     use std::time::Duration;
     let folder = tempfile::tempdir().unwrap();

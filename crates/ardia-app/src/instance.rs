@@ -568,7 +568,7 @@ pub fn claim(data_dir: &Path) -> io::Result<Claim> {
             writeln!(file, "{}", std::process::id())?;
             file.flush()?;
             #[cfg(windows)]
-            std::fs::write(pid_beside(&path), std::process::id().to_string())?;
+            write_pid_beside(&path);
             Ok(Claim::Ours(InstanceLock { _file: file, path }))
         }
         Err(TryLockError::WouldBlock) => {
@@ -589,6 +589,18 @@ pub fn claim(data_dir: &Path) -> io::Result<Claim> {
 #[cfg(windows)]
 fn pid_beside(lock: &Path) -> PathBuf {
     lock.with_extension("pid")
+}
+
+#[cfg(windows)]
+fn write_pid_beside(lock: &Path) {
+    let beside = pid_beside(lock);
+    let staged = lock.with_extension(format!("pid.{}", std::process::id()));
+    let written = std::fs::write(&staged, std::process::id().to_string())
+        .and_then(|_| std::fs::rename(&staged, &beside));
+    if let Err(problem) = written {
+        let _ = std::fs::remove_file(&staged);
+        log::warn!("a second launch won't see this Ardia's pid: {problem}");
+    }
 }
 
 pub fn hand_off(config: &LaunchConfig, pid: Option<u32>) -> i32 {
