@@ -211,7 +211,17 @@ fn flush_dir(dir: &Path) -> io::Result<()> {
 }
 
 struct FileLock {
-    _file: std::fs::File,
+    file: std::fs::File,
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
 }
 
 impl Durable for RealFs {
@@ -298,7 +308,7 @@ impl Durable for RealFs {
                 ));
             }
         }
-        Ok(Box::new(FileLock { _file: file }))
+        Ok(Box::new(FileLock { file }))
     }
 
     fn ubiquitous(&self, dir: &Path) -> bool {
