@@ -70,8 +70,12 @@ pub fn click_closed_panel(window: &WindowId) -> bool {
     })
 }
 
-fn closes_on_press_away(c: &Chrome, panel: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
-    if !matches!(c.window.chrome.popover, Some(Popover::Downloads)) {
+fn closes_on_press_away(
+    c: &Chrome,
+    enabled: bool,
+    panel: gpui::Stateful<gpui::Div>,
+) -> gpui::Stateful<gpui::Div> {
+    if !enabled {
         return panel;
     }
     let emit = c.emit.clone();
@@ -816,7 +820,7 @@ pub fn scale_about(scale: f32, origin: (f32, f32), size: (f32, f32)) -> (f32, f3
     )
 }
 
-pub fn downloads(c: &Chrome, appear: f32) -> AnyElement {
+pub fn downloads(c: &Chrome, appear: f32, closes_on_outside_press: bool) -> AnyElement {
     let p = c.p;
     let placed = placement_for(c);
     let upward = placed.bottom.is_some();
@@ -850,6 +854,7 @@ pub fn downloads(c: &Chrome, appear: f32) -> AnyElement {
     );
     let panel = closes_on_press_away(
         c,
+        closes_on_outside_press,
         popover("downloads-popover", c.look.glass, placed.width, p),
     );
     panel

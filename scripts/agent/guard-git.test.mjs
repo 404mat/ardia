@@ -336,6 +336,16 @@ test("a Rust push without a recorded checks run is blocked in every push form", 
   }
 });
 
+test("touched Clippy scopes the pre-push check while workspace Clippy covers all crates", () => {
+  const { tree } = rustFixture();
+  commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn more() {}\n");
+  const log = join(tree, "cargo.log");
+  assert.equal(checks(tree, ["--touched", "clippy"], { log }).status, 0);
+  assert.match(readFileSync(log, "utf8"), /^cargo clippy --locked --no-deps -p ardia-ui --all-targets --/m);
+  assert.equal(checks(tree, ["clippy"], { log }).status, 0);
+  assert.match(readFileSync(log, "utf8"), /cargo clippy .* -p ardia-state .* -p ardia-ui /);
+});
+
 test("the block names the command to run", () => {
   const { tree } = rustFixture();
   commitFile(tree, "crates/ardia-ui/src/lib.rs", "pub fn more() {}\n");
