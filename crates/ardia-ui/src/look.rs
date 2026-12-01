@@ -453,8 +453,10 @@ impl Look {
     fn with_theme(state: &BrowserState, key: LookKey, theme: Theme) -> Self {
         let ink = theme.sidebar_ink();
         let mut look = Look::painted(state, key.clone(), theme);
-        if ink != look.theme {
+        if ink.dark() != look.dark {
             ardia_telemetry::counts::count("sidebar_ink_flips");
+        }
+        if ink != look.theme {
             let mut tinted = Look::painted(state, key, ink);
             tinted.p.surface_dark = look.p.surface_dark;
             tinted.surface = Some(Rc::new(look.clone()));

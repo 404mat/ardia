@@ -1081,6 +1081,31 @@ pub fn visible_line(line: RgbaColor, ink: RgbaColor, backdrops: &[RgbaColor]) ->
     lifted(line, ink, backdrops, MAX_LINE_ALPHA)
 }
 
+fn sidebar_ink_opacity(ink: RgbaColor, backdrops: &[RgbaColor], target: f32) -> RgbaColor {
+    let contrast = |alpha| {
+        backdrops
+            .iter()
+            .map(|surface| shown_contrast(ink.with_alpha(alpha), *surface))
+            .fold(f32::INFINITY, f32::min)
+    };
+    if contrast(ink.a) >= target {
+        return ink;
+    }
+    if contrast(1.) <= target {
+        return ink.opaque();
+    }
+    let (mut low, mut high) = (ink.a, 1.);
+    for _ in 0..8 {
+        let mid = (low + high) / 2.;
+        if contrast(mid) >= target {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    ink.with_alpha(high)
+}
+
 fn shown_contrast(c: RgbaColor, surface: RgbaColor) -> f32 {
     backdrop_over(c, surface).contrast_ratio(surface)
 }
@@ -1328,16 +1353,21 @@ impl Theme {
     }
 
     pub fn sidebar_ink(&self) -> Theme {
-        let tinted = self.tinted();
+        let mut tinted = self.tinted();
         if self.high_contrast_text && tinted.roles != self.roles {
-            Theme {
-                high_contrast_text: false,
-                ..tinted
-            }
-            .high_contrast()
-        } else {
-            tinted
+            tinted.high_contrast_text = false;
+            tinted = tinted.high_contrast();
         }
+        if self.adaptive_ink && self.custom.is_some() {
+            let readable = |ink, contrast| sidebar_ink_opacity(ink, &self.window_tint, contrast);
+            let roles = &mut tinted.roles;
+            roles.text_tab = readable(roles.text_tab, 4.5);
+            roles.text_secondary = readable(roles.text_secondary, 4.5);
+            roles.text_tertiary = readable(roles.text_tertiary, MIN_INK_CONTRAST);
+            roles.placeholder = readable(roles.placeholder, 4.5);
+            roles.icon = readable(roles.icon, MIN_INK_CONTRAST);
+        }
+        tinted
     }
 
     pub fn high_contrast(&self) -> Theme {
@@ -1800,6 +1830,21 @@ mod tests {
         let shown = theme.shown(true, LookSource::App);
         assert!(shown.requested_dark);
         assert!(shown.look.look.stops[0].color.r < 0.5);
+    }
+
+    #[test]
+    fn dim_sidebar_ink_gains_enough_contrast_on_a_bright_theme() {
+        let surface = RgbaColor::hex(0x5bd982);
+        let faint = RgbaColor::black(0.5);
+        let legible = sidebar_ink_opacity(faint, &[surface], 4.5);
+        assert!(shown_contrast(faint, surface) < 4.5);
+        assert!(shown_contrast(legible, surface) >= 4.5);
+        assert!(legible.a > faint.a && legible.a < 1.);
+        let already_legible = RgbaColor::BLACK;
+        assert_eq!(
+            sidebar_ink_opacity(already_legible, &[surface], 4.5),
+            already_legible
+        );
     }
 
     #[test]
