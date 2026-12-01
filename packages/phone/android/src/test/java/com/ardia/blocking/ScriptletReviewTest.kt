@@ -30,6 +30,13 @@ class ScriptletReviewTest {
     }
 
     @Test
+    fun aConditionCutOffAtTheLineCapDoesNotHoldOnWhatIsLeftOfIt() {
+        val list = FilterParser.parse("!#if env_chromium" + " ".repeat(16_384) + "&& env_firefox\n$rule\n!#endif\nafter.example##+js(trusted-ra, a.b, 0, x)", "ublock-filters")
+        assertTrue(list.scriptlets.bodies("example.com").isEmpty())
+        assertEquals(1, list.scriptlets.bodies("after.example").size)
+    }
+
+    @Test
     fun blocksNestedPastTheCapStayOffAndTheirEndsStillMatch() {
         val depth = 200
         val text = "!#if ext_ublock\n".repeat(depth) + "inside.example##+js(trusted-ra, a.b, 0, x)\n" + "!#endif\n".repeat(depth) + "after.example##+js(trusted-ra, a.b, 0, x)"
