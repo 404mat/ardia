@@ -161,8 +161,20 @@ impl Shell {
         }
     }
 
+    fn follow_key_utility(&self, cx: &App) {
+        let active = cx.active_window().map(|handle| handle.window_id());
+        let kind = active.and_then(|id| {
+            self.utility
+                .iter()
+                .find(|(_, handle)| handle.window_id() == id)
+                .map(|(kind, _)| *kind)
+        });
+        self.coordinator.follow_key_utility(kind);
+    }
+
     pub fn run_pump(&mut self, cx: &mut App) -> bool {
         follow_platform_focus(&self.coordinator, cx);
+        self.follow_key_utility(cx);
         self.follow_interface_scale(cx);
         if self.apply_effects(cx) {
             return true;
@@ -217,6 +229,16 @@ impl Shell {
                 self.onboarding_waits = Some(kind);
             }
             ShellEffect::OpenUtility(kind) => self.open_utility(kind, cx),
+            ShellEffect::UtilityCommand { kind, command } => {
+                if let Some(handle) = self.utility.get(&kind).copied() {
+                    let ran = handle.update(cx, |_, window, cx| {
+                        window.dispatch_action(ardia_ui::keybindings::action_for(&command), cx);
+                    });
+                    if ran.is_err() {
+                        log::debug!("{command} found the {kind:?} window closed");
+                    }
+                }
+            }
             ShellEffect::OpenSettings(destination) => {
                 if let Some(destination) = destination {
                     ardia_ui::settings::request(destination, cx);
@@ -708,6 +730,15 @@ impl Shell {
                 }
             }
         };
+        #[cfg(target_os = "macos")]
+        if kind == UtilityWindowKind::Settings {
+            let _ = handle.update(cx, |_, window, _| {
+                if let Some(native) = crate::window_frames::utility_native(window) {
+                    self.coordinator
+                        .register_settings_window(handle.window_id(), native);
+                }
+            });
+        }
         self.utility.insert(kind, handle);
     }
 
@@ -923,6 +954,8 @@ pub fn install(
     {
         let coordinator = coordinator.clone();
         cx.on_window_closed(move |_, closed| {
+            #[cfg(target_os = "macos")]
+            coordinator.unregister_settings_window(closed);
             if let Some(window) = coordinator.state_window_for_gpui(closed) {
                 coordinator.unregister_gpui_window(window);
             }

@@ -66,11 +66,10 @@ UI update still happens.
   `controlSocket.ts`). A connection counts as gone the moment its peer stops writing: at read EOF the native side tells
   JS at once (`onPeerFinished`, sent as the connection's close) while it goes on writing the replies already queued,
   so a search or `apply` still running on it is abandoned then, not when the drain ends. The GPUI app differs on
-  one point: it counts a connection as gone when the peer closes its end, not when it only stops writing, so a client
-  that shuts down its writing side and waits, as `printf … | nc -U` does, still gets its answer. It checks the socket
-  each time a request asks whether its connection is live, and every 100 ms while the request waits
-  (`ipc.rs`, `peer_hung_up`), and abandons the request at once when the peer has closed
-  (`usage_counts.cli_socket_left_while_served`). A client that leaves while a confirmation it caused is up takes that question away (by key, `dismissShownOnly`) and
+  one point: a client that shuts down only its writing side and waits, as `printf … | nc -U` does, still gets an answer
+  that comes within 5 s, as below. A peer that closes its end is gone at once: the app checks the socket each time a
+  request asks whether its connection is live, and every 200 ms while the request waits (`ipc.rs`, `peer_hung_up`),
+  and abandons the request then (`usage_counts.cli_socket_left_while_served`). A client that leaves while a confirmation it caused is up takes that question away (by key, `dismissShownOnly`) and
   frees the window's close guard, as turning control off does. Ardia uses dismissal only where the platform's dialogs
   module says it can (`dismissesShownOnly: true`, native API 84 and later on macOS; Linux's bridge answers every
   method, so a callable is no proof), and the request lets go only once the dismissal succeeded: if it rejects, or
@@ -644,16 +643,22 @@ generation it was given and asks again when a connection is refused.
   one removed in Settings, closes the connection, so the client sees the stream end rather than a reply. Before
   starting each line, native checks the approval, so a line queued behind a slow reader never starts after it ends; a line already being written then is finished, as for every reply, and the token in it was
   given while the approval held.
-- **A token outlives the approval.** The engine checks only the token, not the doorbell, so a program that got it
-  (even one allowed once) can use it until the token connection restarts: control off and on, or Ardia quitting.
-  Removing a program's approval stops it asking again; it doesn't take back a token it already has.
+- **A token lives as long as its approval and control connection** (GPUI app, #5814). The engine hands out more than one
+  token (`ac_cli_devtools_endpoint {grant?, until?}`, `ac_cli_token_grants.cc`): its own server token only to Ardia's
+  own code and same-user test instances, and a per-connection granted token for every program the doorbell lets in
+  (carrying the 30-minute deadline when the approval has one, and proving the grant id in the reply so an older engine
+  that ignores `grant` is refused). Removing or evicting the approval, turning off program control, the deadline
+  passing, or the control connection closing revokes that token (`ac_cli_token_revoke {grant}`): the engine refuses it
+  from then on, checks liveness synchronously on every CDP command and event, and closes every DevTools connection
+  opened with it. A granted connection never falls back to `ArdiaControl.json`. The file still holds the server token
+  until #3928 moves it off disk, so a program that reads the file isn't held by this.
 - **Control off** answers `failed` "Control is off.", when the request arrives and again when the read comes back.
   Turning it off first cuts native off, synchronously and before the rest of the stop (`ArdiaAutomation.cutOff`): from
   then on native writes no line that hasn't started, hands out no token and admits no connection, until the socket
   starts again.
   Like every request, this one is abandoned when its peer stops writing (› A request lives only while its connection
-  and consent do): on the old app, keep the write side open until the reply arrives (the GPUI app only gives up on a
-  peer that closed its end). It then answers `failed` "The connection closed
+  and consent do): on the old app, keep the write side open until the reply arrives (the GPUI app waits up to 5 s for it
+  after the write side closes, and gives up at once on a peer that closed its end). It then answers `failed` "The connection closed
   before the token was ready." if anything is still written.
 - **Where it comes from.** The engine call `ac_cli_devtools_endpoint` when the engine has it (it answers
   `{port, generation, token}` through `ArdiaEngineBridge.callForSecretReply`, whose bytes are wiped after parsing);
@@ -673,9 +678,24 @@ generation it was given and asks again when a connection is refused.
   logs and every other reply or event drop it (`secretContainment.test.mjs`).
 - **Rollout.** The command doesn't ask for it yet: it reads `ArdiaControl.json`. Next, the command asks here and falls
   back to the file as above; then the engine stops writing the token into the file.
+- **Private stays private on the token connection too** (#5813). A target in a private profile, a WebUI page, a
+  `chrome://`, `chrome-untrusted://`, `devtools://`, `chrome-search://` or `ardia://` address, or one the DevTools
+  availability policy blocks, is refused the way `devtools.attach` refuses it (`ac_cli_token_policy.cc`): no attach by
+  any path (a `/devtools/page/<id>` socket, flattened `Target.attachToTarget`, auto-attach), a session detached when its
+  page navigates there, left out of `Target.getTargets`, `getTargetInfo` and the `setDiscoverTargets` events (a target
+  that becomes refused is reported destroyed, and created again when it stops being refused), and any command naming a
+  refused `targetId` or any `browserContextId` is refused. Non-flattened `Target.attachToTarget`/`setAutoAttach`,
+  `Target.sendMessageToTarget`, `Target.exposeDevToolsProtocol`, `Target.{create,dispose,get}BrowserContexts`, and
+  cross-profile browser-target commands (`Fetch.enable`, `Security.enable`, `Browser.setDownloadBehavior`,
+  `Browser.cancelDownload`, `Browser.*Permission*`, `Storage.*Cookies`, `Network.getAllCookies`/`clearBrowserCookies`)
+  are refused on a token connection; `Tracing.start` is refused while a private profile exists and closes the connection
+  if one opens during tracing, and `Browser.download*`/`Tracing.*` events are suppressed while a private profile exists.
+  Peek's tabs in a regular window are ordinary engine tabs and stay reachable; the engine can't tell them apart.
 - **Telemetry.** `usage_counts.cli_socket_devtools_endpoint_<outcome>`: `given` (read and handed to the socket to
   write; a peer that leaves or loses its approval at that moment may not receive it), `control_off`, `unsupported`,
   `server_off`, `unreadable`, `stale`, `left`. Never the token, the port or which program asked.
+  `cli_socket_devtools_grants_revoked` counts tokens taken back, `cli_cdp_commands_refused` commands, targets and frames
+  kept from a token connection, and `cli_cdp_sessions_closed` token connections closed because their approval ended.
 
 ## Secrets
 

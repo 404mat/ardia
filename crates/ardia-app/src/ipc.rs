@@ -333,6 +333,9 @@ impl AppCoordinator {
         use crate::control_methods::{
             DEVTOOLS_ENDPOINT_CALL, LEFT, endpoint_from_engine, endpoint_from_status,
         };
+        let Some(scope) = self.claim_control_token_scope(connection) else {
+            return done(Err(ControlError::new("failed", LEFT)));
+        };
         let Some(engine) = self.engine() else {
             return done(Err(ControlError::new(
                 "failed",
@@ -342,12 +345,17 @@ impl AppCoordinator {
         let secret = engine.call_service_secret(
             DEVTOOLS_ENDPOINT_CALL,
             "",
-            zeroize::Zeroizing::new("{}".to_owned()),
+            zeroize::Zeroizing::new(crate::control_methods::endpoint_args(&scope).to_string()),
         );
         let weak = self.weak();
         self.spawn(async move {
+            let granted = match &scope {
+                crate::control_doorbell::TokenScope::Grant { id, .. } => Some(id.clone()),
+                crate::control_doorbell::TokenScope::Server => None,
+            };
             let read = match secret.await {
-                Ok(reply) => endpoint_from_engine(reply.expose()),
+                Ok(reply) => endpoint_from_engine(reply.expose(), granted.as_deref()),
+                Err(_) if granted.is_some() => Err(crate::control_methods::UNREADABLE),
                 Err(_) => {
                     let Some(engine) = weak.upgrade().and_then(|c| c.engine()) else {
                         return done(Err(ControlError::new("failed", LEFT)));
@@ -362,9 +370,15 @@ impl AppCoordinator {
                 return done(Err(ControlError::new("failed", LEFT)));
             };
             if !coordinator.program_control_on() {
+                if let Some(id) = granted {
+                    coordinator.revoke_devtools_grant(id);
+                }
                 return done(Err(ControlError::new("failed", CONTROL_OFF)));
             }
             if !coordinator.control_connection_live(connection) {
+                if let Some(id) = granted {
+                    coordinator.revoke_devtools_grant(id);
+                }
                 return done(Err(ControlError::new("failed", LEFT)));
             }
             done(read.map_err(|problem| ControlError::new("failed", problem)));
@@ -450,7 +464,7 @@ pub mod socket {
     use std::sync::mpsc::{RecvTimeoutError, sync_channel};
     use std::sync::{Arc, Weak};
     use std::thread::JoinHandle;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use serde_json::{Value, json};
 
@@ -465,7 +479,6 @@ pub mod socket {
     pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
     const MAX_SOCKET_PATH: usize = 100;
     const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
-    const LIVENESS_CHECK: Duration = Duration::from_millis(100);
 
     type Open = Arc<parking_lot::Mutex<std::collections::HashMap<u64, UnixStream>>>;
 
@@ -1113,7 +1126,7 @@ pub mod socket {
         line: &[u8],
         coordinator: &Weak<AppCoordinator>,
     ) -> Value {
-        answer_request(connection, 0, line, coordinator).0
+        answer_request(connection, 0, line, coordinator, None).0
     }
 
     pub fn answer_wire_line(
@@ -1122,7 +1135,17 @@ pub mod socket {
         line: &[u8],
         coordinator: &Weak<AppCoordinator>,
     ) -> String {
-        let (answer, mutating) = answer_request(connection, request, line, coordinator);
+        answer_wire_line_with(connection, request, line, coordinator, None)
+    }
+
+    fn answer_wire_line_with(
+        connection: u64,
+        request: u64,
+        line: &[u8],
+        coordinator: &Weak<AppCoordinator>,
+        peer: Option<&UnixStream>,
+    ) -> String {
+        let (answer, mutating) = answer_request(connection, request, line, coordinator, peer);
         crate::control_protocol::fitted_reply(&answer, mutating)
     }
 
@@ -1131,6 +1154,7 @@ pub mod socket {
         request: u64,
         line: &[u8],
         coordinator: &Weak<AppCoordinator>,
+        peer: Option<&UnixStream>,
     ) -> (Value, bool) {
         let _counting = crate::counted::carried().enter();
         let crate::control_protocol::Request { id, method, params } =
@@ -1140,7 +1164,7 @@ pub mod socket {
             };
         let mutating = crate::control_protocol::mutates(&method);
         (
-            answer_parsed(connection, request, id, method, params, coordinator),
+            answer_parsed(connection, request, id, method, params, coordinator, peer),
             mutating,
         )
     }
@@ -1152,6 +1176,7 @@ pub mod socket {
         method: String,
         params: Value,
         coordinator: &Weak<AppCoordinator>,
+        peer: Option<&UnixStream>,
     ) -> Value {
         if method == "profile"
             && (params.is_null() || params.is_object())
@@ -1284,35 +1309,44 @@ pub mod socket {
         } else {
             ANSWER_TIMEOUT
         };
-        let deadline = Instant::now() + waits;
+        let mut deadline = std::time::Instant::now() + waits;
+        let mut left = false;
+        let poll_slice = Duration::from_millis(200);
         let answer = loop {
-            let slice = deadline
-                .saturating_duration_since(Instant::now())
-                .min(LIVENESS_CHECK);
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                crate::control_events::abandon_request(connection, request, &abandoned);
+                break Err(ControlError::new(
+                    "failed",
+                    if left {
+                        crate::ipc::LEFT_BEFORE_ANSWER
+                    } else {
+                        crate::control_protocol::NO_ANSWER_IN_TIME
+                    },
+                ));
+            }
+            let slice = (deadline - now).min(poll_slice);
             match receiver.recv_timeout(slice) {
                 Ok(answer) => break answer,
+                Err(RecvTimeoutError::Timeout) => {
+                    if gate
+                        .upgrade()
+                        .is_some_and(|c| !c.control_connection_live(connection))
+                    {
+                        crate::control_events::abandon_request(connection, request, &abandoned);
+                        break Err(ControlError::new("failed", LEFT_BEFORE_ANSWER));
+                    }
+                    if !left && peer.is_some_and(crate::control_doorbell::peer_left) {
+                        left = true;
+                        deadline = deadline.min(std::time::Instant::now() + ANSWER_TIMEOUT);
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     break Err(ControlError::new(
                         "failed",
                         "Ardia stopped before answering.",
                     ));
                 }
-                Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
-                    crate::control_events::abandon_request(connection, request, &abandoned);
-                    break Err(ControlError::new(
-                        "failed",
-                        crate::control_protocol::NO_ANSWER_IN_TIME,
-                    ));
-                }
-                Err(RecvTimeoutError::Timeout)
-                    if !gate
-                        .upgrade()
-                        .is_none_or(|c| c.control_connection_live(connection)) =>
-                {
-                    crate::control_events::abandon_request(connection, request, &abandoned);
-                    break Err(ControlError::new("failed", LEFT_BEFORE_ANSWER));
-                }
-                Err(RecvTimeoutError::Timeout) => {}
             }
         };
         note_socket_call(socket_family, &answer);
@@ -1590,7 +1624,8 @@ pub mod socket {
                 return;
             }
             let request = REQUESTS.fetch_add(1, Ordering::Relaxed);
-            let answer = answer_wire_line(connection, request, trimmed, coordinator);
+            let answer =
+                answer_wire_line_with(connection, request, trimmed, coordinator, timeouts.as_ref());
             let live = coordinator
                 .upgrade()
                 .is_some_and(|c| c.control_connection_live(connection));

@@ -589,6 +589,7 @@ impl AppCoordinator {
             return refused("Not authenticated");
         }
         let (answer, reply) = oneshot::channel();
+        let carry_profile = self.store().snapshot().engine_profile(&profile);
         let me = self.weak();
         self.spawn(async move {
             let services = ardia_engine::Services::new(engine.as_ref(), &dir);
@@ -694,11 +695,19 @@ impl AppCoordinator {
                 SettingsCall::ResetSite { origin, .. } => {
                     services.sites().reset(&origin).await.map_err(shown_error)
                 }
-                SettingsCall::ClearSiteData { origin, .. } => services
-                    .sites()
-                    .clear_data(&origin)
-                    .await
-                    .map_err(shown_error),
+                SettingsCall::ClearSiteData { origin, .. } => match me.upgrade() {
+                    Some(me) => me
+                        .clear_one_site(
+                            std::sync::Arc::clone(&engine),
+                            dir.clone(),
+                            carry_profile,
+                            origin,
+                        )
+                        .await
+                        .map_err(|_| "the clear did not finish".to_owned())
+                        .and_then(|r| r.map_err(shown_error)),
+                    None => Err("the profile isn't open".to_owned()),
+                },
                 SettingsCall::SetZoom { host, level, .. } => services
                     .sites()
                     .set_zoom(&host, level)

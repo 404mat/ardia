@@ -110,6 +110,10 @@ pub enum ShellEffect {
         window: WindowId,
     },
     OpenUtility(UtilityWindowKind),
+    UtilityCommand {
+        kind: UtilityWindowKind,
+        command: String,
+    },
     OpenSettings(Option<ardia_ui::settings::SettingsDestination>),
     OpenPluginSettings(String),
     ConfirmCloseWithDownloads {
@@ -348,6 +352,9 @@ pub struct AppCoordinator {
     link_batches: Mutex<crate::links::LinkBatches>,
     next_link_batch: std::sync::atomic::AtomicU64,
     platform_focus: Mutex<Option<WindowId>>,
+    key_utility: Mutex<Option<UtilityWindowKind>>,
+    #[cfg(target_os = "macos")]
+    settings_window: Mutex<Option<(gpui::WindowId, isize)>>,
     store_subscription: Mutex<Option<ardia_state::Subscription>>,
     pub(crate) signal: HostSignal,
     pub(crate) icon_disk: Option<crate::favicons::DiskCache>,
@@ -437,6 +444,9 @@ impl AppCoordinator {
             link_batches: Mutex::new(crate::links::LinkBatches::default()),
             next_link_batch: std::sync::atomic::AtomicU64::new(1),
             platform_focus: Mutex::new(None),
+            key_utility: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            settings_window: Mutex::new(None),
             store_subscription: Mutex::new(None),
             signal: HostSignal::new(),
             plugins: Mutex::new(None),
@@ -1371,6 +1381,53 @@ impl AppCoordinator {
             if let (Some(_), Some(hub)) = (window, crate::live::hub()) {
                 hub.note_focus();
             }
+        }
+    }
+
+    pub fn follow_key_utility(&self, kind: Option<UtilityWindowKind>) {
+        *self.key_utility.lock() = kind;
+    }
+
+    pub fn settings_is_key(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.backend() == EngineBackend::Mac {
+            use objc2::runtime::AnyObject;
+            use objc2::{class, msg_send};
+            if objc2_foundation::MainThreadMarker::new().is_some() {
+                let Some((_, number)) = *self.settings_window.lock() else {
+                    return false;
+                };
+                return unsafe {
+                    let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                    let key: *mut AnyObject = msg_send![app, keyWindow];
+                    if key.is_null() {
+                        return false;
+                    }
+                    let key_number: isize = msg_send![key, windowNumber];
+                    key_number == number
+                };
+            }
+        }
+        *self.key_utility.lock() == Some(UtilityWindowKind::Settings)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn register_settings_window(
+        &self,
+        id: gpui::WindowId,
+        handle: ardia_engine::NativeWindowHandle,
+    ) {
+        let native = handle.0.cast::<objc2::runtime::AnyObject>();
+        let number: isize = unsafe { objc2::msg_send![native, windowNumber] };
+        *self.settings_window.lock() = Some((id, number));
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn unregister_settings_window(&self, id: gpui::WindowId) {
+        let mut settings = self.settings_window.lock();
+        if settings.is_some_and(|(window, _)| window == id) {
+            *settings = None;
+            self.follow_key_utility(None);
         }
     }
 
@@ -2768,12 +2825,22 @@ impl AppCoordinator {
             let (Some(engine), Some(dir)) = (me.engine(), me.service_profile_dir(&profile)) else {
                 return;
             };
-            let reply = ardia_engine::Services::new(engine.as_ref(), &dir)
-                .sites()
-                .clear_data(&origin);
-            if let Err(problem) = reply.await {
-                log::debug!("site data for {origin} wasn't cleared: {problem}");
-                return;
+            let carry_profile = me.store.snapshot().engine_profile(&profile);
+            let reply = me.clear_one_site(engine, dir, carry_profile, origin.clone());
+            let outcome = match reply.await {
+                Ok(Ok(value)) => Some(value),
+                Ok(Err(problem)) => {
+                    log::warn!("site data for {origin} wasn't cleared: {problem}");
+                    None
+                }
+                Err(_) => {
+                    log::warn!("site data clear for {origin} did not finish");
+                    None
+                }
+            };
+            let (note, complete) = crate::site::site_clear_note(outcome.as_ref());
+            if !complete {
+                log::warn!("site data for {origin} was only partially cleared");
             }
             let now = me.store.snapshot();
             let same = now
@@ -2781,7 +2848,10 @@ impl AppCoordinator {
                 .and_then(|t| ardia_ui::content::toolbar_menus::site_origin(&t.url))
                 .is_some_and(|o| o == origin);
             if same {
-                me.reload(tab, false);
+                if outcome.is_some() {
+                    me.reload(tab.clone(), false);
+                }
+                me.note_site_cleared(&tab, note);
             }
         });
     }
