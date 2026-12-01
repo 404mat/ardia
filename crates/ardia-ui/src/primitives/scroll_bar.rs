@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, DispatchPhase, ElementId, Entity, HitboxBehavior, Hsla, IntoElement, MouseButton,
+    App, DispatchPhase, ElementId, Entity, HitboxBehavior, Hsla, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, RenderOnce, ScrollEvent,
     ScrollHandle, SharedString, Styled, Task, Window, canvas, div, point, prelude::*,
 };
@@ -345,13 +345,7 @@ fn drag_tracker(
     insets: Insets,
 ) -> impl IntoElement {
     canvas(
-        |_, window, _| {
-            let whole = Bounds::new(
-                point(gpui::Pixels::ZERO, gpui::Pixels::ZERO),
-                window.viewport_size(),
-            );
-            window.insert_hitbox(whole, HitboxBehavior::BlockMouse)
-        },
+        |_, _, _| {},
         move |_, _, window, _| {
             let moving = state.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -497,12 +491,10 @@ impl RenderOnce for ScrollBar {
                             })
                         })
                         .when(takes_presses, |this| {
-                            this.block_mouse_except_scroll()
-                                .cursor_default()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    press(&state, &self.handle, insets, self.counts),
-                                )
+                            this.cursor_default().on_mouse_down(
+                                MouseButton::Left,
+                                press(&state, &self.handle, insets, self.counts),
+                            )
                         })
                         .when(opacity > 0.0, |this| {
                             this.child(
@@ -683,6 +675,14 @@ mod tests {
         let (view, visual) = cx.add_window_view(move |_, _| ScrolledByCode { handle: shown, p });
         motion_clock::step_by_hand();
         visual.run_until_parked();
+        let mut settled = false;
+        for _ in 0..8 {
+            if visual.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+                settled = true;
+                break;
+            }
+            visual.run_until_parked();
+        }
         let hidden = visual
             .debug_bounds("scroll-bar-thumb:scrolled-by-code")
             .is_none();
@@ -696,6 +696,7 @@ mod tests {
         visual.run_until_parked();
         let thumb = visual.debug_bounds("scroll-bar-thumb:scrolled-by-code");
         motion_clock::run_freely();
+        assert!(settled, "the first frames stop asking for more");
         assert!(hidden, "an untouched list shows no bar");
         assert!(went > 0.0, "the list scrolled to the row");
         assert!(
@@ -707,6 +708,87 @@ mod tests {
             f32::from(thumb.top()) > 0.0,
             "the thumb sits where the list went: {thumb:?}"
         );
+    }
+
+    struct HoverPanel {
+        handle: ScrollHandle,
+        p: Palette,
+        hovered: std::rc::Rc<std::cell::Cell<bool>>,
+    }
+
+    impl gpui::Render for HoverPanel {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let hovered = self.hovered.clone();
+            div()
+                .id("hover-panel")
+                .w(gpui::px(200.))
+                .h(gpui::px(300.))
+                .relative()
+                .on_hover(move |over, _, _| hovered.set(*over))
+                .child(
+                    div()
+                        .id("hover-panel-list")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.handle)
+                        .children((0..40).map(|row| {
+                            div()
+                                .flex_none()
+                                .h(gpui::px(30.))
+                                .child(SharedString::from(format!("row {row}")))
+                        })),
+                )
+                .child(scroll_bar("hover-panel", &self.handle, &self.p))
+        }
+    }
+
+    #[gpui::test]
+    fn a_panel_that_closes_when_the_pointer_leaves_stays_open_over_its_scroll_bar(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let handle = ScrollHandle::new();
+        let hovered = std::rc::Rc::new(std::cell::Cell::new(false));
+        let p = crate::look::Look::new(
+            &crate::mock::fresh_state(),
+            "w",
+            gpui::WindowAppearance::Light,
+        )
+        .p;
+        let (shown, seen) = (handle.clone(), hovered.clone());
+        let (_, visual) = cx.add_window_view(move |_, _| HoverPanel {
+            handle: shown,
+            p,
+            hovered: seen,
+        });
+        visual.run_until_parked();
+        let inside = gpui::point(gpui::px(60.), gpui::px(150.));
+        visual.simulate_mouse_move(inside, None, gpui::Modifiers::none());
+        visual.run_until_parked();
+        let in_panel = hovered.get();
+        let strip = visual
+            .debug_bounds("scroll-bar-strip:hover-panel")
+            .expect("an overflowing list has a scroll strip");
+        let grab = gpui::point(strip.center().x, strip.top() + gpui::px(20.));
+        visual.simulate_mouse_move(grab, None, gpui::Modifiers::none());
+        visual.run_until_parked();
+        let over_strip = hovered.get();
+        visual.simulate_mouse_down(grab, MouseButton::Left, gpui::Modifiers::none());
+        visual.run_until_parked();
+        let pressed = hovered.get();
+        let to = gpui::point(grab.x, grab.y + gpui::px(80.));
+        visual.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::none());
+        visual.run_until_parked();
+        let dragging = hovered.get();
+        visual.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::none());
+        visual.run_until_parked();
+        assert!(
+            in_panel,
+            "the panel is hovered with the pointer in its list"
+        );
+        assert!(over_strip, "the panel stays hovered over its scroll bar");
+        assert!(pressed, "pressing the thumb keeps the panel hovered");
+        assert!(dragging, "dragging the thumb keeps the panel hovered");
+        assert!(scrolled(&handle) > 0.0, "the drag scrolled the list");
     }
 
     #[test]
