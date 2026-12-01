@@ -66,13 +66,31 @@ fn stream_paths(roots: &[Root]) -> Vec<String> {
     paths
 }
 
-fn hits(roots: &[Root], changed: &[String]) -> Vec<String> {
+struct Change {
+    path: String,
+    must_scan: bool,
+}
+
+fn hits(roots: &[Root], changed: &[Change]) -> Vec<String> {
     roots
         .iter()
         .filter(|root| {
-            changed
-                .iter()
-                .any(|path| touches(path.trim_end_matches('/'), &root.real))
+            changed.iter().any(|change| {
+                let path = change.path.trim_end_matches('/');
+                if !touches(path, &root.real) {
+                    return false;
+                }
+                if change.must_scan
+                    || root.stream == root.real
+                    || path == root.real
+                    || path
+                        .strip_prefix(&root.real)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                {
+                    return true;
+                }
+                std::fs::symlink_metadata(&root.real).is_ok()
+            })
         })
         .map(|root| root.watched.clone())
         .collect()
@@ -105,6 +123,7 @@ mod platform {
     }
 
     const SINCE_NOW: u64 = u64::MAX;
+    const MUST_SCAN_SUB_DIRS: u32 = 0x0000_0001;
     const NO_DEFER: u32 = 0x02;
     const WATCH_ROOT: u32 = 0x04;
     const FILE_EVENTS: u32 = 0x10;
@@ -188,7 +207,7 @@ mod platform {
         info: *mut c_void,
         count: usize,
         paths: *mut c_void,
-        _flags: *const u32,
+        flags: *const u32,
         _ids: *const u64,
     ) {
         if info.is_null() || paths.is_null() {
@@ -196,13 +215,18 @@ mod platform {
         }
         let inner = unsafe { &*(info as *const Inner) };
         let paths = paths as *const *const c_char;
-        let changed: Vec<String> = (0..count)
+        let changed: Vec<Change> = (0..count)
             .filter_map(|i| {
                 let path = unsafe { *paths.add(i) };
                 (!path.is_null()).then(|| {
-                    unsafe { CStr::from_ptr(path) }
-                        .to_string_lossy()
-                        .into_owned()
+                    let must_scan =
+                        !flags.is_null() && (unsafe { *flags.add(i) } & MUST_SCAN_SUB_DIRS) != 0;
+                    Change {
+                        path: unsafe { CStr::from_ptr(path) }
+                            .to_string_lossy()
+                            .into_owned(),
+                        must_scan,
+                    }
                 })
             })
             .collect();
@@ -448,8 +472,26 @@ mod tests {
             real: "/r/x".into(),
             stream: "/r/x".into(),
         }];
-        assert_eq!(hits(&roots, &["/r/x/one".into()]), vec!["/w/x".to_owned()]);
-        assert!(hits(&roots, &["/r/y".into()]).is_empty());
+        assert_eq!(
+            hits(
+                &roots,
+                &[Change {
+                    path: "/r/x/one".into(),
+                    must_scan: false,
+                }]
+            ),
+            vec!["/w/x".to_owned()]
+        );
+        assert!(
+            hits(
+                &roots,
+                &[Change {
+                    path: "/r/y".into(),
+                    must_scan: false,
+                }]
+            )
+            .is_empty()
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -499,12 +541,52 @@ mod tests {
             format!("{}/config/plugins", resolved(dir.to_str().unwrap()))
         );
         assert_eq!(stream_paths(&[root.clone(), root.clone()]).len(), 1);
-        let beside = format!("{}/session.json", root.stream);
+        let beside = Change {
+            path: format!("{}/session.json", root.stream),
+            must_scan: false,
+        };
         assert!(hits(std::slice::from_ref(&root), &[beside]).is_empty());
-        let inside = format!("{}/agent-inbox/plugin.json", root.real);
+        assert!(
+            hits(
+                std::slice::from_ref(&root),
+                &[Change {
+                    path: root.stream.clone(),
+                    must_scan: false,
+                }]
+            )
+            .is_empty(),
+            "parent-folder events are ignored while the watched folder does not exist"
+        );
         assert_eq!(
-            hits(&[root], &[inside]),
+            hits(
+                std::slice::from_ref(&root),
+                &[Change {
+                    path: root.stream.clone(),
+                    must_scan: true,
+                }]
+            ),
+            vec![missing.to_str().unwrap().to_owned()],
+            "mandatory rescan events on an ancestor still report a missing watched folder"
+        );
+        let inside = Change {
+            path: format!("{}/agent-inbox/plugin.json", root.real),
+            must_scan: false,
+        };
+        assert_eq!(
+            hits(std::slice::from_ref(&root), &[inside]),
             vec![missing.to_str().unwrap().to_owned()]
+        );
+        std::fs::create_dir_all(&missing).unwrap();
+        assert_eq!(
+            hits(
+                std::slice::from_ref(&root),
+                &[Change {
+                    path: root.stream.clone(),
+                    must_scan: false,
+                }]
+            ),
+            vec![missing.to_str().unwrap().to_owned()],
+            "a coalesced parent-folder event still matches once the folder exists"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

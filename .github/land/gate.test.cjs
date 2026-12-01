@@ -101,6 +101,16 @@ test("a failed or cancelled check fails the gate, a skipped one doesn't", () => 
   assert.equal(evalGate({ contexts: [...green(), run("GPUI", "GPUI crates", { conclusion: "NEUTRAL" })] }).state, "success");
 });
 
+test("a focused GPUI PR can skip the bundle and desktop harness checks", () => {
+  const contexts = [
+    ...green(),
+    run("GPUI", "GPUI crates", { conclusion: "SUCCESS" }),
+    ...["GPUI macOS bundle", "GPUI attached (Linux x64)", "GPUI attached (Windows x64)"]
+      .map((name) => run("GPUI", name, { conclusion: "SKIPPED" })),
+  ];
+  assert.equal(evalGate({ contexts }).state, "success");
+});
+
 test("a running check waits, and a failure outranks it", () => {
   const running = run("Mac", "build", { status: "IN_PROGRESS", conclusion: "" });
   assert.equal(evalGate({ contexts: [...green(), running] }).state, "pending");

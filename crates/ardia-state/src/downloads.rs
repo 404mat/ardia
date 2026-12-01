@@ -215,9 +215,10 @@ pub fn private_session(state: &BrowserState, profile: &ProfileId) -> Option<Stri
 }
 
 pub fn engine_profile_of_folder(profile: &str) -> &str {
-    let Some((_, folder)) = profile.trim_end_matches('/').rsplit_once('/') else {
-        return profile;
-    };
+    let trimmed = profile.trim_end_matches(['/', '\\']);
+    let folder = trimmed
+        .rsplit_once(['/', '\\'])
+        .map_or(trimmed, |(_, folder)| folder);
     match folder {
         "Default" => "",
         _ => folder.strip_prefix("Profile ").unwrap_or(folder),
@@ -259,6 +260,7 @@ pub fn download_visible_in(state: &BrowserState, download: &Download, window: &W
 pub struct DownloadList {
     items: Vec<Download>,
     ended: HashSet<DownloadId>,
+    removed: HashSet<DownloadId>,
 }
 
 impl DownloadList {
@@ -272,7 +274,7 @@ impl DownloadList {
                     return true;
                 };
                 seen.insert((
-                    d.profile.clone().unwrap_or_default(),
+                    download_engine_profile(d).to_owned(),
                     d.url.clone(),
                     d.path.clone(),
                     start.to_bits(),
@@ -291,6 +293,7 @@ impl DownloadList {
         DownloadList {
             items,
             ended: HashSet::new(),
+            removed: HashSet::new(),
         }
     }
 
@@ -320,10 +323,14 @@ impl DownloadList {
     pub fn remove(&mut self, id: &str) -> bool {
         let before = self.items.len();
         let ended = &mut self.ended;
+        let removed = &mut self.removed;
         self.items.retain(|d| {
             let kept = d.id != id;
-            if !kept && d.is_private() {
-                ended.insert(d.id.clone());
+            if !kept {
+                removed.insert(d.id.clone());
+                if d.is_private() {
+                    ended.insert(d.id.clone());
+                }
             }
             kept
         });
@@ -337,10 +344,14 @@ impl DownloadList {
     pub fn clear_inactive_where(&mut self, cleared: impl Fn(&Download) -> bool) -> usize {
         let before = self.items.len();
         let ended = &mut self.ended;
+        let removed = &mut self.removed;
         self.items.retain(|d| {
             let kept = d.is_active() || !cleared(d);
-            if !kept && d.is_private() {
-                ended.insert(d.id.clone());
+            if !kept {
+                removed.insert(d.id.clone());
+                if d.is_private() {
+                    ended.insert(d.id.clone());
+                }
             }
             kept
         });
@@ -349,6 +360,10 @@ impl DownloadList {
 
     pub fn has_ended(&self, id: &str) -> bool {
         self.ended.contains(id)
+    }
+
+    pub fn was_removed(&self, id: &str) -> bool {
+        self.removed.contains(id)
     }
 
     pub fn end(&mut self, id: DownloadId) {

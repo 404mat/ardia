@@ -1948,8 +1948,16 @@ impl BrowserWindowView {
         let Some(current) = current else {
             return;
         };
-        let mut style = input_style(&self.look, FieldSurface::Field, self.look.points(13.));
-        style.text = self.look.p.text;
+        let on_window_surface = matches!(&target, RenameTarget::Tab(tab)
+            if self.state.effective_layout(self.window_id.as_str()) == EffectiveLayout::TopStrip
+                && self.state.active_tab(self.window_id.as_str()).is_some_and(|active| &active.id == tab));
+        let look = if on_window_surface {
+            &self.look
+        } else {
+            self.look.ink()
+        };
+        let mut style = input_style(look, FieldSurface::Field, look.points(13.));
+        style.text = look.p.text;
         self.rename_input.update(cx, |input, cx| {
             input.set_style(style, cx);
             input.set_text(current, true, cx);
@@ -3207,6 +3215,9 @@ impl BrowserWindowView {
             let page = self
                 .natives
                 .attach(&tab.id, false, handle, background, window, cx);
+            if let Some(view) = &page {
+                view.set_scales_by_layer(tab.live.peek);
+            }
             if let (Some(view), Some(handle)) = (&page, handle)
                 && let std::collections::hash_map::Entry::Vacant(slot) =
                     self.focus_watch.entry(handle.as_ptr() as usize)
@@ -3217,6 +3228,15 @@ impl BrowserWindowView {
                     view.pane_focused(focused.clone(), window, cx)
                 }));
             }
+            let hole = if tab.live.peek && !tab.live.fullscreen {
+                self.peek_motion
+                    .frame()
+                    .map_or_else(gpui::Corners::default, |frame| {
+                        crate::content::peek_overlay::peek_native_hole(&frame, layout.frame.inset)
+                    })
+            } else {
+                gpui::Corners::default()
+            };
             let shape = if tab.live.peek && !tab.live.fullscreen {
                 self.peek_motion.frame().map_or_else(
                     || {
@@ -3245,8 +3265,12 @@ impl BrowserWindowView {
             let retiring =
                 self.natives
                     .attach(&retiring_slot, false, retiring, background, window, cx);
+            if let Some(view) = &retiring {
+                view.set_scales_by_layer(tab.live.peek);
+            }
             if retiring.is_some() {
                 self.natives.round(&retiring_slot, false, shape, window, cx);
+                self.natives.hole(&retiring_slot, hole, window, cx);
                 out.insert(retiring_slot, (retiring, None));
             }
             let devtools = self
@@ -3254,6 +3278,7 @@ impl BrowserWindowView {
                 .attach(&tab.id, true, devtools, background, window, cx);
             if page.is_some() {
                 self.natives.round(&tab.id, false, shape, window, cx);
+                self.natives.hole(&tab.id, hole, window, cx);
             }
             if let Some((outgoing, _)) = held.as_ref().filter(|(_, incoming)| *incoming == tab.id)
                 && let Some(view) = self.natives.view_of(outgoing, self.gpui_window, cx)
@@ -3846,6 +3871,8 @@ impl BrowserWindowView {
             || popover.as_ref().is_some_and(|popover| {
                 crate::site::render::closes_on_outside_press(popover, self.site.zoom_bubble)
             });
+        let downloads_press_away =
+            downloads_open && !command_bar_open && !catcher_occludes && !self.confirm_close;
         let catcher_emit = self.emit.clone();
         let catcher_closes_popover = self.ui.menu.is_none()
             && !self.overlays.history_open()
@@ -3982,11 +4009,11 @@ impl BrowserWindowView {
             })
             .children(sidebar_view)
             .when_some(layout.strip, |this, rect| {
-                this.child(tab_strip::tab_strip(&chrome, rect))
+                this.child(tab_strip::tab_strip(&chrome.ink(), rect))
             })
             .when(
                 layout.layout == EffectiveLayout::TopStrip && layout.strip.is_none() && !page_full,
-                |this| this.child(tab_strip::strip_peek(&chrome, layout.width)),
+                |this| this.child(tab_strip::strip_peek(&chrome.ink(), layout.width)),
             )
             .when_some(layout.resize, |this, rect| {
                 this.child(crate::sidebar::resize::resize_handle(
@@ -4117,7 +4144,10 @@ impl BrowserWindowView {
                 ))
             })
             .when(downloads_open || downloads_appear > 0.0, |this| {
-                this.child(deferred(downloads(&chrome, downloads_appear)).with_priority(2))
+                this.child(
+                    deferred(downloads(&chrome, downloads_appear, downloads_press_away))
+                        .with_priority(2),
+                )
             })
             .children(crate::popovers::downloads::flight(
                 &chrome,

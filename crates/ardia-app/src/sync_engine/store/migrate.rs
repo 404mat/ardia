@@ -41,6 +41,7 @@ const MAX_FOLDED: u64 = 1024 * 1024;
 pub const LEGACY_KEYS_HELD: &str = "sync_store_legacy_keys_held";
 pub const LEGACY_PARTS_LEFT: &str = "sync_store_legacy_parts_left";
 pub const LEGACY_DISCARDS: &str = "sync_store_legacy_discards";
+pub const STOPS_UNRECORDED_BESIDE_OLD_FILES: &str = "sync_store_stops_unrecorded_beside_old_files";
 const KEPT_COPY: &str = "sync-legacy-";
 pub const MARKER: &str = "LEGACY";
 
@@ -117,16 +118,80 @@ pub fn legacy_doc(fs: &dyn Durable, data_dir: &Path) -> Option<SyncDoc> {
 }
 
 pub fn deferred(fs: &dyn Durable, data_dir: &Path) -> bool {
-    let Ok(Some(bytes)) = fs.read(&data_dir.join(LEGACY_DOC)) else {
-        return false;
+    still_deferred(fs, data_dir).unwrap_or(false)
+}
+
+pub fn still_deferred(fs: &dyn Durable, data_dir: &Path) -> io::Result<bool> {
+    let Some(bytes) = fs.read(&data_dir.join(LEGACY_DOC))? else {
+        return Ok(false);
     };
     let legacy = parse_legacy_doc(&bytes);
     if !matches!(legacy, LegacyDoc::Doc(_)) {
-        return false;
+        return Ok(false);
     }
-    let head = super::read_head_doc(fs, data_dir).ok().flatten();
+    let head = super::read_head_doc(fs, data_dir)
+        .map_err(|problem| io::Error::other(problem.to_string()))?;
     let marks = marks(fs, data_dir, head.as_ref());
-    !legacy_consumed(fs, data_dir, &legacy, &bytes, &marks).unwrap_or(false)
+    Ok(!legacy_consumed(fs, data_dir, &legacy, &bytes, &marks)?)
+}
+
+fn object_subset(raw: &Value, decoded: &Value) -> bool {
+    match (raw, decoded) {
+        (Value::Object(raw_map), Value::Object(dec_map)) => raw_map
+            .iter()
+            .all(|(k, v)| dec_map.get(k).is_some_and(|dv| object_subset(v, dv))),
+        _ => raw == decoded,
+    }
+}
+
+fn legacy_preserved(raw: &Value, decoded: &Value) -> bool {
+    let (Some(raw_map), Some(dec_map)) = (raw.as_object(), decoded.as_object()) else {
+        return false;
+    };
+    raw_map.iter().all(|(name, raw_val)| match name.as_str() {
+        "v" => true,
+        "lastSyncedAt" | "setupAt" => {
+            if raw_val.is_null() {
+                dec_map.get(name).is_none_or(Value::is_null)
+            } else {
+                ardia_state::json::as_millis(raw_val).is_some()
+                    && ardia_state::json::as_millis(raw_val)
+                        == dec_map.get(name).and_then(Value::as_i64)
+            }
+        }
+        "types" => match (raw_val, dec_map.get(name)) {
+            (Value::Object(rm), Some(Value::Object(dm))) => {
+                rm.iter().all(|(k, v)| dm.get(k) == Some(v))
+            }
+            _ => false,
+        },
+        "profiles" => match (raw_val, dec_map.get(name)) {
+            (Value::Object(rm), Some(Value::Object(dm))) => rm
+                .iter()
+                .all(|(k, rv)| dm.get(k).is_some_and(|dv| object_subset(rv, dv))),
+            _ => false,
+        },
+        _ => dec_map.get(name) == Some(raw_val),
+    })
+}
+
+pub fn editable_legacy_doc(fs: &dyn Durable, data_dir: &Path) -> Result<SyncDoc, String> {
+    let bytes = fs
+        .read(&data_dir.join(LEGACY_DOC))
+        .map_err(|problem| format!("sync.json couldn't be read: {problem}"))?
+        .ok_or_else(|| "sync.json is gone".to_owned())?;
+    let LegacyDoc::Doc(doc) = parse_legacy_doc(&bytes) else {
+        return Err("sync.json isn't waiting to move anymore".into());
+    };
+    let raw: Value = serde_json::from_slice(&bytes)
+        .map_err(|problem| format!("sync.json couldn't be read: {problem}"))?;
+    let decoded = doc.to_value();
+    if !legacy_preserved(&raw, &decoded) {
+        return Err(
+            "sync.json holds an entry this version can't read, so it isn't rewritten".into(),
+        );
+    }
+    Ok(*doc)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1357,15 +1422,27 @@ fn release_or_log(store: &mut SyncStore, fs: &dyn Durable, data_dir: &Path) {
     }
 }
 
-fn commit_migration(store: &mut SyncStore, mut next: Generation) -> Result<HeadId, OpenError> {
-    let written = if store.initialized() {
+fn commit_generation(store: &mut SyncStore, mut next: Generation) -> Result<HeadId, CommitError> {
+    if store.initialized() {
         next.effects.extend(superseded_key(store, &next));
         let base = store.head().id;
         store.regenerate(base, next)
     } else {
         store.install(next)
-    };
-    written.map_err(|problem| OpenError::Io(problem.to_string()))
+    }
+}
+
+fn commit_migration(store: &mut SyncStore, next: Generation) -> Result<(HeadId, bool), OpenError> {
+    match commit_generation(store, next) {
+        Ok(head) => Ok((head, true)),
+        Err(CommitError::Unsynced(problem)) => {
+            log::warn!(
+                "[sync] the moved sync state is in place, but the disk hasn't confirmed it yet, so the old files stay until it does: {problem}"
+            );
+            Ok((store.head().id, false))
+        }
+        Err(problem) => Err(OpenError::Io(problem.to_string())),
+    }
 }
 
 pub fn settle(
@@ -1387,6 +1464,7 @@ pub fn settle(
         failed(consent, OpenError::Damaged(problem))
     })?;
     let mut folded = HashSet::new();
+    let mut confirmed = true;
     let outcome = match planned {
         Plan::Locked => return Ok(Outcome::Deferred),
         Plan::Current => Outcome::Current,
@@ -1398,8 +1476,9 @@ pub fn settle(
             } = *migration;
             folded = fold_ran;
             let input = input_of(generation.doc.extra.get(LEGACY_INPUT));
-            let head =
+            let (head, landed) =
                 commit_migration(store, generation).map_err(|problem| failed(consent, problem))?;
+            confirmed = landed;
             counts::add_for(consent, MIGRATIONS, 1);
             let left = unread_parts(fs, data_dir).unwrap_or_default();
             if !left.is_empty() {
@@ -1416,6 +1495,9 @@ pub fn settle(
             Outcome::Migrated(checkpoint)
         }
     };
+    if !confirmed || !store.durable() {
+        return Ok(outcome);
+    }
     let retired = retire_legacy(fs, data_dir, store.head().id.generation, &folded)
         .map_err(|problem| failed(consent, OpenError::Io(problem.to_string())))?;
     match retired {
@@ -1452,26 +1534,29 @@ pub fn stop_unmigrated(
     fs: &dyn Durable,
     doc: SyncDoc,
     delete_chain: Option<String>,
-) -> Result<HeadId, OpenError> {
+) -> Result<HeadId, CommitError> {
     let consent = counts::consent_in_scope();
     let consent = consent.as_ref();
+    let io_failed = |problem: String| {
+        counts::add_for(consent, MIGRATION_FAILURES, 1);
+        CommitError::Io(problem)
+    };
     let mut store = handle.lock();
     let bytes = fs
         .read(&data_dir.join(LEGACY_DOC))
-        .map_err(|problem| failed(consent, OpenError::Io(problem.to_string())))?;
+        .map_err(|problem| io_failed(problem.to_string()))?;
     let legacy = bytes
         .as_deref()
         .map_or(LegacyDoc::Missing, parse_legacy_doc);
     let LegacyDoc::Doc(legacy) = legacy else {
-        return Err(OpenError::Damaged(
+        return Err(CommitError::Invalid(
             "sync.json isn't waiting to move, so there's nothing to stop here".into(),
         ));
     };
     let mut effects = Vec::new();
     let stopped = legacy.device_id.clone();
     if let Some(device) = &stopped {
-        hold_key(fs, data_dir, device)
-            .map_err(|problem| failed(consent, OpenError::Io(problem.to_string())))?;
+        hold_key(fs, data_dir, device).map_err(|problem| io_failed(problem.to_string()))?;
         if let Some(folder) = delete_chain {
             effects.push(Effect::DeleteChain {
                 folder,
@@ -1481,8 +1566,7 @@ pub fn stop_unmigrated(
     }
     let input = match bytes.as_deref() {
         Some(doc) => Some(
-            legacy_input(fs, data_dir, doc)
-                .map_err(|problem| failed(consent, OpenError::Io(problem.to_string())))?,
+            legacy_input(fs, data_dir, doc).map_err(|problem| io_failed(problem.to_string()))?,
         ),
         None => None,
     };
@@ -1492,7 +1576,28 @@ pub fn stop_unmigrated(
             .extra
             .insert(LEGACY_STOPPED.to_owned(), Value::String(device.clone()));
     }
-    let head = commit_migration(&mut store, off).map_err(|problem| failed(consent, problem))?;
+    let unconfirmed = match commit_generation(&mut store, off) {
+        Ok(_) => None,
+        Err(CommitError::Unsynced(problem)) => Some(problem),
+        Err(problem) => {
+            counts::add_for(consent, MIGRATION_FAILURES, 1);
+            return Err(problem);
+        }
+    };
+    let head = store.head().id;
+    if let Some(problem) = unconfirmed {
+        let _ = write_marker(
+            fs,
+            data_dir,
+            head.generation,
+            input.as_ref(),
+            stopped.as_deref(),
+        );
+        log::warn!(
+            "[sync] sync is off, but the disk hasn't confirmed it yet, so its old files stay as they are: {problem}"
+        );
+        return Err(CommitError::Unsynced(problem));
+    }
     let marked = write_marker(
         fs,
         data_dir,
@@ -1520,9 +1625,10 @@ pub fn stop_unmigrated(
             .as_deref()
             .is_some_and(|doc| stub_in_place(fs, data_dir, doc).is_ok());
         if !marked && !stubbed {
-            return Err(OpenError::Io(format!(
-                "sync was turned off, but that couldn't be recorded beside its old files: {problem}"
-            )));
+            counts::add_for(consent, STOPS_UNRECORDED_BESIDE_OLD_FILES, 1);
+            log::warn!(
+                "[sync] sync is off, but that couldn't be recorded beside its old files, so an older Ardia may read them again: {problem}"
+            );
         }
     }
     release_or_log(&mut store, fs, data_dir);
@@ -1564,8 +1670,16 @@ pub fn discard_held_legacy(
     }
     fs.fsync_dir(data_dir).map_err(io_error)?;
     discard_unread_kept(fs, data_dir).map_err(io_error)?;
-    let released = release_held_keys(&mut store, fs, data_dir)
-        .map_err(|problem| failed(consent, OpenError::Io(problem.to_string())))?;
+    let released = match release_held_keys(&mut store, fs, data_dir) {
+        Ok(released) => released,
+        Err(CommitError::Unsynced(problem)) => {
+            log::warn!(
+                "[sync] the old sync files are gone; letting go of their key isn't confirmed on disk yet: {problem}"
+            );
+            Some(store.head().id)
+        }
+        Err(problem) => return Err(failed(consent, OpenError::Io(problem.to_string()))),
+    };
     counts::add_for(consent, LEGACY_DISCARDS, 1);
     Ok(released)
 }
@@ -2134,7 +2248,10 @@ mod tests {
         migrate(dir.path());
         let handle = Arc::new(parking_lot::Mutex::new(reopen(dir.path())));
         let refused = stop_unmigrated(&handle, dir.path(), &RealFs, SyncDoc::default(), None);
-        assert!(matches!(refused, Err(OpenError::Damaged(_))), "{refused:?}");
+        assert!(
+            matches!(refused, Err(CommitError::Invalid(_))),
+            "{refused:?}"
+        );
         assert!(handle.lock().head().enabled());
     }
 
@@ -2206,9 +2323,14 @@ mod tests {
         let base = image_of(|dir| fixture("with-device", dir));
         let stop = |fs: &Arc<RecordingFs>| {
             let durable: Arc<dyn Durable> = fs.clone();
-            let handle = Arc::new(parking_lot::Mutex::new(SyncStore::open(root, durable)?));
+            let handle = Arc::new(parking_lot::Mutex::new(
+                SyncStore::open(root, durable)
+                    .map_err(|problem| CommitError::Io(problem.to_string()))?,
+            ));
             let Some(mut off) = legacy_doc(fs.as_ref(), root) else {
-                return Err(OpenError::Io("the process crashed before the stop".into()));
+                return Err(CommitError::Io(
+                    "the process crashed before the stop".into(),
+                ));
             };
             off.enabled = false;
             stop_unmigrated(&handle, root, fs.as_ref(), off, None)
@@ -2499,7 +2621,7 @@ mod tests {
         }
     }
 
-    fn stop_through(fs: &Failing, dir: &Path) -> (StoreHandle, Result<HeadId, OpenError>) {
+    fn stop_through(fs: &Failing, dir: &Path) -> (StoreHandle, Result<HeadId, CommitError>) {
         let handle = Arc::new(parking_lot::Mutex::new(
             SyncStore::open(dir, Arc::new(RealFs)).unwrap(),
         ));
@@ -2550,17 +2672,145 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_that_can_record_itself_nowhere_reports_the_failure() {
-        let _quiet = quiet();
+    fn a_committed_stop_that_can_record_itself_nowhere_beside_the_old_files_still_reports_the_stop()
+    {
+        let started = crate::telemetry::test_client::start(true);
+        taken();
         let dir = tempfile::tempdir().unwrap();
         fixture("with-device", dir.path());
         let (handle, stopped) = stop_through(&cleanup_fails(dir.path(), true), dir.path());
-        assert!(matches!(stopped, Err(OpenError::Io(_))), "{stopped:?}");
+        assert_eq!(stopped.ok(), Some(handle.lock().head().id));
+        assert!(!handle.lock().head().enabled());
         assert!(handle.lock().head().doc.extra.contains_key(LEGACY_STOPPED));
         drop(handle);
         assert!(
             !deferred(&RealFs, dir.path()),
             "the committed head still names the stop"
+        );
+        assert_eq!(
+            taken()
+                .get(STOPS_UNRECORDED_BESIDE_OLD_FILES)
+                .and_then(Value::as_u64),
+            Some(1)
+        );
+        drop(started);
+    }
+
+    struct WeakOnceCurrentMoves {
+        root: PathBuf,
+        moved: std::sync::atomic::AtomicBool,
+    }
+
+    impl Durable for WeakOnceCurrentMoves {
+        fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+            RealFs.read(path)
+        }
+        fn list(&self, dir: &Path) -> io::Result<Vec<String>> {
+            RealFs.list(dir)
+        }
+        fn exists(&self, path: &Path) -> bool {
+            RealFs.exists(path)
+        }
+        fn create_dir(&self, path: &Path) -> io::Result<()> {
+            RealFs.create_dir(path)
+        }
+        fn write_tmp(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+            RealFs.write_tmp(path, bytes)
+        }
+        fn fsync(&self, path: &Path) -> io::Result<()> {
+            RealFs.fsync(path)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            RealFs.rename(from, to)?;
+            if to == self.root.join(super::super::codec::CURRENT) {
+                self.moved.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(())
+        }
+        fn fsync_dir(&self, dir: &Path) -> io::Result<()> {
+            if dir == self.root && self.moved.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(io::Error::from(io::ErrorKind::Unsupported));
+            }
+            RealFs.fsync_dir(dir)
+        }
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            RealFs.remove(path)
+        }
+        fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+            RealFs.remove_dir_all(path)
+        }
+        fn lock(&self, path: &Path) -> io::Result<Box<dyn Send + Sync>> {
+            RealFs.lock(path)
+        }
+        fn ubiquitous(&self, _dir: &Path) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_stop_the_disk_hasnt_confirmed_yet_reports_it_landed_unconfirmed() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        let weak: Arc<dyn Durable> = Arc::new(WeakOnceCurrentMoves {
+            root: store_root(dir.path()),
+            moved: std::sync::atomic::AtomicBool::new(false),
+        });
+        let handle = Arc::new(parking_lot::Mutex::new(
+            SyncStore::open(dir.path(), weak.clone()).unwrap(),
+        ));
+        let mut off = legacy_doc(&RealFs, dir.path()).unwrap();
+        off.enabled = false;
+        let stopped = stop_unmigrated(&handle, dir.path(), weak.as_ref(), off, None);
+        assert!(
+            matches!(stopped, Err(CommitError::Unsynced(_))),
+            "{stopped:?}"
+        );
+        assert!(!handle.lock().head().enabled());
+        drop(handle);
+        assert!(!current_doc(&RealFs, dir.path()).unwrap().unwrap().enabled);
+        assert!(
+            !is_stub(&std::fs::read(dir.path().join(LEGACY_DOC)).unwrap()),
+            "nothing replaces sync.json until the stop is confirmed"
+        );
+        assert!(dir.path().join(LEGACY_STATE).exists());
+    }
+
+    #[test]
+    fn a_migration_the_disk_hasnt_confirmed_leaves_the_old_files_until_it_has() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        let before = legacy_names(dir.path());
+        let weak: Arc<dyn Durable> = Arc::new(WeakOnceCurrentMoves {
+            root: store_root(dir.path()),
+            moved: std::sync::atomic::AtomicBool::new(false),
+        });
+        let mut store = SyncStore::open(dir.path(), weak.clone()).unwrap();
+        let outcome = settle(&mut store, dir.path(), weak.as_ref(), &key_for_dev).unwrap();
+        assert!(matches!(outcome, Outcome::Migrated(_)), "{outcome:?}");
+        assert!(store.head().enabled());
+        drop(store);
+        assert!(
+            !is_stub(&std::fs::read(dir.path().join(LEGACY_DOC)).unwrap()),
+            "sync.json stays until CURRENT is confirmed"
+        );
+        assert_eq!(legacy_names(dir.path()), before);
+        let mut again = SyncStore::open(dir.path(), weak.clone()).unwrap();
+        assert_eq!(
+            settle(&mut again, dir.path(), weak.as_ref(), &key_for_dev).unwrap(),
+            Outcome::Current
+        );
+        drop(again);
+        assert_eq!(
+            legacy_names(dir.path()),
+            before,
+            "a launch whose disk still can't confirm the head retires nothing either"
+        );
+        assert_eq!(migrate(dir.path()), Outcome::Current);
+        assert!(
+            legacy_names(dir.path()).is_empty(),
+            "a confirmed launch retires them"
         );
     }
 
@@ -2988,12 +3238,11 @@ mod tests {
             let recorder = Recorder::default();
             recorder.fail_at(k);
             let failing = Arc::new(RecordingFs::from_image(root, &base, recorder));
-            if settle_on(&failing).is_err() {
-                assert!(matches!(
-                    settle_on(&failing),
-                    Ok(Outcome::Migrated(_) | Outcome::Current)
-                ));
-            }
+            let _ = settle_on(&failing);
+            assert!(matches!(
+                settle_on(&failing),
+                Ok(Outcome::Migrated(_) | Outcome::Current)
+            ));
             converged(
                 &failing,
                 &reference,
@@ -3453,6 +3702,50 @@ mod tests {
             id,
             "another launch changes nothing"
         );
+    }
+
+    #[test]
+    fn a_sync_json_with_an_entry_this_version_cant_read_is_never_rewritten() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        let path = dir.path().join(LEGACY_DOC);
+        let mut doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(editable_legacy_doc(&RealFs, dir.path()).is_ok());
+        doc["profiles"]["broken"] = json!(5);
+        std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert!(
+            editable_legacy_doc(&RealFs, dir.path()).is_err(),
+            "decoding would drop the profile links, so the file isn't edited"
+        );
+        let mut with_bad_type: Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        with_bad_type["profiles"] = json!({});
+        with_bad_type["types"] = json!({ "legacyChoice": "ask" });
+        std::fs::write(&path, serde_json::to_vec(&with_bad_type).unwrap()).unwrap();
+        assert!(
+            editable_legacy_doc(&RealFs, dir.path()).is_err(),
+            "a non-bool type entry replaced by defaults isn't silently erased"
+        );
+        with_bad_type["types"] = json!({ "tabs": false, "bad": "x" });
+        std::fs::write(&path, serde_json::to_vec(&with_bad_type).unwrap()).unwrap();
+        assert!(
+            editable_legacy_doc(&RealFs, dir.path()).is_err(),
+            "a bad type entry alongside valid ones isn't silently reset to defaults"
+        );
+    }
+
+    #[test]
+    fn a_sync_json_that_cant_be_read_is_an_error_not_a_finished_migration() {
+        let _quiet = quiet();
+        let dir = tempfile::tempdir().unwrap();
+        fixture("with-device", dir.path());
+        assert_eq!(still_deferred(&RealFs, dir.path()).ok(), Some(true));
+        let path = dir.path().join(LEGACY_DOC);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(still_deferred(&RealFs, dir.path()).is_err());
+        assert!(!deferred(&RealFs, dir.path()));
     }
 
     #[test]

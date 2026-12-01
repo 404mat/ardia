@@ -1,4 +1,4 @@
-import POSTERS from "../../../../../../packages/shaders/ios/Meadow/posters.json" with { type: "json" };
+import POSTERS from "../../../../../../packages/shaders/assets/meadow/posters.json" with { type: "json" };
 
 export type MeadowTone = { tone: "light" | "dark"; halo: number };
 export type MeadowPoster = { state: string; file: string; aspect: number; horizon: number };
@@ -11,14 +11,14 @@ const HANDOFF_MS = 400;
 const HANDOFF_EASE = "cubic-bezier(0.37, 0, 0.63, 1)";
 
 export const MEADOW_POSTER_URLS: Record<string, string> = {
-  "dawn-wider-2400.webp": new URL("../../../../../../packages/shaders/ios/Meadow/dawn-wider-2400.webp", import.meta.url).href,
-  "dawn-wide-1920.webp": new URL("../../../../../../packages/shaders/ios/Meadow/dawn-wide-1920.webp", import.meta.url).href,
-  "dawn-laptop-1920.webp": new URL("../../../../../../packages/shaders/ios/Meadow/dawn-laptop-1920.webp", import.meta.url).href,
-  "dawn-mid-1600.webp": new URL("../../../../../../packages/shaders/ios/Meadow/dawn-mid-1600.webp", import.meta.url).href,
-  "morning-wider-2208.webp": new URL("../../../../../../packages/shaders/ios/Meadow/morning-wider-2208.webp", import.meta.url).href,
-  "morning-wide-1766.webp": new URL("../../../../../../packages/shaders/ios/Meadow/morning-wide-1766.webp", import.meta.url).href,
-  "morning-laptop-1625.webp": new URL("../../../../../../packages/shaders/ios/Meadow/morning-laptop-1625.webp", import.meta.url).href,
-  "morning-mid-1354.webp": new URL("../../../../../../packages/shaders/ios/Meadow/morning-mid-1354.webp", import.meta.url).href,
+  "dawn-wider-2400.webp": new URL("../../../../../../packages/shaders/assets/meadow/dawn-wider-2400.webp", import.meta.url).href,
+  "dawn-wide-1920.webp": new URL("../../../../../../packages/shaders/assets/meadow/dawn-wide-1920.webp", import.meta.url).href,
+  "dawn-laptop-1920.webp": new URL("../../../../../../packages/shaders/assets/meadow/dawn-laptop-1920.webp", import.meta.url).href,
+  "dawn-mid-1600.webp": new URL("../../../../../../packages/shaders/assets/meadow/dawn-mid-1600.webp", import.meta.url).href,
+  "morning-wider-2208.webp": new URL("../../../../../../packages/shaders/assets/meadow/morning-wider-2208.webp", import.meta.url).href,
+  "morning-wide-1766.webp": new URL("../../../../../../packages/shaders/assets/meadow/morning-wide-1766.webp", import.meta.url).href,
+  "morning-laptop-1625.webp": new URL("../../../../../../packages/shaders/assets/meadow/morning-laptop-1625.webp", import.meta.url).href,
+  "morning-mid-1354.webp": new URL("../../../../../../packages/shaders/assets/meadow/morning-mid-1354.webp", import.meta.url).href,
 };
 
 export const MEADOW_POSTERS: MeadowPoster[] = POSTERS;

@@ -720,23 +720,8 @@ impl AppCoordinator {
         self.update_battery_saver(false, true);
         self.load_profiles_eagerly();
         delay_then(self.weak(), RECENT_TABS_AFTER, Self::reload_recent_tabs);
-        let me = self.weak();
-        let spawned = std::thread::Builder::new()
-            .name("ardia-tab-lifecycle-tick".into())
-            .spawn(move || {
-                loop {
-                    std::thread::sleep(LIFECYCLE_TICK);
-                    let Some(coordinator) = me.upgrade() else {
-                        return;
-                    };
-                    if coordinator.is_shutting_down() {
-                        continue;
-                    }
-                    coordinator.post(Self::lifecycle_tick);
-                }
-            });
-        if let Err(problem) = spawned {
-            log::warn!("tabs won't sleep on their own: {problem}");
+        if !self.repeat_while_alive(LIFECYCLE_TICK, Self::lifecycle_tick) {
+            log::warn!("tabs won't sleep on their own");
         }
     }
 

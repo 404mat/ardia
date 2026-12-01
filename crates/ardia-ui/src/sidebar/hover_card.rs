@@ -543,6 +543,8 @@ pub fn attach(
 }
 
 fn card_for(c: &Chrome, tab: &Arc<Tab>) -> Option<AnyElement> {
+    let surface = c.surface();
+    let c = &surface;
     let key = c.window.id.as_str();
     let (shown, leaving) = with_state(key, |s| {
         (
@@ -996,7 +998,7 @@ pub fn tab_card(c: &Chrome, tab: &Tab) -> AnyElement {
                             size: 13.,
                             weight: FontWeight::MEDIUM,
                             height: 18.,
-                            struck: false,
+                            dim_title: false,
                             max_width: WIDTH - 2.0 * PAD - 16.0,
                         },
                     ),

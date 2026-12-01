@@ -396,6 +396,17 @@ pub fn note_connections(c: &AppCoordinator, payload: &Value) {
     });
 }
 
+pub fn holds_windows(c: &AppCoordinator) -> bool {
+    with_book(c, |book| !book.windows.is_empty())
+}
+
+pub fn connections_reconciled(c: &AppCoordinator, status: &Value) {
+    if connections_in(status) == 0 {
+        with_book(c, |book| book.served |= !book.windows.is_empty());
+    }
+    note_connections(c, status);
+}
+
 pub fn close_offscreen_tabs(c: &AppCoordinator) {
     let Some(engine) = c.engine() else {
         return;
