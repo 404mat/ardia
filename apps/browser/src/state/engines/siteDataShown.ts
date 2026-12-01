@@ -2,11 +2,11 @@ import { useBrowser, type BrowserState } from "../browser/store";
 import { engineProfile, isIncognitoProfile } from "../browser/model";
 import { hasPage } from "../tabs/pageSession";
 import { tabEngine } from "./engines";
-import { coveredBy, domainOfKey, knowsRegistrableDomain, registrableDomain, siteOfOrigin, webOrigin } from "./siteDataMerge";
+import { coveredBy, domainOfKey, knowsRegistrableDomain, registrableDomain, webOrigin } from "./siteDataMerge";
 
 const LEFT_WEBKIT_GRACE_MS = 5_000;
 
-type Shown = { profile: string; site: string };
+type Shown = { profile: string; host: string };
 
 const shownInWebKit = new Map<string, Shown>();
 const leftWebKit = new Map<string, number>();
@@ -15,19 +15,19 @@ const loadingIntoWebKit = new Map<string, number>();
 function leave(shown: Shown) {
   const now = Date.now();
   for (const [key, at] of leftWebKit) if (now - at >= LEFT_WEBKIT_GRACE_MS) leftWebKit.delete(key);
-  leftWebKit.set(`${shown.profile}|${shown.site}`, now);
+  leftWebKit.set(`${shown.profile}|${shown.host}`, now);
 }
 
 export function noteWebKitShown(tabId: string, url: string) {
   const s = useBrowser.getState();
   const t = s.tabs[tabId];
   const origin = t && !isIncognitoProfile(t.profileId) ? webOrigin(url) : null;
-  const site = origin ? siteOfOrigin(origin) : null;
+  const host = origin ? new URL(origin).hostname : null;
   const profile = t ? engineProfile(s, t.profileId) : "";
   const was = shownInWebKit.get(tabId);
-  if (was && was.site === site && was.profile === profile) return;
+  if (was && was.host === host && was.profile === profile) return;
   if (was) leave(was);
-  if (site) shownInWebKit.set(tabId, { profile, site });
+  if (host) shownInWebKit.set(tabId, { profile, host });
   else shownInWebKit.delete(tabId);
 }
 
@@ -46,7 +46,7 @@ export function forgetHiddenWebKitTabs(s: BrowserState) {
 
 export function shownNow(profile: string, site: string): boolean {
   const s = useBrowser.getState();
-  for (const [tabId, shown] of shownInWebKit) if (shown.profile === profile && shown.site === site && stillShown(s, tabId, profile)) return true;
+  for (const [tabId, shown] of shownInWebKit) if (shown.profile === profile && registrableDomain(shown.host) === site && stillShown(s, tabId, profile)) return true;
   return false;
 }
 
@@ -64,8 +64,8 @@ function sitesInWebKit(profile: string): string[] {
   const s = useBrowser.getState();
   const now = Date.now();
   const sites = new Set<string>();
-  for (const [tabId, shown] of shownInWebKit) if (shown.profile === profile && stillShown(s, tabId, profile)) sites.add(shown.site);
-  for (const [key, at] of leftWebKit) if (now - at < LEFT_WEBKIT_GRACE_MS && key.startsWith(`${profile}|`)) sites.add(key.slice(profile.length + 1));
+  for (const [tabId, shown] of shownInWebKit) if (shown.profile === profile && stillShown(s, tabId, profile)) sites.add(registrableDomain(shown.host));
+  for (const [key, at] of leftWebKit) if (now - at < LEFT_WEBKIT_GRACE_MS && key.startsWith(`${profile}|`)) sites.add(registrableDomain(key.slice(profile.length + 1)));
   return [...sites].filter((site) => !loadingIntoWebKit.has(`${profile}|${site}`));
 }
 
@@ -73,7 +73,7 @@ export const webKitShows = (profile: string, site: string) => sitesInWebKit(prof
 
 const cookieReaches = (cookieDomain: string, site: string) => coveredBy(cookieDomain, [site]) || (cookieDomain.startsWith(".") && coveredBy(site, [cookieDomain.replace(/^\.+/, "").toLowerCase()]));
 
-export function webKitDropsCount(profile: string): (key: string) => boolean {
+export function webKitSideCounts(profile: string): (key: string) => boolean {
   const sites = sitesInWebKit(profile);
   return (key) => {
     const domain = domainOfKey(key);

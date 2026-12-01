@@ -1,4 +1,4 @@
-import type { ChromiumCookieWrite, CookieRemoval, PageCookie, StorageItems } from "../../platform/webkit";
+import type { ChromiumCookieWrite, CookieRemoval, PageCookie, SiteStorage, StorageChange, StorageItems } from "../../platform/webkit";
 
 const knownDomains = new Map<string, string>();
 const MAX_KNOWN_DOMAINS = 4000;
@@ -62,9 +62,9 @@ const usableCookie = (c: PageCookie, nowSeconds: number) =>
   !!c.name && !!c.domain && c.partitionKey == null && c.partitionKeyOpaque !== true && (c.session || !(c.expires > 0) || c.expires > nowSeconds);
 
 export type Base = Record<string, string>;
-type Merged<T> = { put: [string, T][]; drop: [string, T][]; base: Base; conflicts: number; held: number };
-export type DropsCount = boolean | ((key: string) => boolean);
-const dropCounts = (rule: DropsCount, key: string) => (typeof rule === "boolean" ? rule : rule(key));
+type Merged<T> = { put: [string, T][]; drop: [string, T][]; base: Base; conflicts: number; held: number; ignored: number };
+export type SideCounts = boolean | ((key: string) => boolean);
+const sideCounts = (rule: SideCounts, key: string) => (typeof rule === "boolean" ? rule : rule(key));
 
 export function mergeInto<T>(
   source: ReadonlyMap<string, T>,
@@ -72,14 +72,15 @@ export function mergeInto<T>(
   base: Base,
   fingerprint: (item: T) => string,
   sourceWins: boolean,
-  sourceDropsCount: DropsCount = true,
-  destDropsCount: DropsCount = true,
+  sourceChangesCount: SideCounts = true,
+  destDropsCount: SideCounts = true,
 ): Merged<T> {
   const next: Base = { ...base };
   const put: [string, T][] = [];
   const drop: [string, T][] = [];
   let conflicts = 0;
   let held = 0;
+  let ignored = 0;
   const keys = new Set([...source.keys(), ...dest.keys(), ...Object.keys(base)]);
   for (const key of keys) {
     const s = source.get(key);
@@ -92,15 +93,16 @@ export function mergeInto<T>(
       else next[key] = sf;
       continue;
     }
-    if (s !== undefined && d === undefined && !dropCounts(destDropsCount, key)) {
+    if (s !== undefined && d === undefined && !sideCounts(destDropsCount, key)) {
       held++;
       put.push([key, s]);
       next[key] = sf!;
       continue;
     }
     if (sf === bf) continue;
-    if (s === undefined && !dropCounts(sourceDropsCount, key)) {
-      held++;
+    if (!sideCounts(sourceChangesCount, key)) {
+      if (s === undefined) held++;
+      else ignored++;
       continue;
     }
     if (df !== bf) {
@@ -112,7 +114,28 @@ export function mergeInto<T>(
     if (sf === null) delete next[key];
     else next[key] = sf;
   }
-  return { put, drop, base: next, conflicts, held };
+  return { put, drop, base: next, conflicts, held, ignored };
+}
+
+export type StorageMerge = { origin: string; before: Base; merged: Merged<string> };
+
+export function mergeStorage(origins: readonly string[], source: SiteStorage, dest: SiteStorage, bases: Record<string, Base>, sourceWins: boolean, sourceChangesCount: SideCounts, destDropsCount: SideCounts = true) {
+  const storage: Record<string, StorageChange> = {};
+  const merges: StorageMerge[] = [];
+  const tally = { conflicts: 0, held: 0, ignored: 0 };
+  for (const origin of origins) {
+    const s = source[origin];
+    const d = dest[origin];
+    if (!s || !d) continue;
+    const before = bases[origin] ?? {};
+    const merged = mergeInto(storageMap(s), storageMap(d), before, storageFingerprint, sourceWins, sourceChangesCount, destDropsCount);
+    tally.conflicts += merged.conflicts;
+    tally.held += merged.held;
+    tally.ignored += merged.ignored;
+    merges.push({ origin, before, merged });
+    if (merged.put.length || merged.drop.length) storage[origin] = { set: merged.put, remove: merged.drop.map(([k]) => k) };
+  }
+  return { storage, merges, ...tally };
 }
 
 export function settledBase(before: Base, merged: Base, moved: readonly [string, unknown][], landed: boolean): Base {

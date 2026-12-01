@@ -97,6 +97,14 @@ function setup({ kind, settings } = {}) {
   return { w, tabId };
 }
 
+function showInWebKit(url = `${ORIGIN}/home`) {
+  const w = S().createWindow({ url });
+  const id = model.activeTabId(S(), w);
+  S().updateTab(id, { url, engine: "webkit" });
+  noteWebKitShown(id, url);
+  return id;
+}
+
 test("a site signed in on Chromium arrives in WebKit with its subdomain cookies and its saved data, and nothing from sites it never used", async () => {
   const { tabId } = setup();
   const page = chromiumPage({ cookies: [signedIn, { ...signedIn, name: "api", domain: "api.app.test" }, sso, { ...signedIn, domain: ".bank.test" }], storage: { [ORIGIN]: [["token", "t1"]] } });
@@ -111,6 +119,7 @@ test("WebKit's newer value goes back to Chromium, and an unchanged carry writes 
   const page = chromiumPage({ cookies: [signedIn], storage: { [ORIGIN]: [["token", "t1"]] } });
   webviews.set(tabId, page);
   await carrySignIn(tabId, `${ORIGIN}/home`, "webkit", null);
+  showInWebKit();
   webKit.cookies = webKit.cookies.map((c) => ({ ...c, value: "webkit" }));
   webKit.storage[ORIGIN] = [["token", "t2"]];
   await carrySignIn(tabId, `${ORIGIN}/home`, "chromium", null);
@@ -140,6 +149,7 @@ test("a value WebKit changed goes back to Chromium with the SameSite WebKit can'
   try {
     await carrySignIn(tabId, `${ORIGIN}/home`, "webkit", null);
     assert.equal(webKit.cookies.length, 6);
+    showInWebKit();
     const setInWebKit = { now_strict: "Strict", now_lax: "Lax" };
     webKit.cookies = webKit.cookies.map((c) => ({ ...asWebKitHolds(c, setInWebKit[c.name]), value: "w2", ...(c.name === "now_insecure" ? { secure: false } : {}) }));
     takeSiteDataCounts();
@@ -170,6 +180,7 @@ test("the hourly counts take a carry's same-site and replaced cookies only when 
   await setSharing(true, "settings");
   try {
     await carrySignIn(tabId, `${ORIGIN}/home`, "webkit", null);
+    showInWebKit();
     webKit.cookies = webKit.cookies.map((c) => ({ ...asWebKitHolds(c), value: "w2" }));
     webKit.cookies.push({ ...signedIn, name: "fresh", value: "new", session: true });
     const write = page.siteData;
@@ -348,6 +359,7 @@ test("a switch carry leaves a blocked sibling's cookies behind in both direction
         S().updateTab(tabId, { url: `${OK}/home` });
         const page = chromiumPage({ cookies: [], storage: {} });
         webviews.set(tabId, page);
+        showInWebKit(`${OK}/home`);
         webKit.cookies = siblingJar();
         await carrySignIn(tabId, `${OK}/home`, "chromium", null);
         assert.deepEqual(names(page.jar.cookies), ["okc"], "WebKit to Chromium carries only the allowed host's cookie");
@@ -432,6 +444,7 @@ test("after Clear Browsing Data, signing in again on one engine reaches the othe
     webKit.cookies = [];
     page.jar.cookies = [];
   }, () => clearBrowsingData("", ["siteData", "cache"]));
+  showInWebKit();
   webKit.cookies = [{ ...signedIn }];
   await carrySignIn(tabId, `${ORIGIN}/home`, "chromium", null);
   await carrySignIn(tabId, `${ORIGIN}/home`, "webkit", null);
@@ -453,6 +466,7 @@ async function withSites(handlers, body) {
 test("with no Chromium page open, WebKit's saved data reaches Chromium through the engine's storage calls, and an engine without them moves cookies only", async () => {
   const { tabId } = setup();
   S().updateTab(tabId, { engine: "webkit" });
+  noteWebKitShown(tabId, `${ORIGIN}/home`);
   webKit.cookies = [{ ...signedIn, value: "webkit" }];
   webKit.storage[ORIGIN] = [["token", "fromWebKit"]];
   const chromiumStore = { [ORIGIN]: [["kept", "1"]] };
@@ -495,6 +509,7 @@ test("with no Chromium page open, WebKit's saved data reaches Chromium through t
 test("a carry never sends Chromium a write past the origin's storage quota, so the value already there stays", async () => {
   const { tabId } = setup();
   S().updateTab(tabId, { engine: "webkit" });
+  noteWebKitShown(tabId, `${ORIGIN}/home`);
   const kept = "k".repeat(1_900_000);
   webKit.storage[ORIGIN] = [["kept", kept], ["huge", "h".repeat(6_900_000)], ["small", "s"]];
   const chromiumStore = { [ORIGIN]: [["kept", kept]] };
@@ -551,6 +566,7 @@ test("the quota check counts what Chromium holds at its largest, skips an empty 
 test("an entry too big for one engine call stays pending while the rest goes through", async () => {
   const { tabId } = setup();
   S().updateTab(tabId, { engine: "webkit" });
+  noteWebKitShown(tabId, `${ORIGIN}/home`);
   webKit.storage[ORIGIN] = [["nuls", "\u0000".repeat(1_300_000)], ["small", "s"]];
   const sent = [];
   await withSites(
@@ -570,6 +586,7 @@ test("an entry too big for one engine call stays pending while the rest goes thr
 test("a page-free storage carry larger than one engine write goes in batches the engine takes", async () => {
   const { tabId } = setup();
   S().updateTab(tabId, { engine: "webkit" });
+  noteWebKitShown(tabId, `${ORIGIN}/home`);
   webKit.storage[ORIGIN] = Array.from({ length: 4500 }, (_, i) => [`k${i}`, `v${i}`]);
   const batches = [];
   await withSites(
@@ -657,6 +674,84 @@ test("data WebKit purged while its site isn't shown in WebKit stays in Chromium 
   assert.deepEqual(inChromium(), []);
 });
 
+test("WebKit's copy of a site no WebKit page shows never reaches Chromium, through a hop, a sleeping WebKit tab or with no Chromium page, and a sign-in a WebKit page shows still does", async () => {
+  const { takeSiteDataCounts } = await import("../telemetry/siteDataCounts.ts");
+  const { setSharing, consentToken } = await import("../telemetry/client.ts");
+  const { tabId } = setup();
+  const later = Date.now() / 1000 + 28 * 86400;
+  const session = { ...signedIn, name: "sessionKey", value: "s1", session: false, expires: later };
+  const page = chromiumPage({ cookies: [session], storage: { [ORIGIN]: [["token", "t1"]] } });
+  webviews.set(tabId, page);
+  const exported = [];
+  const storageWrites = [];
+  const realExport = webKitCalls.exportCookies;
+  webKitCalls.exportCookies = ({ keys }) => (exported.push(...(keys ?? [])), (keys ?? []).length);
+  const chromiumStore = { [ORIGIN]: [["token", "t1"]] };
+  await setSharing(true, "settings");
+  try {
+    await withSites(
+      {
+        readStorage: ({ origin }) => ({ items: chromiumStore[origin] ?? [] }),
+        writeStorage: ({ origin, set, remove }) => (storageWrites.push(origin), { written: set.length + remove.length }),
+      },
+      async () => {
+        await carrySignIn(tabId, `${ORIGIN}/home`, "webkit", null);
+        webKit.cookies = webKit.cookies.map((c) => ({ ...c, expires: c.expires - 7 * 86400 }));
+        webKit.storage[ORIGIN] = [["token", "stale"]];
+        const writes = page.writes.length;
+        const carryBack = async (site = "app.test", origin = ORIGIN) => {
+          takeSiteDataCounts();
+          await carrySite("", site, "chromium", { origin, consent: consentToken() });
+          return takeSiteDataCounts().site_data_untrusted_changes;
+        };
+        const heldOpen = await carryBack();
+        assert.equal(page.writes.length, writes, "nothing written into Chromium while its page is open");
+        assert.equal(heldOpen, 1);
+        book()[""].sites["hub.test"] = { at: { webkit: Date.now() }, carried: {}, origins: ["https://hub.test"], hops: ["app.test"] };
+        showInWebKit("https://hub.test/");
+        await carryBack("hub.test", "https://hub.test");
+        const sleeper = showInWebKit();
+        S().updateTab(sleeper, { page: { kind: "asleep" } });
+        assert.equal(await carryBack(), 1, "a sleeping WebKit tab shows nothing");
+        assert.equal(page.writes.length, writes, "nothing written into Chromium through its page");
+        assert.equal(page.jar.cookies[0].expires, later);
+        assert.deepEqual(page.jar.storage[ORIGIN], [["token", "t1"]]);
+        page.jar.cookies = [{ ...session, value: "s2" }];
+        webviews.delete(tabId);
+        S().updateTab(tabId, { url: "https://elsewhere.test/" });
+        assert.equal(await carryBack(), 1, "no Chromium page is open");
+        assert.deepEqual(exported, [], "nothing exported from WebKit");
+        assert.deepEqual(storageWrites, [], "no saved data written into Chromium");
+        assert.equal(page.jar.cookies[0].value, "s2");
+        webviews.set(tabId, page);
+        S().updateTab(tabId, { url: `${ORIGIN}/home` });
+        showInWebKit();
+        webKit.cookies = webKit.cookies.map((c) => ({ ...c, value: "signed-in-on-webkit" }));
+        await carryBack();
+        assert.equal(page.jar.cookies.find((c) => c.name === "sessionKey").value, "signed-in-on-webkit");
+      },
+    );
+  } finally {
+    webKitCalls.exportCookies = realExport;
+    await setSharing(false, "settings");
+  }
+});
+
+test("a WebKit page shown before its site's domain was looked up still counts for that site's cookies, a sign-out included", async () => {
+  await withSites(twoLabelSites, async () => {
+    const { tabId } = setup();
+    const page = chromiumPage({ cookies: [cookieOn("okc", "ok.app.test")], storage: {} });
+    webviews.set(tabId, page);
+    S().updateTab(tabId, { url: `${OK}/home` });
+    showInWebKit(`${OK}/home`);
+    await carrySignIn(tabId, `${OK}/home`, "webkit", null);
+    assert.deepEqual(names(webKit.cookies), ["okc"]);
+    webKit.cookies = [];
+    await carrySignIn(tabId, `${OK}/home`, "chromium", null);
+    assert.deepEqual(page.jar.cookies, []);
+  });
+});
+
 test("without the public suffix list a carry stays on the exact host, and with it sibling hosts of a private suffix stay apart", async () => {
   const alice = { ...signedIn, domain: "alice.github.io" };
   const bob = { ...signedIn, domain: "bob.github.io" };
@@ -701,6 +796,7 @@ test("Clear Site Data clears both engines, and signing in again afterwards reach
     assert.deepEqual(await clearSiteDataEverywhere("", ORIGIN), { cookies: 2, storage: true });
   });
   assert.deepEqual(clearedIn.sort(), ["chromium", "webkit"]);
+  showInWebKit();
   webKit.cookies = [{ ...signedIn }];
   await carrySignIn(tabId, `${ORIGIN}/home`, "chromium", null);
   assert.deepEqual(page.jar.cookies.map((c) => c.name), ["sid"]);

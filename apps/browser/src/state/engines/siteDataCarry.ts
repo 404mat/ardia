@@ -1,4 +1,4 @@
-import { exportWebKitCookies, readWebKitSiteData, type PageCookie, type SiteStorage, type StorageChange } from "../../platform/webkit";
+import { exportWebKitCookies, readWebKitSiteData, type PageCookie, type SiteStorage } from "../../platform/webkit";
 import type { PageEngine } from "../../platform/tabs";
 import { getSiteSettings, onSiteSettingChange } from "../../platform/siteSettings";
 import { useBrowser, type BrowserState } from "../browser/store";
@@ -10,17 +10,16 @@ import {
   domainOfKey,
   knowsRegistrableDomain,
   mergeInto,
+  mergeStorage,
   registrableDomain,
   removal,
   scopedBase,
   settledBase,
   siteOfOrigin,
-  storageFingerprint,
-  storageMap,
   webOrigin,
 } from "./siteDataMerge";
 import { learnRegistrableDomains } from "./siteDataDomains";
-import { beforeWebKitPage, shownNow, webKitDropsCount, webKitShows } from "./siteDataShown";
+import { beforeWebKitPage, shownNow, webKitShows, webKitSideCounts } from "./siteDataShown";
 import { readChromium, readChromiumStorageWithoutPage, writeChromium, writeChromiumStorageWithoutPage, writeWebKit } from "./siteDataChromium";
 import { capBases, hasCarried, noteOrigin, needsCarry, profileOf, siteEntry, sourceIsNewer, touch } from "./siteDataLedger";
 import { book, clearCount, clearsSettled, commitCount, committedSince, hostOf, inCommitLane, noteCommit, pushTimers, saveNow, saveSoon } from "./siteDataState";
@@ -189,6 +188,11 @@ type Commit = {
   consent: ConsentToken | null;
 };
 
+function noteUntrusted(drops: number, changes: number, consent: ConsentToken | null) {
+  if (drops) noteSiteDataSkip("untrustedDrops", consent);
+  if (changes) noteSiteDataSkip("untrustedChanges", consent);
+}
+
 async function commitCarry(profile: string, site: string, to: PageEngine, { entry, origins, domains, read, cleared, stillCurrent, consent }: Commit): Promise<SiteDataCarry> {
   const from = otherEngine(to);
   const { chromium, webkit } = read;
@@ -196,16 +200,19 @@ async function commitCarry(profile: string, site: string, to: PageEngine, { entr
   const p = profileOf(book(), profile);
   const cookieBase = baseOutsideBlocks(scopedBase(p.cookies, domains), read.blocked);
   const now = Date.now() / 1000;
+  const webKitCounts = webKitSideCounts(profile);
   if (!chromium) {
     if (from === "chromium") {
       noteSiteDataSkip("chromiumUnreadable", consent);
       return NOTHING;
     }
-    const changed = [...cookieMap(webkit.cookies, now)].filter(([key, c]) => cookieBase[key] !== cookieFingerprint(c)).map(([key]) => key);
+    const differs = [...cookieMap(webkit.cookies, now)].filter(([key, c]) => cookieBase[key] !== cookieFingerprint(c)).map(([key]) => key);
+    const changed = differs.filter(webKitCounts);
     const urls = origins.map((o) => `${o}/`).concat(domains.map((d) => `https://${d}/`));
     const cookies = changed.length && stillCurrent() ? await exportWebKitCookies(profile, urls, changed).catch(() => 0) : 0;
     if (cookies && !entry.at.webkit) noteSiteDataChromiumWrites({ sameSiteKept: 0, replaced: 0, noWebKitRecord: cookies }, consent);
     const stored = stillCurrent() ? await storageWithoutChromiumPage(profile, site, entry, origins, webkit.storage, cleared, stillCurrent, consent) : NO_ENGINE_STORAGE;
+    noteUntrusted(stored.held, differs.length - changed.length + stored.ignored, consent);
     if (!stored.available) noteSiteDataSkip("cookieOnlyFallback", consent);
     if (stored.failed) noteSiteDataSkip("failure", consent);
     const carry = { ...NOTHING, cookies, storage: stored.written, conflicts: stored.conflicts };
@@ -215,26 +222,13 @@ async function commitCarry(profile: string, site: string, to: PageEngine, { entr
   const source = from === "chromium" ? chromium.data : webkit;
   const dest = from === "chromium" ? webkit : chromium.data;
   const wins = sourceIsNewer(entry, to, openIn(profile, site, from), openIn(profile, site, to));
-  const cookieDrops = webKitDropsCount(profile);
-  const storageDrops = webKitShows(profile, site);
-  const cookies = mergeInto(cookieMap(source.cookies, now), cookieMap(dest.cookies, now), cookieBase, cookieFingerprint, wins, from === "chromium" || cookieDrops, to === "chromium" || cookieDrops);
-  const storage: Record<string, StorageChange> = {};
-  const storageMerges: { origin: string; before: Record<string, string>; merged: ReturnType<typeof mergeInto<string>> }[] = [];
-  let conflicts = cookies.conflicts;
-  let held = cookies.held;
-  for (const o of origins) {
-    const s = source.storage[o];
-    const d = dest.storage[o];
-    if (!s || !d) continue;
-    const before = p.storage[o] ?? {};
-    const merged = mergeInto(storageMap(s), storageMap(d), before, storageFingerprint, wins, from === "chromium" || storageDrops, to === "chromium" || storageDrops);
-    conflicts += merged.conflicts;
-    held += merged.held;
-    storageMerges.push({ origin: o, before, merged });
-    if (merged.put.length || merged.drop.length) storage[o] = { set: merged.put, remove: merged.drop.map(([k]) => k) };
-  }
+  const storageCounts = webKitShows(profile, site);
+  const cookies = mergeInto(cookieMap(source.cookies, now), cookieMap(dest.cookies, now), cookieBase, cookieFingerprint, wins, from === "chromium" || webKitCounts, to === "chromium" || webKitCounts);
+  const stored = mergeStorage(origins, source.storage, dest.storage, p.storage, wins, from === "chromium" || storageCounts, to === "chromium" || storageCounts);
+  const { storage } = stored;
+  const conflicts = cookies.conflicts + stored.conflicts;
   if (!stillCurrent()) return NOTHING;
-  if (held) noteSiteDataSkip("untrustedDrops", consent);
+  noteUntrusted(cookies.held + stored.held, cookies.ignored + stored.ignored, consent);
   const putCookies = cookies.put.map(([, c]) => c);
   const dropCookies = cookies.drop.map(([, c]) => removal(c));
   const writing = putCookies.length + dropCookies.length + Object.keys(storage).length > 0;
@@ -255,7 +249,7 @@ async function commitCarry(profile: string, site: string, to: PageEngine, { entr
   const bases = profileOf(book(), profile);
   for (const k of Object.keys(cookieBase)) delete bases.cookies[k];
   Object.assign(bases.cookies, settledBase(cookieBase, cookies.base, [...cookies.put, ...cookies.drop], cookiesLanded));
-  for (const { origin: o, before, merged } of storageMerges) bases.storage[o] = settledBase(before, merged.base, [...merged.put, ...merged.drop], !storage[o] || written.landed.has(o));
+  for (const { origin: o, before, merged } of stored.merges) bases.storage[o] = settledBase(before, merged.base, [...merged.put, ...merged.drop], !storage[o] || written.landed.has(o));
   if (cookiesLanded && Object.keys(storage).every((o) => written.landed.has(o))) entry.carried[to] = Date.now();
   capBases(bases);
   if (writing) saveNow(consent);
@@ -265,8 +259,8 @@ async function commitCarry(profile: string, site: string, to: PageEngine, { entr
   return carry;
 }
 
-type EngineStorageCarry = { available: boolean; written: number; conflicts: number; failed: boolean };
-const NO_ENGINE_STORAGE: EngineStorageCarry = { available: false, written: 0, conflicts: 0, failed: false };
+type EngineStorageCarry = { available: boolean; written: number; conflicts: number; failed: boolean; held: number; ignored: number };
+const NO_ENGINE_STORAGE: EngineStorageCarry = { available: false, written: 0, conflicts: 0, failed: false, held: 0, ignored: 0 };
 
 async function storageWithoutChromiumPage(
   profile: string,
@@ -285,24 +279,8 @@ async function storageWithoutChromiumPage(
   if (!available || !stillCurrent()) return { ...NO_ENGINE_STORAGE, available };
   const p = profileOf(book(), profile);
   const wins = sourceIsNewer(entry, "chromium", openIn(profile, site, "webkit"), openIn(profile, site, "chromium"));
-  const drops = webKitShows(profile, site);
-  const storage: Record<string, StorageChange> = {};
-  const merges: { origin: string; before: Record<string, string>; merged: ReturnType<typeof mergeInto<string>> }[] = [];
-  let conflicts = 0;
-  let held = 0;
-  for (const o of wanted) {
-    const s = webkitStorage[o];
-    const d = chromiumStorage[o];
-    if (!s || !d) continue;
-    const before = p.storage[o] ?? {};
-    const merged = mergeInto(storageMap(s), storageMap(d), before, storageFingerprint, wins, drops);
-    conflicts += merged.conflicts;
-    held += merged.held;
-    merges.push({ origin: o, before, merged });
-    if (merged.put.length || merged.drop.length) storage[o] = { set: merged.put, remove: merged.drop.map(([k]) => k) };
-  }
+  const { storage, merges, conflicts, held, ignored } = mergeStorage(wanted, webkitStorage, chromiumStorage, p.storage, wins, webKitShows(profile, site));
   if (!merges.length || !stillCurrent()) return { ...NO_ENGINE_STORAGE, available };
-  if (held) noteSiteDataSkip("untrustedDrops", consent);
   const writing = Object.keys(storage).length > 0;
   const written = writing ? await during("siteDataCarry", () => writeChromiumStorageWithoutPage(profile, storage, stillCurrent)) : { storage: 0, landed: new Set<string>(), overQuota: 0 };
   if (writing) noteCommit(profile, [], Object.keys(storage));
@@ -314,7 +292,7 @@ async function storageWithoutChromiumPage(
   if (writing) saveNow(consent);
   else saveSoon(consent);
   const failed = Object.keys(storage).some((o) => !written.landed.has(o));
-  return { available, written: written.storage, conflicts, failed };
+  return { available, written: written.storage, conflicts, failed, held, ignored };
 }
 
 export async function carryForTab(tabId: string, url: string, to: PageEngine, stillWanted: () => boolean, consent: ConsentToken | null): Promise<number> {

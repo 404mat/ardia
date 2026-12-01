@@ -117,14 +117,18 @@ test("after a relaunch, a session cookie WebKit lost is copied back instead of d
   assert.deepEqual(keys(toWebKit.put), [cookieKey(session)]);
 });
 
-test("a source whose drops can't be trusted copies new values but never deletes", () => {
+test("a source whose changes can't be trusted neither copies nor deletes, and keeps what the carry knew", () => {
   const kept = cookie({ name: "kept" });
   const fresh = cookie({ name: "fresh" });
-  const merged = mergeInto(jar(fresh), jar(kept), baseOf(kept), cookieFingerprint, true, false);
-  assert.deepEqual(keys(merged.put), [cookieKey(fresh)]);
+  const moved = cookie({ name: "moved", value: "old" });
+  const merged = mergeInto(jar(fresh, { ...moved, value: "stale" }), jar(kept, moved), baseOf(kept, moved), cookieFingerprint, true, false);
+  assert.deepEqual(merged.put, []);
   assert.deepEqual(merged.drop, []);
   assert.equal(merged.held, 1);
+  assert.equal(merged.ignored, 2);
   assert.equal(merged.base[cookieKey(kept)], cookieFingerprint(kept));
+  assert.equal(merged.base[cookieKey(moved)], cookieFingerprint(moved));
+  assert.equal(merged.base[cookieKey(fresh)], undefined);
 });
 
 test("bases over the cap shed sites nobody uses before the sites in use", () => {
