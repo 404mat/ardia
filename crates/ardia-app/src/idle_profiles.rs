@@ -307,7 +307,7 @@ impl AppCoordinator {
             return Some("ownWindow");
         }
         let bridge = self.bridge.lock();
-        if bridge.pending_tabs.contains(tab) || bridge.closing_rows.contains(tab) {
+        if bridge.pending_restores.contains_key(tab) || bridge.closing_rows.contains(tab) {
             return Some("moving");
         }
         if bridge

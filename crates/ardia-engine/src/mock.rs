@@ -267,6 +267,14 @@ impl MockState {
             entry.title = title_for(&to);
             entry.url = to;
         }
+        if std::mem::take(&mut tab.info.discarded) {
+            tab.info.discard_reason = None;
+            out.push(EngineEvent::DiscardedChanged {
+                tab: id,
+                discarded: false,
+                reason: None,
+            });
+        }
         let Some(entry) = tab.history.get(tab.index).cloned() else {
             return;
         };
@@ -1712,7 +1720,6 @@ impl BrowserEngine for MockBrowserEngine {
                         current: true,
                     });
                     entry.index = entry.history.len() - 1;
-                    entry.info.discarded = false;
                     state.finish_load(tab, &mut events);
                 }
                 TabCommand::GoBack | TabCommand::GoForward | TabCommand::GoToOffset { .. } => {
@@ -1733,7 +1740,6 @@ impl BrowserEngine for MockBrowserEngine {
                     let entry = state.tab(tab)?;
                     let needed =
                         !matches!(command, TabCommand::LoadIfNeeded) || entry.info.discarded;
-                    entry.info.discarded = false;
                     if needed {
                         state.finish_load(tab, &mut events);
                     }

@@ -870,6 +870,9 @@ fn answer_opened(answer: Option<&Value>) -> bool {
 
 impl AppCoordinator {
     pub(crate) fn webkit_media_message(&self, tab: &TabId, message: &PageMessage) {
+        if !self.media_tab_is_live(tab) {
+            return;
+        }
         match message.kind.as_str() {
             "nowPlaying" => {
                 let page = ardia_engine::PageMessage {
@@ -1381,12 +1384,19 @@ impl AppCoordinator {
 
     pub(crate) fn webkit_media_closed(&self, tab: &TabId) {
         with_book(|book| book.tabs.remove(tab));
+        self.clear_page_media(tab);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::Arc;
+
+    use ardia_state::actions::Action;
+    use ardia_state::persistence::session::{LoadOptions, SessionData};
+    use ardia_state::windows::WindowKind;
 
     use SightAction::{CloseHeldForFullScreen, HeldForFullScreen, None as Nothing, Open};
 
@@ -2586,15 +2596,44 @@ process.stdout.write(JSON.stringify(out));
         assert_eq!(frames, vec!["embed-iframe"]);
     }
 
+    fn live_pip_tab(launch: &str) -> (Arc<AppCoordinator>, TabId) {
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                SessionData::fresh(LoadOptions::default()),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch(launch),
+        ));
+        let window = store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: Some("https://example.test/watch".into()),
+                frame: None,
+            })
+            .expect("open a window")
+            .window
+            .expect("the new window");
+        let tab = store
+            .snapshot()
+            .active_tab(window.as_str())
+            .expect("an active tab")
+            .id
+            .clone();
+        let app = AppCoordinator::new(
+            store,
+            Arc::new(ardia_engine::MockBrowserEngine::new()),
+            crate::CoordinatorConfig {
+                scratch: true,
+                ..crate::CoordinatorConfig::default()
+            },
+        );
+        (app, tab)
+    }
+
     #[test]
     fn hostile_pip_ended_and_unloaded_messages_do_not_mutate_state() {
-        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::default(),
-            ardia_state::ids::IdGen::new(1),
-        ));
-        let engine = std::sync::Arc::new(ardia_engine::MockBrowserEngine::new());
-        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
-        let tab = TabId::new("hostile-pip-tab");
+        let (app, tab) = live_pip_tab("hostile-pip-tab");
         let send = |data: Value| {
             app.webkit_media_message(
                 &tab,
@@ -2691,13 +2730,7 @@ process.stdout.write(JSON.stringify(out));
 
     #[test]
     fn iframe_unload_clearing_pending_reopen_also_clears_pip_return_scheduled() {
-        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
-            ardia_state::BrowserState::default(),
-            ardia_state::ids::IdGen::new(1),
-        ));
-        let engine = std::sync::Arc::new(ardia_engine::MockBrowserEngine::new());
-        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
-        let tab = TabId::new("iframe-unload-return-reset-tab");
+        let (app, tab) = live_pip_tab("iframe-unload-return-reset-tab");
         with_book(|book| {
             let media = book.tabs.entry(tab.clone()).or_default();
             assert_eq!(media.rule.sight(false, false, true, true, true), Open);

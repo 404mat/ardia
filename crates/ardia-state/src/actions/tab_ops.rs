@@ -728,6 +728,9 @@ impl Tx<'_> {
             if let Some(v) = update.audible {
                 live.audible = v;
             }
+            if let Some(v) = update.discarded {
+                live.discarded = v;
+            }
             if let Some(v) = update.theme_color {
                 live.theme_color = v;
             }

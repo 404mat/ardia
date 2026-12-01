@@ -203,7 +203,8 @@ pub struct Bridge {
     pub profile_waits: HashMap<ProfileId, u64>,
     pub next_profile_wait: u64,
     pub profile_failures: HashMap<ProfileId, u32>,
-    pub pending_tabs: HashSet<TabId>,
+    pub pending_restores: HashMap<TabId, u64>,
+    pub next_restore: u64,
     pub launch_cards: HashSet<TabId>,
     pub placeholders: HashMap<WindowId, TabId>,
     pub(crate) pending_links:
@@ -1395,13 +1396,17 @@ impl AppCoordinator {
             .iter()
             .filter(|tab| state.tab(tab.as_str()).is_some_and(|t| t.is_unloaded()))
         {
-            if let Some(engine) = &engine
-                && let Some(engine_tab) = self.engine_tab(tab)
-            {
+            self.bridge.lock().pending_restores.remove(tab);
+            let chromium = engine.as_ref().zip(self.engine_tab(tab));
+            let webkit = self.is_webkit_page(tab);
+            if let Some((engine, engine_tab)) = chromium {
                 self.retire_engine_tab(tab, engine_tab, engine);
             }
-            if crate::webkit::page::has(tab) {
+            if webkit {
                 self.close_webkit_page(tab);
+            }
+            if chromium.is_none() && !webkit {
+                self.clear_page_media(tab);
             }
         }
     }
