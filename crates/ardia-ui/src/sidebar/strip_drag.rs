@@ -811,11 +811,11 @@ pub fn into_group_preview(window: &WindowId, group: &GroupId, now: Instant) -> O
 
 pub fn moved(window: &WindowId, tab: &TabId, point: (f32, f32)) -> bool {
     with(|c| {
-        let was_over = c.point.and_then(|p| over(c, p));
+        let was_over = c.point.and_then(|p| over(c, p)).cloned();
         c.tab = Some(tab.clone());
         c.from = Some(window.clone());
         c.point = Some(point);
-        let now_over = over(c, point);
+        let now_over = over(c, point).cloned();
         let entered = now_over.as_ref().filter(|w| *w != window);
         if entered.is_some() && entered != was_over.as_ref().filter(|w| *w != window) {
             crate::primitives::haptics::reorder_tick();
@@ -824,22 +824,27 @@ pub fn moved(window: &WindowId, tab: &TabId, point: (f32, f32)) -> bool {
     })
 }
 
-fn over(c: &CrossDrag, point: (f32, f32)) -> Option<WindowId> {
+fn over(c: &CrossDrag, point: (f32, f32)) -> Option<&WindowId> {
+    if let Some(source) = c
+        .from
+        .as_ref()
+        .filter(|w| c.windows.get(*w).is_some_and(|rect| rect.contains(point)))
+    {
+        return Some(source);
+    }
     c.windows
         .iter()
-        .find(|(_, rect)| rect.contains(point))
-        .map(|(id, _)| id.clone())
+        .find_map(|(id, rect)| rect.contains(point).then_some(id))
 }
 
 pub fn incoming(window: &WindowId) -> Option<(f32, f32)> {
     with(|c| {
         let point = c.point?;
-        if c.from.as_ref() == Some(window) || c.tab.is_none() {
+        if c.from.as_ref() == Some(window) || c.tab.is_none() || over(c, point) != Some(window) {
             return None;
         }
         let rect = c.windows.get(window)?;
-        rect.contains(point)
-            .then_some((point.0 - rect.x, point.1 - rect.y))
+        Some((point.0 - rect.x, point.1 - rect.y))
     })
 }
 
@@ -898,26 +903,34 @@ pub fn release(window: &WindowId) -> Option<Release> {
         }
         let tab = c.tab.take()?;
         let point = c.point.take();
-        c.from = None;
-        let target = point.and_then(|p| over(c, p)).filter(|w| w != window);
+        let target = point.and_then(|p| over(c, p)).cloned();
         let index = target.as_ref().and_then(|w| c.inserts.get(w).copied());
+        c.from = None;
         c.inserts.clear();
-        if let Some(target) = target {
-            return Some(Release::Across(Landing {
+        let point = point?;
+        match target {
+            Some(target) if target == *window => {
+                if c.windows
+                    .iter()
+                    .any(|(id, rect)| id != window && rect.contains(point))
+                {
+                    ardia_telemetry::counts::count("tab_drag_releases_kept_in_overlapping_windows");
+                }
+                None
+            }
+            Some(target) => Some(Release::Across(Landing {
                 tab,
                 window: target,
                 index,
-            }));
+            })),
+            None => {
+                let source = c.windows.get(window)?;
+                Some(Release::Outside {
+                    tab,
+                    at: (point.0 - source.x, point.1 - source.y),
+                })
+            }
         }
-        let point = point?;
-        let source = c.windows.get(window)?;
-        if source.contains(point) || over(c, point).is_some() {
-            return None;
-        }
-        Some(Release::Outside {
-            tab,
-            at: (point.0 - source.x, point.1 - source.y),
-        })
     })
 }
 
@@ -998,6 +1011,39 @@ mod tests {
         };
         assert_eq!(landing, Some((tab, b.clone(), 2)));
         assert_eq!(incoming(&b), None);
+    }
+
+    #[test]
+    fn a_release_inside_either_overlapping_source_window_stays_local() {
+        let a = WindowId::new("front");
+        let b = WindowId::new("behind");
+        for (id, x) in [(&a, 0.0), (&b, 40.0)] {
+            note_bounds(
+                id,
+                ScreenRect {
+                    x,
+                    y: 0.0,
+                    w: 500.0,
+                    h: 400.0,
+                },
+            );
+        }
+        let tab = TabId::new("moving");
+        let results = [(&a, &b), (&b, &a)].map(|(source, other)| {
+            moved(source, &tab, (90.0, 120.0));
+            let preview = incoming(other);
+            (release(source), preview)
+        });
+        assert!(
+            results.iter().all(|(landing, _)| landing.is_none()),
+            "a release over either source window stays there"
+        );
+        assert!(
+            results.iter().all(|(_, preview)| preview.is_none()),
+            "the covered window shows no incoming gap"
+        );
+        forget_window(&a);
+        forget_window(&b);
     }
 
     #[test]

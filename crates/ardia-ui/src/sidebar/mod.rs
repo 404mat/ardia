@@ -91,6 +91,8 @@ pub const FIELD_CONTROL_INSET: f32 = (ARC_FIELD_ROW - FIELD_CONTROL_BOX) / 2.0;
 pub const FIELD_TEXT_GAP: f32 = 6.0;
 pub const FIELD_TEXT_ALONE: f32 = 10.0;
 pub const FIELD_TRAIL_FADE: f32 = 14.0;
+const FIELD_EMPTY_LEFT: f32 = 12.0;
+const FIELD_ADDRESS_MIN: f32 = 26.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FieldButtons {
@@ -418,7 +420,7 @@ fn address_field(c: &Chrome) -> AnyElement {
         }))
         .map(|this| {
             if empty {
-                this.pl(px(12.0))
+                this.pl(px(FIELD_EMPTY_LEFT))
                     .on_hover({
                         let emit = c.emit.clone();
                         move |hovered, window, cx| emit.send(Msg::UrlHover(*hovered), window, cx)
@@ -433,7 +435,20 @@ fn address_field(c: &Chrome) -> AnyElement {
                             .text_color(p.placeholder)
                             .child(SharedString::new_static(FIELD_PLACEHOLDER)),
                     )
-                    .children(empty_field_extensions(c))
+                    .children(
+                        field_accessories(
+                            c,
+                            c.ui.url_hover,
+                            None,
+                            Some("empty_tab_sidebar_extension_presses"),
+                        )
+                        .map(|row| {
+                            div()
+                                .flex_none()
+                                .pr(px(ardia_theme::tokens::space::XS))
+                                .child(row)
+                        }),
+                    )
             } else {
                 this.pr(px(FIELD_CONTROL_INSET))
                     .on_hover({
@@ -468,24 +483,48 @@ pub fn field_load_width(sidebar_width: f32) -> f32 {
     (sidebar_width - 2.0 * sidebar::INSET).max(0.0)
 }
 
-fn empty_field_extensions(c: &Chrome) -> Option<AnyElement> {
-    let tab = c.active?;
-    if !crate::content::toolbar::sidebar_field_extensions_shown(c, c.ui.url_hover) {
+fn field_accessories(
+    c: &Chrome,
+    hovered: bool,
+    buttons: Option<FieldButtons>,
+    pressed: Option<&'static str>,
+) -> Option<AnyElement> {
+    let shown = crate::content::toolbar::sidebar_field_extensions_shown(c, hovered);
+    let room = field_accessory_room(c.layout.sidebar_width, buttons);
+    let (plugins, extensions) =
+        crate::content::toolbar::sidebar_field_accessories(c, shown, room, pressed);
+    if plugins.is_none() && extensions.is_none() {
         return None;
     }
-    let row = crate::content::toolbar::sidebar_field_extensions(
-        c,
-        tab,
-        field_load_width(c.layout.sidebar_width),
-        Some("empty_tab_sidebar_extension_presses"),
-    )?;
     Some(
         div()
             .flex_none()
-            .pr(px(ardia_theme::tokens::space::XS))
-            .child(row)
+            .flex()
+            .items_center()
+            .gap(px(ardia_theme::layout::toolbar::ITEM_GAP))
+            .children(plugins)
+            .children(extensions)
             .into_any_element(),
     )
+}
+
+pub(crate) fn field_accessory_room(sidebar_width: f32, buttons: Option<FieldButtons>) -> f32 {
+    let chrome = match buttons {
+        None => FIELD_EMPTY_LEFT + ardia_theme::tokens::space::XS,
+        Some(buttons) => {
+            let text = if buttons.leading {
+                FIELD_CONTROL_INSET + FIELD_TEXT_GAP
+            } else {
+                FIELD_TEXT_ALONE
+            };
+            let controls = [buttons.leading, buttons.page, buttons.site_controls]
+                .into_iter()
+                .filter(|shown| *shown)
+                .count();
+            FIELD_CONTROL_INSET + text + controls as f32 * FIELD_CONTROL_BOX
+        }
+    };
+    (field_load_width(sidebar_width) - 2.0 * FIELD_BORDER - chrome - FIELD_ADDRESS_MIN).max(0.0)
 }
 
 fn field_load(c: &Chrome, tab: &ardia_state::tabs::Tab) -> AnyElement {
@@ -675,14 +714,7 @@ fn field_page(c: &Chrome) -> Vec<AnyElement> {
             site,
         ));
     }
-    if crate::content::toolbar::sidebar_field_extensions_shown(c, hovered)
-        && let Some(row) = crate::content::toolbar::sidebar_field_extensions(
-            c,
-            tab,
-            field_load_width(c.layout.sidebar_width),
-            None,
-        )
-    {
+    if let Some(row) = field_accessories(c, hovered, Some(shown), None) {
         out.push(row);
     }
     out
