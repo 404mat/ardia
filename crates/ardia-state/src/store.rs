@@ -381,12 +381,13 @@ impl BrowserStore {
 
     pub fn replace_settled(&self, state: BrowserState) {
         let stamp = self.stamp_now();
+        let now = (self.clock)();
         {
             let mut current = self.shared.state.write();
             if !self.admits() {
                 return;
             }
-            let next = state.settled_after(&current, now_ms(), &self.shared.ids);
+            let next = state.settled_after(&current, now, &self.shared.ids);
             self.install(&mut current, next, stamp);
         }
         self.deliver();
@@ -398,12 +399,13 @@ impl BrowserStore {
         state: BrowserState,
     ) -> Result<(), Mismatch> {
         let stamp = self.stamp_now();
+        let now = (self.clock)();
         {
             let mut current = self.shared.state.write();
             if !Arc::ptr_eq(&current, base) || !self.admits() {
                 return Err(Mismatch);
             }
-            let next = state.settled_after(base, now_ms(), &self.shared.ids);
+            let next = state.settled_after(base, now, &self.shared.ids);
             self.install(&mut current, next, stamp);
         }
         self.deliver();
