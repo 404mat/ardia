@@ -2301,6 +2301,9 @@ impl AppCoordinator {
         request: u64,
         event: EngineEvent,
     ) {
+        if self.has_download_quit_hold(request) {
+            return;
+        }
         let asking = {
             let mut bridge = self.bridge.lock();
             let asking = bridge
@@ -2313,6 +2316,10 @@ impl AppCoordinator {
             return;
         }
         let quitting = self.is_shutting_down() || self.engine_is_quitting();
+        self.bridge
+            .lock()
+            .prompts
+            .note_downloads_quitting(request, quitting);
         let count = if quitting {
             count
                 .max(0)
@@ -2337,7 +2344,41 @@ impl AppCoordinator {
 
     pub fn answer_downloads_question(&self, request: u64, close: bool, chosen: bool) {
         let key = PromptKey::CloseWithDownloads(request);
-        let asked = self.bridge.lock().prompts.release(&key);
+        let (asked, was_quitting) = {
+            let mut bridge = self.bridge.lock();
+            (
+                bridge.prompts.release(&key),
+                bridge.prompts.take_downloads_quitting(request),
+            )
+        };
+        let quitting = if asked.is_some() {
+            was_quitting
+        } else {
+            was_quitting || self.is_shutting_down() || self.engine_is_quitting()
+        };
+        if !close {
+            self.cancel_download_quit_hold(request);
+            self.resolve_downloads_question_now(request, false, chosen, asked);
+            return;
+        }
+        if quitting
+            && !self.config.background
+            && crate::updater::rejected_update_outstanding()
+            && self.hold_download_quit_for_update(request, chosen, asked.clone())
+        {
+            return;
+        }
+        self.resolve_downloads_question_now(request, true, chosen, asked);
+    }
+
+    pub(crate) fn resolve_downloads_question_now(
+        &self,
+        request: u64,
+        close: bool,
+        chosen: bool,
+        asked: Option<EngineEvent>,
+    ) {
+        let key = PromptKey::CloseWithDownloads(request);
         let Some(engine) = self.engine() else {
             return;
         };
