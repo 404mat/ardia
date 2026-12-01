@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
@@ -9,6 +10,25 @@ import { LOCK, parseLock } from "./promises.mjs";
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const workflow = (name) => readFileSync(join(REPO, ".github/workflows", name), "utf8").replace(/\r\n/g, "\n");
+
+test("GPUI release smoke records failed extraction and returns its failure status", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "gpui-ux-setup-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const step = workflow("release.yml").match(/- name: GPUI UI, navigation and idle invariants\n +run: \|\n((?:          [^\n]*\n)+)/)?.[1];
+  assert.ok(step, "the release workflow has a GPUI UX step");
+  const setup = [
+    'mktemp() { command mktemp -d "$RUNNER_TEMP/fixture.XXXXXX"; }',
+    'ditto() { printf "%s\\n" "fixture extraction failed" >&2; return 42; }',
+    'node() { printf "%s\\n" "unexpected harness invocation"; }',
+  ].join("\n");
+  const run = spawnSync("bash", ["-c", `${setup}\n${step}`], {
+    encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, VERSION: "test" },
+  });
+  assert.equal(run.error, undefined);
+  assert.equal(run.status, 42, run.stdout + run.stderr);
+  assert.equal(readFileSync(join(dir, "gpui-ux.log"), "utf8"), "fixture extraction failed\n");
+  assert.deepEqual(readdirSync(dir), ["gpui-ux.log"]);
+});
 
 function listAfter(lines, start) {
   const indent = lines[start + 1].match(/^ */)[0];
@@ -215,34 +235,6 @@ test("the repository job starts on the parity doc, the promises lock and every t
   const cited = citations(readFileSync(join(REPO, DOC), "utf8")).found.map((citation) => citation.file);
   assert.ok(locked.length > 50 && cited.length > 50, "the lock and the doc still name their tests");
   for (const path of [DOC, LOCK, ...locked, ...cited]) assert.ok(matched(repo, path), `a change to ${path} runs the repository job`);
-});
-
-test("Mac starts on the paths its jobs read, and its Swift tests run for the plugin sandbox, archive and import readers", () => {
-  const text = workflow("mac.yml");
-  const filters = changeFilters(text);
-  assert.deepEqual(Object.keys(filters).sort(), ["app", "swift", "webui"]);
-  assertTriggersMatchFilters(triggerPaths(text, "pull_request"), filters, ".github/workflows/mac.yml");
-  assert.match(text, /^  push:\n    branches: \[main\]\n    paths: \*native$/m);
-  for (const path of [
-    "packages/shell/ios/PluginCore/PluginSandbox.swift",
-    "packages/shell/ios/PluginProcess.swift",
-    "packages/shell/plugin-tests/PluginSandboxEscapeTests.swift",
-    "packages/import/ios/Core/ZipArchive.swift",
-  ]) {
-    assert.ok(existsSync(join(REPO, path)), `${path} exists`);
-    assert.ok(matched(filters.swift, path), `a change to ${path} runs the Swift tests`);
-  }
-  const suites = filesUnder("packages/shell/plugin-tests", (name) => name.endsWith(".swift"));
-  const read = new Set();
-  for (const file of suites) {
-    for (const [, path] of readFileSync(join(REPO, file), "utf8").matchAll(/"(?:\.\.\/)+((?:scripts|apps|docs)\/[A-Za-z0-9_./-]+)"/g)) read.add(path);
-  }
-  assert.ok(read.size >= 3, "the plugin tests still name the repository files they read");
-  for (const path of read) assert.ok(matched(filters.swift, path), `a change to ${path}, which the plugin tests read, runs the Swift tests`);
-  for (const name of ["app", "swift", "webui"]) {
-    assert.ok(text.includes(`      ${name}: \${{ steps.filter.outcome != 'success' || steps.filter.outputs.${name} == 'true' }}`), `${name} falls back to running`);
-    assert.match(text, new RegExp(`\\(needs\\.changes\\.result != 'success' \\|\\| needs\\.changes\\.outputs\\.${name} == 'true'\\)`), `${name} runs when the changes job failed`);
-  }
 });
 
 test("the conventions check runs on every pull request and push to main, with no paths filter and no install", () => {

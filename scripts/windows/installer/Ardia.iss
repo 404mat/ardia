@@ -23,6 +23,7 @@ PrivilegesRequired=lowest
 OutputDir={#Out}
 OutputBaseFilename=Ardia-Setup-{#Cpu}
 Compression=lzma2/max
+LZMANumBlockThreads=2
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
 ArchitecturesAllowed={#Allowed}

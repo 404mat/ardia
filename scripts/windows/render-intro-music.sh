@@ -4,7 +4,7 @@
 #   scripts/windows/render-intro-music.sh
 #   scripts/windows/render-intro-music.sh -h | --help
 #
-# Compiles packages/shell/ios/IntroMusic.swift on this Mac with a small stand-in for ArdiaCore, renders it
+# Compiles scripts/windows/IntroMusic.swift (the old Mac app's synthesis) on this Mac with a small stand-in for ArdiaCore, renders it
 # offline with the intro's cues (apps/browser/src/components/onboarding/introCues.ts) through the same reverb
 # and volume the Mac plays, and writes apps/desktop/src/assets/IntroMusic.wav (16-bit stereo, 44.1 kHz), which
 # the desktop shells on Linux and Windows play. Needs macOS, swiftc, afconvert and node.
@@ -25,7 +25,7 @@ cues="$(cd "$repo/apps/browser" && node --no-warnings --import ./src/test-loader
 
 sed -e '/^import ArdiaCore$/d' \
   -e 's/LaunchConfig.shared.background && !LaunchConfig.shared.instanceFlag("allowAudio")/false/' \
-  "$repo/packages/shell/ios/IntroMusic.swift" > "$work/IntroMusic.swift"
+  "$repo/scripts/windows/IntroMusic.swift" > "$work/IntroMusic.swift"
 grep -q 'private static let silent: Bool = {' "$work/IntroMusic.swift"
 if grep -q 'LaunchConfig' "$work/IntroMusic.swift"; then
   echo "render-intro-music: IntroMusic.swift uses LaunchConfig in a way this script doesn't stand in for" >&2

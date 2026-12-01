@@ -144,6 +144,11 @@ pub fn adopt_parked(
         let mut tab = Tab::new(id.clone(), window.clone(), profile.clone(), "", now);
         tab.apply_snapshot(p.snapshot.clone(), now);
         tab.profile_id = profile.clone();
+        if p.group_id.is_some() {
+            tab.pin = None;
+        } else if tab.pin.is_none() {
+            tab.pin = Some(TabPin::TILE);
+        }
         tab.page = TabPage::ASLEEP;
         tab.pin_key = Some(p.id.clone());
         Arc::make_mut(&mut s.tabs).insert(id.clone(), Arc::new(tab));
@@ -252,10 +257,12 @@ pub fn park_back(
     if tabs.is_empty() {
         persisted.parked_pins.shift_remove(profile);
     } else {
-        let splits = persisted
-            .parked_pins
-            .get(profile)
-            .and_then(|p| p.splits.clone());
+        let splits = before.and_then(|p| p.splits.clone()).or_else(|| {
+            persisted
+                .parked_pins
+                .get(profile)
+                .and_then(|p| p.splits.clone())
+        });
         persisted.parked_pins.insert(
             profile.clone(),
             ParkedPins {
@@ -346,9 +353,11 @@ pub fn pinned_state(
     let marked = |key: &str| base(&format!("{PIN_ROW}{key}")).and_then(|v| v.as_i64()) == Some(ROW);
     let park = park_window_id(profile);
     let shown = s.windows.get(&home).is_some_and(|w| {
-        w.tab_ids
-            .iter()
-            .any(|id| s.tabs.get(id).is_some_and(|t| t.profile_id == *profile))
+        w.profile_id == *profile
+            || w.tab_ids.iter().any(|id| {
+                s.tabs.get(id).is_some_and(|t| t.profile_id == *profile)
+                    && s.in_pinned_container(id.as_str())
+            })
     });
     let parked_before = s.persisted.parked_pins.get(profile).cloned();
     if parked_before.is_some() || !shown {

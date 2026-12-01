@@ -75,11 +75,11 @@ pub enum Read {
 }
 
 pub fn read_regular(path: &Path) -> Read {
+    use crate::fs_modes::OpenFlags;
     use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt;
     let file = match std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .open_flags(crate::fs_modes::NO_WAIT)
         .open(path)
     {
         Ok(file) => file,
@@ -513,16 +513,26 @@ pub fn start(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) {
         old.stop();
     }
     let carried = crate::counted::carried();
-    std::thread::Builder::new()
+    let reader = Arc::downgrade(coordinator);
+    let spawned = std::thread::Builder::new()
         .name("config-theme".into())
         .spawn(move || {
             let _counting = carried.enter();
-            theme.reconcile();
+            read_at_launch(&theme, &reader);
             theme.watch();
             theme.reconcile();
-        })
-        .map(drop)
-        .unwrap_or_else(|error| log::warn!("[config] the theme reader didn't start: {error}"));
+        });
+    if let Err(error) = spawned {
+        log::warn!("[config] the theme reader didn't start: {error}");
+        coordinator.post(AppCoordinator::end_launch_config_read);
+    }
+}
+
+pub(crate) fn read_at_launch(theme: &ConfigTheme, coordinator: &Weak<AppCoordinator>) {
+    theme.reconcile();
+    if let Some(c) = coordinator.upgrade() {
+        c.post(AppCoordinator::end_launch_config_read);
+    }
 }
 
 pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<ConfigTheme> {

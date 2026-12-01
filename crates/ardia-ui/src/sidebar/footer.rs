@@ -82,15 +82,31 @@ pub fn on_pixel_grid(width: f32, pixel: f32) -> f32 {
     (width / pixel).ceil() * pixel
 }
 
-pub fn switcher_icons(icons: Vec<Option<String>>, room: f32, pixel: f32) -> Vec<Option<String>> {
-    let width: f32 = icons
-        .iter()
-        .map(|i| on_pixel_grid(switcher_cell(i.is_some()), pixel))
-        .sum();
-    if width <= room {
-        icons
+pub fn switcher_icons(
+    icons: Vec<Option<String>>,
+    active: Option<usize>,
+    room: f32,
+    pixel: f32,
+) -> Vec<Option<String>> {
+    let fits = |marks: &[Option<String>]| -> bool {
+        marks
+            .iter()
+            .map(|i| on_pixel_grid(switcher_cell(i.is_some()), pixel))
+            .sum::<f32>()
+            <= room
+    };
+    if fits(&icons) {
+        return icons;
+    }
+    let only_active: Vec<Option<String>> = icons
+        .into_iter()
+        .enumerate()
+        .map(|(index, icon)| if Some(index) == active { icon } else { None })
+        .collect();
+    if fits(&only_active) {
+        only_active
     } else {
-        icons.iter().map(|_| None).collect()
+        only_active.iter().map(|_| None).collect()
     }
 }
 
@@ -285,7 +301,7 @@ fn shifted(state: &mut FooterState, id: &ProfileId, target: f32, now: Instant) -
 }
 
 fn tooltip_above(c: &Chrome, name: SharedString, cell: f32, key: String) -> AnyElement {
-    let p = *c.p;
+    let p = *c.surface().p;
     let delay = TOOLTIP_DELAY.as_secs_f32();
     let total = delay + TOOLTIP_FADE.as_secs_f32();
     div()
@@ -403,7 +419,8 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
         })
         .collect();
     let pixel = 1.0 / crate::scale::current();
-    let icons = switcher_icons(saved, width - 2.0 * side_room, pixel);
+    let active = ids.iter().position(|id| *id == c.window.profile_id);
+    let icons = switcher_icons(saved, active, width - 2.0 * side_room, pixel);
     let Some(widths) = fitted_cells(&icons, dots_row_room(width, side_room), pixel) else {
         with_footer(&key, |s| s.reorder = None);
         crate::sidebar::drag::with_drag(&key, |s| {
@@ -819,9 +836,20 @@ mod tests {
     #[test]
     fn icons_fall_back_to_dots_when_they_do_not_fit() {
         let icons = vec![Some("🏠".to_owned()), None];
-        assert_eq!(switcher_icons(icons.clone(), 100.0, 1.0), icons);
-        assert_eq!(switcher_icons(icons.clone(), 30.0, 1.0), vec![None, None]);
-        assert_eq!(switcher_icons(icons, 38.0, 1.0 / 0.85), vec![None, None]);
+        assert_eq!(switcher_icons(icons.clone(), Some(0), 100.0, 1.0), icons);
+        assert_eq!(switcher_icons(icons.clone(), None, 100.0, 1.0), icons);
+        assert_eq!(
+            switcher_icons(icons.clone(), Some(1), 30.0, 1.0),
+            vec![None, None]
+        );
+        assert_eq!(
+            switcher_icons(icons.clone(), None, 30.0, 1.0),
+            vec![None, None]
+        );
+        assert_eq!(
+            switcher_icons(icons, None, 38.0, 1.0 / 0.85),
+            vec![None, None]
+        );
     }
 
     #[test]
@@ -838,6 +866,71 @@ mod tests {
         assert_eq!(dot_size(12.0), 6.0);
         assert_eq!(dot_size(6.0), 4.0);
         assert_eq!(dot_size(2.0), 1.0);
+    }
+
+    fn emoji(count: usize) -> Vec<Option<String>> {
+        vec![Some("🏠".to_owned()); count]
+    }
+
+    fn only_icon_at(count: usize, at: usize) -> Vec<Option<String>> {
+        (0..count)
+            .map(|i| (i == at).then(|| "🏠".to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn the_active_profile_keeps_its_icon_when_the_others_fall_back_to_dots() {
+        let default_room = ardia_theme::layout::DEFAULT_SIDEBAR_WIDTH - 2.0 * sidebar::INSET;
+        assert_eq!(default_room, 172.0);
+        for count in [7, 11] {
+            let wide = SWITCHER_ICON_CELL * count as f32;
+            assert!(
+                wide > default_room,
+                "{count} icons overflow the default footer"
+            );
+            for active in [0, count / 2, count - 1] {
+                assert_eq!(
+                    switcher_icons(emoji(count), Some(active), default_room, 1.0),
+                    only_icon_at(count, active),
+                    "{count} profiles, active {active}"
+                );
+            }
+        }
+        let beside_downloads = 104.0;
+        assert_eq!(
+            switcher_icons(emoji(5), Some(2), beside_downloads, 1.0),
+            only_icon_at(5, 2)
+        );
+    }
+
+    #[test]
+    fn the_row_is_as_wide_as_dots_plus_one_icon_and_no_wider() {
+        let n = 11;
+        let needed = switcher_cell(false) * (n - 1) as f32 + switcher_cell(true);
+        assert_eq!(
+            switcher_icons(emoji(n), Some(4), needed, 1.0),
+            only_icon_at(n, 4)
+        );
+        assert_eq!(
+            switcher_icons(emoji(n), Some(4), needed - 0.5, 1.0),
+            vec![None; n]
+        );
+    }
+
+    #[test]
+    fn an_active_profile_without_an_icon_leaves_every_mark_a_dot() {
+        let mut icons = emoji(9);
+        icons[3] = None;
+        assert_eq!(
+            switcher_icons(icons.clone(), Some(3), 172.0, 1.0),
+            vec![None; 9]
+        );
+        assert_eq!(switcher_icons(icons, None, 172.0, 1.0), vec![None; 9]);
+    }
+
+    #[test]
+    fn a_profile_that_is_not_in_the_row_keeps_no_icon() {
+        assert_eq!(switcher_icons(emoji(9), Some(9), 172.0, 1.0), vec![None; 9]);
     }
 
     #[test]
