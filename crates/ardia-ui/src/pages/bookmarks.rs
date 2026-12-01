@@ -93,6 +93,7 @@ pub struct BookmarksUi {
     pub generation: u64,
     pub focus: FocusHandle,
     cover: CoverProbe,
+    cover_watched: Rc<std::cell::Cell<bool>>,
     listing: Option<Rc<Listing>>,
     search_index: Option<Rc<SearchIndex>>,
     tree_rows: Option<Rc<TreeRows>>,
@@ -160,6 +161,7 @@ impl BookmarksUi {
             generation: 0,
             focus: cx.focus_handle(),
             cover: CoverProbe::default(),
+            cover_watched: Rc::default(),
             listing: None,
             search_index: None,
             tree_rows: None,
@@ -771,8 +773,13 @@ impl RenderOnce for BookmarksPage {
         };
         let menu = state.menu.clone();
         let cover = state.cover.clone();
-        if state.drop.is_some() {
-            watch_cover(ctx.clone(), cover.clone(), window);
+        if state.drop.is_some() && !state.cover_watched.replace(true) {
+            watch_cover(
+                ctx.clone(),
+                cover.clone(),
+                CoverWatch(state.cover_watched.clone()),
+                window,
+            );
         }
         let undo_count = state.undo.as_ref().map(|u| u.count);
 
@@ -1124,14 +1131,24 @@ fn aims_drops(
     })
 }
 
-fn watch_cover(ctx: PageCtx, cover: CoverProbe, window: &Window) {
+struct CoverWatch(Rc<std::cell::Cell<bool>>);
+
+impl std::ops::Drop for CoverWatch {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+fn watch_cover(ctx: PageCtx, cover: CoverProbe, watch: CoverWatch, window: &Window) {
     window.on_next_frame(move |window, cx| {
-        if !cx.has_active_drag() || ctx.ui.read(cx).drop.is_none() {
+        if ctx.ui.read(cx).drop.is_none() {
             return;
         }
-        if cover.uncovered_at(window.mouse_position(), window) {
-            watch_cover(ctx, cover, window);
+        let dragging = cx.active_drag_value::<BookmarkDrag>().is_some();
+        if dragging && cover.uncovered_at(window.mouse_position(), window) {
+            watch_cover(ctx, cover, watch, window);
         } else {
+            std::mem::drop(watch);
             ctx.ui.update(cx, |ui, cx| {
                 ui.drop = None;
                 cx.notify();
