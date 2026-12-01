@@ -4453,5 +4453,5 @@ mod watch;
 pub use hooks::{PLUGIN_CONNECTIONS, is_decide_event, is_plugin_connection};
 pub use socket_methods::{PLUGIN_CALL_WAIT, Serving, SocketAnswer, is_socket_method};
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests;

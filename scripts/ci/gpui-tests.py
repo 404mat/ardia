@@ -75,6 +75,7 @@ MACOS_CASES = {
         "tests::switcher_extras::the_close_key_closes_the_focused_row_not_the_active_tab",
         "tests::switcher_extras::the_wheel_scrolls_an_overflowing_row_and_counts_once",
         "tests::tab_switcher_keys::a_browser_shortcut_on_control_return_doesnt_beat_the_open_switcher",
+        "tests::tab_switcher_keys::a_click_before_the_panel_shows_cancels_the_switch",
         "tests::tab_switcher_keys::escape_or_a_click_outside_closes_the_switcher_without_switching",
         "tests::tab_switcher_keys::from_a_focused_field_control_return_commits_and_control_escape_gives_the_field_back",
         "tests::tab_switcher_keys::releasing_control_takes_the_pick_wherever_the_keyboard_is",
