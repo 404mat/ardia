@@ -43,6 +43,17 @@ class PagePasskeysTest {
     }
 
     @Test
+    fun aSavedAnswerFromAnotherWebViewVersionIsNotReported() {
+        PagePasskeys.noteEntitled(harness.context, true, provider = "com.example.webview/1")
+        assertEquals(true, PagePasskeys.entitled(harness.context, provider = "com.example.webview/1"))
+        assertEquals(null, PagePasskeys.entitled(harness.context, provider = "com.example.webview/2"))
+        assertEquals(null, PagePasskeys.entitled(harness.context, provider = null))
+        PagePasskeys.noteEntitled(harness.context, false, provider = "com.example.webview/2")
+        assertEquals(false, PagePasskeys.entitled(harness.context, provider = "com.example.webview/2"))
+        assertEquals(null, PagePasskeys.entitled(harness.context, provider = "com.example.webview/1"))
+    }
+
+    @Test
     fun theAppMayPassAPagesOriginToCredentialManager() {
         assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
         assertEquals(PackageManager.PERMISSION_GRANTED, harness.context.checkSelfPermission("android.permission.CREDENTIAL_MANAGER_SET_ORIGIN"))

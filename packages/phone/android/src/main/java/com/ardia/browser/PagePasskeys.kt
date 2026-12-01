@@ -3,12 +3,15 @@ package com.ardia.browser
 import android.annotation.SuppressLint
 import android.content.Context
 import android.webkit.WebSettings
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 
 object PagePasskeys {
     private const val PREFERENCES = "ardia-page-passkeys"
     private const val ENTITLED = "entitled"
+    private const val PROVIDER = "provider"
 
     fun featureSupported(): Boolean = runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION) }.getOrDefault(false)
 
@@ -23,14 +26,19 @@ object PagePasskeys {
 
     private fun preferences(context: Context) = (context.applicationContext ?: context).getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
-    fun noteEntitled(context: Context, entitled: Boolean) {
+    fun webViewProvider(context: Context): String? = runCatching {
+        WebViewCompat.getCurrentWebViewPackage(context.applicationContext ?: context)?.let { "${it.packageName}/${PackageInfoCompat.getLongVersionCode(it)}" }
+    }.getOrNull()
+
+    fun noteEntitled(context: Context, entitled: Boolean, provider: String? = webViewProvider(context)) {
         val stored = preferences(context)
-        if (stored.contains(ENTITLED) && stored.getBoolean(ENTITLED, false) == entitled) return
-        stored.edit().putBoolean(ENTITLED, entitled).apply()
+        if (stored.contains(ENTITLED) && stored.getBoolean(ENTITLED, false) == entitled && stored.getString(PROVIDER, null) == provider) return
+        stored.edit().putBoolean(ENTITLED, entitled).putString(PROVIDER, provider).apply()
     }
 
-    fun entitled(context: Context): Boolean? {
+    fun entitled(context: Context, provider: String? = webViewProvider(context)): Boolean? {
         val stored = preferences(context)
-        return if (stored.contains(ENTITLED)) stored.getBoolean(ENTITLED, false) else null
+        if (provider == null || !stored.contains(ENTITLED) || stored.getString(PROVIDER, null) != provider) return null
+        return stored.getBoolean(ENTITLED, false)
     }
 }

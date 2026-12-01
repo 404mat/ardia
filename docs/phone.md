@@ -184,9 +184,11 @@ Pages in Ardia can create and use passkeys through Android's Credential Manager,
   "signatures": [{"build": "release", "cert_fingerprint_sha256": "8A:B5:…:98:BC"}]}}`, and a second entry for the
   `.dev` package with `"build": "userdebug"` and the debug fingerprint.
 - **Telemetry.** `passkey_entitled` rides on the daily `usage_counts`: true when the last page WebView made had browser
-  mode on, false when the WebView lacks the feature, absent before any page was made. Native keeps it in the
-  `ardia-page-passkeys` preferences (`PagePasskeys.noteEntitled`, written only when it changes) and
-  `ArdiaPhoneSystem.passkeyEntitled` hands it to the daily set.
+  mode on, false when the WebView lacks the feature, absent before any page was made. It says how the WebView is set
+  up, not whether a password manager accepts Ardia. Native keeps it in the `ardia-page-passkeys` preferences with the
+  WebView package and version it was read from (`PagePasskeys.noteEntitled`, written only when either changes), and
+  `ArdiaPhoneSystem.passkeyEntitled` hands it to the daily set only while that is still the phone's WebView, so the
+  send at launch never carries an answer from a WebView that was since updated, downgraded or switched.
 - **Tests.** `PagePasskeysTest` (device): both profiles get browser mode, the app holds `CREDENTIAL_MANAGER_SET_ORIGIN`
   on Android 14+, and with the feature reported missing both profiles stay at `WEB_AUTHENTICATION_SUPPORT_NONE` and
   load pages. `SoftwarePasskeysTest` checks the test provider's keys.

@@ -59,7 +59,7 @@ class TestPasskeyProvider : CredentialProviderService() {
     ) {
         val caller = request.callingAppInfo
         Log.i(TAG, "begin create from ${caller?.packageName} origin=${caller?.let(::privilegedOrigin)}")
-        if (request !is BeginCreatePublicKeyCredentialRequest) {
+        if (request !is BeginCreatePublicKeyCredentialRequest || (caller != null && privilegedOrigin(caller) == null)) {
             callback.onResult(BeginCreateCredentialResponse())
             return
         }
@@ -73,11 +73,15 @@ class TestPasskeyProvider : CredentialProviderService() {
     ) {
         val caller = request.callingAppInfo
         Log.i(TAG, "begin get from ${caller?.packageName} origin=${caller?.let(::privilegedOrigin)}")
+        if (caller != null && privilegedOrigin(caller) == null) {
+            callback.onResult(BeginGetCredentialResponse())
+            return
+        }
         val entries = request.beginGetCredentialOptions.filterIsInstance<BeginGetPublicKeyCredentialOption>().flatMap { option ->
             val rpId = runCatching { JSONObject(option.requestJson).optString("rpId") }.getOrNull().orEmpty()
             SoftwarePasskeys.all(this, rpId).map { stored ->
                 val extras = Bundle().apply { putString(CREDENTIAL_ID, SoftwarePasskeys.b64url(stored.id)) }
-                PublicKeyCredentialEntry.Builder(this, stored.userName.ifEmpty { "Ardia test passkey" }, pending(GET, extras), option).build()
+                PublicKeyCredentialEntry.Builder(this, if (caller == null) "Ardia test passkey" else stored.userName.ifEmpty { "Ardia test passkey" }, pending(GET, extras), option).build()
             }
         }
         callback.onResult(BeginGetCredentialResponse(credentialEntries = entries))
@@ -114,7 +118,11 @@ class TestPasskeyActivity : Activity() {
             PendingIntentHandler.setCreateCredentialException(result, CreateCredentialUnknownException("caller is not an allowed browser"))
             return
         }
-        val json = SoftwarePasskeys.register(this, call.requestJson, origin.trimEnd('/'))
+        val json = runCatching { SoftwarePasskeys.register(this, call.requestJson, origin.trimEnd('/')) }.getOrNull()
+        if (json == null) {
+            PendingIntentHandler.setCreateCredentialException(result, CreateCredentialUnknownException("the request could not be read"))
+            return
+        }
         PendingIntentHandler.setCreateCredentialResponse(result, CreatePublicKeyCredentialResponse(json))
     }
 
@@ -124,9 +132,9 @@ class TestPasskeyActivity : Activity() {
         val origin = request?.callingAppInfo?.let(::privilegedOrigin)
         Log.i(TAG, "get from ${request?.callingAppInfo?.packageName} origin=$origin")
         val chosen = intent.getStringExtra(CREDENTIAL_ID)?.let(SoftwarePasskeys::fromB64url)
-        val json = if (option != null && origin != null) SoftwarePasskeys.assert(this, option.requestJson, origin.trimEnd('/'), option.clientDataHash, chosen) else null
+        val json = if (option != null && origin != null) runCatching { SoftwarePasskeys.assert(this, option.requestJson, origin.trimEnd('/'), option.clientDataHash, chosen) }.getOrNull() else null
         if (json == null) {
-            PendingIntentHandler.setGetCredentialException(result, GetCredentialUnknownException("caller is not an allowed browser"))
+            PendingIntentHandler.setGetCredentialException(result, GetCredentialUnknownException("caller is not an allowed browser, or the request could not be read"))
             return
         }
         PendingIntentHandler.setGetCredentialResponse(result, GetCredentialResponse(PublicKeyCredential(json)))
