@@ -135,6 +135,8 @@ impl AppCoordinator {
                 }
             );
         }
+        let search = state.default_search_engine();
+        crate::webkit::context_menu::set_search_engine(&search.id, &search.name);
         self.reconcile_webkit(&self.store().snapshot());
         let state = self.store().snapshot();
         self.bridge.lock().lifecycle.begin_pass();
@@ -401,6 +403,7 @@ impl AppCoordinator {
         engine: &Arc<dyn BrowserEngine>,
     ) {
         self.note_shown_tab_closing(engine_tab);
+        self.drop_tab_held_prompts(engine_tab);
         self.unbind_tab(tab);
         let confirmed = {
             let mut bridge = self.bridge.lock();
@@ -500,6 +503,7 @@ impl AppCoordinator {
                 bridge.gpui_requested.remove(&window);
             }
             self.forget_closed_window(&window);
+            self.rehome_waiting_links(&window, state, engine);
             if let Err(problem) = engine.close_window(engine_window)
                 && !problem.is_gone()
             {
@@ -1085,17 +1089,18 @@ impl AppCoordinator {
             }
             engine_tab
         };
-        if let Some(engine_tab) = engine_tab
-            && let Some(side) = self.side()
-        {
-            let (view, devtools) = {
-                let mut side = side.borrow_mut();
-                (
-                    side.views.remove(&engine_tab),
-                    side.devtools.remove(&engine_tab),
-                )
-            };
-            drop((view, devtools));
+        if let Some(engine_tab) = engine_tab {
+            self.drop_tab_held_prompts(engine_tab);
+            if let Some(side) = self.side() {
+                let (view, devtools) = {
+                    let mut side = side.borrow_mut();
+                    (
+                        side.views.remove(&engine_tab),
+                        side.devtools.remove(&engine_tab),
+                    )
+                };
+                drop((view, devtools));
+            }
         }
         if engine_tab.is_some() && self.store().snapshot().tab(tab.as_str()).is_some() {
             self.dispatch_quietly(Action::UpdatePage {
@@ -1199,6 +1204,7 @@ impl AppCoordinator {
 
 impl AppCoordinator {
     pub(crate) fn forget_closed_window(&self, window: &WindowId) {
+        crate::little_handoff::closed(window);
         self.close_popup(window);
         self.shut_side_panel(window);
         let mut bridge = self.bridge.lock();

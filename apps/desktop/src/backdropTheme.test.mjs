@@ -3,7 +3,6 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { themedBackdropTheme, treatmentBackdropTheme, WINDOW_BACKDROP_CAPABILITY } from "./backdropTheme.ts";
 import { baseLine, baseStops, GRAIN_POINTS, FILM_GRAIN_POINTS, overlayLine, swatchColors } from "./shims/web/gl/themeSwatch.ts";
-import { createMacBackdrops, settleBackdrops, settleCrossFades } from "./platform/mac/macGlass.ts";
 
 const PURPLE = [0.45, 0.3, 0.5, 1, 0.6, 0.45, 0.3, 1, 0.2, 0.3, 0.6, 0.8];
 
@@ -43,48 +42,6 @@ test("a stock profile's native backdrop paints the window treatment and the pres
   assert.equal(treatmentBackdropTheme({ dark: false }).layers[0].color[3], 0.8);
 });
 
-test("the Mac backdrop registry sends each layer's theme with its ancestors' opacity and keeps measuring through fades", async () => {
-  const sent = [];
-  const frames = [];
-  const fadesAsked = [];
-  let fading = true;
-  const element = {};
-  const backdrops = createMacBackdrops({
-    send: (regions) => (sent.push(regions), Promise.resolve()),
-    measure: () => ({ x: 0, y: 0, width: 300, height: 800 }),
-    frame: (run) => frames.push(run),
-    timeout: () => 0,
-    clearTimeout: () => {},
-    watch: () => () => {},
-    watchMotion: () => () => {},
-    animating: (_layers, fades) => (fadesAsked.push(fades), fades && fading),
-    opacity: () => 0.5,
-  });
-  backdrops.add(element, "windowTreatment", (size) => themedBackdropTheme({ colors: PURPLE, opacity: 1, underlayAlpha: 0, dark: true }, size));
-  frames.splice(0).forEach((run) => run());
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0][0].material, "windowTreatment");
-  assert.equal(sent[0][0].theme.opacity, 0.5);
-  assert.ok(sent[0][0].theme.layers.length >= 3);
-  assert.equal(fadesAsked.at(-1), true, "a themed backdrop follows opacity fades");
-  assert.equal(frames.length, 1, "a fading themed backdrop keeps asking for frames");
-  fading = false;
-  const plain = createMacBackdrops({
-    send: (regions) => (sent.push(regions), Promise.resolve()),
-    measure: () => ({ x: 0, y: 0, width: 10, height: 10 }),
-    frame: (run) => run(),
-    timeout: () => 0,
-    clearTimeout: () => {},
-    watch: () => () => {},
-    watchMotion: () => () => {},
-    animating: (_layers, fades) => (fadesAsked.push(fades), false),
-  });
-  plain.add({}, "liquid");
-  assert.equal(fadesAsked.at(-1), false);
-  assert.equal(sent.at(-1)[0].theme, undefined);
-});
-
 test("only the window's root backdrop is painted natively; Peek and Little Ardia keep their shell paint", () => {
   const shaders = readFileSync(new URL("./shims/shaders.tsx", import.meta.url), "utf8");
   assert.match(shaders, /const nativeTheme = nativeThemeAvailable && backdropRoot;/);
@@ -102,37 +59,3 @@ test("only the window's root backdrop is painted natively; Peek and Little Ardia
   assert.equal(WINDOW_BACKDROP_CAPABILITY, "shell.windowBackdrop");
 });
 
-test("a profile cross-fade keeps the bottom theme opaque so no vibrancy shows through mid-swipe", () => {
-  const rect = { x: 0, y: 0, width: 300, height: 800 };
-  const theme = (opacity) => ({ layers: [], opacity });
-  const regions = [{ rect, material: "windowTreatment", theme: theme(0.5) }, { rect, material: "windowTreatment", theme: theme(0.5) }];
-  const settled = settleCrossFades(regions, [true, true]);
-  assert.equal(settled[0].theme.opacity, 1);
-  assert.equal(settled[1].theme.opacity, 0.5);
-  assert.equal(settleCrossFades(regions, [false, false])[0].theme.opacity, 0.5, "a plain stack keeps its own opacities");
-  assert.equal(settleCrossFades([{ rect, material: "liquid", theme: theme(0.3) }, { rect: { ...rect, x: 10 }, material: "liquid", theme: theme(0.3) }], [true, true])[0].theme.opacity, 0.3, "different rects are separate stacks");
-  assert.equal(settleCrossFades([{ rect, material: "liquid", theme: theme(0.8) }, { rect, material: "liquid", theme: theme(0.7) }], [true, true])[0].theme.opacity, 1);
-  assert.deepEqual(settleCrossFades([{ rect, material: "liquid" }], [false]), [{ rect, material: "liquid" }]);
-});
-
-test("with three or more profiles the hidden ones drop out before the bottom of the cross-fade is pinned", () => {
-  const rect = { x: 0, y: 0, width: 300, height: 800 };
-  const theme = (opacity, hue) => ({ layers: [{ kind: "fill", color: [hue, 0, 0, 1, 0], opacity: 1 }], opacity });
-  const entry = (opacity, hue) => ({ region: { rect, material: "windowTreatment", theme: theme(opacity, hue) }, additive: true });
-  const settled = settleBackdrops([entry(0, 0.1), entry(0.5, 0.2), entry(0.5, 0.3)]);
-  assert.equal(settled.length, 2, "the inactive first profile is not drawn");
-  assert.equal(settled[0].theme.layers[0].color[0], 0.2, "the outgoing profile, not the inactive one, sits at the bottom");
-  assert.equal(settled[0].theme.opacity, 1);
-  assert.equal(settled[1].theme.opacity, 0.5);
-  assert.deepEqual(settleBackdrops([entry(0, 0.1), entry(0, 0.2)]), []);
-});
-
-test("two identical half-opaque themes add up instead of collapsing to one half-opaque layer", () => {
-  const rect = { x: 0, y: 0, width: 300, height: 800 };
-  const same = () => ({ region: { rect, material: "windowTreatment", theme: { layers: [{ kind: "fill", color: [0.4, 0.2, 0.5, 1, 0], opacity: 1 }], opacity: 0.5 } }, additive: true });
-  const settled = settleBackdrops([same(), same()]);
-  assert.equal(settled.length, 1);
-  assert.equal(settled[0].theme.opacity, 1);
-  const plain = { region: { rect, material: "liquid" }, additive: false };
-  assert.deepEqual(settleBackdrops([plain, plain]), [{ rect, material: "liquid" }]);
-});

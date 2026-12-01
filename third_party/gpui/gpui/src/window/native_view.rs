@@ -92,10 +92,12 @@ pub(crate) struct NativeViewState {
     window: AnyWindowHandle,
     focus_handle: FocusHandle,
     background: Cell<Hsla>,
+    scales_by_layer: Cell<bool>,
     /// The hitbox of the occurrence that shows the view, which is the one
     /// painted first in a frame that paints the view more than once.
     shown_hitbox: Cell<Option<HitboxId>>,
     corner_radii: Cell<Corners<Pixels>>,
+    hole_radii: Cell<Corners<Pixels>>,
     /// The hitbox of the element that holds the shown occurrence, which a
     /// position in a rounded corner sees through along with the view.
     holder_hitbox: Cell<Option<HitboxId>>,
@@ -133,8 +135,10 @@ impl NativeView {
             window: window.handle,
             focus_handle: cx.focus_handle(),
             background: Cell::new(Hsla::transparent_black()),
+            scales_by_layer: Cell::new(false),
             shown_hitbox: Cell::new(None),
             corner_radii: Cell::new(Corners::default()),
+            hole_radii: Cell::new(Corners::default()),
             holder_hitbox: Cell::new(None),
             reserved_actions: RefCell::default(),
             _attachment: attachment,
@@ -167,6 +171,11 @@ impl NativeView {
         cx.defer(move |cx| {
             window.update(cx, |_, window, _| window.refresh()).ok();
         });
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_scales_by_layer(&self, on: bool) {
+        self.0.scales_by_layer.set(on);
     }
 
     /// Makes key bindings for `A` apply before the view sees the key.
@@ -324,6 +333,13 @@ impl Element for NativeViewElement {
             bounds: window.cover_bounds(hitbox.content_mask.bounds),
         };
         let opacity = window.element_opacity();
+        let hole_scale = window.scale_factor() * scale * axis_scale.x.min(axis_scale.y);
+        let hole_corner_radii = self
+            .0
+            .0
+            .hole_radii
+            .get()
+            .map(|radius| ScaledPixels((radius.0 * hole_scale).max(0.)));
         window.next_frame.scene.insert_primitive(PaintNativeView {
             order: 0,
             id,
@@ -331,6 +347,7 @@ impl Element for NativeViewElement {
             bounds,
             content_mask,
             background: self.0.0.background.get(),
+            scales_by_layer: self.0.0.scales_by_layer.get(),
             layout_size,
             scale,
             axis_scale,
@@ -339,6 +356,7 @@ impl Element for NativeViewElement {
             } else {
                 opacity.clamp(0., 1.)
             },
+            hole_corner_radii,
         });
     }
 }
@@ -515,6 +533,20 @@ impl Window {
             view.0.corner_radii.set(radii);
             self.platform_window
                 .set_native_view_corner_radius(view.0.id, radii);
+        }
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_native_view_hole_radius(
+        &mut self,
+        view: &NativeView,
+        radii: impl Into<crate::Corners<Pixels>>,
+    ) {
+        if view.0.window == self.handle {
+            let radii = radii.into().map(|radius| (*radius).max(Pixels::ZERO));
+            if view.0.hole_radii.replace(radii) != radii {
+                self.refresh();
+            }
         }
     }
 }

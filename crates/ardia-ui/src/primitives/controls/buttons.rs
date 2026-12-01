@@ -126,6 +126,21 @@ fn interactive(
     (element, interaction)
 }
 
+fn clicks_through(
+    element: Stateful<Div>,
+    handler: Option<ClickHandler>,
+    label: Option<SharedString>,
+) -> Stateful<Div> {
+    element
+        .a11y_maybe(Role::Button, label)
+        .when_some(handler, |this, handler| {
+            this.on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                handler(event, window, cx);
+            })
+        })
+}
+
 fn clicks(
     element: Stateful<Div>,
     handler: Option<ClickHandler>,
@@ -162,8 +177,10 @@ pub struct IconButton {
     on_click: Option<ClickHandler>,
     on_context_menu: Option<ClickHandler>,
     symbol: Option<(Arc<dyn crate::host::UiHost>, SharedString)>,
+    symbol_name: Option<SharedString>,
     weight: SymbolWeight,
     centres_ink: bool,
+    passes_press: bool,
 }
 
 impl IconButton {
@@ -187,8 +204,10 @@ impl IconButton {
             on_click: None,
             on_context_menu: None,
             symbol: None,
+            symbol_name: None,
             weight: SymbolWeight::Regular,
             centres_ink: false,
+            passes_press: false,
         }
     }
 
@@ -198,6 +217,11 @@ impl IconButton {
         name: impl Into<SharedString>,
     ) -> Self {
         self.symbol = Some((host, name.into()));
+        self
+    }
+
+    pub fn symbol_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.symbol_name = Some(name.into());
         self
     }
 
@@ -283,6 +307,11 @@ impl IconButton {
         self
     }
 
+    pub fn passes_press(mut self) -> Self {
+        self.passes_press = true;
+        self
+    }
+
     pub fn on_context_menu(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -323,7 +352,13 @@ impl RenderOnce for IconButton {
         let label = self
             .label
             .or_else(|| self.tip.as_ref().map(|(text, _)| text.clone()));
-        clicks(element, self.on_click.filter(|_| enabled), label)
+        let handler = self.on_click.filter(|_| enabled);
+        let element = if self.passes_press {
+            clicks_through(element, handler, label)
+        } else {
+            clicks(element, handler, label)
+        };
+        element
             .aria_disabled(!enabled)
             .relative()
             .flex_none()
@@ -358,7 +393,13 @@ impl RenderOnce for IconButton {
                     ink,
                 ),
                 None => {
-                    let glyph = icon(self.icon, self.glyph, ink).weight(self.weight);
+                    let glyph = match self.symbol_name {
+                        Some(name) => {
+                            crate::primitives::icons::symbol_icon(name, self.icon, self.glyph, ink)
+                        }
+                        None => icon(self.icon, self.glyph, ink),
+                    }
+                    .weight(self.weight);
                     if self.centres_ink {
                         glyph.centres_ink().into_any_element()
                     } else {

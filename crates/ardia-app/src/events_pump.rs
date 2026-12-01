@@ -29,6 +29,16 @@ pub struct EngineFeed {
     control: Arc<Mutex<crate::control_ops::offscreen::ControlIdle>>,
 }
 
+impl EngineFeed {
+    pub(crate) fn is_queued(&self, event: &EngineEvent) -> bool {
+        self.subscription.is_queued(event)
+    }
+
+    pub(crate) fn quit_cancellations_in_flight(&self) -> Option<(u64, u64)> {
+        self.subscription.quit_cancellations_in_flight()
+    }
+}
+
 impl std::fmt::Debug for EngineFeed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EngineFeed")
@@ -64,7 +74,6 @@ impl EngineFeed {
                     log::warn!("the session didn't finish saving before the engine shut down");
                 }
             }
-            EngineEvent::QuitCancelled => shutting_down.store(false, Ordering::Release),
             _ => {}
         });
         let weak: Weak<EngineFeed> = Arc::downgrade(&feed);
@@ -267,13 +276,51 @@ impl PageBatch {
 }
 
 impl AppCoordinator {
+    pub(crate) fn quit_cancel_in_flight(&self) -> bool {
+        self.events_ahead
+            .lock()
+            .iter()
+            .any(|event| matches!(event, EngineEvent::QuitCancelled))
+            || self
+                .feed
+                .quit_cancellations_in_flight()
+                .is_some_and(|(_, queued)| queued > 0)
+    }
+
+    pub(crate) fn event_in_flight(&self, event: &EngineEvent) -> bool {
+        self.events_ahead.lock().contains(event) || self.feed.is_queued(event)
+    }
+
     pub(crate) fn apply_counted_events(&self, events: Vec<crate::counted::Counted<EngineEvent>>) {
+        let outer = {
+            let mut ahead = self.events_ahead.lock();
+            let outer = ahead.clone();
+            let mut layered: std::collections::VecDeque<EngineEvent> = events
+                .iter()
+                .map(crate::counted::Counted::get)
+                .filter(|event| touches_the_ledger(event))
+                .cloned()
+                .collect();
+            layered.extend(outer.iter().cloned());
+            *ahead = layered;
+            outer
+        };
+        let _restore = RestoreAhead {
+            app: self,
+            outer: Some(outer),
+        };
         self.begin_engine_events();
         let mut batch = PageBatch::default();
         let mut commits = Vec::new();
         for counted in events {
             let _counting = counted.enter();
             let event = counted.into_inner();
+            if touches_the_ledger(&event) {
+                let mut ahead = self.events_ahead.lock();
+                if ahead.front() == Some(&event) {
+                    ahead.pop_front();
+                }
+            }
             self.note_reader_event(&event);
             self.note_page_overlay(&event);
             self.note_media_event(&event);
@@ -450,10 +497,10 @@ impl AppCoordinator {
     fn apply_event(&self, event: EngineEvent) {
         match event {
             EngineEvent::Started => self.on_started(),
-            EngineEvent::WillShutDown => {
-                self.shutting_down.store(true, Ordering::Release);
-                crate::webkit::page::flush_history();
+            EngineEvent::WillShutDown if !self.engine_still_shutting_down() => {
+                log::info!("a shutdown the engine has since cancelled changes nothing");
             }
+            EngineEvent::WillShutDown => self.engine_will_shut_down(),
             EngineEvent::QuitCancelled => {
                 self.quit_cancelled_by_engine();
                 if !self.is_shutting_down() {
@@ -465,6 +512,11 @@ impl AppCoordinator {
                 if resync {
                     self.resync();
                 }
+                self.post(|coordinator| {
+                    crate::control_ops::devtools::reconcile(coordinator);
+                    coordinator.reconcile_control_status();
+                    coordinator.relist_engine_downloads();
+                });
             }
             EngineEvent::WindowCreatedByEngine {
                 window,
@@ -682,6 +734,22 @@ impl AppCoordinator {
                 tab,
                 ref prompt,
             } => {
+                if let Some(source) = tab
+                    && self
+                        .state_tab(source)
+                        .and_then(|t| self.window_of(&t))
+                        .is_none()
+                {
+                    if let Some(engine) = self.engine()
+                        && let Err(problem) =
+                            engine.resolve_extension_install(&prompt.request_id, false)
+                    {
+                        log::debug!(
+                            "the late extension install prompt was already gone: {problem}"
+                        );
+                    }
+                    return;
+                }
                 ardia_telemetry::counts::count("extension_install_prompts");
                 self.note_password_app_prompt(profile, tab, prompt);
                 self.bridge.lock().prompts.hold(event);
@@ -792,15 +860,17 @@ impl AppCoordinator {
             EngineEvent::DockReopen {
                 has_visible_windows,
             } => {
+                crate::link_activation::reopened();
                 ardia_telemetry::counts::count("dock_reopens");
                 if !has_visible_windows {
                     self.open_last_window_or_new(crate::last_window::LastWindowSource::Dock);
                 }
             }
-            EngineEvent::MenuCommand { command, .. } if command == "terminateRequested" => {
-                self.terminate_requested();
+            EngineEvent::MenuCommand { command, arg } if command == "terminateRequested" => {
+                self.terminate_requested(arg.as_deref());
             }
-            EngineEvent::MenuCommand { command, .. } if command == "terminateUnanswered" => {
+            EngineEvent::MenuCommand { command, arg } if command == "terminateUnanswered" => {
+                self.engine_quit_unanswered(arg.as_deref());
                 ardia_telemetry::counts::count("system_quits_unanswered");
             }
             EngineEvent::MenuCommand { command, .. } if command == "closedForeignWindow" => {
@@ -848,7 +918,18 @@ impl AppCoordinator {
                     self.password_app_extension_changed(&service);
                     self.extensions_changed();
                 }
-                ardia_engine::ServiceTopic::ExtensionsAction => self.extension_actions_changed(),
+                ardia_engine::ServiceTopic::ExtensionsAction => {
+                    if service
+                        .payload
+                        .get("kind")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("registry")
+                    {
+                        self.extensions_changed();
+                    } else {
+                        self.extension_actions_changed();
+                    }
+                }
                 ardia_engine::ServiceTopic::HistoryChanged => self.engine_history_changed(&service),
                 ardia_engine::ServiceTopic::BookmarksChanged => {
                     self.engine_bookmarks_changed(&service)
@@ -985,15 +1066,74 @@ impl AppCoordinator {
         self.boot_session();
     }
 
+    fn space_sharing_engine_profile(
+        &self,
+        owner: ProfileId,
+        engine_profile: Option<EngineProfileId>,
+        opener: Option<&TabId>,
+        window: &WindowId,
+    ) -> ProfileId {
+        let state = self.store.snapshot();
+        let candidates = opener
+            .and_then(|tab| state.tab(tab.as_str()))
+            .map(|tab| tab.profile_id.clone())
+            .into_iter()
+            .chain(state.window(window.as_str()).map(|w| w.profile_id.clone()));
+        let bridge = self.bridge.lock();
+        let shares = |profile: &ProfileId| {
+            *profile == owner
+                || engine_profile.is_some_and(|id| bridge.profiles.engine_of(profile) == Some(id))
+        };
+        let chosen = candidates.into_iter().find(|profile| shares(profile));
+        drop(bridge);
+        match chosen {
+            Some(chosen) => {
+                if chosen != owner {
+                    ardia_telemetry::counts::count("page_tabs_kept_in_their_space");
+                }
+                chosen
+            }
+            None => owner,
+        }
+    }
+
     fn open_window_for(
         &self,
         kind: WindowKind,
         known: Option<&Owner>,
         engine_profile: Option<EngineProfileId>,
     ) -> Option<(WindowId, Option<TabId>)> {
+        let profile = known.map(|known| match &known.owner {
+            ProfileOwner::Regular(owner) => {
+                let state = self.store.snapshot();
+                let focused = state
+                    .focus_order
+                    .first()
+                    .and_then(|window| state.window(window.as_str()))
+                    .map(|window| window.profile_id.clone());
+                let bridge = self.bridge.lock();
+                let front = focused
+                    .into_iter()
+                    .chain(std::iter::once(state.last_active_profile()))
+                    .find(|profile| {
+                        profile == owner
+                            || (engine_profile.is_some()
+                                && bridge.profiles.engine_of(profile) == engine_profile)
+                    });
+                drop(bridge);
+                match front {
+                    Some(front) if front != *owner => {
+                        ardia_telemetry::counts::count("page_windows_kept_in_their_space");
+                        front
+                    }
+                    _ => owner.clone(),
+                }
+            }
+            private => private.original().clone(),
+        });
         let outcome = match self.store.dispatch(Action::OpenWindow {
             kind,
-            profile: known.map(|known| known.owner.original().clone()),
+            profile,
             url: None,
             frame: None,
         }) {
@@ -1184,6 +1324,9 @@ impl AppCoordinator {
         if self.is_popup_tab(tab) {
             return;
         }
+        if self.bridge.lock().pending_links.contains_key(&tab) {
+            return;
+        }
         let Some(state_window) = self.state_window(window) else {
             log::debug!("{tab} arrived in {window}, which has no Ardia window");
             return;
@@ -1262,12 +1405,19 @@ impl AppCoordinator {
                 placeholder
             }
             _ => {
-                let profile = match owner {
-                    Some(ProfileOwner::Regular(profile)) => Some(profile),
-                    _ => None,
-                };
                 let opener_engine = opener;
                 let opener = opener.and_then(|opener| self.state_tab(opener));
+                let profile = match owner {
+                    Some(ProfileOwner::Regular(profile)) => {
+                        Some(self.space_sharing_engine_profile(
+                            profile,
+                            info.profile,
+                            opener.as_ref(),
+                            &state_window,
+                        ))
+                    }
+                    _ => None,
+                };
                 if let Some(opener) = opener.clone().filter(|_| link_opening_gated(disposition)) {
                     let pending = PendingLink {
                         window: state_window.clone(),
@@ -1431,6 +1581,11 @@ impl AppCoordinator {
                 (*tab, Some(url.clone()))
             }
             EngineEvent::DocumentCommitted { tab } => (*tab, None),
+            EngineEvent::TabRemoved { tab, window }
+                if self.left_for_its_pending_home(*tab, *window) =>
+            {
+                return;
+            }
             EngineEvent::TabWillClose { tab } | EngineEvent::TabRemoved { tab, .. } => {
                 self.bridge.lock().pending_links.remove(tab);
                 self.forget_link_notes(*tab);
@@ -1495,6 +1650,55 @@ impl AppCoordinator {
             self.bridge.lock().link_clicks.remove(&tab);
         }
         open
+    }
+
+    pub(crate) fn rehome_waiting_links(
+        &self,
+        closing: &WindowId,
+        state: &ardia_state::BrowserState,
+        engine: &Arc<dyn ardia_engine::BrowserEngine>,
+    ) {
+        let waiting: Vec<(EngineTabId, WindowId)> = {
+            let bridge = self.bridge.lock();
+            bridge
+                .pending_links
+                .iter()
+                .filter(|(_, pending)| pending.get().window == *closing)
+                .filter_map(|(tab, pending)| {
+                    let home = state.tab(pending.get().opener.as_str())?.window_id.clone();
+                    (home != *closing).then_some((*tab, home))
+                })
+                .collect()
+        };
+        for (tab, home) in waiting {
+            let Some(engine_home) = self.bridge.lock().windows.by_left(&home).copied() else {
+                continue;
+            };
+            match engine.adopt_tab(engine_home, tab) {
+                Ok(ardia_engine::Adoption::Adopted) => {
+                    if let Some(pending) = self.bridge.lock().pending_links.get_mut(&tab) {
+                        pending.get_mut().window = home;
+                    }
+                    ardia_telemetry::counts::count("link_tabs_kept_from_closed_window");
+                }
+                Ok(refused) => {
+                    log::debug!("{tab} couldn't follow its opener to {home}: {refused:?}");
+                }
+                Err(problem) => {
+                    log::debug!("{tab} couldn't follow its opener to {home}: {problem}");
+                }
+            }
+        }
+    }
+
+    fn left_for_its_pending_home(&self, tab: EngineTabId, from: EngineWindowId) -> bool {
+        let home = self
+            .bridge
+            .lock()
+            .pending_links
+            .get(&tab)
+            .map(|pending| pending.get().window.clone());
+        home.is_some_and(|home| self.state_window(from).as_ref() != Some(&home))
     }
 
     fn settle_pending_link_by_deadline(&self, tab: EngineTabId) {
@@ -1654,6 +1858,7 @@ impl AppCoordinator {
     fn on_tab_will_close(&self, tab: EngineTabId) {
         self.note_shown_tab_closing(tab);
         self.forget_page_notes_of(tab);
+        self.drop_tab_held_prompts(tab);
         if self.is_popup_tab(tab) {
             self.popup_tab_gone(tab);
             return;
@@ -1777,6 +1982,10 @@ impl AppCoordinator {
     }
 
     fn on_close_cancelled(&self, window: EngineWindowId) {
+        let asked = self.bridge.lock().windows.by_right(&window).cloned();
+        if let Some(asked) = asked {
+            crate::little_handoff::close_cancelled(&asked);
+        }
         let (forced, profiles) = {
             let mut bridge = self.bridge.lock();
             let requested = bridge.closing_windows.remove(&window);
@@ -2058,17 +2267,43 @@ impl AppCoordinator {
         request: u64,
         event: EngineEvent,
     ) {
+        if self.bridge.lock().prompts.downloads_answered(request) {
+            log::info!("the engine already took an answer to that downloads question");
+            return;
+        }
         if self.config.background {
             log::info!("closing with {count} downloads in progress cancels them in the background");
-            self.answer_close_with_downloads(request, true);
+            self.answer_downloads_question(request, true, false);
             return;
         }
         let quitting = self.is_shutting_down() || self.engine_is_quitting();
         if quitting && self.quit_downloads_confirmed() {
             ardia_telemetry::counts::count("quit_download_questions_merged");
-            self.answer_close_with_downloads(request, true);
+            self.answer_downloads_question(request, true, false);
             return;
         }
+        self.ask_close_with_downloads(window, count, request, event);
+    }
+
+    fn ask_close_with_downloads(
+        &self,
+        window: EngineWindowId,
+        count: i32,
+        request: u64,
+        event: EngineEvent,
+    ) {
+        let asking = {
+            let mut bridge = self.bridge.lock();
+            let asking = bridge
+                .prompts
+                .holds(&PromptKey::CloseWithDownloads(request));
+            bridge.prompts.hold(event);
+            asking
+        };
+        if asking {
+            return;
+        }
+        let quitting = self.is_shutting_down() || self.engine_is_quitting();
         let count = if quitting {
             count
                 .max(0)
@@ -2076,7 +2311,6 @@ impl AppCoordinator {
         } else {
             count
         };
-        self.bridge.lock().prompts.hold(event);
         let shown = self
             .state_window(window)
             .or_else(|| crate::menu_bridge::focused_window(&self.store.snapshot()));
@@ -2089,14 +2323,26 @@ impl AppCoordinator {
     }
 
     pub fn answer_close_with_downloads(&self, request: u64, close: bool) {
-        self.bridge
-            .lock()
-            .prompts
-            .release(&PromptKey::CloseWithDownloads(request));
-        if let Some(engine) = self.engine()
-            && let Err(problem) = engine.resolve_close_with_downloads(request, close)
+        self.answer_downloads_question(request, close, true);
+    }
+
+    pub fn answer_downloads_question(&self, request: u64, close: bool, chosen: bool) {
+        let key = PromptKey::CloseWithDownloads(request);
+        let asked = self.bridge.lock().prompts.release(&key);
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let Err(problem) = engine.resolve_close_with_downloads(request, close) else {
+            self.bridge.lock().prompts.note_downloads_answered(request);
+            return;
+        };
+        log::warn!("the downloads question didn't reach the engine: {problem}");
+        if let Some(event @ EngineEvent::ConfirmCloseWithDownloads { window, count, .. }) = asked
+            && chosen
+            && engine.events().has_open_prompt(&key)
         {
-            log::warn!("the downloads question didn't reach the engine: {problem}");
+            ardia_telemetry::counts::count("download_questions_asked_again");
+            self.ask_close_with_downloads(window, count, request, event);
         }
     }
 
@@ -2142,12 +2388,17 @@ impl AppCoordinator {
     }
 
     pub(crate) fn resync(&self) {
+        self.resync_system_quit();
         let Some(engine) = self.engine() else {
             return;
         };
         let held: Vec<crate::counted::Counted<EngineEvent>> = engine
             .open_prompts_stamped()
             .into_iter()
+            .filter(|(event, _)| {
+                !self.event_in_flight(event)
+                    && !(is_quit_request(event) && self.quit_cancel_in_flight())
+            })
             .map(|(event, stamp)| {
                 crate::counted::Counted::under(crate::counted::token_of(stamp.as_deref()), event)
             })
@@ -2184,8 +2435,24 @@ impl AppCoordinator {
                     },
                 });
             }
-            if let Ok(Some(prompt)) = engine.password_prompt(engine_tab) {
-                self.bridge.lock().prompts.password(&tab, &prompt);
+            let password = engine.password_prompt(engine_tab);
+            let autofill = engine.autofill_prompt(engine_tab);
+            let changed = {
+                let mut bridge = self.bridge.lock();
+                let prompts = &mut bridge.prompts;
+                let password = match password {
+                    Ok(Some(prompt)) => prompts.password(&tab, &prompt),
+                    Ok(None) => prompts.clear_password(&tab),
+                    Err(_) => false,
+                };
+                let autofill = match autofill {
+                    Ok(Some(prompt)) => prompts.autofill(&tab, &prompt),
+                    Ok(None) => prompts.clear_autofill(&tab, None),
+                    Err(_) => false,
+                };
+                password || autofill
+            };
+            if changed {
                 self.publish_prompts(&tab);
             }
         }
@@ -2200,6 +2467,32 @@ pub fn favicon_site_changed(icon_page: &str, url: &str) -> bool {
         return false;
     }
     ardia_state::omnibox::url::host_of(icon_page) != ardia_state::omnibox::url::host_of(url)
+}
+
+struct RestoreAhead<'a> {
+    app: &'a AppCoordinator,
+    outer: Option<std::collections::VecDeque<EngineEvent>>,
+}
+
+impl Drop for RestoreAhead<'_> {
+    fn drop(&mut self) {
+        if let Some(outer) = self.outer.take() {
+            *self.app.events_ahead.lock() = outer;
+        }
+    }
+}
+
+fn touches_the_ledger(event: &EngineEvent) -> bool {
+    event.prompt().is_some()
+        || matches!(
+            event,
+            EngineEvent::QuitCancelled | EngineEvent::WillShutDown
+        )
+        || matches!(event, EngineEvent::MenuCommand { command, .. } if command == "terminateUnanswered")
+}
+
+fn is_quit_request(event: &EngineEvent) -> bool {
+    matches!(event, EngineEvent::MenuCommand { command, .. } if command == "terminateRequested")
 }
 
 #[cfg(test)]

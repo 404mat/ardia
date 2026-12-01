@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::scale::px;
 use ardia_state::windows::{Popover, WindowKind};
 use ardia_theme::layout::{lights, sidebar};
@@ -13,6 +15,7 @@ use crate::msg::{MenuTarget, Msg};
 use crate::primitives::controls::{IconButton, progress_ring, tooltip};
 use crate::primitives::icons::{Icon, icon};
 use crate::window::chrome::Chrome;
+use crate::window::page_overlays::HistoryDirection;
 
 pub const INDICATOR_X: f32 = 84.0;
 pub const INDICATOR_HEIGHT: f32 = 34.0;
@@ -320,10 +323,23 @@ pub fn downloads_button(c: &Chrome) -> AnyElement {
         .when(open, |this| this.bg(p.toolbar_pressed))
         .hover(move |style| style.bg(p.toolbar_hover))
         .active(move |style| style.bg(p.toolbar_pressed))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, {
+            let window_id = c.window.id.clone();
+            move |event, _, cx| {
+                crate::popovers::downloads::note_button_press(&window_id, event);
+                cx.stop_propagation();
+            }
+        })
         .on_click({
             let emit = c.emit.clone();
-            move |_, window, cx| {
+            let window_id = c.window.id.clone();
+            move |event, window, cx| {
+                if matches!(event, gpui::ClickEvent::Mouse(_))
+                    && crate::popovers::downloads::click_closed_panel(&window_id)
+                {
+                    ardia_telemetry::counts::count("downloads_panel_closes_button");
+                    return;
+                }
                 ardia_telemetry::counts::count(if open {
                     "downloads_panel_closes_button"
                 } else {
@@ -431,13 +447,48 @@ fn header_tools(c: &Chrome) -> Vec<AnyElement> {
     let count = shown.len();
     let plate = TOOLS_PLATE.min(step);
     let y = lights::ARC_CENTER[1];
-    let place = move |center: f32, element: IconButton| {
+    let put = move |center: f32, element: AnyElement| {
         div()
             .absolute()
             .left(px(center - plate / 2.0 - sidebar::INSET))
             .top(px(y - plate / 2.0))
-            .child(element.square(plate, TOOLS_RADIUS).glyph(TOOLS_GLYPH))
+            .child(element)
             .into_any_element()
+    };
+    let place = move |center: f32, element: IconButton| {
+        put(
+            center,
+            element
+                .square(plate, TOOLS_RADIUS)
+                .glyph(TOOLS_GLYPH)
+                .into_any_element(),
+        )
+    };
+    let history = |id: &'static str, direction, enabled: bool, element: IconButton| {
+        c.active.cloned().map(|tab| {
+            let back = crate::content::nav_buttons::back_msgs(
+                c.state,
+                &tab,
+                c.host.back_to_new_tab(&tab.id),
+            );
+            crate::content::nav_buttons::HistoryNav {
+                id,
+                gesture: crate::content::nav_buttons::HistoryGesture {
+                    direction,
+                    tab,
+                    emit: c.emit.clone(),
+                    host: Arc::clone(c.host),
+                    back,
+                    focus: None,
+                },
+                enabled,
+                child: element
+                    .square(plate, TOOLS_RADIUS)
+                    .glyph(TOOLS_GLYPH)
+                    .into_any_element(),
+            }
+            .into_any_element()
+        })
     };
     let mut out = Vec::new();
     if toggle {
@@ -468,17 +519,35 @@ fn header_tools(c: &Chrome) -> Vec<AnyElement> {
             continue;
         };
         let (glyph, weight) = header_nav_glyph(button, loading);
+        let nav = match button {
+            HeaderButton::Back => history(
+                "arc-back",
+                HistoryDirection::Back,
+                back,
+                IconButton::new("arc-back-face", glyph, p)
+                    .passes_press()
+                    .weight(weight)
+                    .disabled(!back)
+                    .tooltip(with_shortcut("Back", hint(c.state, "back")), p),
+            ),
+            HeaderButton::Forward => history(
+                "arc-forward",
+                HistoryDirection::Forward,
+                forward,
+                IconButton::new("arc-forward-face", glyph, p)
+                    .passes_press()
+                    .weight(weight)
+                    .disabled(!forward)
+                    .tooltip(with_shortcut("Forward", hint(c.state, "forward")), p),
+            ),
+            HeaderButton::Reload => None,
+        };
+        if let Some(nav) = nav {
+            out.push(put(center, nav));
+            continue;
+        }
         let element = match button {
-            HeaderButton::Back => IconButton::new("arc-back", glyph, p)
-                .weight(weight)
-                .disabled(!back)
-                .tooltip(with_shortcut("Back", hint(c.state, "back")), p)
-                .on_click(c.emit.click(Msg::Back(tab))),
-            HeaderButton::Forward => IconButton::new("arc-forward", glyph, p)
-                .weight(weight)
-                .disabled(!forward)
-                .tooltip(with_shortcut("Forward", hint(c.state, "forward")), p)
-                .on_click(c.emit.click(Msg::Forward(tab))),
+            HeaderButton::Back | HeaderButton::Forward => continue,
             HeaderButton::Reload if loading => IconButton::new("arc-stop", glyph, p)
                 .weight(weight)
                 .tooltip(with_shortcut("Stop", hint(c.state, "stop")), p)

@@ -173,7 +173,6 @@ function fakeGithub({
   androidRuns = {},
   linuxRuns = {},
   windowsRuns = {},
-  macRuns = {},
   jobs = {},
   currentList = FILES.list,
   defaultBranch = "main",
@@ -249,7 +248,7 @@ function fakeGithub({
     },
     actions: {
       listWorkflowRuns: record("actions.listWorkflowRuns", ({ head_sha, workflow_id }) => {
-        const found = ({ "ios.yml": runs, "android.yml": androidRuns, "linux.yml": linuxRuns, "windows.yml": windowsRuns, "mac.yml": macRuns }[workflow_id] || {})[head_sha] || [];
+        const found = ({ "ios.yml": runs, "android.yml": androidRuns, "linux.yml": linuxRuns, "windows.yml": windowsRuns }[workflow_id] || {})[head_sha] || [];
         return { data: { workflow_runs: typeof found === "function" ? found() : found } };
       }),
       listJobsForWorkflowRun: record("actions.listJobsForWorkflowRun", ({ run_id }) => ({ data: jobs[run_id] || [] })),
@@ -697,7 +696,7 @@ test("the run-ci label re-runs the skipped build of every gated workflow", async
     runs: { s9: [runOf(9, 900)] },
     androidRuns: { s9: [runOf(9, 950)] },
     linuxRuns: { s9: [runOf(9, 970)] },
-    macRuns: { s9: [runOf(9, 990)] },
+    windowsRuns: { s9: [runOf(9, 990)] },
     jobs: { 900: GATE_SKIPPED, 950: GATE_SKIPPED, 970: GATE_SKIPPED, 990: [{ name: "gate", conclusion: "success" }, { name: "compile (Debug)", conclusion: "skipped" }] },
   });
   await invoke("run", {
