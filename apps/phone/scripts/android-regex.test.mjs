@@ -11,7 +11,7 @@ const androidSource = /\.(kt|java)$/;
 const testPath = /(^|\/)src\/(test|androidTest)\//;
 
 const jvmOnlyRegex = [
-  { name: "the (?U) flag", pattern: /\(\?[a-zA-Z]*U[a-zA-Z]*[):-]/ },
+  { name: "the U flag", pattern: /\(\?[a-zA-Z-]*U[a-zA-Z-]*[):]/ },
   { name: "UNICODE_CHARACTER_CLASS", pattern: /UNICODE_CHARACTER_CLASS/ },
   { name: "CANON_EQ", pattern: /\bCANON_EQ\b/ },
 ];
