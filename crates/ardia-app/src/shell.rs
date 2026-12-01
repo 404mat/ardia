@@ -661,12 +661,6 @@ impl Shell {
             Ok(handle) => {
                 let background = self.coordinator.config().background;
                 let _ = handle.update(cx, |_, window, _| {
-                    if let Some(native) = crate::window_frames::utility_native(window) {
-                        crate::window_roles::float_for_window_managers(
-                            native,
-                            crate::window_roles::utility_role(kind),
-                        );
-                    }
                     let placed =
                         crate::window_frames::utility_native(window).is_some_and(|native| {
                             crate::window_frames::place_utility(native, kind, !background)
@@ -691,6 +685,14 @@ impl Shell {
                 }
             }
         };
+        let _ = handle.update(cx, |_, window, _| {
+            if let Some(native) = crate::window_frames::utility_native(window) {
+                crate::window_roles::float_for_window_managers(
+                    native,
+                    crate::window_roles::utility_role(kind),
+                );
+            }
+        });
         self.utility.insert(kind, handle);
     }
 
