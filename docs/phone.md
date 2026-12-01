@@ -333,13 +333,15 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   - switch: `on` or `off`;
   - lock and key: `ready`, `notReady` or `unknown` (a screen lock the device check can prove, and this activation's
     key pair present and not invalidated; a read that throws is `unknown`);
-  - connection: the current sync connection's id (the device id) with a serial (`LoginConnection`, from
-    `SyncService`), or none while sync is off, stopping, resetting or switching;
+  - connection: unconfirmed at launch until the sync service names one, then the current sync connection's id (the
+    device id) with a serial (`LoginConnection`, from `SyncService`), or none while sync is off, stopping, resetting
+    or switching;
   - view: `unread` (no current view from this connection yet, including the startup cache) or `current`;
   - the store: `none` (no `state`, or a malformed one), `unreadable`, or bound to the connection id in `state`.
 
   | Connection | Store | Switch | Lock and key | View | Decision |
   | --- | --- | --- | --- | --- | --- |
+  | unconfirmed | any | any | any | any | hold: offer nothing, delete nothing |
   | none | any | any | any | any | revoke |
   | set | bound to another connection | any | any | any | revoke |
   | set | any | off | any | any | revoke |

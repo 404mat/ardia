@@ -54,6 +54,9 @@ class LoginStore(
 
     @Volatile
     private var session: LoginConnection? = null
+
+    @Volatile
+    private var confirmed = false
     private var newestSerial = 0L
 
     @Volatile
@@ -81,12 +84,14 @@ class LoginStore(
     override fun session(connection: LoginConnection?): Boolean {
         if (connection == null) {
             session = null
+            confirmed = true
             return guardedRevoke("connection none")
         }
         return locked {
             if (connection.serial < newestSerial) return@locked false
             newestSerial = connection.serial
             session = connection
+            confirmed = true
             settleLocked(null)
         }
     }
@@ -219,6 +224,7 @@ class LoginStore(
             val stored = storedLocked()
             val decision = LoginRules.decide(
                 LoginInputs(
+                    confirmed = confirmed,
                     connected = session != null,
                     stored = stored.binding,
                     leftovers = if (stored.binding == StoredBinding.NONE) leftoversLocked() else false,

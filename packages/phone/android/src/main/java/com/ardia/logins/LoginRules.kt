@@ -9,6 +9,7 @@ enum class ViewState { UNREAD, SAME, CHANGED }
 enum class Decision { REVOKE, HOLD, ACTIVATE }
 
 data class LoginInputs(
+    val confirmed: Boolean,
     val connected: Boolean,
     val stored: StoredBinding,
     val leftovers: Boolean?,
@@ -21,6 +22,7 @@ data class LoginInputs(
 object LoginRules {
     fun decide(inputs: LoginInputs): Decision = with(inputs) {
         when {
+            !confirmed -> Decision.HOLD
             !connected -> Decision.REVOKE
             stored == StoredBinding.BOUND_ELSEWHERE -> Decision.REVOKE
             !switchOn -> Decision.REVOKE

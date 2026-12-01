@@ -29,8 +29,10 @@ class LoginStoreTest {
 
     @Test
     fun theRuleTableDecidesEveryInput() {
-        val base = LoginInputs(connected = true, stored = StoredBinding.BOUND_HERE, leftovers = false, switchOn = true, lock = Readiness.READY, key = Readiness.READY, view = ViewState.CHANGED)
+        val base = LoginInputs(confirmed = true, connected = true, stored = StoredBinding.BOUND_HERE, leftovers = false, switchOn = true, lock = Readiness.READY, key = Readiness.READY, view = ViewState.CHANGED)
         val rows = listOf(
+            base.copy(confirmed = false, connected = false) to Decision.HOLD,
+            base.copy(confirmed = false, connected = false, switchOn = false, lock = Readiness.NOT_READY) to Decision.HOLD,
             base.copy(connected = false) to Decision.REVOKE,
             base.copy(connected = false, lock = Readiness.UNKNOWN, stored = StoredBinding.UNREADABLE) to Decision.REVOKE,
             base.copy(stored = StoredBinding.BOUND_ELSEWHERE) to Decision.REVOKE,
@@ -304,6 +306,21 @@ class LoginStoreTest {
         val other = rig.fresh()
         other.store.session(connection("s2"))
         holdsNothing(other)
+    }
+
+    @Test
+    fun beforeSyncNamesItsConnectionAtLaunchNothingIsOfferedAndNothingDeleted() {
+        val rig = ready()
+        val activation = rig.store.activation
+        val restarted = rig.fresh()
+        assertFalse(restarted.store.reconcile())
+        restarted.view(owner("p1"))
+        assertEquals(0, restarted.store.count)
+        assertEquals(listOf(LoginFiles.INDEX, LoginFiles.KEY, LoginFiles.STATE), restarted.onDisk())
+        assertEquals(listOf(activation), restarted.keys.activations())
+        assertTrue(restarted.store.session(connection("s1")))
+        assertEquals(activation, restarted.store.activation)
+        assertEquals(2, restarted.store.count)
     }
 
     @Test
