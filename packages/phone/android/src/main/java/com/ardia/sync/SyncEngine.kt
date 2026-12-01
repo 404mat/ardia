@@ -83,14 +83,17 @@ class SyncEngine(
     }
 
     @Synchronized
+    @Synchronized
     fun changeStorage(storage: SyncStorage) {
         checkLive()
         host.use(storage)
-        viewOwed = true
+        forgetView()
     }
 
-    @Volatile
-    private var viewOwed = false
+    @Synchronized
+    fun forgetView() {
+        if (loaded) script.call(SharedScript.SYNC, "companionForgetView")
+    }
 
     @Synchronized
     fun cachedSnapshot(): SyncSnapshot? {
@@ -131,10 +134,6 @@ class SyncEngine(
         }
         val output = syncJson.decodeFromString<CycleOutput>(json)
         var snapshot = output.view
-        if (viewOwed && output.status == "ok") {
-            if (snapshot == null) snapshot = runCatching { syncJson.decodeFromString<SyncSnapshot>(script.call(SharedScript.SYNC, "companionView")) }.getOrNull()
-            if (snapshot != null) viewOwed = false
-        }
         if (snapshot != null) {
             snapshot = snapshot.copy(syncedAt = now())
             runCatching { host.files.writeSealed(syncJson.encodeToString(snapshot).toByteArray(), host.files.snapshotFile, host.keys, SyncFiles.SNAPSHOT_FILE) }
