@@ -2595,11 +2595,11 @@ function ownerLogins(owner        , scope                        )              
   let complete = true;
   for (const [k, v] of scope ? visible(scope, "pws:") : []) {
     const { o, u, s } = (v && typeof v === "object" ? v : {})                                             ;
-    if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string") continue;
+    if (typeof o !== "string" || typeof u !== "string") continue;
     if (k !== `pws:${o}\n${u}` || !fillableOrigin(o)) continue;
     if (present.length >= MOST_PRESENT_LOGINS) complete = false;
     else present.push({ origin: o, username: u });
-    if (s && s.length <= LONGEST_SEALED) sealed.push({ origin: o, username: u, sealed: s });
+    if (typeof s === "string" && s && s.length <= LONGEST_SEALED) sealed.push({ origin: o, username: u, sealed: s });
   }
   return { owner, complete, present: complete ? present.sort(byKey) : [], logins: sealed.sort(byKey).slice(0, MOST_ELIGIBLE_LOGINS) };
 }

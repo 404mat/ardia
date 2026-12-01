@@ -1243,7 +1243,7 @@ test("a 20,000-deep folder chain, and folders named like the roots, give the pho
   assert.ok(performance.now() - started < 5_000, `${Math.round(performance.now() - started)} ms`);
 });
 
-test("the view lists each owner's logins once: every present login, and the sealed ones a phone may open", async () => {
+test("the view lists each owner's logins once: every present login, whatever its seal, and the sealed ones a phone may open", async () => {
   const app = emptyScope();
   app.records[`prof:${P1}`] = { h: "a", v: { n: "Personal", c: "blue", i: null, d: true }, o: ["x", 1] };
   const scope = emptyScope();
@@ -1253,6 +1253,9 @@ test("the view lists each owner's logins once: every present login, and the seal
   put("pws:https://bank.example:8443\n", { o: "https://bank.example:8443", u: "", s: "sealed-blank-user" });
   put("pws:https://big.example\nada", { o: "https://big.example", u: "ada", s: "s".repeat(LONGEST_SEALED + 1) });
   put("pws:https://empty.example\nada", { o: "https://empty.example", u: "ada", s: "" });
+  put("pws:https://nulled.example\nada", { o: "https://nulled.example", u: "ada", s: null });
+  put("pws:https://keyless.example\nada", { o: "https://keyless.example", u: "ada", passwordless: true });
+  put("pws:https://numbered.example\nada", { o: "https://numbered.example", u: "ada", s: 7 });
   put("pws:http://plain.example\nada", { o: "http://plain.example", u: "ada", s: "sealed-plain" });
   put("pws:https://moved.example\nada", { o: "https://other.example", u: "ada", s: "sealed-moved" });
   put("pws:https://path.example/login\nada", { o: "https://path.example/login", u: "ada", s: "sealed-path" });
@@ -1272,6 +1275,9 @@ test("the view lists each owner's logins once: every present login, and the seal
         { origin: "https://bank.example:8443", username: "" },
         { origin: "https://big.example", username: "ada" },
         { origin: "https://empty.example", username: "ada" },
+        { origin: "https://keyless.example", username: "ada" },
+        { origin: "https://nulled.example", username: "ada" },
+        { origin: "https://numbered.example", username: "ada" },
         { origin: "https://shop.example", username: "ada" },
         { origin: "https://shop.example", username: "zed" },
       ],
