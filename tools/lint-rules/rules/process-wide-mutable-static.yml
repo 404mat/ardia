@@ -17,15 +17,20 @@ rule:
     - has:
         field: type
         any:
-          - regex: ^(std::sync::|parking_lot::)?(Mutex|RwLock)<
-          - regex: ^(std::sync::)?(OnceLock|LazyLock)<(std::sync::|parking_lot::)?(Mutex|RwLock)<
+          - regex: ^(std::sync::|parking_lot::)?(Mutex|RwLock)\s*<
+          - regex: ^(std::sync::)?(OnceLock|LazyLock)\s*<\s*(std::sync::|parking_lot::)?(Mutex|RwLock)\s*<
     - not:
         has:
           field: type
-          regex: ^(std::sync::|parking_lot::)?(OnceLock<(std::sync::|parking_lot::)?)?Mutex<\(\)>
+          regex: ^((std::sync::)?(OnceLock|LazyLock)\s*<\s*)?(std::sync::|parking_lot::)?Mutex\s*<\s*\(\s*\)\s*>\s*>?$
     - not:
         follows:
+          stopBy:
+            not:
+              any:
+                - kind: attribute_item
+                - kind: line_comment
           kind: attribute_item
-          regex: ^#\[cfg\(test\)\]
+          regex: ^#\[cfg\((all\()?test\b
     - not:
         matches: in-test-code

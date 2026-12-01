@@ -6,8 +6,13 @@ rule:
         stopBy: end
         kind: mod_item
         follows:
+          stopBy:
+            not:
+              any:
+                - kind: attribute_item
+                - kind: line_comment
           kind: attribute_item
-          regex: cfg\(.*test
+          regex: ^#\[cfg\((all\()?test\b
     - inside:
         stopBy: end
         kind: function_item

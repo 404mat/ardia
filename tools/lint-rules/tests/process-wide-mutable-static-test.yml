@@ -28,6 +28,25 @@ valid:
   - |
     #[cfg(test)]
     static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+  - |
+    static GATE: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+  - |
+    #[cfg(test)]
+    #[allow(dead_code)]
+    static ALLOWED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+  - |
+    #[cfg(all(test, target_os = "macos"))]
+    static MAC_SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+  - |
+    #[cfg(test)]
+    mod tests {
+        static RECORDED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
+  - |
+    #[test]
+    fn recorded() {
+        static RECORDED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
 invalid:
   - |
     static MOUSE: Mutex<MouseUp> = Mutex::new(MouseUp::new());
@@ -47,3 +66,14 @@ invalid:
     static BOOK: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
   - |
     static SLOT: std::sync::OnceLock<parking_lot::Mutex<Vec<u8>>> = std::sync::OnceLock::new();
+  - |
+    static WRAPPED: std::sync::OnceLock<
+        parking_lot::Mutex<Vec<u8>>,
+    > = std::sync::OnceLock::new();
+  - |
+    #[cfg(not(test))]
+    mod live {
+        static STATE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
+  - |
+    static SHARED: LazyLock<Mutex<Vec<()>>> = LazyLock::new(Default::default);
