@@ -31,12 +31,11 @@ const overlaps = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.righ
 export function inFrontOf(own: Element) {
   const box = own.getBoundingClientRect();
   const { position } = getComputedStyle(own);
-  let deferralsLeft = position === "fixed" || position === "sticky" ? 1 : 0;
+  const pinned = position === "fixed" || position === "sticky";
   let passed = false;
   return (el: Element) => {
     if (el === own) {
-      if (deferralsLeft > 0) deferralsLeft -= 1;
-      else passed = true;
+      passed = !pinned;
       return true;
     }
     if (el.contains(own)) return false;

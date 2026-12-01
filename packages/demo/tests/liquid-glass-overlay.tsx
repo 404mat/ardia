@@ -24,7 +24,7 @@ function Page() {
     return () => document.removeEventListener("keydown", close);
   }, []);
   return (
-    <>
+    <div id="window" style={{ position: "fixed", inset: 0 }}>
       <div
         id="stage"
         style={{ position: "absolute", inset: 0 }}
@@ -46,7 +46,7 @@ function Page() {
         </div>
       ) : null}
       <MenuHost />
-    </>
+    </div>
   );
 }
 
