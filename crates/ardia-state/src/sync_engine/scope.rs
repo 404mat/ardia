@@ -1302,6 +1302,7 @@ fn publish_adapter(
     let Some(found) = changes_of(state, adapter, at) else {
         return published;
     };
+    let mut held = false;
     for change in &found.changes {
         let h = match stamps.and_then(|s| s.get(&change.key)) {
             Some((json, h)) if *json == change.json => h.clone(),
@@ -1316,6 +1317,7 @@ fn publish_adapter(
                 .runtime
                 .held_by_saturated_clock
                 .insert(change.key.clone());
+            held = true;
             continue;
         }
         if change.value.is_null() {
@@ -1339,7 +1341,7 @@ fn publish_adapter(
         });
         published.insert(change.key.clone());
     }
-    if let Some(source) = found.source {
+    if let Some(source) = found.source.filter(|_| !held) {
         let prefix = adapter.prefix().to_owned();
         let writes = state.base_writes_under(&prefix);
         let joined = state.joined;
@@ -1731,7 +1733,7 @@ fn prune(
     scope: &str,
     ids: Vec<String>,
 ) -> Result<(), TransportError> {
-    if ids.is_empty() {
+    if ids.is_empty() || !state.refusals_checked {
         return Ok(());
     }
     transport.remove(scope, &ids)?;

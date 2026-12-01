@@ -967,7 +967,6 @@ fn folds_from_before_they_were_recorded_survive_moving_an_ancestor_toward_the_ro
     mac.scope.other.shift_remove("foldedGroups");
     mac.scope.other.shift_remove("foldsSeeded");
     mac.cx.memory.lock().clear();
-    mac.sync(&folder);
     mac.store
         .dispatch(ardia_state::Action::MoveGroup {
             group: group_keyed(&mac, "G1"),

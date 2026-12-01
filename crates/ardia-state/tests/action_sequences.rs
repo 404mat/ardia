@@ -415,16 +415,27 @@ proptest! {
     }
 }
 
-fn kept_pins(s: &BrowserState) -> std::collections::HashSet<(ProfileId, String)> {
+fn kept_pins(s: &BrowserState) -> std::collections::HashSet<(ProfileId, Option<WindowId>, String)> {
     let grouped = ardia_state::groups::pinned_group_members(&s.groups);
-    let mut kept: std::collections::HashSet<(ProfileId, String)> = s
+    let mut kept: std::collections::HashSet<(ProfileId, Option<WindowId>, String)> = s
         .tabs
         .values()
         .filter(|t| t.pin.is_some() || grouped.contains(&t.id))
-        .map(|t| (t.profile_id.clone(), t.pin_key().to_owned()))
+        .map(|t| {
+            (
+                t.profile_id.clone(),
+                Some(t.window_id.clone()),
+                t.pin_key().to_owned(),
+            )
+        })
         .collect();
     for (profile, parked) in &s.persisted.parked_pins {
-        kept.extend(parked.tabs.iter().map(|t| (profile.clone(), t.id.clone())));
+        kept.extend(
+            parked
+                .tabs
+                .iter()
+                .map(|t| (profile.clone(), None, t.id.clone())),
+        );
     }
     kept
 }

@@ -460,6 +460,31 @@ pub fn adapters(
 
 const FOLDS_SEEDED: &str = "foldsSeeded";
 
+fn remote_fold(
+    group: &str,
+    local: &HashMap<String, usize>,
+    parent_of: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    if local.contains_key(group) {
+        return None;
+    }
+    let mut seen: HashSet<String> = HashSet::from([group.to_owned()]);
+    let mut ancestors = 0usize;
+    let mut keeper: Option<String> = None;
+    let mut at = group.to_owned();
+    while let Some(parent) = parent_of(&at) {
+        if !seen.insert(parent.clone()) {
+            return None;
+        }
+        ancestors += 1;
+        if keeper.is_none() && local.contains_key(&parent) {
+            keeper = Some(parent.clone());
+        }
+        at = parent;
+    }
+    keeper.filter(|_| ancestors > ardia_state::groups::MAX_GROUP_DEPTH)
+}
+
 fn seed_folds(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
     if state.other.contains_key(FOLDS_SEEDED) {
         return;
@@ -470,11 +495,20 @@ fn seed_folds(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
     let mut folds: Vec<(String, Option<String>)> = Vec::new();
     for (pinned, prefix) in [(true, PIN_NEST_GROUP), (false, open_tabs::OPEN_GROUP)] {
         let visible = state.visible(prefix);
-        folds.extend(
-            folds_of(&s, profile, pinned, prefix, &visible)
-                .into_iter()
-                .filter(|(_, keeper)| keeper.is_some()),
-        );
+        let local = local_group_depths(&s, profile, pinned);
+        let parent_of = |g: &str| {
+            visible
+                .get(&format!("{prefix}{g}"))
+                .and_then(|v| v.get("p").and_then(Value::as_str).map(str::to_owned))
+        };
+        for key in visible.keys() {
+            let Some(group) = key.strip_prefix(prefix) else {
+                continue;
+            };
+            if let Some(keeper) = remote_fold(group, &local, parent_of) {
+                folds.push((key.clone(), Some(keeper)));
+            }
+        }
     }
     if !folds.is_empty() {
         ardia_telemetry::counts::add(FOLDS_SEEDED_COUNT, folds.len() as u64);
