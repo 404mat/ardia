@@ -606,7 +606,7 @@ chmodSync(join(fakeGhBin, "gh"), 0o755);
 
 let ciRuns = 4200;
 
-function ciRun(fixture, sha, { conclusion = "success", path = ".github/workflows/agent-check.yml", steps = "fmt clippy test schema", branch = "main", crates = "all" } = {}) {
+function ciRun(fixture, sha, { conclusion = "success", path = ".github/workflows/agent-check.yml", steps = "fmt clippy test schema", branch = "main", crates = "all", base } = {}) {
   const id = String(++ciRuns);
   const dir = join(fixture.base, "gh");
   mkdirSync(dir, { recursive: true });
@@ -621,7 +621,7 @@ function ciRun(fixture, sha, { conclusion = "success", path = ".github/workflows
     checkSuite: { conclusion: conclusion.toUpperCase(), branch: { name: branch } },
   };
   writeFileSync(join(dir, "graphql.json"), JSON.stringify(graphql));
-  writeFileSync(ciRecordOf(fixture.tree), `run ${id}\n`);
+  writeFileSync(ciRecordOf(fixture.tree), `run ${id}${base ? ` base ${base}` : ""}\n`);
   return id;
 }
 
@@ -1702,6 +1702,27 @@ test("a stacked branch whose base was squash-merged into main keeps its record a
   const message = blockMessage(layer);
   assert.match(message, /merge base with origin\/main \(crates\/ardia-ui\/src\/lib\.rs\)/);
   assert.match(message, /origin\/stack-base does not exist here/);
+});
+
+test("a CI run made on a stacked base still counts once that base is squash-merged, pruned and main merged in", () => {
+  const fixture = stackedFixture();
+  const { origin, other, layer } = fixture;
+  pushBase(fixture);
+  startLayer(fixture);
+  const onLayer = { ...fixture, tree: layer };
+  mkdirSync(join(fixture.base, "gh"), { recursive: true });
+  const base = checks(layer, ["--print-base"]).stdout.trim();
+  assert.equal(base, rustGit(layer, "rev-parse", "origin/stack-base"));
+  ciRun(onLayer, rustGit(layer, "rev-parse", "HEAD"), { base });
+  assert.equal(pushWithGh(onLayer), "allowed", blockMessageWithGh(onLayer));
+  execFileSync("git", ["clone", "-q", origin, other], { env: quietEnv() });
+  rustGit(other, "merge", "--squash", "-q", "origin/stack-base");
+  rustGit(other, "commit", "-q", "-m", "squash stack-base");
+  rustGit(other, "push", "-q", "origin", "HEAD:main");
+  rustGit(other, "push", "-q", "origin", "--delete", "stack-base");
+  rustGit(layer, "fetch", "-q", "--prune", "origin");
+  rustGit(layer, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(pushWithGh(onLayer), "allowed", blockMessageWithGh(onLayer));
 });
 
 test("a stacked base confirmed by this checkout's own record stays confirmed after the layer's run replaces it", () => {

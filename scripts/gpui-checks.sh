@@ -97,7 +97,7 @@ checked_inputs() {
 
 if [ -z "${GPUI_CHECKS_HERE:-}${CI:-}" ] && { [ "$(uname -s)" = Darwin ] || [ -n "${GPUI_CHECKS_CI:-}" ]; } && [ -x "$repo/scripts/agent/run" ]; then
   case " $* " in
-    *" --inputs "* | *" --print-touched "*) ;;
+    *" --inputs "* | *" --print-touched "* | *" --print-base "*) ;;
     *)
       lane=(--check)
       case " $* " in
@@ -122,6 +122,7 @@ scope=all
 while [ $# -gt 0 ]; do
   case "$1" in
     --inputs) printf '%s\n' "${rust_inputs[@]}"; exit 0 ;;
+    --print-base) change_base; exit 0 ;;
     --print-touched)
       resolved_base="$(change_base)"
       touched="$(touched_crates | paste -sd, -)"

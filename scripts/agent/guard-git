@@ -676,6 +676,7 @@ CI_WORKFLOW = ".github/workflows/agent-check.yml"
 CI_TITLE = re.compile(r"^agent-check ([0-9a-f]{40}) [A-Za-z0-9._-]+: (?:\./)?scripts/gpui-checks\.sh((?: (?:[A-Za-z0-9_=-]|\\?,)+)*)$")
 
 
+CI_RECORD_LINE = re.compile(r"^run ([0-9]{1,15})(?: base ([0-9a-f]{40}(?:[0-9a-f]{24})?))?$")
 CI_RUNS_CACHE = "gpui-checks-ci-runs.json"
 RATE_LIMITED = re.compile(r"rate limit|secondary rate|abuse detection", re.I)
 
@@ -854,10 +855,13 @@ def ci_checked(top, offline=False):
     git_dir = output_of(top, "rev-parse", "--path-format=absolute", "--git-dir")
     try:
         with open(os.path.join(git_dir, "gpui-checks-ci")) as record:
-            ids = [line.split()[1] for line in record.read().split("\n") if re.match(r"^run [0-9]{1,15}$", line)]
+            lines = [found for found in map(CI_RECORD_LINE.match, record.read().split("\n")) if found]
     except (OSError, TypeError):
         return [], False, None
-    ids = list(dict.fromkeys(reversed(ids[-5:])))
+    recorded_bases = {}
+    for found in reversed(lines[-5:]):
+        recorded_bases.setdefault(found.group(1), found.group(2))
+    ids = list(recorded_bases)
     cache_path = os.path.join(git_dir, CI_RUNS_CACHE)
     cached = read_run_cache(cache_path)
     runs = {run_id: cached[run_id] for run_id in ids if run_id in cached}
@@ -895,7 +899,7 @@ def ci_checked(top, offline=False):
         tested = set()
         if "test" in steps:
             tested = {"all"} if crates == "all" else set() if crates in ("none", None) else set(crates.split(","))
-        found.append((tested, sha))
+        found.append((tested, sha, recorded_bases[run_id]))
     unanswered = [] if offline else [run_id for run_id in ids if run_id not in runs]
     unreachable = [detail for problem, detail in LOOKUP_PROBLEMS if problem == "unreachable"] if unanswered else []
     return found, limited and len(found) < len(ids), unreachable[-1] if unreachable else None
@@ -1010,19 +1014,21 @@ def records_cover(top, inputs, commit, measures, offline=False):
             ):
                 return True, False, None
     ci_runs, rate_limited, unreachable = ci_checked(top, offline)
-    for tested, sha in ci_runs:
+    for tested, sha, recorded_base in ci_runs:
         for base_of, base, pushed in measures:
             if untested(tested, changed_paths(pushed)):
                 continue
-            run_base = base_of(sha)
-            if not run_base or not contains_base(top, commit, run_base):
-                continue
-            try:
-                changes = own_changes(top, sha, inputs, run_base)
-            except RuntimeError:
-                continue
-            if same_own_changes(top, changes, run_base, pushed, base):
-                return True, False, None
+            for run_base in dict.fromkeys(filter(None, (recorded_base, base_of(sha)))):
+                if run_base == recorded_base and not contains_base(top, sha, run_base):
+                    continue
+                if not contains_base(top, commit, run_base):
+                    continue
+                try:
+                    changes = own_changes(top, sha, inputs, run_base)
+                except RuntimeError:
+                    continue
+                if same_own_changes(top, changes, run_base, pushed, base):
+                    return True, False, None
     return False, rate_limited, unreachable
 
 
