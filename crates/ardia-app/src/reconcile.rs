@@ -404,6 +404,20 @@ impl AppCoordinator {
     ) {
         self.note_shown_tab_closing(engine_tab);
         self.drop_tab_held_prompts(engine_tab);
+        let asked = {
+            let mut bridge = self.bridge.lock();
+            let asked = bridge.prompts.external_app_ids(tab);
+            for request_id in &asked {
+                bridge.prompts.settle_request(request_id);
+            }
+            asked
+        };
+        for request_id in &asked {
+            self.decline_unanswered_external_app(request_id);
+        }
+        if !asked.is_empty() {
+            self.publish_prompts(tab);
+        }
         self.unbind_tab(tab);
         let confirmed = {
             let mut bridge = self.bridge.lock();
@@ -436,20 +450,11 @@ impl AppCoordinator {
                 .map(|(tab, engine_tab)| (tab.clone(), *engine_tab))
                 .collect()
         };
-        let mut unanswered_app_links = Vec::new();
-        let mut retired_pages_asked = Vec::new();
         for (tab, engine_tab) in gone {
-            let asked = self.bridge.lock().prompts.external_app_ids(&tab);
-            if state.tab(tab.as_str()).is_some() && !asked.is_empty() {
-                retired_pages_asked.push(tab.clone());
-            }
-            unanswered_app_links.extend(asked);
             self.retire_engine_tab(&tab, engine_tab, engine);
         }
+        let mut unanswered_app_links = Vec::new();
         let mut bridge = self.bridge.lock();
-        for request_id in &unanswered_app_links {
-            bridge.prompts.settle_request(request_id);
-        }
         bridge.forget_closed_tabs(|tab| state.tab(tab.as_str()).is_some());
         bridge
             .pending_tabs
@@ -477,9 +482,6 @@ impl AppCoordinator {
         }
         for request_id in &unanswered_app_links {
             self.decline_unanswered_external_app(request_id);
-        }
-        for tab in &retired_pages_asked {
-            self.publish_prompts(tab);
         }
     }
 
