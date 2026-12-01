@@ -1866,27 +1866,39 @@
       };
       const progressed = (m) => m.readyState >= 2 && m.currentTime > 0;
       const playing = (m) => !m.paused && !m.ended;
-      const keyed = new WeakSet();
-      const guarded = (m) => !!m.mediaKeys || keyed.has(m);
+      const failedSystems = new Set();
+      const keysOf = (m) => (m.mediaKeys ? protectedKeys.get(m.mediaKeys) : undefined);
+      const keysFailed = (m) => {
+        const keys = keysOf(m);
+        return !!keys && failedSystems.has(keys.keySystem);
+      };
       const started = (m) => {
         const played = m.played;
         return !!played && played.length > 0 && played.end(played.length - 1) > 0;
       };
-      const snapshot = (m) => ({ time: m.currentTime, started: started(m) && guarded(m) });
-      const advancedSince = (m, mark) => (mark && mark.started ? !playing(m) || m.currentTime !== mark.time : progressed(m));
+      const snapshot = (m) => ({ time: m.currentTime, started: started(m), failedKeys: started(m) && keysFailed(m) });
+      const advancedSince = (m, mark) => {
+        if (!mark) return started(m) || progressed(m);
+        if (mark.failedKeys) return !playing(m) || m.currentTime !== mark.time;
+        return mark.started || progressed(m);
+      };
       const mediaNow = () => [...attempted, ...document.querySelectorAll("video, audio")];
       const marksNow = () => new Map(mediaNow().map((m) => [m, snapshot(m)]));
       const anyAdvanced = (marks) => [...new Set([...marks.keys(), ...mediaNow()])].some((m) => advancedSince(m, marks.get(m)));
       const after = (ms, fn) => setTimeout(guard(fn), ms);
       const judging = new WeakMap();
-      const judgeAttempt = (m) => {
+      const judgeAttempt = (m, fresh = false) => {
         const mark = snapshot(m);
-        const turn = {};
+        const pending = judging.get(m);
+        if (pending && !fresh && (pending.mark.failedKeys || !mark.failedKeys)) return;
+        const turn = { mark };
         judging.set(m, turn);
         after(GRACE_MS, () => {
           if (judging.get(m) !== turn) return;
           judging.delete(m);
-          if (refused && playing(m) && !advancedSince(m, mark)) needsProtectedPlayback(refused, refusedStage, mark.started);
+          if (!refused || !playing(m) || advancedSince(m, mark)) return;
+          const keys = mark.failedKeys ? keysOf(m) : undefined;
+          needsProtectedPlayback(keys ? keys.keySystem : refused, refusedStage, mark.failedKeys);
         });
       };
       const onAttempt = (m) => {
@@ -1895,17 +1907,16 @@
         judgeAttempt(m);
       };
       const onNeedsKey = (m) => {
-        keyed.add(m);
+        if (keysFailed(m) && playing(m)) judgeAttempt(m, true);
         after(KEYS_GRACE_MS, () => {
           if (!m.mediaKeys && !progressed(m)) needsProtectedPlayback(refused, refusedStage || "access");
         });
       };
-      const keysOf = (m) => (m.mediaKeys ? protectedKeys.get(m.mediaKeys) : undefined);
       const failedDecrypt = (error) =>
         error.code === MEDIA_ERR_ENCRYPTED || (error.code === MEDIA_ERR_DECODE && typeof error.message === "string" && apply(test, decryptFailure, [error.message]));
       const onMediaError = (m) => {
         if (!m.error) return;
-        if (refused && m.error.code === MEDIA_ERR_DECODE) return needsProtectedPlayback(refused, refusedStage, started(m) && guarded(m));
+        if (refused && m.error.code === MEDIA_ERR_DECODE) return needsProtectedPlayback(refused, refusedStage, started(m) && keysFailed(m));
         const keys = keysOf(m);
         if (keys && failedDecrypt(m.error)) needsProtectedPlayback(keys.keySystem, "licence", started(m));
       };
@@ -1928,15 +1939,16 @@
           refused = keySystem;
           refusedStage = stage;
         }
+        failedSystems.add(keySystem);
         for (const m of attempted) if (playing(m)) judgeAttempt(m);
-        if (activated) {
+        if (activated && !activatedJudging) {
           const marks = marksNow();
           const turn = {};
           activatedJudging = turn;
           after(GRACE_MS, () => {
             if (activatedJudging !== turn) return;
             activatedJudging = null;
-            if (!anyAdvanced(marks)) needsProtectedPlayback(refused || keySystem, refusedStage || stage, [...marks.values()].some((mark) => mark.started));
+            if (!anyAdvanced(marks)) needsProtectedPlayback(refused || keySystem, refusedStage || stage, [...marks.values()].some((mark) => mark.failedKeys));
           });
         }
       };

@@ -19,12 +19,14 @@ fn a_protected_stream_that_freezes_after_it_started_is_reported_once_its_grace_r
             "still_playing": "quiet",
             "seeked_back_and_playing": "quiet",
             "paused_after_refusal": "quiet",
-            "clear_video_buffering_after_a_refused_probe": "quiet",
-            "never_started": "reported",
-            "no_media": "reported",
+            "last_frames_then_waiting_for_key": "reported after start",
             "frozen_after_start_without_activation": "reported after start",
-            "still_playing_without_activation": "quiet",
-            "clear_video_buffering_without_activation": "quiet",
+            "clear_video_drained_after_a_refused_probe": "quiet",
+            "clear_video_drained_without_activation": "quiet",
+            "other_systems_keys_stall_after_a_refused_probe": "quiet",
+            "never_started": "reported",
+            "retried_refusals_never_started": "reported within the retries",
+            "no_media": "reported",
         })
     );
 }

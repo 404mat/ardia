@@ -43,9 +43,24 @@ function run(steps, activated = true) {
     pause() {}
   }
   Object.defineProperty(HTMLMediaElement.prototype, "paused", { get() { return this._p ?? true; }, set(v) { this._p = v; }, configurable: true });
+  class MediaKeyStatusMap { forEach() {} }
+  class MediaKeySession extends EventTarget {
+    update() { return Promise.reject(new Error("licence refused")); }
+    get keyStatuses() { return new MediaKeyStatusMap(); }
+  }
+  class MediaKeys { createSession() { return new MediaKeySession(); } }
+  class MediaKeySystemAccess {
+    constructor(keySystem) { this._keySystem = keySystem; }
+    get keySystem() { return this._keySystem; }
+    createMediaKeys() { return Promise.resolve(new MediaKeys()); }
+  }
   const media = [];
-  let refuse;
-  class Navigator { requestMediaKeySystemAccess() { return new Promise((_, reject) => (refuse = reject)); } }
+  const denied = new Set(["com.widevine.alpha"]);
+  class Navigator {
+    requestMediaKeySystemAccess(keySystem) {
+      return denied.has(keySystem) ? Promise.reject(new Error("NotSupportedError")) : Promise.resolve(new MediaKeySystemAccess(keySystem));
+    }
+  }
   const navigator = new Navigator();
   navigator.userActivation = { isActive: activated };
   const document = {
@@ -57,7 +72,7 @@ function run(steps, activated = true) {
     body: stub(),
   };
   const posted = [];
-  const base = { document, navigator, Navigator, HTMLMediaElement, Node, EventTarget, setTimeout, clearTimeout() {}, location: { protocol: "https:", href: "https://video.example/", hostname: "video.example", origin: "https://video.example" }, console };
+  const base = { document, navigator, Navigator, HTMLMediaElement, Node, EventTarget, MediaKeySystemAccess, MediaKeys, MediaKeySession, MediaKeyStatusMap, setTimeout, clearTimeout() {}, location: { protocol: "https:", href: "https://video.example/", hostname: "video.example", origin: "https://video.example" }, console };
   base.origin = "https://video.example";
   const fire = (type, target) => {
     for (const fn of listeners[type] ?? []) {
@@ -66,9 +81,24 @@ function run(steps, activated = true) {
       } catch (e) {}
     }
   };
-  const flush = () => new Promise((r) => globalThis.setImmediate(r));
-  const ask = (keySystem) => navigator.requestMediaKeySystemAccess(keySystem, []);
-  const page = { ask, media, fire, advance, flush, refuseAccess: () => refuse(new Error("NotSupportedError")), drm: () => posted.filter((m) => m.kind === "drm") };
+  const flush = async () => {
+    for (let i = 0; i < 4; i++) await new Promise((r) => globalThis.setImmediate(r));
+  };
+  const probe = async (keySystem) => {
+    navigator.requestMediaKeySystemAccess(keySystem, []).catch(() => {});
+    await flush();
+  };
+  const keysFor = async (keySystem) => {
+    const access = await navigator.requestMediaKeySystemAccess(keySystem, []);
+    const keys = await access.createMediaKeys();
+    await flush();
+    return keys;
+  };
+  const failLicence = async (keys) => {
+    keys.createSession().update(new Uint8Array(1)).catch(() => {});
+    await flush();
+  };
+  const page = { media, fire, advance, flush, probe, keysFor, failLicence, now: () => now, drm: () => posted.filter((m) => m.kind === "drm") };
   base.addEventListener = (type, fn) => (listeners["window:" + type] ??= []).push(fn);
   base.removeEventListener = () => {};
   const ctx = new Proxy(base, { get: (t, k) => (k in t ? t[k] : typeof k === "string" && /^[A-Z]/.test(k) && k in globalThis ? globalThis[k] : (t[k] = stub())), has: (t, k) => k in t || typeof k === "string" });
@@ -77,36 +107,68 @@ function run(steps, activated = true) {
   make((kind, data) => posted.push({ kind, data }));
   return steps(page, (o) => new HTMLMediaElement(o));
 }
-const scenario = async (setup) =>
+const verdict = (page) => {
+  const sent = page.drm();
+  if (sent.length > 1) return "reported twice";
+  if (!sent.length) return "quiet";
+  return JSON.parse(sent[0].data).afterStart ? "reported after start" : "reported";
+};
+const startedAt = (t) => ({ paused: false, readyState: 4, currentTime: t, played: playedUntil(t) });
+const licenceFailsWhilePlaying = (then, activated = true) =>
   run(async (page, video) => {
-    const v = video(setup.video);
-    if (setup.video) {
+    const keys = await page.keysFor("com.apple.fps.1_0");
+    const v = video({ ...startedAt(3), mediaKeys: keys });
+    page.media.push(v);
+    page.fire("play", v);
+    page.advance(1000);
+    await page.failLicence(keys);
+    page.advance(2000);
+    await then?.(v, page);
+    page.advance(6000);
+    return verdict(page);
+  }, activated);
+const probeRefusedWhilePlaying = (setup, then, activated = true) =>
+  run(async (page, video) => {
+    const v = video(await setup(page));
+    if (setup.media !== false) {
       page.media.push(v);
       page.fire("play", v);
     }
     page.advance(1000);
-    page.ask("com.widevine.alpha");
-    page.refuseAccess();
-    await page.flush();
+    await page.probe("com.widevine.alpha");
     page.advance(2000);
-    setup.then?.(v);
-    page.advance(4000);
-    const sent = page.drm();
-    if (sent.length > 1) return "reported twice";
-    if (!sent.length) return "quiet";
-    return JSON.parse(sent[0].data).afterStart ? "reported after start" : "reported";
-  }, setup.activated ?? true);
+    then?.(v);
+    page.advance(6000);
+    return verdict(page);
+  }, activated);
 const out = {};
-const protectedPlaying = { paused: false, readyState: 4, currentTime: 3, mediaKeys: {}, played: playedUntil(3) };
-const clearPlaying = { paused: false, readyState: 4, currentTime: 3, played: playedUntil(3) };
-out.frozen_after_start = await scenario({ video: protectedPlaying });
-out.still_playing = await scenario({ video: protectedPlaying, then: (v) => (v.currentTime = 6) });
-out.seeked_back_and_playing = await scenario({ video: { ...protectedPlaying, currentTime: 40, played: playedUntil(40) }, then: (v) => (v.currentTime = 11) });
-out.paused_after_refusal = await scenario({ video: protectedPlaying, then: (v) => (v.paused = true) });
-out.clear_video_buffering_after_a_refused_probe = await scenario({ video: clearPlaying });
-out.never_started = await scenario({ video: { paused: false, readyState: 1, currentTime: 0 } });
-out.no_media = await scenario({});
-out.frozen_after_start_without_activation = await scenario({ video: protectedPlaying, activated: false });
-out.still_playing_without_activation = await scenario({ video: protectedPlaying, activated: false, then: (v) => (v.currentTime = 6) });
-out.clear_video_buffering_without_activation = await scenario({ video: clearPlaying, activated: false });
+out.frozen_after_start = await licenceFailsWhilePlaying();
+out.still_playing = await licenceFailsWhilePlaying((v) => (v.currentTime = 6));
+out.seeked_back_and_playing = await licenceFailsWhilePlaying((v) => (v.currentTime = 1));
+out.paused_after_refusal = await licenceFailsWhilePlaying((v) => (v.paused = true));
+out.last_frames_then_waiting_for_key = await licenceFailsWhilePlaying(async (v, page) => {
+  v.currentTime = 4;
+  page.fire("waitingforkey", v);
+});
+out.frozen_after_start_without_activation = await licenceFailsWhilePlaying(undefined, false);
+out.clear_video_drained_after_a_refused_probe = await probeRefusedWhilePlaying(async () => startedAt(3), (v) => (v.readyState = 1));
+out.clear_video_drained_without_activation = await probeRefusedWhilePlaying(async () => startedAt(3), (v) => (v.readyState = 1), false);
+out.other_systems_keys_stall_after_a_refused_probe = await probeRefusedWhilePlaying(async (page) => ({ ...startedAt(3), mediaKeys: await page.keysFor("com.apple.fps.1_0") }));
+out.never_started = await probeRefusedWhilePlaying(async () => ({ paused: false, readyState: 1, currentTime: 0 }));
+out.retried_refusals_never_started = await run(async (page, video) => {
+  const v = video({ paused: false, readyState: 1, currentTime: 0 });
+  page.media.push(v);
+  page.fire("play", v);
+  for (let i = 0; i < 5; i++) {
+    await page.probe("com.widevine.alpha");
+    page.advance(4000);
+  }
+  const first = page.drm().length ? "reported within the retries" : "quiet";
+  return first;
+});
+out.no_media = await run(async (page) => {
+  await page.probe("com.widevine.alpha");
+  page.advance(6000);
+  return verdict(page);
+});
 process.stdout.write(JSON.stringify(out));

@@ -452,6 +452,7 @@ fn suspend_dialog(delegate: &PageDelegate) {
 
 fn cancel_dialogs(delegate: &PageDelegate) {
     let (dropped, shown) = with_safety(delegate, |s| {
+        s.suppression_ticked = false;
         (std::mem::take(&mut s.waiting), s.shown.take())
     });
     for request in dropped {
