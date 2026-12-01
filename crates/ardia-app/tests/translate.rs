@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use ardia_app::translate::native::{Answer, Blocks, LanguageStatus, Translator};
 use ardia_app::translate::page::{PageOp, args_of, op_of};
 use ardia_app::{AppCoordinator, CoordinatorConfig};
-use ardia_engine::{BrowserEngine, EngineEvent, MockBrowserEngine};
+use ardia_engine::{BrowserEngine, ContextMenuTarget, EngineEvent, MockBrowserEngine};
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::ids::IdGen;
 use ardia_state::persistence::session::{LoadOptions, SessionData};
@@ -326,4 +326,53 @@ fn never_translating_a_site_hides_the_offer_and_languages_list_loads() {
             .collect::<Vec<_>>(),
         vec!["English", "French", "German"]
     );
+}
+
+#[test]
+fn the_page_menu_offers_translate_then_show_original() {
+    let h = Harness::new(false);
+    h.engine
+        .set_policy(Arc::new(ardia_app::policy::AppPolicy::new(
+            h.app.weak(),
+            Vec::new(),
+        )));
+    let tab = h.open("https://lemonde.fr/");
+    let engine_tab = h.app.engine_tab(&tab).expect("an engine tab");
+    let page = || ContextMenuTarget::Page("https://lemonde.fr/".into());
+    let titles = || {
+        h.engine
+            .simulate_context_menu(engine_tab, page())
+            .into_iter()
+            .map(|item| (item.id, item.title))
+            .collect::<Vec<_>>()
+    };
+    let pick = |item: &str| {
+        h.engine.emit(EngineEvent::ContextMenuCommand {
+            tab: engine_tab,
+            item: item.into(),
+            text: String::new(),
+            modifiers: json!({}),
+        });
+        h.pump();
+    };
+
+    h.loaded(&tab);
+    assert_eq!(
+        titles(),
+        vec![(
+            "translatePage".to_owned(),
+            "Translate to English".to_owned()
+        )]
+    );
+
+    pick("translatePage");
+    assert!(h.app.translate_view(&tab).translated);
+    assert_eq!(
+        titles(),
+        vec![("showOriginal".to_owned(), "Show Original".to_owned())]
+    );
+
+    pick("showOriginal");
+    assert!(!h.app.translate_view(&tab).translated);
+    assert!(h.toasts().iter().any(|t| t == "Translated back to French"));
 }
