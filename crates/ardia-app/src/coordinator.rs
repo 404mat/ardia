@@ -487,9 +487,10 @@ impl AppCoordinator {
     }
 
     pub fn hold_for_quit(&self) {
+        let first = !self.shutting_down.swap(true, Ordering::AcqRel);
         crate::mouse_gestures::shut_down();
         crate::window_frames::flush_all();
-        if !self.shutting_down.swap(true, Ordering::AcqRel) {
+        if first {
             crate::control_events::emit_quitting();
         }
         crate::webkit::page::capture_history();

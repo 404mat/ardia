@@ -298,7 +298,8 @@ fn ended(me: &AppCoordinator, event: &NSEvent) -> bool {
     if GESTURE.get() != serial {
         return false;
     }
-    let release = tracker().release(event.timestamp(), screen, enabled(), |_, _| there);
+    let live = enabled() && !me.is_shutting_down();
+    let release = tracker().release(event.timestamp(), screen, live, |_, _| there);
     finish();
     match release {
         Release::Pass => true,
