@@ -85,6 +85,13 @@ valid:
     fn mac_helper() {
         static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
     }
+  - |
+    #[cfg(test)]
+    impl Harness {
+        fn helper() {
+            static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        }
+    }
 invalid:
   - |
     static MOUSE: Mutex<MouseUp> = Mutex::new(MouseUp::new());
@@ -131,4 +138,11 @@ invalid:
     #[cfg(not(test))]
     fn live_helper() {
         static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
+  - |
+    #[cfg(not(test))]
+    impl Harness {
+        fn live_helper() {
+            static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        }
     }
