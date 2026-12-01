@@ -535,6 +535,85 @@ fn links_follow_air_traffic_and_the_little_ardia_setting() {
 }
 
 #[test]
+fn air_traffic_rule_from_slack_routes_external_atlassian_links_to_target_profile() {
+    let h = Harness::new();
+    let main = h.window();
+    let personal = h.state().window(main.as_str()).unwrap().profile_id.clone();
+    let work = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    h.pump();
+    assert_eq!(
+        h.state().window(main.as_str()).unwrap().profile_id,
+        personal
+    );
+    h.app.dispatch(Action::SetAirTraffic {
+        config: ardia_state::air_traffic::AirTrafficConfig::from_value(&json!({
+            "rules": [
+                {
+                    "id": "work-site",
+                    "enabled": true,
+                    "from": {"bundleId": "com.tinyspeck.slackmacgap", "name": "Slack"},
+                    "when": {"kind": "site", "host": "company.atlassian.net"},
+                    "open": "tab",
+                    "profileId": work.as_str()
+                },
+                {
+                    "id": "work-sso",
+                    "enabled": true,
+                    "from": null,
+                    "when": {"kind": "contains", "text": "company.atlassian.net/wiki"},
+                    "open": "tab",
+                    "profileId": work.as_str()
+                }
+            ]
+        })),
+    });
+
+    let wrapped =
+        "https://slack-redir.net/link?url=https%3A%2F%2Fcompany.atlassian.net%2Fwiki%2Fspaces";
+    let sso = "https://id.atlassian.com/login/authorize?continue=https%3A%2F%2Fcompany.atlassian.net%2Fwiki%2Fspaces";
+    for url in [wrapped, sso] {
+        h.app.dispatch(Action::SwitchProfile {
+            window: main.clone(),
+            profile: personal.clone(),
+        });
+        h.pump();
+        assert_eq!(
+            h.state().window(main.as_str()).unwrap().profile_id,
+            personal
+        );
+        h.engine.emit(EngineEvent::OpenUrls {
+            urls: vec![url.into()],
+            sender: Some(ardia_engine::UrlSender {
+                bundle_id: Some("com.tinyspeck.slackmacgap".into()),
+                app_name: Some("Slack".into()),
+            }),
+        });
+        h.pump();
+        let state = h.state();
+        assert_eq!(
+            state.window(main.as_str()).unwrap().profile_id,
+            work,
+            "external link {url} matching a profile rule switches the window to the target profile"
+        );
+        let active = h.active(&main);
+        let tab = state.tab(active.as_str()).unwrap();
+        assert_eq!(tab.url, url);
+        assert_eq!(tab.profile_id, work);
+        let engine_tab = h.live(&active);
+        assert_eq!(h.engine.tab_info(engine_tab).unwrap().url, url);
+    }
+}
+
+#[test]
 fn a_handed_off_page_opens_like_a_link_from_another_app() {
     let h = Harness::new();
     h.window();

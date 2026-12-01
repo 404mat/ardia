@@ -1486,6 +1486,11 @@ impl SyncEngine {
                 }
                 written
             };
+            let before_apply = view.map(|view| {
+                Box::new(move || {
+                    view.refresh();
+                }) as Box<dyn FnMut()>
+            });
             let before_durable = |durable: ardia_state::sync_engine::scope::Durable| {
                 let mut held = held.borrow_mut();
                 session_marks::moved(&mut doc.lock(), held.0, durable.session_writes);
@@ -1497,6 +1502,7 @@ impl SyncEngine {
                 persist: Some(Box::new(persist)),
                 hold_apply: Some(&hold),
                 persist_applying: Some(Box::new(persist_applying)),
+                before_apply,
                 before_durable: Some(Box::new(before_durable)),
                 ..ScopeOptions::default()
             };
@@ -1529,6 +1535,8 @@ impl SyncEngine {
         scopes.insert(scope.to_owned(), state);
         result.map(|cycle| {
             ardia_telemetry::counts::add("sync_stamps_refused", cycle.stamps_refused);
+            ardia_telemetry::counts::add("sync_apply_steps_dropped", cycle.steps_dropped);
+            ardia_telemetry::counts::add("sync_applies_waited", cycle.applies_waited);
             pending
         })
     }

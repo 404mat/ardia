@@ -1625,6 +1625,9 @@ impl BrowserWindowView {
             target.is_some(),
             &placement,
         );
+        if variant == crate::omnibox::frame::Variant::Floating {
+            crate::omnibox::motion::forget_window(self.window_id.as_str());
+        }
         let style = crate::omnibox::view::field_style(&self.look, variant);
         let state = Arc::clone(&self.state);
         self.panel.incognito = state

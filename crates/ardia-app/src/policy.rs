@@ -1,8 +1,8 @@
 use std::sync::Weak;
 
 use ardia_engine::{
-    ArmedPanel, DefaultPolicy, EngineProfileId, EngineTabId, EngineWindowId, FilePanelAsk,
-    HostPolicy, KeyChord, NewBrowserKind, NewBrowserWindow,
+    ArmedPanel, DefaultPolicy, EngineProfileId, EngineTabId, EngineWindowId, FileChooserAsk,
+    FilePanelAsk, HostPolicy, KeyChord, NewBrowserKind, NewBrowserWindow,
 };
 use ardia_state::windows::WindowKind;
 
@@ -137,6 +137,14 @@ impl HostPolicy for AppPolicy {
             .upgrade()
             .map_or(ArmedPanel::NotArmed, |coordinator| {
                 coordinator.answer_armed_panel(window, ask)
+            })
+    }
+
+    fn armed_file_chooser(&self, tab: EngineTabId, ask: &FileChooserAsk) -> ArmedPanel {
+        self.coordinator
+            .upgrade()
+            .map_or(ArmedPanel::NotArmed, |coordinator| {
+                coordinator.answer_armed_chooser(tab, ask)
             })
     }
 

@@ -11,7 +11,8 @@
   "import": "a file or browser profile the user chose to import",
   "update": "a release manifest, its signature and the package the browser downloaded for the self-updater, trusted only once the release key's signature verifies",
   "extension": "a Chrome extension the user installed, through its manifest read from its install folder",
-  "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed"
+  "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed",
+  "filter-list": "a filter list the phone downloaded from its publisher's address (uBlock Origin's own lists, the other catalog lists, or one the user added) or read back from its compiled cache, which a mistaken or compromised publisher could fill with any text"
  },
  "customEvents": {
   "ardia:media-element": "Page-world shim names a media element for the isolated world to track; only an HTMLMediaElement is taken, and only its own playback state is read",
@@ -336,6 +337,21 @@
    "source": "page",
    "guard": "crates/ardia-engine/src/page_script.js: trusted events only; sends one boolean, read through Document.prototype.hasFocus saved before page code runs",
    "detected": false
+  },
+  {
+   "id": "gpui-file-chooser:armedFileChooser",
+   "source": "frame",
+   "guard": "ArdiaCore's ACWebContentsDelegate::RunFileChooser asks the host only for an active, non-fenced frame in the tab's primary page (checked with ChromeSelectFilePolicy), sending the tab, native window, the frame's committed origin (empty when opaque) and the tab's main-frame document count; FileChooserAsk::from_question takes open, openMultiple and folder choosers with a document count; GPUI's FileArms::answer_chooser (for both Chromium choosers and WebKit file panels via answer_armed_webkit_panel) hands staged copies only to the upload arm of that very tab, confirming its native window, engine tab, main-frame document count and top-level origin, refusing folder choosers, and ending the arm when the tab navigates or moves to another window; a window's open panel is never answered",
+   "detected": false,
+   "checks": [
+    "engine/ardiacore/src/ardia/core/ac_web_contents_delegate.mm#AnswerFileChooserFromHost",
+    "crates/ardia-engine/src/policy.rs#pub fn from_question",
+    "crates/ardia-app/src/file_arms/mod.rs#pub fn answer_chooser",
+    "crates/ardia-app/src/control_ops/files.rs#pub fn answer_armed_webkit_panel",
+    "crates/ardia-app/tests/control_areas.rs#files_arm_upload_answers_only_the_armed_tabs_own_document",
+    "crates/ardia-app/tests/control_areas.rs#files_arm_upload_ends_when_its_tab_leaves_the_armed_document",
+    "crates/ardia-app/tests/control_areas.rs#a_webkit_upload_arm_answers_only_its_own_tabs_file_chooser"
+   ]
   },
   {
    "id": "gpui-page-message:fullscreenRefused",
@@ -1240,6 +1256,17 @@
    "checks": [
     "apps/browser/src/state/settings/settings.ts"
    ]
+  },
+  {
+   "id": "gpui-renderer-result:pageHeaderDrag",
+   "source": "page",
+   "guard": "The Chromium renderer returns a typed boolean after native DOM listener and shadow tree checks. The Objective-C bridge decodes a boolean. The shell revalidates the original document, tab, view and frame after the renderer reply and requires native left-mouse travel before moving.",
+   "checks": [
+    "crates/ardia-engine/src/macos/mod.rs#page_window_drag_eligible",
+    "crates/ardia-engine/src/macos/mod.rs#page_window_drag_requires_a_boolean_renderer_reply",
+    "crates/ardia-app/src/page_window_drag.rs#finish_probe"
+   ],
+   "detected": false
   },
   {
    "id": "external-url:admitIncomingUrl",
@@ -2950,6 +2977,27 @@
     "crates/ardia-app/src/webkit/file_panel.rs#pub fn accepted",
     "crates/ardia-app/src/webkit/page_safety.rs#fn run_open_panel",
     "crates/ardia-app/src/control_ops/files.rs#pub fn answer_armed_webkit_panel"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-blocking:scriptlets",
+   "source": "filter-list",
+   "guard": "Filter-list scriptlet rules (##+js and #@#+js) become script the phones run in every frame at document start, so only a fixed subset is taken: ScriptletTable.parse (Swift and Kotlin, the same cases on both) keeps a rule only with at least one valid dotted host, quoted arguments that close, a name in ScriptletTable.supported (trusted-replace-argument and its alias), a run rule only from a list whose id starts with ublock- (never added lists or My filters, which may only add exceptions), and only argument shapes the runtime carries out exactly (runs: a non-empty chain, a whole-number position, no repl:, add:, json: or object value, extra arguments only as condition pairs); Android also honours !#if blocks for these rules and their document exceptions as uBlock on Chromium (Preparser: expression length and nesting capped, blocks deeper than 64 kept off with their ends still matched, a directive found after up to 256 characters of indent before the line-length cap). The page never receives rule text as code: the table is serialized as data (BlockingScripts.jsString on Android, JSONEncoder on iPhone) and handed as the one argument of the shared ardia-scriptlets.js, which looks names up in its own map and never evaluates a value. Android's compiled cache is checked again on read: it must name the list it is read for, a list whose id is not ublock- may bring no scriptlets, and ScriptletTable.restore wants indices in range, no duplicate bodies and every run body passing runs; the parser and the reader count the rule budget the same way. Trusted sites, an off switch or a list's category turned off give a page no scriptlets. Each shared hostile value is parsed on its own in four positions (condition, chain, host, exception) in ScriptletReviewTest and is either refused or reaches the shared script in Node as data, checked at the sink with a positive control on every page; iPhone's hostile argument test runs the same script in a WKWebView",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun parse",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun runs",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun trusts",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun restore",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#BlockingScripts.jsString",
+    "packages/phone/android/src/main/java/com/ardia/blocking/Preparser.kt#fun holds",
+    "packages/phone/android/src/main/java/com/ardia/blocking/FilterParser.kt#ScriptletTable.parse(line, trustsScriptlets)",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/ScriptletTable.swift#static func parse",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/ScriptletTable.swift#static func runs",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/Scriptlets/ardia-scriptlets.js#const scriptlets = {",
+    "packages/phone/android/src/test/java/com/ardia/blocking/ScriptletReviewTest.kt#eachSharedHostileValueIsRefusedOrReachesThePageAsData",
+    "packages/phone/android/src/main/java/com/ardia/blocking/CompiledListFile.kt#if (id != expectedId) return null",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/ScriptletTests.swift#hostileArgumentTextStaysDataInThePageScript"
    ],
    "detected": false
   }

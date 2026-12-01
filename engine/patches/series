@@ -149,6 +149,8 @@ chromium chromium-linux-geolocation.patch linux
 chromium chromium-linux-ime-password-copies.patch linux
 chromium chromium-linux-floating-windows.patch linux
 
+chromium chromium-page-window-drag-listeners.patch mac
+
 layer engine/chromium
 layer engine/ardiacore mac
 layer engine/ardiacore-desktop linux

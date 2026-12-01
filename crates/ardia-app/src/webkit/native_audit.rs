@@ -111,6 +111,7 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"WKNavigationResponse", "response", () -> Got);
     inst!(a, c"NSObject", "performSelectorOnMainThread:withObject:waitUntilDone:", (Sel, Maybe, Bool) -> ());
     inst!(a, ?c"WKWebView", "_isPlayingAudio", () -> Bool);
+    inst!(a, ?c"WKWebView", "_doAfterNextPresentationUpdate:", (Block) -> ());
     inst!(a, c"NSObject", "addObserver:forKeyPath:options:context:", (Object, &NSString, usize, *mut c_void) -> ());
     inst!(a, c"NSObject", "removeObserver:forKeyPath:", (Object, &NSString) -> ());
     inst!(a, c"WKNavigationAction", "shouldPerformDownload", () -> Bool);

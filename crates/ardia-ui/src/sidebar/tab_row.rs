@@ -1736,7 +1736,7 @@ pub fn sliding_new_tab_row(c: &Chrome) -> AnyElement {
             &key,
             c.window.profile_id.as_str(),
             !crate::sidebar::pager::paging(window),
-            new_tab_row(c),
+            new_tab_row(c, true),
         )
         .into_any_element(),
     }
@@ -1756,7 +1756,29 @@ pub fn emerge_clip<E: Styled>(this: E) -> E {
 
 pub const NEW_TAB_ROW_KEY: &str = "~new-tab-row";
 
-pub fn new_tab_row(c: &Chrome) -> AnyElement {
+pub fn list_end_gap(c: &Chrome) -> Option<AnyElement> {
+    let window = c.window.id.as_str();
+    let (height, moving) = drag_motion::end_room(window).unwrap_or_else(|| {
+        let local_end = drag::with_drag(window, |s| s.live() && s.spot == Some(DropSpot::RowsEnd));
+        let open = local_end || drag::incoming(c) == Some(drag::Incoming::End);
+        let height = if open {
+            px(sidebar::row_pitch()).into()
+        } else {
+            0.0
+        };
+        (height, false)
+    });
+    (height > 0.0 || moving).then(|| {
+        div()
+            .debug_selector(|| "sidebar-list-end-gap".into())
+            .flex_none()
+            .h(Pixels::from(height))
+            .when(moving, |this| this.child(frame_pump()))
+            .into_any_element()
+    })
+}
+
+pub fn new_tab_row(c: &Chrome, at_list_end: bool) -> AnyElement {
     let p = *c.p;
     let tokens = row_look::tokens_of(c);
     let quiet = row_look::quiet(c);
@@ -1792,20 +1814,6 @@ pub fn new_tab_row(c: &Chrome) -> AnyElement {
         tokens.new_tab_icon
     };
     let show_tab_menu_button = c.state.settings.show_tab_menu_button;
-    let end_room = drag_motion::end_room(c.window.id.as_str());
-    let gap_end = match end_room {
-        Some(height) => height,
-        None => {
-            let open = (drag::snapshot(c).live()
-                && drag::snapshot(c).spot == Some(DropSpot::RowsEnd))
-                || drag::incoming(c) == Some(drag::Incoming::End);
-            if open {
-                f32::from(px(sidebar::row_pitch()))
-            } else {
-                0.0
-            }
-        }
-    };
     let end_sidebar = c.layout.sidebar.map(|r| (r.x, r.w));
     let cross_window = c.window.id.clone();
     let land_window = c.window.id.clone();
@@ -1865,7 +1873,7 @@ pub fn new_tab_row(c: &Chrome) -> AnyElement {
             drag::land_cross(&land_out_window, &land_out_emit, w, cx)
         })
         .child(drag::note_window_bounds(c))
-        .when(gap_end > 0.0, |this| this.child(drag::gap_of(gap_end)))
+        .children(at_list_end.then(|| list_end_gap(c)).flatten())
         .children(drag_motion::landing_ghost(c.window.id.as_str()))
         .when(drag::external_live(c), |this| this.child(frame_pump()))
         .children(drag::edge_glow(c))
