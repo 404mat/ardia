@@ -18,6 +18,7 @@ use crate::primitives::controls::panel_shadows;
 use crate::primitives::fade_label::fade_label;
 use crate::primitives::favicon::render_favicon;
 use crate::primitives::icons::{Icon, icon};
+use crate::primitives::scroll_bar::scroll_bar;
 use crate::scale::px;
 use crate::sidebar::drag_motion::{ROOM_OMEGA, Slide};
 use crate::sidebar::model::grid_columns;
@@ -32,6 +33,23 @@ pub const BADGE_INSET: (f32, f32) = (5.0, 4.0);
 pub const BADGE_BOX: (f32, f32) = (14.0, 12.0);
 pub const BADGE_GLYPH: f32 = 9.5;
 pub const PANEL_FROM_SCALE: f32 = 0.92;
+pub const PANEL_LABEL: f32 = 26.0;
+
+pub fn panel_cap(sidebar_height: f32, top: f32) -> f32 {
+    let least = 2.0 * PANEL_PAD + PANEL_LABEL + sidebar::row_height();
+    (sidebar_height - top - PANEL_GAP).max(least)
+}
+
+pub fn panel_scroll_key(window: &WindowId) -> String {
+    format!("{}:folder-panel", window.as_str())
+}
+
+fn sidebar_height(c: &Chrome) -> f32 {
+    c.layout
+        .sidebar
+        .or(c.layout.peek)
+        .map_or(c.layout.height, |rect| rect.h)
+}
 
 #[derive(Clone, Debug)]
 pub enum TileCell {
@@ -192,6 +210,10 @@ pub fn toggle_folder_panel(window: WindowId, folder: String, active: Option<TabI
             .open
             .as_ref()
             .is_some_and(|open| open.window == window && open.folder == folder);
+        if !same {
+            crate::sidebar::scroll_edge::handle(&panel_scroll_key(&window))
+                .set_offset(Point::default());
+        }
         ui.open = (!same).then(|| OpenFolder {
             window,
             folder,
@@ -377,12 +399,20 @@ fn member_row(c: &Chrome, tab: &Arc<Tab>) -> AnyElement {
         .into_any_element()
 }
 
-fn panel_body(c: &Chrome, folder: &TileFolder, members: &[Arc<Tab>], width: f32) -> AnyElement {
+fn panel_body(
+    c: &Chrome,
+    folder: &TileFolder,
+    members: &[Arc<Tab>],
+    (width, cap): (f32, f32),
+) -> AnyElement {
     let p = *c.p;
     let menu_emit = c.emit.clone();
     let menu_folder = folder.id.clone();
+    let scroll_key = panel_scroll_key(&c.window.id);
+    let handle = crate::sidebar::scroll_edge::handle(&scroll_key);
     div()
         .w(px(width))
+        .max_h(px(cap))
         .p(px(PANEL_PAD))
         .rounded(px(12.))
         .bg(p.panel)
@@ -394,6 +424,7 @@ fn panel_body(c: &Chrome, folder: &TileFolder, members: &[Arc<Tab>], width: f32)
         .child(
             div()
                 .id("folder-panel-label")
+                .flex_none()
                 .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                     cx.stop_propagation();
                     menu_emit.send(
@@ -420,10 +451,27 @@ fn panel_body(c: &Chrome, folder: &TileFolder, members: &[Arc<Tab>], width: f32)
         )
         .child(
             div()
+                .min_h_0()
+                .relative()
                 .flex()
                 .flex_col()
-                .gap(px(sidebar::row_gap()))
-                .children(members.iter().map(|tab| member_row(c, tab))),
+                .child(
+                    div()
+                        .id("folder-panel-members")
+                        .debug_selector(|| "folder-panel-members".into())
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(sidebar::row_gap()))
+                        .overflow_y_scroll()
+                        .track_scroll(&handle)
+                        .children(members.iter().map(|tab| member_row(c, tab))),
+                )
+                .child(
+                    scroll_bar(format!("folder-panel-scroller:{scroll_key}"), &handle, &p)
+                        .trailing(-PANEL_PAD)
+                        .counts("sidebar_scroller_drags"),
+                ),
         )
         .into_any_element()
 }
@@ -448,6 +496,7 @@ pub struct FolderPanelSlot {
 
 pub fn folder_panel(c: &Chrome, tiles: &[Arc<Tab>], grid_top: f32) -> FolderPanelSlot {
     let inner = (c.layout.sidebar_width - 2.0 * sidebar::INSET).max(0.0);
+    let height = sidebar_height(c);
     let cells = tile_cells(tiles);
     let count = cells.len();
     let mut away = Vec::new();
@@ -462,10 +511,11 @@ pub fn folder_panel(c: &Chrome, tiles: &[Arc<Tab>], grid_top: f32) -> FolderPane
                 {
                     away.push(folder.id.clone());
                 }
+                let top = panel_top(index, count, inner, grid_top);
                 Some((
                     folder.id.clone(),
-                    panel_top(index, count, inner, grid_top),
-                    panel_body(c, folder, members, inner),
+                    top,
+                    panel_body(c, folder, members, (inner, panel_cap(height, top))),
                 ))
             }
             TileCell::Tab(_) => None,
@@ -605,6 +655,23 @@ mod tests {
         assert_eq!(mosaic_rows(&members[..2]).len(), 1);
         assert_eq!(plural_tabs(1), "1 tab");
         assert_eq!(plural_tabs(3), "3 tabs");
+    }
+
+    #[test]
+    fn a_tall_panel_ends_above_the_sidebar_bottom_with_its_top_gap() {
+        let top = panel_top(0, 5, 172.0, 100.0);
+        assert_eq!(panel_cap(800.0, top), 800.0 - top - PANEL_GAP);
+        assert_eq!(panel_cap(500.0, top) + top + PANEL_GAP, 500.0);
+        let least = 2.0 * PANEL_PAD + PANEL_LABEL + sidebar::row_height();
+        assert_eq!(panel_cap(100.0, top), least);
+        assert_eq!(
+            panel_scroll_key(&WindowId::new("w")),
+            "w:folder-panel".to_owned()
+        );
+        assert!(crate::window::forget::owns(
+            &panel_scroll_key(&WindowId::new("w")),
+            "w"
+        ));
     }
 
     #[test]
