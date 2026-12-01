@@ -180,6 +180,7 @@
   "usage_counts.launch_history_restored": "Tabs whose saved Back history the engine took back when the app started and their page first loaded (also when a sleeping profile wakes)",
   "usage_counts.webkit_context_menu_items_used": "Times one of Ardia's own items (open in a tab, split or window, copy an address, search, share, print, media controls, back, forward, reload) was used from a WebKit page's right-click menu",
   "usage_counts.launch_history_missing": "Tabs with a web page that found no usable saved Back history under their own id when the app started and their page first loaded (also when a sleeping profile wakes)",
+  "usage_counts.strip_selected_kept_in_view": "Times the top tab strip scrolled to keep the selected tab in view after a group opened or closed, the window was resized or tabs beside it changed",
   "usage_counts.close_tab_key_kept_window": "Close Tab from its shortcut on the last tab, when the window stays open on the new tab bar",
   "usage_counts.close_tab_closed_peek": "Close Tab from the menu bar or its shortcut while a Peek is open, which closes the Peek and keeps the tab under it",
   "usage_counts.close_tab_menu_kept_window": "Close Tab from the menu bar on the last tab, when the window stays open on the new tab bar",
