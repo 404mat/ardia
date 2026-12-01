@@ -2235,6 +2235,13 @@ UI come in later layers). It is the same Phonon 31M, on the CPU, through xn-ptts
   starts after 100 ms of audio is queued, so 1.5× keeps ahead, writes without blocking so pause and stop never wait
   on the track, follows the block being heard from the playback head, and restarts at that block if the track dies.
   After loading it speaks a short warm-up line nobody hears, which removes the slow first sentence.
+- **Measured** on the Pixel 9 emulator (arm64, 4 cores, on an Apple M6 Mac, much faster than most phones), lab R8
+  build, 2026-12-01: the voice folder checks in 64 to 376 ms (SHA-256 of 66 MB); loading takes 0.1 to 0.3 s, or 0.8
+  to 1.9 s with the warm-up; first audio comes 57 to 199 ms after `play` with the warm-up and 533 to 720 ms without.
+  A four-block, 63-word answer (19.4 s of audio) finishes 19.6 to 20.7 s after `play` at 1×, and 13.2 s at 1.5×.
+  `stop` frees the worker 2 ms later, since generation waits on the track. The app's PSS goes from 188 MB to 346 to
+  374 MB while it speaks. The APK grows by the 7.69 MB library and the 19 KB shim, stored, and 18 KB of compressed
+  notices.
 - **The voice folder** (`TalkVoiceFolder`) must be inside the app's own storage and hold exactly the pinned files,
   each at its pinned size and SHA-256: `config.json`, `tokenizer.json` and `model.q8.gguf` from
   `gradium/phonon-31m-en` at the commit xn-ptts pins, and iPhone's six voice files from `voices.tsv`, which the CPU
