@@ -378,6 +378,8 @@ fn the_launch_retry_waits_until_a_plugin_that_asks_for_control_is_active() {
         "nothing active asks for control on the first pass"
     );
     run.counts();
+    let service = run.app.plugin_service().expect("plugins");
+    ardia_telemetry::counts::counting_under(None, || service.rescan());
     std::fs::rename(&parked, &ctl).expect("bring the plugin back");
     run.rescan();
     assert!(
