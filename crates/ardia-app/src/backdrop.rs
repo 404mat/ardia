@@ -54,10 +54,12 @@ impl BackdropSource {
         let decoded = match self {
             BackdropSource::Encoded(image) => match image.format {
                 ImageFormat::Svg => crate::favicons::svg_raster(&image.bytes, 64)?,
-                _ => image::load_from_memory(&image.bytes).ok()?.to_rgba8(),
+                _ => crate::bounded_image::decode(&image.bytes, crate::bounded_image::ICON_BUDGET)?
+                    .to_rgba8(),
             },
             BackdropSource::Site(site, dark) => {
-                image::load_from_memory(site.bytes(*dark)).ok()?.to_rgba8()
+                crate::bounded_image::decode(site.bytes(*dark), crate::bounded_image::ICON_BUDGET)?
+                    .to_rgba8()
             }
         };
         let (width, height) = decoded.dimensions();
@@ -613,6 +615,19 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &again));
         let decoded = image::load_from_memory(&first.bytes).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (132, 80));
+    }
+
+    #[test]
+    fn a_favicon_past_the_icon_budget_makes_no_backdrop() {
+        let mut wide = Cursor::new(Vec::new());
+        RgbaImage::from_pixel(4096, 1, Rgba([255, 0, 0, 255]))
+            .write_to(&mut wide, image::ImageFormat::Png)
+            .unwrap();
+        let source = BackdropSource::Encoded(Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            wide.into_inner(),
+        )));
+        assert!(source.raster().is_none());
     }
 
     #[test]

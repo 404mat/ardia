@@ -10,7 +10,6 @@ use gpui::{Image, ImageFormat};
 
 pub const MAX_ICON_BYTES: usize = 512 * 1024;
 pub const MAX_ICON_SIDE: u32 = 1024;
-const MAX_DECODE_ALLOC: u64 = 32 * 1024 * 1024;
 pub const MAX_ICON_URL: usize = 2048;
 pub const MAX_CACHED_ICONS: usize = 512;
 pub const MAX_FAILED_ICONS: usize = 1024;
@@ -55,15 +54,7 @@ pub fn decode(bytes: &[u8]) -> Option<DecodedIcon> {
     if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES || looks_like_svg(bytes) {
         return None;
     }
-    let mut reader = image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_ICON_SIDE);
-    limits.max_image_height = Some(MAX_ICON_SIDE);
-    limits.max_alloc = Some(MAX_DECODE_ALLOC);
-    reader.limits(limits);
-    let image = reader.decode().ok()?.to_rgba8();
+    let image = crate::bounded_image::decode(bytes, crate::bounded_image::ICON_BUDGET)?.to_rgba8();
     let (width, height) = image.dimensions();
     (width > 0 && height > 0).then(|| DecodedIcon {
         width: width as usize,

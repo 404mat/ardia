@@ -393,7 +393,9 @@ pub fn is_remote_icon(icon: &str) -> bool {
 }
 
 pub fn icon_png(bytes: &[u8]) -> Option<Vec<u8>> {
-    let source = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let source =
+        crate::bounded_image::decode(bytes, crate::bounded_image::NOTIFICATION_ICON_BUDGET)?
+            .to_rgba8();
     let (width, height) = source.dimensions();
     let longest = width.max(height);
     if longest == 0 {
@@ -1481,6 +1483,10 @@ mod tests {
         assert_eq!(tall.get_pixel(0, 32)[3], 0);
         assert_eq!(tall.get_pixel(32, 32)[3], 255);
         assert!(icon_png(b"not an image").is_none());
+        assert!(
+            icon_png(&png_of(4096, 1)).is_none(),
+            "an icon past its decode budget is refused before it is decoded"
+        );
         assert!(fetched_icon_file("web:a", None).is_none());
         assert!(fetched_icon_file("web:b", Some(Vec::new())).is_none());
         assert!(fetched_icon_file("web:c", Some(vec![0; MAX_FETCHED_ICON_BYTES + 1])).is_none());

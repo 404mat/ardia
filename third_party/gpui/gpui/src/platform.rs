@@ -3692,15 +3692,35 @@ pub(crate) fn decode_static_image_from_decoder(
     Ok(SmallVec::from_elem(Frame::new(data), 1))
 }
 
+const MAX_ANIMATION_BYTES: usize = 256 * 1024 * 1024;
+
 fn decode_animated_frames<'a>(
     decoder: impl image::AnimationDecoder<'a>,
     format_name: &str,
 ) -> Result<SmallVec<[Frame; 1]>> {
+    decode_animated_frames_within(decoder, format_name, MAX_ANIMATION_BYTES)
+}
+
+fn decode_animated_frames_within<'a>(
+    decoder: impl image::AnimationDecoder<'a>,
+    format_name: &str,
+    budget: usize,
+) -> Result<SmallVec<[Frame; 1]>> {
     let mut frames = SmallVec::new();
+    let mut kept_bytes = 0usize;
 
     for frame in decoder.into_frames() {
         match frame {
             Ok(mut frame) => {
+                let frame_bytes = frame.buffer().len();
+                if !frames.is_empty() && kept_bytes.saturating_add(frame_bytes) > budget {
+                    log::warn!(
+                        "{format_name} keeps its first {} frames: the rest would pass its memory budget",
+                        frames.len()
+                    );
+                    break;
+                }
+                kept_bytes = kept_bytes.saturating_add(frame_bytes);
                 // Convert from RGBA to BGRA.
                 for pixel in frame.buffer_mut().chunks_exact_mut(4) {
                     pixel.swap(0, 2);
@@ -3928,6 +3948,36 @@ mod image_tests {
         for pixel in bytes.chunks_exact(4) {
             assert_eq!(pixel, &[0xF8, 0xBD, 0x38, 0xFF]);
         }
+    }
+
+    #[test]
+    fn an_animation_keeps_only_the_frames_within_its_memory_budget() {
+        let mut gif = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+            for shade in 0..5u8 {
+                let buffer = image::RgbaImage::from_pixel(2, 2, Rgba([shade, 0, 0, 255]));
+                encoder.encode_frame(image::Frame::new(buffer)).unwrap();
+            }
+        }
+        let all = decode_animated_frames_within(
+            GifDecoder::new(Cursor::new(&gif)).unwrap(),
+            "GIF",
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(all.len(), 5);
+        let kept = decode_animated_frames_within(
+            GifDecoder::new(Cursor::new(&gif)).unwrap(),
+            "GIF",
+            2 * 2 * 4 * 3,
+        )
+        .unwrap();
+        assert_eq!(kept.len(), 3);
+        let first_only =
+            decode_animated_frames_within(GifDecoder::new(Cursor::new(&gif)).unwrap(), "GIF", 1)
+                .unwrap();
+        assert_eq!(first_only.len(), 1, "the first frame is always kept");
     }
 
     #[test]
