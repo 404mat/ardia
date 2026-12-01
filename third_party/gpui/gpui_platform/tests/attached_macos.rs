@@ -804,6 +804,7 @@ mod macos {
                     intensity: 0.2,
                     seed: gpui::DEFAULT_GRAIN_SEED,
                 }),
+                display_p3: true,
             })),
             alpha,
         }
@@ -3340,6 +3341,7 @@ mod macos {
                 tint: Some(gpui::rgba(0x2a4a7aff)),
                 gradients: BackdropGradients::default(),
                 grain: None,
+                display_p3: true,
             })),
             corner_radii: gpui::Corners::all(ScaledPixels(0.)),
             ..material_region(bounds, alpha)
