@@ -179,7 +179,7 @@ object FilterParser {
             var first = start
             val indentLimit = minOf(end, start + MAX_DIRECTIVE_INDENT)
             while (first < indentLimit && (text[first] == ' ' || text[first] == '\t')) first++
-            if (text.startsWith("!#", first) && blocks.directive(text.substring(first, minOf(end, first + MAX_LINE_LENGTH)).trim())) return
+            if (text.startsWith("!#", first) && blocks.directive(text.substring(first, minOf(end, first + MAX_LINE_LENGTH)).trim(), isWhole = end - first <= MAX_LINE_LENGTH)) return
             if (end - start > MAX_LINE_LENGTH) {
                 if (text.substring(start, minOf(end, start + 64)).trim().let { it.isNotEmpty() && !it.startsWith("!") }) skip(SkipReason.UNSUPPORTED_PATTERN)
                 return

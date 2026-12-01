@@ -19,9 +19,9 @@ internal object Preparser {
 
         val applies: Boolean get() = overflow == 0 && (conditions.lastOrNull()?.let { it.first && it.second } ?: true)
 
-        fun directive(line: String): Boolean {
+        fun directive(line: String, isWhole: Boolean = true): Boolean {
             when {
-                line.startsWith("!#if ") -> if (overflow > 0 || conditions.size >= DEEPEST_BLOCKS) overflow++ else conditions += applies to (applies && holds(line.substring(5)))
+                line.startsWith("!#if ") -> if (overflow > 0 || conditions.size >= DEEPEST_BLOCKS) overflow++ else conditions += applies to (applies && isWhole && holds(line.substring(5)))
                 line.startsWith("!#else") -> if (overflow == 0) conditions.removeLastOrNull()?.let { conditions += it.first to !it.second }
                 line.startsWith("!#endif") -> if (overflow > 0) overflow-- else conditions.removeLastOrNull()
                 else -> return false
