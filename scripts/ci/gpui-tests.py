@@ -13,11 +13,85 @@ REPO = Path(__file__).resolve().parents[2]
 PORTABLE = {
     "state": ("ardia-state",),
     "support": ("ardia-engine", "ardia-profile", "ardia-telemetry", "ardia-theme"),
+    "ui": ("ardia-ui",),
 }
 VISUAL = {("ardia-ui", "scale"), ("ardia-ui", "shots"), ("gpui_platform", "attached_macos")}
 MACOS_TARGETS = {("ardia-engine", "auto_pip_hold")}
 MACOS_CASES = {
-    ("ardia-state", "ardia_state", "downloads::tests::move_to_trash_only_moves_the_row_and_file_the_user_chose"),
+    ("ardia-state", "ardia_state"): {
+        "downloads::tests::move_to_trash_only_moves_the_row_and_file_the_user_chose",
+    },
+    ("ardia-ui", "ardia_ui"): {
+        "popovers::downloads::tests::the_download_menu_follows_its_state",
+        "primitives::text_input::tests::a_secure_field_moves_by_whole_field_not_words",
+        "primitives::text_input::tests::arrows_move_by_visual_line_and_keep_the_goal_x",
+        "primitives::text_input::tests::caret_moves_scroll_the_field_and_clicks_land_on_rows",
+        "primitives::text_input::tests::composing_in_a_secure_field_replaces_the_provisional_text",
+        "primitives::text_input::tests::composition_reports_changes_and_survives_an_echo",
+        "primitives::text_input::tests::consecutive_kills_join_in_the_kill_buffer",
+        "primitives::text_input::tests::control_backspace_takes_off_one_accent",
+        "primitives::text_input::tests::dragging_selected_text_moves_it",
+        "primitives::text_input::tests::emacs_keys_kill_yank_and_transpose",
+        "primitives::text_input::tests::forward_deletes_undo_one_press_at_a_time",
+        "primitives::text_input::tests::home_and_end_scroll_without_moving_the_caret",
+        "primitives::text_input::tests::line_deletes_with_a_selection_delete_only_the_selection",
+        "primitives::text_input::tests::option_backspace_and_option_arrows_walk_url_words",
+        "primitives::text_input::tests::pasting_finder_files_inserts_the_first_file_url",
+        "primitives::text_input::tests::platform_word_stops_drive_word_moves_and_deletes",
+        "primitives::text_input::tests::right_click_selects_the_word_and_a_guess_replaces_it",
+        "primitives::text_input::tests::single_line_fields_move_to_their_ends_on_vertical_keys",
+        "primitives::text_input::tests::smart_cut_undo_puts_the_caret_after_what_it_removed",
+        "primitives::text_input::tests::substitutions_apply_while_typing_when_turned_on",
+        "primitives::text_input::tests::text_set_while_editing_can_be_undone",
+        "primitives::text_input::tests::the_command_bar_folds_pasted_lines",
+        "primitives::text_input::tests::typing_over_select_all_undoes_back_to_the_replaced_text",
+        "primitives::text_input::tests::typing_undoes_as_one_step_and_redo_brings_it_back",
+        "primitives::text_input::tests::undo_puts_the_caret_after_the_text_it_restores",
+        "primitives::text_input::tests::undoing_a_decomposing_delete_puts_the_caret_after_the_character",
+        "primitives::text_input::tests::undoing_a_word_delete_puts_the_caret_after_the_word",
+        "tests::a11y_coverage::old_labels_in_peek",
+        "tests::a11y_coverage::old_labels_in_shortcuts_settings",
+        "tests::a11y_coverage::old_labels_in_the_sidebar",
+        "tests::browser::closing_and_reopening_tabs_from_the_keyboard",
+        "tests::browser::command_s_hides_the_sidebar_and_the_edge_peeks_it_back",
+        "tests::browser::switching_profiles_repaints_the_backdrop_and_the_tabs",
+        "tests::browser::the_rename_field_takes_option_backspace_and_line_deletes",
+        "tests::load_and_drag_counts::an_address_opened_in_place_from_the_bar_is_a_bar_load_and_one_in_a_new_tab_is_not",
+        "tests::menus::holding_option_in_the_profiles_menu_opens_a_profile_in_a_new_window",
+        "tests::menus::the_tab_menu_matches_the_old_sections",
+        "tests::native_menus::a_top_apps_tile_matches_the_old_reference_dump",
+        "tests::native_menus::the_overflow_menu_matches_the_old_one",
+        "tests::native_menus::the_shown_tabs_native_menu_matches_the_old_reference_dump",
+        "tests::native_menus::the_tab_menu_carries_the_old_symbols_and_shortcuts",
+        "tests::peek_split_find::the_mac_split_shortcut_opens_a_split_from_an_empty_tab",
+        "tests::peek_split_find::the_mac_split_shortcuts_open_splits_through_the_keymap",
+        "tests::settings_extras::a_ctrl_tab_taken_in_shortcuts_says_so_and_can_be_given_back",
+        "tests::switcher_extras::a_switcher_that_fits_does_not_scroll",
+        "tests::switcher_extras::cards_show_page_pictures_and_count_ones_that_come_late",
+        "tests::switcher_extras::letting_go_of_the_keys_under_a_menu_commits_when_the_menu_closes",
+        "tests::switcher_extras::the_arrow_keys_move_the_focus_like_the_old_switcher",
+        "tests::switcher_extras::the_close_key_closes_the_focused_row_not_the_active_tab",
+        "tests::switcher_extras::the_wheel_scrolls_an_overflowing_row_and_counts_once",
+        "tests::tab_switcher_keys::a_browser_shortcut_on_control_return_doesnt_beat_the_open_switcher",
+        "tests::tab_switcher_keys::escape_or_a_click_outside_closes_the_switcher_without_switching",
+        "tests::tab_switcher_keys::from_a_focused_field_control_return_commits_and_control_escape_gives_the_field_back",
+        "tests::tab_switcher_keys::releasing_control_takes_the_pick_wherever_the_keyboard_is",
+        "tests::tab_switcher_keys::the_arrow_keys_move_the_open_switchers_pick",
+        "tests::tab_switcher_keys::with_control_held_escape_cancels_and_return_or_the_arrows_act",
+        "tests::tab_switcher_page_focus::cancelling_the_switcher_gives_the_page_its_keyboard_back",
+        "tests::usage_counts::a_switcher_that_fits_counts_no_overflow",
+        "tests::usage_counts::an_overflowing_switcher_counts_its_open_once_and_each_pick",
+        "tests::windows::a_padded_profile_name_is_trimmed_in_the_field_so_a_later_rename_shows",
+        "tests::windows::closing_settings_keeps_an_unsaved_profile_name",
+        "tests::windows::search_by_keys_filters_the_shortcut_list_to_that_combo",
+        "tests::windows::settings_search_lists_results_in_the_sidebar_and_reveals_one",
+        "tests::windows::the_app_menu_group_lists_show_all_like_the_old_pane",
+        "tests::windows::the_custom_clean_up_sheet_checks_and_saves_its_time",
+        "tests::windows::the_profile_name_field_shows_and_renames_the_profile",
+        "tests::windows::the_profile_name_saves_when_the_field_loses_focus",
+        "window::page_overlays::tests::binary_and_latin1_link_files_open_like_the_old_app",
+        "window::tests::browser_windows_draw_in_deep_color_and_settings_windows_do_not",
+    },
 }
 SUMMARY = re.compile(
     r"^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; "
@@ -44,7 +118,9 @@ def owner(package, target, test):
         return "visual"
     if package == "ardia-app" and test and test.startswith("race_lab::"):
         return "macos-race"
-    if (package, target) in MACOS_TARGETS or (package, target, test) in MACOS_CASES or test == "@harness":
+    if (package, target) in MACOS_TARGETS or test == "@harness":
+        return "macos"
+    if test in MACOS_CASES.get((package, target), ()):
         return "macos"
     for lane, packages in PORTABLE.items():
         if package in packages:
@@ -200,7 +276,7 @@ def verify(directory):
     if required != passed:
         raise ValueError(f"missing: {sorted(required - passed)}; unexpected: {sorted(passed - required)}")
     doctests = macos["doctests"]
-    ignored = {test for report in reports.values() for test in report["ignored"]}
+    ignored = {test for report in reports.values() for test in report["ignored"]} - passed
     ignored_doctests = macos["ignored_doctests"]
     print(f"Coverage: {len(passed) + doctests}/{len(required) + doctests} passed, "
           f"{len(ignored) + ignored_doctests} ignored by the tests")

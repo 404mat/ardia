@@ -44,6 +44,12 @@ class CoverageTest(unittest.TestCase):
             "macos",
         )
 
+    def test_macos_keyboard_cases_are_preserved(self):
+        macos = "tests::menus::holding_option_in_the_profiles_menu_opens_a_profile_in_a_new_window"
+        portable = "tests::menus::an_open_reload_menu_follows_the_content_blocker"
+        self.assertEqual(gpui.owner("ardia-ui", "ardia_ui", macos), "macos")
+        self.assertEqual(gpui.owner("ardia-ui", "ardia_ui", portable), "ui")
+
     def test_linux_must_run_tests_skipped_on_macos(self):
         self.write("state", [], [])
         with contextlib.redirect_stdout(io.StringIO()):
