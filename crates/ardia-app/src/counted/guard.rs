@@ -20,7 +20,6 @@ const REVIEWED: &[(&str, &str)] = &[
         "content_blocker/menu_pick.rs watch_menu_picks block",
         "per-event",
     ),
-    ("content_blocker/pick.rs install_monitor block", "per-event"),
     (
         "context_menu_share.rs sweep_when_due thread",
         "no-telemetry",

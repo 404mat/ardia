@@ -8,7 +8,7 @@ use ardia_state::commands::COMMANDS;
 use ardia_state::model::TabLayout;
 use ardia_state::settings::{Settings, SettingsPatch};
 use ardia_state::shortcuts::Platform;
-use ardia_state::{Action, NewTab, ProfileId};
+use ardia_state::{Action, ProfileId};
 use ardia_theme::ProfileTheme;
 use gpui::{
     AnyElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div,
@@ -2461,17 +2461,10 @@ fn plugin_list(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
         .into_any_element()
 }
 
-pub(crate) fn open_page_owned(view: &SettingsWindowView, url: String) -> Msg {
-    match view.state.main_window_for(None).cloned() {
-        Some(window) => Msg::Store(Action::NewTab {
-            window,
-            tab: NewTab {
-                url: Some(url),
-                ..NewTab::default()
-            },
-        }),
-        None => Msg::Noop,
-    }
+pub(crate) const OPEN_URL_COMMAND: &str = "settings:openUrl:";
+
+pub(crate) fn open_page_owned(_view: &SettingsWindowView, url: String) -> Msg {
+    Msg::Command(SharedString::from(format!("{OPEN_URL_COMMAND}{url}")))
 }
 
 pub const APP_ICON_SIZE: f32 = 56.0;
@@ -2558,16 +2551,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
 }
 
 fn open_page(view: &SettingsWindowView, url: &'static str) -> Msg {
-    match view.state.main_window_for(None).cloned() {
-        Some(window) => Msg::Store(Action::NewTab {
-            window,
-            tab: NewTab {
-                url: Some(url.to_owned()),
-                ..NewTab::default()
-            },
-        }),
-        None => Msg::Noop,
-    }
+    open_page_owned(view, url.to_owned())
 }
 
 fn act(view: &SettingsWindowView, act: Act) -> Msg {

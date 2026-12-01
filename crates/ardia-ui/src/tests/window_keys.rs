@@ -1042,3 +1042,42 @@ fn link_loaded_and_reopened_little_ardia_windows_keep_search_closed(cx: &mut Tes
         "reopening a closed Little Ardia with a URL keeps search closed"
     );
 }
+
+#[gpui::test]
+fn little_ardia_escape_stays_open_in_window_fullscreen(cx: &mut TestAppContext) {
+    cx.update(crate::bind_global_keybindings);
+    let host = MockUiHost::fresh();
+    let id = host
+        .open_window(WindowKind::LittleArdia, Some("https://full.example/"))
+        .expect("little window");
+    host.dispatch(Action::SetFullScreen {
+        window: id.clone(),
+        on: true,
+        display: None,
+    });
+    let shared: Arc<dyn UiHost> = host.clone();
+    let handle = cx
+        .update(|cx| {
+            open_little_ardia_window(
+                shared,
+                OpenWindowTarget {
+                    window_id: id.clone(),
+                    ..OpenWindowTarget::default()
+                },
+                cx,
+            )
+        })
+        .expect("little ardia opens")
+        .downcast::<LittleArdiaWindowView>()
+        .expect("a little ardia window");
+    handle
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("open");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "escape");
+    cx.run_until_parked();
+    assert!(
+        host.store().snapshot().window(id.as_str()).is_some(),
+        "Escape does not close a window-fullscreen Little Ardia"
+    );
+}

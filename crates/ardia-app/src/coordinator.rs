@@ -1592,10 +1592,11 @@ impl AppCoordinator {
             return;
         }
         let engine_tab = self.bridge.lock().tabs.by_left(tab).copied();
-        if let (Some(engine_tab), Some(engine)) = (engine_tab, self.engine())
-            && let Err(problem) = engine.load_url(engine_tab, url, true)
-        {
-            log::warn!("{tab} couldn't load {url}: {problem}");
+        if let (Some(engine_tab), Some(engine)) = (engine_tab, self.engine()) {
+            let target = ardia_state::omnibox::url::to_engine_url(url);
+            if let Err(problem) = engine.load_url(engine_tab, &target, true) {
+                log::warn!("{tab} couldn't load {url}: {problem}");
+            }
         }
     }
 
