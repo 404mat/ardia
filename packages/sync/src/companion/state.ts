@@ -89,6 +89,11 @@ export function companionUnload() {
   return true;
 }
 
+export function companionForgetView() {
+  viewJSON = "";
+  return true;
+}
+
 export function companionStateUnsaved() {
   savedJSON = "";
   savedPrint = "";

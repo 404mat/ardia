@@ -5,7 +5,7 @@ import { Clock } from "../hlc.ts";
 import { compact, syncScope, visible } from "../scope.ts";
 import { emptyScope, type Adapter, type SyncRecord, type Listing, type LogFile, type ScopeState, type Transport } from "../scopeState.ts";
 import { companionAcknowledge, companionAddBookmark, companionRemoveBookmark, companionRemovalsDone, companionSend, runCompanionCycle, type CycleInput } from "./cycle.ts";
-import { companionLoad, companionUnload, type CompanionState, type Host } from "./state.ts";
+import { companionForgetView, companionLoad, companionUnload, type CompanionState, type Host } from "./state.ts";
 import { escapedBytes, fillableOrigin, INDEX_HEADER_BYTES, LONGEST_PROFILE_ESCAPED_BYTES, LONGEST_SEALED, LONGEST_USERNAME, MOST_INDEX_BYTES, MOST_LOGIN_BYTES, MOST_LOGINS, ROW_OVERHEAD } from "./logins.ts";
 import { buildView, type ViewBookmark } from "./view.ts";
 import type { LocalTab, LocalVisit } from "./adapters.ts";
@@ -656,6 +656,18 @@ test("the iPhone joins a folder that already has a Mac snapshot and logs", async
   const other = personal.bookmarks.filter((b) => b.root === "other").map((b) => b.title);
   assert.ok(["Extra 0", "Extra 4", "After"].every((t) => other.includes(t)));
   assert.equal(personal.deviceTabs[0]!.tabs.length, 2);
+});
+
+test("a phone that forgets the view it last emitted gets the next one even when nothing changed", async () => {
+  const { phone } = await joined();
+  let first = await phone.cycle();
+  for (let i = 0; i < 5 && !first.view; i++) first = await phone.cycle();
+  assert.ok(first.view, "a first view");
+  assert.equal((await phone.cycle()).view, undefined, "an identical view is not sent twice");
+  companionForgetView();
+  const again = await phone.cycle();
+  assert.ok(again.view, "after the phone forgets, the same view is sent again");
+  assert.deepEqual(again.view.profiles.map((p) => p.syncId), first.view.profiles.map((p) => p.syncId));
 });
 
 test("a damaged file is not applied until it is whole", async () => {

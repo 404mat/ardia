@@ -1352,6 +1352,7 @@ __define("packages/sync/src/companion/state.ts", function (exports, __require) {
   __export(exports, "loaded", () => loaded);
   __export(exports, "companionLoad", () => companionLoad);
   __export(exports, "companionUnload", () => companionUnload);
+  __export(exports, "companionForgetView", () => companionForgetView);
   __export(exports, "companionStateUnsaved", () => companionStateUnsaved);
   __export(exports, "save", () => save);
   __export(exports, "viewIsNew", () => viewIsNew);
@@ -1442,6 +1443,11 @@ function companionUnload() {
   companion = null;
   savedJSON = "";
   savedPrint = "";
+  viewJSON = "";
+  return true;
+}
+
+function companionForgetView() {
   viewJSON = "";
   return true;
 }
