@@ -188,16 +188,17 @@ pub fn reopened() {
     mac::reopened();
 }
 
-pub fn opened_from_link(
+pub fn little_opened(
     coordinator: &crate::coordinator::AppCoordinator,
     window: &ardia_state::WindowId,
+    summoned: bool,
 ) {
     #[cfg(target_os = "macos")]
     if let Some(native) = coordinator.native_of_window(window) {
-        mac::opened_from_link(native);
+        mac::little_opened(native, summoned);
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (coordinator, window);
+    let _ = (coordinator, window, summoned);
 }
 
 #[cfg(target_os = "macos")]
@@ -263,6 +264,7 @@ mod mac {
         placements: Vec<Placement>,
         activated_at: Option<Instant>,
         little_link_at: Option<Instant>,
+        shortcut_at: Option<Instant>,
         kept_early: bool,
         hold_pending: bool,
         holding: bool,
@@ -390,7 +392,7 @@ mod mac {
         }
     }
 
-    pub(super) fn opened_from_link(native: usize) {
+    pub(super) fn little_opened(native: usize, summoned: bool) {
         if !on_main_thread() || !INSTALLED.get() || native == 0 {
             return;
         }
@@ -405,9 +407,27 @@ mod mac {
             };
             let visible: bool = unsafe { msg_send![&*window, isVisible] };
             if visible && with(|order| order.activation) == scheduled_in {
-                shown_from_link(&window);
+                if summoned {
+                    activate_summoned(&window);
+                } else {
+                    shown_from_link(&window);
+                }
             }
         });
+    }
+
+    fn activate_summoned(window: &AnyObject) {
+        let app = app();
+        if app.is_null() || app_active() {
+            return;
+        }
+        let now = Instant::now();
+        with(|order| {
+            order.shortcut_at = Some(now);
+            order.opened = Some(Weak::new(window));
+            order.opened_at = Some(now);
+        });
+        let _: () = unsafe { msg_send![app, activateIgnoringOtherApps: true] };
     }
 
     fn shown_from_link(window: &AnyObject) {
@@ -462,7 +482,11 @@ mod mac {
             order.placements = placements;
             order.activated_at = None;
             order.kept_early = false;
-            (little_link_expected(order), !order.placements.is_empty())
+            let summoned = within(order.shortcut_at, ARRIVAL_PAIRING_SECONDS);
+            (
+                summoned || little_link_expected(order),
+                !order.placements.is_empty(),
+            )
         });
         let hold_pending = !expected
             && links_open_in_little_ardia()
@@ -478,15 +502,21 @@ mod mac {
     }
 
     fn did_become_active() {
-        let expected = with(|order| {
+        let (expected, summoned) = with(|order| {
             order.activated_at = Some(Instant::now());
-            little_link_expected(order)
+            let summoned = within(order.shortcut_at.take(), ARRIVAL_PAIRING_SECONDS);
+            if summoned {
+                order.kept_early = true;
+            }
+            (little_link_expected(order), summoned)
         });
         if raise::allow() {
             report(Kept::RaiseSkipped);
         }
         let hold_pending = with(|order| order.hold_pending);
-        if expected {
+        if summoned {
+            show_hidden();
+        } else if expected {
             with(|order| order.little_link_at = None);
             keep_early(Kept::AtActivation);
         } else if hold_pending {

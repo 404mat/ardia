@@ -60,20 +60,39 @@ forward.
   sends both on one `onPageEvent` channel; the wrapper splits them.
 - Handle: `loadUrl`, `goBack`, `goForward`, `reload`, `stopLoading`. `closePage(pageId)` ends a page.
 
-**Scriptlets on iPhone** (#4653, 2026-11-28). The filter lists' network and element-hiding rules compile into WebKit
-content rules (`FilterListConverter`); their `##+js()` scriptlets run from `ScriptletTable` as one page-world script at
-document start, in every frame, as uBO's do. Only scriptlets Ardia implements itself run (`ScriptletTable.supported`,
-written in `BlockingScripts.scriptlets`, for plain calls and `new`; nothing of uBO's GPL code ships in the app), and `trusted-*` ones are taken
+**Scriptlets on iPhone and Android** (#4653, 2026-11-28; Android #5722, 2026-12-01). On iPhone the filter lists'
+network and element-hiding rules compile into WebKit content rules (`FilterListConverter`); on both phones their
+`##+js()` scriptlets run from `ScriptletTable` (Swift and Kotlin, held to the same test cases) as one page-world script
+at document start, in every frame, as uBO's do; the script picks rules by each frame's own hostname. Only scriptlets
+Ardia implements itself run (`ScriptletTable.supported`, written once in
+`ArdiaBrowser/Blocking/Scriptlets/ardia-scriptlets.js`, which the Swift package ships as a resource and the Android
+module adds as a Java resource folder in its `build.gradle`, for plain calls and `new`; nothing of uBO's GPL code ships in the app), and `trusted-*` ones are taken
 only from uBO's own lists (`ublock-*`), never from added lists or My Filters, as uBO decides trust; a filter the
 runtime can't carry out exactly (a `this` position, a `repl:`, `add:` or JSON value, an extra argument other than `condition`, such as `as`) is skipped, not guessed at. A list's scriptlets
 follow its category's switch; `#@#+js()` exceptions, `~site` exclusions and `@@||site^$document` exceptions apply
-across lists; a trusted site runs none (`ContentBlocker.apply`). uBO's `!#if` blocks are honoured for every rule, as
-a Safari-like uBlock (`ext_ublock`, `env_safari`, `env_mobile`, `cap_user_stylesheet`), so a Chromium-only hook like
-dobreprogramy.pl's `RegExp.prototype.test` one never runs here. The first is `trusted-replace-argument`: allrecipes.com and the other People Inc sites
+across lists; a trusted site runs none (`ContentBlocker.apply`). uBO's `!#if` blocks are honoured for every rule on
+iPhone, as a Safari-like uBlock (`ext_ublock`, `env_safari`, `env_mobile`, `cap_user_stylesheet`), so a Chromium-only
+hook like dobreprogramy.pl's `RegExp.prototype.test` one never runs there. Android's WebView is Chromium, so its
+`Preparser` reads them as uBlock on Chromium (`env_chromium` in place of `env_safari`), and only for scriptlet rules;
+its network and hiding rules still ignore `!#if`. On Android the table is part of each list's compiled cache
+(`CompiledListFile` format 6, checked again on read), merged by the category switches in `FilterEngine.scriptlets`,
+and registered with `addDocumentStartJavaScript` for all frames before each navigation (`PageScriptlets`, from
+`WebViewPage.prepareNavigation`, before a popup's WebView is handed over, and from the main-frame request for
+navigations that skip `shouldOverrideUrlLoading`, such as a form POST or a redirect). That request waits at most 500 ms
+for the main thread, which works out the script from the settings and lists of that moment and skips it after a newer
+navigation; when the main thread is busier than that, the page starts under the previous registration and the change
+reaches the frames and navigations that follow (logged as "main thread busy"). The request path is best effort:
+WebView gives a request no navigation identity, so a request from a navigation that was just replaced can arrive after
+the newer one was prepared and can't be told apart from it; the newer page can then start under the older request's
+registration, and `onPageStarted` registers again for the page's own address, so frames and navigations after that are
+right. Every live page registers again
+when a switch, a trusted site (Incognito's own included) or the compiled lists change, so frames created after that
+follow the new setting. A page bound for a trusted site gets it removed, a WebView without document-start scripts runs
+none, and only a page that had it installed is counted. The first is `trusted-replace-argument`: allrecipes.com and the other People Inc sites
 run an ad-recovery script that sees the blocked ads and serves them again through its own rotating hosts
 (`*.stg.bend.owllotus.org` on 2026-11-28), showing the inline and sticky ads EasyList hides. uBlock Origin's lists stop
-it with that scriptlet on `Element.prototype.setAttribute`, and with it the recovery never starts. Android still skips
-every `##+js()` line. Watch `usage_counts.scriptlet_pages`.
+it with that scriptlet on `Element.prototype.setAttribute`, and with it the recovery never starts. Watch
+`usage_counts.scriptlet_pages` on both phones.
 
 **What the Codex review of 15 November changed** (Android).
 - A page's picture is published by generation (`<stem>-<generation>-WxH.jpg`), so a newer capture always wins. Its
@@ -2704,7 +2723,7 @@ Every count and timing the phone can send, for the owner to read as one set and 
 | `glass_plates_pulled` | Readable glass on Android (#4631: the dark toast was white on near-white glass over a white page) | Counted natively and drained with the pending counts: each time an Android glass or frost (page bar, host pill, toast, deck bars, sheets) starts needing the readable bound, so its plate was darkened (dark shade) or lightened (light shade) to keep `chromeInk` at 5:1. Counted when the plate starts needing it, not on every frame. Exact on the flat, held and deck-tinted paths and the Android 12 veil; on the Android 13+ shader path the GPU clamps every pixel and the count is estimated from the page's sampled tone under the glass. Expect a steady share from dark-mode users on white pages; zero across Android testers after a release means the bound stopped running, and a jump means a tint or style change made the glass brighter (dark) or darker (light) than its ink allows |
 | `night_shade_verdicts_reused`, `night_shade_verdicts_learned`, `night_shade_verdicts_corrected` | Night Shade's cached verdicts on Android (a tester's report: yahoo.com loaded white until half way) | Counted natively and drained with the pending counts, never for private tabs. `reused` is a page load, with Night Shade not off, whose site's verdict was already known, so the shade was decided before the first paint; `learned` is a site measured for the first time, whose first load can still shade late; `corrected` is a site whose verdict changed, so that load showed the old one until `DOMContentLoaded`. Read `reused` against `learned` for the hit rate, which should climb as testers revisit sites; a `corrected` share that grows means the measurement disagrees with itself between loads |
 | `bar_load_washes` | the load wash in the bottom bar (#4633), which replaced the top progress line in the redesigned and Material You designs | How many loads are slow enough to show progress at all; never counted for Incognito tabs, a tab switch onto a loading page or the original design. Read it against `tabs_opened` and `searches`: a share that drops to zero after a release means the wash stopped reaching the capsule (the frame driver never starts), and one that jumps means loads got slower or the 120 ms reveal delay stopped holding back cached pages |
-| `scriptlet_pages` | iPhone scriptlets from the filter lists (#4653) | How many committed pages were on a site the scriptlet table names; never counted for Incognito tabs or a site with its blockers turned off. It is a host match at commit, not proof the script ran, so a nonzero count can't confirm the fix reached the page: that rests on `ScriptletTests` and the device checks. Read it as a share of `tabs_opened` across everyone: a share that falls to zero after a release or a list update while `tabs_opened` holds suggests the lists' `##+js()` filters stopped reaching the table (parsing, the trusted-list rule, or the saved table), and ads would be back on allrecipes.com and the other People Inc sites; check that with `ScriptletTests` and a device before believing it. Zero for one person or one day only means nobody opened those sites |
+| `scriptlet_pages` | Scriptlets from the filter lists (#4653 iPhone, #5722 Android, counted at Android's page start) | How many pages were opened on a site the scriptlet table names; never counted for Incognito tabs or a site with its blockers turned off. iPhone counts at commit (`WebTab.didCommit`). Android counts when the page starts (`onPageStarted`) and only when the script was registered, so it also counts navigations that then fail. Either way it is a host match, not proof the script ran, so a nonzero count can't confirm the fix reached the page: that rests on `ScriptletTests` and the device checks. Read it as a share of `tabs_opened` across everyone: a share that falls to zero after a release or a list update while `tabs_opened` holds suggests the lists' `##+js()` filters stopped reaching the table (parsing, the trusted-list rule, or the saved table), and ads would be back on allrecipes.com and the other People Inc sites; check that with `ScriptletTests` and a device before believing it. Zero for one person or one day only means nobody opened those sites |
 | `tab_neighbours_warmed`, `tab_switches_warm` | Tab switching without a placeholder (the phone perf hillclimb: the iPhone showed a placeholder for 2.3 to 2.6 s and Android slid into an empty face, because a neighbour tab that had never been shown loaded only once it arrived) | `warmed` counts each normal tab beside the shown one (one step left or right in swipe order) opened and loaded in the background once the shown page stops loading; a warmed tab that is no longer a neighbour is closed again, so at most two pages are kept ahead. Its history visit waits until it is shown. `warm` counts each time a warmed tab is then shown, by a swipe or any other way (a deck card, VoiceOver's Next Tab). Read `warm` against `warmed`: the share of loads ahead that were used. A fall in `warm` per phone while `tabs_bar_swiped` holds means warming stopped reaching the tabs people move to. Never counted for Incognito tabs |
 
 ## What is left before the Expo app replaces both native apps

@@ -1191,7 +1191,8 @@ impl DesktopShared {
                         None => origin.is_some() && origin != entry.info.committed_origin,
                     };
                     if documents.is_some() || !committed.is_empty() {
-                        entry.info.committed_origin = origin;
+                        entry.info.committed_origin = origin.clone();
+                        entry.info.document_origin = origin;
                     }
                     if new_document {
                         entry.info.committed_document_count = match documents {

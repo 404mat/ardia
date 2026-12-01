@@ -3,7 +3,7 @@ use ardia_state::settings::SettingsPatch;
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 use super::support::Browser;
-use crate::content::nav_buttons::LONG_PRESS;
+use crate::content::nav_buttons::{HANDOFF, LONG_PRESS, STATE_IN, STATE_OUT};
 use crate::window::page_overlays::NavigationStep;
 
 fn with_history(cx: &mut TestAppContext, layout: &[(&str, &str)]) -> Browser {
@@ -37,7 +37,7 @@ fn with_history(cx: &mut TestAppContext, layout: &[(&str, &str)]) -> Browser {
             },
         },
     );
-    let mut patch = SettingsPatch::new();
+    let mut patch = SettingsPatch::new().set("sidebarWidth", 236);
     for (key, value) in layout {
         patch = patch.set(key, *value);
     }
@@ -151,9 +151,106 @@ fn a_short_click_on_back_still_goes_back_in_every_layout(cx: &mut TestAppContext
             .filter(|call| matches!(call, crate::mock::HostCall::Back(_)))
             .count();
         assert_eq!(backs, 1, "{name}: clicking {back} goes back once");
+        cx.executor().advance_clock(LONG_PRESS);
+        browser.redraw(cx);
         assert!(
             browser.bounds(cx, "history-menu").is_none(),
             "{name}: a short click doesn't open the menu"
         );
+    }
+}
+
+#[gpui::test]
+fn a_history_click_paints_then_retires_the_handoff_in_both_layouts(cx: &mut TestAppContext) {
+    for (name, layout, back) in LAYOUTS {
+        let browser = with_history(cx, layout);
+        let incoming = "history-handoff-incoming";
+        assert!(browser.bounds(cx, incoming).is_none(), "{name}: at rest");
+        browser.click(cx, back);
+        cx.executor().advance_clock(HANDOFF / 4);
+        browser.redraw(cx);
+        let in_flight = browser.bounds(cx, incoming).expect("the incoming glyph");
+        assert!(
+            in_flight.center().x > browser.bounds(cx, back).expect("Back").center().x,
+            "{name}: the incoming chevron starts to the right of centre"
+        );
+        cx.executor().advance_clock(HANDOFF);
+        browser.redraw(cx);
+        assert!(browser.bounds(cx, incoming).is_none(), "{name}: settled");
+    }
+}
+
+#[gpui::test]
+fn reload_and_stop_cross_fade_in_both_layouts(cx: &mut TestAppContext) {
+    for (name, layout, _) in LAYOUTS {
+        let browser = with_history(cx, layout);
+        let reload = "nav-reload-glyph";
+        let stop = "nav-stop-glyph";
+        let set_loading = |cx: &mut TestAppContext, loading| {
+            browser.act(
+                cx,
+                Action::UpdatePage {
+                    tab: browser.active(),
+                    update: PageUpdate {
+                        loading: Some(loading),
+                        ..PageUpdate::default()
+                    },
+                },
+            );
+            browser.redraw(cx);
+        };
+        assert!(
+            browser.bounds(cx, reload).is_some(),
+            "{name}: Reload at rest"
+        );
+        assert!(
+            browser.bounds(cx, stop).is_none(),
+            "{name}: no Stop at rest"
+        );
+        for (loading, duration, settled, hidden) in [
+            (true, STATE_IN, stop, reload),
+            (false, STATE_OUT, reload, stop),
+        ] {
+            set_loading(cx, loading);
+            cx.executor().advance_clock(duration / 2);
+            browser.redraw(cx);
+            assert!(browser.bounds(cx, reload).is_some(), "{name}: Reload fades");
+            assert!(browser.bounds(cx, stop).is_some(), "{name}: Stop fades");
+            cx.executor().advance_clock(duration);
+            browser.redraw(cx);
+            assert!(
+                browser.bounds(cx, settled).is_some(),
+                "{name}: glyph settles"
+            );
+            assert!(
+                browser.bounds(cx, hidden).is_none(),
+                "{name}: other glyph leaves"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn disabled_sidebar_history_buttons_do_not_open_the_header_menu(cx: &mut TestAppContext) {
+    for button in ["arc-back", "arc-forward"] {
+        let browser = with_history(cx, &[("addressBar", "sidebar")]);
+        browser.act(
+            cx,
+            Action::UpdatePage {
+                tab: browser.active(),
+                update: PageUpdate {
+                    can_go_back: Some(false),
+                    can_go_forward: Some(false),
+                    ..PageUpdate::default()
+                },
+            },
+        );
+        browser.redraw(cx);
+        right_click(&browser, cx, button);
+        assert!(
+            browser.bounds(cx, "context-menu").is_none(),
+            "{button}: the sidebar header menu must stay closed"
+        );
+        assert!(browser.bounds(cx, "history-menu").is_none());
     }
 }

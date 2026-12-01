@@ -2017,6 +2017,11 @@ pub trait PlatformAtlas {
         false
     }
 
+    #[allow(missing_docs)]
+    fn eviction_generation(&self) -> u64 {
+        0
+    }
+
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
     fn contains(&self, _key: &AtlasKey) -> bool {
         false
@@ -2047,6 +2052,7 @@ pub trait AtlasBackend {
 #[doc(hidden)]
 pub struct AtlasState<Backend> {
     tiles_by_key: FxHashMap<AtlasKey, AtlasTile>,
+    evictions: u64,
     pub backend: Backend,
 }
 
@@ -2054,6 +2060,7 @@ impl<Backend> AtlasState<Backend> {
     pub fn new(backend: Backend) -> Self {
         Self {
             tiles_by_key: FxHashMap::default(),
+            evictions: 0,
             backend,
         }
     }
@@ -2062,7 +2069,14 @@ impl<Backend> AtlasState<Backend> {
         self.tiles_by_key.contains_key(key)
     }
 
+    pub fn eviction_generation(&self) -> u64 {
+        self.evictions
+    }
+
     pub fn clear(&mut self, reset_backend: impl FnOnce(&mut Backend)) {
+        if !self.tiles_by_key.is_empty() {
+            self.evictions = self.evictions.wrapping_add(1);
+        }
         self.tiles_by_key.clear();
         reset_backend(&mut self.backend);
     }
@@ -2096,6 +2110,7 @@ impl<Backend: AtlasBackend> AtlasState<Backend> {
 
     pub fn remove(&mut self, key: &AtlasKey) {
         if let Some(tile) = self.tiles_by_key.remove(key) {
+            self.evictions = self.evictions.wrapping_add(1);
             self.backend.remove(tile);
         }
     }
@@ -2152,6 +2167,10 @@ impl PlatformAtlas for HeadlessAtlas {
 
     fn remove(&self, key: &AtlasKey) {
         self.0.lock().remove(key);
+    }
+
+    fn eviction_generation(&self) -> u64 {
+        self.0.lock().eviction_generation()
     }
 
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]

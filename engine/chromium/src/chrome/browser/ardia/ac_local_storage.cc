@@ -174,17 +174,36 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
         reply_(std::move(reply)) {}
 
   static void Start(scoped_refptr<StorageWrite> write) {
+    if (write->Cleared()) {
+      return Stop(std::move(write));
+    }
     blink::mojom::StorageArea* area = write->area_.get();
     area->GetAll(mojo::NullRemote(), base::BindOnce(&StorageWrite::Read, std::move(write)));
   }
 
  private:
   friend class base::RefCounted<StorageWrite>;
-  ~StorageWrite() = default;
+  ~StorageWrite() { EndFlight(); }
+
+  void BeginFlight() {
+    if (!write_in_flight_ && profile_) {
+      StateFor<StorageClears>(profile_.get()).BeganWrite(domain_);
+      write_in_flight_ = true;
+    }
+  }
+
+  void EndFlight() {
+    if (write_in_flight_) {
+      write_in_flight_ = false;
+      if (profile_) {
+        StateFor<StorageClears>(profile_.get()).EndedWrite(domain_);
+      }
+    }
+  }
 
   bool Cleared() const {
     return !profile_ ||
-           StateFor<StorageClears>(profile_.get()).MarkFor(domain_) != mark_;
+           !StateFor<StorageClears>(profile_.get()).StillAsMarked(domain_, mark_);
   }
 
   static void Read(scoped_refptr<StorageWrite> write,
@@ -196,6 +215,9 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
   }
 
   static void Stop(scoped_refptr<StorageWrite> write) {
+    if (!write->profile_) {
+      return write->reply_.Error("profile closed");
+    }
     write->reply_.Send(base::DictValue()
                            .Set("written", write->written_)
                            .Set("stoppedByClear", true));
@@ -209,6 +231,7 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
       write->reply_.Send(base::DictValue().Set("written", write->written_));
       return;
     }
+    write->BeginFlight();
     blink::mojom::StorageArea* area = write->area_.get();
     const StorageChange& change = write->changes_[index];
     std::vector<uint8_t> key = Encode(change.key);
@@ -231,6 +254,7 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
   }
 
   static void Removed(scoped_refptr<StorageWrite> write, size_t index) {
+    write->EndFlight();
     ++write->written_;
     Step(std::move(write), index + 1);
   }
@@ -239,6 +263,7 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
                   size_t index,
                   std::optional<StoredItem> legacy,
                   bool success) {
+    write->EndFlight();
     if (success) {
       ++write->written_;
     }
@@ -246,12 +271,14 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
       Step(std::move(write), index + 1);
       return;
     }
+    write->BeginFlight();
     blink::mojom::StorageArea* area = write->area_.get();
     area->Put(std::move(legacy->first), std::move(legacy->second), std::nullopt, nullptr,
               base::BindOnce(&StorageWrite::Restored, std::move(write), index));
   }
 
   static void Restored(scoped_refptr<StorageWrite> write, size_t index, bool) {
+    write->EndFlight();
     Step(std::move(write), index + 1);
   }
 
@@ -263,6 +290,7 @@ class StorageWrite : public base::RefCounted<StorageWrite> {
   Reply reply_;
   std::map<std::vector<uint8_t>, std::vector<uint8_t>> stored_;
   int written_ = 0;
+  bool write_in_flight_ = false;
 };
 
 }
