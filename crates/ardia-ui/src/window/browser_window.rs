@@ -261,6 +261,15 @@ impl BrowserWindowView {
                     ardia_telemetry::counts::count("tab_switcher_dismissed_by_leaving");
                     cx.notify();
                 }
+                if !window.is_window_active()
+                    && this.keeps_calendar_alert_with_pip()
+                    && this
+                        .host
+                        .calendar()
+                        .is_some_and(|view| view.alert.is_some())
+                {
+                    ardia_telemetry::counts::count("calendar_alerts_kept_with_pip");
+                }
                 this.restyle(window, cx);
                 this.bar_key_changed(window, cx);
                 this.restore_focus_on_activation(window, cx);
@@ -2249,7 +2258,7 @@ impl BrowserWindowView {
             cx.notify();
             return;
         }
-        if self.panel.is_open() {
+        if self.panel.is_open() && !self.panel.is_hero() {
             self.close_panel(window, cx);
             return;
         }
@@ -2281,11 +2290,16 @@ impl BrowserWindowView {
             cx.notify();
             return;
         }
-        if self.active_tab().is_some_and(|t| t.live.find.open) {
-            self.find(FindMsg::Close, window, cx);
-            return;
-        }
-        if self.state.shown_peek(self.window_id.as_str()).is_some() {
+        if let Some(peek) = self.state.shown_peek(self.window_id.as_str()) {
+            let peek_tab = peek.tab_id.clone();
+            if self
+                .state
+                .tab(peek_tab.as_str())
+                .is_some_and(|t| t.live.find.open)
+            {
+                self.find_in(peek_tab, FindMsg::Close, window, cx);
+                return;
+            }
             self.dispatch(
                 Action::ClosePeek {
                     window: self.window_id.clone(),
@@ -2293,6 +2307,10 @@ impl BrowserWindowView {
                 window,
                 cx,
             );
+            return;
+        }
+        if self.active_tab().is_some_and(|t| t.live.find.open) {
+            self.find(FindMsg::Close, window, cx);
             return;
         }
         if !browser.chrome.selection.is_empty() {
@@ -2416,20 +2434,28 @@ impl BrowserWindowView {
         self.refocus_page_restoring(None, window, cx);
     }
 
+    fn page_focus_target(&self) -> Option<Arc<ardia_state::tabs::Tab>> {
+        self.state
+            .shown_peek(self.window_id.as_str())
+            .and_then(|peek| self.state.tab(peek.tab_id.as_str()).cloned())
+            .or_else(|| self.active_tab())
+    }
+
     fn refocus_page_restoring(
         &mut self,
         restore: Option<Option<ardia_telemetry::consent::Consent>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel.is_hero() {
+        if self.panel.is_hero() && self.state.shown_peek(self.window_id.as_str()).is_none() {
             self.panel.focus_hero(false, window, cx);
             return;
         }
-        let Some(tab) = self.active_tab().map(|tab| tab.id.clone()) else {
+        let Some(target) = self.page_focus_target() else {
             window.focus(&self.focus, cx);
             return;
         };
+        let tab = target.id.clone();
         if self.focus_split_empty(&tab, window, cx) {
             return;
         }
@@ -2440,10 +2466,7 @@ impl BrowserWindowView {
             return;
         }
         window.focus(&self.focus, cx);
-        if self
-            .active_tab()
-            .is_some_and(|t| !is_new_tab_page(Some(&t)))
-        {
+        if !is_new_tab_page(Some(&target)) {
             self.wait_for_page_focus(tab, window, cx);
         }
     }
@@ -2532,7 +2555,7 @@ impl BrowserWindowView {
         let Some((tab, since)) = self.pending_page_focus.take() else {
             return;
         };
-        let moved_on = self.active_tab().map(|t| t.id.clone()) != Some(tab.clone());
+        let moved_on = self.page_focus_target().map(|t| t.id.clone()) != Some(tab.clone());
         let late = !moved_on && since.elapsed() > PAGE_FOCUS_RESTORE_WINDOW;
         if moved_on || late || !self.chrome_free_for_page(window, cx) {
             if let Some(consent) = self.webkit_focus_restore.take()
@@ -3616,6 +3639,10 @@ impl Render for BrowserWindowView {
 }
 
 impl BrowserWindowView {
+    fn keeps_calendar_alert_with_pip(&self) -> bool {
+        self.state.focus_order.first() == Some(&self.window_id) && self.host.pip_window_is_key()
+    }
+
     fn render_root(
         &mut self,
         window: &mut Window,
@@ -3816,7 +3843,10 @@ impl BrowserWindowView {
         } else {
             None
         };
-        let ui = self.ui.clone();
+        let mut ui = self.ui.clone();
+        ui.scale_bits = window.scale_factor().to_bits();
+        ui.snapshot_epoch = window.scene_snapshot_epoch();
+        ui.a11y_active = window.is_a11y_active();
         let kept = self.sidebar_state.clone().filter(|_| !layout.sidebar_field);
         let sections = match &kept {
             Some((_, sections)) => Rc::clone(sections),
@@ -4323,7 +4353,7 @@ impl BrowserWindowView {
             .children(crate::live::views::window_alert(
                 &chrome,
                 crate::scale::points(window.viewport_size().width),
-                window.is_window_active(),
+                window.is_window_active() || self.keeps_calendar_alert_with_pip(),
             ))
             .child(self.people.clone())
             .child(self.report_sheet.clone())

@@ -420,11 +420,18 @@ impl BrowserWindowView {
                     .filter(|c| c.parent_id.as_ref() == Some(&at.id))
                     .cloned()
                     .collect();
-                let mut filed = Vec::new();
+                let mut child_by_tab: std::collections::HashMap<&TabId, usize> =
+                    std::collections::HashMap::new();
+                for (ix, child) in children.iter().enumerate() {
+                    for tab in &child.tab_ids {
+                        child_by_tab.entry(tab).or_insert(ix);
+                    }
+                }
+                let mut filed = std::collections::HashSet::new();
                 for tab in &at.tab_ids {
-                    if let Some(child) = children.iter().find(|c| c.tab_ids.contains(tab)) {
-                        if !filed.contains(&child.id) {
-                            filed.push(child.id.clone());
+                    if let Some(&ix) = child_by_tab.get(tab) {
+                        let child = &children[ix];
+                        if filed.insert(child.id.clone()) {
                             stack.push((Arc::clone(child), Some(folder.clone())));
                         }
                         continue;

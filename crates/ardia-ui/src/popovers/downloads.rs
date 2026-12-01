@@ -253,6 +253,10 @@ fn row(c: &Chrome, download: &Download) -> AnyElement {
     };
     div()
         .id(SharedString::from(format!("download:{id}")))
+        .debug_selector({
+            let id = id.clone();
+            move || format!("download-row-{id}")
+        })
         .a11y(crate::primitives::a11y::Role::Group, name.clone())
         .group(group.clone())
         .h(px(ROW))
@@ -1411,5 +1415,50 @@ mod tests {
             "opening the panel shows the file that arrived"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn the_recent_downloads_popover_renders_newest_download_above_older_ones(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let browser = crate::tests::support::Browser::open(cx);
+        for (id, start_time) in [("oldest", 1_000.0), ("newer", 2_000.0), ("newest", 3_000.0)] {
+            let mut d = download(DownloadState::Finished);
+            d.id = ardia_state::DownloadId::new(id);
+            d.filename = format!("{id}.zip");
+            d.url = format!("https://files.example/{id}.zip");
+            d.path = format!("/nowhere/{id}.zip");
+            d.start_time = Some(start_time);
+            browser.act(
+                cx,
+                Action::UpsertDownload {
+                    download: Box::new(d),
+                },
+            );
+        }
+        browser.act(
+            cx,
+            Action::SetPopover {
+                window: browser.window.clone(),
+                popover: Some(Popover::Downloads),
+            },
+        );
+        browser.redraw(cx);
+        let newest = browser
+            .bounds(cx, "download-row-newest")
+            .expect("newest popover row");
+        let newer = browser
+            .bounds(cx, "download-row-newer")
+            .expect("newer popover row");
+        let oldest = browser
+            .bounds(cx, "download-row-oldest")
+            .expect("oldest popover row");
+        assert!(
+            newest.top() < newer.top() && newer.top() < oldest.top(),
+            "newest ({:?}) < newer ({:?}) < oldest ({:?})",
+            newest.top(),
+            newer.top(),
+            oldest.top()
+        );
     }
 }

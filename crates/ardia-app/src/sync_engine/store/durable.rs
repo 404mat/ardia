@@ -78,6 +78,7 @@ pub fn write_visible(
 pub struct RealFs;
 
 pub const MAX_READ: u64 = 2_147_483_648;
+pub const MAX_WRITE: u64 = 1_073_741_824;
 
 pub fn too_large(problem: &io::Error) -> bool {
     problem.kind() == io::ErrorKind::FileTooLarge

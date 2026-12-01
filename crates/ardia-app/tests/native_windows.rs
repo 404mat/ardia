@@ -822,6 +822,52 @@ mod macos {
             "Close Tab leaves a window that can't close alone",
             kept && visible(fixed),
         );
+        {
+            use objc2::runtime::NSObjectProtocol;
+            use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class};
+            use objc2_app_kit::NSWindow;
+
+            define_class!(
+                #[unsafe(super(NSWindow))]
+                #[thread_kind = MainThreadOnly]
+                #[name = "FakeWebCoreFullScreenWindow"]
+                struct FakeFullScreenWindow;
+
+                unsafe impl NSObjectProtocol for FakeFullScreenWindow {}
+            );
+
+            if let Some(mtm) = MainThreadMarker::new() {
+                let fs_rect = NSRect::new(NSPoint::new(420.0, 420.0), NSSize::new(500.0, 400.0));
+                let fs_window: *mut AnyObject = unsafe {
+                    let alloc: *mut AnyObject = msg_send![FakeFullScreenWindow::class(), alloc];
+                    let made: *mut AnyObject = msg_send![
+                        alloc,
+                        initWithContentRect: fs_rect,
+                        styleMask: TITLED,
+                        backing: 2usize,
+                        defer: false
+                    ];
+                    let _: () = msg_send![made, setReleasedWhenClosed: false];
+                    let _: () = msg_send![made, setAlphaValue: 0.0f64];
+                    let _: () = msg_send![made, orderFront: std::ptr::null::<AnyObject>()];
+                    made
+                };
+                let _ = mtm;
+                pump(Duration::from_millis(20));
+                let swallowed =
+                    ardia_engine::macos::platform::close_foreign_window(handle(fs_window));
+                pump(Duration::from_millis(50));
+                run.check(
+                    "Close Tab does not swallow a WebKit full-screen window as a foreign window",
+                    !swallowed && visible(fs_window),
+                );
+                close(fs_window);
+                pump(Duration::from_millis(20));
+                unsafe {
+                    let _: () = msg_send![fs_window, release];
+                }
+            }
+        }
         let not_a_window: *mut AnyObject = unsafe { msg_send![class!(NSObject), new] };
         let detached = window(500.0, 500.0, 300.0, 200.0, TITLED);
         let gone = handle(detached);

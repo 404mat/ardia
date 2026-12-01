@@ -1470,16 +1470,28 @@ pub fn settle(
         Plan::Current => Outcome::Current,
         Plan::Migrate(migration) => {
             let Migration {
-                generation,
+                mut generation,
                 checkpoint,
                 folded: fold_ran,
             } = *migration;
             folded = fold_ran;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let mut dropped = 0u64;
+            for state in generation.scopes.values_mut() {
+                dropped +=
+                    ardia_state::sync_engine::apply_batches::compact_earlier_applying(state, now);
+            }
             let input = input_of(generation.doc.extra.get(LEGACY_INPUT));
             let (head, landed) =
                 commit_migration(store, generation).map_err(|problem| failed(consent, problem))?;
             confirmed = landed;
             counts::add_for(consent, MIGRATIONS, 1);
+            if dropped > 0 {
+                counts::add_for(consent, "sync_apply_steps_dropped", dropped);
+            }
             let left = unread_parts(fs, data_dir).unwrap_or_default();
             if !left.is_empty() {
                 counts::add_for(consent, LEGACY_PARTS_LEFT, 1);
