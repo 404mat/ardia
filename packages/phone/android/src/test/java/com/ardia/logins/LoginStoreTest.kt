@@ -179,6 +179,29 @@ class LoginStoreTest {
     }
 
     @Test
+    fun aReaderThatReconcilesOnEveryChangeSettlesWhenCleanupKeepsFailing() {
+        val rig = ready()
+        rig.files.stuckDelete = true
+        var seen = LoginStore.changes.value
+        rig.store.endConnection()
+        assertTrue(rig.store.revokeFailed)
+        var rounds = 0
+        while (LoginStore.changes.value != seen && rounds < 20) {
+            seen = LoginStore.changes.value
+            rig.store.reconcile()
+            rounds += 1
+        }
+        assertTrue("a reader reconciled $rounds times", rounds <= 2)
+        assertTrue(rig.store.revokeFailed)
+        assertEquals(1, rig.counted.count { it.first == "passwords_store_failed" })
+        rig.files.stuckDelete = false
+        rig.store.reconcile()
+        assertFalse(rig.store.revokeFailed)
+        assertNotEquals(seen, LoginStore.changes.value)
+        holdsNothing(rig)
+    }
+
+    @Test
     fun aRevokeThatCantFinishSaysSoAndStillLeavesNothingFillable() {
         for (fault in listOf<(Rig) -> Unit>({ it.keys.stuck = true }, { it.keys.unreadable = true }, { it.files.stuckDelete = true })) {
             val rig = ready()

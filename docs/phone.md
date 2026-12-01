@@ -412,7 +412,9 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   consent window of the moment they happened and sent after the lock is released, never inside it. A revoke that finds no
   alias and no file changes nothing and tells JS nothing, unless it ends an offer or a failure: Settings reads the
   state on every change and that read reconciles, so a revoke that always announced itself fed itself (found on the
-  emulator after Stop Syncing: a thousand revokes in ten seconds).
+  emulator after Stop Syncing: a thousand revokes in ten seconds). A revoke that fails again after a failure likewise
+  tells JS nothing new and isn't counted again; only the change from done to failed, or failed to done, is announced
+  (found the same way when cleanup was forced to fail: 3,794 failed retries in 40 seconds).
 - **Filling.** On tap, `BiometricPrompt` authorizes this activation's private key (outside the lock). Then, under the
   lock and inside one synchronous function that owns the key bytes from unwrap to wipe (`LoginStore.dispatch`): reread
   `state`, require the activation the offer was made in, require the picked row still in that activation's index,

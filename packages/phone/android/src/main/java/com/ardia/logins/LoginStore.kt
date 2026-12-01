@@ -406,13 +406,16 @@ class LoginStore(
             revokeFailed = false
             return true
         }
+        val wasFailed = revokeFailed
         var ok = activations != null
         for (activation in activations.orEmpty()) ok = keys.delete(activation) && ok
         ok = files.deleteAll() && ok
         revokeFailed = !ok
-        announce = true
-        if (!ok) count(PendingCounts.PASSWORDS_STORE_FAILED)
-        lab("revoked ($why): ${if (ok) "key pair and files gone" else "FAILED, something is still on this phone"}")
+        if (ok || !wasFailed) {
+            announce = true
+            if (!ok) count(PendingCounts.PASSWORDS_STORE_FAILED)
+            lab("revoked ($why): ${if (ok) "key pair and files gone" else "FAILED, something is still on this phone"}")
+        }
         return ok
     }
 
