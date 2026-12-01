@@ -123,9 +123,6 @@ StoredCredential KeyOf(const StoredCredential& credential) {
   key.username_element = credential.username_element;
   key.username_value = credential.username_value;
   key.password_element = credential.password_element;
-  key.password_value = credential.password_value;
-  key.date_password_modified = credential.date_password_modified;
-  key.password_issues = credential.password_issues;
   return key;
 }
 
@@ -312,7 +309,10 @@ class Replace : public password_manager::PasswordStoreConsumer {
 
   void WriteRemoval() {
     for (bool account : {true, false}) {
-      for (StoredCredential& credential : account ? *account_ : *profile_) {
+      Step step;
+      step.account = account;
+      step.kind = Step::Kind::kRemove;
+      for (const StoredCredential& credential : account ? *account_ : *profile_) {
         if (!Replaceable(credential, login_)) {
           continue;
         }
@@ -321,10 +321,9 @@ class Replace : public password_manager::PasswordStoreConsumer {
           steps_.clear();
           return Finish(kChanged);
         }
-        Step step;
-        step.account = account;
-        step.kind = Step::Kind::kRemove;
         step.written.push_back(KeyOf(credential));
+      }
+      if (!step.written.empty()) {
         steps_.push_back(std::move(step));
       }
     }
@@ -354,7 +353,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
       case Step::Kind::kAdd:
         return backend->AddLoginIfAbsentAsync(std::move(written.front()), std::move(applied));
       case Step::Kind::kRemove:
-        return backend->RemoveLoginIfPasswordIsAsync(std::move(written.front()), StoredPassword(*expected_),
+        return backend->RemoveLoginsIfPasswordIsAsync(std::move(written), StoredPassword(*expected_),
                                                      std::move(applied));
       case Step::Kind::kUpdate:
         return backend->UpdateLoginsIfPasswordIsAsync(std::move(written), StoredPassword(*expected_),

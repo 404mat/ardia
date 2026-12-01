@@ -53,27 +53,32 @@ pub fn sealed_logins(
     let mut parsed: Value = serde_json::from_str(reply).ok()?;
     let result = (|| {
         let logins = parsed.get("logins")?.as_array()?;
-        let mut out = Vec::new();
-        let mut seen = HashSet::new();
+        let mut newest = IndexMap::new();
         for login in logins {
             let realm = login.get("realm")?.as_str()?;
             let username = login.get("username")?.as_str()?;
             let password = login.get("password")?.as_str()?;
             let created = login.get("created")?.as_f64()?;
-            if !seen.insert(format!("{realm}\0{username}")) {
-                continue;
-            }
             let Some(origin) = login_origin(realm) else {
                 continue;
             };
-            let sealed = seal(password, &origin, username);
-            out.push(SealedLogin {
+            let modified = login.get("modified").and_then(Value::as_f64).unwrap_or(0.0);
+            let chosen = newest
+                .entry((origin, username))
+                .or_insert((modified, password, created));
+            if modified > chosen.0 {
+                *chosen = (modified, password, created);
+            }
+        }
+        let out = newest
+            .into_iter()
+            .map(|((origin, username), (_, password, created))| SealedLogin {
+                sealed: seal(password, &origin, username),
                 origin,
                 username: username.to_owned(),
-                sealed,
                 created: created as i64,
-            });
-        }
+            })
+            .collect();
         Some(out)
     })();
     wipe(&mut parsed);
@@ -409,6 +414,19 @@ mod tests {
         let list = sealed_logins(r#"{"logins":[{"realm":"https://a.com/","username":"u","password":"p","created":5},{"realm":"https://a.com/","username":"u","password":"q","created":6}]}"#, &seal).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].sealed.as_deref(), Some("sealed-p"));
+    }
+
+    #[test]
+    fn a_newer_account_copy_is_visible_even_when_the_profile_copy_lists_first() {
+        let seal = |p: &str, _: &str, _: &str| Some(format!("sealed-{p}"));
+        let logins = sealed_logins(
+            r#"{"logins":[{"realm":"https://a.com/","username":"u","password":"old","created":5,"modified":10},{"realm":"https://a.com/","username":"u","password":"new","created":4,"modified":11}]}"#,
+            &seal,
+        )
+        .unwrap();
+        assert_eq!(logins.len(), 1);
+        assert_eq!(logins[0].sealed.as_deref(), Some("sealed-new"));
+        assert_eq!(logins[0].created, 4);
     }
 
     #[test]

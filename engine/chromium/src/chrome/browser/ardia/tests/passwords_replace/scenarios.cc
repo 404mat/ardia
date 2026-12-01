@@ -175,15 +175,24 @@ class FakeStore : public password_manager::PasswordStoreInterface,
     }), std::move(completion));
   }
 
-  void RemoveLoginIfPasswordIsAsync(StoredCredential form, PasswordString expected,
-                                    base::OnceCallback<void(bool)> completion) override {
+  void RemoveLoginsIfPasswordIsAsync(std::vector<StoredCredential> forms, PasswordString expected,
+                                     base::OnceCallback<void(bool)> completion) override {
     ++removes;
-    Checked(base::OnceCallback<bool()>([this, form = std::move(form), expected = std::move(expected)]() mutable {
-      auto row = std::ranges::find_if(rows, [&](const StoredCredential& row) {
-        return SameKey(row, form) && row.password_value == expected.value();
-      });
-      if (row == rows.end()) return false;
-      rows.erase(row);
+    Checked(base::OnceCallback<bool()>([this, forms = std::move(forms), expected = std::move(expected)]() mutable {
+      const auto matches = [&](const StoredCredential& row) {
+        return !row.blocked_by_user && !row.federation_origin.IsValid() &&
+               row.signon_realm == forms.front().signon_realm &&
+               row.username_value == forms.front().username_value;
+      };
+      if (std::ranges::count_if(rows, matches) != static_cast<std::ptrdiff_t>(forms.size()) ||
+          !std::ranges::all_of(forms, [&](const StoredCredential& form) {
+            return std::ranges::any_of(rows, [&](const StoredCredential& row) {
+              return matches(row) && SameKey(row, form) && row.password_value == expected.value();
+            });
+          })) {
+        return false;
+      }
+      std::erase_if(rows, matches);
       return true;
     }), std::move(completion));
   }
@@ -624,6 +633,21 @@ void SyncedDeletionRacedByAnEditKeepsTheEdit() {
   assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"edited");
 }
 
+void SyncedDeletionLeavesEveryFormWhenOneChanges() {
+  World world;
+  world.profile_store->Seed({{"https://a.test/", u"me", u"synced"}});
+  world.account_store->Seed({{"https://a.test/", u"me", u"synced"},
+                             {"https://a.test/", u"me", u"synced", false, false, u"email", "https://a.test/in"}});
+  world.account_store->before_write = [](FakeStore& store) {
+    store.rows.back().password_value = PasswordString(std::u16string(u"edited"));
+  };
+  Failed(RemoveSynced(world, "https://a.test", "me", "synced"), "The login changed while it was being saved");
+  assert(world.account_store->rows.size() == 2);
+  assert(world.account_store->rows.front().password_value == u"synced");
+  assert(world.account_store->rows.back().password_value == u"edited");
+  assert(PasswordOf(*world.profile_store, "https://a.test/", u"me") == u"synced");
+}
+
 void SyncedDeletionOfAMissingLoginIsDone() {
   World world;
   world.profile_store->Seed({{"https://a.test/", u"", u"", true}});
@@ -763,6 +787,7 @@ int main(int argc, char** argv) {
       {"SyncedDeletionRemovesEveryCopyHoldingTheSyncedPassword", &SyncedDeletionRemovesEveryCopyHoldingTheSyncedPassword},
       {"SyncedDeletionLeavesALocalEdit", &SyncedDeletionLeavesALocalEdit},
       {"SyncedDeletionRacedByAnEditKeepsTheEdit", &SyncedDeletionRacedByAnEditKeepsTheEdit},
+      {"SyncedDeletionLeavesEveryFormWhenOneChanges", &SyncedDeletionLeavesEveryFormWhenOneChanges},
       {"SyncedDeletionOfAMissingLoginIsDone", &SyncedDeletionOfAMissingLoginIsDone},
       {"MissingProfileBackendFailsBeforeAnyWrite", &MissingProfileBackendFailsBeforeAnyWrite},
       {"StoreWithoutItsBackendFails", &StoreWithoutItsBackendFails},
