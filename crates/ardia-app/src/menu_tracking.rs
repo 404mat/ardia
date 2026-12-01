@@ -13,8 +13,8 @@ pub fn install(coordinator: &Arc<AppCoordinator>) {
     });
 }
 
-pub fn keys_held(control: bool, command: bool) -> bool {
-    control || command
+pub fn keys_held(control: bool, command: bool, option: bool) -> bool {
+    control || command || option
 }
 
 #[cfg(target_os = "macos")]
@@ -24,6 +24,7 @@ pub fn switcher_keys_held() -> bool {
     keys_held(
         flags.contains(NSEventModifierFlags::Control),
         flags.contains(NSEventModifierFlags::Command),
+        flags.contains(NSEventModifierFlags::Option),
     )
 }
 

@@ -4071,7 +4071,8 @@ impl BrowserWindowView {
             .text_color(p.text)
             .on_modifiers_changed(cx.listener(
                 |view, event: &gpui::ModifiersChangedEvent, window, cx| {
-                    let held = event.modifiers.control || event.modifiers.platform;
+                    let modifiers = event.modifiers;
+                    let held = modifiers.control || modifiers.platform || modifiers.alt;
                     if !held && crate::sidebar::tab_switcher::is_open(view.window_id.as_str()) {
                         view.handle(
                             Msg::command(crate::sidebar::tab_switcher::COMMIT_ID),

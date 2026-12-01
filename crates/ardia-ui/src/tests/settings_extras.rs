@@ -69,7 +69,7 @@ fn updater(configured: bool) -> UpdaterState {
 }
 
 #[gpui::test]
-fn settings_lists_both_tab_switcher_shortcuts(cx: &mut TestAppContext) {
+fn settings_lists_and_can_clear_both_tab_switcher_shortcuts(cx: &mut TestAppContext) {
     use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
     use ardia_state::shortcuts::Platform;
 
@@ -90,6 +90,46 @@ fn settings_lists_both_tab_switcher_shortcuts(cx: &mut TestAppContext) {
             }
         })
         .expect("settings open");
+
+    for id in [SWITCHER_FORWARD, SWITCHER_BACKWARD] {
+        send(cx, handle, &format!("settings:hoverShortcut:in:{id}"));
+        handle
+            .read_with(cx, |view, _| assert_eq!(view.hovered_shortcut, Some(id)))
+            .expect("settings open");
+        send(cx, handle, &format!("settings:clearShortcut:{id}"));
+        handle
+            .read_with(cx, |view, _| {
+                assert!(
+                    view.state
+                        .shortcut_map(Platform::current())
+                        .primary(id)
+                        .is_none()
+                );
+            })
+            .expect("settings open");
+    }
+}
+
+#[gpui::test]
+fn tab_switcher_mouse_bindings_resolve_to_directional_commands(cx: &mut TestAppContext) {
+    use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
+    use ardia_state::{Action, settings::SettingsPatch};
+
+    let host = MockUiHost::fresh();
+    let _ = settings(cx, host.clone());
+    host.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set(
+            "mouseShortcuts",
+            serde_json::json!({
+                (SWITCHER_FORWARD): ["mouse:middle"],
+                (SWITCHER_BACKWARD): ["mouse:4"],
+            }),
+        ),
+        from_sync: false,
+    });
+    let table = crate::keybindings::MouseShortcutTable::of(&host.store().snapshot());
+    assert_eq!(table.command(2, 0), Some(SWITCHER_FORWARD));
+    assert_eq!(table.command(3, 0), Some(SWITCHER_BACKWARD));
 }
 
 #[gpui::test]

@@ -346,7 +346,7 @@ struct Placement {
     stationary: Option<Stationary>,
 }
 
-fn placement(c: &Chrome, profile: &ProfileId) -> Placement {
+fn placement(c: &Chrome, profile: &ProfileId, position: f32) -> Placement {
     let window = c.window.id.as_str();
     let order = &c.state.profile_order;
     let shared = c.state.settings.playing_now_across_profiles
@@ -359,13 +359,6 @@ fn placement(c: &Chrome, profile: &ProfileId) -> Placement {
         if before.is_none() && after.is_none() {
             return None;
         }
-        let current = order
-            .iter()
-            .position(|id| *id == c.window.profile_id)
-            .unwrap_or(slot) as f32;
-        let position =
-            crate::sidebar::pager::pager_position(window, crate::sidebar::motion_clock::now())
-                .unwrap_or(current);
         let shift = |other: Option<&ProfileId>| {
             PLAYER_TOPS
                 .with(|tops| {
@@ -421,9 +414,9 @@ fn player_top_probe(window: &str, profile: &ProfileId) -> AnyElement {
     .into_any_element()
 }
 
-pub fn player_height(c: &Chrome, profile: &ProfileId) -> f32 {
+pub fn player_height(c: &Chrome, profile: &ProfileId, docked: bool) -> f32 {
     if c.host.sidebar_player_tab(&c.window.id, profile).is_some() {
-        SIDEBAR_PLAYER_HEIGHT
+        SIDEBAR_PLAYER_HEIGHT + if docked { 0.0 } else { SLOT_PAD }
     } else {
         0.0
     }
@@ -800,9 +793,14 @@ fn time_left(c: &Chrome, key: &str, tab: &TabId, session: &Session, enabled: boo
         .into_any_element()
 }
 
-pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<AnyElement> {
+pub fn sidebar_player(
+    c: &Chrome,
+    profile: &ProfileId,
+    docked: bool,
+    position: f32,
+) -> Option<AnyElement> {
     let key = format!("sidebar-player:{}:{}", c.window.id, profile);
-    let Placement { shared, stationary } = placement(c, profile);
+    let Placement { shared, stationary } = placement(c, profile, position);
     let motion_key = motion_key(c.window.id.as_str(), profile, shared);
     let current = *profile == c.window.profile_id;
     let leads = !shared || current;
@@ -853,32 +851,22 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
     } else {
         ROW_HEIGHT + GROWTH * p
     };
-    let slot = |body: AnyElement| {
-        div()
-            .flex_none()
-            .relative()
-            .pt(px(SLOT_PAD))
-            .child(player_top_probe(c.window.id.as_str(), profile))
-            .child(body)
-            .into_any_element()
-    };
-    if stationary.is_some_and(|at| !at.visible) {
-        return Some(slot(div().h(px(height)).into_any_element()));
-    }
     let hover_key = motion_key.clone();
     let trailing_key = motion_key;
-    let fill = if c.look.glass {
-        glass_fill(c, want)
-    } else {
-        div()
-            .absolute()
-            .inset_0()
-            .rounded(px(radius::panel()))
-            .bg(group_fill(c.p.dark, want))
-            .border(px(0.5))
-            .border_color(group_stroke(c.p.dark))
-            .into_any_element()
-    };
+    let fill = stationary.is_none_or(|at| at.visible).then(|| {
+        if c.look.glass {
+            glass_fill(c, want)
+        } else {
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(radius::panel()))
+                .bg(group_fill(c.p.dark, want))
+                .border(px(0.5))
+                .border_color(group_stroke(c.p.dark))
+                .into_any_element()
+        }
+    });
     let close_host = Arc::clone(c.host);
     let close_tab = tab_id.clone();
     let room = if playing && session.now.duration.is_some() {
@@ -920,7 +908,7 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
                     window.refresh();
                 }),
         )
-        .child(fill)
+        .children(fill)
         .child(
             div()
                 .absolute()
@@ -1015,11 +1003,21 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
             .relative()
             .left(px(at.dx))
             .top(px(at.dy))
+            .opacity(if at.visible { 1.0 } else { 0.0 })
             .child(body)
             .into_any_element(),
         None => body.into_any_element(),
     };
-    Some(slot(placed))
+    Some(
+        div()
+            .flex_none()
+            .relative()
+            .pt(px(SLOT_PAD))
+            .when(!docked, |this| this.pb(px(SLOT_PAD)))
+            .child(player_top_probe(c.window.id.as_str(), profile))
+            .child(placed)
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]

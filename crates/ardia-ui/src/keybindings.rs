@@ -135,11 +135,14 @@ impl MouseShortcutTable {
     }
 
     pub fn of(state: &BrowserState) -> Self {
+        use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
+
         Self::new(state.settings.mouse_shortcuts.iter(), |id| {
-            id != "tabSwitcher"
-                && ardia_state::commands::COMMANDS
-                    .iter()
-                    .any(|spec| spec.command.id() == id)
+            matches!(id, SWITCHER_FORWARD | SWITCHER_BACKWARD)
+                || (id != "tabSwitcher"
+                    && ardia_state::commands::COMMANDS
+                        .iter()
+                        .any(|spec| spec.command.id() == id))
         })
     }
 
