@@ -724,7 +724,18 @@ fn leave_for_later(config: &LaunchConfig, queue: Option<&Path>, who: &str) -> Op
     if std::os::unix::net::UnixStream::connect(config.socket_path()).is_ok() {
         let socket = config.socket_path();
         let record = file.file_name().and_then(|name| name.to_str());
-        let reply = ask_to_open_queued(&socket, record.unwrap_or_default());
+        let mut running = match RunningArdia::connect(&socket, Duration::from_secs(2)) {
+            Ok(running) => running,
+            Err(problem) => {
+                log::warn!("the running Ardia didn't take the queued links: {problem}");
+                return None;
+            }
+        };
+        let reply = running.ask(
+            0,
+            crate::control_protocol::OPEN_QUEUED,
+            serde_json::json!({ "record": record.unwrap_or_default() }),
+        );
         let gone = std::fs::symlink_metadata(&file)
             .is_err_and(|problem| problem.kind() == io::ErrorKind::NotFound);
         return match reply {
@@ -737,7 +748,7 @@ fn leave_for_later(config: &LaunchConfig, queue: Option<&Path>, who: &str) -> Op
                     return delivered();
                 }
                 let urls: Vec<String> = queueable(&config.open_urls).into_iter().cloned().collect();
-                match forward_confirmed(&socket, &urls) {
+                match forward_confirmed(&mut running, &urls) {
                     Ok(confirmed) if confirmed == urls.len() => {
                         claim_queued(&file);
                         delivered()
@@ -752,7 +763,7 @@ fn leave_for_later(config: &LaunchConfig, queue: Option<&Path>, who: &str) -> Op
                 None
             }
             Ok(Reply::Later) => {
-                log::warn!("the running Ardia didn't answer in time; the links stay queued");
+                log::warn!("the running Ardia didn't answer in time, so it may not have the links");
                 None
             }
             Ok(Reply::Refused { message, .. }) => {
@@ -890,20 +901,10 @@ enum Reply {
 }
 
 #[cfg(unix)]
-fn ask_to_open_queued(socket: &Path, record: &str) -> io::Result<Reply> {
-    RunningArdia::connect(socket, Duration::from_secs(2))?.ask(
-        0,
-        crate::control_protocol::OPEN_QUEUED,
-        serde_json::json!({ "record": record }),
-    )
-}
-
-#[cfg(unix)]
-fn forward_confirmed(socket: &Path, urls: &[String]) -> io::Result<usize> {
-    let mut running = RunningArdia::connect(socket, Duration::from_secs(2))?;
+fn forward_confirmed(running: &mut RunningArdia, urls: &[String]) -> io::Result<usize> {
     let mut confirmed = 0;
     for (index, url) in urls.iter().enumerate() {
-        match running.ask(index, "open_url", serde_json::json!({ "url": url }))? {
+        match running.ask(index + 1, "open_url", serde_json::json!({ "url": url }))? {
             Reply::Answered => confirmed += 1,
             Reply::Later | Reply::Refused { .. } => break,
         }
