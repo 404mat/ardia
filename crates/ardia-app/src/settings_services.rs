@@ -10,6 +10,13 @@ use zeroize::Zeroizing;
 
 use crate::coordinator::AppCoordinator;
 
+fn shown_error(error: ardia_engine::EngineError) -> String {
+    match error {
+        ardia_engine::EngineError::Service { message, .. } => message,
+        other => other.to_string(),
+    }
+}
+
 pub const UNLOCK_FOR: Duration = Duration::from_secs(5 * 60);
 pub const PASSWORDS_FILE_NAME: &str = "Ardia Passwords.csv";
 
@@ -202,7 +209,7 @@ impl AppCoordinator {
                 | SettingsQuery::ControlApprovals
                 | SettingsQuery::HiddenElements(_) => return,
             };
-            ardia_profile::record_since(ardia_profile::Span::SettingsQuery, asked);
+            ardia_profile::record_latency_since(ardia_profile::Span::SettingsQuery, asked);
             {
                 let mut bridge = me.bridge.lock();
                 let services = &mut bridge.settings_services;
@@ -582,6 +589,7 @@ impl AppCoordinator {
             return refused("Not authenticated");
         }
         let (answer, reply) = oneshot::channel();
+        let carry_profile = self.store().snapshot().engine_profile(&profile);
         let me = self.weak();
         self.spawn(async move {
             let services = ardia_engine::Services::new(engine.as_ref(), &dir);
@@ -611,7 +619,7 @@ impl AppCoordinator {
                             .insert(profile.clone(), Instant::now());
                         me.relock_later(profile.clone());
                     }
-                    reply.map_err(|e| e.to_string())
+                    reply.map_err(shown_error)
                 }
                 SettingsCall::RevealPassword {
                     origin, username, ..
@@ -620,7 +628,7 @@ impl AppCoordinator {
                     .reveal(&origin, &username)
                     .await
                     .map(|secret| json!({ "password": secret.expose().get("password").cloned() }))
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::UpdatePassword {
                     origin,
                     username,
@@ -637,26 +645,26 @@ impl AppCoordinator {
                     )
                     .await
                     .map(|_| json!({ "ok": true }))
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::RemovePassword {
                     origin, username, ..
                 } => services
                     .passwords()
                     .remove(&origin, &username)
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::AllowSaving { origin, .. } => services
                     .passwords()
                     .allow(&origin)
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::ImportPasswords(_) => import_passwords_csv(services).await,
                 SettingsCall::ExportPasswords(_) => export_passwords_csv(services).await,
                 SettingsCall::SaveAddress { address, .. } => services
                     .autofill()
                     .save_address(address)
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::SaveCard { card, number, .. } => services
                     .call_secret(
                         "ac_autofill_save_card",
@@ -664,18 +672,16 @@ impl AppCoordinator {
                     )
                     .await
                     .map(|secret| json!({ "id": secret.expose().get("id").cloned() }))
-                    .map_err(|e| e.to_string()),
-                SettingsCall::RemoveAutofill { id, .. } => services
-                    .autofill()
-                    .remove(&id)
-                    .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
+                SettingsCall::RemoveAutofill { id, .. } => {
+                    services.autofill().remove(&id).await.map_err(shown_error)
+                }
                 SettingsCall::CardNumber { id, .. } => services
                     .autofill()
                     .card_number(&id)
                     .await
                     .map(|secret| json!({ "number": secret.expose().get("number").cloned() }))
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::SetSiteSetting {
                     origin,
                     kind,
@@ -685,47 +691,51 @@ impl AppCoordinator {
                     .sites()
                     .set_setting(&origin, &kind, &value)
                     .await
-                    .map_err(|e| e.to_string()),
-                SettingsCall::ResetSite { origin, .. } => services
-                    .sites()
-                    .reset(&origin)
-                    .await
-                    .map_err(|e| e.to_string()),
-                SettingsCall::ClearSiteData { origin, .. } => services
-                    .sites()
-                    .clear_data(&origin)
-                    .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
+                SettingsCall::ResetSite { origin, .. } => {
+                    services.sites().reset(&origin).await.map_err(shown_error)
+                }
+                SettingsCall::ClearSiteData { origin, .. } => match me.upgrade() {
+                    Some(me) => me
+                        .clear_one_site(
+                            std::sync::Arc::clone(&engine),
+                            dir.clone(),
+                            carry_profile,
+                            origin,
+                        )
+                        .await
+                        .map_err(|_| "the clear did not finish".to_owned())
+                        .and_then(|r| r.map_err(shown_error)),
+                    None => Err("the profile isn't open".to_owned()),
+                },
                 SettingsCall::SetZoom { host, level, .. } => services
                     .sites()
                     .set_zoom(&host, level)
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::SetExtensionEnabled { id, enabled, .. } => services
                     .extensions()
                     .set_enabled(&id, enabled)
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::ConfigureExtension { id, options, .. } => services
                     .extensions()
                     .configure(&id, options)
                     .await
-                    .map_err(|e| e.to_string()),
-                SettingsCall::ReloadExtension { id, .. } => services
-                    .extensions()
-                    .reload(&id)
-                    .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
+                SettingsCall::ReloadExtension { id, .. } => {
+                    services.extensions().reload(&id).await.map_err(shown_error)
+                }
                 SettingsCall::UninstallExtension { id, .. } => services
                     .extensions()
                     .uninstall(&id)
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::InstallUnpackedExtension { path, .. } => services
                     .extensions()
                     .install(&path)
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(shown_error),
                 SettingsCall::ExportBookmarks(_)
                 | SettingsCall::ResetAnonymousId
                 | SettingsCall::StopWatch
@@ -921,7 +931,7 @@ async fn import_passwords_csv<E: ardia_engine::BrowserEngine + ?Sized>(
             extensions: vec!["csv".to_owned()],
             ..FilePanel::default()
         };
-        let chosen = panel.show(None).await.map_err(|e| e.to_string())?;
+        let chosen = panel.show(None).await.map_err(shown_error)?;
         let Some(path) = chosen.into_iter().next() else {
             return Ok(json!({ "cancelled": true }));
         };
@@ -962,7 +972,7 @@ async fn export_passwords_csv<E: ardia_engine::BrowserEngine + ?Sized>(
         let chosen = FilePanel::save(PASSWORDS_FILE_NAME, &["csv"])
             .show(None)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(shown_error)?;
         let Some(path) = chosen.into_iter().next() else {
             return Ok(json!({ "status": "cancelled" }));
         };
@@ -1025,6 +1035,23 @@ pub(crate) fn shaped_reply(query: &SettingsQuery, value: serde_json::Value) -> s
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_engine_refusal_reaches_settings_as_its_own_words() {
+        let refused = ardia_engine::services::parse_service_reply(
+            "ac_extensions_configure",
+            Some(r#"{"error":"This extension doesn't ask for that site"}"#),
+        )
+        .expect_err("a refusal");
+        assert_eq!(
+            super::shown_error(refused),
+            "This extension doesn't ask for that site"
+        );
+        assert_eq!(
+            super::shown_error(ardia_engine::EngineError::Cancelled),
+            "the request was cancelled before the engine answered"
+        );
+    }
+
     #[test]
     fn site_replies_lose_their_settings_envelope() {
         let site = SettingsQuery::Site(

@@ -23,7 +23,7 @@ use crate::content::find_bar::find_bar;
 use crate::content::peek_overlay::peek_overlay;
 use crate::content::split_view::{pane_rects, resized, split_view};
 use crate::content::toolbar::is_new_tab_page;
-use crate::content::web_slot::{SlotCorners, placeholder, web_slot};
+use crate::content::web_slot::{SlotCorners, docked_corners, placeholder, web_slot};
 use crate::host::UiHost;
 use crate::host_data::{HostLink, HostTopics};
 use crate::keybindings::{self, Dismiss, RunCommand, RunReservedCommand};
@@ -260,6 +260,15 @@ impl BrowserWindowView {
                     crate::sidebar::tab_switcher::cancel(this.window_id.as_str());
                     ardia_telemetry::counts::count("tab_switcher_dismissed_by_leaving");
                     cx.notify();
+                }
+                if !window.is_window_active()
+                    && this.keeps_calendar_alert_with_pip()
+                    && this
+                        .host
+                        .calendar()
+                        .is_some_and(|view| view.alert.is_some())
+                {
+                    ardia_telemetry::counts::count("calendar_alerts_kept_with_pip");
                 }
                 this.restyle(window, cx);
                 this.bar_key_changed(window, cx);
@@ -1703,6 +1712,27 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let engine = self.state.default_search_engine();
+        let url = resolve_input(&input, &engine.url);
+        let is_app_scheme =
+            ardia_state::omnibox::url::scheme_of(input.trim()).is_some_and(|scheme| {
+                scheme.eq_ignore_ascii_case(ardia_state::omnibox::url::APP_SCHEME)
+            });
+        if is_app_scheme {
+            let profile = self
+                .state
+                .window(self.window_id.as_str())
+                .map(|w| w.profile_id.clone());
+            if let Some(target) = crate::settings::SettingsDestination::from_app_url(&url, profile)
+            {
+                let msg = match target {
+                    Some(destination) => Msg::SettingsTo(destination),
+                    None => Msg::Utility(crate::host::UtilityWindowKind::Settings),
+                };
+                self.handle(msg, window, cx);
+                return;
+            }
+        }
         let target = match &destination {
             Destination::Active => self.active_tab().map(|t| t.id.clone()),
             Destination::Into(tab) => self.state.tab(tab.as_str()).map(|t| t.id.clone()),
@@ -1713,8 +1743,6 @@ impl BrowserWindowView {
             self.on_store(Topics::ALL, window, cx);
             return;
         }
-        let engine = self.state.default_search_engine();
-        let url = resolve_input(&input, &engine.url);
         let before = self.active_tab().map(|t| t.id.clone());
         self.host.dispatch(Action::NewTab {
             window: self.window_id.clone(),
@@ -2230,7 +2258,7 @@ impl BrowserWindowView {
             cx.notify();
             return;
         }
-        if self.panel.is_open() {
+        if self.panel.is_open() && !self.panel.is_hero() {
             self.close_panel(window, cx);
             return;
         }
@@ -2262,11 +2290,16 @@ impl BrowserWindowView {
             cx.notify();
             return;
         }
-        if self.active_tab().is_some_and(|t| t.live.find.open) {
-            self.find(FindMsg::Close, window, cx);
-            return;
-        }
-        if self.state.shown_peek(self.window_id.as_str()).is_some() {
+        if let Some(peek) = self.state.shown_peek(self.window_id.as_str()) {
+            let peek_tab = peek.tab_id.clone();
+            if self
+                .state
+                .tab(peek_tab.as_str())
+                .is_some_and(|t| t.live.find.open)
+            {
+                self.find_in(peek_tab, FindMsg::Close, window, cx);
+                return;
+            }
             self.dispatch(
                 Action::ClosePeek {
                     window: self.window_id.clone(),
@@ -2274,6 +2307,10 @@ impl BrowserWindowView {
                 window,
                 cx,
             );
+            return;
+        }
+        if self.active_tab().is_some_and(|t| t.live.find.open) {
+            self.find(FindMsg::Close, window, cx);
             return;
         }
         if !browser.chrome.selection.is_empty() {
@@ -2397,20 +2434,28 @@ impl BrowserWindowView {
         self.refocus_page_restoring(None, window, cx);
     }
 
+    fn page_focus_target(&self) -> Option<Arc<ardia_state::tabs::Tab>> {
+        self.state
+            .shown_peek(self.window_id.as_str())
+            .and_then(|peek| self.state.tab(peek.tab_id.as_str()).cloned())
+            .or_else(|| self.active_tab())
+    }
+
     fn refocus_page_restoring(
         &mut self,
         restore: Option<Option<ardia_telemetry::consent::Consent>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panel.is_hero() {
+        if self.panel.is_hero() && self.state.shown_peek(self.window_id.as_str()).is_none() {
             self.panel.focus_hero(false, window, cx);
             return;
         }
-        let Some(tab) = self.active_tab().map(|tab| tab.id.clone()) else {
+        let Some(target) = self.page_focus_target() else {
             window.focus(&self.focus, cx);
             return;
         };
+        let tab = target.id.clone();
         if self.focus_split_empty(&tab, window, cx) {
             return;
         }
@@ -2421,10 +2466,7 @@ impl BrowserWindowView {
             return;
         }
         window.focus(&self.focus, cx);
-        if self
-            .active_tab()
-            .is_some_and(|t| !is_new_tab_page(Some(&t)))
-        {
+        if !is_new_tab_page(Some(&target)) {
             self.wait_for_page_focus(tab, window, cx);
         }
     }
@@ -2513,7 +2555,7 @@ impl BrowserWindowView {
         let Some((tab, since)) = self.pending_page_focus.take() else {
             return;
         };
-        let moved_on = self.active_tab().map(|t| t.id.clone()) != Some(tab.clone());
+        let moved_on = self.page_focus_target().map(|t| t.id.clone()) != Some(tab.clone());
         let late = !moved_on && since.elapsed() > PAGE_FOCUS_RESTORE_WINDOW;
         if moved_on || late || !self.chrome_free_for_page(window, cx) {
             if let Some(consent) = self.webkit_focus_restore.take()
@@ -3228,7 +3270,8 @@ impl BrowserWindowView {
                     view.pane_focused(focused.clone(), window, cx)
                 }));
             }
-            let hole = if tab.live.peek && !tab.live.fullscreen {
+            let is_peek = tab.live.peek && !tab.live.fullscreen;
+            let hole = if is_peek {
                 self.peek_motion
                     .frame()
                     .map_or_else(gpui::Corners::default, |frame| {
@@ -3237,7 +3280,7 @@ impl BrowserWindowView {
             } else {
                 gpui::Corners::default()
             };
-            let shape = if tab.live.peek && !tab.live.fullscreen {
+            let shape = if is_peek {
                 self.peek_motion.frame().map_or_else(
                     || {
                         SlotCorners {
@@ -3276,7 +3319,36 @@ impl BrowserWindowView {
             let devtools = self
                 .natives
                 .attach(&tab.id, true, devtools, background, window, cx);
-            if page.is_some() {
+            let pane_rect = self.active_pane(layout.page(), &tab.id);
+            let dt_size = self.devtools_container_size(pane_rect);
+            let dt_layout = devtools
+                .as_ref()
+                .filter(|_| !is_peek)
+                .and_then(|_| self.host.devtools_layout(tab.id.clone(), dt_size));
+            if let Some(dt_layout) = dt_layout
+                && dt_layout.devtools.width > 0.0
+                && dt_layout.devtools.height > 0.0
+            {
+                if page.is_some() {
+                    self.natives.round(
+                        &tab.id,
+                        false,
+                        docked_corners(shape, dt_layout.page, dt_size),
+                        window,
+                        cx,
+                    );
+                    self.natives.hole(&tab.id, hole, window, cx);
+                }
+                if devtools.is_some() {
+                    self.natives.round(
+                        &tab.id,
+                        true,
+                        docked_corners(shape, dt_layout.devtools, dt_size),
+                        window,
+                        cx,
+                    );
+                }
+            } else if page.is_some() {
                 self.natives.round(&tab.id, false, shape, window, cx);
                 self.natives.hole(&tab.id, hole, window, cx);
             }
@@ -3291,6 +3363,11 @@ impl BrowserWindowView {
             out.insert(tab.id.clone(), (page, devtools));
         }
         out
+    }
+
+    fn devtools_container_size(&self, rect: Rect) -> [f32; 2] {
+        let scale = crate::scale::current();
+        [rect.w * scale, rect.h * scale]
     }
 
     fn shown_split_panes(&self) -> Vec<TabId> {
@@ -3366,6 +3443,10 @@ impl BrowserWindowView {
                 );
             }
             let (page_view, devtools) = natives.get(&tab.id).cloned().unwrap_or((None, None));
+            let dt_layout = devtools.as_ref().and_then(|_| {
+                self.host
+                    .devtools_layout(tab.id.clone(), self.devtools_container_size(rect))
+            });
             if let Some(old) = natives
                 .get(&retiring_slot(&tab.id))
                 .and_then(|(view, _)| view.clone())
@@ -3375,8 +3456,8 @@ impl BrowserWindowView {
                     .retiring_page(tab.id.clone())
                     .is_some_and(|retiring| retiring.above);
                 return retiring_swap(
-                    web_slot(chrome, tab, page_view, devtools, corners),
-                    web_slot(chrome, tab, Some(old), None, corners),
+                    web_slot(chrome, tab, page_view, devtools, dt_layout, corners),
+                    web_slot(chrome, tab, Some(old), None, None, corners),
                     above,
                 );
             }
@@ -3385,12 +3466,12 @@ impl BrowserWindowView {
                 .and_then(|(view, _)| view.clone())
             {
                 return crate::window::switch_hold::held_swap(
-                    web_slot(chrome, tab, page_view, devtools, corners),
-                    web_slot(chrome, tab, Some(old), None, corners),
+                    web_slot(chrome, tab, page_view, devtools, dt_layout, corners),
+                    web_slot(chrome, tab, Some(old), None, None, corners),
                     &tab.id,
                 );
             }
-            web_slot(chrome, tab, page_view, devtools, corners)
+            web_slot(chrome, tab, page_view, devtools, dt_layout, corners)
         };
         if let Some(full) = self.full_screen_page() {
             return div()
@@ -3558,6 +3639,10 @@ impl Render for BrowserWindowView {
 }
 
 impl BrowserWindowView {
+    fn keeps_calendar_alert_with_pip(&self) -> bool {
+        self.state.focus_order.first() == Some(&self.window_id) && self.host.pip_window_is_key()
+    }
+
     fn render_root(
         &mut self,
         window: &mut Window,
@@ -3758,7 +3843,10 @@ impl BrowserWindowView {
         } else {
             None
         };
-        let ui = self.ui.clone();
+        let mut ui = self.ui.clone();
+        ui.scale_bits = window.scale_factor().to_bits();
+        ui.snapshot_epoch = window.scene_snapshot_epoch();
+        ui.a11y_active = window.is_a11y_active();
         let kept = self.sidebar_state.clone().filter(|_| !layout.sidebar_field);
         let sections = match &kept {
             Some((_, sections)) => Rc::clone(sections),
@@ -4265,7 +4353,7 @@ impl BrowserWindowView {
             .children(crate::live::views::window_alert(
                 &chrome,
                 crate::scale::points(window.viewport_size().width),
-                window.is_window_active(),
+                window.is_window_active() || self.keeps_calendar_alert_with_pip(),
             ))
             .child(self.people.clone())
             .child(self.report_sheet.clone())

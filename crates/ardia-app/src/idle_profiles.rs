@@ -202,6 +202,16 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn note_profiles_in_use(&self, state: &BrowserState, now: Millis) {
+        let held = cli_held_engine_profiles(state);
+        let mut in_use = shown_engine_profiles(state);
+        in_use.extend(held.iter().cloned());
+        let mut bridge = self.bridge.lock();
+        let book = &mut bridge.lifecycle.profiles;
+        book.idle.note_shown(&in_use, now);
+        book.kept_for_cli.retain(|folder| held.contains(folder));
+    }
+
     pub(crate) fn tend_profiles(&self, state: &BrowserState, now: Millis) {
         let (check, release) = {
             let mut bridge = self.bridge.lock();
@@ -220,15 +230,7 @@ impl AppCoordinator {
             }
             (check, release)
         };
-        let held = cli_held_engine_profiles(state);
-        let mut in_use = shown_engine_profiles(state);
-        in_use.extend(held.iter().cloned());
-        {
-            let mut bridge = self.bridge.lock();
-            let book = &mut bridge.lifecycle.profiles;
-            book.idle.note_shown(&in_use, now);
-            book.kept_for_cli.retain(|folder| held.contains(folder));
-        }
+        self.note_profiles_in_use(state, now);
         if check {
             self.check_idle_profiles(state, now);
         }
@@ -414,6 +416,7 @@ impl AppCoordinator {
             let mut bridge = self.bridge.lock();
             for (profile, _) in &ids {
                 bridge.profiles.forget(profile);
+                bridge.profile_keys.remove(profile);
                 bridge.profile_paths.remove(profile);
                 bridge.history_loaded.remove(profile);
             }
@@ -502,6 +505,7 @@ impl AppCoordinator {
                 }
                 let mut bridge = self.bridge.lock();
                 bridge.profiles.forget(&profile);
+                bridge.profile_keys.remove(&profile);
                 bridge.profile_paths.remove(&profile);
                 bridge.history_loaded.remove(&profile);
             }

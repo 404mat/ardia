@@ -229,7 +229,7 @@ pub fn confirm_for_mode(mode: EngineMode, unsaved: usize) -> (String, String, St
     )
 }
 
-pub const OPEN_SETTINGS: &str = "openSettings";
+pub const OPEN_SETTINGS: &str = ardia_ui::popovers::toast::ENGINE_VIDEO_SETTINGS_ACTION;
 
 pub fn chromium_mode_toast(site: &str) -> String {
     format!(
@@ -347,6 +347,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn forget_webkit_page(&self, tab: &TabId) {
+        self.end_upload_arms_for_unbound_tab(tab);
         self.webkit_services_closed(tab);
         let mut bridge = self.bridge.lock();
         bridge.webkit.visited.remove(tab);
@@ -700,6 +701,7 @@ impl AppCoordinator {
             }
             WebKitEvent::Committed => {
                 self.note_document(&tab, PageEngine::Webkit);
+                self.note_document_committed_for_file_arms();
                 crate::control_events::note_webkit_commit(&tab);
                 self.note_plugin_webkit_commit(&tab);
                 self.bridge.lock().webkit.visited.remove(&tab);
@@ -752,6 +754,9 @@ impl AppCoordinator {
                 });
             }
             WebKitEvent::Fullscreen(on) => {
+                if on {
+                    self.webkit_watch_sight();
+                }
                 self.dispatch_quietly(Action::UpdatePage {
                     tab,
                     update: PageUpdate {

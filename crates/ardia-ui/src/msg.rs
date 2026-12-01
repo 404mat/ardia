@@ -167,6 +167,7 @@ pub enum Msg {
     },
     Utility(UtilityWindowKind),
     SettingsAt(Pane),
+    SettingsTo(crate::settings::SettingsDestination),
     ProfileSettings(ardia_state::ProfileId),
     Import {
         source: String,
@@ -388,7 +389,12 @@ impl Msg {
                 crate::settings::request_pane(pane, cx);
                 host.open_utility_window(UtilityWindowKind::Settings);
             }
+            Msg::SettingsTo(destination) => {
+                crate::settings::request(destination, cx);
+                host.open_utility_window(UtilityWindowKind::Settings);
+            }
             Msg::ProfileSettings(profile) => {
+                ardia_telemetry::counts::count("settings_profile_menu_opens");
                 crate::settings::request_profile_settings(profile, cx);
                 host.open_utility_window(UtilityWindowKind::Settings);
             }
