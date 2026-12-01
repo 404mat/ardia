@@ -844,3 +844,105 @@ fn folders_groups_and_splits_dropped_beside_a_collapsed_group_land_next_to_it_ou
         }
     }
 }
+
+#[test]
+fn a_folder_from_another_profile_dropped_above_a_collapsed_pinned_group_moves_there_as_pinned_rows()
+{
+    let ops = r#"[
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n1.test/"},
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n2.test/"},
+        {"op":"pin","t":"t1","as":"tile"},
+        {"op":"pin","t":"t2","as":"tile"},
+        {"op":"createProfile","name":"Work"},
+        {"op":"switchProfile","w":"w0","p":"p1"},
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n3.test/"},
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n4.test/"}
+    ]"#;
+    let mut replay = scene_replay(ops);
+    let window = window_of(&replay);
+    let state = replay.store().snapshot();
+    let by_url = |host: &str| {
+        state
+            .tabs
+            .values()
+            .find(|t| t.url.contains(host))
+            .map(|t| t.id.clone())
+            .expect("a tab")
+    };
+    let (head, member, first, last) = (by_url("n1"), by_url("n2"), by_url("n3"), by_url("n4"));
+    let now = replay.now() + 1;
+    let store = replay.store();
+    store
+        .dispatch_at(
+            Action::AddToTileFolder {
+                tabs: vec![member.clone()],
+                onto: head.clone(),
+                before: None,
+            },
+            now,
+        )
+        .expect("a tile folder");
+    store
+        .dispatch_at(
+            Action::CreateGroup {
+                tabs: vec![first.clone(), last.clone()],
+                name: "Pinned".into(),
+            },
+            now,
+        )
+        .expect("a group");
+    let group = store
+        .snapshot()
+        .group_of(first.as_str())
+        .map(|g| g.id.clone())
+        .expect("the group");
+    store
+        .dispatch_at(
+            Action::UpdateGroup {
+                group: group.clone(),
+                patch: ardia_state::actions::GroupPatch {
+                    pinned: Some(true),
+                    collapsed: Some(true),
+                    ..Default::default()
+                },
+            },
+            now,
+        )
+        .expect("pinned and collapsed");
+    replay.settle();
+    let state = replay.store().snapshot();
+    let page = state
+        .window(window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    assert_ne!(state.tab(head.as_str()).map(|t| &t.profile_id), Some(&page));
+    let ctx = context(&state, &window, TabHold::Split);
+    let mut drag = DragState::default();
+    drag.dragging = Some(head.clone());
+    drag.kind = Some(DragKind::Tile);
+    drag.lifted = true;
+    drag.order = ctx.order.clone();
+    drag.spot = Some(DropSpot::BeforeRow(
+        crate::sidebar::drag_motion::group_row_key(&group),
+    ));
+    drag.folder = Some((
+        head.as_str().to_owned(),
+        Rc::new(vec![head.clone(), member.clone()]),
+    ));
+    let messages = ctx.messages(&head, &drag);
+    let said: Vec<String> = messages.iter().map(|m| describe(m, &replay)).collect();
+    let refused = apply(&mut replay, &window, messages);
+    assert!(refused.is_empty(), "{refused:?}");
+    let after = replay.store().snapshot();
+    for tab in [&head, &member] {
+        let moved = after.tab(tab.as_str()).expect("the tab");
+        assert_eq!(moved.profile_id, page, "{said:?}");
+        assert_eq!(moved.pin, Some(TabPin::Row), "{said:?}");
+        assert!(after.group_of(tab.as_str()).is_none(), "{said:?}");
+    }
+    assert_eq!(
+        after.groups.get(&group).map(|g| g.tab_ids.clone()),
+        Some(vec![first, last])
+    );
+}

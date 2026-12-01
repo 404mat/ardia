@@ -524,6 +524,11 @@ fn a_folder_dropped_above_a_collapsed_group_lands_just_before_it_outside_it(
         visual.run_until_parked();
     }
     let aimed = aimed(&browser);
+    assert_eq!(
+        aimed,
+        Some(DropSpot::BeforeRow(key)),
+        "aimed at the folded header"
+    );
     let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
     release(&mut visual, above);
     let state = browser.state();

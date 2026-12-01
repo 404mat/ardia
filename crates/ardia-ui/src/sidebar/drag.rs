@@ -2386,6 +2386,12 @@ impl DropContext {
         }
         if let Some((_, members)) = state.folder.clone() {
             if let Some(beside) = self.beside_fold(&spot, &members) {
+                if members
+                    .first()
+                    .is_some_and(|lead| !self.pins.contains_key(lead))
+                {
+                    return self.profile_drop_messages(&members, beside);
+                }
                 return self.row_drop_messages(&members, beside);
             }
             return folder_drop_messages(&self.tiles, &self.order, &self.pins, &spot, &members);
@@ -2410,17 +2416,8 @@ impl DropContext {
         }
         let beside_fold = self.beside_fold(&spot, &moving);
         if !self.pins.contains_key(&lead) && !matches!(spot, DropSpot::Split(..)) {
-            if let Some((before, group, pin)) = beside_fold {
-                let lane = match pin {
-                    Some(TabPin::Row) => ardia_state::actions::ProfileLane::Row,
-                    _ => ardia_state::actions::ProfileLane::List(group),
-                };
-                return vec![Msg::Store(Action::DropTabsInProfile {
-                    tabs: moving,
-                    profile: self.profile.clone(),
-                    before,
-                    lane,
-                })];
+            if let Some(beside) = beside_fold {
+                return self.profile_drop_messages(&moving, beside);
             }
             let before = match &spot {
                 DropSpot::BeforeRow(target) => before_target(target),
@@ -2523,6 +2520,20 @@ impl DropContext {
         };
         let pin = self.pins.get(key).cloned().flatten();
         Some((before, head.parent.clone(), pin))
+    }
+
+    fn profile_drop_messages(&self, moving: &[TabId], place: RowPlace) -> Vec<Msg> {
+        let (before, group, pin) = place;
+        let lane = match pin {
+            Some(TabPin::Row) => ardia_state::actions::ProfileLane::Row,
+            _ => ardia_state::actions::ProfileLane::List(group),
+        };
+        vec![Msg::Store(Action::DropTabsInProfile {
+            tabs: moving.to_vec(),
+            profile: self.profile.clone(),
+            before,
+            lane,
+        })]
     }
 
     fn row_drop_messages(&self, moving: &[TabId], place: RowPlace) -> Vec<Msg> {
