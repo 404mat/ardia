@@ -99,6 +99,12 @@ class SyncEngine(
         host.coordination?.cancelAll()
     }
 
+    fun openPassword(login: SyncedLogin): CharArray? = try {
+        host.keys.openPasswordChars(login.sealed, login.origin, login.username)
+    } catch (error: SyncKeys.Failure) {
+        null
+    }
+
     @Synchronized
     fun cycle(local: LocalBrowsing, retiring: Boolean = false): CycleOutcome {
         checkLive()

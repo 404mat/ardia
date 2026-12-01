@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsTelemetry } from "./passwords.ts";
+import { passwordsCopy, passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsTelemetry } from "./passwords.ts";
 import { EVENT_FIELDS } from "./telemetrySchema.ts";
 
 test("the mirrored count is sent only as a coarse bucket", () => {
@@ -23,9 +23,22 @@ test("the ready line counts what the phone can fill, and asks for AutoFill while
   assert.equal(passwordsReadyLine({ supported: true, providerEnabled: true, count: 1200 }), "1,200 passwords from your Mac are ready.");
 });
 
+test("Android's switch says what it fills and asks for a screen lock when there is none", () => {
+  assert.equal(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0 }, "android"), "Fills only in Ardia’s own tabs.");
+  assert.equal(passwordsReadyLine({ supported: true, providerEnabled: true, count: 0, needsScreenLock: true }, "android"), "Set a screen lock on this phone to fill passwords.");
+  assert.equal(passwordsReadyLine({ supported: true, providerEnabled: true, count: 2 }, "android"), "2 passwords from your desktop are ready.");
+  assert.match(passwordsCopy("android").footerOn, /every synced profile/);
+  assert.match(passwordsCopy("android").footerOn, /never offers them to other apps/);
+});
+
+test("Android says when a switch-off could not remove what this phone holds", () => {
+  assert.equal(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0, revokeFailed: true }, "android"), "Passwords are still on this phone. Turn this off again to try again.");
+});
+
 test("a phone without the module sends no password fields, and one with AutoFill off sends an empty bucket", () => {
-  assert.deepEqual(passwordsTelemetry(null), {});
-  assert.deepEqual(passwordsTelemetry({ supported: false, providerEnabled: false, count: 0 }), {});
-  assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: false, count: 40 }), { passwords_mirrored_bucket: "0", autofill_provider_enabled: false });
-  assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: true, count: 40 }), { passwords_mirrored_bucket: "11-100", autofill_provider_enabled: true });
+  assert.deepEqual(passwordsTelemetry(null, true), {});
+  assert.deepEqual(passwordsTelemetry({ supported: false, providerEnabled: false, count: 0 }, true), {});
+  assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: false, count: 40 }, true), { passwords_mirrored_bucket: "0", autofill_provider_enabled: false });
+  assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: true, count: 40 }, true), { passwords_mirrored_bucket: "11-100", autofill_provider_enabled: true });
+  assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: true, count: 40 }, false), {});
 });

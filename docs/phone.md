@@ -279,6 +279,64 @@ says what happened, and no tab or removed visit is lost or shows up twice.
   with the Compose app's CameraX and ZXing code and hands the text to `sync.connect`; expo-camera and its ML Kit are
   gone (00b9064e9). It asks for the camera again once a one-time grant has expired (d8460729e).
 
+## Passwords on Android
+
+The desktop's saved passwords fill in Ardia's own tabs on Android, private tabs included, after the fingerprint, face
+or screen lock (#5701). The owner decided the scope on 2026-12-01: **Android fills only inside Ardia.** Ardia is not a
+system autofill service or Credential Manager provider and never appears in the system picker, because Android has
+one autofill slot and an Ardia service that answers only Ardia would take the user's Google or Bitwarden autofill away
+from every other app. The user's own autofill service keeps working in Ardia's pages; nothing sets
+`importantForAutofill` to no on the WebView.
+
+- **The switch.** Settings › Passwords › Fill Passwords from Your Desktop, off by default (`LoginMirror.switchedOn`,
+  the `ardia-logins` preferences). Shown only where sync is offered and on, and on Android 10 only with a strong
+  biometric enrolled. Turning it on needs a screen lock; without one the switch stays off and the row asks for one.
+  `ArdiaLogins.setEnabled(on)` is Android's; `openProviderSettings` does nothing there.
+- **The mirror** (`com.ardia.logins.LoginVault`, `noBackupFilesDir/Logins`) exists only while sync is on, the switch
+  is on and the phone has a screen lock. The native sync service hands it each profile's sealed logins from the view
+  (`SyncedProfile.logins`, never in `SyncPayloads`, so React Native never sees a site, username or seal); a view from
+  an older cache has no logins field and counts as unknown, so it changes nothing. Each password is opened with
+  `SyncKeys.openPasswordChars` for its exact origin and username into a `CharArray` that is wiped, and stored
+  AES-256-GCM under a random per-record data key, wrapped with RSA-OAEP by the public half of the Keystore key pair
+  `Ardia Logins Key`. Encryption needs only the public key, so sync writes the mirror in the background with the
+  phone locked; the private key needs the user per use (Android 11+: strong biometric or screen lock, through a
+  `BiometricPrompt` `CryptoObject` for that one fill; Android 10: strong biometric only), the device unlocked, and is
+  invalidated by a new biometric. The data key's GCM tag binds the key, the mirror generation, the record id (a hash of
+  the owning profile and the exact `pws:` key), the origin, the profile and the username. The password-free index
+  (origin, username, profile name, version) is what the page path reads. One file, written whole and renamed into
+  place.
+- **Lifecycle.** A login gone from the view loses its entry. A seal that won't open is counted
+  (`passwords_open_failed`) and the batch deletes nothing; a present record whose seal is empty, too long or past the
+  5,000-record cap keeps its stored entry (already-stored records win the cap). A current view with no profiles left
+  empties the mirror; only a cached view without a logins field is unknown. The store belongs to one sync connection:
+  a new connection revokes the old store before its first view. Linked profiles' logins are taken once per
+  `loginsOwner`; two
+  profiles holding the same site and username with different passwords are two entries, told apart by profile name
+  after the device check. Turning the switch off, Stop Syncing and a sync reset revoke first, durably (`state.json`
+  gets a new generation and `revoked`; Stop Syncing does it before it waits for the sync thread), then delete the store
+  and the Keystore key; a crash between the two leaves nothing fillable and the next start finishes it. After Stop
+  Syncing nothing is stored again until sync is connected again. A Keystore key invalidated by a biometric or
+  screen-lock change is a revocation too, and the mirror is rebuilt from the replica under a new generation. A cancel
+  or a lockout is not. At most 5,000 records.
+- **Filling.** A document-start script in every frame (`PageLoginScript`) reports only that a login field was focused,
+  as `loginField:{"t":<its document's random token>,"p":<password field>}` on the `ardiaPage` bridge. Native takes the
+  origin itself: the tab's committed top-level https URL with its port, and the reporting frame's origin from WebView's
+  message listener must equal it, so a cross-origin frame or another port is offered nothing
+  (`LoginFields.pageOrigin`). When the index holds logins for exactly that origin, the page view shows a native
+  **Fill password** chip with no username. On tap: `BiometricPrompt` with the `CryptoObject`, then a picker
+  (username · profile) when there are several, the one entry decrypted, and right before the fill
+  `PageLogins.put` checks the offer, the committed origin, the switch, the generation and the entry's version again.
+  The values go only to the reporting frame's reply proxy with its token, and the plaintext is wiped. There is no save
+  or update prompt; the phone never writes a `pws:` record.
+- **Permission.** The device check needs `USE_BIOMETRIC` (declared in `packages/phone`'s manifest,
+  `LoginsManifestTest`); without it `BiometricManager.canAuthenticate` throws, so the check fails closed.
+- **Telemetry.** `passwords_mirrored_bucket` and `autofill_provider_enabled` (the switch) on `app_launched`, only while sync is on; daily
+  counts `autofill_fills_suggestion` (one login, filled from the chip), `autofill_fills_list` (picked from several),
+  `autofill_auth_cancelled`, `passwords_open_failed`, `passwords_store_failed`. Never a site, username or per-site count.
+- **Limits.** The fill message is a String inside WebView's message channel, and the page's own scripts on that origin
+  can read the filled fields, as with any fill. Logins for hosts with an underscore don't fill (Java's URI parser
+  gives no host for them).
+
 ## System entry points on Android
 
 The Expo app has the Compose app's entry points, beside the iPhone's:

@@ -199,7 +199,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
       },
       {
         text: "In the same daily counts: how often a password from your Mac was filled from the keyboard’s suggestion or from the list of passwords, how often you cancelled the face, fingerprint or passcode check before a fill, and how often a password from your Mac couldn’t be opened or saved on this phone. Counts only, never which site, username or how often each one",
-        fields: ["autofill_fills_suggestion", "autofill_fills_list", "autofill_auth_cancelled", "passwords_open_failed", "passwords_store_failed"],
+        fields: ["autofill_fills_suggestion", "autofill_fills_list", "autofill_auth_cancelled", "autofill_auth_failed", "passwords_open_failed", "passwords_store_failed"],
       },
       {
         text: "In the same daily counts, on iPhone: how often Ardia opened with a different space’s colors, or light or dark, than the space you were in when you left it, before your space showed. Counts only, never which space or colors",

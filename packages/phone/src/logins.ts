@@ -1,11 +1,12 @@
 import { requireOptionalNativeModule } from "expo-modules-core";
 import type { Subscription } from "./pageTypes";
 
-export type LoginsState = { supported: boolean; providerEnabled: boolean; count: number };
+export type LoginsState = { supported: boolean; providerEnabled: boolean; count: number; needsScreenLock?: boolean; revokeFailed?: boolean };
 
 type LoginsNative = {
   state(): Promise<LoginsState>;
   openProviderSettings(): Promise<void>;
+  setEnabled?(on: boolean): Promise<LoginsState>;
   addListener(eventName: "onLoginsChange", listener: (state: LoginsState) => void): Subscription;
 };
 
@@ -17,9 +18,10 @@ const count = (value: unknown) => (typeof value === "number" && Number.isSafeInt
 
 export function loginsStateOf(raw: unknown): LoginsState {
   if (!raw || typeof raw !== "object") return UNSUPPORTED;
-  const { supported, providerEnabled, count: total } = raw as Partial<Record<keyof LoginsState, unknown>>;
+  const { supported, providerEnabled, count: total, needsScreenLock, revokeFailed } = raw as Partial<Record<keyof LoginsState, unknown>>;
   if (supported !== true) return UNSUPPORTED;
-  return { supported: true, providerEnabled: providerEnabled === true, count: count(total) };
+  const state: LoginsState = { supported: true, providerEnabled: providerEnabled === true, count: count(total) };
+  return { ...state, ...(needsScreenLock === true ? { needsScreenLock: true } : {}), ...(revokeFailed === true ? { revokeFailed: true } : {}) };
 }
 
 export const logins = {
@@ -27,5 +29,6 @@ export const logins = {
   openProviderSettings: async (): Promise<void> => {
     if (native) await native.openProviderSettings();
   },
+  setEnabled: async (on: boolean): Promise<LoginsState> => (native?.setEnabled ? loginsStateOf(await native.setEnabled(on === true)) : UNSUPPORTED),
   onChange: (listener: (state: LoginsState) => void): Subscription => (native ? native.addListener("onLoginsChange", (raw) => listener(loginsStateOf(raw))) : { remove: () => undefined }),
 };

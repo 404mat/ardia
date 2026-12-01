@@ -59,6 +59,15 @@ class SyncKeys(entropy: ByteArray) {
     }
 
     fun openPassword(sealed: String, origin: String, username: String): String {
+        val chars = openPasswordChars(sealed, origin, username)
+        return try {
+            String(chars)
+        } finally {
+            chars.fill('\u0000')
+        }
+    }
+
+    fun openPasswordChars(sealed: String, origin: String, username: String): CharArray {
         val data = try {
             Base64.getDecoder().decode(sealed)
         } catch (error: IllegalArgumentException) {
@@ -71,12 +80,24 @@ class SyncKeys(entropy: ByteArray) {
         } catch (error: java.security.GeneralSecurityException) {
             throw Failure.Authentication
         }
-        val bytes = unpadded(plain)
-        val decoder = Charsets.UTF_8.newDecoder()
-        return try {
-            decoder.decode(ByteBuffer.wrap(bytes)).toString()
-        } catch (error: java.nio.charset.CharacterCodingException) {
+        val length = (0 until 4).fold(0L) { acc, i -> (acc shl 8) or (plain[i].toLong() and 0xff) }
+        if (length > plain.size - 4) {
+            plain.fill(0)
             throw Failure.Format
+        }
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        val out = java.nio.CharBuffer.allocate(length.toInt())
+        try {
+            val result = decoder.decode(ByteBuffer.wrap(plain, 4, length.toInt()), out, true)
+            if (result.isError) throw Failure.Format
+            val flushed = decoder.flush(out)
+            if (flushed.isError) throw Failure.Format
+            return out.array().copyOf(out.position())
+        } finally {
+            out.array().fill('\u0000')
+            plain.fill(0)
         }
     }
 

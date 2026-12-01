@@ -27,6 +27,12 @@ export function watchPasswords() {
   void refreshPasswords();
 }
 
+export async function setPasswordsFill(on: boolean): Promise<LoginsState | null> {
+  const state = await settled(() => logins.setEnabled(on), null);
+  if (state) usePasswords.setState({ state });
+  return state;
+}
+
 export async function openAutoFillSettings() {
   try {
     await logins.openProviderSettings();

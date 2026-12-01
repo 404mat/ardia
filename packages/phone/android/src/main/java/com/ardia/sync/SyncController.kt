@@ -71,6 +71,7 @@ class SyncController(
     private val background: SyncBackgroundScheduler = SyncBackgroundScheduler.none,
     executor: Executor? = null,
     private val idleThreadMs: Long = IDLE_THREAD_MS,
+    private val logins: LoginSink = LoginSink.none,
 ) {
     constructor(
         device: SyncDevice,
@@ -203,15 +204,21 @@ class SyncController(
 
     suspend fun syncNow() = onSyncThread { cycle() }
 
-    suspend fun connect(phrase: String, pick: SyncFolderPick): ConnectResult = onSyncThread { current ->
+    suspend fun connect(phrase: String, pick: SyncFolderPick): ConnectResult {
+        runCatching { logins.session(null) }
+        return onSyncThread { current -> connected(current, phrase, pick) }
+    }
+
+    private fun connected(current: SyncDevice, phrase: String, pick: SyncFolderPick): ConnectResult {
         val result = current.connect(phrase, pick)
+        current.loginSession()?.let { session -> runCatching { logins.session(session) } }
         publish()
         updateBackground()
         if (result == ConnectResult.Connected && !current.isDemo && current.isEnabled && current.isRunning) {
             startLoop()
             requestCycle()
         }
-        result
+        return result
     }
 
     suspend fun changeFolder(pick: SyncFolderPick): ConnectResult = onSyncThread { current ->
@@ -225,6 +232,7 @@ class SyncController(
     }
 
     suspend fun stopSyncing() {
+        runCatching { logins.session(null) }
         stopLoop()
         cancelDebounce()
         onSyncThread { current ->
@@ -276,6 +284,8 @@ class SyncController(
         publish()
         if (current.deviceName != before && current.isEnabled && !current.isDemo) scheduleDebounce()
     }
+
+    fun refreshLogins() = submit { device.refreshLogins() }
 
     fun selectProfile(profileSyncId: String?) = submit {
         device.selectedProfileId = profileSyncId
@@ -520,11 +530,13 @@ class SyncController(
         fun forApp(context: Context, source: LocalBrowsingSource? = null): SyncController {
             val app = context.applicationContext
             val directory = File(app.noBackupFilesDir, "Sync")
+            val logins = com.ardia.logins.LoginMirror.shared(app)
             val controller = SyncController(
                 makeDevice = {
-                    SyncService(directory, KeystoreKeyStore(File(directory, "Keys")), app.assets, AndroidSyncFolderAccess(app.contentResolver))
+                    SyncService(directory, KeystoreKeyStore(File(directory, "Keys")), app.assets, AndroidSyncFolderAccess(app.contentResolver), logins = logins)
                 },
                 background = WorkManagerSyncScheduler(app),
+                logins = logins,
             )
             if (source != null) controller.source = source
             return controller

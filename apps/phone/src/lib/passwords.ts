@@ -1,4 +1,4 @@
-export type PasswordsState = { supported: boolean; providerEnabled: boolean; count: number };
+export type PasswordsState = { supported: boolean; providerEnabled: boolean; count: number; needsScreenLock?: boolean; revokeFailed?: boolean };
 
 export const PASSWORDS_MIRRORED_BUCKETS = ["0", "1-10", "11-100", "101-1000", "1000+"] as const;
 
@@ -20,14 +20,26 @@ export function passwordsCopy(platform: "android" | "ios"): PasswordsCopy {
   const common = { title: "Passwords", autofill: "AutoFill Passwords", on: "On", off: "Off" };
   return platform === "ios"
     ? { ...common, footerOff: "Turn on Ardia in Settings › General › AutoFill & Passwords to fill passwords from your Mac in Ardia, Safari and other apps.", footerOn: "Passwords from your Mac fill in Ardia, Safari and other apps after Face ID or your passcode." }
-    : { ...common, footerOff: "Choose Ardia as your Autofill service to fill passwords from your Mac in Ardia and other apps.", footerOn: "Passwords from your Mac fill in Ardia and other apps after your fingerprint, face or screen lock." };
+    : {
+        ...common,
+        autofill: "Fill Passwords from Your Desktop",
+        footerOff: "Fills passwords saved on your desktop into Ardia’s tabs, after your fingerprint, face or screen lock. Other apps and browsers keep their own AutoFill.",
+        footerOn: "Passwords from every synced profile on your desktop fill in Ardia’s tabs, private ones too, after your fingerprint, face or screen lock. Ardia never offers them to other apps.",
+      };
 }
 
-export function passwordsReadyLine(state: PasswordsState): string {
+export function passwordsReadyLine(state: PasswordsState, platform: "android" | "ios" = "ios"): string {
+  if (platform === "android") {
+    if (state.revokeFailed) return "Passwords are still on this phone. Turn this off again to try again.";
+    if (state.needsScreenLock) return "Set a screen lock on this phone to fill passwords.";
+    if (!state.providerEnabled) return "Fills only in Ardia’s own tabs.";
+    if (state.count === 0) return "No passwords from your desktop yet.";
+    return state.count === 1 ? "1 password from your desktop is ready." : `${state.count.toLocaleString("en-US")} passwords from your desktop are ready.`;
+  }
   if (!state.providerEnabled) return "Turn on AutoFill to use passwords from your Mac.";
   if (state.count === 0) return "No passwords from your Mac yet.";
   return state.count === 1 ? "1 password from your Mac is ready." : `${state.count.toLocaleString("en-US")} passwords from your Mac are ready.`;
 }
 
-export const passwordsTelemetry = (state: PasswordsState | null) =>
-  state?.supported ? { passwords_mirrored_bucket: passwordsMirroredBucket(state.providerEnabled ? state.count : 0), autofill_provider_enabled: state.providerEnabled } : {};
+export const passwordsTelemetry = (state: PasswordsState | null, syncEnabled: boolean) =>
+  syncEnabled && state?.supported ? { passwords_mirrored_bucket: passwordsMirroredBucket(state.providerEnabled ? state.count : 0), autofill_provider_enabled: state.providerEnabled } : {};
