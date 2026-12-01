@@ -1,4 +1,5 @@
 @preconcurrency import ArdiaSyncCore
+import ArdiaPasswords
 import Foundation
 import Observation
 #if canImport(UIKit)
@@ -97,6 +98,28 @@ public final class SyncService {
   }
 
   public var selectedProfile: SyncedProfile? { snapshot.profile(selectedProfileId) }
+
+  public var loginsWanted: LoginsWanted {
+    guard !isDemo, started, !stopping else { return .unknown }
+    guard isEnabled else { return .off }
+    guard engine != nil, hasReadCache else { return .unknown }
+    return Self.loginsWanted(in: snapshot)
+  }
+
+  nonisolated public static func loginsWanted(in snapshot: SyncSnapshot) -> LoginsWanted {
+    let profiles = snapshot.profiles
+    guard !profiles.isEmpty, profiles.allSatisfy({ $0.logins != nil && $0.loginsOwner != nil }) else { return .unknown }
+    let names = Dictionary(profiles.map { ($0.syncId, $0.name) }, uniquingKeysWith: { first, _ in first })
+    return .on(LoginRecords.collect(profiles.map { profile in
+      let owner = profile.loginsOwner ?? profile.syncId
+      return ProfileLogins(owner: owner, ownerName: names[owner] ?? profile.name, logins: (profile.logins ?? []).map { SyncedLoginInput(origin: $0.origin, username: $0.username, sealed: $0.sealed) })
+    }))
+  }
+
+  public func openLogin(_ record: LoginRecord) async -> Data? {
+    guard !isDemo, isEnabled, let engine else { return nil }
+    return await engine.openPassword(record.sealed, origin: record.origin, username: record.username)
+  }
 
   public func isPinned(_ url: URL, profileSyncId: String? = nil) -> Bool {
     let page = url.absoluteString
