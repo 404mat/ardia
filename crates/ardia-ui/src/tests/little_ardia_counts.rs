@@ -356,3 +356,110 @@ fn clicking_a_suggestion_in_little_ardias_dropdown_navigates_and_closes(cx: &mut
         "picking a suggestion navigates Little Ardia's tab"
     );
 }
+
+const SUGGESTION_SELECTORS: [&str; 8] = [
+    "suggestion-0",
+    "suggestion-1",
+    "suggestion-2",
+    "suggestion-3",
+    "suggestion-4",
+    "suggestion-5",
+    "suggestion-6",
+    "suggestion-7",
+];
+
+#[gpui::test]
+fn clicking_calc_and_command_rows_in_little_ardias_dropdown_uses_panel_outcomes(
+    cx: &mut TestAppContext,
+) {
+    let clock = SteppedClock::start();
+    let host = MockUiHost::fresh();
+    let (handle, tab) = little_ardia(cx, &host, true);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    let field = visual
+        .debug_bounds("little-ardia-address")
+        .expect("the address field");
+    visual.simulate_click(field.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    clock.settle(&mut visual);
+    visual.simulate_input("2+2");
+    visual.run_until_parked();
+    clock.settle(&mut visual);
+    let calc_index = handle
+        .read_with(&visual, |view, _| {
+            view.panel().result.items.iter().position(|item| {
+                matches!(
+                    item,
+                    ardia_state::omnibox::suggest::Suggestion::Calc { value, .. } if value == "4"
+                )
+            })
+        })
+        .expect("open")
+        .expect("a calculator suggestion");
+    let calc_row = visual
+        .debug_bounds(SUGGESTION_SELECTORS[calc_index])
+        .expect("calculator row");
+    host.take_calls();
+    visual.simulate_click(calc_row.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(
+        visual
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("4"),
+        "clicking a calculator row copies its answer"
+    );
+    assert!(
+        !host
+            .calls()
+            .into_iter()
+            .any(|call| matches!(call, crate::mock::HostCall::Navigate { .. })),
+        "clicking a calculator row does not navigate"
+    );
+
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    clock.settle(&mut visual);
+    visual.simulate_click(field.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    clock.settle(&mut visual);
+    visual.simulate_input("reload");
+    visual.run_until_parked();
+    clock.settle(&mut visual);
+    let action_index = handle
+        .read_with(&visual, |view, _| {
+            view.panel().result.items.iter().position(|item| {
+                matches!(
+                    item,
+                    ardia_state::omnibox::suggest::Suggestion::Action { id, .. } if id == "reload"
+                )
+            })
+        })
+        .expect("open")
+        .expect("a reload action suggestion");
+    let action_row = visual
+        .debug_bounds(SUGGESTION_SELECTORS[action_index])
+        .expect("reload action row");
+    host.take_calls();
+    visual.simulate_click(action_row.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        !handle
+            .read_with(&visual, |view, _| view.panel().is_open())
+            .expect("open"),
+        "clicking a command row closes the dropdown"
+    );
+    let calls = host.calls();
+    assert!(
+        calls.contains(&crate::mock::HostCall::Reload { tab, hard: false }),
+        "clicking a command row runs the command instead of searching: {calls:?}"
+    );
+    assert!(
+        !calls
+            .into_iter()
+            .any(|call| matches!(call, crate::mock::HostCall::Navigate { .. })),
+        "clicking a command row does not navigate"
+    );
+}

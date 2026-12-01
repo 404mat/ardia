@@ -3,13 +3,12 @@ use std::time::Instant;
 
 use crate::primitives::a11y::Accessible;
 use crate::scale::px;
-use ardia_state::omnibox::suggest::Suggestion;
 use ardia_state::windows::{CommandBarPlacementState, CommandBarState};
 use ardia_state::{Action, BrowserState, Interest, Topics, WindowId};
 use ardia_theme::layout::LITTLE_ARDIA_BAR_HEIGHT;
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, IntoElement, MouseButton, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, deferred, div, prelude::*,
+    App, ClipboardItem, Context, Entity, FocusHandle, Focusable, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, Styled, Subscription, Window, deferred, div, prelude::*,
 };
 
 use crate::content::toolbar::is_new_tab_page;
@@ -18,7 +17,7 @@ use crate::host::UiHost;
 use crate::keybindings::{Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
 use crate::msg::{Emit, Msg};
-use crate::omnibox::{CommandPanel, Outcome, PanelKey, PanelMsg, PanelRequest};
+use crate::omnibox::{CommandPanel, Disposition, Outcome, PanelKey, PanelMsg, PanelRequest};
 use crate::primitives::icons::Icon;
 use crate::primitives::text_input::{InputEvent, SubmitKind, TextInput};
 use crate::primitives::theme_bridge::traffic_light_origin;
@@ -356,20 +355,81 @@ impl LittleArdiaWindowView {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel.chosen().is_none()
-            && self
-                .panel
-                .wait_for_provider_on_enter(crate::omnibox::Disposition::Current)
-        {
-            cx.notify();
-            return;
+        let engine = self.state.default_search_engine();
+        let outcome = self.panel.submit(Disposition::Current, &engine, cx);
+        self.run_panel_outcome(outcome, window, cx);
+    }
+
+    fn run_panel_outcome(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
+        match outcome {
+            Outcome::Stay => {}
+            Outcome::Close => self.dismiss_open_panel(window, cx),
+            Outcome::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Outcome::Remove(url) => {
+                if let Some(profile) = self
+                    .state
+                    .window(self.window_id.as_str())
+                    .map(|w| w.profile_id.clone())
+                {
+                    self.host.dispatch(Action::RemoveHistory { profile, url });
+                    let next_state = self.host.store().snapshot();
+                    self.panel.after_removal(
+                        &next_state,
+                        &self.window_id,
+                        ardia_state::store::now_ms(),
+                        cx,
+                    );
+                }
+            }
+            Outcome::Extension { id, open } => {
+                self.close_panel(window, cx);
+                match open {
+                    ardia_state::omnibox::providers::ExtensionOpen::Action => {
+                        if let Some(tab) = self
+                            .state
+                            .active_tab(self.window_id.as_str())
+                            .map(|t| t.id.clone())
+                        {
+                            self.host.execute_extension_action(tab, id);
+                        }
+                    }
+                    ardia_state::omnibox::providers::ExtensionOpen::Options => {
+                        let options = self
+                            .host
+                            .extensions(&self.window_id)
+                            .find(&id)
+                            .and_then(|x| x.options_url.clone());
+                        if let Some(url) = options {
+                            self.go_to(url, window, cx);
+                        }
+                    }
+                }
+            }
+            Outcome::Bookmarklet(url) => {
+                self.close_panel(window, cx);
+                if let Some(tab) = self
+                    .state
+                    .active_tab(self.window_id.as_str())
+                    .map(|t| t.id.clone())
+                {
+                    self.host.run_bookmarklet(tab, url);
+                }
+            }
+            Outcome::Command(id) => {
+                self.close_panel(window, cx);
+                self.run_command(&id, window, cx);
+            }
+            Outcome::Switch { tab, .. } => {
+                self.close_panel(window, cx);
+                let forward =
+                    crate::switch_tab::window_to_bring_forward(&self.host.store().snapshot(), &tab);
+                self.host.dispatch(Action::ActivateTab { tab });
+                crate::switch_tab::bring_forward(self.host.as_ref(), forward);
+                self.sync(Topics::ALL, window, cx);
+            }
+            Outcome::Go { url, .. } => self.go_to(url, window, cx),
         }
-        let text = self.panel.input.read(cx).text().trim().to_owned();
-        let target = match self.panel.chosen().cloned() {
-            Some(Suggestion::Action { .. }) | None => text,
-            Some(suggestion) => suggestion.url().map(str::to_owned).unwrap_or(text),
-        };
-        self.go_to(target, window, cx);
+        cx.notify();
     }
 
     fn go_to(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -425,8 +485,8 @@ impl LittleArdiaWindowView {
                             ardia_state::store::now_ms(),
                             cx,
                         );
-                        if let Some(crate::omnibox::Outcome::Go { url, .. }) = chosen {
-                            this.go_to(url, window, cx);
+                        if let Some(outcome) = chosen {
+                            this.run_panel_outcome(outcome, window, cx);
                         }
                         cx.notify();
                     },
@@ -487,6 +547,7 @@ impl LittleArdiaWindowView {
             return;
         }
         let state = Arc::clone(&self.state);
+        let engine = state.default_search_engine();
         let now = ardia_state::store::now_ms();
         let last = self.panel.result.items.len().saturating_sub(1);
         let outcome = match msg {
@@ -522,32 +583,23 @@ impl LittleArdiaWindowView {
                 Outcome::Stay
             }
             PanelMsg::Pick(index) => {
-                self.panel.selected = Some(index);
-                self.submit(window, cx);
-                return;
+                self.panel
+                    .choose(Some(index), Disposition::Current, &engine, cx)
             }
-            PanelMsg::Key(PanelKey::Enter { .. }) | PanelMsg::Go => {
-                self.submit(window, cx);
-                return;
-            }
+            PanelMsg::Key(PanelKey::Enter {
+                meta,
+                alt,
+                shift,
+                ctrl,
+            }) => self.panel.enter(meta, alt, shift, ctrl, &engine, cx),
+            PanelMsg::Go => self.panel.submit(Disposition::Current, &engine, cx),
             PanelMsg::AddMenu(_)
             | PanelMsg::SwitchTo(_)
             | PanelMsg::OpenFile
             | PanelMsg::Dictate
             | PanelMsg::SiteControls => Outcome::Stay,
         };
-        if let Outcome::Remove(url) = outcome {
-            let profile = self
-                .state
-                .window(self.window_id.as_str())
-                .map(|w| w.profile_id.clone())
-                .unwrap_or_else(|| self.state.last_active_profile());
-            self.host.dispatch(Action::RemoveHistory { profile, url });
-            let next_state = self.host.store().snapshot();
-            self.panel
-                .after_removal(&next_state, &self.window_id, now, cx);
-        }
-        cx.notify();
+        self.run_panel_outcome(outcome, window, cx);
     }
 
     fn handle(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
@@ -560,8 +612,11 @@ impl LittleArdiaWindowView {
             Msg::OpenCommandPanel { .. } => self.open_panel(window, cx),
             Msg::SubmitPanel { .. } => self.submit(window, cx),
             Msg::PickSuggestion(index) => {
-                self.panel.selected = Some(index);
-                self.submit(window, cx);
+                let engine = self.state.default_search_engine();
+                let outcome = self
+                    .panel
+                    .choose(Some(index), Disposition::Current, &engine, cx);
+                self.run_panel_outcome(outcome, window, cx);
             }
             Msg::Panel(msg) => self.handle_panel_msg(msg, window, cx),
             Msg::CloseOverlays if self.menu.is_some() => {
