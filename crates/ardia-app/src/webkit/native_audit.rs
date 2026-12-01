@@ -374,6 +374,14 @@ fn message_sends(a: &mut Audit) {
     class!(a, c"NSOperationQueue", "mainQueue", () -> MaybeGot);
     inst!(a, c"NSWindow", "isVisible", () -> Bool);
     inst!(a, c"NSWindow", "orderOut:", (*const AnyObject) -> ());
+    inst!(a, c"NSApplication", "isActive", () -> Bool);
+    inst!(a, c"NSApplication", "keyWindow", () -> MaybeGot);
+    inst!(a, c"NSWindow", "windowController", () -> MaybeGot);
+    inst!(a, c"NSWindow", "makeKeyAndOrderFront:", (*const AnyObject) -> ());
+    inst!(a, c"NSView", "hitTest:", (NSPoint) -> *mut NSView);
+    inst!(a, c"NSView", "superview", () -> MaybeGot);
+    inst!(a, ?c"WKWebView", "fullscreenState", () -> isize);
+    inst!(a, ?c"WKFullScreenWindowController", "requestExitFullScreen", () -> ());
 
     inst!(a, ?c"WKWebsiteDataStore", "set_delegate:", (Object) -> ());
     inst!(a, ?c"WKWebsiteDataStore", "_processPersistentNotificationClick:completionHandler:", (Object, &block2::DynBlock<dyn Fn(Bool)>) -> ());

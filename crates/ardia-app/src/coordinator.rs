@@ -3068,6 +3068,7 @@ impl UiHost for AppCoordinator {
 
     fn exit_page_full_screen(&self, tab_id: TabId) {
         if crate::webkit::page::has(&tab_id) {
+            crate::webkit::page::exit_fullscreen(&tab_id);
             return;
         }
         self.with_engine_tab(&tab_id, "leave full screen", |engine, tab| {

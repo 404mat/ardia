@@ -3398,6 +3398,7 @@ namespace {
 
 bool CloseForeignWindow(NSWindow *window) {
   if (!window || window.sheetParent || !(window.styleMask & NSWindowStyleMaskClosable)) return false;
+  if ([NSStringFromClass(window.class) containsString:@"FullScreenWindow"]) return false;
   for (id live in [Windows() liveObjects])
     if ([live isKindOfClass:WindowClass()] && ((ArdiaCoreWindow *)live).window == window) return false;
   [window performClose:nil];
