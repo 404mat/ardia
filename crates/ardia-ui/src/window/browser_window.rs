@@ -3215,6 +3215,9 @@ impl BrowserWindowView {
             let page = self
                 .natives
                 .attach(&tab.id, false, handle, background, window, cx);
+            if let Some(view) = &page {
+                view.set_scales_by_layer(tab.live.peek);
+            }
             if let (Some(view), Some(handle)) = (&page, handle)
                 && let std::collections::hash_map::Entry::Vacant(slot) =
                     self.focus_watch.entry(handle.as_ptr() as usize)
@@ -3262,6 +3265,9 @@ impl BrowserWindowView {
             let retiring =
                 self.natives
                     .attach(&retiring_slot, false, retiring, background, window, cx);
+            if let Some(view) = &retiring {
+                view.set_scales_by_layer(tab.live.peek);
+            }
             if retiring.is_some() {
                 self.natives.round(&retiring_slot, false, shape, window, cx);
                 self.natives.hole(&retiring_slot, hole, window, cx);

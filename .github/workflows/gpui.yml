@@ -426,7 +426,16 @@ jobs:
       - name: Reuse Cargo artifacts for unchanged sources
         run: python -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" target/gpui-source-times.json
       - name: Attached harness
+        env:
+          GPUI_ATTACHED_CAPTURE_DIR: ${{ runner.temp }}/gpui-attached-captures
         run: scripts/gpui-checks.sh attached
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gpui-attached-windows-captures
+          path: ${{ runner.temp }}/gpui-attached-captures
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Record cached source timestamps
         if: ${{ success() && steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
         run: python -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" target/gpui-source-times.json

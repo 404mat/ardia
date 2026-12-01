@@ -29,6 +29,7 @@ pub struct LaunchOptions {
     pub mock_keychain: bool,
     pub remote_debugging_port: Option<u16>,
     pub page_full_screen_without_key_window: bool,
+    pub test_hooks: bool,
     pub extra_switches: Vec<String>,
     pub passthrough: Vec<String>,
 }
@@ -64,6 +65,7 @@ impl LaunchOptions {
             mock_keychain: false,
             remote_debugging_port: None,
             page_full_screen_without_key_window: false,
+            test_hooks: false,
             extra_switches: Vec::new(),
             passthrough: Vec::new(),
         }
@@ -119,13 +121,13 @@ impl LaunchOptions {
             args.push("--disable-modal-animations".into());
             args.push("--ardia-background".into());
         }
-        let forwarded: Vec<String> = self
-            .passthrough
-            .iter()
-            .map(|arg| as_chromium_reads(arg))
-            .collect();
+        let (extra, extra_tail) = split_at_terminator(&self.extra_switches);
+        let (forwarded, forwarded_tail) = split_at_terminator(&self.passthrough);
+        let mut terminated = extra_tail.is_some();
+        let mut positional = extra_tail.unwrap_or_default();
+        let forwarded: Vec<String> = forwarded.iter().map(|arg| as_chromium_reads(arg)).collect();
         args.extend(
-            self.extra_switches
+            extra
                 .iter()
                 .map(|arg| as_chromium_reads(arg))
                 .filter(|switch| !self.refuses(switch)),
@@ -137,6 +139,10 @@ impl LaunchOptions {
             args.push("--remote-allow-origins=*".into());
         }
         if self.mock_keychain {
+            if let Some(tail) = forwarded_tail {
+                terminated = true;
+                positional.extend(tail);
+            }
             let mut passthrough = forwarded.iter().peekable();
             while let Some(arg) = passthrough.next() {
                 if is_cocoa_default(arg) && passthrough.peek().is_some() {
@@ -155,6 +161,10 @@ impl LaunchOptions {
         args = drop_malformed_enables(args);
         let mut full = vec![self.program.clone()];
         full.extend(merge_feature_lists(&args));
+        if terminated {
+            full.push("--".into());
+            full.extend(positional);
+        }
         full
     }
 
@@ -174,7 +184,7 @@ impl LaunchOptions {
     }
 
     fn keeps_auto_accept(&self) -> bool {
-        self.scratch_data_dir && self.mock_keychain && !self.background
+        self.test_hooks && self.scratch_data_dir && self.mock_keychain && !self.background
     }
 
     fn refuses(&self, switch: &str) -> bool {
@@ -186,6 +196,22 @@ impl LaunchOptions {
         let reserved = is_reserved_switch(switch);
         let seeds = !self.allows_page_full_screen_without_key_window() && is_seed_switch(switch);
         auto_accepts || test_only || reserved || seeds
+    }
+}
+
+fn split_at_terminator(args: &[String]) -> (&[String], Option<Vec<String>>) {
+    match args.iter().position(|arg| as_chromium_reads(arg) == "--") {
+        Some(at) => (
+            &args[..at],
+            Some(
+                args[at + 1..]
+                    .iter()
+                    .map(|arg| as_chromium_reads(arg))
+                    .filter(|arg| !arg.is_empty() && !arg.starts_with('-'))
+                    .collect(),
+            ),
+        ),
+        None => (args, None),
     }
 }
 
@@ -389,6 +415,33 @@ mod tests {
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn everything_after_a_literal_double_dash_stays_positional_and_last() {
+        let mut options = LaunchOptions::new("/tmp/scratch/Chromium");
+        options.mock_keychain = true;
+        options.scratch_data_dir = true;
+        options.remote_debugging_port = Some(9333);
+        options.extra_switches = strings(&[
+            "--v=1",
+            "--",
+            "-use-fake-ui-for-media-stream",
+            "--user-data-dir=/elsewhere",
+            "https://example.test/",
+        ]);
+        let args = options.to_args();
+        let end = args
+            .iter()
+            .position(|a| a == "--")
+            .expect("the terminator reaches Chromium");
+        assert_eq!(
+            &args[end..],
+            &strings(&["--", "https://example.test/"])[..],
+            "nothing of ours lands after the terminator, and nothing that reads as a switch follows it, since a relaunch rebuilds argv from GetArgs without the terminator"
+        );
+        assert!(args[..end].contains(&"--remote-debugging-port=9333".to_string()));
+        assert!(args[..end].contains(&"--v=1".to_string()));
     }
 
     #[test]

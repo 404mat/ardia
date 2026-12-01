@@ -257,6 +257,7 @@ pub struct Staged {
 #[derive(Default)]
 struct Recorded {
     tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
+    media_access: HashMap<TabId, crate::host_data::MediaCapture>,
     remembered_pictures: Vec<TabId>,
     switcher_keys_up: bool,
     launch_cards: std::collections::HashSet<TabId>,
@@ -491,6 +492,14 @@ impl MockUiHost {
         self.shares
             .lock()
             .insert(tab.clone(), (capturer.clone(), share));
+        self.signal.emit(crate::host_data::HostTopics::PAGE);
+    }
+
+    pub fn set_media_access(&self, tab: &TabId, access: crate::host_data::MediaCapture) {
+        self.recorded
+            .lock()
+            .media_access
+            .insert(tab.clone(), access);
         self.signal.emit(crate::host_data::HostTopics::PAGE);
     }
 
@@ -1000,6 +1009,15 @@ impl UiHost for MockUiHost {
 
     fn store(&self) -> &Arc<BrowserStore> {
         &self.store
+    }
+
+    fn media_access(&self, tab_id: &TabId) -> crate::host_data::MediaCapture {
+        self.recorded
+            .lock()
+            .media_access
+            .get(tab_id)
+            .copied()
+            .unwrap_or_default()
     }
 
     fn media_session(&self, tab_id: &TabId) -> Option<crate::media::session::Session> {

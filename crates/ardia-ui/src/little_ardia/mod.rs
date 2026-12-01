@@ -167,7 +167,17 @@ impl LittleArdiaWindowView {
             traffic_light_origin(ardia_theme::layout::lights::LITTLE_ARDIA_CENTER),
             window,
         );
-        window.focus(&view.focus, cx);
+        let initial_bar = view
+            .state
+            .window(view.window_id.as_str())
+            .map(|w| w.chrome.command_bar.clone())
+            .filter(|bar| bar.open);
+        if let Some(bar) = initial_bar {
+            view.last_bar = Some(bar.clone());
+            view.show_panel(bar.initial_text, window, cx);
+        } else {
+            window.focus(&view.focus, cx);
+        }
         view
     }
 
@@ -529,11 +539,7 @@ impl LittleArdiaWindowView {
     }
 
     fn dismiss_open_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let blank = self
-            .state
-            .active_tab(self.window_id.as_str())
-            .is_none_or(|tab| tab.url.is_empty());
-        if blank {
+        if self.is_blank() {
             ardia_telemetry::counts::count("little_ardia_escape_closes_blank");
             self.host.request_window_close(self.window_id.clone());
             self.sync(Topics::ALL, window, cx);
@@ -893,9 +899,15 @@ impl LittleArdiaWindowView {
         window.prevent_default();
     }
 
+    fn is_blank(&self) -> bool {
+        self.state
+            .active_tab(self.window_id.as_str())
+            .is_none_or(|tab| tab.url.is_empty())
+    }
+
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_open() {
-            self.close_panel(window, cx);
+            self.dismiss_open_panel(window, cx);
         } else if self
             .state
             .active_tab(self.window_id.as_str())
@@ -903,10 +915,7 @@ impl LittleArdiaWindowView {
         {
             self.find(crate::msg::FindMsg::Close, window, cx);
         } else {
-            let blank = self
-                .state
-                .active_tab(self.window_id.as_str())
-                .is_none_or(|tab| tab.url.is_empty());
+            let blank = self.is_blank();
             ardia_telemetry::counts::count(if blank {
                 "little_ardia_escape_closes_blank"
             } else if self.natives.holds_focus(window, cx) {
@@ -1028,6 +1037,9 @@ impl LittleArdiaWindowView {
                     window,
                     cx,
                 );
+                if let Some(view) = &attached {
+                    view.set_scales_by_layer(true);
+                }
                 if attached.is_some() {
                     self.natives.round(
                         &tab.id,

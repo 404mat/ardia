@@ -998,7 +998,7 @@ pub fn tab_card(c: &Chrome, tab: &Tab) -> AnyElement {
                             size: 13.,
                             weight: FontWeight::MEDIUM,
                             height: 18.,
-                            struck: false,
+                            dim_title: false,
                             max_width: WIDTH - 2.0 * PAD - 16.0,
                         },
                     ),

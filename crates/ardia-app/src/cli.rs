@@ -340,7 +340,12 @@ impl LaunchConfig {
     }
 
     pub fn launch_options_for(&self, test_input: bool) -> LaunchOptions {
+        self.launch_options_with(test_input, test_hooks_allowed(self.scratch))
+    }
+
+    fn launch_options_with(&self, test_input: bool, test_hooks: bool) -> LaunchOptions {
         let mut options = LaunchOptions::new(self.chromium_data_dir());
+        options.test_hooks = test_hooks;
         options.program = self.program.clone();
         options.scratch_data_dir = self.scratch;
         options.mock_keychain = self.scratch || !team_signed();
@@ -533,6 +538,27 @@ mod tests {
         let kept = captures(&visible.launch_options().to_args());
         assert!(kept.contains(&"--use-fake-ui-for-media-stream".to_owned()));
         assert!(kept.contains(&"--auto-accept-camera-and-microphone-capture".to_owned()));
+    }
+
+    #[test]
+    fn a_release_bundle_with_a_scratch_data_dir_never_keeps_auto_accept_switches() {
+        let argv = [
+            "--use-fake-ui-for-media-stream",
+            "--auto-accept-camera-and-microphone-capture",
+        ];
+        let visible = config(&argv, &[("HOME", "/Users/x"), ("ARDIA_DATA_DIR", "/tmp/a")]);
+        let release = test_hooks_allowed_for(true, false, Some(RELEASE_BUNDLE_ID));
+        assert!(!release);
+        let args = visible.launch_options_with(false, release).to_args();
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("fake-ui") || a.contains("auto-accept")),
+            "a signed release run on a scratch folder isn't a test build: {args:?}"
+        );
+        let test_build = test_hooks_allowed_for(true, false, Some("com.ardia.browser.test"));
+        let args = visible.launch_options_with(false, test_build).to_args();
+        assert!(args.contains(&"--use-fake-ui-for-media-stream".to_owned()));
     }
 
     #[test]

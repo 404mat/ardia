@@ -1284,7 +1284,7 @@ fn extension_icon(ext: &InstalledExtension, side: f32) -> AnyElement {
 fn decoded_icon(ext: &InstalledExtension) -> Option<std::sync::Arc<gpui::Image>> {
     ext.icon
         .starts_with("data:")
-        .then(|| crate::primitives::favicon::decode_data_uri(&ext.icon))
+        .then(|| crate::primitives::favicon::cached_data_uri(&ext.icon))
         .flatten()
 }
 

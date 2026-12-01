@@ -177,6 +177,7 @@ pub struct IconButton {
     on_click: Option<ClickHandler>,
     on_context_menu: Option<ClickHandler>,
     symbol: Option<(Arc<dyn crate::host::UiHost>, SharedString)>,
+    symbol_name: Option<SharedString>,
     weight: SymbolWeight,
     centres_ink: bool,
     passes_press: bool,
@@ -203,6 +204,7 @@ impl IconButton {
             on_click: None,
             on_context_menu: None,
             symbol: None,
+            symbol_name: None,
             weight: SymbolWeight::Regular,
             centres_ink: false,
             passes_press: false,
@@ -215,6 +217,11 @@ impl IconButton {
         name: impl Into<SharedString>,
     ) -> Self {
         self.symbol = Some((host, name.into()));
+        self
+    }
+
+    pub fn symbol_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.symbol_name = Some(name.into());
         self
     }
 
@@ -386,7 +393,13 @@ impl RenderOnce for IconButton {
                     ink,
                 ),
                 None => {
-                    let glyph = icon(self.icon, self.glyph, ink).weight(self.weight);
+                    let glyph = match self.symbol_name {
+                        Some(name) => {
+                            crate::primitives::icons::symbol_icon(name, self.icon, self.glyph, ink)
+                        }
+                        None => icon(self.icon, self.glyph, ink),
+                    }
+                    .weight(self.weight);
                     if self.centres_ink {
                         glyph.centres_ink().into_any_element()
                     } else {
