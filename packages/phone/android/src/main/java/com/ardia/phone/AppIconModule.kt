@@ -61,17 +61,20 @@ object AppIcons {
         true
     }
 
-    fun applyWanted(context: Context, stillAway: () -> Boolean) {
+    fun applyWanted(activity: Activity, stillAway: () -> Boolean) {
         if (!mayNeedSwitching) return
-        val app = context.applicationContext ?: context
+        val app = activity.applicationContext
         thread(name = "ArdiaAppIcon", isDaemon = true) {
-            synchronized(switching) {
+            val shown = synchronized(switching) {
                 if (!stillAway()) return@thread
                 val pending = preferences(app).getString(PENDING, null)
-                try {
-                    val aliases = aliases(app)
-                    val switch = pending?.let { AppIconChoices.switchTo(it, aliases) } ?: AppIconChoices.repair(aliases)
-                    if (switch != null && !switch.changesNothing) apply(app, switch)
+                val switched = try {
+                    val found = aliases(app)
+                    val switch = pending?.let { AppIconChoices.switchTo(it, found) } ?: AppIconChoices.repair(found)
+                    if (switch == null || switch.changesNothing) null else {
+                        apply(app, switch)
+                        AppIconChoices.current(aliases(app))
+                    }
                 } catch (refused: RuntimeException) {
                     if (!countedRefusal) PendingCounts.add(app, CHANGES_FAILED, UsageConsent.window(app))
                     countedRefusal = true
@@ -79,7 +82,9 @@ object AppIcons {
                 }
                 if (pending != null) preferences(app).edit().remove(PENDING).commit()
                 mayNeedSwitching = false
+                switched
             }
+            if (shown != null) activity.runOnUiThread { showInRecents(activity, shown) }
         }
     }
 

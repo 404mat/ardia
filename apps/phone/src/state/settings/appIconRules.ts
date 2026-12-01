@@ -16,35 +16,50 @@ const knownOr = (id: string, fallback: string) => (isAppIcon(id) ? id : fallback
 export function createAppIconStore(native: AppIconNative, effects: AppIconEffects) {
   const store = create<AppIconState>()(() => ({ offered: [], current: DEFAULT_APP_ICON, loaded: false }));
   let changing = 0;
+  let unsettled = 0;
+  let settled = 0;
+  let turn: Promise<void> = Promise.resolve();
 
   async function load() {
-    const seen = changing;
+    const seen = changing + settled;
+    const quiet = unsettled === 0;
+    const fresh = () => quiet && seen === changing + settled;
     try {
       const [choices, current] = await Promise.all([native.choices(), native.current()]);
-      if (seen !== changing) return;
+      if (!fresh()) return;
       store.setState({ offered: offeredAppIcons(choices), current: knownOr(current, DEFAULT_APP_ICON), loaded: true });
     } catch {
-      if (seen === changing) store.setState({ offered: [], current: DEFAULT_APP_ICON, loaded: true });
+      if (fresh()) store.setState({ offered: [], current: DEFAULT_APP_ICON, loaded: true });
     }
   }
 
-  async function choose(id: string) {
-    const { current: before, offered } = store.getState();
-    if (id === before || !offered.includes(id)) return;
-    changing += 1;
-    const attempt = changing;
-    store.setState({ current: id });
+  async function apply(id: string, before: string, attempt: number) {
     try {
       const now = knownOr(await native.choose(id), id);
+      unsettled -= 1;
+      settled += 1;
       if (attempt === changing) store.setState({ current: now });
       effects.changed(now);
     } catch {
-      if (attempt !== changing) return effects.failed();
-      store.setState({ current: before });
+      unsettled -= 1;
+      settled += 1;
       effects.failed();
+      if (attempt !== changing) return;
+      store.setState({ current: before });
       const now = await native.current().catch(() => before);
       if (attempt === changing) store.setState({ current: knownOr(now, before) });
     }
+  }
+
+  function choose(id: string): Promise<void> {
+    const { current: before, offered } = store.getState();
+    if (id === before || !offered.includes(id)) return Promise.resolve();
+    changing += 1;
+    unsettled += 1;
+    const attempt = changing;
+    store.setState({ current: id });
+    turn = turn.then(() => apply(id, before, attempt));
+    return turn;
   }
 
   return { store, load, choose };

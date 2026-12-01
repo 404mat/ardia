@@ -86,3 +86,57 @@ test("a load that finishes after a choice doesn't put the old icon back", async 
   await loading;
   assert.equal(store.getState().current, "plum");
 });
+
+function slowNative(inUse: string, offered: string[]) {
+  let current = inUse;
+  const waiting: (() => void)[] = [];
+  const native: AppIconNative = {
+    choices: async () => offered,
+    current: async () => current,
+    choose: (id) => {
+      if (id === current) return Promise.resolve(current);
+      return new Promise<string>((resolve) =>
+        waiting.push(() => {
+          current = id;
+          resolve(id);
+        }),
+      );
+    },
+  };
+  const settle = async () => {
+    for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+  };
+  return { native, inUse: () => current, applyNext: () => waiting.shift()?.(), settle };
+}
+
+test("choosing the old icon again while a change is still being applied ends on the icon the system shows", async () => {
+  const system = slowNative("default", ["default", "plum"]);
+  const { store, load, choose } = storeFor(system.native);
+  await load();
+  const first = choose("plum");
+  const second = choose("default");
+  await system.settle();
+  system.applyNext();
+  await system.settle();
+  system.applyNext();
+  await Promise.all([first, second]);
+  assert.equal(system.inUse(), "default");
+  assert.equal(store.getState().current, system.inUse());
+});
+
+test("a refresh that starts while a change is being applied doesn't put the old icon back", async () => {
+  const system = slowNative("default", ["default", "plum"]);
+  let answerChoices: (ids: string[]) => void = () => undefined;
+  const { store, load, choose } = storeFor(system.native);
+  await load();
+  system.native.choices = () => new Promise<string[]>((resolve) => (answerChoices = resolve));
+  const change = choose("plum");
+  const refresh = load();
+  await system.settle();
+  system.applyNext();
+  await change;
+  answerChoices(["default", "plum"]);
+  await refresh;
+  assert.equal(system.inUse(), "plum");
+  assert.equal(store.getState().current, "plum");
+});
