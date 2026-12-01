@@ -581,6 +581,7 @@ pub struct FileArms {
 pub struct PanelPlace<'a> {
     pub state: &'a BrowserState,
     pub window: &'a str,
+    pub tab: Option<&'a str>,
     pub fallback_root: Option<&'a str>,
 }
 
@@ -813,6 +814,9 @@ impl FileArms {
         {
             let mut rank = 1;
             if let Some(tab) = &arm.tab {
+                if place.tab.is_some_and(|asking| asking != tab.as_str()) {
+                    continue;
+                }
                 let Some(tab) = state.tab(tab).filter(|t| !t.is_incognito()) else {
                     continue;
                 };

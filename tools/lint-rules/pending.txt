@@ -66,6 +66,7 @@ process-wide-mutable-static crates/ardia-app/src/webkit/autofill.rs WebKit autof
 process-wide-mutable-static crates/ardia-app/src/webkit/certs.rs certificate transport writes for the process's WebKit network session
 process-wide-mutable-static crates/ardia-app/src/webkit/context_menu.rs WebKit context-menu search engine label and test dump path; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/webkit/downloads.rs WebKit download services set up once per process
+process-wide-mutable-static crates/ardia-app/src/webkit/file_panel.rs WebKit file-panel answerer hook installed once per process; candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/webkit/logins.rs WebKit login book; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/webkit/media.rs WebKit media book; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/webkit/notification_hub.rs the notification responder and responses waiting for it, one notification-center delegate per process

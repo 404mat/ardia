@@ -89,9 +89,9 @@ if [ "$upload" = 1 ]; then
 fi
 
 if [ -z "$release_version" ]; then
-  release_version="$(mac_marketing_version)"
-  [ -n "$release_version" ] || die "no MARKETING_VERSION in the Mac app's project"
-  [ "$(wc -l <<<"$release_version" | tr -d ' ')" = 1 ] || die "the Mac app's project has more than one MARKETING_VERSION: $(tr '\n' ' ' <<<"$release_version")"
+  release_version="$(app_version)"
+  [ -n "$release_version" ] || die "no ARDIA_VERSION in version.env"
+  [ "$(wc -l <<<"$release_version" | tr -d ' ')" = 1 ] || die "version.env has more than one ARDIA_VERSION: $(tr '\n' ' ' <<<"$release_version")"
 fi
 channel="$(channel_of "$release_version")" || exit 1
 version="$(apple_version_of "$release_version")"

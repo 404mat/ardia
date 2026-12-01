@@ -23,7 +23,7 @@ Options:
   --release            Build with the release profile (default: debug)
   --brand <dev|release>
                        dev (the default) names the app "Ardia Dev" and gives it the old app's
-                       Debug icon (apps/browser/macos/Ardia-macOS/AppIcon-Dev.icon), so a local
+                       Debug icon (crates/ardia-app/resources/AppIcon-Dev.icon), so a local
                        build never looks like the Ardia people install; release keeps "Ardia"
                        and AppIcon.icon (scripts/release/gpui-archive.sh passes it). Either icon
                        is compiled with actool into Assets.car, so it follows the Default, Dark,
@@ -400,7 +400,7 @@ fi
 if [[ -n "$engine_match" ]]; then
   run plutil -replace ArdiaEngineMatch -string "$engine_match" "$contents/Info.plist"
 fi
-styled_icon_dir="$repo/apps/browser/macos/Ardia-macOS"
+styled_icon_dir="$repo/crates/ardia-app/resources"
 compile_styled_icon() {
   local name=$1 into
   into="$(mktemp -d "${TMPDIR:-/tmp}/ardia-styled-icon.XXXXXX")" || return 1
@@ -445,13 +445,13 @@ else
   printf 'build-gpui-macos: warning: %s.icon could not be compiled (actool); the app keeps a flat icon that ignores the Dark, Clear and Tinted icon styles\n' "$styled_icon" >&2
 fi
 
-dock_tile_art="$repo/apps/browser/macos/Ardia-macOS/Assets.xcassets"
+dock_tile_art="$crate/resources/app-icons"
 embed_dock_tile() {
   local art id bundle_id
-  for art in "$dock_tile_art"/AppIcon-*.imageset/icon.png; do
+  for art in "$dock_tile_art"/*.png; do
     [[ -f "$art" ]] || continue
-    id="${art%.imageset/icon.png}"
-    id="${id##*/AppIcon-}"
+    id="${art##*/}"
+    id="${id%.png}"
     cp "$art" "$contents/Resources/AppIcon-$id.png"
   done
   bundle_id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$contents/Info.plist")"
