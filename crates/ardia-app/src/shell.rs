@@ -15,6 +15,7 @@ use gpui::{
 };
 
 use crate::coordinator::{AppCoordinator, HostedWindow, Presentation, ShellEffect};
+use crate::window_manager_roles::{self, TilingRole};
 
 const FIRST_FRAME_TURN: std::time::Duration = std::time::Duration::from_millis(1);
 
@@ -84,6 +85,7 @@ pub fn open_placeholder(
     window: Option<WindowId>,
     title: &str,
     host: Option<ExternalWindowHandle>,
+    role: TilingRole,
 ) -> anyhow::Result<AnyWindowHandle> {
     let background = coordinator.config().background;
     let bounds = host
@@ -106,6 +108,7 @@ pub fn open_placeholder(
         title: SharedString::from(title.to_owned()),
     };
     let handle = cx.open_window(options, move |_, cx| cx.new(move |_| view))?;
+    let _ = handle.update(cx, |_, window, _| window_manager_roles::apply(window, role));
     Ok(handle.into())
 }
 
@@ -565,13 +568,17 @@ impl Shell {
             WindowKind::LittleArdia => ardia_profile::FrameSlot::Little,
             _ => ardia_profile::FrameSlot::Main,
         });
+        let role = TilingRole::of_window(kind);
         let opened = match kind {
             WindowKind::LittleArdia => ardia_ui::open_little_ardia_window(ui, target.clone(), cx),
             _ => ardia_ui::open_browser_window(ui, target.clone(), cx),
         };
         opening.opened(opened.as_ref().map_or(0, |h| h.window_id().as_u64()));
         let handle = match opened {
-            Ok(handle) => handle,
+            Ok(handle) => {
+                let _ = handle.update(cx, |_, window, _| window_manager_roles::apply(window, role));
+                handle
+            }
             Err(problem) => {
                 log::info!("ardia-ui didn't open {window} ({problem}), so a placeholder stands in");
                 let title = match kind {
@@ -585,6 +592,7 @@ impl Shell {
                     Some(window.clone()),
                     title,
                     target.host_window,
+                    role,
                 ) {
                     Ok(handle) => handle,
                     Err(problem) => {
@@ -654,6 +662,7 @@ impl Shell {
             Ok(handle) => {
                 let background = self.coordinator.config().background;
                 let _ = handle.update(cx, |_, window, _| {
+                    window_manager_roles::apply(window, TilingRole::of_utility(kind));
                     let placed =
                         crate::window_frames::utility_native(window).is_some_and(|native| {
                             crate::window_frames::place_utility(native, kind, !background)
@@ -669,7 +678,14 @@ impl Shell {
             }
             Err(problem) => {
                 log::info!("ardia-ui didn't open {kind:?} ({problem}), so a placeholder stands in");
-                match open_placeholder(cx, &self.coordinator, None, utility_title(kind), None) {
+                match open_placeholder(
+                    cx,
+                    &self.coordinator,
+                    None,
+                    utility_title(kind),
+                    None,
+                    TilingRole::of_utility(kind),
+                ) {
                     Ok(handle) => handle,
                     Err(problem) => {
                         log::error!("{kind:?} has no window on screen: {problem}");
