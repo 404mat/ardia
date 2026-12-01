@@ -1434,6 +1434,11 @@ impl AppCoordinator {
                 (*tab, Some(url.clone()))
             }
             EngineEvent::DocumentCommitted { tab } => (*tab, None),
+            EngineEvent::TabRemoved { tab, window }
+                if self.left_for_its_pending_home(*tab, *window) =>
+            {
+                return;
+            }
             EngineEvent::TabWillClose { tab } | EngineEvent::TabRemoved { tab, .. } => {
                 self.bridge.lock().pending_links.remove(tab);
                 self.forget_link_notes(*tab);
@@ -1522,16 +1527,31 @@ impl AppCoordinator {
             let Some(engine_home) = self.bridge.lock().windows.by_left(&home).copied() else {
                 continue;
             };
-            if let Some(pending) = self.bridge.lock().pending_links.get_mut(&tab) {
-                pending.get_mut().window = home.clone();
-            }
             match engine.adopt_tab(engine_home, tab) {
-                Ok(_) => ardia_telemetry::counts::count("link_tabs_kept_from_closed_window"),
+                Ok(ardia_engine::Adoption::Adopted) => {
+                    if let Some(pending) = self.bridge.lock().pending_links.get_mut(&tab) {
+                        pending.get_mut().window = home;
+                    }
+                    ardia_telemetry::counts::count("link_tabs_kept_from_closed_window");
+                }
+                Ok(refused) => {
+                    log::debug!("{tab} couldn't follow its opener to {home}: {refused:?}");
+                }
                 Err(problem) => {
                     log::debug!("{tab} couldn't follow its opener to {home}: {problem}");
                 }
             }
         }
+    }
+
+    fn left_for_its_pending_home(&self, tab: EngineTabId, from: EngineWindowId) -> bool {
+        let home = self
+            .bridge
+            .lock()
+            .pending_links
+            .get(&tab)
+            .map(|pending| pending.get().window.clone());
+        home.is_some_and(|home| self.state_window(from).as_ref() != Some(&home))
     }
 
     fn settle_pending_link_by_deadline(&self, tab: EngineTabId) {

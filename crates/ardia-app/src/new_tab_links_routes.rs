@@ -645,6 +645,10 @@ fn a_page_opened_tab_waiting_for_its_address_survives_little_ardia_opening_in_ar
         .dispatch_action(Action::PromoteLittleArdia { window: little })
         .expect("open in Ardia");
     f.pump();
+    assert!(
+        f.app.state_tab(link).is_none(),
+        "moved with its page, the tab still waits for its address instead of being listed blank"
+    );
     let url = "https://b.example/scripted";
     f.engine.set_page(link, url, false).expect("page");
     f.engine.emit(EngineEvent::UrlChanged {
@@ -665,6 +669,16 @@ fn a_page_opened_tab_waiting_for_its_address_survives_little_ardia_opening_in_ar
         "the tab follows its page into Ardia: listed as {:?}, engine says {:?}",
         f.app.state_tab(link),
         f.engine.tab_info(link).map(|info| info.url)
+    );
+    let listed = f.app.state_tab(link).expect("listed");
+    assert_eq!(
+        f.app
+            .store()
+            .snapshot()
+            .tab(listed.as_str())
+            .and_then(|t| t.opener_id.clone()),
+        Some(opener.clone()),
+        "it is listed as the page's link, opened by it"
     );
     let counts = link_counts();
     assert_eq!(
