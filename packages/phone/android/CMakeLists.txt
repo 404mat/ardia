@@ -14,3 +14,8 @@ if(NOT ARDIA_SCRIPT_LOGS)
 endif()
 target_compile_options(ardiahermes PRIVATE -fexceptions -frtti -Wall -Werror)
 target_link_libraries(ardiahermes hermes-engine::hermesvm ReactAndroid::jsi fbjni::fbjni log)
+
+add_library(ardiatalk SHARED src/main/cpp/ardia_talk.cpp)
+target_compile_options(ardiatalk PRIVATE -Wall -Wextra -Werror -fno-exceptions)
+target_link_options(ardiatalk PRIVATE "-Wl,-z,max-page-size=16384")
+target_link_libraries(ardiatalk dl)

@@ -11,7 +11,8 @@
   "import": "a file or browser profile the user chose to import",
   "update": "a release manifest, its signature and the package the browser downloaded for the self-updater, trusted only once the release key's signature verifies",
   "extension": "a Chrome extension the user installed, through its manifest read from its install folder",
-  "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed"
+  "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed",
+  "voice-files": "the Talk to Me voice folder in the app's own storage (a lab build's ArdiaTalkToMeModels folder; the checked download later), which Phonon's Rust parsers read"
  },
  "customEvents": {
   "ardia:media-element": "Page-world shim names a media element for the isolated world to track; only an HTMLMediaElement is taken, and only its own playback state is read",
@@ -3814,6 +3815,20 @@
     "apps/browser/src/state/omnibox/typedRedirectsStore.ts#updateTypedRedirectLanding",
     "apps/browser/src/state/omnibox/typedRedirects.ts#noteTypedRedirectFavicon",
     "apps/browser/src/hostileInputs.test.mjs"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-talk:voiceFolder",
+   "source": "voice-files",
+   "guard": "Android's Talk to Me loads a voice folder only inside the app's own files or external files folder (canonical path), only when it holds exactly the pinned files and folders (config.json, tokenizer.json, model.q8.gguf and the six voices of iPhone's voices.tsv, nothing else, no links), each at its pinned size and SHA-256 (TalkVoiceFolder.check), so Phonon's parsers only ever read the bytes Ardia pinned; the engine then loads the canonical folder. Voice names are taken only from that list (TalkVoiceFolder.voiceName), text, paths and names reach the native shim as UTF-8 with NUL replaced (Phonon.plain), and the shim refuses a NUL, overlapping or re-entrant calls, and a callback on another thread. The shared hostile list runs through the folder check and the voice names in TalkVoiceFolderTest",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun check",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun voiceName",
+    "packages/phone/android/src/main/java/com/ardia/talk/Phonon.kt#fun plain",
+    "packages/phone/android/src/main/cpp/ardia_talk.cpp#onFrame",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceFolderTest.kt#everySharedHostileValueIsRefusedAsAFolderAndAVoice",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceFolderTest.kt#onlyTheExactPinnedFilesInsideTheAppsStoragePass"
    ],
    "detected": false
   }
