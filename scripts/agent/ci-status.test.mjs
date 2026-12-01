@@ -69,6 +69,7 @@ function fixture(t) {
     AC_CI_REPO: "example/repo",
     AC_CI_POLL: "1",
     AC_CI_IDLE_EXIT: "4",
+    AC_CI_SETTLE: "0",
     FAKE_DIR: dir,
     FAKE_GH_LOG: join(dir, "gh.log"),
     FAKE_GRAPHQL: join(dir, "graphql.json"),
@@ -368,6 +369,15 @@ test("a wait on a PR not checked out here trusts only checks fetched after it st
   const result = run(["--wait", "7", "--until", "green", "--deadline", "30"]);
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stdout, /, red, /);
+});
+
+test("a new head isn't green until its checks have had time to register", async (t) => {
+  const { setPrs, run } = fixture(t);
+  setPrs(pr(7, { state: "SUCCESS", checks: [["which checks run", "COMPLETED", "SKIPPED"]] }));
+  const early = run(["--wait", "7", "--until", "green", "--deadline", "4"], { AC_CI_SETTLE: "60" });
+  assert.equal(early.status, 124, "a head seen for seconds, with one skipped check, isn't green yet");
+  const settled = run(["--wait", "7", "--until", "green", "--deadline", "20"], { AC_CI_SETTLE: "3" });
+  assert.equal(settled.status, 0, settled.stderr);
 });
 
 test("one --deadline covers the first read too", (t) => {

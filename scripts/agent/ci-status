@@ -20,7 +20,9 @@ A PR is green when the latest result of every check (per workflow and check name
 cancelled with nothing after it, and pending otherwise; a PR with more than 100 checks is never called green from a
 partial list. A wait never answers for another head: --head names the commit; without it, when the PR's branch is
 the one checked out here (or the branch it tracks) and the PR isn't from a fork, the wait is for this checkout's HEAD, and otherwise it trusts only
-checks fetched after it started, so the result from before a push is never returned. One --deadline (default 540 s) covers the whole call.
+checks fetched after it started, so the result from before a push is never returned. A head reads green only once it
+has been seen for AC_CI_SETTLE seconds (default 120), since GitHub registers a new head's checks over its first
+minute or two and a rollup of the few that exist can look green. One --deadline (default 540 s) covers the whole call.
 
 While one of GitHub's API limits is spent (GraphQL for PRs, REST for runs), the poller stops calling that API until it
 resets and keeps polling the other; it pauses entirely only when both are spent. A wait that needs the spent API keeps
@@ -49,6 +51,7 @@ WATCH_FOR = 1800
 STALE_AFTER = max(3 * POLL, 30)
 DETAILED_PER_POLL = int(os.environ.get("AC_CI_DETAILED_PER_POLL", "15"))
 OLD_RUNS_PER_POLL = int(os.environ.get("AC_CI_OLD_RUNS_PER_POLL", "10"))
+SETTLE = float(os.environ.get("AC_CI_SETTLE", "120"))
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
 FAILING = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 PASSING = {"SUCCESS", "SKIPPED", "NEUTRAL"}
@@ -156,13 +159,14 @@ def check_of(node):
     return {"workflow": workflow, "name": node.get("name"), "state": state or "PENDING", "at": node.get("completedAt") or node.get("startedAt") or "", "url": node.get("detailsUrl")}
 
 
-def pr_entry(node, fetched_at):
+def pr_entry(node, fetched_at, previous=None):
     rollup = node.get("statusCheckRollup")
     entry = {
         "number": node["number"],
         "title": node.get("title"),
         "branch": node.get("headRefName"),
         "cross_repo": bool(node.get("isCrossRepository")),
+        "head_seen_at": previous["head_seen_at"] if previous and previous.get("head") == node.get("headRefOid") and previous.get("head_seen_at") else fetched_at,
         "head": node.get("headRefOid"),
         "merge_state": node.get("mergeStateStatus"),
         "updated_at": node.get("updatedAt"),
@@ -236,11 +240,11 @@ def poll(paths, previous):
         status["graphql_cost"] = data["rateLimit"]["cost"]
         for node in data["recent"]["nodes"]:
             if node and node.get("number"):
-                status["prs"][str(node["number"])] = pr_entry(node, now)
+                status["prs"][str(node["number"])] = pr_entry(node, now, old_prs.get(str(node["number"])))
         for number in detailed:
             node = (data.get("repository") or {}).get(f"w{number}")
             if node:
-                status["prs"][str(number)] = pr_entry(node, now)
+                status["prs"][str(number)] = pr_entry(node, now, old_prs.get(str(number)))
     except Exception as error:
         status["errors"].append(f"graphql: {error}")
         status["failed"].append("graphql")
@@ -344,6 +348,13 @@ def check_verdict(states_in_order):
 def pr_verdict(entry, head=None):
     if head and not (entry.get("head") or "").startswith(head):
         return "pending"
+    verdict = checks_verdict(entry)
+    if verdict == "green" and time.time() - entry.get("head_seen_at", 0) < SETTLE:
+        return "pending"
+    return verdict
+
+
+def checks_verdict(entry):
     checks = entry.get("checks")
     current = time.time() - (entry.get("detailed_at") or 0) < STALE_AFTER
     if checks is not None and current and not entry.get("checks_partial"):
