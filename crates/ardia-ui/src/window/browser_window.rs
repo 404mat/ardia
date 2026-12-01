@@ -3320,10 +3320,10 @@ impl BrowserWindowView {
                 .get(&crate::window::switch_hold::held_slot(&tab.id))
                 .and_then(|(view, _)| view.clone())
             {
-                return retiring_swap(
+                return crate::window::switch_hold::held_swap(
                     web_slot(chrome, tab, page_view, devtools, corners),
                     web_slot(chrome, tab, Some(old), None, corners),
-                    true,
+                    &tab.id,
                 );
             }
             web_slot(chrome, tab, page_view, devtools, corners)

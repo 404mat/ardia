@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use ardia_engine::PageFrame;
 use ardia_state::TabId;
+use gpui::{AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div};
 
 pub const SWITCH_HOLD_MAX: Duration = Duration::from_millis(500);
 pub const HELD_SUFFIX: &str = "#held";
@@ -24,6 +25,24 @@ pub enum Settled {
 
 pub fn held_slot(incoming: &TabId) -> TabId {
     TabId::new(format!("{incoming}{HELD_SUFFIX}"))
+}
+
+pub fn held_swap(live: AnyElement, held: AnyElement, incoming: &TabId) -> AnyElement {
+    let arriving = div().absolute().inset_0().opacity(0.).child(live);
+    let kept = div().absolute().inset_0().child(held);
+    let shield = div()
+        .id(SharedString::from(format!("switch-hold-shield:{incoming}")))
+        .debug_selector(|| "switch-hold-shield".into())
+        .absolute()
+        .inset_0()
+        .occlude();
+    div()
+        .relative()
+        .size_full()
+        .child(arriving)
+        .child(kept)
+        .child(shield)
+        .into_any_element()
 }
 
 pub fn begin(

@@ -91,6 +91,14 @@ fn switching_to_a_cold_page_keeps_the_outgoing_page_up_until_the_new_one_draws(
         "the outgoing page stays up over the new one until the new one draws"
     );
 
+    let page = browser.bounds(cx, "page").expect("the page slot");
+    let middle = page.center();
+    assert_eq!(
+        cx.hit_test_native_view(browser.handle.into(), middle),
+        None,
+        "a click on the held page reaches neither the tab you left nor the hidden new one"
+    );
+
     browser.host.set_page_frame(second.clone(), drawn(11));
     assert_eq!(
         painted(&browser, cx),
@@ -103,6 +111,11 @@ fn switching_to_a_cold_page_keeps_the_outgoing_page_up_until_the_new_one_draws(
         painted(&browser, cx),
         [(second_view, 1.0)],
         "the new page's first frame swaps it in, in the same frame"
+    );
+    assert_eq!(
+        cx.hit_test_native_view(browser.handle.into(), middle),
+        Some(second_view),
+        "once swapped in, the new page takes clicks"
     );
     crate::sidebar::motion_clock::run_freely();
 }
