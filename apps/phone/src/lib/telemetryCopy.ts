@@ -190,7 +190,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["glass_doze_misses"],
       },
       {
-        text: "In the same daily counts: how often you opened one of your tabs from the phone’s own search, Spotlight on iPhone or the launcher’s search on Android. Counts only, never which tab, its title or its address",
+        text: "In the same daily counts: how often you opened one of your tabs from your phone’s own search, outside Ardia. Counts only, never which tab, its title or its address",
         fields: ["system_search_tabs_opened"],
       },
       {
