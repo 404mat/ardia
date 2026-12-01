@@ -63,6 +63,29 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
   }, [asked, loads]);
   const corner = size * faviconLayout.cornerShare;
   if (!chosen || chosen === "none") return <MonogramTile pageUrl={pageUrl} size={size} corner={corner} />;
+  return (
+    <SiteIcon
+      key={chosen.url}
+      chosen={chosen}
+      loads={loads}
+      pageUrl={pageUrl}
+      size={size}
+      corner={corner}
+      onFailed={() => {
+        failedIcons.add(chosen.url);
+        setFailures((count) => count + 1);
+      }}
+    />
+  );
+});
+
+type SiteIconProps = { chosen: Exclude<Chosen, "none" | null>; loads: boolean; pageUrl: string | null; size: number; corner: number; onFailed: () => void };
+
+function SiteIcon({ chosen, loads, pageUrl, size, corner, onFailed }: SiteIconProps) {
+  const [mountedInStandby] = useState(!loads);
+  const [missedCache, setMissedCache] = useState(false);
+  if (missedCache && !loads) return <MonogramTile pageUrl={pageUrl} size={size} corner={corner} />;
+  const cacheOnly = mountedInStandby && !missedCache;
   const plate = chosen.backing ? (chosen.backing === "light" ? faviconInk.lightPlate : faviconInk.darkPlate) : null;
   const inset = plate ? size * faviconLayout.plateInset : 0;
   return (
@@ -72,19 +95,15 @@ export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) 
       style={[styles.icon, { width: size, height: size, borderRadius: corner, backgroundColor: plate ?? undefined, padding: inset }]}
     >
       <Image
-        key={chosen.url}
-        source={{ uri: chosen.url, headers: { "User-Agent": FAVICON_USER_AGENT, Accept: "image/*" } }}
-        onError={() => {
-          failedIcons.add(chosen.url);
-          setFailures((count) => count + 1);
-        }}
+        source={{ uri: chosen.url, headers: { "User-Agent": FAVICON_USER_AGENT, Accept: "image/*" }, cache: cacheOnly ? "only-if-cached" : undefined }}
+        onError={() => (cacheOnly ? setMissedCache(true) : onFailed())}
         style={styles.fill}
         resizeMode="contain"
         resizeMethod="resize"
       />
     </View>
   );
-});
+}
 
 function MonogramTile({ pageUrl, size, corner }: { pageUrl: string | null; size: number; corner: number }) {
   const tile = useMemo(() => monogram(pageUrl), [pageUrl]);
