@@ -618,7 +618,8 @@ order 1, 3, 4, 2, 5 on a fresh checkout (`gn gen` once the tree is patched). Run
 step 3 read, the second records the base it captured. A series base can be published only from a tree and base made
 that way ([The series base archive](#the-series-base-archive)).
 Helium's checkouts are
-`~/chromium-build/helium` and `~/chromium-build/helium-macos` (`HELIUM_DIR`, `HELIUM_MACOS_DIR`), at the commits
+`$AC_CHROMIUM_BUILD/helium` and `$AC_CHROMIUM_BUILD/helium-macos` (`HELIUM_DIR`, `HELIUM_MACOS_DIR`; the root
+defaults to `~/chromium-build`), at the commits
 `helium-pins.ini` names.
 
 A second tree can live beside the live one (the move to Chromium 158 was built in `~/chromium-build-158` while main
@@ -675,7 +676,7 @@ Rules for editing the tree after the first build:
      `gclient sync --reset --force -D` too. Set `.helium-stages-src` aside as well: step 3 refuses a tree whose
      stages it has recorded.
   2. Set `CHROMIUM_VERSION`, `HELIUM_TAG` and `HELIUM_MACOS_TAG` in `env.sh`, and the version, tags and commits in
-     `helium-pins.ini`, and check those commits out in `~/chromium-build/helium{,-macos}`. Helium's patches and
+     `helium-pins.ini`, and check those commits out in `$AC_CHROMIUM_BUILD/helium{,-macos}`. Helium's patches and
      lists are made for exactly one Chromium version: step 3's `pins` stage fails unless `env.sh`, the pins, Helium's
      `chromium_version.txt` and the tree agree.
   3. Delete `out/`, re-run `01-sync.sh`, then steps 3, 4, 2 and 5.
