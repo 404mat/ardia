@@ -274,6 +274,9 @@ fn copy_staged(staged: &Path, file: &Path, limit: u64) -> bool {
     if !meta.is_file() || !mine || meta.len() == 0 || meta.len() > limit {
         return false;
     }
+    if let Some(cloned) = clone_checked(&from, file, limit) {
+        return cloned;
+    }
     let Ok(mut out) = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -287,6 +290,30 @@ fn copy_staged(staged: &Path, file: &Path, limit: u64) -> bool {
         &mut out,
     )
     .is_ok_and(|copied| copied > 0 && copied <= limit)
+}
+
+#[cfg(target_os = "macos")]
+fn clone_checked(from: &std::fs::File, file: &Path, limit: u64) -> Option<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::AsRawFd;
+    let folder = std::fs::File::open(file.parent()?).ok()?;
+    let name = std::ffi::CString::new(file.file_name()?.as_bytes()).ok()?;
+    let cloned =
+        unsafe { libc::fclonefileat(from.as_raw_fd(), folder.as_raw_fd(), name.as_ptr(), 0) };
+    if cloned != 0 {
+        return None;
+    }
+    let fits = std::fs::symlink_metadata(file)
+        .is_ok_and(|meta| meta.is_file() && meta.len() > 0 && meta.len() <= limit);
+    if !fits {
+        let _ = std::fs::remove_file(file);
+    }
+    Some(fits)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clone_checked(_: &std::fs::File, _: &Path, _: u64) -> Option<bool> {
+    None
 }
 
 fn remove_shared_file(file: &Path) {
@@ -740,6 +767,21 @@ mod tests {
         );
         assert!(!other.exists());
         assert!(keep.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_staged_image_is_cloned_from_the_checked_file_not_copied() {
+        let root = tempfile::tempdir().expect("a scratch dir");
+        let staged = stage(&[7; 4096]);
+        let from = std::fs::File::open(&staged).unwrap();
+        let file = root.path().join("shared.png");
+        assert_eq!(clone_checked(&from, &file, 1 << 20), Some(true));
+        assert_eq!(std::fs::read(&file).unwrap(), vec![7; 4096]);
+        let too_small = root.path().join("over.png");
+        assert_eq!(clone_checked(&from, &too_small, 16), Some(false));
+        assert!(!too_small.exists(), "a clone past the limit is removed");
+        let _ = std::fs::remove_file(&staged);
     }
 
     #[test]
