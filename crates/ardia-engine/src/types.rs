@@ -913,7 +913,11 @@ impl ScreenshotCopy {
     }
 
     pub fn left_unreported(&self) -> bool {
-        !self.ok && matches!(self.reason.as_deref(), Some(Self::NO_PAGE | Self::SUPERSEDED))
+        !self.ok
+            && matches!(
+                self.reason.as_deref(),
+                Some(Self::NO_PAGE | Self::SUPERSEDED)
+            )
     }
 }
 
