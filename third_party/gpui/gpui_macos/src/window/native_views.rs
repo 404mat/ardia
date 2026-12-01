@@ -3132,29 +3132,10 @@ mod tests {
             ));
             let layer: *mut AnyObject = msg_send![&*container, layer];
             if !layer.is_null() {
-                let sublayer_transform: [f64; 16] = {
-                    let transform: CATransform3DProbe = msg_send![layer, sublayerTransform];
-                    transform.0
-                };
-                assert_eq!(sublayer_transform, CATransform3DProbe::IDENTITY.0);
+                let sublayer_transform: LayerTransform = msg_send![layer, sublayerTransform];
+                assert_eq!(sublayer_transform, LayerTransform::IDENTITY);
             }
         }
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct CATransform3DProbe([f64; 16]);
-
-    impl CATransform3DProbe {
-        const IDENTITY: Self = Self([
-            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
-        ]);
-    }
-
-    // SAFETY: The layout matches `CATransform3D`, sixteen `CGFloat`s.
-    unsafe impl objc2::Encode for CATransform3DProbe {
-        const ENCODING: objc2::Encoding =
-            objc2::Encoding::Struct("CATransform3D", &[f64::ENCODING; 16]);
     }
 
     fn place(container: &NSView, page: &NSView, placement: &Placement) {
