@@ -147,16 +147,19 @@ fn a_mouse_switcher_shortcut_follows_the_mouse_chord_instead_of_the_keyboard_bin
 ) {
     let browser = browser_with_tabs(cx);
     let before = browser.active();
-    browser
-        .handle
-        .update(cx, |_, window, cx| {
-            let action = crate::keybindings::mouse_action_for(
-                ardia_state::ctrl_tab_keys::SWITCHER_FORWARD,
-                1 << 19,
-            );
-            window.dispatch_action(action, cx);
-        })
-        .expect("browser window");
+    let switch_by_mouse = |cx: &mut TestAppContext| {
+        browser
+            .handle
+            .update(cx, |_, window, cx| {
+                let action = crate::keybindings::mouse_action_for(
+                    ardia_state::ctrl_tab_keys::SWITCHER_FORWARD,
+                    1 << 19,
+                );
+                window.dispatch_action(action, cx);
+            })
+            .expect("browser window");
+    };
+    switch_by_mouse(cx);
     let is_open = || crate::sidebar::tab_switcher::is_open(browser.window.as_str());
     assert!(is_open());
 
@@ -169,6 +172,13 @@ fn a_mouse_switcher_shortcut_follows_the_mouse_chord_instead_of_the_keyboard_bin
     assert!(is_open());
     visual.simulate_modifiers_change(gpui::Modifiers::none());
     visual.run_until_parked();
+    assert!(!is_open());
+    assert_ne!(browser.active(), before);
+
+    let before = browser.active();
+    VisualTestContext::from_window(browser.handle.into(), cx).deactivate_window();
+    cx.run_until_parked();
+    switch_by_mouse(cx);
     assert!(!is_open());
     assert_ne!(browser.active(), before);
 }
