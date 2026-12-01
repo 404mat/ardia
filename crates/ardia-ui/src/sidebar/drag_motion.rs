@@ -270,7 +270,12 @@ fn aim_among(
     let below = among[at];
     if at > 0 {
         let above = among[at - 1];
-        if above.lane != below.lane {
+        let heads_below = below
+            .lane
+            .group
+            .as_ref()
+            .is_some_and(|group| group_row_key(group) == above.tab);
+        if above.lane != below.lane && !heads_below {
             let seam = (top(above) + m.height + top(below)) / 2.0;
             if y < seam {
                 return Some(DropSpot::AfterRow(above.tab.clone()));

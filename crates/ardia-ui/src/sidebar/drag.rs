@@ -66,24 +66,29 @@ pub fn folded_group_id(key: &TabId) -> Option<&str> {
 const FOLDED_GROUP_PREFIX: &str = "~group:";
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct FoldedHead {
+pub struct GroupHead {
     pub first: TabId,
     pub last: TabId,
     pub parent: Option<GroupId>,
+    pub open: bool,
 }
 
-pub type FoldedHeads = Rc<HashMap<TabId, FoldedHead>>;
+pub type GroupHeads = Rc<HashMap<TabId, GroupHead>>;
 
-fn shown_fold(state: &ardia_state::BrowserState, tab: &str) -> Option<(GroupId, Option<GroupId>)> {
-    let inner = ardia_state::groups::innermost_group_of(&state.groups, tab)?;
+fn shown_heads(state: &ardia_state::BrowserState, tab: &str) -> Vec<(GroupId, Option<GroupId>)> {
+    let Some(inner) = ardia_state::groups::innermost_group_of(&state.groups, tab) else {
+        return Vec::new();
+    };
     let mut chain = ardia_state::groups::ancestors(&state.groups, inner.as_str());
     chain.reverse();
     chain.push(inner);
-    let at = chain
+    let shown = chain
         .iter()
-        .position(|g| state.groups.get(g.as_str()).is_some_and(|g| g.collapsed))?;
-    let parent = at.checked_sub(1).map(|p| chain[p].clone());
-    Some((chain.swap_remove(at), parent))
+        .position(|g| state.groups.get(g.as_str()).is_some_and(|g| g.collapsed))
+        .map_or(chain.len(), |at| at + 1);
+    chain.truncate(shown);
+    let parents = std::iter::once(None).chain(chain.iter().cloned().map(Some));
+    chain.iter().cloned().zip(parents).collect()
 }
 
 pub fn drags_split(s: &DragState) -> bool {
@@ -1876,7 +1881,7 @@ pub struct DropContext {
     pub selection: Rc<Vec<TabId>>,
     pub splits: SplitRows,
     pub hold_groups: bool,
-    pub folded: FoldedHeads,
+    pub heads: GroupHeads,
 }
 
 type TablesKey = (usize, usize, usize, usize, String, u64);
@@ -1897,7 +1902,7 @@ type DropTables = (
     Rc<Vec<TabId>>,
     Rc<Vec<TabId>>,
     SplitRows,
-    FoldedHeads,
+    GroupHeads,
 );
 
 thread_local! {
@@ -1958,7 +1963,7 @@ impl DropContext {
                 .filter(|(cached, _)| *cached == key)
                 .map(|(_, tables)| tables.clone())
         });
-        let (pins, groups, tiles, order, splits, folded) = match cached {
+        let (pins, groups, tiles, order, splits, heads) = match cached {
             Some(tables) => tables,
             None if !current => other_page_tables(&key, || Self::tables(c)),
             None => {
@@ -2026,7 +2031,7 @@ impl DropContext {
             selection: Rc::new(c.window.chrome.selection.clone()),
             splits,
             hold_groups: c.state.settings.tab_hold == ardia_state::settings::TabHold::Group,
-            folded,
+            heads,
         }
     }
 
@@ -2079,25 +2084,31 @@ impl DropContext {
         let mut pins = HashMap::new();
         let mut groups = HashMap::new();
         let mut splits = HashMap::new();
-        let mut folded = HashMap::new();
+        let mut heads = HashMap::new();
         let order = sections.ordered_tabs();
         for id in &order {
             if let Some(tab) = state.tab(id.as_str()) {
                 pins.insert(id.clone(), tab.pin.clone());
             }
-            if let Some((group, parent)) = shown_fold(state, id.as_str()) {
+            for (group, parent) in shown_heads(state, id.as_str()) {
                 let key = drag_motion::group_row_key(&group);
-                match folded.get_mut(&key) {
-                    Some(FoldedHead { last, .. }) => *last = id.clone(),
+                match heads.get_mut(&key) {
+                    Some(GroupHead { last, .. }) => *last = id.clone(),
                     None => {
-                        let pin = state.tab(id.as_str()).and_then(|t| t.pin.clone());
-                        pins.insert(key.clone(), pin);
-                        folded.insert(
+                        let shown = state.groups.get(group.as_str());
+                        let pinned = parent.is_none() && shown.is_some_and(|g| g.pinned);
+                        pins.insert(key.clone(), pinned.then_some(TabPin::Row));
+                        if let Some(parent) = parent.clone() {
+                            groups.insert(key.clone(), parent);
+                        }
+                        let open = shown.is_some_and(|g| !g.collapsed);
+                        heads.insert(
                             key,
-                            FoldedHead {
+                            GroupHead {
                                 first: id.clone(),
                                 last: id.clone(),
                                 parent,
+                                open,
                             },
                         );
                     }
@@ -2140,7 +2151,7 @@ impl DropContext {
             ),
             Rc::new(order),
             Rc::new(splits),
-            Rc::new(folded),
+            Rc::new(heads),
         )
     }
 
@@ -2160,6 +2171,20 @@ impl DropContext {
             },
             DropSpot::AfterRow(key) => match panes(&key).and_then(|p| p.last()) {
                 Some(last) => DropSpot::AfterRow(last.clone()),
+                None => DropSpot::AfterRow(key),
+            },
+            spot => spot,
+        }
+    }
+
+    fn head_rows(&self, spot: DropSpot) -> DropSpot {
+        match spot {
+            DropSpot::BeforeRow(key) => match self.heads.get(&key) {
+                Some(head) => DropSpot::BeforeRow(head.first.clone()),
+                None => DropSpot::BeforeRow(key),
+            },
+            DropSpot::AfterRow(key) => match self.heads.get(&key) {
+                Some(head) => DropSpot::AfterRow(head.last.clone()),
                 None => DropSpot::AfterRow(key),
             },
             spot => spot,
@@ -2226,7 +2251,7 @@ impl DropContext {
             if let Some(under) = pinned_row_drop(&state, &messages) {
                 crate::press_telemetry::note_pinned_row_drop(under);
             }
-            note_drop_counts(&state, &messages);
+            note_drop_counts(&state, &messages, &self.heads);
             if let Some(pinned) = split_lane_joined(&messages, &self.pins) {
                 crate::press_telemetry::note_split_joined_lane(pinned);
             }
@@ -2284,7 +2309,7 @@ impl DropContext {
         if !self.pins.contains_key(lead) {
             return None;
         }
-        let before = match self.row_spot(state.spot.clone()?) {
+        let before = match self.head_rows(self.row_spot(state.spot.clone()?)) {
             DropSpot::BeforeRow(target) if panes.contains(&target) => {
                 next_outside(&self.order, &target, &panes)
             }
@@ -2370,6 +2395,7 @@ impl DropContext {
             return self.group_messages(group, &spot, &state.group_members);
         }
         if let Some((_, members)) = state.folder.clone() {
+            let spot = self.head_rows(spot);
             return folder_drop_messages(&self.tiles, &self.order, &self.pins, &spot, &members);
         }
         let moving: Vec<TabId> = match spot {
@@ -2391,17 +2417,15 @@ impl DropContext {
             return Vec::new();
         }
         let beside_fold = match &spot {
-            DropSpot::BeforeRow(key) | DropSpot::AfterRow(key) => {
-                self.folded.get(key).map(|head| {
-                    let before = if matches!(spot, DropSpot::AfterRow(_)) {
-                        after_target(&head.last)
-                    } else {
-                        before_target(&head.first)
-                    };
-                    let pin = self.pins.get(key).cloned().flatten();
-                    (before, head.parent.clone(), pin)
-                })
-            }
+            DropSpot::BeforeRow(key) | DropSpot::AfterRow(key) => self.heads.get(key).map(|head| {
+                let before = if matches!(spot, DropSpot::AfterRow(_)) {
+                    after_target(&head.last)
+                } else {
+                    before_target(&head.first)
+                };
+                let pin = self.pins.get(key).cloned().flatten();
+                (before, head.parent.clone(), pin)
+            }),
             _ => None,
         };
         if !self.pins.contains_key(&lead) && !matches!(spot, DropSpot::Split(..)) {
@@ -2548,7 +2572,15 @@ impl DropContext {
         spot: &DropSpot,
         members: &HashSet<TabId>,
     ) -> Vec<Msg> {
-        group_drop_messages(&self.order, &self.pins, &self.groups, group, spot, members)
+        group_drop_messages(
+            &self.order,
+            &self.pins,
+            &self.groups,
+            &self.heads,
+            group,
+            spot,
+            members,
+        )
     }
 }
 
@@ -2635,7 +2667,7 @@ pub(crate) fn up_under_a_pinned_group(state: &DragState) -> bool {
             .is_some_and(|f| f.lane.group.is_some() || folded_group_id(&f.tab).is_some())
 }
 
-fn note_drop_counts(state: &DragState, messages: &[Msg]) {
+fn note_drop_counts(state: &DragState, messages: &[Msg], heads: &HashMap<TabId, GroupHead>) {
     let field = match (&state.spot, state.pane.is_some()) {
         (Some(DropSpot::Pane(..)), true) => Some("split_pane_reorders"),
         (Some(_), true) => Some("split_panes_dragged_out"),
@@ -2647,10 +2679,12 @@ fn note_drop_counts(state: &DragState, messages: &[Msg]) {
     let made = |made: fn(&Msg) -> bool| messages.iter().any(made);
     match &state.spot {
         Some(DropSpot::Group(_)) => ardia_telemetry::counts::count("tab_hold_groups_made"),
-        Some(DropSpot::BeforeRow(key) | DropSpot::AfterRow(key))
-            if folded_group_id(key).is_some() && !messages.is_empty() =>
-        {
-            ardia_telemetry::counts::count("tab_drops_beside_folded_group")
+        Some(DropSpot::BeforeRow(key) | DropSpot::AfterRow(key)) if !messages.is_empty() => {
+            match heads.get(key).map(|head| head.open) {
+                Some(true) => ardia_telemetry::counts::count("tab_drops_before_open_group"),
+                Some(false) => ardia_telemetry::counts::count("tab_drops_beside_folded_group"),
+                None => {}
+            }
         }
         Some(DropSpot::Split(..))
             if made(|m| matches!(m, Msg::Store(Action::DropIntoSplit { .. }))) =>
@@ -2734,16 +2768,28 @@ pub fn group_drop_messages(
     order: &[TabId],
     pins: &HashMap<TabId, Option<TabPin>>,
     groups: &HashMap<TabId, GroupId>,
+    heads: &HashMap<TabId, GroupHead>,
     group: ardia_state::GroupId,
     spot: &DropSpot,
     members: &HashSet<TabId>,
 ) -> Vec<Msg> {
     let (before, anchor) = match spot {
-        DropSpot::BeforeRow(target) => (Some(target.clone()), Some(target.clone())),
+        DropSpot::BeforeRow(target) => {
+            let before = match heads.get(target) {
+                Some(head) => order
+                    .iter()
+                    .skip_while(|id| **id != head.first)
+                    .find(|id| !members.contains(*id))
+                    .cloned(),
+                None => Some(target.clone()),
+            };
+            (before, Some(target.clone()))
+        }
         DropSpot::AfterRow(target) => {
+            let last = heads.get(target).map_or(target, |head| &head.last);
             let after = order
                 .iter()
-                .skip_while(|id| *id != target)
+                .skip_while(|id| *id != last)
                 .skip(1)
                 .find(|id| !members.contains(*id))
                 .cloned();
@@ -4572,7 +4618,15 @@ mod tests {
             .collect();
         let pins = HashMap::new();
         let messages = |group: GroupId, spot: DropSpot, members: &HashSet<TabId>| {
-            group_drop_messages(&order, &pins, &groups, group, &spot, members)
+            group_drop_messages(
+                &order,
+                &pins,
+                &groups,
+                &HashMap::new(),
+                group,
+                &spot,
+                members,
+            )
         };
         let members: HashSet<TabId> = [id("g1"), id("g2")].into_iter().collect();
         let group = ardia_state::GroupId::new("g");
