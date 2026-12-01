@@ -664,3 +664,29 @@ test("a report command sends the current state again, so native can renew what a
   assert.equal(reports.at(-1).state, "playing");
   assert.equal(song.paused, false);
 });
+
+test("artwork longer than the limit is skipped, never cut down to a different address", () => {
+  const { Media, flush, sent, command, mediaSession } = page({ keepsPlaying: false });
+  mediaSession.metadata = { title: "Song", artist: "Band", artwork: [{ src: `https://a.example/${"x".repeat(3000)}.png`, sizes: "192x192" }, { src: "https://b.example/cover.png", sizes: "96x96" }] };
+  const song = new Media();
+  song.play();
+  flush();
+  command("report");
+  flush();
+  assert.equal(sent.filter((body) => body.type === "media").at(-1).artwork, "https://b.example/cover.png");
+});
+
+test("a refused resume is not tried again once the leave window has closed", async () => {
+  const one = keptPlaying();
+  one.command("leave", 0);
+  one.wait(3975);
+  let plays = 0;
+  Object.defineProperty(one.video, "refuses", { configurable: true, get() { plays += 1; return true; } });
+  one.pausedByWebKit();
+  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
+  one.flush(1000);
+  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
+  one.flush(1000);
+  assert.equal(plays, 1);
+  assert.ok(one.sent.some((body) => body.type === "left" && body.outcome === "refused"));
+});

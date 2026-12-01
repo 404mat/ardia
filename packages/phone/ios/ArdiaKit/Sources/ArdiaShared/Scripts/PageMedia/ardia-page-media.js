@@ -176,9 +176,9 @@
         let src = "";
         try { src = new URL(String(item && item.src || ""), document.baseURI).href; } catch (_) {}
         return { src, size };
-      }).filter((item) => item.src.startsWith("https:"));
+      }).filter((item) => item.src.startsWith("https:") && item.src.length <= 2048);
       art.sort((a, b) => Math.abs(a.size - 192) - Math.abs(b.size - 192));
-      return { title: String(data.title || "").slice(0, 400), artist: String(data.artist || "").slice(0, 400), artwork: art.length ? art[0].src.slice(0, 2048) : "" };
+      return { title: String(data.title || "").slice(0, 400), artist: String(data.artist || "").slice(0, 400), artwork: art.length ? art[0].src : "" };
     } catch (_) {
       return { title: "", artist: "", artwork: "" };
     }
@@ -262,6 +262,10 @@
   const resume = (element, attempt) => {
     const trip = leaving;
     if (!element || !trip || trip.element !== element || trip.resumed || trip.resuming || !isPaused(element)) return;
+    if (attempt > 0 && Date.now() >= trip.until) {
+      send({ type: "left", token, outcome: "refused" });
+      return;
+    }
     trip.resuming = true;
     recovering.add(element);
     const failed = () => {
