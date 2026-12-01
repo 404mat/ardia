@@ -2,6 +2,7 @@ package com.ardia.logins
 
 import com.ardia.sync.SyncedLogin
 import java.io.File
+import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -441,20 +442,27 @@ class LoginStoreTest {
     }
 
     @Test
-    fun usernamesThatDoubleWhenEscapedStillFitTheReaderAtTheBudget() {
-        val rig = Rig()
-        rig.store.session(connection("s1"))
-        val sealed = "A".repeat(LoginRows.LONGEST_SEALED - 512)
-        val escaped = "\\\"".repeat(85)
-        val many = (0 until LoginRows.MOST_LOGINS).map { com.ardia.sync.SyncedLogin("https://s$it.example", escaped + it, sealed) }
-        val eligible = LoginRows.eligible(listOf(owner("p1", *many.toTypedArray())), emptyList(), false)
+    fun theWorstCaseListTheCompanionCanEmitFitsTheIndexAndReadsBack() {
+        val rig = Rig(directory = Files.createTempDirectory("worst").toFile())
+        val ownerId = "o".repeat(128)
+        val profileName = "\"".repeat(120)
+        val profiles = listOf(profile(ownerId, profileName))
+        val username = "\"".repeat(LoginRows.LONGEST_USERNAME_BYTES / 2)
+        val logins = (0 until LoginRows.MOST_LOGINS).map { i ->
+            val host = "h$i-" + "x".repeat(55) + "." + "y".repeat(60) + "." + "z".repeat(60) + ".example"
+            com.ardia.sync.SyncedLogin("https://$host", username, "////")
+        }
+        val eligible = LoginRows.eligible(listOf(owner(ownerId, *logins.toTypedArray())), profiles, false)
+        assertEquals(LoginRows.MOST_LOGINS, eligible.rows.size)
+        assertFalse(eligible.truncated)
         assertTrue(eligible.rows.sumOf { LoginRows.charge(it).toLong() } <= LoginRows.MOST_LOGIN_BYTES)
-        rig.view(owner("p1", *many.toTypedArray()))
-        assertEquals(eligible.rows.size, rig.store.count)
-        assertTrue(File(rig.directory, LoginFiles.INDEX).length() > LoginRows.MOST_LOGIN_BYTES)
+        rig.store.session(connection("s1"))
+        rig.store.mirror(connection("s1"), listOf(owner(ownerId, *logins.toTypedArray())), false, profiles, true, rig.replica.wrapper)
+        assertEquals(LoginRows.MOST_LOGINS, rig.store.count)
+        assertTrue(File(rig.directory, LoginFiles.INDEX).length() <= LoginRows.MOST_INDEX_BYTES)
         val restarted = rig.fresh()
         restarted.store.session(connection("s1"))
-        assertEquals(eligible.rows.size, restarted.store.count)
+        assertEquals(LoginRows.MOST_LOGINS, restarted.store.count)
     }
 
     @Test

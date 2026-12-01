@@ -18,12 +18,18 @@ class LoginIndexTest {
     }
 
     @Test
-    fun utf8BytesCountsLikeTheCompanion() {
-        assertEquals(3, LoginRows.utf8Bytes("ada"))
-        assertEquals(2, LoginRows.utf8Bytes("é"))
-        assertEquals(3, LoginRows.utf8Bytes("€"))
-        assertEquals(4, LoginRows.utf8Bytes("😀"))
-        assertEquals(LoginRows.utf8Bytes("adé😀"), "adé😀".toByteArray(Charsets.UTF_8).size)
+    fun escapedBytesCountsExactlyLikeTheCompanion() {
+        val samples = listOf("", "ada", "\"", "\\", "/", "https://shop.example", "\n", "\u0000", "\u001f", "\u2028", "\u2029", "é", "€", "😀", "\ud800", "\udc00", "a\ud83dz", "\ud83d\ude00\ud83d", "\u007f", "\u0080", "\u07ff", "\u0800", "\uffff") +
+            SharedFixtures.hostile.map { it.second }
+        assertEquals(SharedFixtures.companionEscapedBytes(samples), samples.map(LoginRows.escapedBytes))
+    }
+
+    @Test
+    fun aJsonEscapedUsernameIsBoundedLikeTheCompanion() {
+        val row = { username: String -> LoginRows.eligible(listOf(owner("p1", SyncedLogin("https://shop.example", username, seal))), emptyList(), false).rows }
+        assertEquals(1, row("\"".repeat(256)).size)
+        assertEquals(0, row("\"".repeat(256) + "a").size)
+        assertEquals(1, row("a".repeat(256)).size)
     }
 
     @Test

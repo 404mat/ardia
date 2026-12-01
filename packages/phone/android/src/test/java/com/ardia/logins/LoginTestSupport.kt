@@ -182,6 +182,20 @@ object SharedFixtures {
         strings(array.getJSONArray(0).toString()) to strings(array.getJSONArray(1).toString())
     }
 
+    private fun asciiJson(strings: List<String>): String = strings.joinToString(",", "[", "]") { text ->
+        text.map { char -> if (char.code in 0x20..0x7e && char != '"' && char != '\\') char.toString() else "\\u%04x".format(char.code) }.joinToString("", "\"", "\"")
+    }
+
+    fun companionEscapedBytes(strings: List<String>): List<Int> {
+        val logins = File(root, "packages/sync/src/companion/logins.ts")
+        val script = "import(process.argv[1]).then((m) => process.stdout.write(JSON.stringify(JSON.parse(process.argv[2]).map(m.escapedBytes))))"
+        val process = ProcessBuilder(listOf("node", "--experimental-strip-types", "--no-warnings", "-e", script, logins.toURI().toString(), asciiJson(strings))).start()
+        val text = process.inputStream.readBytes().toString(Charsets.UTF_8)
+        check(process.waitFor(60, TimeUnit.SECONDS) && process.exitValue() == 0) { "node failed: " + process.errorStream.readBytes().toString(Charsets.UTF_8) }
+        val array = JSONArray(text)
+        return (0 until array.length()).map { array.getInt(it) }
+    }
+
     val fineOrigins: List<String> get() = origins.first.also { check(it.size > 5) }
     val refusedOrigins: List<String> get() = origins.second.also { check(it.size > 20) }
 }
