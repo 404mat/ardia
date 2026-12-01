@@ -215,12 +215,10 @@ pub fn private_session(state: &BrowserState, profile: &ProfileId) -> Option<Stri
 }
 
 pub fn engine_profile_of_folder(profile: &str) -> &str {
-    let Some((_, folder)) = profile
-        .trim_end_matches(['/', '\\'])
+    let trimmed = profile.trim_end_matches(['/', '\\']);
+    let folder = trimmed
         .rsplit_once(['/', '\\'])
-    else {
-        return profile;
-    };
+        .map_or(trimmed, |(_, folder)| folder);
     match folder {
         "Default" => "",
         _ => folder.strip_prefix("Profile ").unwrap_or(folder),

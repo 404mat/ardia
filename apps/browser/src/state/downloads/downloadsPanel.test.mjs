@@ -116,6 +116,8 @@ test("downloads carrying a raw profile folder path show in shared-data windows a
   assert.equal(downloadEngineProfile("/Users/me/Library/Application Support/com.ardia.browser/Chromium/Profile work"), "work");
   assert.equal(downloadEngineProfile("C:\\Users\\me\\AppData\\Local\\Ardia\\Chromium\\Default"), "");
   assert.equal(downloadEngineProfile("C:\\Users\\me\\AppData\\Local\\Ardia\\Chromium\\Profile p-7\\"), "p-7");
+  assert.equal(downloadEngineProfile("Default"), "");
+  assert.equal(downloadEngineProfile("Profile work"), "work");
 
   const shared = { id: "work", name: "Work", color: "sky", icon: null, dataId: "default", createdAt: 1 };
   S().hydrate({ profiles: { default: PERSONAL, work: shared }, profileOrder: ["default", "work"] });

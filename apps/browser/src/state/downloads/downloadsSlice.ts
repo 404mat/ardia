@@ -22,11 +22,9 @@ export type DownloadsSlice = {
 const MAX_DOWNLOADS = 100;
 
 export function downloadEngineProfile(profile: string | undefined): string {
-  const value = profile ?? "";
-  const trimmed = value.replace(/[\\/]+$/, "");
+  const trimmed = (profile ?? "").replace(/[\\/]+$/, "");
   const slash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  if (slash < 0) return value;
-  const folder = trimmed.slice(slash + 1);
+  const folder = slash < 0 ? trimmed : trimmed.slice(slash + 1);
   if (folder === "Default") return "";
   return folder.startsWith("Profile ") ? folder.slice("Profile ".length) : folder;
 }

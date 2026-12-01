@@ -244,6 +244,8 @@ fn a_profile_folder_names_the_engine_profile_the_old_app_did() {
         "p-7"
     );
     assert_eq!(engine_profile_of_folder("/mock/work"), "work");
+    assert_eq!(engine_profile_of_folder("Default"), "");
+    assert_eq!(engine_profile_of_folder("Profile work"), "work");
     assert_eq!(engine_profile_of_folder(""), "");
     assert_eq!(engine_profile_of_folder("p-7"), "p-7");
 
