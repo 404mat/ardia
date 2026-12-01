@@ -902,8 +902,6 @@ fn devtools_changed_notifies_page_topic_and_reports_engine_layout() {
     let h = Harness::new(CoordinatorConfig::default(), |_| {});
     let tab = h.active();
     let engine_tab = h.app.engine_tab(&tab).expect("engine tab");
-    let window = h.window();
-    let engine_window = h.app.engine_window(&window).expect("engine window");
     let (hits, _subscription) = h.counter(HostTopics::PAGE);
     assert!(
         h.app
@@ -911,11 +909,9 @@ fn devtools_changed_notifies_page_topic_and_reports_engine_layout() {
             .is_none()
     );
 
-    h.engine.emit(EngineEvent::DevToolsChanged {
-        window: engine_window,
-        tab: engine_tab,
-        open: true,
-    });
+    h.engine
+        .tab_command(engine_tab, TabCommand::ShowDevTools)
+        .expect("show devtools");
     h.app.pump();
     assert!(
         hits.load(Ordering::SeqCst) >= 1,
@@ -925,5 +921,7 @@ fn devtools_changed_notifies_page_topic_and_reports_engine_layout() {
         .app
         .devtools_layout(tab, [1000.0, 600.0])
         .expect("devtools layout when open");
-    assert_eq!(layout.page.height, 600.0);
+    assert_eq!(layout.devtools.height, 200.0);
+    assert_eq!(layout.page.y, 200.0);
+    assert_eq!(layout.page.height, 400.0);
 }

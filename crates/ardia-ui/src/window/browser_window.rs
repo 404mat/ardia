@@ -3217,7 +3217,8 @@ impl BrowserWindowView {
                     view.pane_focused(focused.clone(), window, cx)
                 }));
             }
-            let shape = if tab.live.peek && !tab.live.fullscreen {
+            let is_peek = tab.live.peek && !tab.live.fullscreen;
+            let shape = if is_peek {
                 self.peek_motion.frame().map_or_else(
                     || {
                         SlotCorners {
@@ -3256,6 +3257,7 @@ impl BrowserWindowView {
             let dt_size = self.devtools_container_size(pane_rect);
             let dt_layout = devtools
                 .as_ref()
+                .filter(|_| !is_peek)
                 .and_then(|_| self.host.devtools_layout(tab.id.clone(), dt_size));
             if let Some(dt_layout) = dt_layout
                 && dt_layout.devtools.width > 0.0
