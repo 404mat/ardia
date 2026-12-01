@@ -42,10 +42,7 @@ class DevelopmentWebViewEngine(
     internal val mainHandler = Handler(Looper.getMainLooper())
     internal val scripts = PageScriptSources(appContext.assets)
     private val mediaKeeper = PageMediaKeeper()
-    private val roster = LivePageRoster<WebViewPage>(liveLimit) {
-        catchUpMedia()
-        mediaKeeper.kept(android.os.SystemClock.uptimeMillis())
-    }
+    private val roster = LivePageRoster<WebViewPage>(liveLimit) { mediaKeeper.kept(android.os.SystemClock.uptimeMillis()) }
     var onPageMedia: ((Map<String, Any?>) -> Unit)? = null
     private val contextWrappers = WeakHashMap<MutableContextWrapper, Unit>()
     private var hostActivity: Context? = null
@@ -173,7 +170,7 @@ class DevelopmentWebViewEngine(
     }
 
     private fun recoverIfWaiting(id: String) {
-        if (roster.page(id)?.revivesWhenShown == true) roster.activate(id)
+        if (roster.page(id)?.revivesWhenShown == true) activate(id)
     }
 
     init {
@@ -210,7 +207,7 @@ class DevelopmentWebViewEngine(
         val existing = roster.page(id)
         if (existing == null && setup.isPrivate && !separatesPrivatePages) throw PrivatePagesUnavailableException()
         val page = existing ?: WebViewPage(id, setup.isPrivate, this, setup, popup = null).also { roster.register(it, id) }
-        roster.activate(id)
+        activate(id)
         return page
     }
 
@@ -221,7 +218,7 @@ class DevelopmentWebViewEngine(
         roster.page(id)?.let { close(id) }
         val page = WebViewPage(id, popup.isPrivate, this, PageSetup(url = popup.url, isPrivate = popup.isPrivate), popup)
         roster.register(page, id)
-        roster.activate(id)
+        activate(id)
         return page
     }
 
@@ -241,11 +238,16 @@ class DevelopmentWebViewEngine(
         },
         parkAll = { now -> for (page in roster.allPages) settleParking(page, now) },
         refresh = { id -> roster.page(id)?.media?.refresh() },
-        catchUp = ::catchUpMedia,
+        catchUp = { ids -> for (id in ids) roster.page(id)?.media?.catchUp() },
     )
 
-    private fun catchUpMedia() {
-        for (page in roster.allPages.toList()) page.media.catchUp()
+    private fun catchUpClaimedLiveMedia() {
+        for (id in roster.liveIds) if (mediaKeeper.holds(id)) roster.page(id)?.media?.catchUp()
+    }
+
+    private fun activate(id: String) {
+        catchUpClaimedLiveMedia()
+        roster.activate(id)
     }
 
     internal fun mediaHeard(pageId: String, heard: PageMediaIntake.Heard<*>, payload: Map<String, Any?>?) {
@@ -288,6 +290,7 @@ class DevelopmentWebViewEngine(
     }
 
     override fun discardBackgroundPages() {
+        catchUpClaimedLiveMedia()
         roster.discardAll(except = roster.mostRecent)
     }
 

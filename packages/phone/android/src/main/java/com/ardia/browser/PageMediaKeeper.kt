@@ -36,6 +36,21 @@ class PageMediaKeeper {
         return true
     }
 
+    fun holds(id: String): Boolean = id in claims || id in playAsked
+
+    fun deadlinesCrossed(after: Long, upTo: Long): Set<String> {
+        val crossed = HashSet<String>()
+        fun check(id: String, deadline: Long) {
+            if (deadline in (after + 1)..upTo) crossed += id
+        }
+        for ((id, heard) in claims) {
+            if (heard.claim.playing) check(id, heard.at + CLAIM_LIFETIME_MS)
+            heard.claim.pausedAt?.let { if (!heard.claim.playing) check(id, it + PAUSED_FOR_MS) }
+        }
+        for ((id, until) in playAsked) check(id, until)
+        return crossed
+    }
+
     fun forget(id: String) {
         claims.remove(id)
         playAsked.remove(id)

@@ -4741,8 +4741,12 @@ titles and phrases that post links instead.
     and play inside those 600 ms also counts as the same session; that is accepted. Messages wait in the per-page
     gate for at most 100 ms, and the gate delays delivery, never time: each message keeps its own arrival time, which
     is what the move window, the session start, which frame started last, claim renewal, the answer window and the
-    payload's `at` are judged by. A timed step (the window's end, a claim's lapse, a tab change's trim) first takes
-    every message that has already arrived (`PageMediaIntake.catchUp`), then decides. Every
+    payload's `at` are judged by. A decision at a deadline first takes that page's messages that have already arrived
+    (`PageMediaIntake.catchUp`), then decides: the move window's end (only once it has really ended), a claim's lapse,
+    a paused page's 10 minutes or a play confirmation's end (only for the pages whose deadline just passed), and a
+    tab change's or memory warning's trim (only for live pages holding a claim). A settle that one page's report
+    caused takes nothing from other pages. A forced take counts as the gate's pass, so a page gets at most 12
+    batches in any second: 10 by the interval and at most 2 move-window ends, which are 600 ms apart. Every
     other background page stays detached and hidden as before, and leaving Ardia still pauses every WebView (#5571).
   - The System WebView has no Media Session API, so the mini player shows the tab's title and host, and no track
     buttons. Its buttons draw Material Symbols Rounded (`materialMiniPlayerGlyph`); Material has no 15 s skip glyph,

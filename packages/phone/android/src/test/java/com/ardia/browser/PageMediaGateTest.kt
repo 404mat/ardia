@@ -38,4 +38,16 @@ class PageMediaGateTest {
         assertEquals(listOf("a" to "second", "d" to "d", "e" to "e"), gate.drain(100).map { it.sender to it.data })
         assertTrue(gate.offer("a", "later", 300))
     }
+
+    @Test
+    fun aForcedTakeSpendsTheIntervalLikeAnyOther() {
+        val gate = PageMediaGate<String>(intervalMs = 100)
+        assertTrue(gate.offer("a", "first", 0))
+        assertFalse(gate.offer("a", "second", 50))
+        assertEquals(listOf("second"), gate.takeAll(60).map { it.data })
+        assertFalse(gate.offer("a", "third", 110))
+        assertEquals(160L, gate.drainAt)
+        assertEquals(emptyList<String>(), gate.drain(159).map { it.data })
+        assertEquals(listOf("third"), gate.drain(160).map { it.data })
+    }
 }

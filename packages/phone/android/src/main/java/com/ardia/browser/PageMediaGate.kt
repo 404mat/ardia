@@ -26,18 +26,24 @@ class PageMediaGate<R : Any>(
     }
 
     fun drain(now: Long): List<Arrival<R>> {
-        if (waiting.isEmpty() || now < lastPass + intervalMs) return emptyList()
-        lastPass = now
-        return takeAll()
+        if (now < lastPass + intervalMs) return emptyList()
+        return takeAll(now)
     }
 
-    fun takeAll(): List<Arrival<R>> {
+    fun takeAll(now: Long): List<Arrival<R>> {
+        if (waiting.isEmpty()) return emptyList()
+        lastPass = now
         val arrived = waiting.values.toList()
         waiting.clear()
         return arrived
     }
 
+    fun clear() {
+        waiting.clear()
+    }
+
     companion object {
         const val INTERVAL_MS = 100L
+        const val TAKES_PER_SECOND = (1_000 / INTERVAL_MS).toInt()
     }
 }

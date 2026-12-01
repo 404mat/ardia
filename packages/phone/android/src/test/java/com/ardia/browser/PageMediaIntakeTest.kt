@@ -220,8 +220,9 @@ class PageMediaIntakeTest {
         intake.offer("top", report("paused", 1), 600, 600.0)
         intake.catchUp(610, 610.0)
         assertEquals(PageMediaState.Paused, intake.frames.best()!!.report.state)
-        intake.offer("top", report("playing", 2), 640, 640.0)
-        intake.drain(650, 650.0)
+        assertNull(intake.offer("top", report("playing", 2), 640, 640.0))
+        assertEquals(710L, intake.drainAt)
+        intake.drain(710, 710.0)
         assertEquals(PageMediaState.Playing, intake.frames.best()!!.report.state)
         assertEquals(640L, intake.frames.best()!!.startedAt)
         assertEquals(640.0, intake.frames.best()!!.startedWallMs, 0.0)
@@ -248,8 +249,10 @@ class PageMediaIntakeTest {
         val roster = LivePageRoster<Page>(6) { keeper.kept(now) }
         roster.register(Page("music"), "music")
         roster.activate("music")
-        val settler = PageMediaSettler(keeper, roster, { now }, { }, { }, { }, {
-            intake.catchUp(now, now.toDouble())?.let { keeper.take("music", it, now) }
+        val caughtUp = ArrayList<Set<String>>()
+        val settler = PageMediaSettler(keeper, roster, { now }, { }, { }, { }, { ids ->
+            caughtUp += ids
+            if ("music" in ids) intake.catchUp(now, now.toDouble())?.let { keeper.take("music", it, now) }
         })
         keeper.take("music", intake.offer("player", report("playing", 1), 0, 0.0)!!, 0)
         val lapse = PageMediaKeeper.CLAIM_LIFETIME_MS
@@ -258,6 +261,9 @@ class PageMediaIntakeTest {
         now = lapse
         settler.settle()
         assertEquals(setOf("music"), keeper.kept(now).firm)
+        now = lapse + 5
+        settler.settle()
+        assertEquals(listOf(setOf("music")), caughtUp)
         assertTrue(keeper.parks("music", lapse + PageMediaKeeper.CLAIM_LIFETIME_MS - 11))
         assertFalse(keeper.parks("music", lapse + PageMediaKeeper.CLAIM_LIFETIME_MS - 10))
     }
@@ -283,5 +289,50 @@ class PageMediaIntakeTest {
         val payload = PageMedia.payload("page", false, heard.frame)
         assertEquals(9.0, payload["position"])
         assertEquals(1_040.0, payload["at"])
+    }
+
+    private fun batchesPerSecond(times: List<Long>): Int = times.maxOfOrNull { start -> times.count { it in start until start + 1_000 } } ?: 0
+
+    @Test
+    fun twoPagesReportingOutOfStepEachStayWithinTenBatchesASecond() {
+        var now = 0L
+        val keeper = PageMediaKeeper()
+        val roster = LivePageRoster<Page>(6) { keeper.kept(now) }
+        val intakes = linkedMapOf("a" to PageMediaIntake<String>(), "b" to PageMediaIntake<String>())
+        val batches = linkedMapOf("a" to ArrayList<Long>(), "b" to ArrayList<Long>())
+        lateinit var settler: PageMediaSettler
+        fun deliver(id: String, heard: PageMediaIntake.Heard<String>?) {
+            heard ?: return
+            batches.getValue(id) += now
+            if (keeper.take(id, heard, now)) settler.settle()
+        }
+        settler = PageMediaSettler(keeper, roster, { now }, { }, { }, { }, { ids ->
+            for (id in ids) deliver(id, intakes.getValue(id).catchUp(now, now.toDouble()))
+        })
+        while (now < 3_000) {
+            for ((id, intake) in intakes) if (intake.drainAt?.let { now >= it } == true) deliver(id, intake.drain(now, now.toDouble()))
+            if (now % 20 == 0L) deliver("a", intakes.getValue("a").offer("player", report("playing", 1, position = (now / 10).toInt()), now, now.toDouble()))
+            if (now % 20 == 10L) deliver("b", intakes.getValue("b").offer("player", report("playing", 1, position = (now / 10).toInt()), now, now.toDouble()))
+            now += 1
+        }
+        for ((id, times) in batches) assertTrue("$id: ${batchesPerSecond(times)} batches in a second", batchesPerSecond(times) <= 10)
+    }
+
+    @Test
+    fun aPageThatEndsAMoveWindowEveryChanceStaysWithinTwelveBatchesInAnySecond() {
+        var now = 0L
+        val intake = PageMediaIntake<String>()
+        val batches = ArrayList<Long>()
+        var windowEnds = 0
+        while (now < 5_000) {
+            if (intake.settleAt?.let { now >= it } == true) intake.settleWindow(now, now.toDouble())?.let { batches += now; windowEnds += 1 }
+            if (intake.drainAt?.let { now >= it } == true) intake.drain(now, now.toDouble())?.let { batches += now }
+            if (now % PageMedia.TRANSFER_MS == 50L) intake.frames.transferring(now + PageMedia.TRANSFER_MS)
+            val state = if (now % PageMedia.TRANSFER_MS in 300L..590L) "paused" else "playing"
+            intake.offer("player", report(state, 1, position = (now / 10).toInt()), now, now.toDouble())?.let { batches += now }
+            now += 10
+        }
+        assertTrue("$windowEnds window ends", windowEnds >= 7)
+        assertTrue("${batchesPerSecond(batches)} batches in a second", batchesPerSecond(batches) <= PageMediaGate.TAKES_PER_SECOND + 2)
     }
 }

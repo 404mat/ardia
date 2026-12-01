@@ -12,7 +12,7 @@ internal class PageMedia(
 ) {
     private val intake = PageMediaIntake<JavaScriptReplyProxy>()
     private val drain = Runnable { drainIntake() }
-    private val settle = Runnable { catchUp() }
+    private val settle = Runnable { deliver(intake.settleWindow(SystemClock.uptimeMillis(), System.currentTimeMillis().toDouble())) }
 
     fun heard(data: String?, reply: JavaScriptReplyProxy): Boolean {
         if (data == null || !data.startsWith(PageMediaScript.PREFIX)) return false

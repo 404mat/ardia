@@ -27,14 +27,19 @@ class PageMediaIntake<R : Any> {
         return take(due, now, wallMs)
     }
 
+    fun settleWindow(now: Long, wallMs: Double): Heard<R>? {
+        val end = frames.nextSettle ?: return null
+        return if (now < end) null else catchUp(now, wallMs)
+    }
+
     fun catchUp(now: Long, wallMs: Double): Heard<R>? {
-        val arrived = gate.takeAll()
+        val arrived = gate.takeAll(now)
         if (arrived.isNotEmpty()) return take(arrived, now, wallMs)
         return if (frames.settle(now)) heard(renewed = false, answering = false) else null
     }
 
     fun end(): Heard<R>? {
-        gate.takeAll()
+        gate.clear()
         frames.clear()
         return heard(renewed = false, answering = false)
     }
