@@ -523,18 +523,23 @@ fn remove_remote(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
             profile.name
         ))));
     }
-    let answer = ardia_ui::host::UiHost::confirm_in_window(
-        c,
-        window,
+    let answer = c.ask_in_window_seen(
+        &window,
         ardia_ui::settings::sync_sheets::remove_profile_question(&profile.name),
     );
     let weak = c.weak();
     later(c, done, async move {
-        let yes = answer.await.unwrap_or(false);
+        let answer = answer.await.ok().flatten();
         let c = upgraded(&weak)?;
         if !c.program_control_on() || !c.control_connection_live(connection) {
             return Err(failed(super::kit::STOPPED));
         }
+        let Some(yes) = answer else {
+            return Err(super::kit::unseen(format!(
+                "{} wasn't removed from sync",
+                profile.name
+            )));
+        };
         if !yes {
             return Ok(
                 json!({ "removed": false, "remoteProfiles": remote_profiles_of(&current(&c)) }),

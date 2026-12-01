@@ -116,6 +116,7 @@ pub struct SyncEngine {
     schedule: Arc<Mutex<Schedule>>,
     wake: Arc<Condvar>,
     stopping: AtomicBool,
+    remote_edits: Mutex<()>,
     folder_op: AtomicBool,
     quitting: Arc<AtomicBool>,
     memory: Arc<Mutex<AdapterMemory>>,
@@ -394,6 +395,7 @@ impl SyncEngine {
             schedule: Arc::new(Mutex::new(Schedule::default())),
             wake: Arc::new(Condvar::new()),
             stopping: AtomicBool::new(false),
+            remote_edits: Mutex::new(()),
             folder_op: AtomicBool::new(false),
             quitting,
             memory: Arc::new(Mutex::new(AdapterMemory::default())),
@@ -1998,6 +2000,7 @@ impl SyncEngine {
             }
             return self.confirm_saved();
         }
+        let _remote_edits = self.remote_edits.lock();
         {
             let mut schedule = self.schedule.lock();
             schedule.due = None;
@@ -2300,7 +2303,8 @@ impl SyncEngine {
     }
 
     pub fn add_remote_profile(&self, sync_id: &str) -> Option<ProfileId> {
-        if self.stopping() {
+        let _remote_edits = self.remote_edits.lock();
+        if self.stopping() || !self.enabled() {
             return None;
         }
         let added = {
@@ -2361,7 +2365,8 @@ impl SyncEngine {
     }
 
     pub fn remove_remote_profile_saved(&self, sync_id: &str) -> Option<bool> {
-        if self.stopping() {
+        let _remote_edits = self.remote_edits.lock();
+        if self.stopping() || !self.enabled() {
             return None;
         }
         let state = self.host.state();

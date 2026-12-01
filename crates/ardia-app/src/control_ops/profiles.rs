@@ -306,20 +306,21 @@ fn delete(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
         .get(&id)
         .map(|p| p.name.clone())
         .unwrap_or_default();
-    let answer = ardia_ui::host::UiHost::confirm_in_window(
-        c,
-        window,
-        ardia_ui::settings::delete_profile_question(&name),
-    );
+    let answer = c.ask_in_window_seen(&window, ardia_ui::settings::delete_profile_question(&name));
     let weak = c.weak();
     c.spawn(async move {
-        let yes = answer.await.unwrap_or(false);
+        let answer = answer.await.ok().flatten();
         let Some(c) = weak.upgrade() else {
             return done(Err(failed(crate::ipc::LEFT_BEFORE_ANSWER)));
         };
         if !c.program_control_on() || !c.control_connection_live(connection) {
             return done(Err(failed(super::kit::STOPPED)));
         }
+        let Some(yes) = answer else {
+            return done(Err(super::kit::unseen(format!(
+                "Profile {id} wasn't deleted"
+            ))));
+        };
         if yes && !has_bound_folders(&c, &id) {
             let _write = match crate::request_ticket::admit_write() {
                 Ok(write) => write,

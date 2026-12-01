@@ -1083,3 +1083,36 @@ fn a_profile_from_another_device_is_neither_added_nor_removed_while_sync_stops_o
     );
     assert!(!a.remote_names().contains(&"Work".to_owned()));
 }
+
+#[test]
+#[cfg(unix)]
+fn turning_sync_off_waits_for_a_profile_edit_from_another_device_already_under_way() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = mac("remote-edit-stop-a");
+    let work = a.create_profile("Work");
+    turn_on(&a, &folder);
+    let work_sync = a.sync_id(&work).unwrap();
+    a.relaunch(without(&a.session(), &work), "remote-edit-stop-2");
+    a.cycle();
+    let in_flight = a.engine.remote_edits.lock();
+    let engine = a.engine.clone();
+    let stopping = std::thread::spawn(move || engine.stop_checked(false));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !a.engine.stopping() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(a.engine.stopping(), "the stop began");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        a.engine.enabled() && !stopping.is_finished(),
+        "the stop waits for the edit before it retires the document"
+    );
+    drop(in_flight);
+    stopping.join().unwrap().unwrap();
+    assert!(!a.engine.enabled());
+    assert_eq!(
+        a.engine.remove_remote_profile_saved(&work_sync),
+        None,
+        "no removal lands once sync is off"
+    );
+}
