@@ -1542,7 +1542,7 @@ mod mac {
         Some((id, web))
     }
 
-    fn current_url(web: &WKWebView) -> String {
+    pub fn current_url(web: &WKWebView) -> String {
         unsafe {
             web.URL()
                 .or_else(|| web.backForwardList().currentItem().map(|item| item.URL()))
@@ -2499,8 +2499,9 @@ pub use mac::{
 };
 #[cfg(target_os = "macos")]
 pub use mac::{
-    any_web, closed_before_adoption, generation, held_in_store, hold_worker_window, holds,
-    live_tab_for, owner_of, popup_decisions_waiting, profile_of, set_host_zoom, store_for, web_of,
+    any_web, closed_before_adoption, current_url, generation, held_in_store, hold_worker_window,
+    holds, live_tab_for, owner_of, popup_decisions_waiting, profile_of, set_host_zoom, store_for,
+    web_of,
 };
 #[cfg(target_os = "macos")]
 pub use mac::{clear_browsing_data, hold_retiring, release_retiring, retiring_view};

@@ -111,6 +111,7 @@ impl HostPolicy for AppPolicy {
 
     fn window_should_close(&self, window: EngineWindowId) -> bool {
         if let Some(coordinator) = self.coordinator.upgrade() {
+            crate::little_handoff::engine_close_asked(&coordinator, window);
             coordinator.engine_window_closing(window);
         }
         true

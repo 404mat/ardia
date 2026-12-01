@@ -571,6 +571,7 @@ fn run_standalone(
     {
         let coordinator = coordinator.clone();
         app.on_open_urls(move |urls| {
+            crate::link_activation::link_arrived(&urls);
             crate::link_sources::remember(&urls, &crate::link_sources::current_sender());
             coordinator.queue_urls(urls)
         });
