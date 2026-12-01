@@ -602,17 +602,18 @@ pathbuilder, which doesn't read CRLSets.
 
 Engine CI builds engine changes incrementally on Blacksmith and publishes main's engines ([engine-ci.md](engine-ci.md)); the builders below seed and back it.
 
-Everything lives outside the repo in a tree like `~/chromium-build`, which carries `.metadata_never_index`. **Main's
-Mac tree today is `mbp2:~/chromium-build-158-88`** (Chromium 158.0.8127.88); the `~/chromium-build` trees on the Macs
-are still 158.0.8127.36. Build in the current tree by naming it on each command (`AC_CHROMIUM_BUILD`, `CHROMIUM_SRC`,
-`AC_SERIES_BASE`, and `AC_LOCK_ROOT=~/chromium-build-158-88/lock`, the one lock root every agent uses for that tree; the
-exact command is in `docs/agent-brief.md` › The engine), and check `engine/patches/build/env.sh`'s `CHROMIUM_VERSION`
-against its `chrome/VERSION` first. Linux x64 and Windows x64 engines are built on CI ([engine-ci.md](engine-ci.md)),
+Everything lives outside the repo in a tree like `~/chromium-build`, which carries `.metadata_never_index`.
+`mbp2:~/chromium-build-158-88` (Chromium 158.0.8127.88) was retired with `mbp2` (2026-12-01); fresh Mac Chromium builds
+run on **`mbp1`** (and sync to `mini`), and check `engine/patches/build/env.sh`'s `CHROMIUM_VERSION` against a local
+tree's `chrome/VERSION` first (older `~/chromium-build` trees on the Macs may still be 158.0.8127.36). When building in
+a named tree, pass it on each command (`AC_CHROMIUM_BUILD`, `CHROMIUM_SRC`, `AC_SERIES_BASE`, and
+`AC_LOCK_ROOT=<root>/lock`, the one lock root every agent uses for that tree; the exact command is in
+`docs/agent-brief.md` › The engine). Linux x64 and Windows x64 engines are built on CI ([engine-ci.md](engine-ci.md)),
 and Windows arm64 on `mini` until main publishes it from CI (#5616).
 Fresh Mac Chromium builds (clean rebuilds and Chromium version bumps) run on **`mbp1`** (MacBook M5 Pro, 18 cores,
-48 GB RAM, on AC power) and are synced over to **`mbp2`** and **`mini`** (holding the destination's chromium lock while
-syncing). Incremental builds run on whichever Mac (`mbp1`, `mbp2`, `mini`) has free CPU, RAM and disk, prioritizing
-plugged-in machines (`pmset -g batt`; if both MacBooks are on battery, build on **`mini`**).
+48 GB RAM, on AC power) and are synced over to **`mini`** (holding the destination's chromium lock while
+syncing). Incremental builds run on whichever Mac (`mbp1`, `mini`) has free CPU, RAM and disk, prioritizing
+plugged-in machines (`pmset -g batt`; if `mbp1` is on battery, build on **`mini`**).
 The step scripts are copied in `engine/patches/build/`, and each defaults to `~/chromium-build` unless
 `AC_CHROMIUM_BUILD` names another tree. Each refuses to run
 without `--apply` and the chromium lock (`scripts/agent/locked chromium`); `--help` prints its usage. Run them in the
