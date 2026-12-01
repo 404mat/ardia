@@ -1124,11 +1124,14 @@ impl SyncStore {
             };
             let (keys, sealed) = holds.get_or_init(|| {
                 (
-                    migrate::held_keys(fs.as_ref(), data_dir),
+                    migrate::read_held_keys(fs.as_ref(), data_dir),
                     migrate::sealed_legacy_left(fs.as_ref(), data_dir),
                 )
             });
-            *sealed || keys.iter().any(|key| key == device)
+            *sealed
+                || keys
+                    .as_ref()
+                    .map_or(true, |keys| keys.iter().any(|key| key == device))
         };
         let ran = run_listed(
             &listed,
