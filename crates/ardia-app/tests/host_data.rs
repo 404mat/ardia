@@ -101,7 +101,7 @@ fn extensions_engine(engine: &MockBrowserEngine) {
     engine.set_service_handler("ac_extensions_list", move |_, _| {
         Ok(json!({"extensions": [
             {"id": "alpha", "name": "Alpha", "enabled": true, "pinned": true, "pinnedIndex": 0,
-             "icon": "data:image/png;base64,iVBORw0KGgo=", "hasAction": true},
+             "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "hasAction": true},
             {"id": "bravo", "name": "Bravo", "enabled": true, "pinned": *listed.lock(), "hasAction": true},
             {"id": "off", "name": "Off", "enabled": false}
         ]}))
