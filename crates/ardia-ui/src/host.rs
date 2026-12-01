@@ -573,6 +573,10 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = path;
     }
 
+    fn open_download(&self, path: String) {
+        self.open_path(path);
+    }
+
     fn move_to_trash(
         &self,
         request: ardia_state::downloads::TrashRequest,
@@ -731,6 +735,20 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn frozen_picture(&self, _window_id: &WindowId) -> Option<Arc<Image>> {
         None
+    }
+
+    fn tab_picture(&self, _tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
+        None
+    }
+
+    fn remember_tab_picture(&self, _tab_id: &TabId) {}
+
+    fn switcher_keys_held(&self) -> bool {
+        true
+    }
+
+    fn video_tour(&self) -> bool {
+        false
     }
 
     fn page_overlay(&self, tab_id: &TabId) -> crate::window::page_overlays::PageOverlay {

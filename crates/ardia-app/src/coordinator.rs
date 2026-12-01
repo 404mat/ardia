@@ -192,11 +192,16 @@ pub struct Bridge {
     pub(crate) pending_links:
         HashMap<EngineTabId, crate::counted::Counted<crate::events_pump::PendingLink>>,
     pub(crate) stray_rewrites: HashMap<EngineTabId, crate::new_tab_links::StrayRewrite>,
+    pub(crate) link_notes: HashMap<EngineTabId, crate::link_clicks::LinkNotes>,
+    pub(crate) link_clicks: HashMap<EngineTabId, bool>,
+    pub(crate) link_waits: HashSet<EngineTabId>,
+    pub(crate) link_peeks: HashMap<TabId, std::time::Instant>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
     pub engine_active: HashMap<WindowId, EngineTabId>,
+    pub strip_follow: crate::strip_follow::StripFollow,
     pub window_profiles: HashMap<WindowId, ProfileId>,
     pub applied: HashMap<TabId, Applied>,
     pub icon_themes: HashMap<TabId, IconTheme>,
@@ -235,6 +240,7 @@ pub struct Bridge {
     pub gpui_requested: HashSet<WindowId>,
     pub cast_routes: Vec<CastRoute>,
     pub extension_lists: HashMap<ProfileId, Vec<(ExtensionItem, bool)>>,
+    pub password_app_asks: crate::password_app_pairing::Asks,
     pub extension_loading: HashSet<ProfileId>,
     pub extension_watched: HashSet<ProfileId>,
     pub action_states: HashMap<TabId, ardia_engine::ExtensionActionStates>,
@@ -267,6 +273,7 @@ pub struct Bridge {
     pub menu_signature: Option<u64>,
     pub replace_notes: HashMap<TabId, ardia_ui::host::ReplaceNote>,
     pub pin_handoffs: crate::pin_handoff::Handoffs,
+    pub tab_pictures: crate::tab_pictures::TabPictures,
     pub webkit: crate::webkit::tabs::WebKitBook,
     pub lifecycle: crate::tab_lifecycle::LifecycleBook,
     pub typed_redirects: crate::typed_redirects::TypedRedirectWatch,
@@ -295,6 +302,7 @@ pub struct AppCoordinator {
     touched: Mutex<HashSet<WindowId>>,
     dirty: AtomicBool,
     pub(crate) windows_waiting_to_show: AtomicBool,
+    launch_tail: Mutex<Vec<Job>>,
     pub(crate) shows_windows_before_tabs: AtomicBool,
     pub(crate) shutting_down: Arc<AtomicBool>,
     pub(crate) quit_attempt: Mutex<Option<QuitAttempt>>,
@@ -375,6 +383,7 @@ impl AppCoordinator {
             touched: Mutex::new(HashSet::new()),
             dirty: AtomicBool::new(true),
             windows_waiting_to_show: AtomicBool::new(false),
+            launch_tail: Mutex::new(Vec::new()),
             shows_windows_before_tabs: AtomicBool::new(false),
             shutting_down,
             quit_attempt: Mutex::new(None),
@@ -684,7 +693,7 @@ impl AppCoordinator {
         self.prewarm_automation_rules();
         self.recover_download_moves_at_launch();
         self.reclaim_dropped_crx_at_launch();
-        crate::app_icon_choice::restore();
+        self.after_first_windows(|_| crate::app_icon_choice::restore());
         crate::system_probe::prewarm_login_item();
         crate::system_probe::prewarm_default_browser();
         let launch_consent = crate::counted::token();
@@ -702,6 +711,7 @@ impl AppCoordinator {
         crate::mouse_shortcuts::install(self.weak());
         crate::scroll_zoom::install(self.weak());
         crate::peek_links::watch_mouse();
+        crate::content_blocker::menu_pick::watch_menu_picks(self.weak());
         self.install_page_swipes();
         let state = self.store.snapshot();
         let has_browser = state.windows.values().any(|w| w.kind.has_tabs());
@@ -727,6 +737,17 @@ impl AppCoordinator {
             }));
         }
         self.mark_dirty();
+    }
+
+    pub(crate) fn after_first_windows(&self, job: impl FnOnce(&AppCoordinator) + Send + 'static) {
+        self.launch_tail.lock().push(Box::new(job));
+    }
+
+    fn run_launch_tail(&self) {
+        let jobs = std::mem::take(&mut *self.launch_tail.lock());
+        for job in jobs {
+            job(self);
+        }
     }
 
     pub fn show_windows_before_tabs(&self) {
@@ -775,6 +796,7 @@ impl AppCoordinator {
             }
         }
         if self.is_started() && !showing_windows {
+            self.run_launch_tail();
             self.tend_readers();
             self.load_engine_history();
             self.watch_engine_downloads();
@@ -955,16 +977,21 @@ impl AppCoordinator {
     }
 
     pub(crate) fn pages_closed_by(&self, action: &Action) -> ClosingPages {
-        if !matches!(
-            action,
+        let closes = match action {
             Action::CloseTabs { .. }
-                | Action::UnloadTopApp { .. }
-                | Action::CloseSyncedTabs { .. }
-                | Action::ClearUnpinned { .. }
-                | Action::CloseDuplicateTabs { .. }
-                | Action::CloseGroup { .. }
-                | Action::DeleteGroup { .. }
-        ) {
+            | Action::UnloadTopApp { .. }
+            | Action::CloseSyncedTabs { .. }
+            | Action::ClearUnpinned { .. }
+            | Action::CloseDuplicateTabs { .. }
+            | Action::CloseGroup { .. }
+            | Action::DeleteGroup { .. } => true,
+            Action::SwitchProfile { window, .. } => self.store.read(|s| {
+                s.window(window.as_str())
+                    .is_some_and(|w| w.kind == WindowKind::LittleArdia)
+            }),
+            _ => false,
+        };
+        if !closes {
             return ClosingPages::default();
         }
         let state = self.store.snapshot();
@@ -1036,7 +1063,14 @@ impl AppCoordinator {
         if asking.is_empty() {
             return false;
         }
-        let fronts = self.front_tabs(&all);
+        let fronts = match action {
+            Action::SwitchProfile { window, .. } => self.store.read(|s| {
+                s.active_tab(window.as_str())
+                    .map(|shown| vec![shown.id.clone()])
+                    .unwrap_or_default()
+            }),
+            _ => self.front_tabs(&all),
+        };
         {
             let mut bridge = self.bridge.lock();
             bridge
@@ -1047,9 +1081,12 @@ impl AppCoordinator {
         let me = self.weak();
         let action = action.clone();
         let consent = ardia_telemetry::counts::consent_in_scope();
+        let all_or_nothing = matches!(action, Action::SwitchProfile { .. });
         self.spawn(ardia_telemetry::counts::counting_in(consent, async move {
             let mut staying = Vec::new();
-            for (tab, engine_tab) in asking {
+            let mut leaving = Vec::new();
+            let mut asking = asking.into_iter();
+            for (tab, engine_tab) in asking.by_ref() {
                 let Some(coordinator) = me.upgrade() else {
                     return;
                 };
@@ -1076,17 +1113,64 @@ impl AppCoordinator {
                     }
                 }
                 if leave {
-                    coordinator.retire_engine_tab(&tab, engine_tab, &engine);
-                    coordinator.mark_dirty();
+                    leaving.push((tab, engine_tab));
+                    if !all_or_nothing {
+                        coordinator.retire_left(&mut leaving, &engine);
+                    }
                 } else {
                     staying.push(tab);
+                    if all_or_nothing {
+                        break;
+                    }
                 }
             }
-            if let Some(coordinator) = me.upgrade() {
-                coordinator.finish_closing(action, all, &staying, fronts);
+            let Some(coordinator) = me.upgrade() else {
+                return;
+            };
+            if all_or_nothing {
+                coordinator.bring_forward(&fronts);
             }
+            let goes_ahead = staying.is_empty()
+                && (!all_or_nothing || coordinator.still_closes_the_same_pages(&action, &all));
+            if goes_ahead {
+                coordinator.retire_left(&mut leaving, &engine);
+            } else {
+                let mut bridge = coordinator.bridge.lock();
+                for (_, engine_tab) in asking.chain(leaving.drain(..)) {
+                    bridge.asking_to_leave.remove(&engine_tab);
+                    bridge.leave_confirmed.remove(&engine_tab);
+                }
+            }
+            coordinator.finish_closing(action, all, &staying, fronts);
         }));
         true
+    }
+
+    fn bring_forward(&self, fronts: &[TabId]) {
+        let state = self.store.snapshot();
+        for front in fronts
+            .iter()
+            .filter(|front| state.tab(front.as_str()).is_some())
+        {
+            self.dispatch_quietly(Action::ActivateTab { tab: front.clone() });
+        }
+    }
+
+    fn still_closes_the_same_pages(&self, action: &Action, asked_about: &[TabId]) -> bool {
+        let state = self.store.snapshot();
+        let still_listed: Vec<TabId> = asked_about
+            .iter()
+            .filter(|tab| state.tab(tab.as_str()).is_some())
+            .cloned()
+            .collect();
+        same_tabs(&self.pages_closed_by(action).all(), &still_listed)
+    }
+
+    fn retire_left(&self, left: &mut Vec<(TabId, EngineTabId)>, engine: &Arc<dyn BrowserEngine>) {
+        for (tab, engine_tab) in left.drain(..) {
+            self.retire_engine_tab(&tab, engine_tab, engine);
+        }
+        self.mark_dirty();
     }
 
     fn front_tabs(&self, closing: &[TabId]) -> Vec<TabId> {
@@ -1122,12 +1206,7 @@ impl AppCoordinator {
             .collect();
         if !expected.is_empty() {
             if staying.is_empty() {
-                for front in fronts
-                    .iter()
-                    .filter(|front| state.tab(front.as_str()).is_some())
-                {
-                    self.dispatch_quietly(Action::ActivateTab { tab: front.clone() });
-                }
+                self.bring_forward(&fronts);
             }
             let last_closes_window = matches!(
                 action,
@@ -1170,6 +1249,9 @@ impl AppCoordinator {
         };
         let matches_expected =
             |candidate: &Action| same_tabs(&self.pages_closed_by(candidate).all(), expected);
+        if matches!(action, Action::SwitchProfile { .. }) {
+            return (staying.is_empty() && matches_expected(&action)).then_some(action);
+        }
         let replay = match &action {
             Action::CloseGroup { group } if !staying.is_empty() => {
                 self.dispatch_quietly(Action::RemoveFromGroups {
@@ -2701,6 +2783,7 @@ impl UiHost for AppCoordinator {
 
     fn toast_command(&self, command: &str) -> bool {
         crate::config_problems::toast_command(command)
+            || self.password_app_toast_command(command)
             || self.busy_toast_command(command)
             || self.quote_link_command(command)
     }
@@ -3267,6 +3350,10 @@ impl UiHost for AppCoordinator {
         self.open_file_path(&path);
     }
 
+    fn open_download(&self, path: String) {
+        self.open_download_file(&path);
+    }
+
     fn move_to_trash(
         &self,
         request: ardia_state::downloads::TrashRequest,
@@ -3626,6 +3713,22 @@ impl UiHost for AppCoordinator {
         self.frozen_picture_in(window_id)
     }
 
+    fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
+        self.picture_of(tab_id)
+    }
+
+    fn remember_tab_picture(&self, tab_id: &TabId) {
+        self.remember_picture(tab_id);
+    }
+
+    fn switcher_keys_held(&self) -> bool {
+        crate::synthetic_input::enabled() || crate::menu_tracking::switcher_keys_held()
+    }
+
+    fn video_tour(&self) -> bool {
+        crate::app_commands::video_tour_url().is_some()
+    }
+
     fn navigation_steps(
         &self,
         tab_id: &TabId,
@@ -3673,6 +3776,7 @@ impl UiHost for AppCoordinator {
 
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle) {
         crate::telemetry_events::mark_first_window();
+        self.post(|c| c.release_approval_notices());
         {
             let mut bridge = self.bridge.lock();
             bridge.gpui_requested.remove(&window_id);
@@ -4129,6 +4233,71 @@ mod tests {
         app.start();
         app.pump();
         app
+    }
+
+    #[test]
+    fn launch_tail_work_waits_for_the_pass_after_the_first_windows_and_runs_once() {
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("unit"),
+        ));
+        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let engine: Arc<dyn BrowserEngine> = mock.clone();
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        app.show_windows_before_tabs();
+        let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tabs_when_ran = Arc::new(Mutex::new(None));
+        {
+            let ran = ran.clone();
+            let tabs_when_ran = tabs_when_ran.clone();
+            let mock = mock.clone();
+            app.after_first_windows(move |_| {
+                ran.fetch_add(1, Ordering::SeqCst);
+                *tabs_when_ran.lock() = Some(mock.live_tabs().len());
+            });
+        }
+        let restored = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("https://restored.example/".into()),
+                frame: None,
+            })
+            .expect("a window")
+            .window
+            .expect("its id");
+        assert!(
+            mock.live_tabs().is_empty(),
+            "nothing reaches the engine before the app starts"
+        );
+        app.start();
+        assert!(
+            app.take_effects().iter().any(|e| matches!(e, ShellEffect::OpenBrowserWindow { window, .. } if *window == restored)),
+            "the launch pass asks for the restored window first"
+        );
+        assert_eq!(
+            ran.load(Ordering::SeqCst),
+            0,
+            "and leaves the launch tail for the next pass"
+        );
+        app.pump();
+        assert_eq!(
+            ran.load(Ordering::SeqCst),
+            1,
+            "the pass after it runs the launch tail"
+        );
+        assert!(
+            tabs_when_ran.lock().is_some_and(|tabs| tabs > 0),
+            "the tail runs after that pass has asked the engine for the window's tabs"
+        );
+        app.pump();
+        app.pump();
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "and only once");
     }
 
     #[test]
@@ -4604,6 +4773,35 @@ mod tests {
         assert!(
             state.group_of(second.as_str()).is_none(),
             "the page that stayed left the group"
+        );
+    }
+
+    #[test]
+    fn a_little_ardia_switch_that_no_longer_applies_after_asking_closes_nothing() {
+        let app = mock_coordinator();
+        let little = app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::LittleArdia,
+                profile: None,
+                url: Some("https://form.example/".into()),
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        let page = app
+            .store()
+            .snapshot()
+            .active_tab(little.as_str())
+            .map(|t| t.id.clone())
+            .unwrap();
+        let gone = Action::SwitchProfile {
+            window: little,
+            profile: ProfileId::new("deleted-while-asking"),
+        };
+        assert_eq!(
+            app.closing_after_asking(gone, std::slice::from_ref(&page), &[], false),
+            None
         );
     }
 
