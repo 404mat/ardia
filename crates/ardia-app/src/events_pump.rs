@@ -27,6 +27,7 @@ pub struct EngineFeed {
     subscription: EventSubscription,
     ready: Mutex<Option<Ready>>,
     control: Arc<Mutex<crate::control_ops::offscreen::ControlIdle>>,
+    pub(crate) clock: crate::clock::Clock,
 }
 
 impl EngineFeed {
@@ -53,13 +54,15 @@ impl EngineFeed {
         store: Arc<BrowserStore>,
         shutting_down: Arc<AtomicBool>,
     ) -> Arc<Self> {
+        let clock = crate::clock::Clock::default();
         let control = Arc::new(Mutex::new(
-            crate::control_ops::offscreen::ControlIdle::default(),
+            crate::control_ops::offscreen::ControlIdle::with_clock(clock.clone()),
         ));
         let feed = Arc::new(Self {
             subscription: engine.subscribe(),
             ready: Mutex::new(None),
             control: control.clone(),
+            clock,
         });
         feed.subscription.set_stamp(crate::counted::stamp);
         feed.subscription.set_tap(move |event| match event {
@@ -105,6 +108,10 @@ impl EngineFeed {
 
     pub(crate) fn control_idle_for(&self) -> Option<Duration> {
         self.control.lock().idle_for()
+    }
+
+    pub(crate) fn control_idle_since(&self) -> Option<std::time::Instant> {
+        self.control.lock().idle_since()
     }
 
     pub(crate) fn take_counted(&self) -> Vec<crate::counted::Counted<EngineEvent>> {
@@ -501,17 +508,13 @@ impl AppCoordinator {
                 log::info!("a shutdown the engine has since cancelled changes nothing");
             }
             EngineEvent::WillShutDown => self.engine_will_shut_down(),
-            EngineEvent::QuitCancelled => {
-                self.quit_cancelled_by_engine();
-                if !self.is_shutting_down() {
-                    self.control_quit_cancelled();
-                }
-            }
+            EngineEvent::QuitCancelled => self.quit_cancelled_by_engine(),
             EngineEvent::EventsDropped { count, resync } => {
                 log::warn!("the engine dropped {count} events");
                 if resync {
                     self.resync();
                 }
+                self.hidden_reconcile();
                 self.post(|coordinator| {
                     crate::control_ops::devtools::reconcile(coordinator);
                     coordinator.reconcile_control_status();
@@ -529,7 +532,8 @@ impl AppCoordinator {
                 opener,
                 disposition,
             } => self.on_tab_inserted(window, tab, opener, &disposition),
-            EngineEvent::TabRemoved { .. } | EngineEvent::RendererGone { .. } => {}
+            EngineEvent::TabRemoved { window, tab } => self.hidden_tab_removed(window, tab),
+            EngineEvent::RendererGone { .. } => {}
             EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
             EngineEvent::ActivationRequested { tab, .. } => {
                 if let Some(tab) = self.state_tab(tab) {
@@ -542,7 +546,10 @@ impl AppCoordinator {
                     }
                 }
             }
-            EngineEvent::TabWillClose { tab } => self.on_tab_will_close(tab),
+            EngineEvent::TabWillClose { tab } => {
+                self.hidden_tab_will_close(tab);
+                self.on_tab_will_close(tab);
+            }
             EngineEvent::FaviconChanged { tab, url } => self.on_favicon(tab, url),
             EngineEvent::AudioChanged {
                 tab,
@@ -768,7 +775,10 @@ impl AppCoordinator {
                 count,
                 request,
             } => self.confirm_close_with_downloads(window, count, request, event),
-            EngineEvent::WindowClosed { window } => self.on_window_closed(window),
+            EngineEvent::WindowClosed { window } => {
+                self.hidden_window_closed(window);
+                self.on_window_closed(window);
+            }
             EngineEvent::WindowCloseCancelled { window } => self.on_close_cancelled(window),
             EngineEvent::WindowCanTakeTabs { .. } => self.mark_dirty(),
             EngineEvent::ShowRequested { window, active } => {
@@ -1334,6 +1344,7 @@ impl AppCoordinator {
         opener: Option<EngineTabId>,
         disposition: &str,
     ) {
+        self.hidden_tab_inserted(window, tab);
         self.bridge
             .lock()
             .strip_follow
