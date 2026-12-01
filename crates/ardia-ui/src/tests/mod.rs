@@ -99,6 +99,7 @@ mod tab_strip_close;
 mod tab_switcher_keys;
 mod tab_switcher_page_focus;
 mod theme_layout;
+mod theme_mode;
 mod tick_scope;
 mod tile_glyph;
 mod tile_over_folder;

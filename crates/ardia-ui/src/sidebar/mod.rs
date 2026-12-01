@@ -1105,10 +1105,11 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
         } else {
             let other = model::shared_sections_for(c.state, c.window.id.as_str(), Some(&profile));
             let look = c.look.of_profile(c.state, &profile);
+            let look = look.ink();
             let chrome = Chrome {
                 sections: &other,
                 active: page_active(c, &profile),
-                look: &look,
+                look,
                 p: &look.p,
                 ..*c
             };
@@ -1310,6 +1311,9 @@ pub fn sidebar_body(c: &Chrome) -> AnyElement {
     let page_height = (c.layout.height - c.layout.header - field - footer_height(c)).max(0.0);
     let moving = pager_moving || footer_moving(&window_key, now);
     let swipe: SwipeHandler = std::rc::Rc::new(swipe_handler(c, c.layout.sidebar_width));
+    let surface = c;
+    let ink = c.ink();
+    let c = &ink;
     mouse_buttons::switch_profiles(div().id("sidebar-body"), c)
         .size_full()
         .flex()
@@ -1338,11 +1342,11 @@ pub fn sidebar_body(c: &Chrome) -> AnyElement {
         .children(footer(c, position))
         .child(Frames(moving))
         .child(folders::folder_panel(
-            c,
-            &c.sections.tiles,
-            c.layout.first_row_top,
+            surface,
+            &surface.sections.tiles,
+            surface.layout.first_row_top,
         ))
-        .children(drag::pin_slot_overlay(c))
+        .children(drag::pin_slot_overlay(surface))
         .into_any_element()
 }
 

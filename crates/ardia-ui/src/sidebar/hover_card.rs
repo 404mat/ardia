@@ -543,6 +543,8 @@ pub fn attach(
 }
 
 fn card_for(c: &Chrome, tab: &Arc<Tab>) -> Option<AnyElement> {
+    let surface = c.surface();
+    let c = &surface;
     let key = c.window.id.as_str();
     let (shown, leaving) = with_state(key, |s| {
         (
