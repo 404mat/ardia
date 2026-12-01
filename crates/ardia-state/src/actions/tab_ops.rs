@@ -1173,6 +1173,11 @@ impl Tx<'_> {
         } as usize;
         let next = stops[next].clone();
         if Some(&next) != active.as_ref() {
+            if self.s.tabs.get(&next).is_some_and(|t| {
+                t.page.is_asleep() || crate::pin_share::is_page_unloaded(self.s, &t.id)
+            }) {
+                self.out.counts.push(("tab_steps_to_unloaded", 1));
+            }
             self.switch_to(&next);
         }
         Ok(())

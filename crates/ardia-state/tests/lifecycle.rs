@@ -1708,7 +1708,7 @@ fn next_tab_stops_on_a_sleeping_tab() {
     w.act(Action::SleepTabs {
         tabs: vec![a.clone()],
     });
-    w.act(Action::CycleTab {
+    let onto_sleeping = w.act(Action::CycleTab {
         window: win.clone(),
         delta: 1,
     });
@@ -1717,6 +1717,12 @@ fn next_tab_stops_on_a_sleeping_tab() {
         a,
         "a sleeping tab is a stop, as in its sidebar row"
     );
+    assert_eq!(onto_sleeping.counts, [("tab_steps_to_unloaded", 1)]);
+    let onto_awake = w.act(Action::CycleTab {
+        window: win.clone(),
+        delta: 1,
+    });
+    assert!(onto_awake.counts.is_empty());
     check_invariants(&w.state);
 }
 
