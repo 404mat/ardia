@@ -25,7 +25,7 @@ function pr(overrides = {}) {
     mergeable: "MERGEABLE",
     author: "mantrakp04",
     autoMerge: true,
-    labels: ["vouch:trusted"],
+    labels: ["vouch:trusted", "land"],
     threads: 0,
     contexts: [],
     complete: true,
@@ -176,7 +176,7 @@ const failedNode = { __typename: "CheckRun", databaseId: 3, name: "GPUI crates",
 const linkedNode = { __typename: "CheckRun", databaseId: 4, name: "linked-issue", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 40, app: { slug: "github-actions" }, workflowRun: { databaseId: 6, event: "pull_request_target", workflow: { name: "Linked issue" } } } };
 const passing = [conventionsNode, greptileNode, linkedNode];
 
-function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base = "main", threads = [], totalThreads, labels = ["vouch:trusted"], author = "mantrakp04", autoMerge = true, contexts = passing, hasNextPage = false, state = "OPEN" } = {}) {
+function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base = "main", threads = [], totalThreads, labels = ["vouch:trusted", "land"], author = "mantrakp04", autoMerge = true, contexts = passing, hasNextPage = false, state = "OPEN" } = {}) {
   const head = String(number).repeat(40).slice(0, 40);
   return {
     number,
@@ -340,7 +340,7 @@ test("a dry run reads and plans but writes nothing", async () => {
 test("conflicting trusted branches go to the JSON merge with the App token and a fresh eligibility check, and the result is noted", async () => {
   const github = fakeGithub({
     pages: [[node({ number: 1, mergeable: "CONFLICTING" }), node({ number: 2, mergeable: "CONFLICTING" })]],
-    pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }] }, 2: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "2".repeat(40) }, labels: [{ name: "vouch:trusted" }, { name: "hold" }] } },
+    pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }, { name: "land" }] }, 2: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "2".repeat(40) }, labels: [{ name: "vouch:trusted" }, { name: "land" }, { name: "hold" }] } },
   });
   const seen = [];
   const mergeCandidates = async ({ candidates, token, defaultBranch, confirm }) => {
@@ -517,7 +517,7 @@ test("a held PR outside the read that shares a green head turns the board red, a
 
 test("a JSON merge is refused at the last moment when trust was revoked, even with vouch:trusted still on", async () => {
   for (const veto of ["vouch:unvouched", "vouch:denounced"]) {
-    const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING" })]], pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }, { name: veto }] } } });
+    const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING" })]], pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }, { name: "land" }, { name: veto }] } } });
     const confirmed = [];
     await shepherd.run({ github, context, core, now: NOW, appToken: "t", mergeCandidates: async ({ candidates, confirm }) => (confirmed.push(await confirm(candidates[0])), []) });
     assert.deepEqual(confirmed, [false], veto);
@@ -534,4 +534,18 @@ test("a workflow that failed before any job ran shows red on the board", async (
 test("the board reads each check suite's conclusion, which the gate needs to see a workflow that failed before any job ran", () => {
   const source = fs.readFileSync(path.join(__dirname, "shepherd.cjs"), "utf8");
   assert.match(source, /checkSuites\(first: 100\) \{ totalCount nodes \{ databaseId status conclusion /);
+});
+
+test("a PR without the land label is the author's to finish: no stall note, no JSON merge, no flake re-run", () => {
+  const unqueued = pr({ labels: ["vouch:trusted"], threads: 2, mergeable: "CONFLICTING" });
+  assert.equal(shepherd.stalledReasons(unqueued, ok, "main", null, { team }), null);
+  assert.deepEqual(shepherd.jsonCandidates([unqueued], {}, "m", "main"), []);
+  assert.deepEqual(shepherd.failedRuns([{ ...unqueued, contexts: [check({ runId: 5 })] }], []), []);
+});
+
+test("the last check before a JSON merge push needs the land label still on", async () => {
+  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING" })]], pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }] } } });
+  const confirmed = [];
+  await shepherd.run({ github, context, core, now: NOW, appToken: "t", mergeCandidates: async ({ candidates, confirm }) => (confirmed.push(await confirm(candidates[0])), []) });
+  assert.deepEqual(confirmed, [false]);
 });

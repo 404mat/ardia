@@ -27,6 +27,7 @@ const BOARD_COMMIT_PREFIX = "PR board ";
 const PAGE = 20;
 const THREAD_PAGE = 100;
 const TRUSTED = "vouch:trusted";
+const LAND = "land";
 const UNVOUCHED = "vouch:unvouched";
 const DENOUNCED = "vouch:denounced";
 const PR_EVENTS = new Set(["pull_request", "pull_request_target"]);
@@ -80,7 +81,7 @@ function describe(node, contexts, complete) {
 
 function untracked(pr) {
   const labels = new Set(pr.labels);
-  return pr.isDraft || labels.has(gate.HOLD) || labels.has(DENOUNCED) || labels.has(UNVOUCHED);
+  return pr.isDraft || !labels.has(LAND) || labels.has(gate.HOLD) || labels.has(DENOUNCED) || labels.has(UNVOUCHED);
 }
 
 function stalledReasons(pr, verdict, defaultBranch, jsonAttempt, { team = null, autoMergeAllowed = true } = {}) {
@@ -430,7 +431,7 @@ async function stillMergeable(github, repo, candidate, defaultBranch) {
   const { data } = await github.rest.pulls.get({ owner: repo.owner, repo: repo.repo, pull_number: candidate.number });
   const labels = (data.labels || []).map((item) => item.name);
   const vetoed = [gate.HOLD, UNVOUCHED, DENOUNCED].some((name) => labels.includes(name));
-  return data.state === "open" && !data.draft && data.head.sha === candidate.head && data.base.ref === defaultBranch && !vetoed && labels.includes(TRUSTED);
+  return data.state === "open" && !data.draft && data.head.sha === candidate.head && data.base.ref === defaultBranch && !vetoed && labels.includes(TRUSTED) && labels.includes(LAND);
 }
 
 async function run({ github, context, core, now = Date.now(), appToken = process.env.LAND_APP_TOKEN || "", dryRun = false, mergeCandidates = mergeMainModule.mergeCandidates }) {
