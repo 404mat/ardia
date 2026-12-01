@@ -95,13 +95,11 @@ jobs:
           fetch-depth: 2
       - id: scope
         name: Select tests
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           rustup toolchain install --profile minimal
-          if [ -n "$BASE_SHA" ]; then
-            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
-            python3 -I scripts/ci/gpui-plan.py --base "$BASE_SHA"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git rev-parse --verify HEAD^2 >/dev/null
+            python3 -I scripts/ci/gpui-plan.py --base HEAD^1
           else
             python3 -I scripts/ci/gpui-plan.py --full
           fi
