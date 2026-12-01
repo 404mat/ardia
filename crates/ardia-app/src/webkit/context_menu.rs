@@ -182,6 +182,8 @@ pub struct Target {
     pub search_engine: String,
     pub search_engine_id: String,
     pub native: Vec<String>,
+    pub native_enabled: Vec<String>,
+    pub link_frame: Option<String>,
 }
 
 fn is_web(url: Option<&str>) -> bool {
@@ -220,6 +222,10 @@ pub fn selection_label(text: &str) -> String {
 }
 
 impl Target {
+    fn opener_page(&self) -> Option<String> {
+        self.link_frame.clone().or_else(|| self.page.clone())
+    }
+
     fn is_plain_page(&self) -> bool {
         self.link.is_none()
             && self.image.is_none()
@@ -366,7 +372,7 @@ impl Builder<'_> {
     }
 
     fn link_items(&mut self) {
-        let page = self.target.page.clone();
+        let page = self.target.opener_page();
         let page = page.as_deref();
         let link = &self.target.link;
         self.push(open(
@@ -396,7 +402,7 @@ impl Builder<'_> {
     }
 
     fn image_items(&mut self) {
-        let page = self.target.page.clone();
+        let page = self.target.opener_page();
         let page = page.as_deref();
         let image = &self.target.image;
         self.push(open(
@@ -414,7 +420,7 @@ impl Builder<'_> {
     }
 
     fn media_items(&mut self, kind: MediaKind) {
-        let page = self.target.page.clone();
+        let page = self.target.opener_page();
         let page = page.as_deref();
         let media = &self.target.media;
         let video = kind == MediaKind::Video;
@@ -522,7 +528,7 @@ impl Builder<'_> {
         let selected = !self.target.selection.is_empty()
             || self
                 .target
-                .native
+                .native_enabled
                 .iter()
                 .any(|id| id == "Cut" || id == "Copy");
         let pasteable = self.target.pasteable;
@@ -1292,6 +1298,12 @@ pub(crate) mod mac {
                 .iter()
                 .filter_map(|item| native_id(&item))
                 .collect(),
+            native_enabled: proposed
+                .itemArray()
+                .iter()
+                .filter(|item| item.isEnabled())
+                .filter_map(|item| native_id(&item))
+                .collect(),
             ..Target::default()
         };
         if let Some(hit) = hit {
@@ -1309,6 +1321,9 @@ pub(crate) mod mac {
                 });
             }
             target.editable = flag(hit, c"isContentEditable");
+            target.link_frame = value(hit, c"frameInfo")
+                .and_then(|frame| value(&frame, c"request"))
+                .and_then(|request| url_text(&request, c"URL"));
         }
         unsafe {
             target.page = web
@@ -1623,13 +1638,25 @@ mod tests {
             editable: true,
             selection: String::new(),
             native: vec!["Cut".into(), "Copy".into(), "Paste".into()],
+            native_enabled: vec!["Cut".into(), "Copy".into(), "Paste".into()],
             ..page()
         };
         let menu = build(&target);
         assert!(menu.contains(&responder("Cut", c"cut:", true)));
         assert!(menu.contains(&responder("Copy", c"copy:", true)));
+        let caret_only = Target {
+            native_enabled: vec!["Paste".into()],
+            ..target.clone()
+        };
+        let menu = build(&caret_only);
+        assert!(
+            menu.contains(&responder("Cut", c"cut:", false)),
+            "WebKit's disabled Copy at a collapsed caret leaves Cut disabled"
+        );
+        assert!(menu.contains(&responder("Copy", c"copy:", false)));
         let nothing = Target {
             native: vec!["Paste".into()],
+            native_enabled: vec!["Paste".into()],
             ..target
         };
         let menu = build(&nothing);
@@ -1892,6 +1919,29 @@ mod tests {
             app.store().snapshot().windows[&window].tab_ids.len(),
             tabs_before,
             "no other provider gets the query"
+        );
+    }
+
+    #[test]
+    fn a_file_link_from_a_remote_frame_cannot_open_from_a_local_page() {
+        let local = Target {
+            page: Some("file:///tmp/top.html".into()),
+            link: Some("file:///etc/hosts".into()),
+            ..page()
+        };
+        let enabled = |target: &Target| {
+            build(target).iter().any(|e| {
+                matches!(e, Entry::Item { title, enabled: true, .. } if title == "Open Link in New Tab")
+            })
+        };
+        assert!(enabled(&local), "a local page may open its own file links");
+        let framed = Target {
+            link_frame: Some("https://remote.example/frame.html".into()),
+            ..local
+        };
+        assert!(
+            !enabled(&framed),
+            "a link inside a remote frame is judged by that frame, not the top page"
         );
     }
 }
