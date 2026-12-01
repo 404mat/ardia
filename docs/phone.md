@@ -5232,6 +5232,11 @@ the Info.plist key come from that one setting, and the two entitlement files dif
   `com.apple.developer.web-browser.public-key-credential`, which Apple granted on the team's account (the Mac app has
   it since #353). It needs `com.apple.developer.web-browser`, so it rides the same `ARDIA_DEFAULT_BROWSER` switch and
   the `NO` build has neither. Automatic signing puts it in the profile once the App ID has the capability.
+- **The signing side.** The capability is turned on per App ID, not per team. On 2026-12-01 the team held it only on
+  the Mac's `com.ardia.browser` (`WEB_BROWSER_PUBLIC_KEY_CREDENTIALS_REQUESTS` in iOS Release `status`), not on
+  `com.ardia.browser.ios`. Unlike the web-browser key, a missing grant doesn't fail the archive: Xcode signs without
+  error and leaves the key out of the signature (iOS Release `dry-run`, run 46570937531). `release-ios` reads the
+  signed app afterwards and refuses it, so check a new restricted key there, never by a green archive.
 - **What it does.** With it, WKWebView runs `navigator.credentials.create()` and `.get()` for any relying party, not
   only the app's associated domains, through the system passkey sheet: iCloud Keychain, and any passkey provider the
   user turned on in Settings › General › AutoFill & Passwords. Normal and private tabs both get it. Ardia has no
@@ -5240,8 +5245,8 @@ the Info.plist key come from that one setting, and the two entitlement files dif
 - **Sync.** Ardia sync carries no passkeys. They live in iCloud Keychain or the user's provider and sync there.
 - **Telemetry.** The daily `usage_counts` carries `passkey_entitled`, read once per launch from the app's own signed
   entitlements (ArdiaKit `SignedEntitlements`: the simulator's `__TEXT,__entitlements` section, else the code
-  signature's entitlements blob), not from a build setting. A release build reporting `false` means the profile lost
-  the key.
+  signature's entitlements blob), not from a build setting. A build made with `--no-default-browser` reports `false`
+  on purpose; from any other release build, `false` means the profile lost the key.
 - **Checking it.** The simulator doesn't enforce this key: on iOS 27.0 a simulator build without it (origin/main at
   2743a6038) registered and signed in on webauthn.io just like one with it, so a simulator run proves the flow, never
   the entitlement. Check the key instead: a simulator app carries it in `__TEXT,__entitlements`
