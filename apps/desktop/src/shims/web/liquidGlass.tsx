@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { drawAround, drawDom } from "../../../../../third_party/liquid-glass/dom-snapshot";
 import { DESIGN_HEIGHT, MIRROR, clamp, getGlassEngine, onGlassEngineChange, rgbCss, surfaceColorOf, type GlassEngine, type GlassLens, type GlassView, type Rgb } from "../../../../../third_party/liquid-glass/engine";
 import { GLASS_OPTICS, RIM_MIRROR, rgb, tintedGlass, type GlassOptics, type LiquidGlassStyle, type LiquidGlassTheme } from "./liquidGlassOptics";
-import { fixedApart, ownControl, ownOpacity } from "./liquidGlassPlace";
+import { ownControl, ownOpacity, paintsInFront } from "./liquidGlassPlace";
 
 const PAD_SIDE = 8;
 const PAD_TOP = 10;
@@ -83,7 +83,7 @@ export function mountGlass(host: HTMLDivElement, canvas: HTMLCanvasElement, ctx:
   let drawnAt: DOMRect | null = null;
   let settling = 0;
   const page = { canvas: document.createElement("canvas"), ctx: null as CanvasRenderingContext2D | null, key: "", at: 0, stale: true, fill: "" };
-  const skip = (el: Element) => el === own || el === host || el.hasAttribute("data-glass-skip") || fixedApart(el, own);
+  const skip = (el: Element) => el === own || el === host || el.hasAttribute("data-glass-skip") || paintsInFront(el, own);
   const dirty = () => {
     view.dirty = true;
     engine.wake();

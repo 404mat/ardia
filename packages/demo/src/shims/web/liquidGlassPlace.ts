@@ -26,6 +26,13 @@ export function ownOpacity(host: HTMLElement, own: Element) {
   return clamp(shown, FADED_RIM_FLOOR, 1);
 }
 
-export function fixedApart(el: Element, own: Element) {
-  return !el.contains(own) && getComputedStyle(el).position === "fixed";
+const overlaps = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+export function paintsInFront(el: Element, own: Element) {
+  if (el.contains(own)) return false;
+  const style = getComputedStyle(el);
+  if (style.position === "fixed") return true;
+  if (style.position !== "absolute" || parseInt(style.zIndex, 10) < 0) return false;
+  if (!(own.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) return false;
+  return overlaps(el.getBoundingClientRect(), own.getBoundingClientRect());
 }
