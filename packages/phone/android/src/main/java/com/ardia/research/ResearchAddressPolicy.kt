@@ -109,7 +109,7 @@ object ResearchAddressPolicy {
             byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x00 && byte(3) == 0x00 -> false
             byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x0d && byte(3) == 0xb8 -> false
             byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x00 && byte(3) == 0x02 && byte(4) == 0 && byte(5) == 0 -> false
-            byte(0) == 0x3f && (byte(1) and 0xf0) == 0xf0 -> false
+            byte(0) == 0x3f && byte(1) == 0xff && (byte(2) and 0xf0) == 0x00 -> false
             byte(0) == 0x5f && byte(1) == 0x00 -> false
             (byte(0) and 0xfe) == 0xfc -> false
             byte(0) == 0xfe && (byte(1) and 0xc0) == 0x80 -> false
