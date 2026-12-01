@@ -105,6 +105,8 @@ pub struct ScopeRuntime {
     pub(crate) recovering: HashSet<String>,
     pub(crate) reapplied: u64,
     pub(crate) owed: Vec<super::apply_batches::ApplyBatch>,
+    pub(crate) steps_dropped: u64,
+    pub(crate) applies_waited: u64,
     session_writes_at_start: Option<(Vec<String>, Vec<u64>)>,
     rebases_finished: u64,
     stamps_refused: u64,
@@ -863,6 +865,10 @@ pub trait Adapter {
         changed: &IndexSet<String>,
         records: &ApplyRecords,
     ) -> bool;
+    fn apply_waits(&self) -> bool {
+        false
+    }
+
     fn edited_at(&self, _value: &Value) -> Option<Millis> {
         None
     }
@@ -908,6 +914,7 @@ pub struct ScopeOptions<'a> {
     pub persist: Option<Box<Persist<'a>>>,
     pub hold_apply: Option<&'a dyn Fn() -> bool>,
     pub persist_applying: Option<Box<super::apply_batches::PersistApplying<'a>>>,
+    pub before_apply: Option<Box<dyn FnMut() + 'a>>,
     pub before_durable: Option<Box<BeforeDurable<'a>>>,
     pub launch: String,
     pub monotonic: fn() -> f64,
@@ -951,6 +958,7 @@ impl Default for ScopeOptions<'_> {
             persist: None,
             hold_apply: None,
             persist_applying: None,
+            before_apply: None,
             before_durable: None,
             launch: this_launch().to_owned(),
             monotonic: steady_ms,
@@ -1907,6 +1915,8 @@ pub struct CycleResult {
     pub reapplied: u64,
     pub session_base_writes: u64,
     pub stamps_refused: u64,
+    pub steps_dropped: u64,
+    pub applies_waited: u64,
 }
 
 pub struct SyncScopeArgs<'a, 'b> {
@@ -1997,6 +2007,7 @@ pub fn sync_scope(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
     let mut unapplied: Vec<String> = Vec::new();
     let mut held_apply = false;
     let mut journal_failed = false;
+    let mut waited_this_cycle = false;
     let hold = |options: &ScopeOptions| options.held();
     for (i, adapter) in adapters.iter_mut().enumerate() {
         let late = if publishes_late(state, adapter.as_ref()) && held {
@@ -2024,11 +2035,25 @@ pub fn sync_scope(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         held_apply = held_apply || hold(&options);
         let rebase_waits = held && rebasing(state, adapter.as_ref());
         let mut deferred = HashSet::new();
-        let ahead = if held_apply || rebase_waits {
-            super::apply_batches::WriteAhead {
-                batch: None,
-                failed: false,
-            }
+        let has_mine = keys.iter().any(|k| k.starts_with(&prefix));
+        let adapter_waits = !held_apply && !rebase_waits && has_mine && adapter.apply_waits();
+        if adapter_waits {
+            waited_this_cycle = true;
+            let joined_now = state.joined;
+            state
+                .apply_as
+                .get_or_insert_with(IndexMap::new)
+                .entry(prefix.clone())
+                .or_insert_with(|| {
+                    if joined_now {
+                        "joined".into()
+                    } else {
+                        "joining".into()
+                    }
+                });
+        }
+        let ahead = if held_apply || rebase_waits || adapter_waits {
+            super::apply_batches::WriteAhead::none()
         } else {
             let pending: Vec<String> = keys.iter().cloned().collect();
             super::apply_batches::write_ahead(
@@ -2040,7 +2065,12 @@ pub fn sync_scope(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
                 &mut options,
             )
         };
-        let cancelled = ahead.batch.is_some() && {
+        let cancelled = (ahead.batch.is_some() || (!ahead.failed && !ahead.held.is_empty())) && {
+            if ahead.batch.is_none()
+                && let Some(before) = options.before_apply.as_mut()
+            {
+                before();
+            }
             let raced = publish_adapter(
                 state,
                 adapter.as_mut(),
@@ -2061,6 +2091,7 @@ pub fn sync_scope(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         let applied = !held_apply
             && !rebase_waits
             && !cancelled
+            && !adapter_waits
             && apply_adapter(
                 state,
                 adapter.as_mut(),
@@ -2070,7 +2101,15 @@ pub fn sync_scope(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
                 &held_fn,
                 &mut deferred,
             );
-        super::apply_batches::finish_batch(state, ahead.batch, applied, (options.monotonic)());
+        let done_at = (options.monotonic)();
+        super::apply_batches::finish_batch_with_deferred(
+            state,
+            ahead.batch,
+            applied,
+            &deferred,
+            done_at,
+        );
+        super::apply_batches::finish_held(state, &ahead.held, applied, &keys, &deferred, done_at);
         if applied && deferred.is_empty() && !held {
             note_rebased(state, adapter.as_ref());
         }
@@ -2080,6 +2119,9 @@ pub fn sync_scope(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         } else {
             unapplied.extend(deferred);
         }
+    }
+    if waited_this_cycle {
+        state.runtime.applies_waited += 1;
     }
     let prefixes: Vec<String> = adapters.iter().map(|a| a.prefix().to_owned()).collect();
     unapplied.extend(
@@ -2127,6 +2169,8 @@ pub fn sync_scope(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         reapplied: super::apply_batches::take_reapplied(state),
         session_base_writes: session_base_writes_since_start(state),
         stamps_refused: std::mem::take(&mut state.runtime.stamps_refused),
+        steps_dropped: super::apply_batches::take_steps_dropped(state),
+        applies_waited: std::mem::take(&mut state.runtime.applies_waited),
     })
 }
 
@@ -2185,6 +2229,8 @@ mod rest_value_tests {
             ok: None,
             cut: None,
             k: IndexMap::from([("t:1".into(), (None, Some("1".into())))]),
+            settled: HashSet::new(),
+            superseded: HashSet::new(),
         }]);
         state.snapshot_at = 800;
         state.pending = 2;
