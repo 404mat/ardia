@@ -63,10 +63,6 @@ pub const WEBKIT_COUNTS: &[(&str, &str)] = &[
     ),
     ("dialogHeldWhileHidden", "webkit_dialogs_held_while_hidden"),
     (
-        "dialogSuspendedWhileHidden",
-        "webkit_dialogs_suspended_while_hidden",
-    ),
-    (
         "certificateInterstitial",
         "webkit_certificate_interstitials",
     ),

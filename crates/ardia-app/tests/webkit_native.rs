@@ -250,119 +250,6 @@ mod macos {
         })
     }
 
-    fn sheet_of(window: &AnyObject) -> Option<objc2::rc::Retained<AnyObject>> {
-        unsafe { msg_send![window, attachedSheet] }
-    }
-
-    fn page_window_for_dialogs(view: *mut AnyObject) -> Option<objc2::rc::Retained<AnyObject>> {
-        unsafe {
-            let frame = objc2_foundation::NSRect::new(
-                objc2_foundation::NSPoint::new(-20000.0, -20000.0),
-                objc2_foundation::NSSize::new(800.0, 600.0),
-            );
-            let window: *mut AnyObject = msg_send![class!(NSWindow), alloc];
-            let window: *mut AnyObject = msg_send![
-                window,
-                initWithContentRect: frame,
-                styleMask: 1usize,
-                backing: 2usize,
-                defer: objc2::runtime::Bool::YES
-            ];
-            let window = objc2::rc::Retained::from_raw(window)?;
-            let _: () = msg_send![&*window, setReleasedWhenClosed: objc2::runtime::Bool::NO];
-            let content: *mut AnyObject = msg_send![&*window, contentView];
-            let holder: *mut AnyObject = msg_send![class!(NSView), new];
-            let _: () = msg_send![content, addSubview: holder];
-            let _: () = msg_send![holder, addSubview: view];
-            let _: () = msg_send![holder, release];
-            let _: () = msg_send![&*window, orderBack: std::ptr::null::<AnyObject>()];
-            Some(window)
-        }
-    }
-
-    fn a_dialog_steps_aside_while_its_tab_is_hidden(run: &mut Run, base: &str) {
-        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
-        let tab = TabId::new("native-dialog-tab");
-        let opened = page::open(spec(&tab, format!("{base}/hsts"), &seen)).is_some();
-        if !opened || !wait(10, titled(&seen, "hsts")) {
-            run.check("the dialog page loads", false);
-            page::close(&tab);
-            return;
-        }
-        let Some(view) = page::view(&tab).map(|v| v.0.cast::<AnyObject>()) else {
-            run.check("the page has a view for the dialog checks", false);
-            page::close(&tab);
-            return;
-        };
-        let Some(window) = page_window_for_dialogs(view) else {
-            run.check("the page hosts in a window for the dialog checks", false);
-            page::close(&tab);
-            return;
-        };
-        let holder: *mut AnyObject = unsafe { msg_send![view, superview] };
-        let _ = evaluated_on(
-            &tab,
-            "setTimeout(() => { document.title = \"answered \" + confirm(\"Stay?\"); }, 0); post(\"result\", \"1\")",
-        );
-        let shown = wait(5, || sheet_of(&window).is_some());
-        unsafe {
-            let _: () = msg_send![holder, setHidden: objc2::runtime::Bool::YES];
-        }
-        let put_away = wait(5, || sheet_of(&window).is_none());
-        pump(Duration::from_millis(300));
-        let unanswered = !any(
-            &seen,
-            |e| matches!(e, WebKitEvent::Navigation(n) if n.title.starts_with("answered")),
-        );
-        unsafe {
-            let _: () = msg_send![holder, setHidden: objc2::runtime::Bool::NO];
-        }
-        let back = wait(5, || sheet_of(&window).is_some());
-        if let Some(sheet) = sheet_of(&window) {
-            unsafe {
-                let _: () = msg_send![&*window, endSheet: &*sheet, returnCode: 1000isize];
-            }
-        }
-        let answered = wait(5, || {
-            any(
-                &seen,
-                |e| matches!(e, WebKitEvent::Navigation(n) if n.title == "answered true"),
-            )
-        });
-        if !(shown && put_away && unanswered && back && answered) {
-            eprintln!(
-                "dialog steps: shown {shown} put away {put_away} unanswered {unanswered} back {back} answered {answered}"
-            );
-        }
-        run.check(
-            "a dialog showing when its tab's view is hidden is put away unanswered and comes back with the tab",
-            shown && put_away && unanswered && back && answered,
-        );
-        unsafe {
-            let _: () = msg_send![view, removeFromSuperview];
-            let _: () = msg_send![&*window, orderOut: std::ptr::null::<AnyObject>()];
-            let _: () = msg_send![&*window, close];
-        }
-        page::close(&tab);
-        pump(Duration::from_millis(200));
-    }
-
-    fn evaluated_on(tab: &TabId, script: &str) -> Option<String> {
-        let answer: Arc<Mutex<Option<Option<String>>>> = Arc::new(Mutex::new(None));
-        let slot = answer.clone();
-        page::evaluate(
-            tab,
-            script,
-            Box::new(move |value| {
-                if let Ok(mut slot) = slot.lock() {
-                    *slot = Some(value);
-                }
-            }),
-        );
-        wait(5, || answer.lock().is_ok_and(|a| a.is_some()));
-        answer.lock().ok().and_then(|a| a.clone()).flatten()
-    }
-
     fn titled<'a>(seen: &'a Seen, title: &'static str) -> impl FnMut() -> bool + 'a {
         move || {
             any(
@@ -821,8 +708,6 @@ mod macos {
             "a page with an HSTS header loads",
             wait(10, titled(&seen, "hsts")),
         );
-
-        a_dialog_steps_aside_while_its_tab_is_hidden(&mut run, &base);
 
         page::load(&tab, &format!("{base}/dialogs"));
         run.check(

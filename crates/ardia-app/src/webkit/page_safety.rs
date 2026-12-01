@@ -24,17 +24,8 @@ struct DialogRequest {
 
 struct ShownDialog {
     settled: Rc<Cell<bool>>,
-    answered: Rc<RefCell<Option<Answered>>>,
     cancelled: Rc<RefCell<Option<Cancelled>>>,
     sheet: Option<Retained<AnyObject>>,
-    alert: Retained<AnyObject>,
-    parent: Retained<AnyObject>,
-    title: String,
-    message: String,
-    buttons: Vec<&'static str>,
-    field: Option<Retained<AnyObject>>,
-    offers_suppression: bool,
-    unseen_checks: u8,
 }
 
 struct HeldBlocked {
@@ -49,8 +40,6 @@ struct Safety {
     private: bool,
     waiting: VecDeque<DialogRequest>,
     shown: Option<ShownDialog>,
-    watching_dialog: bool,
-    suppression_ticked: bool,
     script_dialogs: usize,
     suppressed: bool,
     retry_queued: bool,
@@ -192,7 +181,7 @@ fn foremost_window(delegate: &PageDelegate) -> Option<Retained<AnyObject>> {
     if delegate.ivars().tab.borrow().is_none() {
         return None;
     }
-    let hidden: bool = unsafe { msg_send![&*web, isHiddenOrHasHiddenAncestor] };
+    let hidden: bool = unsafe { msg_send![&*web, isHidden] };
     if hidden {
         return None;
     }
@@ -251,9 +240,6 @@ fn retry_dialogs_later(delegate: &PageDelegate) {
 }
 
 fn show_next_dialog(delegate: &PageDelegate) {
-    if known_safety(delegate, |_| ()).is_none() {
-        return;
-    }
     with_safety(delegate, |s| s.retry_queued = false);
     let busy = with_safety(delegate, |s| s.shown.is_some() || s.waiting.is_empty());
     if busy {
@@ -269,7 +255,13 @@ fn show_next_dialog(delegate: &PageDelegate) {
     let offers = request.offers_suppression;
     let settled = Rc::new(Cell::new(false));
     let cancelled = Rc::new(RefCell::new(Some(request.cancelled)));
-    let answered = Rc::new(RefCell::new(Some(request.answered)));
+    with_safety(delegate, |s| {
+        s.shown = Some(ShownDialog {
+            settled: settled.clone(),
+            cancelled: cancelled.clone(),
+            sheet: None,
+        })
+    });
     let me: Retained<PageDelegate> = delegate.retain();
     unsafe {
         let alert: Retained<AnyObject> = msg_send![objc2::class!(NSAlert), new];
@@ -295,27 +287,9 @@ fn show_next_dialog(delegate: &PageDelegate) {
             let button: Option<Retained<AnyObject>> = msg_send![&*alert, suppressionButton];
             if let Some(button) = button {
                 let _: () = msg_send![&*button, setTitle: &*ns(text::SUPPRESS_DIALOGS)];
-                if with_safety(delegate, |s| std::mem::take(&mut s.suppression_ticked)) {
-                    let _: () = msg_send![&*button, setState: 1isize];
-                }
             }
         }
-        with_safety(delegate, |s| {
-            s.shown = Some(ShownDialog {
-                settled: settled.clone(),
-                answered: answered.clone(),
-                cancelled: cancelled.clone(),
-                sheet: None,
-                alert: alert.clone(),
-                parent: window.clone(),
-                title: request.title.clone(),
-                message: request.message.clone(),
-                buttons: request.buttons.clone(),
-                field: field.clone(),
-                offers_suppression: offers,
-                unseen_checks: 0,
-            })
-        });
+        let answered = RefCell::new(Some(request.answered));
         let keep_alert = alert.clone();
         let block = RcBlock::new(move |response: isize| {
             if settled.replace(true) {
@@ -353,106 +327,10 @@ fn show_next_dialog(delegate: &PageDelegate) {
             }
         });
     }
-    watch_dialog_later(delegate);
-}
-
-const DIALOG_WATCH_SECONDS: f64 = 0.25;
-const UNSEEN_CHECKS_BEFORE_SUSPEND: u8 = 2;
-
-fn watch_dialog_later(delegate: &PageDelegate) {
-    let already = with_safety(delegate, |s| {
-        std::mem::replace(&mut s.watching_dialog, true)
-    });
-    if already {
-        return;
-    }
-    unsafe {
-        let _: () = msg_send![
-            delegate,
-            performSelector: sel!(ardiaWatchDialog),
-            withObject: None::<&AnyObject>,
-            afterDelay: DIALOG_WATCH_SECONDS
-        ];
-    }
-}
-
-fn watch_dialog(delegate: &PageDelegate) {
-    let Some(parent) = known_safety(delegate, |s| s.shown.as_ref().map(|d| d.parent.clone()))
-    else {
-        return;
-    };
-    with_safety(delegate, |s| s.watching_dialog = false);
-    let Some(parent) = parent else {
-        return;
-    };
-    let seen = foremost_window(delegate).is_some_and(|w| std::ptr::eq(&*w, &*parent));
-    let unseen = with_safety(delegate, |s| {
-        s.shown.as_mut().map_or(0, |d| {
-            d.unseen_checks = if seen { 0 } else { d.unseen_checks + 1 };
-            d.unseen_checks
-        })
-    });
-    if unseen >= UNSEEN_CHECKS_BEFORE_SUSPEND {
-        suspend_dialog(delegate);
-        retry_dialogs_later(delegate);
-        return;
-    }
-    watch_dialog_later(delegate);
-}
-
-fn suppression_on(alert: &AnyObject) -> bool {
-    unsafe {
-        let button: Option<Retained<AnyObject>> = msg_send![alert, suppressionButton];
-        button.is_some_and(|b| {
-            let state: isize = msg_send![&*b, state];
-            state == 1
-        })
-    }
-}
-
-fn suspend_dialog(delegate: &PageDelegate) {
-    let Some(shown) = with_safety(delegate, |s| s.shown.take()) else {
-        return;
-    };
-    if shown.settled.replace(true) {
-        return;
-    }
-    let ticked = shown.offers_suppression && suppression_on(&shown.alert);
-    let typed = shown.field.as_ref().map(|field| unsafe {
-        let value: Retained<NSString> = msg_send![&**field, stringValue];
-        value.to_string()
-    });
-    if let Some(sheet) = &shown.sheet {
-        unsafe {
-            let parent: Option<Retained<AnyObject>> = msg_send![&**sheet, sheetParent];
-            if let Some(parent) = parent {
-                let _: () = msg_send![&*parent, endSheet: &**sheet, returnCode: -1001isize];
-            }
-        }
-    }
-    let answered = shown.answered.borrow_mut().take();
-    let cancelled = shown.cancelled.borrow_mut().take();
-    let (Some(answered), Some(cancelled)) = (answered, cancelled) else {
-        return;
-    };
-    crate::webkit::telemetry::note_webkit_count("dialogSuspendedWhileHidden");
-    with_safety(delegate, |s| {
-        s.suppression_ticked |= ticked;
-        s.waiting.push_front(DialogRequest {
-            title: shown.title,
-            message: shown.message,
-            buttons: shown.buttons,
-            field: typed,
-            offers_suppression: shown.offers_suppression,
-            answered,
-            cancelled,
-        })
-    });
 }
 
 fn cancel_dialogs(delegate: &PageDelegate) {
     let (dropped, shown) = with_safety(delegate, |s| {
-        s.suppression_ticked = false;
         (std::mem::take(&mut s.waiting), s.shown.take())
     });
     for request in dropped {

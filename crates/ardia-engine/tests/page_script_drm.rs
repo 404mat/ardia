@@ -1,5 +1,5 @@
 #[test]
-fn a_stream_frozen_by_its_own_failed_keys_after_it_started_is_reported_and_nothing_unrelated_is() {
+fn every_drm_offer_is_tied_to_the_element_whose_keys_or_playback_failed() {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ran = std::process::Command::new("node")
         .arg(manifest.join("tests/page_script_drm.mjs"))
@@ -16,17 +16,25 @@ fn a_stream_frozen_by_its_own_failed_keys_after_it_started_is_reported_and_nothi
         reports,
         serde_json::json!({
             "frozen_after_start": "reported after start",
-            "frozen_after_start_without_activation": "reported after start",
+            "frozen_after_start_by_key_status": "reported after start",
             "still_playing": "quiet",
             "seeked_back_and_playing": "quiet",
             "paused_after_failure": "quiet",
+            "paused_failure_then_resumes_into_a_stall": "reported after start",
+            "failure_before_first_frame_then_a_second_of_frames": "reported after start",
             "last_frames_then_frozen": "reported after start",
-            "keys_replaced_during_grace": "quiet",
+            "keys_replaced": "quiet",
+            "retry_succeeds": "quiet",
+            "fresh_failure_near_the_end_of_a_watch": "reported after start",
+            "source_changed": "quiet",
+            "unused_session_fails_while_a_clear_video_stalls": "quiet",
+            "decode_error_on_unrelated_clear_media": "quiet",
             "another_instance_of_the_same_system_fails": "quiet",
             "other_systems_keys_stall_after_a_refused_probe": "quiet",
-            "never_started": "reported",
-            "no_media": "reported",
             "clear_video_drained_after_a_refused_probe": "quiet",
+            "encrypted_video_without_keys_after_a_refused_probe": "reported",
+            "user_activated_refusal_on_a_page_with_no_media": "reported",
+            "frozen_after_start_without_activation": "reported after start",
         })
     );
 }
