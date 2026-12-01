@@ -803,6 +803,18 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
     ]
 }
 
+fn share_bar_label(is_shared: bool, host: &str, strong: Hsla) -> gpui::StyledText {
+    let what = if is_shared { "this tab" } else { "another tab" };
+    let lead = "Sharing ";
+    let text = format!("{lead}{what} with {host}");
+    let bold = gpui::HighlightStyle {
+        font_weight: Some(FontWeight::SEMIBOLD),
+        color: Some(strong),
+        ..Default::default()
+    };
+    gpui::StyledText::new(text).with_highlights([(lead.len()..lead.len() + what.len(), bold)])
+}
+
 pub fn share_bar(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
     let window = c.window.id.as_str().to_owned();
     let (capturer, share) = match c.host.share_bar(tab) {
@@ -879,19 +891,13 @@ pub fn share_bar(c: &Chrome, tab: &TabId) -> Option<AnyElement> {
             )
             .child(
                 div()
+                    .debug_selector(|| "share-bar-label".into())
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(px(TypeSize::Body.points()))
                     .text_color(p.text_secondary)
-                    .child("Sharing ")
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child(if is_shared { "this tab" } else { "another tab" }),
-                    )
-                    .child(SharedString::from(format!(" with {host}"))),
+                    .child(share_bar_label(is_shared, &host, p.text)),
             )
             .child(action)
             .child(pill("share-dismiss", "Dismiss", p, move |_, _, _| {
