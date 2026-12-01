@@ -722,9 +722,13 @@ impl crate::coordinator::AppCoordinator {
             } => {
                 let state = self.store().snapshot();
                 let named = if engine.is_empty() {
-                    state.default_search_engine()
+                    Some(state.default_search_engine())
                 } else {
-                    ardia_state::omnibox::engines::engine_by_id(&state.search_engines(), &engine)
+                    state.search_engines().into_iter().find(|e| e.id == engine)
+                };
+                let Some(named) = named else {
+                    log::debug!("a WebKit menu search named an engine that's gone");
+                    return;
                 };
                 let url = named.search_url(&text);
                 match new_tab(url) {
@@ -1862,5 +1866,32 @@ mod tests {
             other.search_url("rust")
         );
         assert!(!opened.contains(&default.search_url("rust")));
+    }
+
+    #[test]
+    fn a_search_whose_engine_is_gone_opens_nothing() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let (app, window) = menu_app("bb8-search-gone");
+        let state = app.store().snapshot();
+        let tabs_before = state.windows[&window].tab_ids.len();
+        let listed = state
+            .active_tab(window.as_str())
+            .expect("a tab")
+            .as_ref()
+            .clone();
+        app.on_webkit_menu(
+            &listed,
+            MenuCommand::Search {
+                text: "rust".into(),
+                engine: "removed-engine".into(),
+                background: false,
+            },
+        );
+        assert_eq!(
+            app.store().snapshot().windows[&window].tab_ids.len(),
+            tabs_before,
+            "no other provider gets the query"
+        );
     }
 }
