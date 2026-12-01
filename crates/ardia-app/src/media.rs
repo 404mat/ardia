@@ -63,6 +63,7 @@ pub struct MediaState {
     pub autoplay_blocked_at: HashMap<TabId, std::time::Instant>,
     pub full_screen_refused_at: HashMap<TabId, std::time::Instant>,
     pub full_screen_pip_hold: FullScreenPipHold,
+    pub webkit_faults: crate::webkit::telemetry::SessionFaults,
     generation: u64,
 }
 

@@ -135,6 +135,8 @@ impl AppCoordinator {
                 }
             );
         }
+        let search = state.default_search_engine();
+        crate::webkit::context_menu::set_search_engine(&search.id, &search.name);
         self.reconcile_webkit(&self.store().snapshot());
         let state = self.store().snapshot();
         self.bridge.lock().lifecycle.begin_pass();
@@ -400,6 +402,7 @@ impl AppCoordinator {
         engine_tab: EngineTabId,
         engine: &Arc<dyn BrowserEngine>,
     ) {
+        self.note_shown_tab_closing(engine_tab);
         self.unbind_tab(tab);
         let confirmed = {
             let mut bridge = self.bridge.lock();
@@ -492,12 +495,14 @@ impl AppCoordinator {
                     .closing_windows
                     .insert(engine_window, crate::counted::token());
                 bridge.engine_active.remove(&window);
+                bridge.strip_follow.forget(&window);
                 bridge.shown.remove(&window);
                 bridge.window_profiles.remove(&window);
                 bridge.placeholders.remove(&window);
                 bridge.gpui_requested.remove(&window);
             }
             self.forget_closed_window(&window);
+            self.rehome_waiting_links(&window, state, engine);
             if let Err(problem) = engine.close_window(engine_window)
                 && !problem.is_gone()
             {
@@ -580,17 +585,31 @@ impl AppCoordinator {
         if let Some(engine_tab) = active {
             let current = self.bridge.lock().engine_active.get(&window.id).copied();
             if current != Some(engine_tab) {
+                let now = std::time::Instant::now();
+                self.bridge
+                    .lock()
+                    .strip_follow
+                    .sent(&window.id, engine_tab, now);
                 match engine.activate_tab(engine_window, engine_tab) {
                     Ok(()) => {
-                        self.bridge
-                            .lock()
-                            .engine_active
-                            .insert(window.id.clone(), engine_tab);
+                        {
+                            let mut bridge = self.bridge.lock();
+                            let left = current.and_then(|c| bridge.tabs.by_right(&c).cloned());
+                            bridge.engine_active.insert(window.id.clone(), engine_tab);
+                            if let Some(tab) = window.active_tab() {
+                                bridge
+                                    .strip_follow
+                                    .switched(&window.id, left, tab.clone(), now);
+                            }
+                        }
                         if let Some(tab) = window.active_tab() {
                             self.note_front_tab(&window.id, tab);
                         }
                     }
-                    Err(problem) => log::debug!("{} couldn't show its tab: {problem}", window.id),
+                    Err(problem) => {
+                        ardia_telemetry::counts::count("tab_strip_commands_refused");
+                        log::debug!("{} couldn't show its tab: {problem}", window.id)
+                    }
                 }
             }
         }
@@ -1183,6 +1202,7 @@ impl AppCoordinator {
 
 impl AppCoordinator {
     pub(crate) fn forget_closed_window(&self, window: &WindowId) {
+        crate::little_handoff::closed(window);
         self.close_popup(window);
         self.shut_side_panel(window);
         let mut bridge = self.bridge.lock();

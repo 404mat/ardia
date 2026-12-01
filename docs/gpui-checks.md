@@ -37,7 +37,7 @@ scripts unless noted. Errors fail the check; warnings are printed.
 | `owned-sections-copy` | error | `sections_for(` outside the sidebar model: a deep copy of the sidebar model; draw code takes `shared_sections_for` |
 | `clone-in-render` | warning | cloning a whole entity state or a collection field inside a render body |
 | `collect-then-iterate` | warning | `.collect::<Vec<_>>()` followed by `.iter()`, `.into_iter()`, `.len()` or `.is_empty()` |
-| `flex-text-without-min-width` | warning | `.flex_1()` text columns without `.min_w_0()` (the consent card and settings overlaps) |
+| `flex-text-without-min-width` | error | `.flex_1()` text columns without `.min_w_0()` (the consent card and settings overlaps) |
 | `unwrap-on-io` | warning | `unwrap`/`expect` on file, IPC or parse results in app code |
 
 Rules from the GPUI skills (`~/.claude/skills/gpui-*`), each tagged with its source in its message and `metadata`:
@@ -67,7 +67,13 @@ can't see), `use gpui::*`, `.when()` over `if`, and the `-q`/`./script/clippy` b
 
 Exceptions: a finding a rule can't tell from a real one goes into that rule's `ignores` with the reason in its `note`.
 `tools/lint-rules/pending.txt` lists findings in code another change is replacing (`<rule> <path> <reason>`); they print
-as `pending` and don't fail.
+as `pending` and don't fail. `tools/lint-rules/allow.txt` lists statics checked to be safe (`<rule> <path>::<NAME>
+<reason>`); a full scan fails on an entry no finding matches, so a removed static takes its entry with it.
+
+`process-wide-view-state` flags a mutable `static` in `ardia-ui` (atomics, `Mutex`, `RwLock`, cells, `static mut`, and a `OnceLock` whose `set()` the file calls).
+Every window and every parallel test shares it, so one's write changes another's (#5490). Keep the state on the view,
+entity or task that owns it. Only an id generator, a cache keyed by its inputs, or state the app truly has once goes in
+`allow.txt`. `thread_local!` isn't flagged, because each test runs on its own thread.
 
 ### Render reach
 

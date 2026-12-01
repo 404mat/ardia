@@ -1,5 +1,6 @@
-use ardia_state::Action;
 use ardia_state::model::TabPin;
+use ardia_state::{Action, TabId};
+use gpui::AppContext as _;
 use gpui::TestAppContext;
 
 use crate::UiHost;
@@ -253,11 +254,143 @@ fn a_shared_tab_shows_the_share_bar_until_dismissed(cx: &mut TestAppContext) {
         browser.redraw(cx);
     }
     assert!(browser.bounds(cx, "share-bar").is_some());
-    browser.host.dismiss_share_bar(capturer, tab);
+    browser
+        .host
+        .dismiss_share_bar(capturer.clone(), tab.clone());
     browser.redraw(cx);
     std::thread::sleep(std::time::Duration::from_millis(200));
     browser.redraw(cx);
     assert!(browser.bounds(cx, "share-bar").is_none());
+    assert!(
+        badge_on(&browser, cx, &tab),
+        "dismissing the bar keeps the share going"
+    );
+    assert!(badge_on(&browser, cx, &capturer));
+}
+
+#[gpui::test]
+fn a_capture_badge_hides_the_peek_mark_it_would_share_a_corner_with(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let shared = browser.active();
+    let capturer = browser.new_tab(cx, "https://meet.example/room");
+    let mark: &'static str = Box::leak(format!("peek-mark:{}", capturer.as_str()).into_boxed_str());
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peek.example/page".into(),
+            source: Some(capturer.clone()),
+        },
+    );
+    assert!(browser.bounds(cx, mark).is_some());
+    share_into(&browser, cx, &shared, &capturer);
+    assert!(badge_on(&browser, cx, &capturer));
+    assert!(browser.bounds(cx, mark).is_none());
+}
+
+#[gpui::test]
+fn a_capture_badge_hides_the_engine_mark_it_would_share_a_corner_with(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, |host| host.set_webkit(true, false, false));
+    let shared = browser.active();
+    let capturer = browser.new_tab(cx, "https://app.example/call");
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set(
+                "websiteEngines",
+                serde_json::json!({ "https://app.example": "webkit" }),
+            ),
+            from_sync: false,
+        },
+    );
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "engine-mark:safari").is_some());
+    share_into(&browser, cx, &shared, &capturer);
+    assert!(badge_on(&browser, cx, &capturer));
+    assert!(browser.bounds(cx, "engine-mark:safari").is_none());
+}
+
+fn share_into(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    shared: &ardia_state::TabId,
+    capturer: &ardia_state::TabId,
+) {
+    browser.host.set_share_bar(
+        shared,
+        capturer,
+        crate::media::share::TabShare {
+            captured: shared.clone(),
+            origin: "https://meet.example".into(),
+            dismissed: Default::default(),
+        },
+    );
+    for _ in 0..3 {
+        browser.redraw(cx);
+    }
+}
+
+fn badge_on(browser: &Browser, cx: &mut TestAppContext, tab: &ardia_state::TabId) -> bool {
+    let selector: &'static str =
+        Box::leak(format!("capture-badge:{}", tab.as_str()).into_boxed_str());
+    browser.bounds(cx, selector).is_some()
+}
+
+#[gpui::test]
+fn the_shared_tab_and_the_tab_sharing_it_carry_the_screen_share_badge_in_the_sidebar(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let shared = browser.active();
+    let capturer = browser.new_tab(cx, "https://meet.example/room");
+    let bystander = browser.new_tab(cx, "https://news.example/");
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: shared.clone(),
+        },
+    );
+    share_into(&browser, cx, &shared, &capturer);
+    assert!(badge_on(&browser, cx, &shared));
+    assert!(badge_on(&browser, cx, &capturer));
+    assert!(!badge_on(&browser, cx, &bystander));
+}
+
+#[gpui::test]
+fn a_pinned_tile_being_shared_carries_the_screen_share_badge(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let shared = browser.new_tab(cx, "https://docs.example/");
+    browser.act(
+        cx,
+        Action::SetPin {
+            tab: shared.clone(),
+            pin: Some(TabPin::TILE),
+        },
+    );
+    let capturer = browser.new_tab(cx, "https://meet.example/room");
+    share_into(&browser, cx, &shared, &capturer);
+    assert!(badge_on(&browser, cx, &shared));
+}
+
+#[gpui::test]
+fn the_share_bar_says_who_sees_what_on_one_line(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    let capturer = browser.new_tab(cx, "https://meet.example/room");
+    browser.act(cx, Action::ActivateTab { tab: tab.clone() });
+    share_into(&browser, cx, &tab, &capturer);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    browser.redraw(cx);
+    let bar = browser.bounds(cx, "share-bar").expect("the share bar");
+    let label = browser.bounds(cx, "share-bar-label").expect("its label");
+    assert!(
+        label.size.height < gpui::px(24.),
+        "the label wraps onto several lines: {label:?}"
+    );
+    assert!(
+        label.top() >= bar.top() && label.bottom() <= bar.bottom(),
+        "{label:?} spills out of {bar:?}"
+    );
 }
 
 #[gpui::test]
@@ -334,6 +467,58 @@ fn a_webkit_page_asking_to_share_is_offered_no_tabs(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn the_share_picker_offers_no_webkit_tab_to_share(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let asking = browser.active();
+    let chromium = browser.new_tab(cx, "https://docs.example/notes");
+    let webkit = browser.new_tab(cx, "https://video.example/watch");
+    for tab in [&asking, &chromium, &webkit] {
+        browser.act(
+            cx,
+            Action::UpdatePage {
+                tab: tab.clone(),
+                update: ardia_state::PageUpdate {
+                    url: Some(
+                        browser
+                            .state()
+                            .tab(tab.as_str())
+                            .map(|t| t.url.clone())
+                            .filter(|url| url.starts_with("https:"))
+                            .unwrap_or_else(|| "https://meet.example/room".into()),
+                    ),
+                    ..Default::default()
+                },
+            },
+        );
+    }
+    browser.act(
+        cx,
+        Action::SetEngine {
+            tab: webkit.clone(),
+            engine: Some(ardia_state::model::PageEngine::Webkit),
+        },
+    );
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: asking.clone(),
+        },
+    );
+    browser.host.set_display_request(&asking, display_request());
+    browser.redraw(cx);
+    let card = |tab: &TabId| -> &'static str {
+        Box::leak(format!("share-card:tab:{tab}").into_boxed_str())
+    };
+    assert!(browser.bounds(cx, "share-picker").is_some());
+    assert!(browser.bounds(cx, card(&asking)).is_some());
+    assert!(browser.bounds(cx, card(&chromium)).is_some());
+    assert!(
+        browser.bounds(cx, card(&webkit)).is_none(),
+        "a tab whose page is in WebKit can't be captured, so it gets no card"
+    );
+}
+
 fn scratch_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("ardia-ui-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -399,4 +584,106 @@ fn a_drop_installs_nothing_unless_every_file_is_a_crx_on_disk(cx: &mut TestAppCo
             "{paths:?} installed something"
         );
     }
+}
+
+#[gpui::test]
+fn the_sidebar_players_glass_shadow_is_not_cut_at_the_card(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    gpui::VisualTestContext::from_window(browser.handle.into(), cx)
+        .set_composites_liquid_glass(true);
+    crate::look::note_liquid_glass_available(true);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("interfaceStyle", "glass"),
+            from_sync: false,
+        },
+    );
+    let first = browser.active();
+    let music = browser.new_tab(cx, "https://music.example.com/play");
+    browser.act(cx, Action::ActivateTab { tab: music.clone() });
+    browser
+        .host
+        .set_now_playing(&music, Some(playing()), crate::media::mini_player::now_ms());
+    browser.act(cx, Action::ActivateTab { tab: first });
+    browser.redraw(cx);
+    let card = browser.bounds(cx, "sidebar-player").expect("the player");
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        let scene = window.rendered_scene();
+        let near = |a: f32, b: f32| (a - b).abs() <= 1.0;
+        let around: Vec<_> = scene
+            .shadows
+            .iter()
+            .filter(|shadow| {
+                !shadow.inset.as_bool()
+                    && near(
+                        shadow.shape_bounds.origin.x.0 / scale,
+                        f32::from(card.origin.x),
+                    )
+                    && near(
+                        shadow.shape_bounds.size.width.0 / scale,
+                        f32::from(card.size.width),
+                    )
+                    && near(
+                        shadow.shape_bounds.origin.y.0 / scale,
+                        f32::from(card.origin.y),
+                    )
+            })
+            .collect();
+        assert!(!around.is_empty(), "the player's glass casts a shadow");
+        for shadow in around {
+            let mask = shadow.content_mask.bounds;
+            let shape = shadow.shape_bounds;
+            let ends = |b: gpui::Bounds<gpui::ScaledPixels>| {
+                (
+                    b.origin.x.0 + b.size.width.0,
+                    b.origin.y.0 + b.size.height.0,
+                )
+            };
+            let (mask_right, mask_bottom) = ends(mask);
+            let (shape_right, shape_bottom) = ends(shape);
+            assert!(
+                mask.origin.x.0 < shape.origin.x.0
+                    && mask.origin.y.0 < shape.origin.y.0
+                    && mask_right > shape_right
+                    && mask_bottom > shape_bottom,
+                "the shadow is masked to the card itself: mask {mask:?}, card {shape:?}"
+            );
+        }
+    })
+    .expect("open");
+}
+
+#[gpui::test]
+fn the_sidebar_players_close_button_sits_concentric_in_the_cards_corner(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    let music = browser.new_tab(cx, "https://music.example.com/play");
+    browser.act(cx, Action::ActivateTab { tab: music.clone() });
+    browser
+        .host
+        .set_now_playing(&music, Some(playing()), crate::media::mini_player::now_ms());
+    browser.act(cx, Action::ActivateTab { tab: first });
+    browser.redraw(cx);
+    let card = browser.bounds(cx, "sidebar-player").expect("the player");
+    let close = browser
+        .bounds(cx, "sidebar-player-close")
+        .expect("the close button");
+    let top = f32::from(close.origin.y - card.origin.y);
+    let right = f32::from((card.origin.x + card.size.width) - (close.origin.x + close.size.width));
+    let slot = browser
+        .bounds(cx, "sidebar-player-close-slot")
+        .expect("the close button's slot");
+    assert!(
+        close.origin.x >= slot.origin.x,
+        "the close button stays inside its slot, clear of the title: {close:?} in {slot:?}"
+    );
+    let want = crate::media::sidebar_player::close_corner_inset();
+    assert!(
+        (top - want).abs() < 0.5 && (right - want).abs() < 0.5,
+        "close button insets: top {top}, right {right}, want {want} on both"
+    );
 }
