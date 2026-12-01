@@ -81,15 +81,26 @@ impl ChromeLayout {
         )
     }
 
+    pub fn resting_peek(&self) -> Rect {
+        let gap = self.frame.peek;
+        let x = if self.trailing {
+            self.width - gap.left - self.sidebar_width
+        } else {
+            gap.left
+        };
+        Rect::new(
+            x,
+            gap.top,
+            self.sidebar_width,
+            self.height - gap.top - gap.bottom,
+        )
+    }
+
     pub fn peek_shown(&self) -> f32 {
         let Some(peek) = self.peek else {
             return 0.0;
         };
-        let rest = if self.trailing {
-            self.width - self.frame.peek.left - peek.w
-        } else {
-            self.frame.peek.left
-        };
+        let rest = self.resting_peek().x;
         let travel = peek.w + PEEK_OVERRUN;
         if travel <= 0.0 {
             return 1.0;
