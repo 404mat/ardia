@@ -254,11 +254,143 @@ fn a_shared_tab_shows_the_share_bar_until_dismissed(cx: &mut TestAppContext) {
         browser.redraw(cx);
     }
     assert!(browser.bounds(cx, "share-bar").is_some());
-    browser.host.dismiss_share_bar(capturer, tab);
+    browser
+        .host
+        .dismiss_share_bar(capturer.clone(), tab.clone());
     browser.redraw(cx);
     std::thread::sleep(std::time::Duration::from_millis(200));
     browser.redraw(cx);
     assert!(browser.bounds(cx, "share-bar").is_none());
+    assert!(
+        badge_on(&browser, cx, &tab),
+        "dismissing the bar keeps the share going"
+    );
+    assert!(badge_on(&browser, cx, &capturer));
+}
+
+#[gpui::test]
+fn a_capture_badge_hides_the_peek_mark_it_would_share_a_corner_with(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let shared = browser.active();
+    let capturer = browser.new_tab(cx, "https://meet.example/room");
+    let mark: &'static str = Box::leak(format!("peek-mark:{}", capturer.as_str()).into_boxed_str());
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peek.example/page".into(),
+            source: Some(capturer.clone()),
+        },
+    );
+    assert!(browser.bounds(cx, mark).is_some());
+    share_into(&browser, cx, &shared, &capturer);
+    assert!(badge_on(&browser, cx, &capturer));
+    assert!(browser.bounds(cx, mark).is_none());
+}
+
+#[gpui::test]
+fn a_capture_badge_hides_the_engine_mark_it_would_share_a_corner_with(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, |host| host.set_webkit(true, false, false));
+    let shared = browser.active();
+    let capturer = browser.new_tab(cx, "https://app.example/call");
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set(
+                "websiteEngines",
+                serde_json::json!({ "https://app.example": "webkit" }),
+            ),
+            from_sync: false,
+        },
+    );
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "engine-mark:safari").is_some());
+    share_into(&browser, cx, &shared, &capturer);
+    assert!(badge_on(&browser, cx, &capturer));
+    assert!(browser.bounds(cx, "engine-mark:safari").is_none());
+}
+
+fn share_into(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    shared: &ardia_state::TabId,
+    capturer: &ardia_state::TabId,
+) {
+    browser.host.set_share_bar(
+        shared,
+        capturer,
+        crate::media::share::TabShare {
+            captured: shared.clone(),
+            origin: "https://meet.example".into(),
+            dismissed: Default::default(),
+        },
+    );
+    for _ in 0..3 {
+        browser.redraw(cx);
+    }
+}
+
+fn badge_on(browser: &Browser, cx: &mut TestAppContext, tab: &ardia_state::TabId) -> bool {
+    let selector: &'static str =
+        Box::leak(format!("capture-badge:{}", tab.as_str()).into_boxed_str());
+    browser.bounds(cx, selector).is_some()
+}
+
+#[gpui::test]
+fn the_shared_tab_and_the_tab_sharing_it_carry_the_screen_share_badge_in_the_sidebar(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let shared = browser.active();
+    let capturer = browser.new_tab(cx, "https://meet.example/room");
+    let bystander = browser.new_tab(cx, "https://news.example/");
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: shared.clone(),
+        },
+    );
+    share_into(&browser, cx, &shared, &capturer);
+    assert!(badge_on(&browser, cx, &shared));
+    assert!(badge_on(&browser, cx, &capturer));
+    assert!(!badge_on(&browser, cx, &bystander));
+}
+
+#[gpui::test]
+fn a_pinned_tile_being_shared_carries_the_screen_share_badge(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let shared = browser.new_tab(cx, "https://docs.example/");
+    browser.act(
+        cx,
+        Action::SetPin {
+            tab: shared.clone(),
+            pin: Some(TabPin::TILE),
+        },
+    );
+    let capturer = browser.new_tab(cx, "https://meet.example/room");
+    share_into(&browser, cx, &shared, &capturer);
+    assert!(badge_on(&browser, cx, &shared));
+}
+
+#[gpui::test]
+fn the_share_bar_says_who_sees_what_on_one_line(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    let capturer = browser.new_tab(cx, "https://meet.example/room");
+    browser.act(cx, Action::ActivateTab { tab: tab.clone() });
+    share_into(&browser, cx, &tab, &capturer);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    browser.redraw(cx);
+    let bar = browser.bounds(cx, "share-bar").expect("the share bar");
+    let label = browser.bounds(cx, "share-bar-label").expect("its label");
+    assert!(
+        label.size.height < gpui::px(24.),
+        "the label wraps onto several lines: {label:?}"
+    );
+    assert!(
+        label.top() >= bar.top() && label.bottom() <= bar.bottom(),
+        "{label:?} spills out of {bar:?}"
+    );
 }
 
 #[gpui::test]

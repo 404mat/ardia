@@ -1047,7 +1047,19 @@ impl UiHost for MockUiHost {
     }
 
     fn share_bar(&self, tab_id: &TabId) -> Option<(TabId, crate::media::share::TabShare)> {
-        self.shares.lock().get(tab_id).cloned()
+        self.shares
+            .lock()
+            .get(tab_id)
+            .filter(|(_, share)| !share.dismissed.contains(tab_id))
+            .cloned()
+    }
+
+    fn tab_capture(&self, tab_id: &TabId) -> Option<crate::host_data::CaptureBadge> {
+        self.shares
+            .lock()
+            .iter()
+            .any(|(shared, (capturer, _))| shared == tab_id || capturer == tab_id)
+            .then_some(crate::host_data::CaptureBadge::Screen)
     }
 
     fn unlock_import(
@@ -1068,7 +1080,9 @@ impl UiHost for MockUiHost {
     }
 
     fn dismiss_share_bar(&self, _capturer: TabId, tab_id: TabId) {
-        self.shares.lock().remove(&tab_id);
+        if let Some((_, share)) = self.shares.lock().get_mut(&tab_id) {
+            share.dismissed.insert(tab_id.clone());
+        }
     }
 
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {
