@@ -124,6 +124,138 @@ fn a_row_dropped_before_the_first_tile_pins_it_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn pin_drops_keep_the_original_tab_in_its_own_window(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let favorite = docked(
+        &browser,
+        cx,
+        &[
+            "https://app1.test/",
+            "https://app2.test/",
+            "https://app3.test/",
+            "https://app4.test/",
+            "https://app5.test/",
+        ],
+    )[0]
+    .clone();
+    let pinned = browser.new_tab(cx, "https://inbox.test/");
+    browser.act(
+        cx,
+        Action::SetPin {
+            tab: pinned,
+            pin: Some(TabPin::Row),
+        },
+    );
+    for n in 0..3 {
+        let members = [
+            browser.new_tab(cx, &format!("https://folder{n}.test/one")),
+            browser.new_tab(cx, &format!("https://folder{n}.test/two")),
+        ];
+        browser.act(
+            cx,
+            Action::GroupTabs {
+                tabs: members.to_vec(),
+                name: format!("Folder {n}"),
+                pinned: true,
+            },
+        );
+        let group = browser
+            .state()
+            .group_of(members[0].as_str())
+            .unwrap()
+            .id
+            .clone();
+        browser.act(
+            cx,
+            Action::UpdateGroup {
+                group,
+                patch: ardia_state::actions::GroupPatch {
+                    collapsed: Some(true),
+                    ..Default::default()
+                },
+            },
+        );
+    }
+    let first = browser.new_tab(cx, "https://landing.test/one");
+    let second = browser.new_tab(cx, "https://landing.test/two");
+    let third = browser.new_tab(cx, "https://landing.test/three");
+    let fourth = browser.new_tab(cx, "https://landing.test/four");
+    let mut other_window = None;
+    for (tab, pin, with_other_window) in [
+        (first, TabPin::Row, false),
+        (second, TabPin::TILE, false),
+        (third, TabPin::Row, true),
+        (fourth, TabPin::TILE, true),
+    ] {
+        if with_other_window && other_window.is_none() {
+            other_window = Some(
+                browser
+                    .host
+                    .open_window(
+                        ardia_state::windows::WindowKind::Main,
+                        Some("https://other.test/"),
+                    )
+                    .expect("second window"),
+            );
+        }
+        browser.act(cx, Action::ActivateTab { tab: tab.clone() });
+        browser.redraw(cx);
+        browser.settle_rows(cx);
+
+        let from = bounds_of(&browser, cx, "tab-row", &tab).center();
+        let at = if pin.is_tile() {
+            let first_tile = bounds_of(&browser, cx, "tile", &favorite);
+            point(first_tile.left() + px(3.), first_tile.center().y)
+        } else {
+            point(
+                from.x,
+                bounds_of(&browser, cx, "tab-row", &first_regular(&browser)).top() - px(8.),
+            )
+        };
+        if let Some(other) = &other_window {
+            use crate::sidebar::strip_drag;
+            strip_drag::with(|drag| {
+                let rect = drag.windows[&browser.window];
+                drag.windows.insert(other.clone(), rect);
+            });
+        }
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        press_and_lift(&mut visual, from);
+        hover(&mut visual, at);
+        let covered_preview = other_window
+            .as_ref()
+            .and_then(crate::sidebar::strip_drag::incoming);
+        release(&mut visual, at);
+        let state = browser.state();
+        let dropped = state.tab(tab.as_str()).expect("released tab still exists");
+        assert_eq!(dropped.window_id, browser.window);
+        assert_eq!(dropped.pin.as_ref(), Some(&pin));
+        assert_eq!(covered_preview, None);
+        assert!(state.group_of(tab.as_str()).is_none());
+        assert_eq!(browser.active(), tab);
+        assert_eq!(state.windows.len(), if with_other_window { 2 } else { 1 });
+        browser.settle_rows(cx);
+        bounds_of(
+            &browser,
+            cx,
+            if pin.is_tile() { "tile" } else { "tab-row" },
+            &tab,
+        );
+    }
+    crate::sidebar::strip_drag::forget_window(&other_window.expect("tested two windows"));
+}
+
+fn first_regular(browser: &Browser) -> TabId {
+    let state = browser.state();
+    state.windows[&browser.window]
+        .tab_ids
+        .iter()
+        .find(|tab| !state.in_pinned_container(tab.as_str()))
+        .expect("a regular tab")
+        .clone()
+}
+
+#[gpui::test]
 fn a_row_dropped_after_the_last_tile_pins_it_last(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pinned = docked(&browser, cx, &["https://one.test/", "https://two.test/"]);
@@ -306,18 +438,25 @@ fn a_full_tile_row_grows_a_new_row_for_the_dropped_tab(cx: &mut TestAppContext) 
         &mut visual,
         point(before.right() - px(3.), before.bottom() - px(3.)),
     );
-    let moved = visual
+    let kept = visual
         .debug_bounds(selector("tile", &last))
         .expect("the last tile");
     assert!(
-        moved.origin.y > before.bottom(),
-        "the last tile moves down to a new row: {moved:?}"
+        kept.bottom() <= before.bottom() + px(1.),
+        "pointing at the right half of the last tile keeps the gap after it, as the old app's pointed() does, so the last tile stays in its row: {kept:?}"
     );
-    let at = point(moved.right() - px(3.), moved.center().y);
+    let at = point(kept.right() - px(3.), kept.center().y);
     hover(&mut visual, at);
     release(&mut visual, at);
     assert_eq!(pin_of(&browser, &tab), Some(TabPin::TILE));
     assert_eq!(tiles(&browser).last(), Some(&tab));
+    let landed = visual
+        .debug_bounds(selector("tile", &tab))
+        .expect("the dropped tile");
+    assert!(
+        landed.origin.y >= before.bottom(),
+        "the dropped tab opens a new row under the full one: {landed:?}"
+    );
 }
 
 #[gpui::test]
@@ -682,5 +821,41 @@ fn a_split_row_dropped_on_the_bookmarks_bar_bookmarks_every_pane(cx: &mut TestAp
             "https://right.test/"
         ],
         "both panes are bookmarked in order"
+    );
+}
+
+#[gpui::test]
+fn a_row_dragged_straight_to_the_right_edge_of_a_middle_tile_lands_after_it(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let pinned = docked(
+        &browser,
+        cx,
+        &[
+            "https://one.test/",
+            "https://two.test/",
+            "https://three.test/",
+        ],
+    );
+    let tab = browser.new_tab(cx, "https://row.test/");
+    browser.settle_rows(cx);
+    let row = bounds_of(&browser, cx, "tab-row", &tab);
+    let second = bounds_of(&browser, cx, "tile", &pinned[1]);
+    let target = point(second.right() - px(1.), second.center().y);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    press_and_lift(&mut visual, row.center());
+    let from = row.center() + point(px(0.), px(-12.));
+    for step in 1..=20 {
+        let at = from + (target - from) * (step as f32 / 20.0);
+        visual.simulate_mouse_move(at, MouseButton::Left, gpui::Modifiers::none());
+        visual.run_until_parked();
+    }
+    hover(&mut visual, target);
+    release(&mut visual, target);
+    assert_eq!(
+        tiles(&browser),
+        vec![pinned[0].clone(), pinned[1].clone(), tab, pinned[2].clone()],
+        "the old app's grid grows by the dragged tile and the pointer's slot in that grid is where it lands"
     );
 }

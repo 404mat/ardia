@@ -15,17 +15,42 @@ pub enum Pane {
     Advanced,
 }
 
-#[allow(non_upper_case_globals)]
-impl Pane {
-    pub const Privacy: Pane = Pane::General;
-    pub const Sync: Pane = Pane::General;
-    pub const SiteSettings: Pane = Pane::Profiles;
-    pub const Extensions: Pane = Pane::Profiles;
-    pub const Passwords: Pane = Pane::Profiles;
-    pub const Autofill: Pane = Pane::Profiles;
-}
+const SECTION_ALIASES: [(&str, Pane); 19] = [
+    ("people", Pane::Profiles),
+    ("manageprofile", Pane::Profiles),
+    ("syncsetup", Pane::General),
+    ("sync", Pane::General),
+    ("privacy", Pane::General),
+    ("addresses", Pane::Profiles),
+    ("payments", Pane::Profiles),
+    ("cards", Pane::Profiles),
+    ("autofill", Pane::Profiles),
+    ("passwords", Pane::Profiles),
+    ("extensions", Pane::Profiles),
+    ("sites", Pane::Profiles),
+    ("sitesettings", Pane::Profiles),
+    ("search", Pane::Profiles),
+    ("searchengines", Pane::Profiles),
+    ("airtraffic", Pane::Automations),
+    ("livefolders", Pane::Automations),
+    ("calendar", Pane::Automations),
+    ("engines", Pane::Advanced),
+];
 
 impl Pane {
+    pub fn from_section(section: &str) -> Option<Pane> {
+        let section = section.to_lowercase();
+        SECTION_ALIASES
+            .iter()
+            .find(|(alias, _)| *alias == section)
+            .map(|(_, pane)| *pane)
+            .or_else(|| {
+                Pane::ALL
+                    .into_iter()
+                    .find(|pane| pane.title().eq_ignore_ascii_case(&section))
+            })
+    }
+
     pub const ALL: [Pane; 8] = [
         Pane::General,
         Pane::Profiles,
@@ -398,7 +423,7 @@ pub const SIDEBAR_SIDES: Options = &[("left", "Left"), ("right", "Right")];
 pub const SLEEPING_LOOKS: Options = &[
     ("normal", "Look normal"),
     ("fade", "Fade icon"),
-    ("strike", "Strike through"),
+    ("strike", "Dim title"),
     ("both", "Both"),
 ];
 pub const NEW_TAB_OPENS: Options = &[("page", "New Tab page"), ("commandBar", "Command bar")];
@@ -739,6 +764,9 @@ pub const ROWS: &[Row] = &[
     row("profiles.showProfileDots", Profiles, "All profiles", "Show the profile switcher in the sidebar", Toggle("showProfileDots"))
         .explains("A dot for each profile, or its icon if you gave it one.")
         .keys("dots pager profile switcher page dots sidebar footer hide show profile dots spaces space icons profile dots switcher emoji symbol arc profile icons"),
+    row("profiles.mouseButtonsSwitchProfiles", Profiles, "All profiles", "Switch profiles with the mouse's back and forward buttons", Toggle("mouseButtonsSwitchProfiles"))
+        .explains("Over the sidebar. Over the page they still go back and forward.")
+        .keys("mouse mouse buttons side buttons back button forward button button 4 button 5 thumb buttons next profile previous profile spaces switch spaces arc logitech mx master"),
     row("profiles.shareTopApps", Profiles, "All profiles", "Share Top Apps", Note)
         .keys("pinned tabs favorites essentials spaces shared"),
     row("profiles.spacesFollowAppearance", Profiles, "All profiles", "Profile colors follow the theme", Toggle("spacesFollowAppearance"))
@@ -1422,8 +1450,6 @@ mod tests {
                 "Advanced"
             ]
         );
-        assert_eq!(Pane::SiteSettings, Pane::Profiles);
-        assert_eq!(Pane::Privacy, Pane::General);
     }
 
     #[test]

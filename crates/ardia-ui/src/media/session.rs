@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use ardia_state::{BrowserState, ProfileId, TabId, WindowId};
+
+use crate::host_data::MediaCapture;
 use serde_json::Value;
 
 pub const SKIP_SECONDS: f64 = 15.0;
@@ -108,6 +110,15 @@ impl NowPlaying {
         self.duration.is_none()
     }
 
+    fn has_action(&self, action: &str) -> bool {
+        self.actions.iter().any(|a| a == action)
+    }
+
+    pub fn is_call(&self, capture: MediaCapture) -> bool {
+        CALL_ACTIONS.iter().any(|action| self.has_action(action))
+            || (self.is_live() && (capture.camera || capture.microphone))
+    }
+
     pub fn position_at(&self, now_ms: f64) -> f64 {
         let elapsed = if self.is_playing() {
             (now_ms - self.timestamp) / 1000.0 * if self.rate == 0.0 { 1.0 } else { self.rate }
@@ -127,6 +138,8 @@ impl NowPlaying {
         }
     }
 }
+
+const CALL_ACTIONS: [&str; 3] = ["togglemicrophone", "togglecamera", "hangup"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TransportIcons {
@@ -687,6 +700,51 @@ mod tests {
             "controllable": controllable,
         }))
         .unwrap()
+    }
+
+    fn live(actions: &[&str]) -> NowPlaying {
+        NowPlaying::sanitized(&json!({
+            "title": "Meet - abc-defg-hij",
+            "playbackState": "playing",
+            "duration": null,
+            "hasVideo": true,
+            "actions": actions,
+            "controllable": true,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_call_is_told_from_playback_by_call_actions_or_a_camera_or_microphone() {
+        let none = MediaCapture::default();
+        let mic = MediaCapture {
+            microphone: true,
+            ..MediaCapture::default()
+        };
+        let screen = MediaCapture {
+            screen: true,
+            ..MediaCapture::default()
+        };
+        assert!(
+            live(&["togglemicrophone", "togglecamera", "hangup"]).is_call(none),
+            "a page with Media Session call actions is a call"
+        );
+        assert!(
+            live(&[]).is_call(mic),
+            "a live session in a tab using the microphone is a call"
+        );
+        assert!(
+            !live(&["play", "pause"]).is_call(none),
+            "a live stream keeps its playback controls"
+        );
+        assert!(
+            !live(&["play", "pause"]).is_call(screen),
+            "sharing the screen alone doesn't make a live stream a call"
+        );
+        assert!(
+            !report("playing", true).is_call(mic),
+            "a video with a length is never a call"
+        );
     }
 
     #[test]

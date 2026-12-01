@@ -441,14 +441,20 @@ pub fn next_meeting_text(
     badge_text(&view.events, now, live.calendar.countdown_lead, &dismissed)
 }
 
-pub fn next_meeting_badge(p: &Palette, text: &str, key: &str) -> AnyElement {
-    let colors = live_colors(p);
-    let now_badge = text == "Now";
-    let (fill, ink) = if now_badge {
-        (colors.now, gpui::white())
+fn next_meeting_colors(p: &Palette, text: &str) -> (Hsla, Hsla) {
+    if text == "Now" {
+        (live_colors(p).now, gpui::white())
     } else {
-        (p.badge_fill, p.on_go)
-    };
+        (
+            crate::sidebar::row_look::sidebar_tokens(p.dark, true).badge,
+            p.on_go,
+        )
+    }
+}
+
+pub(crate) fn next_meeting_badge(p: &Palette, text: &str, key: &str) -> AnyElement {
+    let colors = live_colors(p);
+    let (fill, ink) = next_meeting_colors(p, text);
     div()
         .absolute()
         .bottom(px(BADGE_BOTTOM))
@@ -473,7 +479,7 @@ pub fn next_meeting_badge(p: &Palette, text: &str, key: &str) -> AnyElement {
         )
         .opacity_group()
         .with_animation(
-            SharedString::from(format!("meeting-badge:{key}:{text}")),
+            SharedString::from(format!("meeting-badge:{key}")),
             Animation::new(Duration::from_millis(BADGE_SPRING_MS))
                 .with_easing(|t| ardia_theme::motion::ease_out_cubic(f64::from(t)) as f32),
             |d, t| d.opacity(t),
@@ -890,6 +896,19 @@ mod tests {
             start,
             end,
             ..CalendarEvent::default()
+        }
+    }
+
+    #[test]
+    fn the_next_meeting_badge_is_opaque_in_both_appearances() {
+        let state = crate::mock::fresh_state();
+        for (appearance, expected) in [
+            (gpui::WindowAppearance::Light, gpui::black()),
+            (gpui::WindowAppearance::Dark, gpui::white()),
+        ] {
+            let p = crate::look::Look::new(&state, "w", appearance).p;
+            assert_eq!(next_meeting_colors(&p, "48m"), (expected, p.on_go));
+            assert_eq!(next_meeting_colors(&p, "Now").0, live_colors(&p).now);
         }
     }
 

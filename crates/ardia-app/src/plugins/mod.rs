@@ -1,8 +1,18 @@
+#[cfg(unix)]
+pub mod after_update;
+#[cfg(not(unix))]
+#[path = "after_update_unsupported.rs"]
+pub mod after_update;
+#[cfg(unix)]
+pub mod beneath;
+#[cfg(not(unix))]
+#[path = "beneath_unsupported.rs"]
 pub mod beneath;
 pub mod consent;
 pub mod defaults;
 pub mod fetch;
 pub mod folders;
+pub mod legacy_install;
 pub mod manifest;
 pub mod official;
 pub mod official_update;
@@ -355,6 +365,12 @@ pub fn start(
         home.as_deref(),
         instance.as_deref(),
     );
+    after_update::take_quit_stops(
+        data_dir,
+        &crate::counted::token()
+            .map(|c| c.epoch().to_owned())
+            .unwrap_or_default(),
+    );
     service.set_trash_free(scratch);
     service.set_refuses_removal(coordinator.config.background && !scratch);
     crate::control_events::record_launch(&coordinator.store().snapshot());
@@ -506,7 +522,7 @@ fn configure(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod hosted_tests;
 
 #[cfg(test)]

@@ -153,6 +153,47 @@ class GlassBackdropTest {
     }
 
     @Test
+    fun scalingWhatHoldsTheBackdropAndItsGlassesLeavesTheBackdropAlone() {
+        val scene = bar()
+        live(scene)
+        onHardware(scene.backdrop)
+        scene.backdrop.viewTreeObserver.dispatchOnPreDraw()
+        assertFalse(scene.backdrop.isDirty)
+        val shared = scene.bar.parent as View
+        assertSame("the source and the bar share this parent", shared, scene.source.parent)
+        for (step in 1..24) {
+            val scale = 1f - step * 0.0025f
+            shared.pivotX = 160f
+            shared.pivotY = 235f
+            shared.scaleX = scale
+            shared.scaleY = scale
+            scene.backdrop.viewTreeObserver.dispatchOnPreDraw()
+            assertFalse("a shared scale at $scale moves nothing over the source", scene.backdrop.isDirty)
+        }
+        val before = scene.backdrop.placement(scene.glasses[1])!!
+        scene.fold.translationX = 3f
+        assertFalse("a glass moved within the bar is a new placement", scene.backdrop.placement(scene.glasses[1])!!.sameDrawingAs(before))
+        scene.backdrop.viewTreeObserver.dispatchOnPreDraw()
+        assertTrue("and is redrawn", scene.backdrop.isDirty)
+    }
+
+    @Test
+    fun aPlacementIsTheSameDrawingOnlyWithinASubPixelAndTheSameAlphaStep() {
+        val matrix = FloatArray(9).also { android.graphics.Matrix().getValues(it) }
+        val placed = GlassBackdropView.Placement(matrix, 0.4999f, 40, 40)
+        fun moved(index: Int, by: Float) = GlassBackdropView.Placement(matrix.copyOf().also { it[index] += by }, 0.4999f, 40, 40)
+        assertTrue(placed.sameDrawingAs(moved(android.graphics.Matrix.MTRANS_X, 0.005f)))
+        assertFalse(placed.sameDrawingAs(moved(android.graphics.Matrix.MTRANS_X, 0.02f)))
+        assertFalse(placed.sameDrawingAs(moved(android.graphics.Matrix.MSCALE_X, 0.0001f)))
+        assertFalse("a perspective that moves the far edge is a move", placed.sameDrawingAs(moved(android.graphics.Matrix.MPERSP_0, 0.000009f)))
+        assertFalse("an alpha that lands on another 8-bit step redraws", placed.sameDrawingAs(GlassBackdropView.Placement(matrix, 0.5f, 40, 40)))
+        assertFalse(placed.sameDrawingAs(null))
+        val unreadable = GlassBackdropView.Placement(matrix, Float.NaN, 40, 40)
+        assertFalse("a NaN alpha is never the same drawing, and doesn't throw", unreadable.sameDrawingAs(placed))
+        assertFalse(placed.sameDrawingAs(unreadable))
+    }
+
+    @Test
     fun aHiddenGlassWhoseFoldMovesAsksForNothing() {
         val scene = bar()
         live(scene)
@@ -349,5 +390,18 @@ class GlassBackdropTest {
     fun aStripWithAnUnnamedConsumerSaysSo() {
         assertEquals("page:hostPill+unnamed", FrostStrip.label("page", listOf("unnamed", "hostPill", "hostPill")))
         assertEquals("unnamed:deckGlass", FrostStrip.label(null, listOf("deckGlass")))
+    }
+
+    @Test
+    fun anOffScreenBackdropSkipsPlacementChecksOnPreDraw() {
+        val scene = bar()
+        live(scene)
+        scene.bar.translationX = 100_000f
+        val before = scene.backdrop.placementsChecked
+        scene.backdrop.viewTreeObserver.dispatchOnPreDraw()
+        assertEquals("an off-screen backdrop does not compute placements on pre-draw", before, scene.backdrop.placementsChecked)
+        scene.bar.translationX = 0f
+        scene.backdrop.viewTreeObserver.dispatchOnPreDraw()
+        assertTrue("returning on screen resumes placement checks", scene.backdrop.placementsChecked > before)
     }
 }

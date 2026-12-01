@@ -205,14 +205,20 @@ fn ghost_folder_art(c: &Chrome, group: &TabGroup) -> Option<crate::sidebar::drag
     })
 }
 
+fn title_measurer(label: SharedString, size: f32, height: f32) -> gpui::Div {
+    div().invisible().child(
+        fade_label(label, gpui::transparent_black(), size)
+            .weight(FontWeight::MEDIUM)
+            .line_height(height)
+            .hug(),
+    )
+}
+
 fn title(c: &Chrome, group: &TabGroup, label: SharedString) -> AnyElement {
     let color = group_title_color(c.look.dark, c.look.high_contrast);
     let mark = shared_mark(c, group);
     let height = c.points(18.);
-    let measurer = fade_label(label.clone(), gpui::transparent_black(), c.points(13.))
-        .weight(FontWeight::MEDIUM)
-        .line_height(height)
-        .hug();
+    let measurer = title_measurer(label.clone(), c.points(13.), height);
     let shown = fade_label(label, color, c.points(13.))
         .weight(FontWeight::MEDIUM)
         .line_height(height)
@@ -736,14 +742,19 @@ fn group_panel_card(
         redraw.run(window, cx);
     };
     if !shows_panel {
-        return row.on_hover(header_hover);
+        return row.on_hover(crate::sidebar::scroll_hold::held_hover(
+            c.window.id.as_str().to_owned(),
+            format!("group-header:{}", group.id),
+            header_hover,
+        ));
     }
     let key = group_panel_key(&group.id);
     let state = c.state.clone();
     let host = Arc::clone(c.host);
     let emit = c.emit.clone();
-    let p = *c.p;
-    let glass = c.look.glass.then(|| c.look.clone());
+    let surface = c.surface();
+    let p = *surface.p;
+    let glass = surface.look.glass.then(|| surface.look.clone());
     let group_id = group.id.clone();
     let build_key = key.clone();
     let build_window = c.window.id.as_str().to_owned();
@@ -829,6 +840,7 @@ pub(crate) struct FoldMember {
 
 #[derive(IntoElement)]
 pub(crate) struct GroupBlock {
+    pub(crate) window_key: String,
     pub(crate) id: GroupId,
     pub(crate) ancestors: Vec<GroupId>,
     pub(crate) collapsed: bool,
@@ -902,6 +914,7 @@ pub fn group_block(c: &Chrome, group: &Arc<TabGroup>, children: &[Entry]) -> Any
     let outer = list_motion::origin_key(profile, ancestors.first().map(|g| g.as_str()));
     let inner = list_motion::origin_key(profile, Some(group.id.as_str()));
     let block = GroupBlock {
+        window_key: c.window.id.as_str().to_owned(),
         id: group.id.clone(),
         ancestors,
         collapsed: group.collapsed,
@@ -1445,10 +1458,14 @@ impl RenderOnce for GroupBlock {
             .py(px(self.pad_y))
             .rounded(px(sidebar::GROUP_RADIUS))
             .drag_over::<TabDrag>(move |style, _, _, _| style.bg(fill).border_color(stroke))
-            .on_hover(move |hovered, window, cx| {
-                group_ui(window, cx).set_hovered(&id, ancestors.clone(), *hovered);
-                redraw.run(window, cx);
-            })
+            .on_hover(crate::sidebar::scroll_hold::held_hover(
+                self.window_key.clone(),
+                format!("group-block:{}", self.id),
+                move |hovered, window, cx| {
+                    group_ui(window, cx).set_hovered(&id, ancestors.clone(), *hovered);
+                    redraw.run(window, cx);
+                },
+            ))
             .when(opacity > 0.0, |this| {
                 this.child(
                     div()
@@ -1468,6 +1485,16 @@ impl RenderOnce for GroupBlock {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_title_measurer_paints_nothing_so_a_colour_emoji_is_drawn_once() {
+        let mut measurer = title_measurer("🐜 Ants".into(), 13.0, 18.0);
+        assert_eq!(
+            gpui::Styled::style(&mut measurer).visibility,
+            Some(gpui::Visibility::Hidden),
+            "colour emoji ignore the transparent text colour, so the measuring copy has to be hidden"
+        );
+    }
     use super::*;
 
     #[test]

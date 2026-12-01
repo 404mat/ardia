@@ -34,10 +34,8 @@
     "apps/videos/scripts/music/score.py": 46,
     "docs/brand/ardia/build.py": 6,
     "docs/brand/ardia/hsv_np.py": 1,
-    "packages/ardiacore/scripts/acceptance.mjs": 26,
     "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/BlockingTests.swift": 2,
     "scripts/agent/cpu-cap": 3,
-    "scripts/agent/train": 1,
     "scripts/windows/engine/check_inputs_test.py": 1,
     "scripts/windows/engine/prebuilt_test.py": 1
   },
@@ -147,10 +145,8 @@
     "engine/chromium/src/chrome/browser/ardia/tests/test_pip_hyprland.py": 1,
     "packages/ardiacore/tests/ubo-hiding-cleanup.test.mjs": 2,
     "packages/demo/tests/web-shims.tsx": 1,
-    "packages/sync/scripts/legacy-migration-app-check.sh": 4,
     "scripts/agent/cpu-cap": 3,
     "scripts/agent/locked": 1,
-    "scripts/agent/train": 1,
     "scripts/lib/worktree-deps.test.mjs": 2,
     "scripts/release/cli-bootstrap-smoke.sh": 5,
     "scripts/release/launch-check.sh": 1
