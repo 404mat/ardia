@@ -1068,13 +1068,11 @@ impl AppCoordinator {
         };
         self.revert_page(tab, true).await;
         let known = self.translate_state(tab).source().map(str::to_owned);
-        let source = match known {
-            Some(source) => Some(source),
-            None => self
-                .page_language(tab)
-                .await
-                .and_then(|(language, _)| language),
-        };
+        let source = self
+            .page_language(tab)
+            .await
+            .and_then(|(language, _)| language)
+            .or(known);
         let Some(source) = source else {
             return self.translate_toast(
                 tab,
