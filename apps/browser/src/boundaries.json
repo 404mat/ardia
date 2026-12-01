@@ -1958,15 +1958,6 @@
    "detected": false
   },
   {
-   "id": "pasteboard:addressFieldPaste",
-   "source": "other-app",
-   "guard": "The address and command bar field editor pastes only text: the pasteboard's plain string or URL, else the first item's file: URL (any other scheme under public.file-url is ignored) or the plain text of its RTFD, RTF or HTML with attachment characters removed; RCTUISingleLinePastedText folds every line terminator (CR, LF, VT, FF, NEL, U+2028, U+2029) into one line before the text reaches the field, an image alone beeps, and nothing is opened until the user presses Return through the omnibox's own resolve",
-   "checks": [
-    "apps/browser/src/hostileInputs.test.mjs#a clipboard another app filled reaches the address field"
-   ],
-   "detected": false
-  },
-  {
    "id": "phone-update:findUpdate",
    "source": "release-list",
    "guard": "Android release builds only, in the front; a 10 s deadline and a 1,000,000-character cap on each answer; tags must be refs/tags/android-v<release version> (androidRelease.ts, the parser the release script uses) on the installed build's channel and newer than it, at most 3 looked up a check; a release is offered only when draft is false, its tag_name is that tag, published_at is a real UTC time and an asset in state uploaded named Ardia-<version>.apk has exactly the download URL the app builds itself; stored memory (next check, offered versions, unpublished tags) is re-validated on read; the download request is rebuilt from that URL (updateDownloadRequest) and AppUpdateHandoff.kt checks it again before the DownloadManager or another browser gets it. The shared hostile list runs through every guard and the download request in apps/phone/src/lib/appUpdate.test.ts; the install reads the release's Ardia-<version>.apk.sha256 asset (required for an offer, at the URL the app builds) only as one sha256sum line for that file name, and AppUpdateHandoff.kt installs only a cache copy whose SHA-256 matches it, deleting the download otherwise; GitHub's asset digest is taken only as sha256:<64 lowercase hex> and must agree with the checksum file, standing in for it only when the file can't be reached; the install streams that copy into a PackageInstaller session for Ardia's own package, hashing it again and abandoning the session on a mismatch, and takes the status only from Ardia's own unexported receiver; installer callbacks are taken only for EXTRA_SESSION_ID values Ardia recorded before commit, and the ready notification's install request only with the one-time token it carried",
