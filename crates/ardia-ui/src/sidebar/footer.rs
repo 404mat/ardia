@@ -78,8 +78,15 @@ pub fn switcher_band_top() -> f32 {
     (sidebar::FOOTER_HEIGHT - FOOTER_BOTTOM_GAP - sidebar::SWITCHER_BAND_HEIGHT) / 2.0
 }
 
-pub fn switcher_icons(icons: Vec<Option<String>>, room: f32) -> Vec<Option<String>> {
-    let width: f32 = icons.iter().map(|i| switcher_cell(i.is_some())).sum();
+pub fn on_pixel_grid(width: f32, pixel: f32) -> f32 {
+    (width / pixel).ceil() * pixel
+}
+
+pub fn switcher_icons(icons: Vec<Option<String>>, room: f32, pixel: f32) -> Vec<Option<String>> {
+    let width: f32 = icons
+        .iter()
+        .map(|i| on_pixel_grid(switcher_cell(i.is_some()), pixel))
+        .sum();
     if width <= room {
         icons
     } else {
@@ -98,7 +105,7 @@ pub fn dots_row_room(width: f32, side_room: f32) -> f32 {
 pub fn fitted_cells(icons: &[Option<String>], room: f32, pixel: f32) -> Option<Vec<f32>> {
     let natural: Vec<f32> = icons
         .iter()
-        .map(|i| (switcher_cell(i.is_some()) / pixel).ceil() * pixel)
+        .map(|i| on_pixel_grid(switcher_cell(i.is_some()), pixel))
         .collect();
     if natural.iter().sum::<f32>() <= room || icons.iter().any(Option::is_some) {
         return Some(natural);
@@ -395,12 +402,9 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
                 .and_then(|profile| profile.switcher_icon().map(str::to_owned))
         })
         .collect();
-    let icons = switcher_icons(saved, width - 2.0 * side_room);
-    let Some(widths) = fitted_cells(
-        &icons,
-        dots_row_room(width, side_room),
-        1.0 / crate::scale::current(),
-    ) else {
+    let pixel = 1.0 / crate::scale::current();
+    let icons = switcher_icons(saved, width - 2.0 * side_room, pixel);
+    let Some(widths) = fitted_cells(&icons, dots_row_room(width, side_room), pixel) else {
         with_footer(&key, |s| s.reorder = None);
         crate::sidebar::drag::with_drag(&key, |s| {
             s.over_profile = None;
@@ -815,8 +819,9 @@ mod tests {
     #[test]
     fn icons_fall_back_to_dots_when_they_do_not_fit() {
         let icons = vec![Some("🏠".to_owned()), None];
-        assert_eq!(switcher_icons(icons.clone(), 100.0), icons);
-        assert_eq!(switcher_icons(icons, 30.0), vec![None, None]);
+        assert_eq!(switcher_icons(icons.clone(), 100.0, 1.0), icons);
+        assert_eq!(switcher_icons(icons.clone(), 30.0, 1.0), vec![None, None]);
+        assert_eq!(switcher_icons(icons, 38.0, 1.0 / 0.85), vec![None, None]);
     }
 
     #[test]
