@@ -650,10 +650,13 @@ pub(crate) mod tests {
         let image = RgbaImage::from_fn(16, 16, |_, _| Rgba([10, 120, 240, 255]));
         let mut ico = Cursor::new(Vec::new());
         image.write_to(&mut ico, ImageFormat::Ico).unwrap();
+        #[cfg(target_os = "macos")]
         assert!(matches!(
             theme_for_bytes(ico.get_ref()),
             IconTheme::Template { .. }
         ));
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(theme_for_bytes(ico.get_ref()), IconTheme::Default);
         let mut bmp = Cursor::new(Vec::new());
         image.write_to(&mut bmp, ImageFormat::Bmp).unwrap();
         assert_eq!(
