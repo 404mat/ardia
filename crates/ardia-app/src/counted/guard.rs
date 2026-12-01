@@ -60,7 +60,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("folder_watch.rs post dispatch", "per-event"),
     ("folder_watch.rs post dispatch", "per-event"),
     ("global_hotkey.rs watch_activation block", "per-event"),
-    ("hidden_frames.rs keep_drawing executor", "per-event"),
+    ("hidden_frames.rs nudge_on_demand executor", "per-event"),
     ("import.rs save_imported_folders thread", "no-telemetry"),
     ("import_readers/dia_tabs.rs drain thread", "no-telemetry"),
     ("import_run.rs import_tick thread", "no-telemetry"),
