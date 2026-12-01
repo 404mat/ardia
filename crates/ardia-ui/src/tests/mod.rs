@@ -110,6 +110,7 @@ mod tick_scope;
 mod tile_glyph;
 mod tile_over_folder;
 mod tool_tour;
+mod toolbar_peek;
 mod typed_redirects;
 mod under_pinned_group;
 mod update_button;

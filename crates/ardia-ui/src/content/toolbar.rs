@@ -1790,7 +1790,39 @@ pub fn lower_pane(c: &Chrome, tab: &TabId, rect: Rect, content: AnyElement) -> A
         .into_any_element()
 }
 
-pub fn toolbar(c: &Chrome, card: Rect, _sidebar_toggle: bool, feed: &ToolbarFeed) -> AnyElement {
+pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElement {
+    let feed = || {
+        crate::content::toolbar_extensions::feed_from_host(
+            c.host.as_ref(),
+            &c.window.id,
+            c.active.map(|tab| &tab.id),
+        )
+    };
+    if let Some((height, active)) = collapsed_height.zip(c.active) {
+        let row = toolbar::row(c.state.settings.compact_toolbar);
+        return crate::content::auto_hide::collapsed_bar(
+            c,
+            active,
+            card,
+            height,
+            row.height,
+            || {
+                pane_bar(
+                    c,
+                    PaneBar {
+                        tab: Some(active),
+                        left: 0.0,
+                        width: card.w,
+                        leading: true,
+                        in_split: false,
+                        focused: true,
+                    },
+                    &feed(),
+                )
+            },
+        );
+    }
+    let feed = feed();
     let Some(active) = c.active else {
         return pane_bar(
             c,
@@ -1802,25 +1834,9 @@ pub fn toolbar(c: &Chrome, card: Rect, _sidebar_toggle: bool, feed: &ToolbarFeed
                 in_split: false,
                 focused: true,
             },
-            feed,
+            &feed,
         );
     };
-    let row = toolbar::row(c.state.settings.compact_toolbar);
-    if c.layout.toolbar < row.height - 0.5 {
-        let full = pane_bar(
-            c,
-            PaneBar {
-                tab: Some(active),
-                left: 0.0,
-                width: card.w,
-                leading: true,
-                in_split: false,
-                focused: true,
-            },
-            feed,
-        );
-        return crate::content::auto_hide::collapsed_bar(c, active, card.w, row.height, full);
-    }
     let Some(split) = c.state.split_of(active.id.as_str()) else {
         return pane_bar(
             c,
@@ -1832,7 +1848,7 @@ pub fn toolbar(c: &Chrome, card: Rect, _sidebar_toggle: bool, feed: &ToolbarFeed
                 in_split: false,
                 focused: true,
             },
-            feed,
+            &feed,
         );
     };
     let page = c.layout.page();
@@ -1858,7 +1874,7 @@ pub fn toolbar(c: &Chrome, card: Rect, _sidebar_toggle: bool, feed: &ToolbarFeed
                             in_split: true,
                             focused: c.is_active(&id),
                         },
-                        feed,
+                        &feed,
                     ))
                 }),
         )
