@@ -152,13 +152,13 @@ impl Backdrop {
 struct BackdropTile {
     visual: IDCompositionVisual,
     swap_chain: IDXGISwapChain1,
-    color: [f32; 4],
-    shown_at: Option<[f32; 4]>,
+    color: Option<Rgba>,
+    shown_at: Option<Bounds<ScaledPixels>>,
 }
 
 impl BackdropTile {
     fn shows(&self, region: &BackdropRegion) -> bool {
-        self.shown_at == Some(region.bounds) && self.color == region.color
+        self.shown_at == Some(region.bounds) && self.color == Some(region.color)
     }
 }
 
@@ -177,8 +177,8 @@ const SPARE_BACKDROP_TILES: usize = 4;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct BackdropRegion {
-    pub(crate) bounds: [f32; 4],
-    pub(crate) color: [f32; 4],
+    pub(crate) bounds: Bounds<ScaledPixels>,
+    pub(crate) color: Rgba,
 }
 
 impl DirectXRendererDevices {
@@ -452,12 +452,14 @@ impl DirectXRenderer {
                 .filter(|region| !regions.contains(region))
                 .copied()
                 .collect::<Vec<_>>();
+            let holds_previous_regions = !covered.is_empty();
             covered.extend_from_slice(&regions);
             redraw = direct_composition
                 .settle_backdrop(devices, &covered)
                 .context("settling the backdrop behind pages")
                 .log_err()
-                .is_none();
+                .is_none()
+                || holds_previous_regions;
             self.settled_backdrop = regions;
         }
         Ok(PresentedFrame {
@@ -1262,16 +1264,16 @@ impl DirectComposition {
                     backdrop.tiles.push(BackdropTile {
                         visual,
                         swap_chain,
-                        color: [f32::NAN; 4],
+                        color: None,
                         shown_at: None,
                     });
                     backdrop.tiles.len() - 1
                 }
             };
             let tile = &mut backdrop.tiles[index];
-            if tile.color != region.color {
+            if tile.color != Some(region.color) {
                 fill_swap_chain(devices, &tile.swap_chain, region.color)?;
-                tile.color = region.color;
+                tile.color = Some(region.color);
             }
             place_backdrop_tile(&tile.visual, Some(region.bounds))?;
             tile.shown_at = Some(region.bounds);
@@ -1349,15 +1351,21 @@ impl DirectComposition {
     }
 }
 
-fn place_backdrop_tile(visual: &IDCompositionVisual, bounds: Option<[f32; 4]>) -> Result<()> {
-    let [x, y, width, height] = bounds.unwrap_or([-16., -16., 1., 1.]);
+fn place_backdrop_tile(
+    visual: &IDCompositionVisual,
+    bounds: Option<Bounds<ScaledPixels>>,
+) -> Result<()> {
+    let bounds = bounds.unwrap_or(Bounds {
+        origin: point(ScaledPixels(-16.), ScaledPixels(-16.)),
+        size: size(ScaledPixels(1.), ScaledPixels(1.)),
+    });
     let placement = windows_numerics::Matrix3x2 {
-        M11: width,
+        M11: bounds.size.width.0,
         M12: 0.,
         M21: 0.,
-        M22: height,
-        M31: x,
-        M32: y,
+        M22: bounds.size.height.0,
+        M31: bounds.origin.x.0,
+        M32: bounds.origin.y.0,
     };
     unsafe { visual.SetTransform2(&placement) }?;
     Ok(())
@@ -1366,7 +1374,7 @@ fn place_backdrop_tile(visual: &IDCompositionVisual, bounds: Option<[f32; 4]>) -
 fn fill_swap_chain(
     devices: &DirectXRendererDevices,
     swap_chain: &IDXGISwapChain1,
-    color: [f32; 4],
+    color: Rgba,
 ) -> Result<()> {
     let buffer: ID3D11Texture2D = unsafe { swap_chain.GetBuffer(0) }?;
     let mut view = None;
@@ -1377,7 +1385,9 @@ fn fill_swap_chain(
     };
     let view = view.context("backdrop render target view")?;
     unsafe {
-        devices.device_context.ClearRenderTargetView(&view, &color);
+        devices
+            .device_context
+            .ClearRenderTargetView(&view, &[color.r, color.g, color.b, color.a]);
         swap_chain
             .Present(0, DXGI_PRESENT(0))
             .ok()
@@ -1457,15 +1467,26 @@ pub(crate) fn backdrop_regions(
         .filter(|(erase, _)| erase.opacity > 0.)
         .filter_map(|(erase, native_view)| {
             let color = if native_view.background.a > 0. {
-                let rgba = native_view.background.to_rgb();
-                [rgba.r, rgba.g, rgba.b, 1.]
+                Rgba {
+                    a: 1.,
+                    ..native_view.background.to_rgb()
+                }
             } else if background_appearance == WindowBackgroundAppearance::Opaque {
-                [1.; 4]
+                Rgba {
+                    r: 1.,
+                    g: 1.,
+                    b: 1.,
+                    a: 1.,
+                }
             } else {
                 return None;
             };
+            let [x, y, width, height] = erase.bounds;
             Some(BackdropRegion {
-                bounds: erase.bounds,
+                bounds: Bounds {
+                    origin: point(ScaledPixels(x), ScaledPixels(y)),
+                    size: size(ScaledPixels(width), ScaledPixels(height)),
+                },
                 color,
             })
         })
