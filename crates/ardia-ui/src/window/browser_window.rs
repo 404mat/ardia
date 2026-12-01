@@ -134,7 +134,7 @@ pub struct BrowserWindowView {
     toast_timers: HashMap<u64, Task<()>>,
     toast_focus: [FocusHandle; 2],
     removed: bool,
-    menu_bar_kept_frame: bool,
+    frame_removed_in_full_screen: bool,
     sidebar_field: bool,
     sidebar_state: Option<(Arc<BrowserState>, Rc<Sections>)>,
     applied_revision: u64,
@@ -367,7 +367,7 @@ impl BrowserWindowView {
             toast_timers: HashMap::new(),
             toast_focus,
             removed: false,
-            menu_bar_kept_frame: false,
+            frame_removed_in_full_screen: false,
             sidebar_field: false,
             sidebar_state: None,
             applied_revision,
@@ -3697,11 +3697,11 @@ impl BrowserWindowView {
         let window_full = self.window_full_screen(window);
         let page_full = self.full_screen_page().is_some();
         let mut layout = self.compute_layout(window, now);
-        let menu_bar_keeps_frame = self.menu_bar_keeps_frame(window);
-        if menu_bar_keeps_frame && !self.menu_bar_kept_frame {
+        if self.frame_removed_in_full_screen && self.menu_bar_keeps_frame(window) {
             ardia_telemetry::counts::count("full_screen_menu_bar_frames_kept");
         }
-        self.menu_bar_kept_frame = menu_bar_keeps_frame;
+        self.frame_removed_in_full_screen =
+            self.window_full_screen(window) && self.inset(window) == 0.0;
         crate::sidebar::drag::note_sidebar_shown(
             self.window_id.as_str(),
             layout.sidebar.or(layout.peek).map(|rect| (rect.x, rect.w)),
