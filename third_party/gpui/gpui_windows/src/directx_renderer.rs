@@ -46,6 +46,7 @@ pub(crate) struct DirectXRenderer {
     disable_direct_composition: bool,
     font_info: &'static FontInfo,
     pending_backdrop: Option<Vec<BackdropRegion>>,
+    settled_backdrop: Vec<BackdropRegion>,
     target_generation: u64,
 
     width: u32,
@@ -129,7 +130,23 @@ struct Backdrop {
     _target: IDCompositionTarget,
     root: IDCompositionVisual,
     tiles: Vec<BackdropTile>,
+    stacked: Vec<usize>,
     uncommitted: bool,
+}
+
+impl Backdrop {
+    fn tiles_showing(&self, regions: &[BackdropRegion]) -> Vec<usize> {
+        let mut used = vec![false; self.tiles.len()];
+        regions
+            .iter()
+            .filter_map(|region| {
+                let index = (0..self.tiles.len())
+                    .find(|index| !used[*index] && self.tiles[*index].shows(region))?;
+                used[index] = true;
+                Some(index)
+            })
+            .collect()
+    }
 }
 
 struct BackdropTile {
@@ -149,6 +166,14 @@ impl BackdropTile {
 pub(crate) struct RenderedFrame {
     generation: u64,
 }
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PresentedFrame {
+    pub(crate) presented: bool,
+    pub(crate) redraw: bool,
+}
+
+const SPARE_BACKDROP_TILES: usize = 4;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct BackdropRegion {
@@ -230,6 +255,7 @@ impl DirectXRenderer {
             disable_direct_composition,
             font_info: Self::get_font_info(),
             pending_backdrop: None,
+            settled_backdrop: Vec::new(),
             target_generation: 0,
             width: 1,
             height: 1,
@@ -323,6 +349,7 @@ impl DirectXRenderer {
         let disable_direct_composition = self.disable_direct_composition;
         self.target_generation = self.target_generation.wrapping_add(1);
         self.pending_backdrop = None;
+        self.settled_backdrop.clear();
 
         unsafe {
             #[cfg(debug_assertions)]
@@ -406,21 +433,37 @@ impl DirectXRenderer {
         }))
     }
 
-    pub(crate) fn present_frame(&mut self, frame: RenderedFrame) -> Result<bool> {
+    pub(crate) fn present_frame(&mut self, frame: RenderedFrame) -> Result<PresentedFrame> {
         if frame.generation != self.target_generation {
-            return Ok(false);
+            return Ok(PresentedFrame {
+                presented: false,
+                redraw: true,
+            });
         }
         self.present()?;
+        let mut redraw = false;
         if let Some(regions) = self.pending_backdrop.take()
             && let (Some(direct_composition), Some(devices)) =
                 (self.direct_composition.as_mut(), self.devices.as_ref())
         {
-            direct_composition
-                .settle_backdrop(devices, &regions)
+            let mut covered = self
+                .settled_backdrop
+                .iter()
+                .filter(|region| !regions.contains(region))
+                .copied()
+                .collect::<Vec<_>>();
+            covered.extend_from_slice(&regions);
+            redraw = direct_composition
+                .settle_backdrop(devices, &covered)
                 .context("settling the backdrop behind pages")
-                .log_err();
+                .log_err()
+                .is_none();
+            self.settled_backdrop = regions;
         }
-        Ok(true)
+        Ok(PresentedFrame {
+            presented: true,
+            redraw,
+        })
     }
 
     /// Clear the render target for `background_appearance` and encode every
@@ -546,6 +589,7 @@ impl DirectXRenderer {
             !self.skip_draws,
             "render_to_image unavailable while recovering from a lost device"
         );
+        self.target_generation = self.target_generation.wrapping_add(1);
         self.render(scene, background_appearance, None)?;
 
         let devices = self.devices.as_ref().context("devices missing")?;
@@ -1188,6 +1232,7 @@ impl DirectComposition {
                 _target: target,
                 root,
                 tiles: Vec::new(),
+                stacked: Vec::new(),
                 uncommitted: true,
             });
         }
@@ -1245,20 +1290,40 @@ impl DirectComposition {
         }
         self.grow_backdrop(devices, regions)?;
         let backdrop = self.backdrop.as_mut().context("backdrop missing")?;
-        let mut kept = vec![false; backdrop.tiles.len()];
-        for region in regions {
-            if let Some(index) = (0..backdrop.tiles.len())
-                .find(|index| !kept[*index] && backdrop.tiles[*index].shows(region))
-            {
-                kept[index] = true;
-            }
-        }
-        for (tile, kept) in backdrop.tiles.iter_mut().zip(kept) {
-            if !kept && tile.shown_at.is_some() {
+        let showing = backdrop.tiles_showing(regions);
+        for (index, tile) in backdrop.tiles.iter_mut().enumerate() {
+            if !showing.contains(&index) && tile.shown_at.is_some() {
                 place_backdrop_tile(&tile.visual, None)?;
                 tile.shown_at = None;
                 backdrop.uncommitted = true;
             }
+        }
+        let mut spare = 0;
+        for index in (0..backdrop.tiles.len()).rev() {
+            if backdrop.tiles[index].shown_at.is_some() {
+                continue;
+            }
+            spare += 1;
+            if spare > SPARE_BACKDROP_TILES {
+                unsafe { backdrop.root.RemoveVisual(&backdrop.tiles[index].visual) }?;
+                backdrop.tiles.remove(index);
+                backdrop.stacked.clear();
+                backdrop.uncommitted = true;
+            }
+        }
+        let order = backdrop.tiles_showing(regions);
+        if order != backdrop.stacked {
+            let mut below: Option<&IDCompositionVisual> = None;
+            for index in &order {
+                let visual = &backdrop.tiles[*index].visual;
+                unsafe {
+                    backdrop.root.RemoveVisual(visual)?;
+                    backdrop.root.AddVisual(visual, true, below)?;
+                }
+                below = Some(visual);
+            }
+            backdrop.stacked = order;
+            backdrop.uncommitted = true;
         }
         self.commit_backdrop()
     }

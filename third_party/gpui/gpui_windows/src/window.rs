@@ -1056,13 +1056,18 @@ impl PlatformWindow for WindowsWindow {
             .log_err();
         self.native_views.scene_drawn(scene);
         match rendered {
-            Some(Some(frame)) => self
-                .state
-                .renderer
-                .borrow_mut()
-                .present_frame(frame)
-                .log_err()
-                .unwrap_or(false),
+            Some(Some(frame)) => {
+                let presented = self
+                    .state
+                    .renderer
+                    .borrow_mut()
+                    .present_frame(frame)
+                    .log_err();
+                if presented.is_some_and(|presented| presented.redraw) {
+                    self.state.force_render_pending.set(true);
+                }
+                presented.is_some_and(|presented| presented.presented)
+            }
             Some(None) => true,
             None => false,
         }

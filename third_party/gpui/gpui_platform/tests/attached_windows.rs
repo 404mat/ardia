@@ -1239,8 +1239,13 @@ mod windows_host {
         let page_middle_y = edge(PAGE[1] + PAGE[3] / 2.);
         let page_middle_x = edge(PAGE[0] + PAGE[2] / 2.);
         let page = create_colored_page(kind);
-        let composition = (kind == PageKind::Composition)
-            .then(|| paint_with_composition(page, [page_device[2], page_device[3]], PAGE_COLOR));
+        let composition = (kind == PageKind::Composition).then(|| {
+            let size = [
+                edge(PAGE[0] + PAGE[2]) - edge(PAGE[0]),
+                edge(PAGE[1] + PAGE[3]) - edge(PAGE[1]),
+            ];
+            paint_with_composition(page, size, PAGE_COLOR)
+        });
         let page_id = NativeViewId::for_test(window_id);
         let attachment =
             unsafe { window.attach_native_view(page_id, NonNull::new(page.0).unwrap()) }
