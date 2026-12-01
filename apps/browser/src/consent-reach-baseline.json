@@ -191,30 +191,6 @@
     "apps/desktop/src/liveDocumentClient.ts": 1,
     "apps/desktop/src/syncEngine.ts": 1
   },
-  "unstampedEvents": {
-    "packages/ardiacore/ios/ArdiaContentBlocker.mm | contentBlocker.changed": 2,
-    "packages/ardiacore/ios/ArdiaHost.mm | extensions.installPrompt": 1,
-    "packages/ardiacore/ios/ArdiaHostEngineDelegate.mm | extensions.actionPopup": 1,
-    "packages/ardiacore/ios/ArdiaHostEngineDelegate.mm | extensions.actionShortcut": 1,
-    "packages/ardiacore/ios/ArdiaHostEngineDelegate.mm | extensions.installFailed": 1,
-    "packages/ardiacore/ios/ArdiaHostEngineDelegate.mm | extensions.installPrompt": 1,
-    "packages/ardiacore/ios/ArdiaHostEngineDelegate.mm | extensions.sidePanel": 1,
-    "packages/ardiacore/ios/ArdiaHostEngineDelegate.mm | media.castDialog": 1,
-    "packages/ardiacore/ios/ArdiaHostEngineDelegate.mm | media.castRoutes": 1,
-    "packages/ardiacore/ios/ArdiaHostEngineDelegate.mm | media.deviceChooser": 1,
-    "packages/ardiacore/ios/ArdiaHostEngineDelegate.mm | permissions.dismissed": 1,
-    "packages/ardiacore/ios/ArdiaHostEngineDelegate.mm | permissions.requested": 1,
-    "packages/ardiacore/ios/ArdiaProfiles.mm | profiles.loaded": 1,
-    "packages/ardiacore/ios/ArdiaServices.mm | downloads.changed": 2,
-    "packages/ardiacore/ios/ArdiaServices.mm | extensions.changed": 1,
-    "packages/ardiacore/ios/ArdiaTabStrip.mm | tabs.strips": 1,
-    "packages/ardiacore/ios/ArdiaWindowController.mm | extensions.tabs": 3,
-    "packages/ardiacore/ios/EngineModule.swift | engine.systemState": 1,
-    "packages/ardiacore/ios/WebKitDownloads.swift | downloads.changed": 1,
-    "packages/ardiacore/ios/WebKitPermissions.swift | permissions.dismissed": 1,
-    "packages/ardiacore/ios/WebKitPermissions.swift | permissions.requested": 1,
-    "packages/shell/ios/SystemSignalsModule.swift | downloads.changed": 1
-  },
   "arrivalStamps": {
     "apps/desktop/src/hostPageEvents.ts | pictureInPicture": 1
   },
