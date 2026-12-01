@@ -9,6 +9,7 @@ public struct AutoFillCounts: Sendable {
 
   public static let appGroup = "group.com.ardia.browser.ios"
   public static let mostPerField = 1000
+  static let windowFile = "consent-window"
 
   public let directory: URL
 
@@ -20,21 +21,40 @@ public struct AutoFillCounts: Sendable {
     FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup).map { AutoFillCounts(directory: $0.appending(path: "AutoFillCounts", directoryHint: .isDirectory)) }
   }
 
-  public func add(_ field: Field) {
+  public func setWindow(_ window: Int?) {
     let manager = FileManager.default
+    let url = directory.appending(path: Self.windowFile)
+    guard let window, window > 0 else {
+      try? manager.removeItem(at: url)
+      return
+    }
     try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
-    let existing = (try? manager.contentsOfDirectory(atPath: directory.path)) ?? []
-    guard existing.lazy.filter({ $0.hasPrefix(field.rawValue + ".") }).count < Self.mostPerField else { return }
-    manager.createFile(atPath: directory.appending(path: "\(field.rawValue).\(UUID().uuidString)").path, contents: nil)
+    try? Data(String(window).utf8).write(to: url, options: .atomic)
   }
 
-  public func take() -> [Field: Int] {
+  public func window() -> Int? {
+    guard let data = try? Data(contentsOf: directory.appending(path: Self.windowFile)), data.count <= 20,
+          let window = Int(String(decoding: data, as: UTF8.self)), window > 0
+    else { return nil }
+    return window
+  }
+
+  public func add(_ field: Field) {
+    guard let window = window() else { return }
+    let manager = FileManager.default
+    let prefix = "\(field.rawValue).\(window)."
+    let existing = (try? manager.contentsOfDirectory(atPath: directory.path)) ?? []
+    guard existing.lazy.filter({ $0.hasPrefix(prefix) }).count < Self.mostPerField else { return }
+    manager.createFile(atPath: directory.appending(path: prefix + UUID().uuidString).path, contents: nil)
+  }
+
+  public func take(window current: Int?) -> [Field: Int] {
     let manager = FileManager.default
     var counts: [Field: Int] = [:]
-    for name in (try? manager.contentsOfDirectory(atPath: directory.path)) ?? [] {
-      let path = directory.appending(path: name).path
-      guard (try? manager.removeItem(atPath: path)) != nil else { continue }
-      guard let dot = name.firstIndex(of: "."), let field = Field(rawValue: String(name[..<dot])) else { continue }
+    for name in (try? manager.contentsOfDirectory(atPath: directory.path)) ?? [] where name != Self.windowFile {
+      guard (try? manager.removeItem(atPath: directory.appending(path: name).path)) != nil else { continue }
+      let parts = name.split(separator: ".", maxSplits: 2)
+      guard let current, parts.count == 3, let field = Field(rawValue: String(parts[0])), Int(parts[1]) == current else { continue }
       counts[field, default: 0] = min(Self.mostPerField, counts[field, default: 0] + 1)
     }
     return counts

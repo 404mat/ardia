@@ -195,6 +195,13 @@ for extension in com.ardia.browser.ios.share com.ardia.browser.ios.widgets com.a
   [ "$found" = YES ] || die "the archive has no $extension"
 done
 [ "$(find "$app/PlugIns" -maxdepth 1 -name '*.appex' | wc -l | tr -d ' ')" = 4 ] || die "the archive should hold four extensions"
+autofill="$app/PlugIns/ArdiaAutoFill.appex"
+[ -d "$autofill" ] || die "the archive has no ArdiaAutoFill.appex"
+[ "$(plist_value "$autofill" NSExtension:NSExtensionPointIdentifier)" = com.apple.authentication-services-credential-provider-ui ] || die "ArdiaAutoFill isn't a credential provider extension: $(plist_value "$autofill" NSExtension:NSExtensionPointIdentifier)"
+[ "$(plist_value "$autofill" NSExtension:NSExtensionPrincipalClass)" = ArdiaAutoFill.CredentialProviderViewController ] || die "ArdiaAutoFill's principal class is $(plist_value "$autofill" NSExtension:NSExtensionPrincipalClass)"
+[ "$(plist_value "$autofill" NSExtension:NSExtensionAttributes:ASCredentialProviderExtensionCapabilities:ProvidesPasswords)" = true ] || die "ArdiaAutoFill doesn't declare that it provides passwords"
+[ -n "$(plist_value "$autofill" NSFaceIDUsageDescription)" ] || die "ArdiaAutoFill asks for Face ID but its Info.plist has no NSFaceIDUsageDescription"
+[ -f "$autofill/PrivacyInfo.xcprivacy" ] || die "ArdiaAutoFill has no privacy manifest"
 [ "$(plist_value "$app" ArdiaDefaultBrowser)" = "$default_browser" ] || die "the app offers the default browser steps: $(plist_value "$app" ArdiaDefaultBrowser), expected $default_browser"
 if [ "$default_browser" = YES ]; then
   for key in NSPhotoLibraryUsageDescription NSLocationAlwaysUsageDescription NSLocationAlwaysAndWhenInUseUsageDescription NSHomeKitUsageDescription NSBluetoothAlwaysUsageDescription NSBluetoothPeripheralUsageDescription NSHealthShareUsageDescription NSHealthUpdateUsageDescription; do
@@ -221,13 +228,23 @@ dsymUUID="$(dwarfdump --uuid "$dsym" | awk '{print $2}' | sort)"
 if [ "$unsigned" = 0 ]; then
   entitlements="$(codesign -d --entitlements - --xml "$app" 2>/dev/null)"
   plutil -extract 'com\.apple\.security\.application-groups' xml1 -o - - <<<"$entitlements" | grep -q 'group.com.ardia.browser.ios' || die "the app's signature lacks the app group group.com.ardia.browser.ios"
-  plutil -extract 'keychain-access-groups' xml1 -o - - <<<"$entitlements" | grep -q '\.com\.ardia\.browser\.ios\.logins<' || die "the app's signature lacks the logins keychain group"
   plutil -extract 'com\.apple\.developer\.authentication-services\.autofill-credential-provider' raw -o - - <<<"$entitlements" 2>/dev/null | grep -qx true || die "the app's signature lacks the AutoFill credential provider entitlement, without which iOS doesn't list ArdiaAutoFill"
-  autofill="$(find "$app/PlugIns" -maxdepth 1 -name 'ArdiaAutoFill.appex')"
+  app_id="$(plutil -extract application-identifier raw -o - - <<<"$entitlements" 2>/dev/null)"
+  team="${app_id%%.*}"
+  [ "$app_id" = "$team.com.ardia.browser.ios" ] && [ -n "$team" ] || die "the app's application-identifier is $app_id"
+  logins_group="$team.com.ardia.browser.ios.logins"
+  groups_of() { plutil -extract keychain-access-groups json -o - - <<<"$1" 2>/dev/null; }
+  [ "$(groups_of "$entitlements")" = "[\"$team.com.ardia.browser.ios\",\"$logins_group\"]" ] || die "the app's keychain groups are $(groups_of "$entitlements"), expected its own group first, then $logins_group"
   autofill_entitlements="$(codesign -d --entitlements - --xml "$autofill" 2>/dev/null)"
+  [ "$(plutil -extract application-identifier raw -o - - <<<"$autofill_entitlements" 2>/dev/null)" = "$team.com.ardia.browser.ios.autofill" ] || die "ArdiaAutoFill's application-identifier doesn't share the app's team $team"
+  [ "$(groups_of "$autofill_entitlements")" = "[\"$logins_group\"]" ] || die "ArdiaAutoFill's keychain groups are $(groups_of "$autofill_entitlements"), expected only $logins_group"
   plutil -extract 'com\.apple\.developer\.authentication-services\.autofill-credential-provider' raw -o - - <<<"$autofill_entitlements" 2>/dev/null | grep -qx true || die "ArdiaAutoFill's signature lacks the AutoFill credential provider entitlement"
-  plutil -extract 'keychain-access-groups' xml1 -o - - <<<"$autofill_entitlements" | grep -q '\.com\.ardia\.browser\.ios\.logins<' || die "ArdiaAutoFill's signature lacks the logins keychain group"
   plutil -extract 'com\.apple\.security\.application-groups' xml1 -o - - <<<"$autofill_entitlements" | grep -q 'group.com.ardia.browser.ios' || die "ArdiaAutoFill's signature lacks the app group group.com.ardia.browser.ios"
+  [ "$(plist_value "$app" ArdiaLoginsAccessGroup)" = "$logins_group" ] || die "the app's ArdiaLoginsAccessGroup is $(plist_value "$app" ArdiaLoginsAccessGroup), not $logins_group"
+  [ "$(plist_value "$autofill" ArdiaLoginsAccessGroup)" = "$logins_group" ] || die "ArdiaAutoFill's ArdiaLoginsAccessGroup is $(plist_value "$autofill" ArdiaLoginsAccessGroup), not $logins_group"
+  for other in ArdiaShare ArdiaWidgets ArdiaOpen; do
+    [ -z "$(groups_of "$(codesign -d --entitlements - --xml "$app/PlugIns/$other.appex" 2>/dev/null)")" ] || die "$other can read a keychain group; only the app and ArdiaAutoFill may"
+  done
   signed=NO
   if plutil -extract 'com\.apple\.developer\.web-browser' raw -o - - <<<"$entitlements" 2>/dev/null | grep -qx true; then signed=YES; fi
   [ "$signed" = "$default_browser" ] || die "the app's signature carries the default browser entitlement: $signed, expected $default_browser"

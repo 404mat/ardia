@@ -99,21 +99,35 @@ public final class SyncService {
 
   public var selectedProfile: SyncedProfile? { snapshot.profile(selectedProfileId) }
 
+  @ObservationIgnored public var loginsRevoker: (@MainActor () async -> Bool)?
+  public private(set) var loginsRevokeFailed = false
+
   public var loginsWanted: LoginsWanted {
-    guard !isDemo, started, !stopping else { return .unknown }
-    guard isEnabled else { return .off }
-    guard engine != nil, hasReadCache else { return .unknown }
-    return Self.loginsWanted(in: snapshot)
+    guard !isDemo, started else { return .unknown }
+    if stopping || !isEnabled { return .off }
+    guard let engine, hasReadCache else { return .unknown }
+    return Self.loginsWanted(in: snapshot, connection: engine.connection)
   }
 
-  nonisolated public static func loginsWanted(in snapshot: SyncSnapshot) -> LoginsWanted {
+  nonisolated public static func loginsWanted(in snapshot: SyncSnapshot, connection: String) -> LoginsWanted {
+    guard let owners = snapshot.logins, !snapshot.profiles.isEmpty else { return .unknown }
     let profiles = snapshot.profiles
-    guard !profiles.isEmpty, profiles.allSatisfy({ $0.logins != nil && $0.loginsOwner != nil }) else { return .unknown }
-    let names = Dictionary(profiles.map { ($0.syncId, $0.name) }, uniquingKeysWith: { first, _ in first })
-    return .on(LoginRecords.collect(profiles.map { profile in
-      let owner = profile.loginsOwner ?? profile.syncId
-      return ProfileLogins(owner: owner, ownerName: names[owner] ?? profile.name, logins: (profile.logins ?? []).map { SyncedLoginInput(origin: $0.origin, username: $0.username, sealed: $0.sealed) })
+    func name(_ owner: String) -> String {
+      profiles.first { $0.syncId == owner }?.name ?? profiles.first { $0.loginsOwner == owner }?.name ?? "Profile"
+    }
+    return .on(LoginRecords.collect(connection: connection, owners: owners.map { entry in
+      OwnerLogins(
+        owner: entry.owner, ownerName: name(entry.owner), complete: entry.complete,
+        present: entry.present.map { LoginKeyInput(origin: $0.origin, username: $0.username) },
+        logins: entry.logins.map { SyncedLoginInput(origin: $0.origin, username: $0.username, sealed: $0.sealed) }
+      )
     }))
+  }
+
+  private func revokeLogins() async -> Bool {
+    let revoked = await loginsRevoker?() ?? true
+    loginsRevokeFailed = !revoked
+    return revoked
   }
 
   public func openLogin(_ record: LoginRecord) async -> Data? {
@@ -506,11 +520,13 @@ public final class SyncService {
     await withCheckedContinuation { idle.append($0) }
   }
 
-  public func stopSyncing() async {
-    guard !isDemo, !stopping else { return }
+  @discardableResult
+  public func stopSyncing() async -> Bool {
+    guard !isDemo, !stopping else { return false }
     stopping = true
     engineGeneration += 1
     defer { stopping = false }
+    let loginsRevoked = await revokeLogins()
     let deviceId = meta.deviceId
     foregroundLoop?.cancel()
     foregroundLoop = nil
@@ -539,7 +555,7 @@ public final class SyncService {
       files.removeSyncData()
       landed = true
     }
-    guard meta.deviceId == deviceId else { return }
+    guard meta.deviceId == deviceId else { return loginsRevoked }
     if landed {
       if let deviceId { keyStore.delete(account: deviceId) }
     } else {
@@ -557,6 +573,7 @@ public final class SyncService {
     set(\.pendingDownloads, 0)
     set(\.isEnabled, false)
     set(\.phase, .off)
+    return loginsRevoked
   }
 
   @discardableResult
@@ -821,6 +838,7 @@ public final class SyncService {
     meta.outOfSync = true
     saveMeta()
     let generation = engineGeneration
+    _ = await revokeLogins()
     await engine.setAside("reset")
     guard unchanged(since: generation) else { return }
     self.engine = nil

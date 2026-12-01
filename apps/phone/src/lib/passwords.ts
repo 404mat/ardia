@@ -29,5 +29,5 @@ export function passwordsReadyLine(state: PasswordsState): string {
   return state.count === 1 ? "1 password from your Mac is ready." : `${state.count.toLocaleString("en-US")} passwords from your Mac are ready.`;
 }
 
-export const passwordsTelemetry = (state: PasswordsState | null) =>
-  state?.supported ? { passwords_mirrored_bucket: passwordsMirroredBucket(state.providerEnabled ? state.count : 0), autofill_provider_enabled: state.providerEnabled } : {};
+export const passwordsTelemetry = (state: PasswordsState | null, syncEnabled: boolean) =>
+  syncEnabled && state?.supported ? { passwords_mirrored_bucket: passwordsMirroredBucket(state.providerEnabled ? state.count : 0), autofill_provider_enabled: state.providerEnabled } : {};

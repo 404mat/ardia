@@ -138,7 +138,7 @@ export async function reportLaunch(firstScreenAt: number) {
   const send = gate.capturingWindow();
   const boot = useBoot.getState();
   const look = lookBudget.mode(await systemLook());
-  const passwords = passwordsTelemetry(await refreshPasswords());
+  const passwords = passwordsTelemetry(await refreshPasswords(), syncData().status.isEnabled);
   const { interfaceStyle, schemeChoice, colorChoice, dynamicColors, pageBorder, pageCornerRadius, glassClarity, autoPictureInPicture, keepsPlaying, miniPlayer, miniPlayerEverySpace, mediaSkipSeconds } = currentPreferences();
   const material_colors = materialColorSource(useAppearanceDesign.getState().design === "material", colorChoice, useDynamicScheme.getState().pair, dynamicColors);
   const color_choice = colorChoiceTelemetry(colorChoice);

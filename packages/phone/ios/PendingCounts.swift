@@ -1,3 +1,4 @@
+import ArdiaPasswords
 import ArdiaDesign
 import Foundation
 
@@ -15,6 +16,7 @@ enum UsageConsent {
       defaults.set(sharing, forKey: sharingKey)
       defaults.set(defaults.integer(forKey: generationKey) + 1, forKey: generationKey)
       if sharing { defaults.set(Date().timeIntervalSince1970 * 1000, forKey: sinceKey) }
+      AutoFillCounts.shared?.setWindow(sharing ? defaults.integer(forKey: generationKey) : nil)
       if !sharing {
         PendingCounts.clearLocked()
         PhoneExits.clearLocked()

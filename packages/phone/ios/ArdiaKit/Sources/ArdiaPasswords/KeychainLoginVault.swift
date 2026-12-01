@@ -1,8 +1,5 @@
 import Foundation
 import Security
-#if canImport(LocalAuthentication)
-import LocalAuthentication
-#endif
 
 public struct KeychainLoginVault: LoginVault {
   public static let groupInfoKey = "ArdiaLoginsAccessGroup"
@@ -65,20 +62,33 @@ public struct KeychainLoginVault: LoginVault {
   }
 
   public func items() throws -> [VaultItem] {
+    try attributes(base(Self.itemService), limit: LoginRecords.mostRecords * 2)
+  }
+
+  public func items(origin: String) throws -> [VaultItem] {
+    guard LoginOrigin.fillable(origin) else { return [] }
     var query = base(Self.itemService)
+    query[kSecAttrLabel as String] = origin
+    return try attributes(query, limit: LoginPicker.mostRows).filter { $0.origin == origin }
+  }
+
+  public func item(id: String, version: String) throws -> VaultItem? {
+    guard LoginRecords.isRecordId(id), UUID(uuidString: version) != nil else { return nil }
+    var query = base(Self.itemService)
+    query[kSecAttrAccount as String] = Self.account(id, version)
+    return try attributes(query, limit: 1).first { $0.id == id && $0.version == version }
+  }
+
+  private func attributes(_ base: [String: Any], limit: Int) throws -> [VaultItem] {
+    var query = base
     query[kSecReturnAttributes as String] = true
-    query[kSecMatchLimit as String] = kSecMatchLimitAll
-    #if canImport(LocalAuthentication)
-    let context = LAContext()
-    context.interactionNotAllowed = true
-    query[kSecUseAuthenticationContext as String] = context
-    #endif
+    query[kSecMatchLimit as String] = limit == 1 ? kSecMatchLimitOne : kSecMatchLimitAll
     var found: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &found)
     if status == errSecItemNotFound { return [] }
-    guard status == errSecSuccess, let rows = found as? [[String: Any]] else { throw VaultFailure.refused(status) }
-    return rows.prefix(LoginRecords.mostRecords * 2).compactMap { row in
-      guard let generic = row[kSecAttrGeneric as String] as? Data, generic.count <= 4096,
+    guard status == errSecSuccess, let rows = (found as? [[String: Any]]) ?? (found as? [String: Any]).map({ [$0] }) else { throw VaultFailure.refused(status) }
+    return rows.prefix(limit).compactMap { row in
+      guard let generic = row[kSecAttrGeneric as String] as? Data, generic.count <= VaultItem.mostEncodedBytes,
             let item = try? JSONDecoder().decode(VaultItem.self, from: generic),
             row[kSecAttrAccount as String] as? String == Self.account(item.id, item.version)
       else { return nil }
@@ -94,7 +104,9 @@ public struct KeychainLoginVault: LoginVault {
     }
     var query = base(Self.itemService)
     query[kSecAttrAccount as String] = Self.account(item.id, item.version)
+    guard item.isWellFormed else { throw VaultFailure.refused(errSecParam) }
     query[kSecAttrGeneric as String] = try JSONEncoder().encode(item)
+    query[kSecAttrLabel as String] = item.origin
     query[kSecAttrAccessControl as String] = access
     query[kSecValueData as String] = secret
     let status = SecItemAdd(query as CFDictionary, nil)
@@ -113,8 +125,7 @@ public struct KeychainLoginVault: LoginVault {
     guard status == errSecSuccess || status == errSecItemNotFound else { throw VaultFailure.refused(status) }
   }
 
-  #if canImport(LocalAuthentication)
-  public func secret(for item: VaultItem, context: LAContext) throws -> VaultSecret {
+  public func secret(for item: VaultItem, authenticatedWith context: AnyObject) throws -> VaultSecret {
     var query = base(Self.itemService)
     query[kSecAttrAccount as String] = Self.account(item.id, item.version)
     query[kSecReturnData as String] = true
@@ -133,7 +144,6 @@ public struct KeychainLoginVault: LoginVault {
     guard let secret = VaultSecrets.decode(data) else { throw VaultFailure.missing }
     return secret
   }
-  #endif
 
   static func account(_ id: String, _ version: String) -> String { "\(id).\(version)" }
 }

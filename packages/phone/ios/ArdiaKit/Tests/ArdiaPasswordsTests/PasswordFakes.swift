@@ -75,7 +75,7 @@ final class MemoryVault: LoginVault, @unchecked Sendable {
 final class FakeRegistry: IdentityRegistry, @unchecked Sendable {
   private let lock = NSLock()
   private var stored: Set<LoginIdentity> = []
-  var enabled = true
+  var state: Bool? = true
   var failsRemoveAll = false
   let events: EventLog
 
@@ -85,7 +85,7 @@ final class FakeRegistry: IdentityRegistry, @unchecked Sendable {
 
   var identities: Set<LoginIdentity> { lock.withLock { stored } }
 
-  func isEnabled() async -> Bool { lock.withLock { enabled } }
+  func providerState() async -> Bool? { lock.withLock { state } }
 
   func replace(with identities: [LoginIdentity]) async throws {
     lock.withLock {

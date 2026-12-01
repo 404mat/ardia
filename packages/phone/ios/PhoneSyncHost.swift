@@ -84,7 +84,7 @@ public final class PhoneSyncHost {
   public func sceneBecameActive() {
     service.appBecameActive()
     PhoneLogins.shared.takeExtensionCounts()
-    PhoneLogins.shared.refresh(service)
+    PhoneLogins.shared.refresh()
   }
 
   public func sceneWillResignActive() {
@@ -128,11 +128,14 @@ public final class PhoneSyncHost {
     Task { await service.syncNow() }
   }
 
-  func stopSyncing() async {
-    await ready().stopSyncing()
+  @discardableResult
+  func stopSyncing() async -> Bool {
+    let loginsRevoked = await ready().stopSyncing()
     announced = []
     incoming = []
     listener?(.incoming)
+    if !loginsRevoked { NSLog("Stop Syncing couldn't revoke the AutoFill mirror; the next launch revokes it again") }
+    return loginsRevoked
   }
 
   func clearIncoming() {
@@ -151,6 +154,7 @@ public final class PhoneSyncHost {
     let current = generation
     trackStatus(current)
     trackView(current)
+    if isDemo { PhoneLogins.shared.drive(nil) } else { PhoneLogins.shared.drive(service) }
   }
 
   private func trackStatus(_ current: Int) {
@@ -179,7 +183,6 @@ public final class PhoneSyncHost {
       }
     }
     if !isDemo, let store = SystemStore.shared { exporter.export(widget, into: store) }
-    if !isDemo { PhoneLogins.shared.refresh(service) }
   }
 
   private func exportWidget() {

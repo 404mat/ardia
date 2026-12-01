@@ -41,6 +41,7 @@ rules=(
   'Siri|_OBJC_CLASS_\$_INPreferences$|NSSiriUsageDescription'
   'Tracking|_OBJC_CLASS_\$_ATTrackingManager$|NSUserTrackingUsageDescription'
   'NearbyInteraction|_OBJC_CLASS_\$_NISession$|NSNearbyInteractionUsageDescription'
+  'LocalAuthentication|_OBJC_CLASS_\$_LAContext$|NSFaceIDUsageDescription'
 )
 refusedInBrowser=" NSPhotoLibraryUsageDescription NSBluetoothAlwaysUsageDescription NSHealthShareUsageDescription NSHomeKitUsageDescription "
 

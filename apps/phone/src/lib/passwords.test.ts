@@ -24,17 +24,22 @@ test("the ready line counts what the phone can fill, and asks for AutoFill while
 });
 
 test("a phone without the module sends no password fields, and one with AutoFill off sends an empty bucket", () => {
-  assert.deepEqual(passwordsTelemetry(null), {});
-  assert.deepEqual(passwordsTelemetry({ supported: false, providerEnabled: false, count: 0 }), {});
-  assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: false, count: 40 }), { passwords_mirrored_bucket: "0", autofill_provider_enabled: false });
-  assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: true, count: 40 }), { passwords_mirrored_bucket: "11-100", autofill_provider_enabled: true });
+  assert.deepEqual(passwordsTelemetry(null, true), {});
+  assert.deepEqual(passwordsTelemetry({ supported: false, providerEnabled: false, count: 0 }, true), {});
+  assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: false, count: 40 }, true), { passwords_mirrored_bucket: "0", autofill_provider_enabled: false });
+  assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: true, count: 40 }, true), { passwords_mirrored_bucket: "11-100", autofill_provider_enabled: true });
+});
+
+test("with sync off a launch says nothing about AutoFill, as What's Sent promises", () => {
+  assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: true, count: 40 }, false), {});
+  assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: false, count: 0 }, false), {});
 });
 
 test("a launch carrying the password fields passes the schema, and one with a site in them does not", () => {
   const base = { legacy_import: "none", legacy_import_failures: 0, look_mode: "full", interface_style: "glass", mac_interface_style: "none", color_scheme: "match_mac", material_colors: "not_material", material_inks_fixed: 0, color_choice: "match_mac", theme_fixed_scheme: false, glass_render: "lens", page_border: false, page_corner_radius: 0, glass_clarity: "0.5", previous_session: "clean" } as const;
   const ids = { uuid: "00000000-0000-4000-8000-000000000001", installId: "00000000-0000-4000-8000-000000000002", sessionId: "00000000-0000-4000-8000-000000000003" };
   const device = { platform: "ios", appVersion: "1.0.1", osVersion: "27.0", environment: "test" } as const;
-  const record = buildRecord("app_launched", { ...base, ...passwordsTelemetry({ supported: true, providerEnabled: true, count: 2 }) }, ids, device, Date.UTC(2026, 11, 1));
+  const record = buildRecord("app_launched", { ...base, ...passwordsTelemetry({ supported: true, providerEnabled: true, count: 2 }, true) }, ids, device, Date.UTC(2026, 11, 1));
   assert.equal(record.properties.passwords_mirrored_bucket, "1-10");
   assert.equal(record.properties.autofill_provider_enabled, true);
   assert.deepEqual(recordProblems(record), []);

@@ -21,7 +21,7 @@ public enum LoginOrigin {
     if let port, !isPort(port) { return false }
     let labels = (host.hasSuffix(".") ? host.dropLast() : host).split(separator: ".", omittingEmptySubsequences: false)
     guard let last = labels.last, labels.allSatisfy(isHostLabel) else { return false }
-    if last.allSatisfy(\.isASCIIDigit) || last.hasPrefix("0x") {
+    if last.allSatisfy(\.isASCIIDigit) || (last.hasPrefix("0x") && last.dropFirst(2).allSatisfy(\.isHexDigit)) {
       guard isDottedQuad(host) else { return false }
     }
     return roundTrips(origin, host: host, port: port)

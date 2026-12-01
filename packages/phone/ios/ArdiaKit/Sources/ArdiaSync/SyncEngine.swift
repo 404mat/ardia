@@ -55,6 +55,7 @@ public actor SyncEngine {
   public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
   public let deviceId: String
+  public nonisolated let connection: String
   private let token: UUID
   private let script: ScriptEngine
   private let host: SyncHost
@@ -80,8 +81,9 @@ public actor SyncEngine {
       live[deviceId] = token
       return true
     }) else { throw SyncError.engineAlreadyRunning }
+    let keys = SyncKeys(entropy: entropy)
+    connection = "\(keys.chainTag).\(deviceId)"
     do {
-      let keys = SyncKeys(entropy: entropy)
       let coordination = SyncCoordination(timeout: coordinationTimeout)
       let host = SyncHost(device: deviceId, files: SyncFiles(directory: directory), keys: keys, grant: folder, coordination: coordination)
       host.chainSeen = chainSeen

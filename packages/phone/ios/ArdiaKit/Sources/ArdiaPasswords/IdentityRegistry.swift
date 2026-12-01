@@ -20,7 +20,7 @@ public struct LoginIdentity: Sendable, Hashable {
 }
 
 public protocol IdentityRegistry: Sendable {
-  func isEnabled() async -> Bool
+  func providerState() async -> Bool?
   func replace(with identities: [LoginIdentity]) async throws
   func remove(_ identities: [LoginIdentity]) async throws
   func removeAll() async throws
@@ -71,8 +71,8 @@ public struct SystemIdentityRegistry: IdentityRegistry {
     self.seconds = seconds
   }
 
-  public func isEnabled() async -> Bool {
-    (try? await Bounded.run(within: seconds) { await ASCredentialIdentityStore.shared.state().isEnabled }) ?? false
+  public func providerState() async -> Bool? {
+    try? await Bounded.run(within: seconds) { await ASCredentialIdentityStore.shared.state().isEnabled }
   }
 
   public func replace(with identities: [LoginIdentity]) async throws {

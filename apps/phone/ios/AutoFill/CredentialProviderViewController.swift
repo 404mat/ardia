@@ -6,7 +6,15 @@ import UIKit
 final class CredentialProviderViewController: ASCredentialProviderViewController {
   private let vault = KeychainLoginVault.fromBundle()
   private let counts = AutoFillCounts.shared
+  private let gate = FillGate()
+  private var context: AuthContext?
+  private var fillTask: Task<Void, Never>?
   private var finished = false
+
+  private static let isTestBuild: Bool = {
+    let app = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+    return (Bundle(url: app)?.object(forInfoDictionaryKey: "ArdiaTestBuild") as? String)?.uppercased() == "YES"
+  }()
 
   override func provideCredentialWithoutUserInteraction(for credentialRequest: any ASCredentialRequest) {
     guard let identity = credentialRequest.credentialIdentity as? ASPasswordCredentialIdentity, liveItem(for: identity) != nil else {
@@ -20,16 +28,24 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     guard let identity = credentialRequest.credentialIdentity as? ASPasswordCredentialIdentity, let item = liveItem(for: identity) else {
       return end(.credentialIdentityNotFound)
     }
-    fill(item, identity: (identity.recordIdentifier ?? "", identity.serviceIdentifier.identifier, identity.user), counting: .fillsSuggestion)
+    fill(item, requestOrigin: Self.origin(of: identity), username: identity.user, counting: .fillsSuggestion)
   }
 
   override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
-    let requested = serviceIdentifiers.prefix(16).compactMap { RequestedSite.from(identifier: $0.identifier, isDomain: $0.type == .domain) }
-    let list = LoginListController(vault: vault, requested: requested)
-    list.onPick = { [weak self] item in
-      self?.fill(item, identity: (item.id, item.origin, item.username), counting: .fillsList)
+    let requests = serviceIdentifiers.prefix(RequestedOrigin.mostIdentifiers + 1).map { RequestIdentifier(identifier: $0.identifier, isURL: $0.type == .URL) }
+    let requestOrigin = RequestedOrigin.of(Array(requests))
+    if Self.isTestBuild {
+      let kinds = requests.map { request -> String in
+        let parts = URLComponents(string: request.identifier)
+        return "\(request.isURL ? "url" : "domain") scheme=\(parts?.scheme ?? "none") port=\(parts?.port.map { _ in "yes" } ?? "no") path=\((parts?.path).map { $0.isEmpty || $0 == "/" ? "no" : "yes" } ?? "no")"
+      }
+      NSLog("PAGELAB autofill request count=%d %@ exact=%@", requests.count, kinds.joined(separator: " | "), requestOrigin == nil ? "no" : "yes")
     }
-    list.onCancel = { [weak self] in self?.end(.userCanceled) }
+    let list = LoginListController(vault: vault, requestOrigin: requestOrigin)
+    list.onPick = { [weak self] item in
+      self?.fill(item, requestOrigin: requestOrigin, username: nil, counting: .fillsList)
+    }
+    list.onCancel = { [weak self] in self?.cancelFill() }
     let navigation = UINavigationController(rootViewController: list)
     addChild(navigation)
     navigation.view.frame = view.bounds
@@ -38,52 +54,69 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     navigation.didMove(toParent: self)
   }
 
-  private func liveItem(for identity: ASPasswordCredentialIdentity) -> VaultItem? {
-    guard let vault, let recordId = identity.recordIdentifier, LoginRecords.isRecordId(recordId),
-          let manifest = try? vault.manifest(), manifest.enabled, let version = manifest.versions[recordId],
-          let items = try? vault.items()
-    else { return nil }
-    return items.first { $0.id == recordId && $0.version == version && $0.origin == identity.serviceIdentifier.identifier && $0.username == identity.user && $0.isWellFormed }
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    if !finished { cancelFill() }
   }
 
-  private func fill(_ item: VaultItem, identity: (recordId: String, origin: String, username: String), counting field: AutoFillCounts.Field) {
-    guard let vault else { return end(.failed) }
+  private static func origin(of identity: ASPasswordCredentialIdentity) -> String? {
+    identity.serviceIdentifier.type == .URL ? RequestedOrigin.canonical(identity.serviceIdentifier.identifier) : nil
+  }
+
+  private func liveItem(for identity: ASPasswordCredentialIdentity) -> VaultItem? {
+    guard let vault, let recordId = identity.recordIdentifier, LoginRecords.isRecordId(recordId), let origin = Self.origin(of: identity),
+          let manifest = try? vault.manifest(), manifest.enabled, let version = manifest.versions[recordId],
+          let item = try? vault.item(id: recordId, version: version)
+    else { return nil }
+    return item.origin == origin && item.username == identity.user && item.isWellFormed ? item : nil
+  }
+
+  private func fill(_ item: VaultItem, requestOrigin: String?, username: String?, counting field: AutoFillCounts.Field) {
+    guard let vault, fillTask == nil, let attempt = gate.begin() else { return }
+    let context = AuthContext()
+    self.context = context
     let reason = "Fill your password for \(LoginOrigin.host(of: item.origin) ?? "this site")"
-    Task {
-      let outcome = await Task.detached { () -> Result<(VaultSecret, MirrorManifest?), VaultFailure> in
-        let context = LAContext()
-        context.localizedReason = reason
+    fillTask = Task { [weak self] in
+      let read = await Task.detached { () -> (authenticated: Bool, cancelled: Bool, secret: VaultSecret?) in
         do {
-          try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+          guard try await context.context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) else { return (false, false, nil) }
         } catch let error as LAError where [.userCancel, .systemCancel, .appCancel, .userFallback].contains(error.code) {
-          return .failure(.cancelled)
+          return (false, true, nil)
         } catch {
-          return .failure(.refused(Int32(errSecAuthFailed)))
+          return (false, false, nil)
         }
-        do {
-          let secret = try vault.secret(for: item, context: context)
-          return .success((secret, try? vault.manifest()))
-        } catch let failure as VaultFailure {
-          return .failure(failure)
-        } catch {
-          return .failure(.missing)
-        }
+        return (true, false, try? vault.secret(for: item, authenticatedWith: context.context))
       }.value
+      guard let self else { return }
+      let manifest = (try? vault.manifest()) ?? nil
+      let current = (try? vault.item(id: item.id, version: item.version)) ?? nil
+      let outcome = self.gate.decide(attempt: attempt, authenticated: read.authenticated && !Task.isCancelled, requestOrigin: requestOrigin, recordId: item.id, username: username, item: current, secret: read.secret, manifest: manifest)
       switch outcome {
-      case .success(let (secret, manifest)):
-        guard CredentialCheck.handOver(identity: identity, item: item, secret: secret, manifest: manifest) else { return end(.credentialIdentityNotFound) }
-        counts?.add(field)
-        finished = true
-        extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: item.username, password: secret.password), completionHandler: nil)
-      case .failure(.cancelled):
-        counts?.add(.authCancelled)
-        end(.userCanceled)
-      case .failure(.missing):
-        end(.credentialIdentityNotFound)
-      case .failure:
-        end(.failed)
+      case .fill:
+        guard let secret = read.secret, !self.finished else { return }
+        self.finished = true
+        self.extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: item.username, password: secret.password), completionHandler: nil)
+        let counts = self.counts
+        Task.detached { counts?.add(field) }
+      case .cancelled:
+        return
+      case .refused:
+        if read.cancelled {
+          let counts = self.counts
+          self.end(.userCanceled)
+          Task.detached { counts?.add(.authCancelled) }
+        } else {
+          self.end(.credentialIdentityNotFound)
+        }
       }
     }
+  }
+
+  private func cancelFill() {
+    gate.cancel()
+    context?.context.invalidate()
+    fillTask?.cancel()
+    end(.userCanceled)
   }
 
   private func end(_ code: ASExtensionError.Code) {
@@ -102,19 +135,23 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
   }
 }
 
+nonisolated final class AuthContext: @unchecked Sendable {
+  let context = LAContext()
+}
+
 final class LoginListController: UITableViewController, UISearchResultsUpdating {
   var onPick: ((VaultItem) -> Void)?
   var onCancel: (() -> Void)?
   private let vault: KeychainLoginVault?
-  private let requested: [RequestedSite]
+  private let requestOrigin: String?
   private var items: [VaultItem] = []
   private var manifest: MirrorManifest?
   private var rows: [PickerRow] = []
   private var picked = false
 
-  init(vault: KeychainLoginVault?, requested: [RequestedSite]) {
+  init(vault: KeychainLoginVault?, requestOrigin: String?) {
     self.vault = vault
-    self.requested = requested
+    self.requestOrigin = requestOrigin
     super.init(style: .insetGrouped)
   }
 
@@ -124,14 +161,16 @@ final class LoginListController: UITableViewController, UISearchResultsUpdating 
     super.viewDidLoad()
     title = "Passwords"
     navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in self?.onCancel?() })
-    let search = UISearchController(searchResultsController: nil)
-    search.searchResultsUpdater = self
-    search.obscuresBackgroundDuringPresentation = false
-    navigationItem.searchController = search
-    navigationItem.hidesSearchBarWhenScrolling = false
     manifest = try? vault?.manifest()
-    items = (try? vault?.items()) ?? []
+    if let requestOrigin { items = (try? vault?.items(origin: requestOrigin)) ?? [] }
     reload(search: "")
+    if rows.count > 6 {
+      let search = UISearchController(searchResultsController: nil)
+      search.searchResultsUpdater = self
+      search.obscuresBackgroundDuringPresentation = false
+      navigationItem.searchController = search
+      navigationItem.hidesSearchBarWhenScrolling = false
+    }
   }
 
   func updateSearchResults(for searchController: UISearchController) {
@@ -139,36 +178,31 @@ final class LoginListController: UITableViewController, UISearchResultsUpdating 
   }
 
   private func reload(search: String) {
-    rows = LoginPicker.rows(items: items, manifest: manifest, requested: requested, search: search)
+    rows = LoginPicker.rows(items: items, manifest: manifest, requestOrigin: requestOrigin, search: search)
     tableView.reloadData()
   }
 
-  private var matching: [PickerRow] { rows.filter(\.matchesRequest) }
-  private var others: [PickerRow] { rows.filter { !$0.matchesRequest } }
-  private func section(_ index: Int) -> [PickerRow] { matching.isEmpty || index == 1 ? others : matching }
-
-  override func numberOfSections(in tableView: UITableView) -> Int { matching.isEmpty ? 1 : 2 }
+  override func numberOfSections(in tableView: UITableView) -> Int { 1 }
 
   override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-    if rows.isEmpty { return nil }
-    return matching.isEmpty ? "All Passwords" : section == 0 ? "For This Website" : "Other Passwords"
+    rows.isEmpty ? nil : requestOrigin
   }
 
   override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-    rows.isEmpty && section == 0 ? "Passwords from your Mac appear here once AutoFill is on and sync has run in Ardia." : nil
+    rows.isEmpty ? "No passwords from your desktop for this site." : nil
   }
 
-  override func tableView(_ tableView: UITableView, numberOfRowsInSection index: Int) -> Int { section(index).count }
+  override func tableView(_ tableView: UITableView, numberOfRowsInSection index: Int) -> Int { rows.count }
 
   override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-    let row = section(indexPath.section)[indexPath.row]
+    let row = rows[indexPath.row]
     let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
     var content = cell.defaultContentConfiguration()
-    content.text = row.host
-    content.secondaryText = "\(row.item.username.isEmpty ? "No username" : row.item.username) · \(row.item.profile)"
+    content.text = row.item.username.isEmpty ? "No username" : row.item.username
+    content.secondaryText = "\(row.item.origin) · \(row.item.profile)"
     content.secondaryTextProperties.color = .secondaryLabel
     cell.contentConfiguration = content
-    cell.accessibilityLabel = "\(row.host), \(content.secondaryText ?? "")"
+    cell.accessibilityLabel = "\(content.text ?? ""), \(content.secondaryText ?? "")"
     return cell
   }
 
@@ -176,6 +210,6 @@ final class LoginListController: UITableViewController, UISearchResultsUpdating 
     tableView.deselectRow(at: indexPath, animated: true)
     guard !picked else { return }
     picked = true
-    onPick?(section(indexPath.section)[indexPath.row].item)
+    onPick?(rows[indexPath.row].item)
   }
 }

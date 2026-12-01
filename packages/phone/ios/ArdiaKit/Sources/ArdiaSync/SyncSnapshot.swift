@@ -6,10 +6,12 @@ public struct SyncSnapshot: Codable, Equatable, Sendable {
   public var search: SyncedSearch?
   public var look: SyncedLook?
   public var syncedAt: Date?
+  public var logins: [SyncedLoginOwner]?
 
-  public init(devices: [SyncedDevice] = [], profiles: [SyncedProfile] = [], search: SyncedSearch? = nil, look: SyncedLook? = nil, syncedAt: Date? = nil) {
+  public init(devices: [SyncedDevice] = [], profiles: [SyncedProfile] = [], search: SyncedSearch? = nil, look: SyncedLook? = nil, syncedAt: Date? = nil, logins: [SyncedLoginOwner]? = nil) {
     self.devices = devices
     self.profiles = profiles
+    self.logins = logins
     self.search = search
     self.look = look
     self.syncedAt = syncedAt
@@ -59,12 +61,11 @@ public struct SyncedProfile: Codable, Equatable, Hashable, Identifiable, Sendabl
   public var bookmarks: [BookmarkItem]
   public var history: [HistoryItem]
   public var sendTargets: [String]?
-  public var logins: [SyncedLogin]?
   public var loginsOwner: String?
 
   public var id: String { syncId }
 
-  public init(syncId: String, name: String, color: String?, icon: String?, isDefault: Bool, theme: SyncedTheme?, deviceTabs: [DeviceTabs], pinned: PinnedArea, bookmarks: [BookmarkItem], history: [HistoryItem], sendTargets: [String]? = nil, logins: [SyncedLogin]? = nil, loginsOwner: String? = nil) {
+  public init(syncId: String, name: String, color: String?, icon: String?, isDefault: Bool, theme: SyncedTheme?, deviceTabs: [DeviceTabs], pinned: PinnedArea, bookmarks: [BookmarkItem], history: [HistoryItem], sendTargets: [String]? = nil, loginsOwner: String? = nil) {
     self.syncId = syncId
     self.name = name
     self.color = color
@@ -76,8 +77,31 @@ public struct SyncedProfile: Codable, Equatable, Hashable, Identifiable, Sendabl
     self.bookmarks = bookmarks
     self.history = history
     self.sendTargets = sendTargets
-    self.logins = logins
     self.loginsOwner = loginsOwner
+  }
+}
+
+public struct SyncedLoginKey: Codable, Equatable, Hashable, Sendable {
+  public var origin: String
+  public var username: String
+
+  public init(origin: String, username: String) {
+    self.origin = origin
+    self.username = username
+  }
+}
+
+public struct SyncedLoginOwner: Codable, Equatable, Hashable, Sendable {
+  public var owner: String
+  public var complete: Bool
+  public var present: [SyncedLoginKey]
+  public var logins: [SyncedLogin]
+
+  public init(owner: String, complete: Bool, present: [SyncedLoginKey], logins: [SyncedLogin]) {
+    self.owner = owner
+    self.complete = complete
+    self.present = present
+    self.logins = logins
   }
 }
 
