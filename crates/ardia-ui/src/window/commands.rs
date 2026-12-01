@@ -198,14 +198,32 @@ impl BrowserWindowView {
             .unwrap_or_default()
     }
 
-    fn copy_url(&mut self, markdown: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn command_page(&self, command: Command) -> Option<Arc<Tab>> {
+        if command.acts_on_peek()
+            && let Some(peek) = self.state.shown_peek(self.window_id.as_str())
+            && let Some(page) = self.state.tab(peek.tab_id.as_str())
+        {
+            ardia_telemetry::counts::count("peek_page_commands");
+            return Some(page.clone());
+        }
+        self.active_tab()
+    }
+
+    fn copy_url(
+        &mut self,
+        markdown: bool,
+        page: Option<Arc<Tab>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let selected: Vec<Arc<Tab>> = self
             .selected_tabs()
             .iter()
             .filter_map(|id| self.state.tab(id.as_str()).cloned())
             .filter(|t| !t.url.is_empty())
             .collect();
-        if selected.len() > 1 {
+        let peek_shown = self.state.shown_peek(self.window_id.as_str()).is_some();
+        if selected.len() > 1 && !peek_shown {
             let refs: Vec<&Tab> = selected.iter().map(|t| t.as_ref()).collect();
             if let Some(text) = link_text(&refs, markdown) {
                 ardia_telemetry::counts::count("url_copies");
@@ -215,7 +233,7 @@ impl BrowserWindowView {
             }
             return;
         }
-        let Some(tab) = self.active_tab().filter(|t| !t.url.is_empty()) else {
+        let Some(tab) = page.filter(|t| !t.url.is_empty()) else {
             return;
         };
         let Some(text) = link_text(&[tab.as_ref()], markdown) else {
@@ -814,7 +832,7 @@ impl BrowserWindowView {
             return;
         }
         let window_id = self.window_id.clone();
-        let active = self.active_tab();
+        let active = self.command_page(command);
         let tab = active.as_ref().map(|t| t.id.clone());
         let send = |this: &mut Self, msg: Msg, window: &mut Window, cx: &mut Context<Self>| {
             this.handle(msg, window, cx)
@@ -940,8 +958,8 @@ impl BrowserWindowView {
             Command::UndoClearTabs => {
                 self.dispatch(Action::UndoClear { window: window_id }, window, cx)
             }
-            Command::CopyUrl => self.copy_url(false, window, cx),
-            Command::CopyUrlAsMarkdown => self.copy_url(true, window, cx),
+            Command::CopyUrl => self.copy_url(false, active, window, cx),
+            Command::CopyUrlAsMarkdown => self.copy_url(true, active, window, cx),
             Command::FindInPage | Command::FindAndReplace if arg.is_some() => {
                 let find = if matches!(command, Command::FindInPage) {
                     FindMsg::Open
@@ -997,8 +1015,16 @@ impl BrowserWindowView {
                         Command::ZoomOut => -1,
                         _ => 0,
                     };
-                    send(self, Msg::Zoom { tab, step }, window, cx);
-                    self.site_msg(crate::site::SiteMsg::ZoomChanged, window, cx);
+                    send(
+                        self,
+                        Msg::Zoom {
+                            tab: tab.clone(),
+                            step,
+                        },
+                        window,
+                        cx,
+                    );
+                    self.site_msg(crate::site::SiteMsg::ZoomChanged(tab), window, cx);
                 }
             }
             Command::DevTools
@@ -1016,19 +1042,8 @@ impl BrowserWindowView {
             }
             Command::ViewSource => {
                 if let Some(page) = active.as_ref().filter(|t| is_web_page(&t.url)) {
-                    self.dispatch(
-                        Action::NewTab {
-                            window: window_id,
-                            tab: NewTab {
-                                url: Some(format!("view-source:{}", page.url)),
-                                opener: Some(page.id.clone()),
-                                profile: Some(page.profile_id.clone()),
-                                ..NewTab::default()
-                            },
-                        },
-                        window,
-                        cx,
-                    );
+                    self.host
+                        .page_command(page.id.clone(), PageCommand::ViewSource);
                 }
             }
             Command::NextTab => self.dispatch(

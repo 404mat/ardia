@@ -10,29 +10,7 @@ use ardia_state::windows::WindowKind;
 use crate::coordinator::AppCoordinator;
 use crate::maps::ProfileOwner;
 
-pub const RESERVED_COMMANDS: &[&str] = &[
-    "newTab",
-    "newWindow",
-    "newIncognitoWindow",
-    "newLittleArdia",
-    "closeTab",
-    "closeWindow",
-    "reopenClosedTab",
-    "quit",
-    "focusCommandBar",
-    "nextTab",
-    "previousTab",
-    "selectTab",
-    "selectLastTab",
-    "toggleSidebar",
-    "tabSwitcher",
-    "nextProfile",
-    "previousProfile",
-    "searchTabs",
-    "copyUrl",
-    "devTools",
-    "toggleDevTools",
-];
+pub use ardia_ui::keybindings::MENU_RESERVED as RESERVED_COMMANDS;
 
 pub struct AppPolicy {
     coordinator: Weak<AppCoordinator>,
@@ -408,7 +386,13 @@ impl AppCoordinator {
         command: &str,
         arg: Option<&str>,
     ) -> bool {
-        let tab = window.and_then(|w| state.active_tab(w.as_str()));
+        let peek = window
+            .and_then(|w| state.shown_peek(w.as_str()))
+            .and_then(|card| state.tab(card.tab_id.as_str()))
+            .filter(|_| {
+                ardia_state::commands::Command::from_key(command).is_some_and(|c| c.acts_on_peek())
+            });
+        let tab = peek.or_else(|| window.and_then(|w| state.active_tab(w.as_str())));
         if command == "findInPage" && arg.is_none() && self.settings_is_key() {
             return true;
         }

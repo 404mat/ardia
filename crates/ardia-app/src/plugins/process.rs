@@ -702,9 +702,8 @@ pub fn spawn(
             Ok(())
         });
     }
-    let mut child: Child = command
-        .spawn()
-        .map_err(|e| format!("it couldn't start ({e})"))?;
+    let mut child: Child =
+        crate::spawn::spawn(&mut command).map_err(|e| format!("it couldn't start ({e})"))?;
     drop(theirs);
     let pid = child.id();
     let running = Arc::new(Running {

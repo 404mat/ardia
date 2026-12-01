@@ -677,6 +677,9 @@ mod mac {
                         false
                     } else {
                         let active: bool = msg_send![app, isActive];
+                        if !background() {
+                            crate::pip_activation::claim_webkit_return(!active);
+                        }
                         if !active && !background() {
                             let current: *mut AnyObject =
                                 msg_send![objc2::class!(NSRunningApplication), currentApplication];
@@ -2290,14 +2293,62 @@ mod mac {
         .unwrap_or(false)
     }
 
+    fn fullscreen_focus_allowed(
+        state: isize,
+        key: Option<usize>,
+        fullscreen: usize,
+        owner: Option<usize>,
+        pip: Option<usize>,
+    ) -> bool {
+        state == objc2_web_kit::WKFullscreenState::InFullscreen.0
+            && key.is_none_or(|key| {
+                key != fullscreen && (Some(key) == pip || owner.is_none_or(|owner| key == owner))
+            })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn held_fullscreen_can_take_focus_from_only_its_owner_or_video_pip() {
+        let full = objc2_web_kit::WKFullscreenState::InFullscreen.0;
+        for state in [0, 1, 3] {
+            assert!(!fullscreen_focus_allowed(
+                state,
+                Some(3),
+                1,
+                Some(2),
+                Some(3)
+            ));
+        }
+        assert!(fullscreen_focus_allowed(full, None, 1, Some(2), None));
+        assert!(fullscreen_focus_allowed(full, Some(2), 1, Some(2), None));
+        assert!(fullscreen_focus_allowed(full, Some(3), 1, Some(2), Some(3)));
+        assert!(!fullscreen_focus_allowed(full, Some(3), 1, Some(2), None));
+        assert!(!fullscreen_focus_allowed(
+            full,
+            Some(4),
+            1,
+            Some(2),
+            Some(3)
+        ));
+        assert!(!fullscreen_focus_allowed(
+            full,
+            Some(1),
+            1,
+            Some(2),
+            Some(3)
+        ));
+    }
+
     pub fn focus_fullscreen_window(
         tab: &TabId,
         owner_window: Option<ardia_engine::NativeWindowHandle>,
+        pip_key_window: Option<usize>,
     ) -> bool {
         if background() {
             return false;
         }
         with_page(tab, |page| {
+            let state = fullscreen_state_of(&page.web);
             let Some(fs_window) = fullscreen_window_of(&page.web) else {
                 return false;
             };
@@ -2312,13 +2363,13 @@ mod mac {
                     return false;
                 }
                 let key: *mut AnyObject = msg_send![app, keyWindow];
-                let fs_ptr = Retained::as_ptr(&fs_window).cast_mut();
-                if std::ptr::eq(key, fs_ptr) {
-                    return false;
-                }
-                if !key.is_null()
-                    && owner_window.is_some_and(|owner| !std::ptr::eq(key, owner.0.cast()))
-                {
+                if !fullscreen_focus_allowed(
+                    state,
+                    (!key.is_null()).then_some(key as usize),
+                    Retained::as_ptr(&fs_window) as usize,
+                    owner_window.map(|owner| owner.0 as usize),
+                    pip_key_window,
+                ) {
                     return false;
                 }
                 let _: () =
@@ -3054,8 +3105,9 @@ mod stub {
     pub fn focus_fullscreen_window(
         tab: &TabId,
         owner_window: Option<ardia_engine::NativeWindowHandle>,
+        pip_key_window: Option<usize>,
     ) -> bool {
-        let _ = (tab, owner_window);
+        let _ = (tab, owner_window, pip_key_window);
         false
     }
 

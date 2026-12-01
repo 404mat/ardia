@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use ardia_app::{AppCoordinator, CoordinatorConfig, ShellEffect};
 use ardia_engine::mock::MockCall;
 use ardia_engine::{
-    BrowserEngine, DownloadEvent, DownloadItem, EngineEvent, EngineTabId, MockBrowserEngine,
-    PermissionRequest, PermissionResult, TabCommand, WindowCommand,
+    BrowserEngine, DownloadEvent, DownloadItem, EngineBackend, EngineEvent, EngineTabId,
+    MockBrowserEngine, PermissionRequest, PermissionResult, TabCommand, WindowCommand,
 };
 use ardia_state::actions::{Action, NewTab, PageUpdate};
 use ardia_state::ids::IdGen;
@@ -138,6 +138,47 @@ fn data_url(bytes: &[u8]) -> String {
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
     )
+}
+
+#[test]
+fn windows_and_linux_pages_reach_gpui_as_the_engines_child_windows() {
+    for backend in [EngineBackend::Windows, EngineBackend::Linux] {
+        let engine = Arc::new(MockBrowserEngine::started().reporting(backend));
+        let shared: Arc<dyn BrowserEngine> = engine.clone();
+        let app = AppCoordinator::new(fresh_store(), shared, CoordinatorConfig::default());
+        app.set_waker(|| {});
+        app.start();
+        for _ in 0..12 {
+            if app.pump().rounds == 0 {
+                break;
+            }
+        }
+        assert!(app.hands_out_page_views(), "{backend:?}");
+        let state = app.store().snapshot();
+        let window = state.window_order[0].clone();
+        let tab = state
+            .active_tab(window.as_str())
+            .map(|tab| tab.id.clone())
+            .expect("an active tab");
+        let engine_tab = app.engine_tab(&tab).expect("a live tab");
+        let expected = engine
+            .native_view_handle(engine_tab)
+            .expect("the engine's page view")
+            .handle();
+        let views = app.tab_native_views(tab.clone()).expect("the tab's views");
+        assert_eq!(
+            views.page_view,
+            Some(expected),
+            "{backend:?} hands GPUI the page window the engine made"
+        );
+        assert_eq!(
+            app.tab_native_views(tab)
+                .expect("the tab's views")
+                .page_view,
+            Some(expected),
+            "{backend:?} keeps handing out the same page window"
+        );
+    }
 }
 
 #[test]
@@ -4028,4 +4069,241 @@ fn sharing_an_already_loaded_profile_rebinds_its_engine_profile_and_retires_old_
         h.engine.tab_info(video_engine).unwrap().profile,
         Some(default_engine)
     );
+}
+
+#[test]
+fn closing_an_audible_pinned_tab_retires_its_page_and_stays_unloaded() {
+    let h = Harness::new();
+    let window = h.window();
+    let blank = h.active(&window);
+    let yt = h.open(&window, "https://www.youtube.com/watch?v=1");
+    let other = h.open(&window, "https://other.example/");
+    h.app.dispatch(Action::CloseTabs {
+        tabs: vec![blank],
+        last_closes_window: false,
+    });
+    h.app.dispatch(Action::PinTabs {
+        tabs: vec![yt.clone()],
+        pin: Some(ardia_state::model::TabPin::Row),
+    });
+    h.app.dispatch(Action::ActivateTab { tab: yt.clone() });
+    h.pump();
+    let engine_tab = h.live(&yt);
+    h.app.dispatch(Action::UpdatePage {
+        tab: yt.clone(),
+        update: ardia_state::actions::PageUpdate {
+            audible: Some(true),
+            ..ardia_state::actions::PageUpdate::default()
+        },
+    });
+    h.pump();
+    h.app.run_command("closeTab", None).unwrap();
+    h.pump();
+    assert_eq!(
+        h.state().tabs[&yt].page.kind,
+        ardia_state::model::PageKind::Asleep
+    );
+    assert!(h.app.engine_tab(&yt).is_none());
+    assert!(!h.engine.live_tabs().contains(&engine_tab));
+    assert_eq!(
+        h.state().active_tab(window.as_str()).map(|t| t.id.clone()),
+        Some(other)
+    );
+}
+
+#[test]
+fn scripting_close_retires_audible_pinned_tab() {
+    let h = Harness::new();
+    let window = h.window();
+    let blank = h.active(&window);
+    let yt = h.open(&window, "https://www.youtube.com/watch?v=2");
+    let other = h.open(&window, "https://other.example/");
+    h.app.dispatch(Action::CloseTabs {
+        tabs: vec![blank],
+        last_closes_window: false,
+    });
+    h.app.dispatch(Action::PinTabs {
+        tabs: vec![yt.clone()],
+        pin: Some(ardia_state::model::TabPin::Row),
+    });
+    h.app.dispatch(Action::ActivateTab { tab: yt.clone() });
+    h.pump();
+    let engine_tab = h.live(&yt);
+    h.app.dispatch(Action::UpdatePage {
+        tab: yt.clone(),
+        update: ardia_state::actions::PageUpdate {
+            audible: Some(true),
+            ..ardia_state::actions::PageUpdate::default()
+        },
+    });
+    h.pump();
+    futures::executor::block_on(ardia_app::scripting::run(
+        &h.app,
+        ardia_app::scripting::ScriptRequest::CloseTab {
+            tab: yt.to_string(),
+        },
+    ))
+    .unwrap();
+    h.pump();
+    assert_eq!(
+        h.state().tabs[&yt].page.kind,
+        ardia_state::model::PageKind::Asleep
+    );
+    assert!(h.app.engine_tab(&yt).is_none());
+    assert!(!h.engine.live_tabs().contains(&engine_tab));
+    assert_eq!(
+        h.state().active_tab(window.as_str()).map(|t| t.id.clone()),
+        Some(other)
+    );
+}
+
+#[test]
+fn closing_discarded_pinned_tab_retires_its_engine_binding() {
+    let h = Harness::new();
+    let window = h.window();
+    let blank = h.active(&window);
+    let tab = h.open(&window, "https://discarded.example/");
+    let other = h.open(&window, "https://other.example/");
+    h.app.dispatch(Action::CloseTabs {
+        tabs: vec![blank],
+        last_closes_window: false,
+    });
+    let engine_tab = h.live(&tab);
+    h.app.dispatch(Action::ActivateTab { tab: other.clone() });
+    h.app.dispatch(Action::SleepTabs {
+        tabs: vec![tab.clone()],
+    });
+    h.app.dispatch(Action::PinTabs {
+        tabs: vec![tab.clone()],
+        pin: Some(ardia_state::model::TabPin::Row),
+    });
+    h.pump();
+    assert_eq!(
+        h.state().tabs[&tab].page.kind,
+        ardia_state::model::PageKind::Asleep
+    );
+    assert!(h.state().tabs[&tab].live.discarded);
+    assert_eq!(h.app.engine_tab(&tab), Some(engine_tab));
+    h.app.dispatch(Action::CloseTabs {
+        tabs: vec![tab.clone()],
+        last_closes_window: false,
+    });
+    h.pump();
+    assert!(h.state().tabs[&tab].is_unloaded());
+    assert!(h.app.engine_tab(&tab).is_none());
+    assert!(!h.engine.live_tabs().contains(&engine_tab));
+    assert_eq!(
+        h.state().active_tab(window.as_str()).map(|t| t.id.clone()),
+        Some(other)
+    );
+}
+
+#[test]
+fn closing_last_tab_beside_cold_top_app_keeps_window_then_warns_before_closing_other_profile() {
+    let setup = Harness::new();
+    let window = setup.window();
+    let default = setup
+        .state()
+        .window(window.as_str())
+        .unwrap()
+        .profile_id
+        .clone();
+    let work = setup
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    setup.app.dispatch(Action::SwitchProfile {
+        window: window.clone(),
+        profile: work,
+    });
+    let work_tab = setup.open(&window, "https://work.example/");
+    setup.app.dispatch(Action::SwitchProfile {
+        window: window.clone(),
+        profile: default,
+    });
+    let blank = setup.active(&window);
+    let app = setup.open(&window, "https://app.example/");
+    let page = setup.open(&window, "https://page.example/");
+    setup.app.dispatch(Action::PinTabs {
+        tabs: vec![app.clone()],
+        pin: Some(ardia_state::model::TabPin::TILE),
+    });
+    setup.app.dispatch(Action::CloseTabs {
+        tabs: vec![blank],
+        last_closes_window: false,
+    });
+    setup.app.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new()
+            .set("keepTopAppsRunning", true)
+            .set("warnBeforeClosingLastTab", true),
+        from_sync: false,
+    });
+    setup
+        .app
+        .dispatch(Action::ActivateTab { tab: page.clone() });
+    setup.pump();
+    let doc = setup
+        .state()
+        .to_session_value()
+        .as_object()
+        .unwrap()
+        .clone();
+    let (session, _) =
+        ardia_state::persistence::session::session_from_doc(doc, LoadOptions::default());
+    let reloaded = Arc::new(BrowserStore::in_memory(
+        BrowserState::from_session(session, 1_795_000_001_000),
+        IdGen::with_launch("reloaded"),
+    ));
+    let h = Harness::build(reloaded, |_| {});
+    assert_eq!(
+        h.state().tabs[&app].page.kind,
+        ardia_state::model::PageKind::Idle
+    );
+    let state = h.state();
+    assert!(ardia_app::close_warnings::leaves_empty_window(
+        &state, &page
+    ));
+    let close_page = Action::CloseTabs {
+        tabs: vec![page],
+        last_closes_window: false,
+    };
+    let (next, _) = state
+        .reduce(
+            close_page.clone(),
+            ardia_state::store::now_ms(),
+            h.app.store().ids(),
+        )
+        .unwrap();
+    assert!(next.window(window.as_str()).is_some());
+    assert!(ardia_app::close_warnings::warning_for(&state, &next, &close_page).is_none());
+    h.app.dispatch(close_page);
+    h.pump();
+    let after_page = h.state();
+    let new_tab = h.active(&window);
+    assert!(after_page.is_empty_card_tab(&after_page.tabs[&new_tab]));
+    assert!(!ardia_app::close_warnings::leaves_empty_window(
+        &after_page,
+        &new_tab
+    ));
+    let close_new_tab = Action::CloseTabs {
+        tabs: vec![new_tab],
+        last_closes_window: true,
+    };
+    let (after_close, _) = after_page
+        .reduce(
+            close_new_tab.clone(),
+            ardia_state::store::now_ms(),
+            h.app.store().ids(),
+        )
+        .unwrap();
+    assert!(after_close.window(window.as_str()).is_none());
+    let warning = ardia_app::close_warnings::warning_for(&after_page, &after_close, &close_new_tab)
+        .expect("closing the empty card warns before dropping the other profile's tab");
+    assert_eq!(warning.closing, vec![work_tab]);
 }

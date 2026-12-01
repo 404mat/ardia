@@ -1401,6 +1401,7 @@ impl SettingsWindowView {
                 }
                 cx.notify();
             }
+            Msg::OpenSettingsUrl { url, profile } => self.open_url(url, profile, cx),
             Msg::Recording(id) => self.record(id, window, cx),
             Msg::Command(id) => self.run_command(&id, window, cx),
             Msg::People(msg) => self
@@ -1791,28 +1792,7 @@ impl SettingsWindowView {
             }
             other if other.starts_with(panes::OPEN_URL_COMMAND) => {
                 let url = other[panes::OPEN_URL_COMMAND.len()..].to_owned();
-                match self.state.main_window_for(None).cloned() {
-                    Some(main) => {
-                        self.host.dispatch(Action::NewTab {
-                            window: main.clone(),
-                            tab: ardia_state::actions::NewTab {
-                                url: Some(url),
-                                ..ardia_state::actions::NewTab::default()
-                            },
-                        });
-                        if let Some(handle) = crate::window::WindowRegistry::get(&main, cx) {
-                            let _ = handle.update(cx, |_, window, _| window.activate_window());
-                        }
-                    }
-                    None => {
-                        self.host.dispatch(Action::OpenWindow {
-                            kind: ardia_state::windows::WindowKind::Main,
-                            profile: None,
-                            url: Some(url),
-                            frame: None,
-                        });
-                    }
-                }
+                self.open_url(url, None, cx);
             }
             other if other.starts_with(subpages::COMMAND) => {
                 subpages::run(self, other, window, cx);
@@ -1876,6 +1856,57 @@ impl SettingsWindowView {
                         frame: None,
                     });
                 }
+            }
+        }
+    }
+
+    fn open_url(
+        &self,
+        url: String,
+        profile: Option<ardia_state::ProfileId>,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.host.store().snapshot();
+        if let Some(target) = &profile
+            && state.profile(target.as_str()).is_none()
+        {
+            return;
+        }
+        let main = match &profile {
+            Some(target) => state
+                .main_window_for(Some(target))
+                .filter(|id| {
+                    state
+                        .window(id.as_str())
+                        .is_some_and(|w| &w.profile_id == target)
+                })
+                .cloned(),
+            None => state.main_window_for(None).cloned(),
+        };
+        match main {
+            Some(main) => {
+                self.host.dispatch(Action::NewTab {
+                    window: main.clone(),
+                    tab: ardia_state::actions::NewTab {
+                        url: Some(url),
+                        profile,
+                        ..ardia_state::actions::NewTab::default()
+                    },
+                });
+                self.host.dispatch(Action::FocusWindow {
+                    window: main.clone(),
+                });
+                if let Some(handle) = crate::window::WindowRegistry::get(&main, cx) {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                }
+            }
+            None => {
+                self.host.dispatch(Action::OpenWindow {
+                    kind: ardia_state::windows::WindowKind::Main,
+                    profile,
+                    url: Some(url),
+                    frame: None,
+                });
             }
         }
     }

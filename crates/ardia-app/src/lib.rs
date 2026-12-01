@@ -122,6 +122,7 @@ mod page_window_drag;
 pub mod password_app_pairing;
 pub mod peek_links;
 pub mod pin_handoff;
+pub mod pip_activation;
 pub mod pip_telemetry;
 pub mod plugins;
 pub mod pointer_hold;
@@ -164,6 +165,7 @@ pub mod sidebar_edge;
 pub mod site;
 #[cfg(test)]
 pub(crate) mod sparse_files;
+pub mod spawn;
 pub mod strip_follow;
 pub mod symbols;
 pub mod sync_engine;

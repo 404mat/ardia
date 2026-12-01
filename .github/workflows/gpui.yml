@@ -422,6 +422,18 @@ jobs:
         env:
           GPUI_ATTACHED_CAPTURE_DIR: ${{ runner.os == 'Windows' && format('{0}/gpui-attached-captures', runner.temp) || '' }}
         run: scripts/gpui-checks.sh attached
+      - name: Start-up dialogs
+        if: matrix.role == 'attached'
+        env:
+          REFUSAL_DIALOG_SHOT: ${{ runner.os == 'Linux' && format('{0}/refusal-dialog.png', runner.temp) || '' }}
+        run: scripts/gpui-checks.sh dialogs
+      - name: Start-up dialog screenshot
+        if: ${{ always() && runner.os == 'Linux' && matrix.role == 'attached' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: refusal-dialog-linux
+          path: ${{ runner.temp }}/refusal-dialog.png
+          if-no-files-found: ignore
       - if: ${{ always() && runner.os == 'Windows' && matrix.role == 'attached' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

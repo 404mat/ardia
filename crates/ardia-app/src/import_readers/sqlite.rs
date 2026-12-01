@@ -1,5 +1,6 @@
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[repr(C)]
 struct RawDb {
@@ -12,6 +13,7 @@ struct RawStmt {
 }
 
 const SQLITE_OK: c_int = 0;
+const SQLITE_INTERRUPT: c_int = 9;
 const SQLITE_ROW: c_int = 100;
 const SQLITE_DONE: c_int = 101;
 const SQLITE_OPEN_READONLY: c_int = 0x0000_0001;
@@ -48,6 +50,12 @@ unsafe extern "C" {
     fn sqlite3_column_blob(stmt: *mut RawStmt, index: c_int) -> *const c_void;
     fn sqlite3_column_bytes(stmt: *mut RawStmt, index: c_int) -> c_int;
     fn sqlite3_busy_timeout(db: *mut RawDb, ms: c_int) -> c_int;
+    fn sqlite3_progress_handler(
+        db: *mut RawDb,
+        ops: c_int,
+        handler: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+        arg: *mut c_void,
+    );
     fn sqlite3_errmsg(db: *mut RawDb) -> *const c_char;
     fn sqlite3_malloc64(bytes: u64) -> *mut c_void;
     fn sqlite3_free(pointer: *mut c_void);
@@ -126,18 +134,85 @@ impl Row<'_> {
 }
 
 pub const DATABASE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const COPY_CHUNK_BYTES: usize = 64 * 1024;
+const PROGRESS_STEP_OPS: c_int = 1_000;
 
-fn bounded_copy(source: &Path, to: &Path, limit: u64) -> std::io::Result<()> {
-    use std::io::Read;
-    let (file, meta) = super::open_regular(source)?;
+#[cfg(test)]
+type ProgressHook = Box<dyn FnMut(&AtomicBool)>;
+
+#[cfg(test)]
+thread_local! {
+    static PROGRESS_HOOK: std::cell::RefCell<Option<ProgressHook>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(test)]
+pub(crate) fn with_progress_hook<R>(
+    hook: impl FnMut(&AtomicBool) + 'static,
+    run: impl FnOnce() -> R,
+) -> R {
+    struct Reset(Option<ProgressHook>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PROGRESS_HOOK.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let previous = PROGRESS_HOOK.with(|slot| slot.borrow_mut().replace(Box::new(hook)));
+    let _reset = Reset(previous);
+    run()
+}
+
+unsafe extern "C" fn cancel_progress(arg: *mut c_void) -> c_int {
+    let cancel = unsafe { &*(arg.cast::<AtomicBool>()) };
+    #[cfg(test)]
+    PROGRESS_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().as_mut() {
+            hook(cancel);
+        }
+    });
+    c_int::from(cancel.load(Ordering::Acquire))
+}
+
+fn bounded_copy_chunks(
+    source: &Path,
+    to: &Path,
+    limit: u64,
+    cancel: Option<&AtomicBool>,
+    mut on_chunk: impl FnMut(usize),
+) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "cancelled",
+        ));
+    }
+    let (mut file, meta) = super::open_regular(source)?;
     let too_large = || std::io::Error::new(std::io::ErrorKind::InvalidData, "too large");
     if meta.len() > limit {
         return Err(too_large());
     }
     let mut out = std::fs::File::create(to)?;
-    let copied = std::io::copy(&mut file.take(limit.saturating_add(1)), &mut out)?;
-    if copied > limit {
-        return Err(too_large());
+    let mut buf = vec![0u8; COPY_CHUNK_BYTES];
+    let mut copied = 0u64;
+    loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "cancelled",
+            ));
+        }
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        copied = copied.saturating_add(n as u64);
+        if copied > limit {
+            return Err(too_large());
+        }
+        out.write_all(&buf[..n])?;
+        on_chunk(n);
     }
     Ok(())
 }
@@ -242,6 +317,26 @@ impl Snapshot {
     }
 
     pub fn copying(source: &Path) -> Result<Snapshot, String> {
+        Self::copying_inner(source, None)
+    }
+
+    pub fn copying_cancellable(source: &Path, cancel: &AtomicBool) -> Result<Snapshot, String> {
+        Self::copying_inner(source, Some(cancel))
+    }
+
+    fn copying_inner(source: &Path, cancel: Option<&AtomicBool>) -> Result<Snapshot, String> {
+        Self::copying_to(source, unique_dir(), cancel, |_| {})
+    }
+
+    fn copying_to(
+        source: &Path,
+        dir: PathBuf,
+        cancel: Option<&AtomicBool>,
+        mut on_chunk: impl FnMut(usize),
+    ) -> Result<Snapshot, String> {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Err("The import was cancelled".into());
+        }
         let name = source
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -249,26 +344,38 @@ impl Snapshot {
         if !source.is_file() {
             return Err(format!("{name} not found"));
         }
-        let dir = unique_dir();
         std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't copy {name}: {e}"))?;
         let copy = dir.join("db.sqlite");
-        if let Err(e) = bounded_copy(source, &copy, DATABASE_BYTES) {
+        let copy_error = |e: std::io::Error| {
+            if e.kind() == std::io::ErrorKind::Interrupted {
+                "The import was cancelled".to_owned()
+            } else {
+                format!("Couldn't copy {name}: {e}")
+            }
+        };
+        if let Err(e) = bounded_copy_chunks(source, &copy, DATABASE_BYTES, cancel, &mut on_chunk) {
             let _ = std::fs::remove_dir_all(&dir);
-            return Err(format!("Couldn't copy {name}: {e}"));
+            return Err(copy_error(e));
         }
         for suffix in ["-wal", "-journal"] {
             let sibling = PathBuf::from(format!("{}{suffix}", source.display()));
             if std::fs::symlink_metadata(&sibling).is_ok()
-                && let Err(e) = bounded_copy(
+                && let Err(e) = bounded_copy_chunks(
                     &sibling,
                     &PathBuf::from(format!("{}{suffix}", copy.display())),
                     DATABASE_BYTES,
+                    cancel,
+                    &mut on_chunk,
                 )
                 && e.kind() != std::io::ErrorKind::NotFound
             {
                 let _ = std::fs::remove_dir_all(&dir);
-                return Err(format!("Couldn't copy {name}: {e}"));
+                return Err(copy_error(e));
             }
+        }
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err("The import was cancelled".into());
         }
         let uri = CString::new(format!("file:{}?mode=ro", copy.display()))
             .map_err(|_| format!("Couldn't open {name}"))?;
@@ -312,7 +419,28 @@ impl Snapshot {
         found
     }
 
-    pub fn query(&self, sql: &str, mut each: impl FnMut(&Row<'_>) -> bool) -> Result<(), String> {
+    pub fn query(&self, sql: &str, each: impl FnMut(&Row<'_>) -> bool) -> Result<(), String> {
+        self.query_inner(sql, None, each)
+    }
+
+    pub fn query_cancellable(
+        &self,
+        sql: &str,
+        cancel: &AtomicBool,
+        each: impl FnMut(&Row<'_>) -> bool,
+    ) -> Result<(), String> {
+        self.query_inner(sql, Some(cancel), each)
+    }
+
+    fn query_inner(
+        &self,
+        sql: &str,
+        cancel: Option<&AtomicBool>,
+        mut each: impl FnMut(&Row<'_>) -> bool,
+    ) -> Result<(), String> {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Err("The import was cancelled".into());
+        }
         let sql = CString::new(sql).map_err(|_| "bad query".to_owned())?;
         let mut stmt = std::ptr::null_mut();
         let status = unsafe {
@@ -338,6 +466,25 @@ impl Snapshot {
                 }
             })
             .collect();
+        struct ProgressGuard(*mut RawDb);
+        impl Drop for ProgressGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    sqlite3_progress_handler(self.0, 0, None, std::ptr::null_mut());
+                }
+            }
+        }
+        let _progress = cancel.map(|cancel| {
+            unsafe {
+                sqlite3_progress_handler(
+                    self.db,
+                    PROGRESS_STEP_OPS,
+                    Some(cancel_progress),
+                    (cancel as *const AtomicBool).cast::<c_void>().cast_mut(),
+                );
+            }
+            ProgressGuard(self.db)
+        });
         let result = loop {
             match unsafe { sqlite3_step(stmt) } {
                 SQLITE_ROW => {
@@ -349,6 +496,7 @@ impl Snapshot {
                     }
                 }
                 SQLITE_DONE => break Ok(()),
+                SQLITE_INTERRUPT => break Err("The import was cancelled".into()),
                 _ => {
                     break Err(unsafe {
                         CStr::from_ptr(sqlite3_errmsg(self.db))
@@ -358,6 +506,7 @@ impl Snapshot {
                 }
             }
         };
+        drop(_progress);
         unsafe { sqlite3_finalize(stmt) };
         result
     }
@@ -538,5 +687,119 @@ mod tests {
         .unwrap();
         assert!(rows > 0);
         assert!(Snapshot::from_bytes(b"", "empty").is_err());
+    }
+
+    #[test]
+    fn cancelling_mid_copy_stops_chunked_copy_and_cleans_up_temp_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("large.db");
+        std::fs::write(&source, vec![0x5Au8; COPY_CHUNK_BYTES * 4]).unwrap();
+        let staging = dir.path().join("staging-main");
+        let cancel = AtomicBool::new(false);
+        let mut chunks = 0usize;
+        let error = Snapshot::copying_to(&source, staging.clone(), Some(&cancel), |bytes| {
+            chunks += 1;
+            assert_eq!(bytes, COPY_CHUNK_BYTES);
+            assert!(staging.join("db.sqlite").exists());
+            cancel.store(true, Ordering::Release);
+        })
+        .err()
+        .unwrap();
+        assert_eq!(error, "The import was cancelled");
+        assert_eq!(chunks, 1);
+        assert!(!staging.exists());
+
+        let small = dir.path().join("with-wal.db");
+        std::fs::copy(fixture("home/Library/Safari/History.db"), &small).unwrap();
+        std::fs::write(
+            dir.path().join("with-wal.db-wal"),
+            vec![0xA5u8; COPY_CHUNK_BYTES * 4],
+        )
+        .unwrap();
+        let wal_staging = dir.path().join("staging-wal");
+        let wal_cancel = AtomicBool::new(false);
+        let mut wal_chunks = 0usize;
+        let wal_error =
+            Snapshot::copying_to(&small, wal_staging.clone(), Some(&wal_cancel), |_| {
+                wal_chunks += 1;
+                if wal_staging.join("db.sqlite-wal").exists() {
+                    wal_cancel.store(true, Ordering::Release);
+                }
+            })
+            .err()
+            .unwrap();
+        assert_eq!(wal_error, "The import was cancelled");
+        assert!(wal_chunks < 5);
+        assert!(!wal_staging.exists());
+    }
+
+    #[test]
+    fn cancelling_during_order_by_interrupts_query_and_clears_progress_handler() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("staging-query");
+        let db = Snapshot::copying_to(
+            &fixture("home/Library/Safari/History.db"),
+            staging.clone(),
+            None,
+            |_| {},
+        )
+        .unwrap();
+        assert!(staging.exists());
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hook_hits = Arc::clone(&hits);
+        let mut rows = 0usize;
+        let result = {
+            let cancel = AtomicBool::new(false);
+            with_progress_hook(
+                move |flag| {
+                    if hook_hits.fetch_add(1, Ordering::Relaxed) >= 1 {
+                        flag.store(true, Ordering::Release);
+                    }
+                },
+                || {
+                    db.query_cancellable(
+                        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 50000) \
+                         SELECT x FROM n ORDER BY (x * 2654435761) % 50000",
+                        &cancel,
+                        |_| {
+                            rows += 1;
+                            true
+                        },
+                    )
+                },
+            )
+        };
+        assert_eq!(result.unwrap_err(), "The import was cancelled");
+        assert_eq!(rows, 0);
+        assert!(hits.load(Ordering::Relaxed) >= 2);
+
+        let after_hits = Arc::new(AtomicUsize::new(0));
+        let hook_after = Arc::clone(&after_hits);
+        let mut after_rows = 0usize;
+        with_progress_hook(
+            move |_| {
+                hook_after.fetch_add(1, Ordering::Relaxed);
+            },
+            || {
+                db.query(
+                    "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000) \
+                     SELECT x FROM n ORDER BY (x * 2654435761) % 2000",
+                    |_| {
+                        after_rows += 1;
+                        true
+                    },
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(after_rows, 2000);
+        assert_eq!(after_hits.load(Ordering::Relaxed), 0);
+
+        drop(db);
+        assert!(!staging.exists());
     }
 }

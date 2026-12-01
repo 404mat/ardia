@@ -96,6 +96,24 @@ impl Harness {
 }
 
 #[test]
+fn page_command_marks_read_the_peek_when_commands_target_it() {
+    let h = Harness::new();
+    let window = h.window();
+    h.open("ardia://history");
+    h.app
+        .dispatch_action(Action::OpenPeek {
+            window,
+            url: "https://peeked.example/".into(),
+            source: None,
+        })
+        .unwrap();
+    h.pump();
+
+    assert!(h.app.command_enabled("hideElement", None));
+    assert!(!h.app.command_enabled("showHiddenElements", None));
+}
+
+#[test]
 fn settings_choices_and_toggles_are_checked_in_the_menu() {
     let h = Harness::new();
     let marks = h.app.menu_marks(&h.state());

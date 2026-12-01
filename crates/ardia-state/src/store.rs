@@ -427,7 +427,35 @@ impl BrowserStore {
         self.deliver();
     }
 
-    fn install(&self, current: &mut Arc<BrowserState>, state: BrowserState, stamp: UpdateStamp) {
+    fn install(
+        &self,
+        current: &mut Arc<BrowserState>,
+        mut state: BrowserState,
+        stamp: UpdateStamp,
+    ) {
+        let cast_windows: std::collections::HashSet<_> = current
+            .windows
+            .iter()
+            .chain(state.windows.iter())
+            .filter(|(_, window)| {
+                matches!(
+                    window.chrome.popover,
+                    Some(crate::windows::Popover::Cast(..))
+                )
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut changes = ChangeSet {
+            topics: Topics::ALL,
+            cosmetic_only: false,
+            ..ChangeSet::default()
+        };
+        crate::actions::settle_cast_popovers(
+            current,
+            &mut state,
+            &cast_windows,
+            &mut changes.closed_cast_dialogs,
+        );
         let next = Arc::new(state);
         *current = Arc::clone(&next);
         self.committed(&next);
@@ -442,11 +470,6 @@ impl BrowserStore {
             SAVE_DELAY,
         );
         let revision = self.shared.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        let changes = ChangeSet {
-            topics: Topics::ALL,
-            cosmetic_only: false,
-            ..ChangeSet::default()
-        };
         self.shared.pending.lock().push_back(Update {
             revision,
             changes: Arc::new(changes),

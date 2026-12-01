@@ -542,7 +542,12 @@ fn read_chromium(
     }
     #[cfg(target_os = "macos")]
     if wants(plan, "history") {
-        read.history = Some(crate::import_readers::chromium_history::read(&path));
+        read.history = Some(crate::import_readers::chromium_history::read_cancellable(
+            &path, cancel,
+        ));
+    }
+    if cancel.load(Ordering::Acquire) {
+        return read;
     }
     if wants(plan, "extensions") {
         read.extensions = Some(extensions::list(&path));
@@ -716,6 +721,9 @@ pub fn read_plan_reading(
         let tabs_key = None;
         #[allow(unused_mut)]
         let mut read = read_chromium(plan, profile, cancel, tabs_key, asks);
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
         read.color = None;
         #[cfg(target_os = "macos")]
         if let Some(key) = &key {
@@ -768,6 +776,9 @@ pub fn read_plan_reading(
                 Some(Err(problem)) => read.tabs = Some(Err(problem.clone())),
                 None => {}
             }
+        }
+        if cancel.load(Ordering::Acquire) {
+            break;
         }
         read_chromium_favicons(plan, home, profile, arc.as_ref(), &mut read);
         read.search_engine =
@@ -1222,6 +1233,26 @@ impl std::fmt::Debug for UnlockedKeys {
 
 pub const UNLOCK_DENIED: &str = "macOS didn't allow access to the keychain item";
 
+fn main_window_for(
+    state: &ardia_state::BrowserState,
+    profile: &ProfileId,
+) -> Option<ardia_state::WindowId> {
+    let pick = |order: &[ardia_state::WindowId], same_profile: bool| {
+        order
+            .iter()
+            .filter_map(|id| state.window(id.as_str()))
+            .find(|w| {
+                w.kind == ardia_state::windows::WindowKind::Main
+                    && (!same_profile || &w.profile_id == profile)
+            })
+            .map(|w| w.id.clone())
+    };
+    pick(&state.focus_order, true)
+        .or_else(|| pick(&state.focus_order, false))
+        .or_else(|| pick(&state.window_order, true))
+        .or_else(|| pick(&state.window_order, false))
+}
+
 impl AppCoordinator {
     pub(crate) fn take_unlocked_key(&self, browser: &str) -> UnlockedKey {
         #[cfg(target_os = "macos")]
@@ -1526,12 +1557,16 @@ impl AppCoordinator {
     fn import_history(
         &self,
         profile: &ProfileId,
-        entries: &[HistoryEntry],
+        entries: Vec<HistoryEntry>,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Pending, String> {
-        let rows: Vec<&HistoryEntry> = entries
-            .iter()
-            .filter(|e| crate::import_readers::is_web_url(&e.url) && e.last_visit_ms > 0.0)
+        let rows: Vec<HistoryEntry> = entries
+            .into_iter()
+            .filter(|e| {
+                crate::import_readers::is_web_url(&e.url)
+                    && e.last_visit_ms.is_finite()
+                    && e.last_visit_ms > 0.0
+            })
             .collect();
         if rows.is_empty() {
             return Ok(Box::pin(async { (0, Vec::new()) }));
@@ -1540,30 +1575,30 @@ impl AppCoordinator {
         let consent = ardia_telemetry::counts::consent_in_scope();
         let known = self.store.snapshot().history_of(profile).cloned();
         let mut seen = HashSet::new();
-        let batches: Vec<(Vec<Value>, usize)> = rows
+        let fresh_counts: Vec<usize> = rows
             .chunks(HISTORY_BATCH)
             .map(|batch| {
-                let fresh = batch
+                batch
                     .iter()
                     .filter(|e| {
                         known.as_ref().is_none_or(|h| h.get(&e.url).is_none())
                             && seen.insert(e.url.as_str())
                     })
-                    .count();
-                (batch.iter().map(|e| e.wire()).collect(), fresh)
+                    .count()
             })
             .collect();
         let cancel = Arc::clone(cancel);
         Ok(Box::pin(async move {
             let (mut landed, mut problems) = (0, Vec::new());
-            for (batch, fresh) in batches {
+            for (batch, fresh) in rows.chunks(HISTORY_BATCH).zip(fresh_counts) {
                 if cancel.load(Ordering::Acquire) {
                     break;
                 }
                 ardia_telemetry::counts::add_for(consent.as_ref(), "import_history_batches", 1);
+                let wire: Vec<Value> = batch.iter().map(HistoryEntry::wire).collect();
                 let reply = ardia_engine::Services::new(engine.as_ref(), &dir)
                     .history()
-                    .import(Value::Array(batch));
+                    .import(Value::Array(wire));
                 match reply.await {
                     Ok(_) => landed += fresh,
                     Err(problem) => {
@@ -1631,22 +1666,15 @@ impl AppCoordinator {
 
     fn import_window(&self, profile: &ProfileId) -> Option<ardia_state::WindowId> {
         let state = self.store.snapshot();
-        state
-            .focus_order
-            .iter()
-            .filter_map(|id| state.window(id.as_str()))
-            .find(|w| w.kind.has_tabs() && &w.profile_id == profile)
-            .map(|w| w.id.clone())
-            .or_else(|| {
-                self.dispatch_quietly(ardia_state::Action::OpenWindow {
-                    kind: ardia_state::windows::WindowKind::Main,
-                    profile: Some(profile.clone()),
-                    url: None,
-                    frame: None,
-                })
-                .and_then(|outcome| outcome.window)
+        main_window_for(&state, profile).or_else(|| {
+            self.dispatch_quietly(ardia_state::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: Some(profile.clone()),
+                url: None,
+                frame: None,
             })
-            .or_else(|| crate::ipc::control_window(&state))
+            .and_then(|outcome| outcome.window)
+        })
     }
 
     pub(crate) fn import_tab_list(
@@ -2375,7 +2403,7 @@ impl AppCoordinator {
                             "history",
                             false,
                             Box::new(move |coordinator| {
-                                coordinator.import_history(&into, &entries, &stop)
+                                coordinator.import_history(&into, entries, &stop)
                             }),
                         );
                     }
@@ -2652,17 +2680,7 @@ impl AppCoordinator {
     }
 
     fn store_page_window(&self, profile: &ProfileId) -> Option<ardia_state::WindowId> {
-        let state = self.store.snapshot();
-        state
-            .focus_order
-            .iter()
-            .find(|w| {
-                state
-                    .window(w.as_str())
-                    .is_some_and(|w| w.kind.has_tabs() && &w.profile_id == profile)
-            })
-            .cloned()
-            .or_else(|| crate::ipc::control_window(&state))
+        self.import_window(profile)
     }
 
     pub(crate) fn open_in_extension_profile(&self, profile: &ProfileId, urls: &[String]) {
@@ -2673,7 +2691,7 @@ impl AppCoordinator {
         if self.store.snapshot().focus_order.first() != Some(&window) {
             ardia_telemetry::counts::count("extension_profile_page_reroutes");
         }
-        self.open_pages_in(&window, urls);
+        self.open_pages_in(&window, profile, urls);
     }
 
     pub(crate) fn open_store_pages(&self, profile: &ProfileId, urls: &[String]) {
@@ -2681,15 +2699,16 @@ impl AppCoordinator {
             return;
         };
         ardia_telemetry::counts::add("import_extension_store_pages_opened", urls.len() as u64);
-        self.open_pages_in(&window, urls);
+        self.open_pages_in(&window, profile, urls);
     }
 
-    fn open_pages_in(&self, window: &ardia_state::WindowId, urls: &[String]) {
+    fn open_pages_in(&self, window: &ardia_state::WindowId, profile: &ProfileId, urls: &[String]) {
         for url in urls {
             let _ = self.dispatch_quietly(ardia_state::Action::NewTab {
                 window: window.clone(),
                 tab: ardia_state::actions::NewTab {
                     url: Some(url.clone()),
+                    profile: Some(profile.clone()),
                     background: true,
                     ..ardia_state::actions::NewTab::default()
                 },

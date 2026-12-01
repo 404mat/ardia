@@ -663,7 +663,10 @@ impl AppCoordinator {
                 };
                 let moved = !nav.url.is_empty() && nav.url != listed.url;
                 let blank = nav.url == "about:blank" && listed.url.is_empty();
-                if moved && !blank {
+                let restored = listed.page.kind == ardia_state::model::PageKind::Idle
+                    && !nav.committed_url.is_empty()
+                    && nav.url == nav.committed_url;
+                if (moved || restored) && !blank {
                     update.url = Some(nav.url.clone());
                 }
                 if nav.title.is_empty() || blank {
@@ -712,6 +715,15 @@ impl AppCoordinator {
                 url,
                 finished_pending,
             } => {
+                if crate::media::can_resume_discarded_page(&listed) {
+                    self.dispatch_quietly(Action::UpdatePage {
+                        tab: tab.clone(),
+                        update: PageUpdate {
+                            discarded: Some(false),
+                            ..PageUpdate::default()
+                        },
+                    });
+                }
                 if !listed.is_incognito() {
                     self.note_webkit_commit(&tab, &state.engine_profile(&listed.profile_id), &url);
                 }
@@ -764,13 +776,15 @@ impl AppCoordinator {
             }
             WebKitEvent::Page(event) => self.on_webkit_page_event(&tab, &listed, event),
             WebKitEvent::Media { audible } => {
-                self.dispatch_quietly(Action::UpdatePage {
-                    tab,
-                    update: PageUpdate {
-                        audible: Some(audible),
-                        ..PageUpdate::default()
-                    },
-                });
+                if self.media_tab_is_live(&tab) {
+                    self.dispatch_quietly(Action::UpdatePage {
+                        tab,
+                        update: PageUpdate {
+                            audible: Some(audible),
+                            ..PageUpdate::default()
+                        },
+                    });
+                }
             }
             WebKitEvent::Fullscreen(on) => {
                 if on {
@@ -814,14 +828,14 @@ impl AppCoordinator {
                 background,
             } => self.adopt_webkit_popup(&listed, &held, url, background),
             WebKitEvent::WindowClose => {
-                self.dispatch_quietly(Action::CloseTabs {
+                let _ = self.dispatch_action(Action::CloseTabs {
                     tabs: vec![tab],
                     last_closes_window: false,
                 });
-                self.mark_dirty();
             }
             WebKitEvent::Crashed => {
                 self.finish_webkit_load(&tab);
+                self.webkit_media_closed(&tab);
                 self.dispatch_quietly(Action::UpdatePage {
                     tab,
                     update: PageUpdate {

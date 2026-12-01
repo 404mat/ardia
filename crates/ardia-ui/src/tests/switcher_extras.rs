@@ -1,7 +1,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     Modifiers, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext, point, px,
@@ -43,10 +43,166 @@ fn open_now(browser: &Browser) -> Option<tab_switcher::Switcher> {
     tab_switcher::peek(browser.window.as_str())
 }
 
+fn step_from_snapshot(browser: &Browser) -> tab_switcher::Step {
+    tab_switcher::step(
+        &browser.state(),
+        browser.window.as_str(),
+        false,
+        Instant::now(),
+    )
+}
+
+fn start_switching(browser: &Browser, cx: &mut TestAppContext) {
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(crate::msg::Msg::command("tabSwitcher:forward"), window, cx)
+        })
+        .expect("open");
+    cx.run_until_parked();
+}
+
 fn picture() -> Arc<gpui::RenderImage> {
     Arc::new(gpui::RenderImage::new([image::Frame::new(
         image::RgbaImage::new(4, 3),
     )]))
+}
+
+#[gpui::test]
+fn the_switcher_ignores_empty_cards_hidden_by_the_command_bar(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    setting(&browser, cx, "tabSwitcherOrder", "recent");
+    setting(&browser, cx, "tabSwitcherView", "thumbnails");
+    setting(&browser, cx, "newTabOpens", "commandBar");
+    let empty = browser.new_tab(cx, "");
+    browser.act(cx, ardia_state::Action::ActivateTab { tab: first.clone() });
+    assert!(
+        browser
+            .state()
+            .hidden_empty_card(&browser.state().tabs[&empty])
+    );
+
+    for pin in [None, Some(ardia_state::model::TabPin::Row)] {
+        browser.act(
+            cx,
+            ardia_state::Action::SetPin {
+                tab: first.clone(),
+                pin,
+            },
+        );
+        assert!(matches!(
+            step_from_snapshot(&browser),
+            tab_switcher::Step::Nothing
+        ));
+        assert_eq!(browser.active(), first);
+    }
+
+    let plain = browser.new_tab(cx, "https://second.example/");
+    assert!(matches!(
+        step_from_snapshot(&browser),
+        tab_switcher::Step::Opened
+    ));
+    assert_eq!(
+        open_now(&browser).unwrap().ids,
+        [plain.clone(), first.clone()]
+    );
+    tab_switcher::cancel(browser.window.as_str());
+
+    browser.act(
+        cx,
+        ardia_state::Action::CloseTabs {
+            tabs: vec![first.clone()],
+            last_closes_window: false,
+        },
+    );
+    assert!(browser.state().tabs[&first].page.is_asleep());
+    assert!(matches!(
+        step_from_snapshot(&browser),
+        tab_switcher::Step::Nothing
+    ));
+    assert_eq!(browser.active(), plain);
+}
+
+#[gpui::test]
+fn a_visible_new_tab_page_remains_a_switcher_candidate(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    setting(&browser, cx, "tabSwitcherOrder", "recent");
+    setting(&browser, cx, "tabSwitcherView", "thumbnails");
+    setting(&browser, cx, "newTabOpens", "page");
+    let new_tab = browser.new_tab(cx, "");
+    browser.act(cx, ardia_state::Action::ActivateTab { tab: first.clone() });
+    assert!(matches!(
+        step_from_snapshot(&browser),
+        tab_switcher::Step::Opened
+    ));
+    assert_eq!(open_now(&browser).unwrap().ids, [first, new_tab]);
+    tab_switcher::cancel(browser.window.as_str());
+}
+
+#[gpui::test]
+fn nightly3_one_destination_waits_for_control_up_without_showing_a_panel(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    setting(&browser, cx, "newTabOpens", "commandBar");
+    let empty = browser.new_tab(cx, "");
+    setting(&browser, cx, "tabSwitcherOrder", "recent");
+    for view in ["compactList", "none"] {
+        browser.act(cx, ardia_state::Action::ActivateTab { tab: empty.clone() });
+        setting(&browser, cx, "tabSwitcherView", view);
+        start_switching(&browser, cx);
+        assert_eq!(browser.active(), empty);
+        let pending = open_now(&browser).expect("a pending switch");
+        assert!(!pending.visible(pending.opened + tab_switcher::SHOW_AFTER));
+        browser.redraw(cx);
+        browser.keys(cx, "escape");
+        assert!(!tab_switcher::is_open(browser.window.as_str()));
+        assert_eq!(browser.active(), empty);
+
+        start_switching(&browser, cx);
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_modifiers_change(gpui::Modifiers::none());
+        visual.run_until_parked();
+        assert_eq!(browser.active(), first);
+    }
+}
+
+#[gpui::test]
+fn nightly3_hidden_and_holderless_pages_are_left_out_of_both_switcher_orders(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    let unloaded = browser.new_tab(cx, "https://unloaded.example/");
+    let item = browser.new_tab(cx, "https://item.example/");
+    browser.act(
+        cx,
+        ardia_state::Action::SetTabLiveItem {
+            tab: item,
+            live_item: Some(ardia_state::model::LiveItem {
+                folder_id: "lf".into(),
+                item_id: "1".into(),
+                completed: false,
+            }),
+            home: None,
+        },
+    );
+    browser.act(cx, ardia_state::Action::ActivateTab { tab: first.clone() });
+    browser.act(
+        cx,
+        ardia_state::Action::ForgetPages {
+            tabs: vec![unloaded],
+        },
+    );
+    for order in ["recent", "inOrder"] {
+        setting(&browser, cx, "tabSwitcherOrder", order);
+        assert!(matches!(
+            step_from_snapshot(&browser),
+            tab_switcher::Step::Nothing
+        ));
+        assert_eq!(browser.active(), first);
+    }
 }
 
 fn wheel(browser: &Browser, cx: &mut TestAppContext, dx: f32, dy: f32) {
