@@ -19,7 +19,7 @@ const FAILED_CONCLUSIONS = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION
 const FAILED_STATES = new Set(["FAILURE", "ERROR"]);
 const PENDING_STATES = new Set(["PENDING", "EXPECTED"]);
 const CONTEXT_PAGE = 100;
-const SUITE_PAGE = 50;
+const SUITE_PAGE = 100;
 const LABEL_PAGE = 100;
 const SWEEP_PAGE = 20;
 const LIST_PAGE = 100;
@@ -109,7 +109,7 @@ function normalizeSuite(node) {
 }
 
 function isGateRun(context) {
-  return context.kind === "check" && context.app === ACTIONS_APP && !context.workflow && context.name === GATE;
+  return context.kind === "check" && context.app === ACTIONS_APP && context.name === GATE;
 }
 
 function isOwnWorkflow(context) {
@@ -358,9 +358,9 @@ async function sweep(github, repo, core, { now = Date.now(), dispatch }) {
   const dispatched = [];
   const failed = [];
   const seenHeads = new Set();
-  const send = async (sha, label) => {
+  const send = async (sha, label, numbers) => {
     try {
-      await dispatch(sha);
+      await dispatch(sha, numbers);
       dispatched.push(sha);
       if (core) core.info(`${label} ${sha.slice(0, 9)}: verdict changed, gating it in its own run`);
     } catch (error) {
@@ -389,7 +389,7 @@ async function sweep(github, repo, core, { now = Date.now(), dispatch }) {
     seenHeads.add(sha);
     const pulls = nodes.map(pullFromSweepNode);
     if (pulls.length === 1 && unchanged(pulls[0])) continue;
-    await send(sha, `#${nodes.map((node) => node.number).join(",")}`);
+    await send(sha, `#${nodes.map((node) => node.number).join(",")}`, nodes.map((node) => node.number));
   }
   cursor = null;
   for (let page = 0; page < 20; page += 1) {
@@ -404,7 +404,7 @@ async function sweep(github, repo, core, { now = Date.now(), dispatch }) {
         failed.push(`#${node.number}: ${error.message}`);
         continue;
       }
-      await send(node.headRefOid, `#${node.number}`);
+      await send(node.headRefOid, `#${node.number}`, [node.number]);
     }
     if (!connection.pageInfo.hasNextPage) break;
     cursor = connection.pageInfo.endCursor;
@@ -431,17 +431,23 @@ async function ensureLabels(github, repo) {
   }
 }
 
-async function run({ github, context, core, sha = "" }) {
+function parseNumbers(text) {
+  if (!text) return [];
+  if (!/^\d{1,7}(,\d{1,7}){0,19}$/.test(text)) throw new Error(`"${String(text).slice(0, 60)}" isn't a list of PR numbers`);
+  return text.split(",").map(Number);
+}
+
+async function run({ github, context, core, sha = "", numbers = "" }) {
   const repo = context.repo;
   if (sha) {
     if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`"${sha.slice(0, 60)}" isn't a commit id`);
-    await gateHead(github, repo, sha, [], core);
+    await gateHead(github, repo, sha, parseNumbers(numbers), core);
     return;
   }
   const target = eventTargets(context.eventName, context.payload);
   if (target.sweep) {
     const ref = (context.payload.repository && context.payload.repository.default_branch) || "main";
-    const dispatch = (head) => github.rest.actions.createWorkflowDispatch({ owner: repo.owner, repo: repo.repo, workflow_id: "land.yml", ref, inputs: { sha: head } });
+    const dispatch = (head, known = []) => github.rest.actions.createWorkflowDispatch({ owner: repo.owner, repo: repo.repo, workflow_id: "land.yml", ref, inputs: { sha: head, numbers: known.slice(0, 20).join(",") } });
     await ensureLabels(github, repo);
     await sweep(github, repo, core, { dispatch });
     return;
@@ -470,6 +476,7 @@ module.exports = {
   gateTitle,
   gatePlan,
   eventTargets,
+  parseNumbers,
   toPull,
   pullFromSweepNode,
   readPull,

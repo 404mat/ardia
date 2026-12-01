@@ -386,7 +386,7 @@ test("a scheduled run dispatches land.yml on the default branch with the head, a
   const dispatches = [];
   github.rest.actions = { createWorkflowDispatch: async (params) => dispatches.push(params) };
   await gate.run({ github, context: { repo: REPO, eventName: "schedule", payload: { repository: { default_branch: "main" } } }, core: null });
-  assert.deepEqual(dispatches, [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: sha(2) } }]);
+  assert.deepEqual(dispatches, [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: sha(2), numbers: "2" } }]);
   await gate.run({ github, context: { repo: REPO, eventName: "workflow_dispatch", payload: {} }, core: null, sha: sha(2) });
   assert.equal(writes(github)[0].params.head_sha, sha(2));
   await assert.rejects(gate.run({ github, context: { repo: REPO, eventName: "workflow_dispatch", payload: {} }, core: null, sha: "main; echo" }), /isn't a commit id/);
@@ -466,4 +466,19 @@ test("Linked issue runs on every new head, since the gate waits for it there", (
   const text = fs.readFileSync(path.join(WORKFLOWS, "linked-issue.yml"), "utf8");
   assert.match(text, /pull_request_target:\n {4}types: \[[^\]]*\bsynchronize\b[^\]]*\]/);
   assert.equal(workflowName(text), "Linked issue");
+});
+
+test("a dispatched run gates the PRs the sweep named, so a fork PR the commit lookup misses is still found", async () => {
+  const github = fakeGithub({ pulls: { 8: graphNode({ number: 8, head: sha(8), labels: ["hold"] }) } });
+  await gate.run({ github, context: { repo: REPO, eventName: "workflow_dispatch", payload: {} }, core: null, sha: sha(8), numbers: "8" });
+  assert.equal(writes(github)[0].params.head_sha, sha(8));
+  assert.deepEqual(gate.parseNumbers("3,41"), [3, 41]);
+  assert.deepEqual(gate.parseNumbers(""), []);
+  for (const bad of ["3;4", "-1", "1,,2", "x"]) assert.throws(() => gate.parseNumbers(bad), undefined, bad);
+});
+
+test("a Land gate check is recognised whichever suite GitHub put it in", () => {
+  const inSuite = run("Conventions", gate.GATE, { id: 900, status: "IN_PROGRESS", conclusion: "", title: "Waiting: x" });
+  assert.equal(gate.latestGateRun([inSuite]).id, 900);
+  assert.equal(evalGate({ contexts: [...green(), inSuite] }).state, "success");
 });

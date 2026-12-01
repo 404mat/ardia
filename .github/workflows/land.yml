@@ -32,6 +32,10 @@ on:
         description: Gate this head only (the sweep dispatches one run per head whose verdict changed); empty runs the sweep
         type: string
         default: ""
+      numbers:
+        description: The open PRs the sweep saw on that head, comma-separated (fork PRs aren't found from the commit)
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -69,11 +73,12 @@ jobs:
       - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
         env:
           LAND_SHA: ${{ inputs.sha }}
+          LAND_NUMBERS: ${{ inputs.numbers }}
         with:
           retries: 3
           script: |
             const gate = require(`${process.env.GITHUB_WORKSPACE}/.github/land/gate.cjs`);
-            await gate.run({ github, context, core, sha: process.env.LAND_SHA });
+            await gate.run({ github, context, core, sha: process.env.LAND_SHA, numbers: process.env.LAND_NUMBERS });
 
   sweep:
     name: sweep
