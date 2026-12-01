@@ -17,6 +17,7 @@ mod drag_autohide;
 mod drag_rows;
 mod drop_cases;
 mod glass_material;
+mod go_button_theme;
 mod group_fades;
 mod group_nesting;
 mod hide_tabs_keys;
