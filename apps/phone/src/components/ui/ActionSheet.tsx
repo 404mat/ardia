@@ -249,7 +249,7 @@ const styles = StyleSheet.create({
   message: { marginTop: actionSheetLook.messageGap },
   buttons: { marginHorizontal: actionSheetLook.buttonSide - actionSheetLook.side, gap: actionSheetLook.buttonsBetween },
   afterText: { marginTop: actionSheetLook.buttonGap },
-  button: { minHeight: actionSheetLook.buttonHeight, borderRadius: concentricRadius(actionSheetLook.radius, actionSheetLook.buttonSide), ...smoothCorners, justifyContent: "center", paddingHorizontal: actionSheetLook.buttonSide, paddingVertical: (actionSheetLook.buttonHeight - actionSheetLook.button.lineHeight) / 2 },
+  button: { minHeight: actionSheetLook.buttonHeight, borderRadius: concentricRadius(actionSheetLook.radius, Math.max(actionSheetLook.buttonSide, actionSheetLook.buttonBottom)), ...smoothCorners, justifyContent: "center", paddingHorizontal: actionSheetLook.buttonSide, paddingVertical: (actionSheetLook.buttonHeight - actionSheetLook.button.lineHeight) / 2 },
   pressed: { opacity: 0.7 },
   centred: { textAlign: "center" },
   dialog: { borderRadius: materialShape.extraLarge, overflow: "hidden", elevation: 3 },
