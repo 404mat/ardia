@@ -2968,7 +2968,7 @@
   {
    "id": "rust-webkit-handler:ardia-app/src/webkit/page.rs",
    "source": "page",
-   "guard": "route_message hands service kinds to webkit::services::route, then takes only a main-frame body of at most 64 KiB (message_json) that page_message parses as the icons kind (http and https links, at most 16) or the theme kind (an uppercase #RRGGBB colour with a meta, header or background source, else the reported theme is cleared); everything else is dropped",
+   "guard": "route_message hands service kinds to webkit::services::route, then takes only a main-frame body of at most 64 KiB (message_json) that page_message parses as the icons kind (http and https links, at most 16) or the theme kind (an uppercase #RRGGBB colour with a meta, header or background source, else the reported theme is cleared), and a theme only from a frame whose origin matches the shown page and never while an error page shows; everything else is dropped",
    "checks": [
     "crates/ardia-app/src/webkit/page.rs#fn route_message",
     "crates/ardia-app/src/webkit/page.rs#pub fn page_message"
@@ -2978,7 +2978,7 @@
   {
    "id": "rust-webkit-handler:ardia-app/src/webkit/services.rs",
    "source": "page",
-   "guard": "The autofill and services handler: forward parses the body with json_of and parse_body, takes only OWNED_KINDS unless it came through the autofill world, and routes each kind only to the tab that owns the web view (owner_of)",
+   "guard": "The autofill and services handler: forward parses the body with message_json (at most 64 KiB) and parse_body, takes only OWNED_KINDS unless it came through the autofill world, and routes each kind only to the tab that owns the web view (owner_of)",
    "checks": [
     "crates/ardia-app/src/webkit/services.rs#pub fn parse_body",
     "crates/ardia-app/src/webkit/services.rs#pub const OWNED_KINDS",

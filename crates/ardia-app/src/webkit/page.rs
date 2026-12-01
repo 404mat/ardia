@@ -779,6 +779,8 @@ mod mac {
         }
 
         fn note_theme(&self, theme: Option<PageTheme>) {
+            let error_page = known_safety(self, |s| s.showing_error).unwrap_or(false);
+            let theme = theme.filter(|_| !error_page);
             if theme.as_ref().is_some_and(|theme| theme.sampled)
                 && !self.ivars().sampled_tint_counted.replace(true)
             {
@@ -1669,8 +1671,23 @@ mod mac {
         };
         match note {
             PageNote::Icons(icons) => delegate.emit(WebKitEvent::Icons(icons)),
-            PageNote::Theme(theme) => delegate.note_theme(theme),
+            PageNote::Theme(theme) if sent_by_shown_document(&web, &frame) => {
+                delegate.note_theme(theme)
+            }
+            PageNote::Theme(_) => {}
         }
+    }
+
+    fn sent_by_shown_document(web: &WKWebView, frame: &WKFrameInfo) -> bool {
+        let sender = unsafe {
+            let origin = frame.securityOrigin();
+            crate::webkit::services::origin_of(
+                &origin.protocol().to_string(),
+                &origin.host().to_string(),
+                origin.port(),
+            )
+        };
+        sender == crate::webkit::services::url_origin(&current_url(web))
     }
 
     fn with_page<R>(tab: &TabId, run: impl FnOnce(&Page) -> R) -> Option<R> {
@@ -2881,9 +2898,16 @@ mod tests {
                 sampled: false
             })))
         );
+        assert_eq!(
+            note(r##"{"kind":"theme","data":{"color":"#1E5A3C","source":"background"}}"##),
+            Some(PageNote::Theme(Some(PageTheme {
+                color: "#1E5A3C".to_owned(),
+                sampled: true
+            })))
+        );
         for bad in [
             r##"{"kind":"theme","data":{"color":"red","source":"header"}}"##,
-            r##"{"kind":"theme","data":{"color":"#1a2b3c","source":"background"}}"##,
+            r##"{"kind":"theme","data":{"color":"#1a2b3c","source":"header"}}"##,
             r##"{"kind":"theme","data":{"color":"#1A2B3C","source":"page"}}"##,
             r##"{"kind":"theme","data":{"color":null,"source":"meta"}}"##,
         ] {
