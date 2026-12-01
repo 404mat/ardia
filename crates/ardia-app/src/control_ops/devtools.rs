@@ -608,6 +608,7 @@ pub fn reconcile(c: &AppCoordinator) {
             if session_gone(engine.as_ref(), session, &owner, &profile).await
                 && with_inspecting(|book| book.remove(&session)).is_some()
             {
+                super::logpoints::inspection_ended(session);
                 ardia_telemetry::counts::count("cli_devtools_sessions_reconciled");
             }
         });
