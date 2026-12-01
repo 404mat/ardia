@@ -25,7 +25,6 @@ on:
       - "apps/browser/official-plugins.json"
       - "apps/browser/src/state/settings/configAllowlist.ts"
       - "apps/browser/src/state/**"
-      - "packages/ardiacore/ios/ArdiaNativeMessaging.mm"
       - "scripts/telemetry/old-app-fields.mjs"
       - ".github/workflows/gpui.yml"
   push:
