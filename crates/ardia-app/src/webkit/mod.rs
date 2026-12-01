@@ -66,6 +66,9 @@ pub enum WebKitEvent {
         audible: bool,
     },
     Fullscreen(bool),
+    ActivateForPictureInPicture {
+        from_other_app: bool,
+    },
     OpenPopup {
         held: String,
         url: String,

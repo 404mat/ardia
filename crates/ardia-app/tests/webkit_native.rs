@@ -22,9 +22,18 @@ mod macos {
     };
     use ardia_engine::ArmedPanel;
     use ardia_state::TabId;
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
+    use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, NSObjectProtocol};
+    use objc2::{ClassType, MainThreadOnly, class, define_class, msg_send};
+    use objc2_app_kit::NSView;
     use serde_json::Value;
+
+    fn fake_native_view_container_class() -> &'static AnyClass {
+        AnyClass::get(c"GPUINativeViewContainer").unwrap_or_else(|| {
+            ClassBuilder::new(c"GPUINativeViewContainer", class!(NSView))
+                .expect("register GPUINativeViewContainer")
+                .register()
+        })
+    }
 
     type Seen = Arc<Mutex<Vec<(TabId, WebKitEvent)>>>;
 
@@ -940,6 +949,106 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             lost_answer == Some(None) && main_answer == Some(Value::String("undefined".into())),
         );
 
+        let run_js = |code: &str| -> Option<Value> {
+            let slot: Arc<Mutex<Option<Option<Value>>>> = Arc::new(Mutex::new(None));
+            let answer = slot.clone();
+            services::run(
+                &tab,
+                None,
+                code,
+                Some(Box::new(move |value| {
+                    if let Ok(mut guard) = answer.lock() {
+                        *guard = Some(value);
+                    }
+                })),
+            );
+            let _ = wait(3, || slot.lock().is_ok_and(|a| a.is_some()));
+            slot.lock().ok().and_then(|a| a.clone()).flatten()
+        };
+        let bool_true = run_js("true");
+        let bool_false = run_js("false");
+        let num_42 = run_js("42");
+        run.check(
+            "services::run preserves JS booleans as JSON booleans and numbers as numbers",
+            bool_true == Some(Value::Bool(true))
+                && bool_false == Some(Value::Bool(false))
+                && num_42.as_ref().and_then(Value::as_f64) == Some(42.0),
+        );
+
+        {
+            use objc2::MainThreadMarker;
+            use objc2::rc::{Allocated, Retained};
+            use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+            let pip_seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let pip_tab = TabId::new("native-pip-return");
+            let opened = page::open(spec(&pip_tab, "about:blank".into(), &pip_seen));
+            let passed = MainThreadMarker::new()
+                .zip(opened)
+                .is_some_and(|_pair| unsafe {
+                    let handle = opened.expect("opened");
+                    let web = handle.0.cast::<AnyObject>();
+                    let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 300.0));
+                    let win_alloc: *mut AnyObject = msg_send![class!(NSWindow), alloc];
+                    let win: *mut AnyObject = msg_send![
+                        win_alloc,
+                        initWithContentRect: frame,
+                        styleMask: 1usize | 2 | 4 | 8,
+                        backing: 2usize,
+                        defer: false
+                    ];
+                    let _: () = msg_send![win, setReleasedWhenClosed: false];
+                    let _: () = msg_send![win, setAlphaValue: 0.0f64];
+                    let container_class = fake_native_view_container_class();
+                    let container_alloc: Allocated<AnyObject> = msg_send![container_class, alloc];
+                    let container: Retained<AnyObject> =
+                        msg_send![container_alloc, initWithFrame: frame];
+                    let _: () = msg_send![&*container, setHidden: true];
+                    let _: () = msg_send![&*container, addSubview: web];
+                    let content: *mut AnyObject = msg_send![win, contentView];
+                    let _: () = msg_send![content, addSubview: &*container];
+                    let hidden_before: bool = msg_send![web, isHiddenOrHasHiddenAncestor];
+                    let delegate: *mut AnyObject = msg_send![web, UIDelegate];
+                    let _: () = msg_send![delegate, _webViewFullscreenMayReturnToInline: web];
+                    let hidden_after: bool = msg_send![web, isHiddenOrHasHiddenAncestor];
+                    let container_hidden_after: bool = msg_send![&*container, isHidden];
+                    let _: () = msg_send![&*container, setHidden: true];
+                    let _: () = msg_send![web, setHidden: true];
+                    let held_retiring = page::hold_retiring(&pip_tab).is_some();
+                    let _: () = msg_send![delegate, _webViewFullscreenMayReturnToInline: web];
+                    let held_container_stays_hidden: bool = msg_send![&*container, isHidden];
+                    let held_web_stays_hidden: bool = msg_send![web, isHidden];
+                    let _: () = msg_send![web, removeFromSuperview];
+                    let _: () = msg_send![win, close];
+                    let _: () = msg_send![win, release];
+                    hidden_before
+                        && !hidden_after
+                        && !container_hidden_after
+                        && held_retiring
+                        && held_container_stays_hidden
+                        && held_web_stays_hidden
+                });
+            let activate_count = if wait(3, || {
+                any(&pip_seen, |e| {
+                    matches!(e, WebKitEvent::ActivateForPictureInPicture { .. })
+                })
+            }) {
+                pip_seen
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(_, e)| matches!(e, WebKitEvent::ActivateForPictureInPicture { .. }))
+                    .count()
+            } else {
+                0
+            };
+            page::release_retiring(&pip_tab);
+            run.check(
+                "Picture in Picture return-to-inline unhides active tabs synchronously and ignores held retiring tabs",
+                passed && activate_count == 1,
+            );
+        }
+
         page::find(&tab, "needle", true);
         run.check(
             "find counts matches",
@@ -1295,10 +1404,8 @@ true"#,
         );
 
         {
+            use objc2::MainThreadMarker;
             use objc2::rc::{Allocated, Retained};
-            use objc2::runtime::{AnyClass, NSObjectProtocol};
-            use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class};
-            use objc2_app_kit::NSView;
             use objc2_foundation::{NSPoint, NSRect, NSSize};
 
             define_class!(
@@ -1388,15 +1495,6 @@ true"#,
             );
 
             define_class!(
-                #[unsafe(super(NSView))]
-                #[thread_kind = MainThreadOnly]
-                #[name = "GPUINativeViewContainer"]
-                struct FakeNativeViewContainer;
-
-                unsafe impl NSObjectProtocol for FakeNativeViewContainer {}
-            );
-
-            define_class!(
                 #[unsafe(super(NSWindow))]
                 #[thread_kind = MainThreadOnly]
                 #[name = "FakeWebCoreFullScreenWindow"]
@@ -1433,8 +1531,7 @@ true"#,
                 ];
                 let _: () = msg_send![normal_win, setReleasedWhenClosed: false];
                 let _: () = msg_send![normal_win, setAlphaValue: 0.0f64];
-                let container_class = AnyClass::get(c"GPUINativeViewContainer")
-                    .unwrap_or_else(FakeNativeViewContainer::class);
+                let container_class = fake_native_view_container_class();
                 let container_alloc: Allocated<AnyObject> = msg_send![container_class, alloc];
                 let container: Retained<AnyObject> =
                     msg_send![container_alloc, initWithFrame: frame];

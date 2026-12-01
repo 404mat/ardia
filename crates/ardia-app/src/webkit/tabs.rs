@@ -784,6 +784,17 @@ impl AppCoordinator {
                     },
                 });
             }
+            WebKitEvent::ActivateForPictureInPicture { from_other_app } => {
+                crate::pip_telemetry::note_back_to_tab(true, from_other_app);
+                self.dispatch_quietly(Action::ActivateTab { tab });
+                self.dispatch_quietly(Action::FocusWindow {
+                    window: listed.window_id.clone(),
+                });
+                self.effect(ShellEffect::FocusWindow {
+                    window: listed.window_id.clone(),
+                });
+                self.mark_dirty();
+            }
             WebKitEvent::OpenUrl { url, background } => {
                 self.dispatch_quietly(Action::NewTab {
                     window: listed.window_id.clone(),

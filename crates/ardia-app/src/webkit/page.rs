@@ -659,6 +659,70 @@ mod mac {
                 ask_display(self, web, origin, handler.copy());
             }
 
+            #[unsafe(method(_webViewFullscreenMayReturnToInline:))]
+            fn fullscreen_may_return_to_inline(&self, web: &WKWebView) {
+                let Some(ours) = self.web() else {
+                    return;
+                };
+                if !std::ptr::eq(Retained::as_ptr(&ours), web) {
+                    return;
+                }
+                if self.ivars().tab.borrow().is_none() || self.ivars().sink.borrow().is_none() {
+                    return;
+                }
+                let from_other_app = unsafe {
+                    let app: *mut AnyObject =
+                        msg_send![objc2::class!(NSApplication), sharedApplication];
+                    if app.is_null() {
+                        false
+                    } else {
+                        let active: bool = msg_send![app, isActive];
+                        if !active && !background() {
+                            let current: *mut AnyObject =
+                                msg_send![objc2::class!(NSRunningApplication), currentApplication];
+                            if !current.is_null() {
+                                let _: bool = msg_send![current, activateWithOptions: 3usize];
+                            }
+                            let _: () = msg_send![app, activateIgnoringOtherApps: true];
+                        }
+                        !active
+                    }
+                };
+                unsafe {
+                    let superview: Option<Retained<AnyObject>> = msg_send![web, superview];
+                    let mut target_window: Option<Retained<AnyObject>> = msg_send![web, window];
+                    if let Some(container) = superview.as_ref()
+                        && container.class().name().to_string_lossy() == "GPUINativeViewContainer"
+                    {
+                        let hidden: bool = msg_send![&**container, isHidden];
+                        if hidden {
+                            let _: () = msg_send![&**container, setHidden: false];
+                        }
+                        if target_window.is_none() {
+                            target_window = msg_send![&**container, window];
+                        }
+                    }
+                    let web_hidden: bool = msg_send![web, isHidden];
+                    if web_hidden {
+                        let _: () = msg_send![web, setHidden: false];
+                    }
+                    if !background()
+                        && let Some(window) = target_window.as_ref()
+                    {
+                        let mini: bool = msg_send![&**window, isMiniaturized];
+                        if mini {
+                            let _: () =
+                                msg_send![&**window, deminiaturize: std::ptr::null::<AnyObject>()];
+                        }
+                        let _: () = msg_send![
+                            &**window,
+                            makeKeyAndOrderFront: std::ptr::null::<AnyObject>()
+                        ];
+                    }
+                }
+                self.emit(WebKitEvent::ActivateForPictureInPicture { from_other_app });
+            }
+
             #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
             fn observe(
                 &self,
@@ -3191,6 +3255,7 @@ mod tests {
                     "webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:",
                     "v@:@@@@?",
                 ),
+                ("_webViewFullscreenMayReturnToInline:", "v@:@"),
             ],
         );
         crate::webkit::native_audit::assert_signatures(
