@@ -233,8 +233,12 @@ impl Pager {
         self.own_switch = Some(profile.clone());
     }
 
-    pub fn wheel(&mut self, dx: f32, now: Instant) -> Option<i32> {
-        self.wheel.read(dx, WHEEL_THRESHOLD, now)
+    pub fn wheel(&mut self, dx: f32, lines: bool, now: Instant) -> Option<i32> {
+        if lines {
+            self.wheel.read_line(dx, now)
+        } else {
+            self.wheel.read(dx, WHEEL_THRESHOLD, now)
+        }
     }
 }
 
@@ -543,10 +547,57 @@ mod tests {
     fn a_wheel_burst_pages_once_then_cools_down() {
         let now = crate::sidebar::motion_clock::now();
         let mut pager = Pager::default();
-        assert_eq!(pager.wheel(-0.6, now), None);
-        assert_eq!(pager.wheel(-0.6, now + Duration::from_millis(20)), Some(1));
-        assert_eq!(pager.wheel(-5.0, now + Duration::from_millis(100)), None);
-        assert_eq!(pager.wheel(3.0, now + Duration::from_millis(400)), Some(-1));
+        assert_eq!(pager.wheel(-0.6, false, now), None);
+        assert_eq!(
+            pager.wheel(-0.6, false, now + Duration::from_millis(20)),
+            Some(1)
+        );
+        assert_eq!(
+            pager.wheel(-5.0, false, now + Duration::from_millis(100)),
+            None
+        );
+        assert_eq!(
+            pager.wheel(3.0, false, now + Duration::from_millis(400)),
+            Some(-1)
+        );
+    }
+
+    #[test]
+    fn a_line_notch_uses_its_direction_after_uncommitted_pixel_input() {
+        let now = crate::sidebar::motion_clock::now();
+        let mut pager = Pager::default();
+        assert_eq!(pager.wheel(0.5, false, now), None);
+        assert_eq!(
+            pager.wheel(-0.1, true, now + Duration::from_millis(20)),
+            Some(1)
+        );
+        assert_eq!(
+            pager.wheel(-0.6, false, now + Duration::from_millis(30)),
+            None
+        );
+    }
+
+    #[test]
+    fn every_notch_of_a_slow_horizontal_wheel_pages() {
+        let now = crate::sidebar::motion_clock::now();
+        let mut pager = Pager::default();
+        for (i, step) in [1, 1, -1].into_iter().enumerate() {
+            let at = now + Duration::from_millis(600 * i as u64);
+            assert_eq!(
+                pager.wheel(-step as f32, true, at),
+                Some(step),
+                "notch {i}, 600 ms after the last, pages on its own"
+            );
+        }
+        let fast = now + Duration::from_secs(5);
+        assert_eq!(pager.wheel(-1.0, true, fast), Some(1));
+        for ms in [16, 32, 48, 64] {
+            assert_eq!(
+                pager.wheel(-1.0, true, fast + Duration::from_millis(ms)),
+                None,
+                "a fast spin pages once, then cools down"
+            );
+        }
     }
 
     #[test]

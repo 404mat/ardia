@@ -466,7 +466,7 @@ fn tab_in_window(
 }
 
 #[cfg(target_os = "macos")]
-fn tab_under_event(event: &objc2_app_kit::NSEvent) -> Option<TabId> {
+pub(crate) fn tab_under_event(event: &objc2_app_kit::NSEvent) -> Option<TabId> {
     use objc2::msg_send;
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
@@ -508,6 +508,13 @@ pub(crate) fn page_tab_under(event: &objc2_app_kit::NSEvent) -> Option<TabId> {
 
 #[cfg(target_os = "macos")]
 fn hits_page(event: &objc2_app_kit::NSEvent) -> bool {
+    page_view_under(event).is_some()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn page_view_under(
+    event: &objc2_app_kit::NSEvent,
+) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{msg_send, sel};
@@ -515,13 +522,9 @@ fn hits_page(event: &objc2_app_kit::NSEvent) -> bool {
 
     unsafe {
         let window: Option<Retained<AnyObject>> = msg_send![event, window];
-        let Some(window) = window else {
-            return false;
-        };
+        let window = window?;
         let content: Option<Retained<AnyObject>> = msg_send![&*window, contentView];
-        let Some(content) = content else {
-            return false;
-        };
+        let content = content?;
         let point: NSPoint = msg_send![event, locationInWindow];
         let frame: Option<Retained<AnyObject>> = msg_send![&*content, superview];
         let local: NSPoint = match frame {
@@ -535,16 +538,16 @@ fn hits_page(event: &objc2_app_kit::NSEvent) -> bool {
         while let Some(current) = view {
             let class = (*current).class().name().to_string_lossy();
             if class.contains("RenderWidgetHostView") || class.contains("WKWebView") {
-                return true;
+                return Some(current);
             }
             let responds: objc2::runtime::Bool =
                 msg_send![&*current, respondsToSelector: sel!(superview)];
             if !responds.as_bool() {
-                return false;
+                return None;
             }
             view = msg_send![&*current, superview];
         }
-        false
+        None
     }
 }
 

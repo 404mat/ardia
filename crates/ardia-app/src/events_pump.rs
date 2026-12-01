@@ -760,6 +760,9 @@ impl AppCoordinator {
             EngineEvent::ExtensionInstallFailed { message, .. } => {
                 self.notify(ToastKind::Error, message);
             }
+            EngineEvent::ExtensionFilesDropped { tab, paths } => {
+                self.install_crx_dropped_on_page(tab, &paths);
+            }
             EngineEvent::ConfirmCloseWithDownloads {
                 window,
                 count,
@@ -829,7 +832,15 @@ impl AppCoordinator {
                             log::debug!("an internal page didn't open: {problem}");
                         }
                     }
-                    _ => self.open_app_url(&url),
+                    (_, tab) => {
+                        let profile = tab.and_then(|id| {
+                            self.store
+                                .snapshot()
+                                .tab(id.as_str())
+                                .map(|t| t.profile_id.clone())
+                        });
+                        self.open_app_url(&url, profile);
+                    }
                 }
             }
             EngineEvent::Download(DownloadEvent::Changed { profile, item }) => {
@@ -939,6 +950,9 @@ impl AppCoordinator {
                 ardia_engine::ServiceTopic::CliDevTools => {
                     crate::control_ops::devtools::route(&service.payload)
                 }
+                ardia_engine::ServiceTopic::EngineCounts => {
+                    crate::telemetry_events::note_engine_counts(&service.payload)
+                }
                 _ => log::debug!("engine service event {}", service.topic),
             },
             EngineEvent::ExtensionActionPopup { tab, popup } => {
@@ -986,7 +1000,6 @@ impl AppCoordinator {
             | EngineEvent::RequestsBlocked { .. }
             | EngineEvent::LoadFailed { .. }
             | EngineEvent::StatusText { .. }
-            | EngineEvent::DocumentCommitted { .. }
             | EngineEvent::FocusGained { .. }
             | EngineEvent::PipChanged { .. }
             | EngineEvent::PipActivity { .. }
@@ -994,6 +1007,9 @@ impl AppCoordinator {
             | EngineEvent::ContextMenuShown { .. }
             | EngineEvent::NavigationBecameDownload { .. }
             | EngineEvent::Responsive { .. } => {}
+            EngineEvent::DocumentCommitted { .. } => {
+                self.note_document_committed_for_file_arms();
+            }
             EngineEvent::PageScroll { .. } | EngineEvent::PageOverscroll { .. } => {
                 self.note_page_scroll_ack(&event);
             }
@@ -1341,6 +1357,9 @@ impl AppCoordinator {
                 .lock()
                 .tab_homes
                 .insert(known.clone(), state_window.clone());
+            if moved {
+                self.end_upload_arms_for_moved_tab(&known, &state_window);
+            }
             if moved && disposition != "adopted" {
                 let index = state
                     .window(state_window.as_str())
@@ -2293,6 +2312,9 @@ impl AppCoordinator {
         request: u64,
         event: EngineEvent,
     ) {
+        if self.has_download_quit_hold(request) {
+            return;
+        }
         let asking = {
             let mut bridge = self.bridge.lock();
             let asking = bridge
@@ -2305,6 +2327,10 @@ impl AppCoordinator {
             return;
         }
         let quitting = self.is_shutting_down() || self.engine_is_quitting();
+        self.bridge
+            .lock()
+            .prompts
+            .note_downloads_quitting(request, quitting);
         let count = if quitting {
             count
                 .max(0)
@@ -2329,7 +2355,41 @@ impl AppCoordinator {
 
     pub fn answer_downloads_question(&self, request: u64, close: bool, chosen: bool) {
         let key = PromptKey::CloseWithDownloads(request);
-        let asked = self.bridge.lock().prompts.release(&key);
+        let (asked, was_quitting) = {
+            let mut bridge = self.bridge.lock();
+            (
+                bridge.prompts.release(&key),
+                bridge.prompts.take_downloads_quitting(request),
+            )
+        };
+        let quitting = if asked.is_some() {
+            was_quitting
+        } else {
+            was_quitting || self.is_shutting_down() || self.engine_is_quitting()
+        };
+        if !close {
+            self.cancel_download_quit_hold(request);
+            self.resolve_downloads_question_now(request, false, chosen, asked);
+            return;
+        }
+        if quitting
+            && !self.config.background
+            && crate::updater::rejected_update_outstanding()
+            && self.hold_download_quit_for_update(request, chosen, asked.clone())
+        {
+            return;
+        }
+        self.resolve_downloads_question_now(request, true, chosen, asked);
+    }
+
+    pub(crate) fn resolve_downloads_question_now(
+        &self,
+        request: u64,
+        close: bool,
+        chosen: bool,
+        asked: Option<EngineEvent>,
+    ) {
+        let key = PromptKey::CloseWithDownloads(request);
         let Some(engine) = self.engine() else {
             return;
         };
@@ -2372,7 +2432,13 @@ impl AppCoordinator {
         });
     }
 
-    fn open_app_url(&self, url: &str) {
+    fn open_app_url(&self, url: &str, profile: Option<ardia_state::ProfileId>) {
+        if let Some(destination) =
+            ardia_ui::settings::SettingsDestination::from_app_url(url, profile)
+        {
+            self.effect(ShellEffect::OpenSettings(destination));
+            return;
+        }
         let page = url
             .strip_prefix("ardia://")
             .unwrap_or_default()

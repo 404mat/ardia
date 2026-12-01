@@ -231,6 +231,7 @@ pub struct IconEntry {
     pub image: Arc<Image>,
     pub theme: IconTheme,
     pub template: Option<Arc<image::RgbaImage>>,
+    pub dark_contrast: Option<Arc<Image>>,
 }
 
 pub const MAX_INKED_ICONS: usize = 256;
@@ -272,9 +273,22 @@ pub fn prepare(bytes: &[u8]) -> Option<IconEntry> {
     });
     let mut png = Cursor::new(Vec::new());
     raster.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    let dark_contrast = match theme {
+        IconTheme::Template { mean, .. }
+            if mean.luminance() < ardia_theme::icon_theme::NEAR_BLACK_LUMINANCE
+                && raster.pixels().any(|pixel| pixel[3] == 0) =>
+        {
+            ink_image(&raster, [240, 240, 240, 255])
+        }
+        _ => None,
+    };
+    if dark_contrast.is_some() {
+        ardia_telemetry::counts::count("favicon_dark_contrast_assets");
+    }
     Some(IconEntry {
         image: Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner())),
         theme,
+        dark_contrast,
         template: is_white_template(theme).then(|| Arc::new(raster)),
     })
 }
@@ -392,6 +406,15 @@ impl IconCache {
                 self.failed.insert(url.to_owned(), now);
             }
         }
+    }
+
+    pub(crate) fn remove_ready(&mut self, url: &str) -> bool {
+        if self.ready.remove(url).is_none() {
+            return false;
+        }
+        self.order.retain(|cached| cached != url);
+        self.inked.retain(|(cached, _), _| cached != url);
+        true
     }
 
     pub fn len(&self) -> usize {
@@ -989,6 +1012,18 @@ pub(crate) mod tests {
         }))
         .unwrap();
         assert!(colorful.template.is_none(), "colourful icons blur instead");
+    }
+
+    #[test]
+    fn near_black_glyphs_with_transparent_backgrounds_get_a_contrast_asset() {
+        let outline = prepare(&png(8, 8, |x, _| {
+            if x < 4 { [8, 8, 8, 255] } else { [0, 0, 0, 0] }
+        }))
+        .unwrap();
+        assert!(outline.dark_contrast.is_some());
+        assert!(outline.template.is_none());
+        let solid = prepare(&png(8, 8, |_, _| [8, 8, 8, 255])).unwrap();
+        assert!(solid.dark_contrast.is_none());
     }
 
     #[test]
