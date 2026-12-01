@@ -213,12 +213,13 @@ impl AppCoordinator {
     pub fn diagnostics(&self) -> String {
         let state = self.store().snapshot();
         format!(
-            "Ardia {}\nengine: {:?}\nwindows: {}\ntabs: {}\nprofiles: {}",
+            "Ardia {}\nengine: {:?}\nwindows: {}\ntabs: {}\nprofiles: {}\n{}",
             crate::cli::APP_VERSION,
             self.backend(),
             state.windows.len(),
             state.tabs.len(),
-            state.profiles.len()
+            state.profiles.len(),
+            self.bridge.lock().media.webkit_faults.line()
         )
     }
 
