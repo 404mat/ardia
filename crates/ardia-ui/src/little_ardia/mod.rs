@@ -1037,6 +1037,9 @@ impl LittleArdiaWindowView {
                     window,
                     cx,
                 );
+                if let Some(view) = &attached {
+                    view.set_scales_by_layer(true);
+                }
                 let devtools = self.natives.attach(
                     &tab.id,
                     true,
