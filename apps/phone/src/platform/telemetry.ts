@@ -2,7 +2,7 @@ import { APP_INGEST_KEY, INGEST_KEY_HEADER } from "@ardia/core/src/ingestKeys.ts
 import Constants from "expo-constants";
 import { requireOptionalNativeModule, uuid } from "expo-modules-core";
 import { Platform } from "react-native";
-import { appVersionOf, dailyFacts, osVersionOf, type DailyFacts, type DeviceFacts } from "../lib/telemetrySchema";
+import { appVersionOf, osVersionOf, type DailyFacts, type DeviceFacts } from "../lib/telemetrySchema";
 import { system } from "@ardia/phone-native";
 
 const LOGS_URL = "https://ardia.dev/otel/v1/logs";
@@ -55,8 +55,10 @@ export const takePendingCounts = (): Record<string, unknown> => system.takePendi
 
 export const takeExits = (): unknown[] => system.takeExits();
 
+export function dailyFacts(): DailyFacts {
+  const entitled = system.passkeyEntitled();
+  return entitled === null ? {} : { passkey_entitled: entitled };
+}
+
 export const setUsageConsent = (sharing: boolean) => system.setUsageConsent(sharing);
 
-let passkeyFacts: DailyFacts | null = null;
-
-export const telemetryDailyFacts = (): DailyFacts => (passkeyFacts ??= dailyFacts(system.passkeyEntitled()));

@@ -35,11 +35,11 @@ export type GateDeps = {
   canPost: () => boolean;
   newId: () => string;
   device: () => DeviceFacts;
+  dailyFacts?: () => DailyFacts;
   now: () => number;
   setTimer: (run: () => void, ms: number) => unknown;
   clearTimer: (timer: unknown) => void;
   onChange?: (sharing: boolean) => void;
-  dailyFacts?: () => DailyFacts;
 };
 
 export type SharingSource = EventProps<"sharing_turned_on">["source"];

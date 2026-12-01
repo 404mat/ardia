@@ -7,7 +7,7 @@ import { recordProblems, type PhoneRecord } from "./telemetrySchema.ts";
 const DAY = 86_400_000;
 const START = Date.parse("2026-11-14T10:00:00.000Z");
 
-function harness(initial: Record<string, string> = {}, extra: Partial<GateDeps> = {}) {
+function harness(initial: Record<string, string> = {}, dailyFacts?: GateDeps["dailyFacts"]) {
   const stored = new Map(Object.entries(initial));
   const posts: string[] = [];
   const writes: string[] = [];
@@ -37,7 +37,7 @@ function harness(initial: Record<string, string> = {}, extra: Partial<GateDeps> 
       return timers.length;
     },
     clearTimer: () => {},
-    ...extra,
+    dailyFacts,
   };
   const gate = createGate(deps);
   gate.load();
@@ -280,9 +280,9 @@ test("the day's counts go out once, the first time the day has changed, and star
   assert.equal(JSON.parse(stored.get(DAILY_KEY)!).pins_to_mac, 1);
 });
 
-test("the day's counts carry the signed passkey entitlement where the platform reads it, and leave it out where it can't", async () => {
-  for (const facts of [{ passkey_entitled: true }, { passkey_entitled: false }, {}]) {
-    const { gate, runTimers, sent, advance } = harness({}, { dailyFacts: () => facts });
+test("whether pages can use passkeys rides on the day's counts when the phone knows it, and is left out when it doesn't", async () => {
+  for (const [facts, expected] of [[{ passkey_entitled: true }, true], [{ passkey_entitled: false }, false], [{}, undefined]] as const) {
+    const { gate, runTimers, sent, advance } = harness({}, () => facts);
     gate.setSharing(true, "settings");
     gate.count("tabs_opened");
     advance(DAY);
@@ -290,8 +290,8 @@ test("the day's counts carry the signed passkey entitlement where the platform r
     await runTimers();
     const usage = sent().filter((record) => record.event === "usage_counts");
     assert.equal(usage.length, 1);
-    assert.equal(usage[0]!.properties.passkey_entitled, facts.passkey_entitled);
-    assert.equal("passkey_entitled" in usage[0]!.properties, "passkey_entitled" in facts);
+    assert.equal(usage[0]!.properties.passkey_entitled, expected);
+    assert.equal("passkey_entitled" in usage[0]!.properties, expected !== undefined);
     assert.deepEqual(recordProblems(usage[0]!), []);
   }
 });

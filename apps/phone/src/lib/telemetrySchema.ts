@@ -165,6 +165,8 @@ export function recordProblems(record: PhoneRecord): string[] {
   return problems;
 }
 
+export type DailyFacts = { passkey_entitled?: boolean };
+
 export type DeviceFacts = { platform: "android" | "ios"; appVersion: string; osVersion: string; environment: "dev" | "test" | "production" };
 
 export function eventContext(device: DeviceFacts, sessionId: string): Record<string, string | boolean> {
@@ -225,10 +227,6 @@ export function pendingUsage(pending: Record<string, unknown>): Counted[] {
 }
 
 export type DailyCounts = { day: string } & Record<Counted, number>;
-
-export type DailyFacts = { passkey_entitled?: boolean };
-
-export const dailyFacts = (passkeyEntitled: boolean | null): DailyFacts => (passkeyEntitled === null ? {} : { passkey_entitled: passkeyEntitled });
 
 export type BrowseForMeOutcome = "chatgpt" | "on_device" | "excerpts" | "failed";
 

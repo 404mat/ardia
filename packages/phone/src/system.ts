@@ -38,10 +38,10 @@ type SystemNative = {
   displayCornerRadius?(): number | null;
   setWidgetColorChoice?(choice: string | null): void;
   takePendingCounts?(): Record<string, number>;
+  passkeyEntitled?(): boolean | null;
   peekPendingCounts?(): Record<string, number>;
   takeExits?(): unknown[];
   syncOffered?(): boolean;
-  passkeyEntitled?(): boolean;
   setSystemBarIcons?(lightStatus: boolean, lightNavigation: boolean): Promise<void>;
   usageConsent?(): { sharing: boolean; generation: number } | null;
   setUsageConsent?(sharing: boolean): void;
@@ -72,6 +72,14 @@ export const system = {
   displayCornerRadius: (): number | null => native?.displayCornerRadius?.() ?? null,
   setWidgetColorChoice: (choice: string | null): void => native?.setWidgetColorChoice?.(choice),
   takePendingCounts: (): Record<string, number> => native?.takePendingCounts?.() ?? {},
+  passkeyEntitled: (): boolean | null => {
+    try {
+      const entitled = native?.passkeyEntitled?.();
+      return typeof entitled === "boolean" ? entitled : null;
+    } catch {
+      return null;
+    }
+  },
   peekPendingCounts: (): Record<string, number> => native?.peekPendingCounts?.() ?? {},
   takeExits: (): unknown[] => {
     try {
@@ -81,14 +89,6 @@ export const system = {
     }
   },
   syncOffered: (): boolean | null => native?.syncOffered?.() ?? null,
-  passkeyEntitled: (): boolean | null => {
-    try {
-      const entitled = native?.passkeyEntitled?.();
-      return typeof entitled === "boolean" ? entitled : null;
-    } catch {
-      return null;
-    }
-  },
   setsSystemBarIcons: (): boolean => typeof native?.setSystemBarIcons === "function",
   setSystemBarIcons: (lightStatus: boolean, lightNavigation: boolean): void => void native?.setSystemBarIcons?.(lightStatus, lightNavigation)?.catch(() => undefined),
   usageConsent: (): { sharing: boolean; generation: number } | null => native?.usageConsent?.() ?? null,

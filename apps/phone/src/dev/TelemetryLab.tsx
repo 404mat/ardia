@@ -1,7 +1,7 @@
 import { labLog, system } from "@ardia/phone-native";
 import { useCallback, useEffect, useState } from "react";
 import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
-import { telemetryDailyFacts } from "../platform/telemetry";
+import { dailyFacts } from "../platform/telemetry";
 import { usageToday } from "../state/telemetry/telemetry";
 
 type Reading = { day: string | null; counts: string; sharing: boolean; pending: string; consent: string; facts: string };
@@ -21,7 +21,7 @@ function read(): Reading {
     sharing: today.sharing,
     pending: pairs(system.peekPendingCounts()),
     consent: consent ? `${consent.sharing ? "on" : "off"}, generation ${consent.generation}` : "not reported",
-    facts: Object.entries(telemetryDailyFacts()).map(([field, value]) => `${field} ${value}`).join(", ") || "none",
+    facts: Object.entries(dailyFacts()).map(([field, value]) => `${field} ${value}`).join(", ") || "none",
   };
 }
 
