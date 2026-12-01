@@ -31,7 +31,7 @@ export function ExpoAppIconPage() {
   const current = useAppIcon((s) => s.current);
   const [style, setStyle, styles] = useShownAppIconStyle();
   const { fontScale } = useWindowDimensions();
-  const perRow = fontScale >= settingsLayout.accessibilityFontScale ? appIconPickerLayout.roomyPerRow : appIconPickerLayout.perRow;
+  const perRow = fontScale >= appIconPickerLayout.scaledTileRoomyFontScale ? appIconPickerLayout.roomyPerRow : appIconPickerLayout.perRow;
   useEffect(() => {
     void refreshAppIcon();
   }, []);
