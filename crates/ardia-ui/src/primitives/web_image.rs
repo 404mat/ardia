@@ -62,26 +62,9 @@ mod platform {
     use std::ffi::c_void;
 
     use image::RgbaImage;
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 
     type Ref = *const c_void;
-
-    #[repr(C)]
-    struct CGPoint {
-        x: f64,
-        y: f64,
-    }
-
-    #[repr(C)]
-    struct CGSize {
-        width: f64,
-        height: f64,
-    }
-
-    #[repr(C)]
-    struct CGRect {
-        origin: CGPoint,
-        size: CGSize,
-    }
 
     #[repr(C)]
     struct DictionaryCallBacks {

@@ -447,28 +447,14 @@ pub fn letter_tile(letter: char, side: f32, p: &Palette) -> AnyElement {
         .into_any_element()
 }
 
-static NEW_TAB_MARK: std::sync::LazyLock<Arc<[u8]>> = std::sync::LazyLock::new(|| {
-    let png = base64::engine::general_purpose::STANDARD
-        .encode(include_bytes!("../../assets/new-tab-mark.png"));
-    Arc::from(
-        format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 16 16\"><image width=\"16\" height=\"16\" xlink:href=\"data:image/png;base64,{png}\"/></svg>"
-        )
-        .into_bytes(),
-    )
-});
+const NEW_TAB_MARK_PNG: &[u8] = include_bytes!("../../assets/new-tab-mark.png");
 
-pub fn new_tab_mark_mask() -> Arc<[u8]> {
-    Arc::clone(&NEW_TAB_MARK)
+pub fn new_tab_mark_png() -> &'static [u8] {
+    NEW_TAB_MARK_PNG
 }
 
 pub fn new_tab_mark(side: f32, color: gpui::Hsla) -> AnyElement {
-    gpui::svg()
-        .data(&new_tab_mark_mask())
-        .flex_none()
-        .size(px(side))
-        .text_color(color)
-        .into_any_element()
+    crate::primitives::symbol_glyphs::tinted_png_mask(NEW_TAB_MARK_PNG, side, color)
 }
 
 pub const NEW_TAB_MARK_ALPHA: f32 = 0.28;
@@ -814,5 +800,16 @@ mod tests {
             );
         }
         assert_eq!(favicon_of("", None, Some("1"), ""), Favicon::NewTab);
+    }
+
+    #[test]
+    fn new_tab_mark_renders_as_a_tinted_png_mask() {
+        let image = crate::primitives::symbol_glyphs::tinted_png_image(
+            new_tab_mark_png(),
+            gpui::hsla(0.0, 0.0, 1.0, 1.0),
+        )
+        .expect("new tab mark PNG decodes");
+        let bytes = image.as_bytes(0).expect("frame bytes");
+        assert!(bytes.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
     }
 }
