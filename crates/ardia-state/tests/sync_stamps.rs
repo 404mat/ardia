@@ -19,6 +19,7 @@ fn fixed_now() -> i64 {
 
 struct Folder {
     files: RefCell<IndexMap<String, String>>,
+    unreadable: RefCell<HashSet<String>>,
 }
 
 impl Folder {
@@ -31,6 +32,7 @@ impl Folder {
                     .map(|(i, p)| (format!("{:z<26}", format!("file{i}")), p.clone()))
                     .collect(),
             ),
+            unreadable: RefCell::default(),
         }
     }
 }
@@ -47,13 +49,18 @@ impl Transport for Folder {
     fn read(&self, _scope: &str, known: &[String]) -> Result<Listing, TransportError> {
         let known: HashSet<&String> = known.iter().collect();
         let files = self.files.borrow();
+        let unreadable = self.unreadable.borrow();
         Ok(Listing {
             files: files
                 .iter()
-                .filter(|(id, _)| !known.contains(id))
+                .filter(|(id, _)| !known.contains(id) && !unreadable.contains(*id))
                 .map(|(id, p)| (id.clone(), p.clone()))
                 .collect(),
-            pending: Vec::new(),
+            pending: unreadable
+                .iter()
+                .filter(|id| files.contains_key(*id))
+                .cloned()
+                .collect(),
             damaged: Vec::new(),
             present: files.keys().cloned().collect(),
         })
@@ -70,6 +77,34 @@ impl Transport for Folder {
 
 struct Kv {
     local: IndexMap<String, Value>,
+}
+
+struct CachedKv {
+    local: IndexMap<String, Value>,
+}
+
+impl Adapter for CachedKv {
+    fn prefix(&self) -> &str {
+        "kv:"
+    }
+
+    fn extracts_only_from(&self) -> Option<u64> {
+        Some(1)
+    }
+
+    fn extract(&mut self, _cx: &ExtractContext) -> Option<Extraction> {
+        Some(Extraction::of(self.local.clone()))
+    }
+
+    fn apply(
+        &mut self,
+        visible: &IndexMap<String, Value>,
+        _changed: &IndexSet<String>,
+        _records: &ApplyRecords,
+    ) -> bool {
+        self.local = visible.clone();
+        true
+    }
 }
 
 impl Adapter for Kv {
@@ -289,6 +324,64 @@ fn a_saturated_clock_holds_and_reports_an_edit_it_cant_stamp_past_the_last() {
         again.held_by_saturated_clock, 1,
         "it stays pending, so it is found again instead of being marked done"
     );
+    let cached = |state: &mut ScopeState, clock: &mut Clock| {
+        let mut adapters: Vec<Box<dyn Adapter>> = vec![Box::new(CachedKv {
+            local: IndexMap::from_iter([("kv:x".to_owned(), json!({"n": 3}))]),
+        })];
+        let now = last_wall;
+        sync_scope(SyncScopeArgs {
+            scope: "app",
+            state,
+            transport: &folder,
+            adapters: &mut adapters,
+            clock,
+            device: "HERE",
+            now: &now,
+            options: ScopeOptions::default(),
+        })
+        .unwrap()
+        .held_by_saturated_clock
+    };
+    assert_eq!(cached(&mut state, &mut clock), 1);
+    assert_eq!(
+        cached(&mut state, &mut clock),
+        1,
+        "an adapter that caches its extraction still retries a held edit"
+    );
+}
+
+#[test]
+fn compaction_prunes_nothing_until_coverage_from_an_older_build_is_checked() {
+    let good = format_hlc(fixed_now() - 5_000, 0, "GOOD");
+    let folder = Folder::with(&[log("GOOD", 1, &[("kv:e", &good)])]);
+    let mut here = Device::new(Clock::with_now("HERE", None, fixed_now));
+    here.local.insert("kv:mine".into(), json!({"by": "HERE"}));
+    let (state_before, _) = pulled(&[]);
+    assert!(
+        !state_before.refusals_checked,
+        "a fresh state hasn't checked yet"
+    );
+    here.state.vv.insert("GOOD".into(), 1);
+    here.state.refusals_checked = false;
+    let ids: Vec<String> = folder.files.borrow().keys().cloned().collect();
+    folder.unreadable.borrow_mut().extend(ids.iter().cloned());
+    here.state.files.insert(
+        ids[0].clone(),
+        ardia_state::sync_engine::scope::FileMeta {
+            d: "GOOD".into(),
+            k: ardia_state::sync_engine::scope::FileKind::Log,
+            s: Some(1),
+            vv: None,
+            at: fixed_now() - DAY,
+            b: Some(1),
+        },
+    );
+    cycle_compacting(&mut here, &folder);
+    assert!(
+        folder.files.borrow().contains_key(&ids[0]),
+        "a file the re-scan couldn't read was pruned on coverage it never checked"
+    );
+    assert!(!here.state.refusals_checked, "the re-scan runs again");
 }
 
 #[test]
