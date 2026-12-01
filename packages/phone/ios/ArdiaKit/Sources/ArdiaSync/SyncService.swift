@@ -100,6 +100,8 @@ public final class SyncService {
   public var selectedProfile: SyncedProfile? { snapshot.profile(selectedProfileId) }
 
   @ObservationIgnored public var loginsRevoker: (@MainActor (Int) async -> Bool)?
+  @ObservationIgnored var afterLoginsRevoked: (@MainActor () async -> Void)?
+  var hasPendingRetirement: Bool { meta.retiringDeviceId != nil }
   public private(set) var loginsRevokeFailed = false
   public private(set) var loginsConnection = LoginsConnection(id: nil, serial: 0)
   private var snapshotConnection: String?
@@ -146,8 +148,13 @@ public final class SyncService {
     loginsConnection = LoginsConnection(id: id, serial: loginsConnection.serial + 1)
   }
 
-  private func takeSnapshot(_ fresh: SyncSnapshot?, from engine: SyncEngine) {
+  private func takeSnapshot(_ fresh: SyncSnapshot?, from engine: SyncEngine, readFromFolder: Bool) {
     if let fresh, !Self.same(fresh, snapshot) { snapshot = fresh }
+    if readFromFolder, meta.loginsAwaitFolderRead == true {
+      meta.loginsAwaitFolderRead = nil
+      saveMeta()
+    }
+    guard meta.loginsAwaitFolderRead != true else { return }
     snapshotConnection = engine.deviceId
   }
 
@@ -281,7 +288,7 @@ public final class SyncService {
       guard unchanged(since: generation) else { return }
       switch cached {
       case .read(let saved):
-        if snapshot == .empty { takeSnapshot(saved, from: engine) }
+        if snapshot == .empty { takeSnapshot(saved, from: engine, readFromFolder: false) }
         spacesKnownGeneration = engineGeneration
       case .missing:
         spacesKnownGeneration = engineGeneration
@@ -434,6 +441,11 @@ public final class SyncService {
     case .noSyncData: return .noSyncData
     case .unavailable: return .folderUnavailable
     }
+    _ = await dropLoginsConnection()
+    defer { settleLoginsConnection() }
+    guard unchanged(since: generation) else { return .busy }
+    snapshotConnection = nil
+    meta.loginsAwaitFolderRead = true
     meta.folder = prepared.location
     meta.chainSeen = false
     saveMeta()
@@ -552,10 +564,13 @@ public final class SyncService {
     stopping = true
     engineGeneration += 1
     defer { stopping = false }
-    meta.enabled = false
-    saveMeta()
     let loginsRevoked = await dropLoginsConnection()
     let deviceId = meta.deviceId
+    let ownsRetirement = meta.retiringDeviceId == nil && deviceId != nil
+    meta.enabled = false
+    if ownsRetirement { meta.retiringDeviceId = deviceId }
+    saveMeta()
+    await afterLoginsRevoked?()
     foregroundLoop?.cancel()
     foregroundLoop = nil
     debounce?.cancel()
@@ -586,6 +601,7 @@ public final class SyncService {
     guard meta.deviceId == deviceId else { return loginsRevoked }
     if landed {
       if let deviceId { keyStore.delete(account: deviceId) }
+      if ownsRetirement { meta.retiringDeviceId = nil }
     } else {
       meta.retiringDeviceId = deviceId
     }
@@ -803,7 +819,7 @@ public final class SyncService {
       await resetFromElsewhere(engine)
     case .ok:
       missingSince = nil
-      if outcome.snapshot != nil { takeSnapshot(outcome.snapshot, from: engine) }
+      takeSnapshot(outcome.snapshot, from: engine, readFromFolder: true)
       spacesKnownGeneration = engineGeneration
       set(\.pendingDownloads, outcome.pending)
       set(\.phase, .updated)
@@ -836,6 +852,9 @@ public final class SyncService {
       set(\.phase, .stalled(Self.stalledMessage))
       return
     }
+    _ = await dropLoginsConnection()
+    defer { settleLoginsConnection() }
+    guard self.engine === broken, meta.deviceId == oldId else { return }
     let deviceId = SyncKeys.newFileId()
     guard keyStore.save(entropy, account: deviceId) else {
       set(\.phase, .stalled(Self.stalledMessage))
@@ -853,8 +872,6 @@ public final class SyncService {
       return
     }
     let generation = engineGeneration
-    _ = await dropLoginsConnection()
-    defer { settleLoginsConnection() }
     await broken.retire()
     keyStore.delete(account: oldId)
     guard unchanged(since: generation), isEnabled else { return }
@@ -865,11 +882,11 @@ public final class SyncService {
   }
 
   private func resetFromElsewhere(_ engine: SyncEngine) async {
-    meta.outOfSync = true
-    saveMeta()
     let generation = engineGeneration
     _ = await dropLoginsConnection()
     defer { settleLoginsConnection() }
+    meta.outOfSync = true
+    saveMeta()
     await engine.setAside("reset")
     guard unchanged(since: generation) else { return }
     self.engine = nil

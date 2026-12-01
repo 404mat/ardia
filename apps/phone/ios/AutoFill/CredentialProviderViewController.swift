@@ -19,18 +19,11 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
   }()
 
   override func provideCredentialWithoutUserInteraction(for credentialRequest: any ASCredentialRequest) {
-    guard let identity = credentialRequest.credentialIdentity as? ASPasswordCredentialIdentity, pick(for: identity) != nil else {
-      return end(.credentialIdentityNotFound)
-    }
-    end(.userInteractionRequired)
+    end(.credentialIdentityNotFound)
   }
 
   override func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
-    showWaiting()
-    guard let identity = credentialRequest.credentialIdentity as? ASPasswordCredentialIdentity, let pick = pick(for: identity) else {
-      return end(.credentialIdentityNotFound)
-    }
-    fill(pick, requestOrigin: Self.origin(of: identity), counting: .fillsSuggestion)
+    end(.credentialIdentityNotFound)
   }
 
   override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
@@ -43,8 +36,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
       }
       NSLog("PAGELAB autofill request count=%d %@ exact=%@", requests.count, kinds.joined(separator: " | "), requestOrigin == nil ? "no" : "yes")
     }
-    let shelf = store.flatMap { store in files.flatMap { LoginsFill.shelf(store: store, files: $0) } }
-    let list = LoginListController(shelf: shelf, requestOrigin: requestOrigin)
+    let rows = LoginPicker.rows(shelf: store.flatMap { store in files.flatMap { LoginsFill.shelf(store: store, files: $0) } }, requestOrigin: requestOrigin)
+    let list = LoginListController(rows: rows, requestOrigin: requestOrigin)
     list.onPick = { [weak self] pick in
       self?.fill(pick, requestOrigin: requestOrigin, counting: .fillsList)
     }
@@ -60,17 +53,6 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
     if !finished { cancelFill() }
-  }
-
-  private static func origin(of identity: ASPasswordCredentialIdentity) -> String? {
-    identity.serviceIdentifier.type == .URL ? RequestedOrigin.canonical(identity.serviceIdentifier.identifier) : nil
-  }
-
-  private func pick(for identity: ASPasswordCredentialIdentity) -> LoginPick? {
-    guard let store, let files, let recordId = identity.recordIdentifier, LoginRecords.isRecordId(recordId), let origin = Self.origin(of: identity),
-          let shelf = LoginsFill.shelf(store: store, files: files), let entry = shelf.entry(id: recordId), entry.origin == origin, entry.username == identity.user
-    else { return nil }
-    return shelf.pick(entry)
   }
 
   private func fill(_ pick: LoginPick, requestOrigin: String?, counting field: AutoFillCounts.Field) {
@@ -90,7 +72,12 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
           return (false, false)
         }
       }.value
-      guard let self, !self.gate.isEnded, !Task.isCancelled else { return }
+      guard let self else {
+        context.context.invalidate()
+        return
+      }
+      defer { self.endAttempt() }
+      guard !self.gate.isEnded, !Task.isCancelled else { return }
       let counts = self.counts
       guard auth.authenticated else {
         if auth.cancelled {
@@ -101,17 +88,15 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
         return
       }
-      var windowAtHandoff: Int?
       let outcome = LoginsFill.complete(pick, requestOrigin: requestOrigin, context: context.context, store: store, files: files, lock: lock) { user, password in
         guard self.gate.claim(attempt), !self.finished else { return false }
         self.finished = true
-        windowAtHandoff = counts?.window()
         self.extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: user, password: password), completionHandler: nil)
         return true
       }
-      let window = windowAtHandoff
       switch outcome {
       case .filled:
+        let window = counts?.window()
         Task.detached { counts?.add(field, window: window) }
       case .refused(.cancelled):
         self.end(.userCanceled)
@@ -127,10 +112,16 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
   }
 
+  private func endAttempt() {
+    context?.context.invalidate()
+    context = nil
+    fillTask = nil
+  }
+
   private func cancelFill() {
     gate.cancel()
-    context?.context.invalidate()
     fillTask?.cancel()
+    endAttempt()
     end(.userCanceled)
   }
 
@@ -157,14 +148,13 @@ nonisolated final class AuthContext: @unchecked Sendable {
 final class LoginListController: UITableViewController, UISearchResultsUpdating {
   var onPick: ((LoginPick) -> Void)?
   var onCancel: (() -> Void)?
-  private let shelf: LoginShelf?
+  private let all: [PickerRow]
   private let requestOrigin: String?
-  private var all: [PickerRow] = []
   private var rows: [PickerRow] = []
   private var picked = false
 
-  init(shelf: LoginShelf?, requestOrigin: String?) {
-    self.shelf = shelf
+  init(rows: [PickerRow], requestOrigin: String?) {
+    self.all = rows
     self.requestOrigin = requestOrigin
     super.init(style: .insetGrouped)
   }
@@ -175,9 +165,6 @@ final class LoginListController: UITableViewController, UISearchResultsUpdating 
     super.viewDidLoad()
     title = "Passwords"
     navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in self?.onCancel?() })
-    if let shelf {
-      all = LoginPicker.rows(entries: shelf.index.entries, requestOrigin: requestOrigin, search: "")
-    }
     reload(search: "")
     if all.count > 6 {
       let search = UISearchController(searchResultsController: nil)
@@ -213,8 +200,8 @@ final class LoginListController: UITableViewController, UISearchResultsUpdating 
     let row = rows[indexPath.row]
     let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
     var content = cell.defaultContentConfiguration()
-    content.text = row.entry.username.isEmpty ? "No username" : row.entry.username
-    content.secondaryText = "\(row.entry.origin) · \(row.entry.profile)"
+    content.text = row.username.isEmpty ? "No username" : row.username
+    content.secondaryText = "\(row.origin) · \(row.profile)"
     content.secondaryTextProperties.color = .secondaryLabel
     cell.contentConfiguration = content
     cell.accessibilityLabel = "\(content.text ?? ""), \(content.secondaryText ?? "")"
@@ -225,7 +212,6 @@ final class LoginListController: UITableViewController, UISearchResultsUpdating 
     tableView.deselectRow(at: indexPath, animated: true)
     guard !picked else { return }
     picked = true
-    guard let shelf else { return }
-    onPick?(shelf.pick(rows[indexPath.row].entry))
+    onPick?(rows[indexPath.row].pick)
   }
 }

@@ -19,17 +19,15 @@ final class PhoneLogins {
   }
 
   static var assumesProvider: Bool { PhoneTestBuild.launchArguments["ArdiaLoginsAssumeProvider"] as? Bool == true }
-  static var registersIdentities: Bool { PhoneTestBuild.launchArguments["ArdiaLoginsRegisterIdentities"] as? Bool == true }
 
   private let publisher: LoginsPublisher?
-  private let registry = SystemIdentityRegistry()
   private var driver: LoginsDriver?
   private(set) var state: State
   var listener: ((State) -> Void)?
 
   private init() {
-    if let store = KeychainLoginStore.fromBundle(), let files = LoginFiles.shared {
-      publisher = LoginsPublisher(store: store, files: files, lock: VaultLock.shared, registry: registry, registersIdentities: Self.registersIdentities, note: { PendingCounts.add($0.rawValue) })
+    if let store = KeychainLoginStore.fromBundle(), let files = LoginFiles.shared, let lock = VaultLock.shared {
+      publisher = LoginsPublisher(store: store, files: files, lock: lock, note: { PendingCounts.add($0.rawValue) })
     } else {
       publisher = nil
     }
@@ -38,25 +36,25 @@ final class PhoneLogins {
 
   func providerState() async -> ProviderState {
     if Self.assumesProvider { return .on }
-    switch await registry.providerState() {
-    case true?: return .on
-    case false?:
-      await publisher?.providerTurnedOff()
-      return .off
-    case nil: return .unknown
-    }
+    let state = await ProviderLookup.state { await ASCredentialIdentityStore.shared.state().isEnabled }
+    if state == .off, let publisher { _ = await publisher.providerTurnedOff() }
+    return state
   }
 
   func drive(_ service: SyncService?) {
     driver?.stop()
     driver = nil
-    guard let publisher, let service else { return }
+    guard let publisher else { return }
+    guard let service else {
+      Task { _ = await publisher.revoke() }
+      return
+    }
     let next = LoginsDriver(service: service, publisher: publisher, provider: { [weak self] in await self?.providerState() ?? .unknown })
     next.canRun = { UIApplication.shared.isProtectedDataAvailable }
     next.onReport = { [weak self] inputs, report in
       if PhoneTestBuild.isOn {
         let view = switch inputs.view { case .unread: "unread"; case .current(let offered): "current \(offered.entries.count)" }
-        NSLog("PAGELAB logins provider=%@ connection=%@ serial=%d view=%@ decision=%@ published=%d storeFailed=%d superseded=%@ stale=%@ lockBusy=%@ leftOnPhone=%@ revokeAwaitingLock=%@", inputs.provider.rawValue, inputs.connection.id == nil ? "none" : "set", inputs.connection.serial, view, report.decision?.rawValue ?? "none", report.published, report.storeFailed, report.superseded ? "yes" : "no", report.stale ? "yes" : "no", report.lockBusy ? "yes" : "no", report.leftOnPhone ? "yes" : "no", report.revokeAwaitingLock ? "yes" : "no")
+        NSLog("PAGELAB logins provider=%@ connection=%@ serial=%d view=%@ decision=%@ revoke=%@ published=%d storeFailed=%d superseded=%@ stale=%@ lockBusy=%@ leftOnPhone=%@", inputs.provider.rawValue, inputs.connection.id == nil ? "none" : "set", inputs.connection.serial, view, report.decision?.rawValue ?? "none", report.revoke?.rawValue ?? "none", report.published, report.storeFailed, report.superseded ? "yes" : "no", report.stale ? "yes" : "no", report.lockBusy ? "yes" : "no", report.leftOnPhone ? "yes" : "no")
       }
       guard let self, !report.stale else { return }
       let enabled = switch inputs.provider { case .on: true; case .off: false; case .unknown: self.state.providerEnabled }

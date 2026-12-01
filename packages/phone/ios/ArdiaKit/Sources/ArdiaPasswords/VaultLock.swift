@@ -12,12 +12,12 @@ public struct VaultLock: Sendable {
   }
 
   public func held<Value>(within seconds: Double, _ body: () throws -> Value) rethrows -> Value? {
-    let descriptor = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    let descriptor = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
     guard descriptor >= 0 else { return nil }
     defer { close(descriptor) }
-    let deadline = Date().addingTimeInterval(max(0, seconds))
+    let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(max(0, seconds) * 1_000_000_000)
     while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
-      guard errno == EWOULDBLOCK || errno == EINTR, Date() < deadline else { return nil }
+      guard errno == EWOULDBLOCK || errno == EINTR, DispatchTime.now().uptimeNanoseconds < deadline else { return nil }
       usleep(5_000)
     }
     defer { flock(descriptor, LOCK_UN) }

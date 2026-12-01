@@ -34,7 +34,7 @@ public struct AutoFillCounts: Sendable {
   }
 
   public func window() -> Int? {
-    guard let data = try? Data(contentsOf: directory.appending(path: Self.windowFile)), data.count <= 20,
+    guard let data = RegularFile.read(directory.appending(path: Self.windowFile), limit: 20),
           let window = Int(String(decoding: data, as: UTF8.self)), window > 0
     else { return nil }
     return window

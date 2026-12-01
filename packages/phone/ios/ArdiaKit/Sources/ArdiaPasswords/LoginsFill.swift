@@ -2,17 +2,13 @@ import Foundation
 
 public struct LoginPick: Sendable, Equatable {
   public var activation: String
-  public var publication: String
   public var id: String
-  public var sealDigest: String
   public var origin: String
   public var username: String
 
-  public init(activation: String, publication: String, id: String, sealDigest: String, origin: String, username: String) {
+  public init(activation: String, id: String, origin: String, username: String) {
     self.activation = activation
-    self.publication = publication
     self.id = id
-    self.sealDigest = sealDigest
     self.origin = origin
     self.username = username
   }
@@ -23,7 +19,7 @@ public struct LoginShelf: Sendable, Equatable {
   public let index: LoginIndex
 
   public func pick(_ entry: IndexEntry) -> LoginPick {
-    LoginPick(activation: state.activation, publication: state.publication, id: entry.id, sealDigest: entry.sealDigest, origin: entry.origin, username: entry.username)
+    LoginPick(activation: state.activation, id: entry.id, origin: entry.origin, username: entry.username)
   }
 
   public func entry(id: String) -> IndexEntry? {
@@ -51,11 +47,8 @@ public enum LoginsFill {
   public static let lockWait = 2.0
 
   public static func shelf(store: any LoginStore, files: LoginFiles) -> LoginShelf? {
-    for _ in 0..<2 {
-      guard !files.isOff, case .value(let state) = store.readState() else { return nil }
-      if let file = files.readIndex(state.publication), let index = LoginIndex.open(file, state: state) { return LoginShelf(state: state, index: index) }
-    }
-    return nil
+    guard !files.isOff, case .value(let state) = store.readState(), let file = files.readIndex(), let index = LoginIndex.open(file, state: state) else { return nil }
+    return LoginShelf(state: state, index: index)
   }
 
   public static func complete(_ pick: LoginPick, requestOrigin: String?, context: AnyObject, store: any LoginStore, files: LoginFiles, lock: VaultLock, lockWait: Double = lockWait, deliver: (String, String) -> Bool) -> FillOutcome {
@@ -74,7 +67,7 @@ public enum LoginsFill {
     let outcome = lock.held(within: lockWait) { () -> FillOutcome in
       guard let shelf = shelf(store: store, files: files) else { return .refused(.off) }
       guard shelf.state.activation == pick.activation, tag == KeyTag(activation: shelf.state.activation, connection: shelf.state.connection) else { return .refused(.stale) }
-      guard let entry = shelf.entry(id: pick.id), entry.sealDigest == pick.sealDigest, entry.origin == pick.origin, entry.username == pick.username else { return .refused(.stale) }
+      guard let entry = shelf.entry(id: pick.id), entry.origin == pick.origin, entry.username == pick.username else { return .refused(.stale) }
       guard let password = try? SealedPassword.open(entry.sealed, origin: entry.origin, username: entry.username, key: key) else { return .refused(.open) }
       return deliver(entry.username, password) ? .filled : .refused(.claimed)
     }

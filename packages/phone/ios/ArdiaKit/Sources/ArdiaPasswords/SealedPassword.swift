@@ -31,7 +31,9 @@ public enum SealedPassword {
     }
     defer { VaultSecrets.wipe(&plain) }
     let length = plain.prefix(4).reduce(0) { $0 << 8 | Int($1) }
-    guard length <= plain.count - 4, let password = String(data: Data(plain.dropFirst(4).prefix(length)), encoding: .utf8) else { throw Failure.format }
+    guard length <= plain.count - 4 else { throw Failure.format }
+    let text = plain.withUnsafeBytes { raw in String(bytes: raw[4..<(4 + length)], encoding: .utf8) }
+    guard let password = text else { throw Failure.format }
     guard !password.isEmpty, password.utf8.count <= longestPassword else { throw Failure.format }
     return password
   }

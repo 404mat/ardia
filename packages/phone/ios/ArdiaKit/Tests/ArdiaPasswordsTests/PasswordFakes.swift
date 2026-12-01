@@ -18,6 +18,7 @@ final class MemoryStore: LoginStore, @unchecked Sendable {
   let events: EventLog
   private var storedState: LoginsState?
   private var storedKey: (Data, KeyTag)?
+  private var denied = false
   var failing: Set<String> = []
   var transient = false
   var hasPasscode = true
@@ -33,7 +34,7 @@ final class MemoryStore: LoginStore, @unchecked Sendable {
     lock.withLock {
       if transient { return .unavailable }
       guard let storedState else { return .missing }
-      return storedState.isWellFormed ? .value(storedState) : .malformed
+      return storedState.isWellFormed && !denied ? .value(storedState) : .malformed
     }
   }
 
@@ -41,15 +42,24 @@ final class MemoryStore: LoginStore, @unchecked Sendable {
     try lock.withLock {
       guard hasPasscode, !failing.contains("addState"), storedState == nil else { throw StoreFailure(-1) }
       storedState = state
-      events.add("add state")
+      denied = false
+      events.add("add state \(state.content.prefix(6))")
     }
   }
 
-  func updateState(_ state: LoginsState) throws {
+  func deleteState() throws {
     try lock.withLock {
-      guard !failing.contains("updateState"), storedState != nil else { throw StoreFailure(-1) }
-      storedState = state
-      events.add("update state")
+      guard !failing.contains("deleteState") else { throw StoreFailure(-1) }
+      storedState = nil
+      events.add("delete state")
+    }
+  }
+
+  func denyState() throws {
+    try lock.withLock {
+      guard !failing.contains("denyState"), storedState != nil else { throw StoreFailure(-1) }
+      denied = true
+      events.add("deny state")
     }
   }
 
@@ -85,45 +95,11 @@ final class MemoryStore: LoginStore, @unchecked Sendable {
       guard !failing.contains("deleteAll") else { throw StoreFailure(-3) }
       storedState = nil
       storedKey = nil
+      denied = false
     }
   }
 
   func forceState(_ state: LoginsState?) { lock.withLock { storedState = state } }
-}
-
-final class FakeRegistry: IdentityRegistry, @unchecked Sendable {
-  private let lock = NSLock()
-  private var stored: Set<LoginIdentity> = []
-  var state: Bool? = true
-  var failsRemoveAll = false
-  let events: EventLog
-
-  init(events: EventLog = EventLog()) {
-    self.events = events
-  }
-
-  var identities: Set<LoginIdentity> { lock.withLock { stored } }
-
-  func providerState() async -> Bool? { lock.withLock { state } }
-
-  func replace(with identities: [LoginIdentity]) async throws {
-    lock.withLock {
-      stored = Set(identities)
-      events.add("replace \(identities.count)")
-    }
-  }
-
-  func remove(_ identities: [LoginIdentity]) async throws {
-    lock.withLock { stored.subtract(identities) }
-  }
-
-  func removeAll() async throws {
-    try lock.withLock {
-      if failsRemoveAll { throw StoreFailure(-2) }
-      stored = []
-      events.add("remove all")
-    }
-  }
 }
 
 final class CountLog: @unchecked Sendable {

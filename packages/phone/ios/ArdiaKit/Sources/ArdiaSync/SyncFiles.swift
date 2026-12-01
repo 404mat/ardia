@@ -13,6 +13,7 @@ struct SyncMeta: Codable, Equatable, Sendable {
   var retiringDeviceId: String?
   var visitsSyncedThrough: Date?
   var chainSeen = false
+  var loginsAwaitFolderRead: Bool?
 
   static let defaultDeviceName = deviceName(forModel: hardwareModel())
 

@@ -28,7 +28,7 @@ public final class LoginsDriver {
 
   public func start() {
     generation += 1
-    service.loginsRevoker = { [publisher] serial in await publisher.revoke(serial: serial) }
+    service.loginsRevoker = { [publisher] serial in await publisher.revoke(serial: serial) == .removed }
     track(generation)
     refresh()
   }

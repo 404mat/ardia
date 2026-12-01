@@ -158,17 +158,31 @@ public final class PhoneSyncHost {
     scheduleLabStop()
   }
 
-  private var labStopScheduled = false
+  private var labScheduled = false
 
   private func scheduleLabStop() {
-    let value = PhoneTestBuild.launchArguments["ArdiaLabStopSyncingAfter"]
-    guard !isDemo, !labStopScheduled, let seconds = (value as? String).flatMap(Double.init) ?? (value as? Double), seconds > 0 else { return }
-    labStopScheduled = true
-    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
-      Task { @MainActor [weak self] in
-        NSLog("PAGELAB lab stop syncing begins")
-        let removed = await self?.stopSyncing() ?? false
-        NSLog("PAGELAB lab stop syncing done removed=%@", removed ? "yes" : "no")
+    guard !isDemo, !labScheduled else { return }
+    labScheduled = true
+    let seconds: (String) -> Double? = { key in
+      let value = PhoneTestBuild.launchArguments[key]
+      return ((value as? String).flatMap(Double.init) ?? (value as? Double)).flatMap { $0 > 0 ? $0 : nil }
+    }
+    if let after = seconds("ArdiaLabStopSyncingAfter") {
+      DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
+        Task { @MainActor [weak self] in
+          NSLog("PAGELAB lab stop syncing begins")
+          let removed = await self?.stopSyncing() ?? false
+          NSLog("PAGELAB lab stop syncing done removed=%@", removed ? "yes" : "no")
+        }
+      }
+    }
+    if let after = seconds("ArdiaLabSyncNowAfter") {
+      DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
+        Task { @MainActor [weak self] in
+          NSLog("PAGELAB lab sync now begins")
+          await self?.service.syncNow()
+          NSLog("PAGELAB lab sync now done")
+        }
       }
     }
   }

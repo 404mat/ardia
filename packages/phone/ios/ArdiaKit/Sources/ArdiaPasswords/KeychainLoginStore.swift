@@ -55,9 +55,13 @@ public struct KeychainLoginStore: LoginStore {
     guard status == errSecSuccess else { throw StoreFailure(status) }
   }
 
-  public func updateState(_ state: LoginsState) throws {
-    guard state.isWellFormed else { throw StoreFailure(errSecParam) }
-    let status = SecItemUpdate(item(Self.stateAccount) as CFDictionary, [kSecValueData as String: try JSONEncoder().encode(state)] as CFDictionary)
+  public func deleteState() throws {
+    let status = SecItemDelete(item(Self.stateAccount) as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else { throw StoreFailure(status) }
+  }
+
+  public func denyState() throws {
+    let status = SecItemUpdate(item(Self.stateAccount) as CFDictionary, [kSecValueData as String: Data("{\"denied\":true}".utf8)] as CFDictionary)
     guard status == errSecSuccess else { throw StoreFailure(status) }
   }
 

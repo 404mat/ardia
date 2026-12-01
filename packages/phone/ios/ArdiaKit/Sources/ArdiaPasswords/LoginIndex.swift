@@ -42,12 +42,11 @@ public struct IndexEntry: Codable, Sendable, Equatable, Hashable {
     self.sealed = sealed
   }
 
-  public var sealDigest: String { LoginRecords.digest(Data(sealed.utf8)) }
+  public var charge: Int { origin.utf8.count + username.utf8.count + profile.utf8.count + sealed.utf8.count }
 
   public var isWellFormed: Bool {
     LoginRecords.isRecordId(id) && LoginRecords.isOwner(owner) && LoginOrigin.fillable(origin) && LoginRecords.usernameFits(username)
-      && !profile.isEmpty && profile.utf8.count <= LoginRecords.longestProfileNameBytes
-      && !sealed.isEmpty && sealed.utf8.count <= LoginRecords.longestSealed
+      && !profile.isEmpty && profile.utf8.count <= LoginRecords.longestProfileNameBytes && LoginRecords.isSeal(sealed)
       && id == LoginRecords.recordId(owner: owner, origin: origin, username: username)
   }
 }
@@ -60,11 +59,17 @@ public struct OfferedLogins: Sendable, Equatable {
     self.entries = entries
     self.truncated = truncated
   }
+
+  public var content: String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    return LoginRecords.digest((try? encoder.encode(LoginIndex.Content(truncated: truncated, entries: entries))) ?? Data())
+  }
 }
 
 public enum LoginRecords {
   public static let mostLogins = 5000
-  public static let mostSealedBytes = 4 << 20
+  public static let mostLoginBytes = 4 << 20
   public static let mostOwners = 256
   public static let longestUsername = 512
   public static let longestSealed = 8192
@@ -76,18 +81,24 @@ public enum LoginRecords {
     var entries: [IndexEntry] = []
     var seen = Set<String>()
     var bytes = 0
-    var truncated = viewTruncated || owners.count > mostOwners
+    var truncated = viewTruncated
     var owned = Set<String>()
-    for owner in owners.prefix(mostOwners) where isOwner(owner.owner) && owned.insert(owner.owner).inserted {
+    var contributing = 0
+    for owner in owners where isOwner(owner.owner) && owned.insert(owner.owner).inserted {
       let name = displayName(owner.ownerName)
+      var contributed = false
       for login in owner.logins {
         let entry = IndexEntry(id: recordId(owner: owner.owner, origin: login.origin, username: login.username), owner: owner.owner, profile: name, origin: login.origin, username: login.username, sealed: login.sealed)
         guard entry.isWellFormed, seen.insert(entry.id).inserted else { continue }
-        guard entries.count < mostLogins, bytes + entry.sealed.utf8.count <= mostSealedBytes else {
+        guard entries.count < mostLogins, bytes + entry.charge <= mostLoginBytes, contributed || contributing < mostOwners else {
           truncated = true
           continue
         }
-        bytes += entry.sealed.utf8.count
+        if !contributed {
+          contributed = true
+          contributing += 1
+        }
+        bytes += entry.charge
         entries.append(entry)
       }
     }
@@ -113,6 +124,14 @@ public enum LoginRecords {
 
   public static func isOwner(_ owner: String) -> Bool {
     (1...longestOwner).contains(owner.utf8.count) && owner.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x7A).contains($0) || (0x41...0x5A).contains($0) || $0 == 0x2D || $0 == 0x5F }
+  }
+
+  public static func isSeal(_ text: String) -> Bool {
+    let bytes = text.utf8
+    guard (4...longestSealed).contains(bytes.count), bytes.count % 4 == 0 else { return false }
+    let padding = bytes.reversed().prefix { $0 == 0x3D }.count
+    guard padding <= 2 else { return false }
+    return bytes.dropLast(padding).allSatisfy { (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) || (0x30...0x39).contains($0) || $0 == 0x2B || $0 == 0x2F }
   }
 
   public static func isConnection(_ text: String) -> Bool {
@@ -145,29 +164,32 @@ public enum LoginRecords {
 }
 
 public struct LoginIndex: Codable, Sendable, Equatable {
-  public static let mostFileBytes = 16 << 20
+  public static let mostFileBytes = LoginRecords.mostLoginBytes + LoginRecords.mostLogins * 512
+
+  struct Content: Encodable {
+    var truncated: Bool
+    var entries: [IndexEntry]
+  }
 
   public var activation: String
   public var connection: String
-  public var publication: String
   public var truncated: Bool
   public var entries: [IndexEntry]
 
-  public init(activation: String, connection: String, publication: String, truncated: Bool, entries: [IndexEntry]) {
+  public init(activation: String, connection: String, truncated: Bool, entries: [IndexEntry]) {
     self.activation = activation
     self.connection = connection
-    self.publication = publication
     self.truncated = truncated
     self.entries = entries
   }
 
-  static func associatedData(activation: String, publication: String) -> Data {
-    Data("ardia.logins.index.v1\n\(activation)\n\(publication)".utf8)
+  static func associatedData(activation: String) -> Data {
+    Data("ardia.logins.index.v2\n\(activation)".utf8)
   }
 
   public func sealed(with key: SymmetricKey) -> Data? {
     guard let plain = try? JSONEncoder().encode(self),
-          let box = try? AES.GCM.seal(plain, using: key, authenticating: Self.associatedData(activation: activation, publication: publication)),
+          let box = try? AES.GCM.seal(plain, using: key, authenticating: Self.associatedData(activation: activation)),
           let combined = box.combined, combined.count <= Self.mostFileBytes
     else { return nil }
     return combined
@@ -176,11 +198,12 @@ public struct LoginIndex: Codable, Sendable, Equatable {
   public static func open(_ file: Data, state: LoginsState) -> LoginIndex? {
     guard file.count <= mostFileBytes, LoginRecords.digest(file) == state.digest,
           let box = try? AES.GCM.SealedBox(combined: file),
-          let plain = try? AES.GCM.open(box, using: SymmetricKey(data: state.indexKey), authenticating: associatedData(activation: state.activation, publication: state.publication)),
+          let plain = try? AES.GCM.open(box, using: SymmetricKey(data: state.indexKey), authenticating: associatedData(activation: state.activation)),
           let index = try? JSONDecoder().decode(LoginIndex.self, from: plain)
     else { return nil }
-    guard index.activation == state.activation, index.publication == state.publication, index.connection == state.connection,
-          index.entries.count <= LoginRecords.mostLogins, index.entries.allSatisfy(\.isWellFormed)
+    guard index.activation == state.activation, index.connection == state.connection, index.entries.count <= LoginRecords.mostLogins,
+          index.entries.reduce(0, { $0 + $1.charge }) <= LoginRecords.mostLoginBytes, index.entries.allSatisfy(\.isWellFormed),
+          OfferedLogins(entries: index.entries, truncated: index.truncated).content == state.content
     else { return nil }
     return index
   }

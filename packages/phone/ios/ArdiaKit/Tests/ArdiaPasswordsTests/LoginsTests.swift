@@ -78,19 +78,17 @@ final class Kit: @unchecked Sendable {
   let store: MemoryStore
   let files: LoginFiles
   let lock: VaultLock
-  let registry: FakeRegistry
   let counts = CountLog()
   let publisher: LoginsPublisher
 
-  init(registers: Bool = false, store: MemoryStore? = nil, files: LoginFiles? = nil, registry: FakeRegistry? = nil) {
+  init(store: MemoryStore? = nil, files: LoginFiles? = nil, lockWait: Double = 1) {
     let events = store?.events ?? EventLog()
     self.events = events
     self.store = store ?? MemoryStore(events: events)
     self.files = files ?? LoginFiles(directory: FileManager.default.temporaryDirectory.appending(path: "logins-\(UUID().uuidString)", directoryHint: .isDirectory))
-    self.registry = registry ?? FakeRegistry(events: events)
     lock = VaultLock(url: self.files.directory.deletingLastPathComponent().appending(path: "\(self.files.directory.lastPathComponent).lock"))
     let counts = counts
-    publisher = LoginsPublisher(store: self.store, files: self.files, lock: lock, registry: self.registry, registersIdentities: registers, note: { counts.note($0) })
+    publisher = LoginsPublisher(store: self.store, files: self.files, lock: lock, lockWait: lockWait, note: { counts.note($0) })
   }
 
   static func offered(_ logins: [(String, String, String)], owner: String = "personal", name: String = "Personal") -> OfferedLogins {
@@ -122,9 +120,7 @@ final class Kit: @unchecked Sendable {
     return (outcome, password)
   }
 
-  func indexFiles() -> [String] {
-    ((try? FileManager.default.contentsOfDirectory(atPath: files.directory.path)) ?? []).filter { $0.hasPrefix("index-") }
-  }
+  func indexExists() -> Bool { FileManager.default.fileExists(atPath: files.directory.appending(path: "index").path) }
 }
 
 final class Gate: @unchecked Sendable {
@@ -159,19 +155,19 @@ final class Gate: @unchecked Sendable {
   }
 }
 
-func holdLock(_ lock: VaultLock, for seconds: Double, events: EventLog) async {
+func holdLock(_ lock: VaultLock, for seconds: Double, events: EventLog, label: String = "extension") async {
   Thread {
     _ = lock.held(within: 5) {
-      events.add("extension holds")
+      events.add("\(label) holds")
       Thread.sleep(forTimeInterval: seconds)
-      events.add("extension done")
+      events.add("\(label) done")
     }
   }.start()
-  for _ in 0..<1_000_000 where events.index("extension holds") == nil { await Task.yield() }
+  for _ in 0..<1_000_000 where events.index("\(label) holds") == nil { await Task.yield() }
 }
 
 @Suite struct OpenerTests {
-  @Test func round4_aSealOpensOnlyWithItsOwnKeyOriginAndUsername() throws {
+  @Test func aSealOpensOnlyWithItsOwnKeyOriginAndUsername() throws {
     let sealed = TestSealer.seal("pw", origin: "https://shop.example", username: "ada")
     #expect(try SealedPassword.open(sealed, origin: "https://shop.example", username: "ada", key: TestSealer.key) == "pw")
     #expect(throws: SealedPassword.Failure.authentication) { try SealedPassword.open(sealed, origin: "https://shop.example:8443", username: "ada", key: TestSealer.key) }
@@ -183,47 +179,64 @@ func holdLock(_ lock: VaultLock, for seconds: Double, events: EventLog) async {
 }
 
 @Suite struct LoginRecordTests {
+  static func seal(_ i: Int = 0) -> String { TestSealer.seal("pw\(i)", origin: "https://x.example", username: "u") }
+
   @Test func linkedOwnersCountOnceAndTwoProfilesWithTheSameLoginStayTwo() {
-    let shop = SyncedLoginInput(origin: "https://shop.example", username: "ada", sealed: "c2VhbGVk")
+    let shop = SyncedLoginInput(origin: "https://shop.example", username: "ada", sealed: Self.seal())
     let offered = LoginRecords.offered([OwnerLogins(owner: "personal", ownerName: "Personal", logins: [shop]), OwnerLogins(owner: "personal", ownerName: "Personal", logins: [shop]), OwnerLogins(owner: "work", ownerName: "Work", logins: [shop])])
     #expect(offered.entries.count == 2)
     #expect(Set(offered.entries.map(\.profile)) == ["Personal", "Work"])
   }
 
-  @Test func refusesHostileOriginsUsernamesOwnersAndOversizedSeals() {
+  @Test func refusesHostileOriginsUsernamesOwnersAndSeals() {
     var logins: [SyncedLoginInput] = []
     for hostile in HostileCorpus.strings {
-      logins.append(SyncedLoginInput(origin: hostile, username: "ada", sealed: "s"))
-      logins.append(SyncedLoginInput(origin: "https://\(hostile)", username: "ada", sealed: "s"))
-      logins.append(SyncedLoginInput(origin: "https://shop.example", username: "a\(hostile)", sealed: "s"))
+      logins.append(SyncedLoginInput(origin: hostile, username: "ada", sealed: Self.seal()))
+      logins.append(SyncedLoginInput(origin: "https://\(hostile)", username: "ada", sealed: Self.seal()))
+      logins.append(SyncedLoginInput(origin: "https://shop.example", username: "a\(hostile)", sealed: Self.seal()))
+      logins.append(SyncedLoginInput(origin: "https://shop.example", username: "s", sealed: hostile))
     }
-    logins.append(SyncedLoginInput(origin: "https://shop.example", username: String(repeating: "u", count: LoginRecords.longestUsername + 1), sealed: "s"))
-    logins.append(SyncedLoginInput(origin: "https://shop.example", username: "big", sealed: String(repeating: "s", count: LoginRecords.longestSealed + 1)))
-    logins.append(SyncedLoginInput(origin: "https://shop.example", username: "empty", sealed: ""))
+    logins.append(SyncedLoginInput(origin: "https://shop.example", username: String(repeating: "u", count: LoginRecords.longestUsername + 1), sealed: Self.seal()))
     let offered = LoginRecords.offered([OwnerLogins(owner: "personal", ownerName: "Personal\u{202E}\n", logins: logins)])
     #expect(offered.entries.allSatisfy { $0.isWellFormed })
     #expect(offered.entries.allSatisfy { $0.profile == "Personal" })
-    #expect(LoginRecords.offered([OwnerLogins(owner: "../etc", ownerName: "X", logins: [SyncedLoginInput(origin: "https://shop.example", username: "ada", sealed: "s")])]).entries.isEmpty)
+    #expect(LoginRecords.offered([OwnerLogins(owner: "../etc", ownerName: "X", logins: [SyncedLoginInput(origin: "https://shop.example", username: "ada", sealed: Self.seal())])]).entries.isEmpty)
   }
 
-  @Test func round4_blocker7_theIndexIsBoundedOnceByOneBudgetAndSaysWhenItCut() {
-    let many = (0..<(LoginRecords.mostLogins + 3)).map { SyncedLoginInput(origin: "https://site\($0).example", username: "u", sealed: "s\($0)") }
-    let offered = LoginRecords.offered([OwnerLogins(owner: "a", ownerName: "A", logins: many)])
-    #expect(offered.entries.count == LoginRecords.mostLogins && offered.truncated)
-    let heavy = (0..<600).map { SyncedLoginInput(origin: "https://big\($0).example", username: "u", sealed: String(repeating: "s", count: LoginRecords.longestSealed)) }
-    let bytes = LoginRecords.offered([OwnerLogins(owner: "a", ownerName: "A", logins: heavy)])
-    #expect(bytes.entries.count == LoginRecords.mostSealedBytes / LoginRecords.longestSealed && bytes.truncated)
-    let owners = (0...LoginRecords.mostOwners).map { OwnerLogins(owner: "o\($0)", ownerName: "P", logins: [SyncedLoginInput(origin: "https://x\($0).example", username: "u", sealed: "s")]) }
-    let cut = LoginRecords.offered(owners)
-    #expect(cut.entries.count == LoginRecords.mostOwners && cut.truncated)
-    #expect(LoginRecords.offered([], truncated: true).truncated, "the companion's own flag carries through")
-    #expect(!LoginRecords.offered([OwnerLogins(owner: "a", ownerName: "A", logins: Array(many.prefix(3)))]).truncated)
+  @Test func round5_finding6_onlyBase64SealsAreOfferedAndUTF8BytesFillTheBudget() {
+    for bad in [String(repeating: "\"", count: 4000), String(repeating: "\u{1}", count: 4000), "QUJD\n", "QUJD=", "QU JD", "QUJ", "QUJD===", "=QUJ", "QUJD!", "QUJ\u{00E9}", String(repeating: "A", count: LoginRecords.longestSealed + 4)] {
+      #expect(!LoginRecords.isSeal(bad), "\(bad.prefix(8).debugDescription)")
+    }
+    #expect(LoginRecords.isSeal("4pyT") && LoginRecords.isSeal("QQ==") && LoginRecords.isSeal(String(repeating: "A", count: LoginRecords.longestSealed)))
+    let name = String(repeating: "ü", count: 90)
+    let seal = String(repeating: "A", count: LoginRecords.longestSealed)
+    let many = (0..<600).map { SyncedLoginInput(origin: "https://s\(String(format: "%04d", $0)).example", username: name, sealed: seal) }
+    let offered = LoginRecords.offered([OwnerLogins(owner: "a", ownerName: name, logins: many)])
+    let perRow = "https://s0000.example".utf8.count + name.utf8.count * 2 + seal.utf8.count
+    #expect(offered.entries.count == LoginRecords.mostLoginBytes / perRow && offered.truncated, "\(offered.entries.count)")
+    #expect(offered.entries.reduce(0) { $0 + $1.charge } <= LoginRecords.mostLoginBytes)
   }
 
-  @Test func aLongEmojiProfileNameStaysWithinWhatTheIndexAccepts() {
-    let name = String(repeating: "👨‍👩‍👧‍👦", count: 64)
-    let offered = LoginRecords.offered([OwnerLogins(owner: "personal", ownerName: name, logins: [SyncedLoginInput(origin: "https://shop.example", username: "ada", sealed: "s")])])
-    #expect(offered.entries.count == 1 && offered.entries[0].isWellFormed)
+  @Test func round5_finding6_ownersWithNoLoginsTakeNoSlotAndOneBudgetCuts() {
+    var owners = (0..<400).map { OwnerLogins(owner: "e\($0)", ownerName: "P", logins: []) }
+    owners.append(OwnerLogins(owner: "last", ownerName: "Last", logins: [SyncedLoginInput(origin: "https://x.example", username: "u", sealed: Self.seal())]))
+    let offered = LoginRecords.offered(owners)
+    #expect(offered.entries.count == 1 && !offered.truncated)
+    let many = (0..<(LoginRecords.mostLogins + 3)).map { SyncedLoginInput(origin: "https://site\($0).example", username: "u", sealed: Self.seal($0)) }
+    let cut = LoginRecords.offered([OwnerLogins(owner: "a", ownerName: "A", logins: many)])
+    #expect(cut.entries.count == LoginRecords.mostLogins && cut.truncated)
+    let crowd = (0...LoginRecords.mostOwners).map { OwnerLogins(owner: "o\($0)", ownerName: "P", logins: [SyncedLoginInput(origin: "https://x\($0).example", username: "u", sealed: Self.seal($0))]) }
+    #expect(LoginRecords.offered(crowd).entries.count == LoginRecords.mostOwners && LoginRecords.offered(crowd).truncated)
+  }
+
+  @Test func round5_theIndexReaderEnforcesTheSameAggregateBound() throws {
+    let key = SymmetricKey(size: .bits256)
+    let activation = UUID().uuidString
+    let entries = (0...LoginRecords.mostLogins).map { i in IndexEntry(id: LoginRecords.recordId(owner: "a", origin: "https://s\(i).example", username: "u"), owner: "a", profile: "P", origin: "https://s\(i).example", username: "u", sealed: Self.seal(i)) }
+    let index = LoginIndex(activation: activation, connection: "A", truncated: false, entries: entries)
+    let sealed = try #require(index.sealed(with: key))
+    let state = LoginsState(activation: activation, connection: "A", serial: 1, content: OfferedLogins(entries: entries, truncated: false).content, digest: LoginRecords.digest(sealed), indexKey: key.withUnsafeBytes { Data($0) })
+    #expect(LoginIndex.open(sealed, state: state) == nil, "one record past the bound")
   }
 }
 
@@ -235,27 +248,34 @@ func holdLock(_ lock: VaultLock, for seconds: Double, events: EventLog) async {
     no   *       A  malformed   *        revoke
     no   *       A  boundB      *        revoke
     no   *       A  unavailable *        hold
-    no   unknown A  none        *        hold
-    no   unknown A  boundA      *        hold
-    no   on      A  none        unread   hold
-    no   on      A  boundA      unread   hold
+    no   unknown A  *           *        hold
+    no   on      A  *           unread   hold
     no   on      A  none        current  activate
-    no   on      A  boundA      current  refresh
+    no   on      A  boundSame   current  hold
+    no   on      A  boundOther  current  replace
     """
 
-  @Test func round4_everyInputCombinationDecidesByTheFirstTableRowThatMatches() {
+  @Test func round5_everyInputCombinationDecidesByTheFirstTableRowThatMatches() {
     let rows = Self.table.split(separator: "\n").map { $0.split(separator: " ").map(String.init) }
+    let offered = OfferedLogins(entries: [], truncated: false)
     var checked = 0
     for pending in ["yes", "no"] {
       for provider in ProviderState.allCases {
         for connection in ["-", "A"] {
-          for state in ["none", "boundA", "boundB", "unavailable", "malformed"] {
+          for state in ["none", "boundSame", "boundOther", "boundB", "unavailable", "malformed"] {
             for view in ["unread", "current"] {
               let values = [pending, provider.rawValue, connection, state, view]
               let row = rows.first { row in zip(row.prefix(5), values).allSatisfy { $0 == "*" || $0 == $1 } }
               #expect(row != nil, "no row for \(values)")
-              let binding: StateBinding = switch state { case "none": .none; case "boundA": .bound("A"); case "boundB": .bound("B"); case "unavailable": .unavailable; default: .malformed }
-              let decision = LoginsRules.decide(revokePending: pending == "yes", provider: provider, connection: connection == "-" ? nil : "A", state: binding, view: view == "unread" ? .unread : .current(OfferedLogins(entries: [], truncated: false)))
+              let binding: StateBinding = switch state {
+              case "none": .none
+              case "boundSame": .bound(connection: "A", content: offered.content)
+              case "boundOther": .bound(connection: "A", content: String(repeating: "0", count: 64))
+              case "boundB": .bound(connection: "B", content: offered.content)
+              case "unavailable": .unavailable
+              default: .malformed
+              }
+              let decision = LoginsRules.decide(revokeOwed: pending == "yes", provider: provider, connection: connection == "-" ? nil : "A", state: binding, view: view == "unread" ? .unread : .current(offered))
               #expect(decision.rawValue == row?.last, "\(values)")
               checked += 1
             }
@@ -263,7 +283,7 @@ func holdLock(_ lock: VaultLock, for seconds: Double, events: EventLog) async {
         }
       }
     }
-    #expect(checked == 120)
+    #expect(checked == 144)
   }
 }
 
@@ -271,260 +291,219 @@ func holdLock(_ lock: VaultLock, for seconds: Double, events: EventLog) async {
   static let shop = ("https://shop.example", "ada", "shop-pw")
   static let news = ("https://news.example", "bo", "news-pw")
 
-  @Test func round4_activationAddsTheKeyAndTheStateLastAroundASealedIndex() async throws {
+  @Test func activationAddsTheKeyThenTheIndexThenTheStateLast() async throws {
     let kit = Kit()
     let report = await kit.pass(Kit.view([Self.shop, Self.news]))
     #expect(report.decision == .activate && report.published == 2)
     let state = try #require(kit.store.state)
     #expect(kit.store.keyTagStored == KeyTag(activation: state.activation, connection: "A"))
-    #expect(kit.events.events.suffix(3) == ["delete all", "add key", "add state"])
-    #expect(kit.indexFiles() == ["index-\(state.publication)"])
-    let raw = try Data(contentsOf: kit.files.directory.appending(path: "index-\(state.publication)"))
-    #expect(raw.range(of: Data("shop.example".utf8)) == nil, "the index on disk is sealed")
-    let pick = try #require(kit.pick("https://shop.example", "ada"))
-    #expect(kit.fill(pick).1 == "shop-pw")
+    #expect(kit.events.events.suffix(3).map { $0.split(separator: " ").prefix(2).joined(separator: " ") } == ["delete all", "add key", "add state"])
+    let raw = try Data(contentsOf: kit.files.directory.appending(path: "index"))
+    #expect(raw.range(of: Data("shop.example".utf8)) == nil)
+    #expect(kit.fill(try #require(kit.pick("https://shop.example", "ada"))).1 == "shop-pw")
   }
 
-  @Test(arguments: ["deleteAll", "addKey", "writeIndex", "addState"])
-  func round4_everyCrashPointOfActivationLeavesFillsDenied(_ step: String) async throws {
+  @Test func round5_finding3_anUnchangedViewDoesNothingAndAnyChangeIsANewActivation() async throws {
     let kit = Kit()
-    try FileManager.default.createDirectory(at: kit.files.directory, withIntermediateDirectories: true)
+    await kit.pass(Kit.view([Self.shop]))
+    let first = try #require(kit.store.state)
+    let deletes = kit.events.count("delete all")
+    #expect(await kit.pass(Kit.view([Self.shop])).decision == .hold)
+    #expect(kit.events.count("delete all") == deletes && kit.store.state == first)
+    let changed = await kit.pass(Kit.view([Self.shop, Self.news]))
+    #expect(changed.decision == .replace && changed.revoke == .removed && changed.published == 2)
+    #expect(kit.store.state?.activation != first.activation)
+  }
+
+  @Test func round5_finding3_deleteAndRecreateOfAnIdenticalLoginRefusesTheOldPick() async throws {
+    let kit = Kit()
+    await kit.pass(Kit.view([Self.shop]))
+    let old = try #require(kit.pick("https://shop.example", "ada"))
+    await kit.pass(Kit.view([]))
+    #expect(kit.fill(old).0 == .refused(.stale))
+    await kit.pass(Kit.view([Self.shop]))
+    #expect(kit.fill(old).0 == .refused(.stale), "the same login back under a new activation")
+    #expect(kit.fill(try #require(kit.pick("https://shop.example", "ada"))).1 == "shop-pw")
+  }
+
+  @Test(arguments: ["addKey", "writeIndex", "addState"])
+  func round5_finding3_aViewThatRemovesALoginWhileActivationFailsLeavesNothingFillable(_ step: String) async throws {
+    let kit = Kit()
+    await kit.pass(Kit.view([Self.shop, Self.news]))
+    let shop = try #require(kit.pick("https://shop.example", "ada"))
+    let news = try #require(kit.pick("https://news.example", "bo"))
     if step == "writeIndex" {
+      try FileManager.default.removeItem(at: kit.files.directory.appending(path: "index"))
       try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: kit.files.directory.path)
     } else {
       kit.store.failing = [step]
     }
     let report = await kit.pass(Kit.view([Self.shop]))
-    #expect(report.storeFailed == 1, "\(step)")
-    #expect(kit.shelf == nil, "\(step)")
-    #expect(kit.store.state == nil, "\(step): the state is added last")
-    let forged = LoginPick(activation: kit.store.keyTagStored?.activation ?? UUID().uuidString, publication: UUID().uuidString, id: LoginRecords.recordId(owner: "personal", origin: "https://shop.example", username: "ada"), sealDigest: "", origin: "https://shop.example", username: "ada")
-    #expect(kit.fill(forged).0 != .filled, "\(step)")
+    #expect(report.decision == .replace && report.storeFailed == 1, "\(step)")
+    #expect(kit.shelf == nil && kit.store.state == nil, "\(step): no passwords until the next successful pass")
+    #expect(kit.fill(shop).0 != .filled && kit.fill(news).0 != .filled, "\(step)")
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: kit.files.directory.path)
     kit.store.failing = []
-    let next = await kit.pass(Kit.view([Self.shop]))
-    #expect(next.decision == .activate && next.published == 1, "\(step)")
-    #expect(kit.fill(try #require(kit.pick("https://shop.example", "ada"))).1 == "shop-pw", "\(step)")
-  }
-
-  @Test(arguments: ["writeIndex", "updateState"])
-  func round4_everyCrashPointOfRefreshKeepsThePreviousPublication(_ step: String) async throws {
-    let kit = Kit()
-    await kit.pass(Kit.view([Self.shop]))
-    let before = try #require(kit.store.state)
-    if step == "writeIndex" {
-      try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: kit.files.directory.path)
-    } else {
-      kit.store.failing = [step]
-    }
-    let report = await kit.pass(Kit.view([Self.shop, Self.news]))
-    #expect(report.storeFailed == 1, "\(step)")
-    #expect(kit.store.state == before, "\(step)")
+    #expect(await kit.pass(Kit.view([Self.shop])).decision == .activate)
     #expect(kit.shelf?.index.entries.map(\.origin) == ["https://shop.example"], "\(step)")
-    #expect(kit.fill(try #require(kit.pick("https://shop.example", "ada"))).1 == "shop-pw", "\(step)")
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: kit.files.directory.path)
-    kit.store.failing = []
-    await kit.pass(Kit.view([Self.shop, Self.news]))
-    #expect(kit.shelf?.index.entries.count == 2, "\(step)")
-    #expect(kit.indexFiles().count == 1, "\(step): older publications are removed once the state moves")
   }
 
-  @Test func round4_aLoginDeletedOnTheDesktopLeavesTheIndex() async throws {
-    let kit = Kit()
-    await kit.pass(Kit.view([Self.shop, Self.news]))
-    let pick = try #require(kit.pick("https://news.example", "bo"))
+  @Test func round5_finding1_aFillPausedAfterItsChecksMakesRevokeWaitOrReportPending() async throws {
+    let kit = Kit(lockWait: 1)
     await kit.pass(Kit.view([Self.shop]))
-    #expect(kit.pick("https://news.example", "bo") == nil)
-    #expect(kit.fill(pick).0 == .refused(.stale))
-  }
-
-  @Test func round4_revokeIsOneDeleteAndLeavesNothingOpenable() async throws {
-    let kit = Kit()
-    await kit.pass(Kit.view([Self.shop]))
-    let pick = try #require(kit.pick("https://shop.example", "ada"))
-    let deletes = kit.events.count("delete all")
-    #expect(await kit.publisher.revoke(serial: 2))
-    #expect(kit.events.count("delete all") == deletes + 1)
-    #expect(kit.store.state == nil && kit.store.keyTagStored == nil)
-    #expect(kit.indexFiles().isEmpty)
-    #expect(kit.shelf == nil)
-    #expect(kit.fill(pick).0 == .refused(.key))
-  }
-
-  @Test func round4_blocker1_revokeTakesTheLockAndWaitsForAFillToFinish() async throws {
-    let kit = Kit()
-    await kit.pass(Kit.view([Self.shop]))
-    await holdLock(kit.lock, for: 0.2, events: kit.events)
-    #expect(await kit.publisher.revoke(serial: 2))
+    await holdLock(kit.lock, for: 0.3, events: kit.events)
+    #expect(await kit.publisher.revoke(serial: 2) == .removed)
     let done = kit.events.index("extension done") ?? Int.max, deleted = kit.events.lastIndex("delete all") ?? -1
-    #expect(done < deleted, "\(kit.events.events)")
+    #expect(done < deleted, "the revoke waited for the fill: \(kit.events.events)")
+
+    let busy = Kit(lockWait: 0.1)
+    await busy.pass(Kit.view([Self.shop]))
+    let deletes = busy.events.count("delete all")
+    await holdLock(busy.lock, for: 1.0, events: busy.events)
+    #expect(await busy.publisher.revoke(serial: 2) == .pending, "never true while a fill holds the lock")
+    #expect(busy.events.count("delete all") == deletes && busy.store.state != nil, "nothing deleted outside the lock")
+    #expect(await busy.publisher.leftOnPhone)
+    for _ in 0..<1_000_000 where busy.events.index("extension done") == nil { await Task.yield() }
+    #expect(await busy.pass(.unread, connection: nil, serial: 2).revoke == .removed)
+    let cleared = await busy.publisher.leftOnPhone
+    #expect(busy.store.state == nil && !cleared)
   }
 
-  @Test func round4_blocker1_aRevokeThatCantTakeTheLockStillDeletesAndSaysSoUntilAPassHoldsIt() async throws {
-    let kit = Kit()
-    await kit.pass(Kit.view([Self.shop]))
-    await holdLock(kit.lock, for: 1.5, events: kit.events)
-    #expect(await kit.publisher.revoke(serial: 2))
-    #expect(kit.store.state == nil && kit.store.keyTagStored == nil, "deny is the safe direction")
-    let waiting = await kit.pass(.unread, connection: nil, serial: 2)
-    #expect(waiting.revokeAwaitingLock)
-    for _ in 0..<1_000_000 where kit.events.index("extension done") == nil { await Task.yield() }
-    let later = await kit.pass(Kit.view([Self.shop]), serial: 3)
-    #expect(later.decision == .activate && !later.revokeAwaitingLock)
-  }
-
-  @Test func round4_blocker2_aFailedDeleteLeavesADurableDenyUntilARetrySucceeds() async throws {
+  @Test func round5_finding2_aFailedGroupDeleteStillDeniesTheStateOrReportsFailure() async throws {
     let kit = Kit()
     await kit.pass(Kit.view([Self.shop]))
     let pick = try #require(kit.pick("https://shop.example", "ada"))
     kit.store.failing = ["deleteAll"]
-    #expect(await kit.publisher.revoke(serial: 2) == false)
-    #expect(kit.store.state != nil, "the delete failed")
-    #expect(kit.files.isOff)
-    #expect(kit.shelf == nil)
-    #expect(kit.fill(pick).0 == .refused(.off))
-    let still = await kit.pass(Kit.view([Self.shop]), serial: 3)
-    #expect(still.decision == .revoke && still.leftOnPhone)
-    kit.store.failing = []
-    let retried = await kit.pass(Kit.view([Self.shop]), serial: 3)
-    #expect(retried.decision == .revoke && !retried.leftOnPhone && !kit.files.isOff)
-    let back = await kit.pass(Kit.view([Self.shop]), serial: 3)
-    #expect(back.decision == .activate)
+    #expect(await kit.publisher.revoke(serial: 2) == .denied)
+    #expect(kit.store.state == nil && kit.shelf == nil && kit.fill(pick).0 != .filled)
+
+    let denied = Kit()
+    await denied.pass(Kit.view([Self.shop]))
+    denied.store.failing = ["deleteAll", "deleteState"]
+    #expect(await denied.publisher.revoke(serial: 2) == .denied)
+    if case .malformed = denied.store.readState() {} else { Issue.record("the state should read as denied") }
+    #expect(denied.shelf == nil)
+
+    let failed = Kit()
+    await failed.pass(Kit.view([Self.shop]))
+    failed.store.failing = ["deleteAll", "deleteState", "denyState"]
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: failed.files.directory.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: failed.files.directory.path) }
+    #expect(await failed.publisher.revoke(serial: 2) == .failed, "never reported as removed")
+    #expect(await failed.publisher.leftOnPhone)
   }
 
-  @Test func round4_blocker3_aTransientKeychainReadErrorDeletesNothing() async throws {
+  @Test func round5_finding4_providerOffObservedRevokesEvenIfTheNextLookupTimesOut() async throws {
+    let kit = Kit()
+    await kit.pass(Kit.view([Self.shop]))
+    #expect(await kit.publisher.providerTurnedOff() == .removed)
+    let next = await kit.pass(Kit.view([Self.shop]), provider: .unknown, serial: 1)
+    #expect(next.decision == .hold && kit.store.state == nil)
+  }
+
+  @Test func round5_finding4_aPassCapturesItsEpochBeforeItsFirstSuspension() async throws {
+    let kit = Kit()
+    let gate = Gate()
+    let publisher = kit.publisher
+    let running = Task { await kit.pass(Kit.view([Self.shop]), key: { await gate.wait(); return TestSealer.key }) }
+    await gate.untilWaiting()
+    #expect(await publisher.providerTurnedOff() == .removed)
+    gate.release()
+    #expect(await running.value.superseded)
+    #expect(kit.store.state == nil && kit.store.keyTagStored == nil && !kit.indexExists())
+  }
+
+  @Test func round5_aTransientKeychainReadErrorDeletesNothing() async throws {
     let kit = Kit()
     await kit.pass(Kit.view([Self.shop]))
     let deletes = kit.events.count("delete all")
     kit.store.transient = true
     for provider in [ProviderState.on, .unknown] {
-      let report = await kit.pass(Kit.view([Self.news]), provider: provider)
-      #expect(report.decision == .hold)
+      #expect(await kit.pass(Kit.view([Self.news]), provider: provider).decision == .hold)
     }
     #expect(kit.events.count("delete all") == deletes)
     kit.store.transient = false
     #expect(kit.fill(try #require(kit.pick("https://shop.example", "ada"))).1 == "shop-pw")
   }
 
-  @Test func round4_blocker4_providerOffObservedMidPassFencesThatPass() async throws {
-    let kit = Kit()
-    let gate = Gate()
-    let publisher = kit.publisher
-    let running = Task { await kit.pass(Kit.view([Self.shop]), key: { await gate.wait(); return TestSealer.key }) }
-    await gate.untilWaiting()
-    await publisher.providerTurnedOff()
-    gate.release()
-    let report = await running.value
-    #expect(report.superseded)
-    #expect(kit.store.state == nil && kit.store.keyTagStored == nil)
-  }
-
-  @Test func round4_aRevokeDuringThePasswordKeyReadLeavesNothingPublished() async throws {
-    let kit = Kit()
-    let gate = Gate()
-    let publisher = kit.publisher
-    let running = Task { await kit.pass(Kit.view([Self.shop]), key: { await gate.wait(); return TestSealer.key }) }
-    await gate.untilWaiting()
-    #expect(await publisher.revoke(serial: 5))
-    gate.release()
-    let report = await running.value
-    #expect(report.superseded)
-    #expect(kit.store.state == nil && kit.store.keyTagStored == nil && kit.indexFiles().isEmpty)
-    #expect(await kit.pass(Kit.view([Self.shop]), serial: 1).stale)
-  }
-
-  @Test func round4_blocker5_identitiesAreClearedOnEveryRevokeAndAtLaunchWithNoState() async throws {
-    let kit = Kit(registers: true)
-    await kit.pass(Kit.view([Self.shop]))
-    #expect(kit.registry.identities.count == 1)
-    kit.registry.failsRemoveAll = true
-    #expect(await kit.publisher.revoke(serial: 2))
-    #expect(kit.registry.identities.count == 1)
-    kit.registry.failsRemoveAll = false
-    let relaunch = Kit(registers: true, store: kit.store, files: kit.files, registry: kit.registry)
-    await relaunch.pass(.unread, connection: "A", serial: 3)
-    #expect(kit.registry.identities.isEmpty)
-    let store = Kit()
-    await store.pass(Kit.view([Self.shop]))
-    #expect(store.registry.identities.isEmpty && store.events.count("replace") == 0, "store builds register nothing")
-  }
-
-  @Test func round4_blocker6_aPickOnlyFillsTheVersionThatWasSelected() async throws {
+  @Test func revokeIsOneDeleteAndLeavesNothingOpenable() async throws {
     let kit = Kit()
     await kit.pass(Kit.view([Self.shop]))
-    let first = try #require(kit.pick("https://shop.example", "ada"))
+    let pick = try #require(kit.pick("https://shop.example", "ada"))
+    let deletes = kit.events.count("delete all")
+    #expect(await kit.publisher.revoke(serial: 2) == .removed)
+    #expect(kit.events.count("delete all") == deletes + 1)
+    #expect(kit.store.state == nil && kit.store.keyTagStored == nil && !kit.indexExists())
+    #expect(kit.fill(pick).0 == .refused(.key))
+  }
+
+  @Test func aRolledBackOrTamperedIndexIsRefused() async throws {
+    let kit = Kit()
+    await kit.pass(Kit.view([Self.shop]))
+    let url = kit.files.directory.appending(path: "index")
+    let older = try Data(contentsOf: url)
     await kit.pass(Kit.view([Self.shop, Self.news]))
-    #expect(kit.fill(first).1 == "shop-pw", "the same sealed value in a newer publication still fills")
-    await kit.pass(Kit.view([("https://shop.example", "ada", "changed-pw"), Self.news]))
-    #expect(kit.fill(first).0 == .refused(.stale), "a changed seal refuses the older pick")
-    let changed = try #require(kit.pick("https://shop.example", "ada"))
-    #expect(await kit.publisher.revoke(serial: 2))
-    await kit.pass(Kit.view([("https://shop.example", "ada", "changed-pw")]), serial: 3)
-    #expect(kit.fill(changed).0 == .refused(.stale), "a pick from an earlier activation never fills")
-    #expect(kit.fill(try #require(kit.pick("https://shop.example", "ada"))).1 == "changed-pw")
-  }
-
-  @Test func round4_aRolledBackOrTamperedIndexIsRefused() async throws {
-    let kit = Kit()
-    await kit.pass(Kit.view([Self.shop]))
-    let older = try #require(kit.store.state)
-    let olderBytes = try Data(contentsOf: kit.files.directory.appending(path: "index-\(older.publication)"))
-    await kit.pass(Kit.view([Self.shop, Self.news]))
-    let current = try #require(kit.store.state)
-    let url = kit.files.directory.appending(path: "index-\(current.publication)")
-    let currentBytes = try Data(contentsOf: url)
-    try olderBytes.write(to: url)
-    #expect(kit.shelf == nil, "an older index under the current name")
-    var flipped = currentBytes
+    let current = try Data(contentsOf: url)
+    try older.write(to: url)
+    #expect(kit.shelf == nil)
+    var flipped = current
     flipped[flipped.count / 2] ^= 0x01
     try flipped.write(to: url)
-    #expect(kit.shelf == nil, "one changed byte")
-    try currentBytes.write(to: url)
+    #expect(kit.shelf == nil)
+    try current.write(to: url)
     #expect(kit.shelf?.index.entries.count == 2)
   }
 
-  @Test func round4_anIndexFromConnectionAWithStateFromBIsRefused() throws {
-    let key = SymmetricKey(size: .bits256)
-    let activation = UUID().uuidString, publication = UUID().uuidString
-    let index = LoginIndex(activation: activation, connection: "A", publication: publication, truncated: false, entries: Kit.offered([Self.shop]).entries)
-    let sealed = try #require(index.sealed(with: key))
-    let keyData = key.withUnsafeBytes { Data($0) }
-    let asB = LoginsState(activation: activation, connection: "B", serial: 1, publication: publication, digest: LoginRecords.digest(sealed), indexKey: keyData)
-    #expect(LoginIndex.open(sealed, state: asB) == nil)
-    let asA = LoginsState(activation: activation, connection: "A", serial: 1, publication: publication, digest: LoginRecords.digest(sealed), indexKey: keyData)
-    #expect(LoginIndex.open(sealed, state: asA) == index)
-    var otherActivation = asA
-    otherActivation.activation = UUID().uuidString
-    #expect(LoginIndex.open(sealed, state: otherActivation) == nil)
+  @Test func round5_theIndexAndConsentReadsRefuseNonRegularAndOversizedFiles() async throws {
+    let kit = Kit()
+    await kit.pass(Kit.view([Self.shop]))
+    let url = kit.files.directory.appending(path: "index")
+    let real = kit.files.directory.appending(path: "real")
+    try FileManager.default.moveItem(at: url, to: real)
+    try FileManager.default.createSymbolicLink(at: url, withDestinationURL: real)
+    #expect(kit.files.readIndex() == nil && kit.shelf == nil)
+    try FileManager.default.removeItem(at: url)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+    #expect(kit.files.readIndex() == nil)
+    try FileManager.default.removeItem(at: url)
+    try Data(count: LoginIndex.mostFileBytes + 1).write(to: url)
+    #expect(kit.files.readIndex() == nil)
+    let countsDirectory = FileManager.default.temporaryDirectory.appending(path: "counts-\(UUID().uuidString)")
+    let counts = AutoFillCounts(directory: countsDirectory)
+    counts.setWindow(3)
+    #expect(counts.window() == 3)
+    let window = countsDirectory.appending(path: "consent-window")
+    try FileManager.default.removeItem(at: window)
+    try FileManager.default.createSymbolicLink(at: window, withDestinationURL: real)
+    #expect(counts.window() == nil)
   }
 
-  @Test func round4_aNewConnectionRevokesTheOldPublicationBeforeActivatingItsOwn() async throws {
+  @Test func anIndexFromConnectionAWithStateFromBIsRefused() throws {
+    let key = SymmetricKey(size: .bits256)
+    let activation = UUID().uuidString
+    let offered = Kit.offered([Self.shop])
+    let index = LoginIndex(activation: activation, connection: "A", truncated: false, entries: offered.entries)
+    let sealed = try #require(index.sealed(with: key))
+    let keyData = key.withUnsafeBytes { Data($0) }
+    #expect(LoginIndex.open(sealed, state: LoginsState(activation: activation, connection: "B", serial: 1, content: offered.content, digest: LoginRecords.digest(sealed), indexKey: keyData)) == nil)
+    #expect(LoginIndex.open(sealed, state: LoginsState(activation: activation, connection: "A", serial: 1, content: offered.content, digest: LoginRecords.digest(sealed), indexKey: keyData)) == index)
+    #expect(LoginIndex.open(sealed, state: LoginsState(activation: UUID().uuidString, connection: "A", serial: 1, content: offered.content, digest: LoginRecords.digest(sealed), indexKey: keyData)) == nil)
+  }
+
+  @Test func aNewConnectionRevokesTheOldActivationBeforeItsOwn() async throws {
     let kit = Kit()
     await kit.pass(Kit.view([Self.shop]), connection: "A", serial: 1)
     let switched = await kit.pass(.unread, connection: "B", serial: 2)
-    #expect(switched.decision == .revoke && kit.store.state == nil && kit.shelf == nil)
-    let next = await kit.pass(Kit.view([Self.news]), connection: "B", serial: 2)
-    #expect(next.decision == .activate && kit.store.state?.connection == "B")
+    #expect(switched.decision == .revoke && kit.store.state == nil)
+    #expect(await kit.pass(Kit.view([Self.news]), connection: "B", serial: 2).decision == .activate)
     #expect(kit.shelf?.index.entries.map(\.origin) == ["https://news.example"])
-  }
-
-  @Test func round4_anUnknownProviderOrAnUnreadViewChangesNothing() async throws {
-    let kit = Kit()
-    await kit.pass(Kit.view([Self.shop]))
-    let state = kit.store.state
-    #expect(await kit.pass(Kit.view([Self.news]), provider: .unknown).decision == .hold)
-    #expect(await kit.pass(.unread).decision == .hold)
-    #expect(kit.store.state == state)
-    #expect(await kit.pass(.unread, provider: .off).decision == .revoke)
-    #expect(kit.store.state == nil)
   }
 
   @Test func aPhoneWithNoPasscodeHoldsNothing() async {
     let kit = Kit()
     kit.store.hasPasscode = false
     let report = await kit.pass(Kit.view([Self.shop]))
-    #expect(report.storeFailed == 1)
-    #expect(kit.shelf == nil)
+    #expect(report.storeFailed == 1 && kit.shelf == nil)
   }
 }
 
@@ -538,23 +517,49 @@ func holdLock(_ lock: VaultLock, for seconds: Double, events: EventLog) async {
     for page in ["https://shop.example/login", "https://shop.example:9443/login", "https://login.shop.example:8443/", "https://example:8443/", "https://other.example:8443/", "https://shop.example.:8443/", "https://shop.example:9223372036854775808/", "https://shop.example:/", "http://shop.example:8443/"] {
       #expect(kit.fill(pick, request: origin(page) ?? "none").0 == .refused(.origin), "\(page)")
     }
-    let dotted = try #require(kit.pick("https://shop.example.", "dot"))
-    #expect(kit.fill(dotted, request: "https://shop.example").0 == .refused(.origin), "no trailing-dot folding")
+    #expect(kit.fill(try #require(kit.pick("https://shop.example.", "dot")), request: "https://shop.example").0 == .refused(.origin))
   }
 
-  @Test func thePickerListsOnlyExactMatches() {
-    let entries = Kit.offered([("https://shop.example:8443", "ada", "a"), ("https://shop.example", "bo", "b"), ("https://login.shop.example:8443", "cy", "c")]).entries
-    #expect(LoginPicker.rows(entries: entries, requestOrigin: "https://shop.example:8443", search: "").map(\.entry.username) == ["ada"])
-    #expect(LoginPicker.rows(entries: entries, requestOrigin: "https://shop.example.com:8443", search: "").isEmpty)
-    #expect(LoginPicker.rows(entries: entries, requestOrigin: nil, search: "").isEmpty)
+  @Test func thePickerListsOnlyExactMatchesAndCarriesNoSeals() async throws {
+    let kit = Kit()
+    await kit.pass(Kit.view([("https://shop.example:8443", "ada", "a"), ("https://shop.example", "bo", "b"), ("https://login.shop.example:8443", "cy", "c")]))
+    #expect(LoginPicker.rows(shelf: kit.shelf, requestOrigin: "https://shop.example:8443").map(\.username) == ["ada"])
+    #expect(LoginPicker.rows(shelf: kit.shelf, requestOrigin: "https://shop.example.com:8443").isEmpty)
+    #expect(LoginPicker.rows(shelf: kit.shelf, requestOrigin: nil).isEmpty)
+    #expect(LoginPicker.rows(shelf: nil, requestOrigin: "https://shop.example:8443").isEmpty)
   }
 
-  @Test func round4_aFillWaitsForTheLockAndIsRefusedIfItCantTakeIt() async throws {
+  @Test func aFillWaitsForTheLockAndIsRefusedIfItCantTakeIt() async throws {
     let kit = Kit()
     await kit.pass(Kit.view([("https://shop.example", "ada", "pw")]))
     let pick = try #require(kit.pick("https://shop.example", "ada"))
     await holdLock(kit.lock, for: 0.5, events: kit.events)
     #expect(kit.fill(pick, lockWait: 0.05).0 == .refused(.lockBusy))
+  }
+}
+
+@Suite struct ProviderLookupTests {
+  @Test func round5_aLookupThatNeverAnswersIsUnknown() async {
+    let started = ContinuousClock.now
+    #expect(await ProviderLookup.state(within: 0.05) { try? await Task.sleep(for: .seconds(60)); return true } == .unknown)
+    #expect(ContinuousClock.now - started < .seconds(5))
+    #expect(await ProviderLookup.state(within: 5) { true } == .on)
+    #expect(await ProviderLookup.state(within: 5) { false } == .off)
+  }
+
+  @Test func round5_finding7_noIdentityRegistrySymbolsRemain() throws {
+    let roots = ["packages/phone/ios", "apps/phone/ios/AutoFill"].map { RepoFiles.root.appending(path: $0) }
+    var found: [String] = []
+    for root in roots {
+      let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
+      while let url = walker?.nextObject() as? URL {
+        guard url.pathExtension == "swift", !url.path.contains("/Tests/"), let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+        for symbol in ["IdentityRegistry", "replaceCredentialIdentities", "removeAllCredentialIdentities", "removeCredentialIdentities", "ArdiaLoginsRegisterIdentities", "ASPasswordCredentialIdentity("] where text.contains(symbol) {
+          found.append("\(url.lastPathComponent): \(symbol)")
+        }
+      }
+    }
+    #expect(found == [])
   }
 }
 
@@ -600,17 +605,3 @@ func holdLock(_ lock: VaultLock, for seconds: Double, events: EventLog) async {
   }
 }
 
-@Suite struct BoundedTests {
-  @Test func anIdentityStoreCallThatNeverAnswersGivesUpAtItsDeadline() async {
-    let started = ContinuousClock.now
-    await #expect(throws: IdentityStoreTimedOut.self) {
-      try await Bounded.run(within: 0.05) { () async throws -> Bool in
-        try await Task.sleep(for: .seconds(60))
-        return true
-      }
-    }
-    #expect(ContinuousClock.now - started < .seconds(5))
-    let value = try? await Bounded.run(within: 5) { 7 }
-    #expect(value == 7)
-  }
-}

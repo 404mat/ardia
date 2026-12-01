@@ -7,8 +7,15 @@ const APP_GROUP = "group.com.ardia.browser.ios";
 const PROVIDER = "com.apple.developer.authentication-services.autofill-credential-provider";
 const SIBLINGS = ["ArdiaShare", "ArdiaWidgets", "ArdiaOpen"];
 
-export function parsePlist(xml) {
+const TEXT_TAGS = new Set(["key", "string", "integer", "real", "data", "date"]);
+
+export function parsePlist(document) {
+  const framed = /^\s*(?:<\?xml[^>]*\?>\s*)?(?:<!DOCTYPE[^>]*>\s*)?<plist(?:\s[^>]*)?>([\s\S]*)<\/plist>\s*$/.exec(document);
+  if (!framed || framed[1].includes("<plist") || framed[1].includes("</plist")) throw new Error("malformed plist");
+  const xml = framed[1];
   const tokens = [...xml.matchAll(/<(\/?)(dict|array|key|string|integer|real|true|false|data|date)(\s*\/)?>([^<]*)/g)];
+  if (xml.replace(/<(\/?)(dict|array|key|string|integer|real|true|false|data|date)(\s*\/)?>([^<]*)/g, "").trim()) throw new Error("malformed plist");
+  if (tokens.some(([, closing, tag, selfClosing, body]) => body.trim() && (closing || selfClosing || !TEXT_TAGS.has(tag)))) throw new Error("malformed plist");
   let at = 0;
   const closes = (tag) => tokens[at] !== undefined && tokens[at][1] === "/" && tokens[at][2] === tag;
   const text = (raw) => raw.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
@@ -42,7 +49,9 @@ export function parsePlist(xml) {
     at++;
     return tag === "integer" ? Number(body) : text(body);
   };
-  return value();
+  const root = value();
+  if (at !== tokens.length) throw new Error("malformed plist");
+  return root;
 }
 
 const same = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected);

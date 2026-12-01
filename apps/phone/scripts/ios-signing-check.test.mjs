@@ -97,3 +97,18 @@ test("entitlements whose root isn't a dictionary are a failure", () => {
     assert.match(problems[0], /ArdiaOpen's entitlements aren't a readable plist/);
   }
 });
+
+test("a document with anything after its root dictionary is refused", () => {
+  const body = plist({ "keychain-access-groups": [LOGINS] });
+  for (const stdout of [body.replace("</plist>", "</plist><dict><key>x</key><true/></dict>"), body.replace("</dict>\n</plist>", "</dict><dict></dict>\n</plist>"), body.replace("</plist>", "</plist>trailing"), body.replace("<plist", "<plist><plist")]) {
+    assert.throws(() => parsePlist(stdout), undefined, stdout);
+  }
+  assert.doesNotThrow(() => parsePlist(body));
+});
+
+test("stray text between or after tags is refused", () => {
+  const body = plist({ "keychain-access-groups": [LOGINS] });
+  for (const stdout of [body.replace("</key>", "</key>stray"), body.replace("<array>", "<array>stray"), body.replace("<dict>", "<dict>stray")]) {
+    assert.throws(() => parsePlist(stdout), undefined, stdout);
+  }
+});

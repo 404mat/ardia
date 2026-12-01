@@ -19,14 +19,17 @@ final class SyncTestStore: LoginStore, @unchecked Sendable {
   func addState(_ state: LoginsState) throws {
     lock.withLock {
       storedState = state
-      written.append("add state \(state.connection)")
+      written.append("add state \(state.connection) \(state.content.prefix(8))")
     }
   }
-  func updateState(_ state: LoginsState) throws {
+  func deleteState() throws {
     lock.withLock {
-      storedState = state
-      written.append("update state")
+      storedState = nil
+      written.append("delete state")
     }
+  }
+  func denyState() throws {
+    lock.withLock { written.append("deny state") }
   }
   func addKey(_ key: inout Data, tag: KeyTag) throws {
     let copy = Data(key)
@@ -47,18 +50,11 @@ final class SyncTestStore: LoginStore, @unchecked Sendable {
   }
 }
 
-final class TestIdentityRegistry: IdentityRegistry, @unchecked Sendable {
-  func providerState() async -> Bool? { true }
-  func replace(with identities: [LoginIdentity]) async throws {}
-  func remove(_ identities: [LoginIdentity]) async throws {}
-  func removeAll() async throws {}
-}
-
 struct LoginsKit {
   let store = SyncTestStore()
   let files = LoginFiles(directory: FileManager.default.temporaryDirectory.appending(path: "sync-logins-\(UUID().uuidString)", directoryHint: .isDirectory))
   var lock: VaultLock { VaultLock(url: files.directory.deletingLastPathComponent().appending(path: "\(files.directory.lastPathComponent).lock")) }
-  var publisher: LoginsPublisher { LoginsPublisher(store: store, files: files, lock: lock, registry: TestIdentityRegistry()) }
+  var publisher: LoginsPublisher { LoginsPublisher(store: store, files: files, lock: lock) }
 
   var shelf: LoginShelf? { LoginsFill.shelf(store: store, files: files) }
 
@@ -222,25 +218,90 @@ struct LoginsKit {
     #expect(!kit.store.log.contains { $0.hasPrefix("add") }, "\(kit.store.log)")
   }
 
-  @Test func round4_blocker2_aStopInterruptedAfterItsFirstStepRelaunchesWithSyncOff() async throws {
+  @Test func round5_finding2_anExtensionOnlyLaunchAfterAnInterruptedStopDeniesAndARelaunchFinishesTheTeardown() async throws {
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
     _ = try seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
+    let kit = LoginsKit()
+    let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { .on })
+    driver.start()
+    await settle(driver)
+    #expect(kit.shelf != nil)
     let held = Gate()
-    service.loginsRevoker = { _ in
-      await held.wait()
-      return true
-    }
+    service.afterLoginsRevoked = { await held.wait() }
     let stop = Task { @MainActor in await service.stopSyncing() }
     await held.untilWaiting()
+    #expect(kit.shelf == nil && kit.store.state == nil && !kit.store.hasKey, "an extension launched now finds nothing to fill")
+    #expect(kit.store.log.suffix(1) == ["delete all"])
     let relaunched = SyncService(directory: sandbox.state, keyStore: FileKeyStore(directory: sandbox.keys))
     relaunched.start()
-    #expect(!relaunched.isEnabled)
-    #expect(relaunched.loginsConnection.id == nil, "a relaunch mid-stop never adopts the old connection")
+    #expect(!relaunched.isEnabled && relaunched.loginsConnection.id == nil, "a relaunch never adopts the old connection")
+    #expect(relaunched.hasPendingRetirement, "and finishes retiring this device")
     held.release()
-    _ = await stop.value
+    #expect(await stop.value)
+  }
+
+  @Test func round5_finding5_changeFolderRevokesAndPublishesOnlyAfterReadingTheNewFolder() async throws {
+    let first = try Sandbox()
+    let second = try Sandbox()
+    defer {
+      first.remove()
+      second.remove()
+    }
+    let entropy = RecoveryPhrase.generateEntropy()
+    _ = try seeded(first, entropy: entropy)
+    let service = try await joined(first, entropy: entropy)
+    let kit = LoginsKit()
+    let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { .on })
+    driver.start()
+    await settle(driver)
+    let before = try #require(kit.store.state)
+    #expect(kit.filled().count == 4)
+    try FileManager.default.removeItem(at: second.folder)
+    try FileManager.default.copyItem(at: first.folder, to: second.folder)
+    let mark = kit.store.log.count
+    #expect(await service.changeFolder(second.root) == .connected)
+    #expect(!service.loginsViewIsCurrent, "the view from the old folder never counts")
+    #expect(kit.store.state == nil && kit.shelf == nil, "the old activation is gone before the new folder is read")
+    await service.syncNow()
+    await settle(driver)
+    let after = Array(kit.store.log.dropFirst(mark))
+    let removed = after.firstIndex(of: "delete all") ?? Int.max
+    let added = after.firstIndex { $0.hasPrefix("add state") } ?? -1
+    #expect(removed < added, "\(after)")
+    #expect(service.loginsViewIsCurrent && kit.filled().count == 4)
+    #expect(kit.store.state?.activation != before.activation)
+    await service.stopSyncing()
+  }
+
+  @Test func round5_finding5_aRelaunchAfterChangeFolderStillWaitsForTheNewFolder() async throws {
+    let first = try Sandbox()
+    let second = try Sandbox()
+    defer {
+      first.remove()
+      second.remove()
+    }
+    let entropy = RecoveryPhrase.generateEntropy()
+    _ = try seeded(first, entropy: entropy)
+    let service = try await joined(first, entropy: entropy)
+    try FileManager.default.removeItem(at: second.folder)
+    try FileManager.default.copyItem(at: first.folder, to: second.folder)
+    #expect(await service.changeFolder(second.root) == .connected)
+    await service.close()
+    for name in try FileManager.default.contentsOfDirectory(atPath: second.folder.path) { try FileManager.default.removeItem(at: second.folder.appending(path: name)) }
+    let relaunched = SyncService(directory: first.state, keyStore: FileKeyStore(directory: first.keys))
+    relaunched.source = FakeSource()
+    relaunched.start()
+    for _ in 0..<200 where !relaunched.hasReadCache {
+      await relaunched.syncNow()
+      await Task.yield()
+    }
+    #expect(relaunched.isEnabled && relaunched.loginsConnection.id != nil && relaunched.hasReadCache, "\(relaunched.phase)")
+    #expect(!relaunched.loginsViewIsCurrent, "the cached view from before Change Folder never counts, even after a relaunch")
+    #expect(relaunched.loginsView == .unread)
+    await relaunched.close()
   }
 
   @Test func round4_connectingAnotherFolderRemovesTheFirstFoldersLoginsBeforeTheSecondsArrive() async throws {
@@ -270,7 +331,7 @@ struct LoginsKit {
     await settle(driver)
     let log = kit.store.log
     let removed = log.lastIndex(of: "delete all") ?? Int.max
-    let arrived = log.lastIndex { $0.hasPrefix("add state") && !$0.hasSuffix(firstConnection) } ?? -1
+    let arrived = log.lastIndex { $0.hasPrefix("add state") && !$0.contains(firstConnection) } ?? -1
     #expect(removed < arrived, "\(log)")
     #expect(kit.filled() == ["https://second.example bo Home": "second-secret"])
     await service.stopSyncing()
