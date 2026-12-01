@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::time::Duration;
@@ -28,6 +28,7 @@ use super::{
 
 pub const MAX_BYTES: usize = 2_000_000;
 pub const JOB_DEADLINE: Duration = Duration::from_secs(1);
+pub const COOKIE_DEADLINE: Duration = Duration::from_secs(5);
 pub const IDLE_CLOSE: Duration = Duration::from_secs(10);
 pub const BLANK_PAGE: &str = "<!doctype html><meta charset=\"utf-8\"><title></title>";
 
@@ -74,17 +75,28 @@ return JSON.stringify(items);"#
 
 pub fn write_script(change: &StorageChange) -> String {
     let set = serde_json::to_string(&change.set).unwrap_or_else(|_| "[]".into());
+    let restore = serde_json::to_string(&change.restore).unwrap_or_else(|_| "[]".into());
     let remove = serde_json::to_string(&change.remove).unwrap_or_else(|_| "[]".into());
     format!(
         r#"const set = JSON.parse({});
+const restore = JSON.parse({});
 const remove = JSON.parse({});
 let count = 0;
+const skipped = [];
 for (const [key, value] of set) {{
   try {{ localStorage.setItem(key, value); count++; }} catch {{}}
 }}
+for (const [key, value] of restore) {{
+  if (localStorage.getItem(key) === null) {{
+    try {{ localStorage.setItem(key, value); count++; }} catch {{}}
+  }} else {{
+    skipped.push(key);
+  }}
+}}
 for (const key of remove) {{ localStorage.removeItem(key); count++; }}
-return JSON.stringify(count);"#,
+return JSON.stringify({{ count, skipped }});"#,
         serde_json::Value::String(set),
+        serde_json::Value::String(restore),
         serde_json::Value::String(remove)
     )
 }
@@ -259,13 +271,21 @@ pub fn read(
     let origins = origins.to_vec();
     async move {
         let cookie_store = unsafe { store.httpCookieStore() };
-        let all = all_cookies(&cookie_store).await.ok()?;
-        let cookies: Vec<PageCookie> = all
+        let all = super::with_deadline(
+            all_cookies(&cookie_store).map(Result::ok),
+            COOKIE_DEADLINE,
+            None,
+        )
+        .await?;
+        let mut matching = all
             .iter()
-            .filter(|c| super::covered_by(&c.domain().to_string(), &wanted) && !partitioned(c))
+            .filter(|c| super::covered_by(&c.domain().to_string(), &wanted) && !partitioned(c));
+        let cookies: Vec<PageCookie> = matching
+            .by_ref()
             .take(MAX_WEBKIT_COOKIES)
             .map(|c| engine_entry(c))
             .collect();
+        let truncated = matching.next().is_some();
         let mut storage = BTreeMap::new();
         let mut seen = std::collections::HashSet::new();
         for origin in origins {
@@ -284,7 +304,11 @@ pub fn read(
                 .flatten();
             storage.insert(origin, items);
         }
-        Some(WebKitRead { cookies, storage })
+        Some(WebKitRead {
+            cookies,
+            storage,
+            truncated,
+        })
     }
     .boxed_local()
 }
@@ -473,9 +497,33 @@ pub fn write(
     profile: &str,
     epoch: u64,
     set: Vec<PageCookie>,
+    restore_only: HashSet<String>,
     remove: Vec<PageCookie>,
     storage: BTreeMap<String, StorageChange>,
     still: Option<super::StillWanted>,
+) -> LocalBoxFuture<'static, Option<WebKitWritten>> {
+    write_guarded(
+        profile,
+        epoch,
+        set,
+        restore_only,
+        remove,
+        storage,
+        still,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn write_guarded(
+    profile: &str,
+    epoch: u64,
+    set: Vec<PageCookie>,
+    restore_only: HashSet<String>,
+    remove: Vec<PageCookie>,
+    storage: BTreeMap<String, StorageChange>,
+    still: Option<super::StillWanted>,
+    cookie_allowed: Option<super::CookieAllowed>,
 ) -> LocalBoxFuture<'static, Option<WebKitWritten>> {
     let Some(store) = store(profile) else {
         return futures::future::ready(None).boxed_local();
@@ -490,17 +538,49 @@ pub fn write(
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs_f64())
             .unwrap_or(0.0);
-        let made: Vec<Retained<NSHTTPCookie>> =
-            set.iter().filter_map(|c| http_cookie(c, now)).collect();
-        let all = all_cookies(&cookie_store).await.ok()?;
+        let all = super::with_deadline(
+            all_cookies(&cookie_store).map(Result::ok),
+            COOKIE_DEADLINE,
+            None,
+        )
+        .await?;
         if !super::write_allowed(&profile, epoch) || still.as_ref().is_some_and(|still| !still()) {
             return None;
+        }
+        let present_keys: HashSet<String> = all
+            .iter()
+            .filter(|cookie| !partitioned(cookie))
+            .map(|cookie| super::cookie_key(&engine_entry(cookie)))
+            .collect();
+        let mut made: Vec<Retained<NSHTTPCookie>> = Vec::new();
+        let mut skipped_restore_cookies = HashSet::new();
+        for cookie in &set {
+            let key = super::cookie_key(cookie);
+            if cookie_allowed.as_ref().is_some_and(|allow| !allow(&key))
+                || (restore_only.contains(&key) && present_keys.contains(&key))
+            {
+                skipped_restore_cookies.insert(key);
+                continue;
+            }
+            if let Some(native_cookie) = http_cookie(cookie, now) {
+                made.push(native_cookie);
+            }
+        }
+        let mut skipped_remove_cookies = HashSet::new();
+        let mut allowed_remove = Vec::new();
+        for cookie in &remove {
+            let key = super::cookie_key(cookie);
+            if cookie_allowed.as_ref().is_some_and(|allow| !allow(&key)) {
+                skipped_remove_cookies.insert(key);
+            } else {
+                allowed_remove.push(cookie);
+            }
         }
         let doomed: Vec<&Retained<NSHTTPCookie>> = all
             .iter()
             .filter(|cookie| {
                 !partitioned(cookie)
-                    && remove.iter().any(|r| {
+                    && allowed_remove.iter().any(|r| {
                         r.name == cookie.name().to_string()
                             && r.domain.to_lowercase() == cookie.domain().to_string().to_lowercase()
                             && (if r.path.is_empty() { "/" } else { &r.path })
@@ -509,30 +589,48 @@ pub fn write(
             })
             .collect();
         let removed = doomed.len() as u64;
-        let (finished, wait) = oneshot::channel::<()>();
-        let finished = RefCell::new(Some(finished));
-        let tick = after_each(doomed.len() + made.len(), move || {
-            if let Some(finished) = finished.borrow_mut().take() {
-                let _ = finished.send(());
+        let total = doomed.len() + made.len();
+        if total > 0 {
+            let (finished, wait) = oneshot::channel::<()>();
+            let finished = RefCell::new(Some(finished));
+            let submitted = RefCell::new(Some(super::track_submitted_write(&profile)));
+            let tick = after_each(total, move || {
+                let _ = submitted.borrow_mut().take();
+                if let Some(finished) = finished.borrow_mut().take() {
+                    let _ = finished.send(());
+                }
+            });
+            for cookie in doomed {
+                let tick = tick.clone();
+                let carried = crate::counted::carried();
+                let block = RcBlock::new(move || {
+                    let _counting = carried.enter();
+                    tick();
+                });
+                unsafe { cookie_store.deleteCookie_completionHandler(cookie, Some(&block)) };
             }
-        });
-        for cookie in doomed {
-            let tick = tick.clone();
-            let block = RcBlock::new(move || tick());
-            unsafe { cookie_store.deleteCookie_completionHandler(cookie, Some(&block)) };
+            for cookie in &made {
+                let tick = tick.clone();
+                let carried = crate::counted::carried();
+                let block = RcBlock::new(move || {
+                    let _counting = carried.enter();
+                    tick();
+                });
+                unsafe { cookie_store.setCookie_completionHandler(cookie, Some(&block)) };
+            }
+            if wait.await.is_err() {
+                return None;
+            }
         }
-        for cookie in &made {
-            let tick = tick.clone();
-            let block = RcBlock::new(move || tick());
-            unsafe { cookie_store.setCookie_completionHandler(cookie, Some(&block)) };
-        }
-        let _ = wait.await;
         let mut stored = 0u64;
+        let mut storage_landed = HashSet::new();
+        let mut skipped_restore_storage: BTreeMap<String, HashSet<String>> = BTreeMap::new();
         for (origin, change) in storage {
             let Some(root) = root_url(&origin) else {
                 continue;
             };
-            if change.set.is_empty() && change.remove.is_empty() {
+            let expected = (change.set.len() + change.restore.len() + change.remove.len()) as u64;
+            if expected == 0 {
                 continue;
             }
             let value = run_job(
@@ -544,17 +642,45 @@ pub fn write(
                 still.clone(),
             )
             .await;
-            stored += value
+            let (count, skipped) = value
                 .ok()
                 .flatten()
                 .as_deref()
-                .and_then(|text| serde_json::from_str::<u64>(text).ok())
-                .unwrap_or(0);
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                .map(|parsed| {
+                    if let Some(n) = parsed.as_u64() {
+                        return (n, HashSet::new());
+                    }
+                    let count = parsed
+                        .get("count")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0);
+                    let skipped: HashSet<String> = parsed
+                        .get("skipped")
+                        .and_then(serde_json::Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|item| item.as_str().map(str::to_owned))
+                        .collect();
+                    (count, skipped)
+                })
+                .unwrap_or_else(|| (0, HashSet::new()));
+            if count + skipped.len() as u64 >= expected {
+                storage_landed.insert(origin.clone());
+            }
+            if !skipped.is_empty() {
+                skipped_restore_storage.insert(origin, skipped);
+            }
+            stored += count;
         }
         Some(WebKitWritten {
             cookies: made.len() as u64,
             removed,
             storage: stored,
+            storage_landed,
+            skipped_restore_cookies,
+            skipped_remove_cookies,
+            skipped_restore_storage,
         })
     }
     .boxed_local()
@@ -948,10 +1074,15 @@ mod tests {
     fn storage_scripts_embed_their_arguments_as_json() {
         let change = StorageChange {
             set: vec![("k".into(), "v\"x".into())],
+            restore: vec![("r".into(), "restored".into())],
             remove: vec!["gone".into()],
         };
         let script = write_script(&change);
         assert!(script.contains(r#"JSON.parse("[[\"k\",\"v\\\"x\"]]")"#));
+        assert!(script.contains(r#"JSON.parse("[[\"r\",\"restored\"]]")"#));
+        assert!(script.contains("localStorage.getItem(key) === null"));
+        assert!(script.contains("skipped.push(key)"));
+        assert!(script.contains("JSON.stringify({ count, skipped })"));
         assert!(script.contains(r#"JSON.parse("[\"gone\"]")"#));
         assert!(read_script().contains("const limit = 2000000;"));
         assert_eq!(

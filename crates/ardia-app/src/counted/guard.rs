@@ -228,8 +228,6 @@ const REVIEWED: &[(&str, &str)] = &[
         "webkit/site_data/native.rs every_cookie block",
         "no-telemetry",
     ),
-    ("webkit/site_data/native.rs write block", "no-telemetry"),
-    ("webkit/site_data/native.rs write block", "no-telemetry"),
     ("webkit/tabs.rs pause thread", "no-telemetry"),
     ("window_frames.rs after dispatch", "no-telemetry"),
     ("window_frames.rs run_on_main dispatch", "no-telemetry"),

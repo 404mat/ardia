@@ -348,6 +348,7 @@ impl AppCoordinator {
 
     pub(crate) fn forget_webkit_page(&self, tab: &TabId) {
         self.webkit_services_closed(tab);
+        super::site_data::shown::forget_webkit_shown_tab(tab);
         let mut bridge = self.bridge.lock();
         bridge.webkit.visited.remove(tab);
         bridge.webkit.applied_zoom.remove(tab);
@@ -475,6 +476,7 @@ impl AppCoordinator {
                     .insert(tab.clone(), silenced);
             }
         }
+        super::site_data::shown::forget_hidden_webkit_tabs(state);
     }
 
     fn webkit_store_changed(&self, state: &BrowserState, listed: &ardia_state::tabs::Tab) -> bool {
@@ -681,6 +683,9 @@ impl AppCoordinator {
                     &nav.committed_url,
                 );
                 self.note_plugin_webkit_navigation(&tab, &nav.committed_url);
+                if !nav.committed_url.is_empty() {
+                    self.note_webkit_shown(&tab, &nav.committed_url);
+                }
                 self.note_webkit_page_settled(&tab, &nav.url, &nav.committed_url, nav.loading);
                 if moved && !blank {
                     self.note_site_visit(&tab, PageEngine::Webkit, &nav.url);

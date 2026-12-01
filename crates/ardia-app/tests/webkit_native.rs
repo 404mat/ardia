@@ -548,10 +548,19 @@ mod macos {
             origin.to_owned(),
             StorageChange {
                 set: vec![("s31".into(), "late".into())],
+                restore: Vec::new(),
                 remove: Vec::new(),
             },
         );
-        let mut late = native::write(profile, epoch, vec![cookie], Vec::new(), storage, None);
+        let mut late = native::write(
+            profile,
+            epoch,
+            vec![cookie],
+            std::collections::HashSet::new(),
+            Vec::new(),
+            storage,
+            None,
+        );
         let early = poll_ready(&mut late, 0);
         let mut clearing = site_data::begin_site_data_clear(profile);
         let drained = poll_ready(&mut clearing, 5);
@@ -601,6 +610,7 @@ mod macos {
             profile,
             epoch,
             vec![cookie],
+            std::collections::HashSet::new(),
             Vec::new(),
             std::collections::BTreeMap::new(),
             Some(still),
@@ -638,10 +648,19 @@ mod macos {
             origin.to_owned(),
             StorageChange {
                 set: vec![("stale-storage".into(), "late".into())],
+                restore: Vec::new(),
                 remove: Vec::new(),
             },
         );
-        let mut write = native::write(profile, epoch, Vec::new(), Vec::new(), storage, Some(still));
+        let mut write = native::write(
+            profile,
+            epoch,
+            Vec::new(),
+            std::collections::HashSet::new(),
+            Vec::new(),
+            storage,
+            Some(still),
+        );
         let written = poll_ready(&mut write, 10).flatten();
         let mut check = native::read(profile, &[], &[origin.to_owned()]);
         let after = poll_ready(&mut check, 10).flatten();

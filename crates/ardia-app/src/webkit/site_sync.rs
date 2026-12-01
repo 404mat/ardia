@@ -13,8 +13,8 @@ use futures::future::LocalBoxFuture;
 use parking_lot::Mutex;
 
 use super::site_data::{
-    self, Ledger, PageCookie, bare_domain, host_of_origin, needs_carry, site_of_host, touch,
-    web_origin, with_ledger,
+    self, Ledger, PageCookie, bare_domain, has_carried, host_of_origin, needs_carry, shown,
+    site_of_host, touch, web_origin, with_ledger,
 };
 use super::site_gate;
 use super::telemetry::{self, SiteDataCarry, SiteDataSkip};
@@ -188,11 +188,23 @@ impl AppCoordinator {
         self.watch_webkit_cookies(&profile);
         let began = Instant::now();
         let prepare = self.prepare_webkit_load(profile, origin);
-        self.spawn_under(token(), async move {
+        let consent = token();
+        let background = consent.clone();
+        self.spawn_under(consent, async move {
             match prepare.await {
                 Some(carry) => {
                     let left = site_gate::CARRY_DEADLINE.saturating_sub(began.elapsed());
-                    let done = site_data::with_deadline(carry.map(|_| true), left, false).await;
+                    let (finished, waited) = oneshot::channel();
+                    me.spawn_under(background, async move {
+                        let _ = carry.await;
+                        let _ = finished.send(true);
+                    });
+                    let done = site_data::with_deadline(
+                        waited.map(|answer| answer.unwrap_or(false)),
+                        left,
+                        false,
+                    )
+                    .await;
                     telemetry::note_site_data_gate(
                         began.elapsed().as_secs_f64() * 1000.0,
                         true,
@@ -233,10 +245,17 @@ impl AppCoordinator {
                 return None;
             }
             let data_dir = me.config().data_dir.clone();
+            let state = me.store().snapshot();
+            let is_shown = shown::shown_now(&state, &profile, &site);
+            if !is_shown && shown::recently_left(&profile, &site) {
+                return None;
+            }
             let open = me.open_in(&profile, &site, PageEngine::Chromium);
             let wanted = with_ledger(data_dir.as_deref(), |ledger| {
-                let entry = ledger.get(&profile).and_then(|p| p.sites.get(&site));
+                let p = ledger.get(&profile);
+                let entry = p.and_then(|p| p.sites.get(&site));
                 needs_carry(entry, PageEngine::Webkit, open)
+                    || (!is_shown && p.is_some_and(|p| has_carried(p, &site, entry)))
             });
             if !wanted {
                 let changed = with_ledger(data_dir.as_deref(), |ledger| {
@@ -254,7 +273,8 @@ impl AppCoordinator {
                 }
                 return None;
             }
-            Some(me.carry_site(profile, site, PageEngine::Webkit, Some(origin)))
+            let guard = (!is_shown).then(|| shown::begin_loading_into_webkit(&profile, &site));
+            Some(me.carry_site_for_webkit_gate(profile, site, origin, guard))
         }
         .boxed_local()
     }
@@ -661,5 +681,186 @@ mod tests {
         assert!(webkit_in_use(&settings, &ledger, "p"));
         settings.engine_mode = EngineMode::Webkit;
         assert!(webkit_in_use(&settings, &Ledger::new(), "z"));
+    }
+
+    #[test]
+    fn prepare_webkit_load_carries_before_first_page_when_ledger_has_carried_data() {
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("gate-restore-4979"),
+        ));
+        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let engine: Arc<dyn ardia_engine::BrowserEngine> = mock;
+        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.start();
+        let own_profile = app
+            .dispatch_action(ardia_state::Action::CreateProfile {
+                name: "gate-restore-4979".into(),
+                color: None,
+                icon: None,
+            })
+            .expect("profile")
+            .profile
+            .expect("id");
+        let profile = app.store().snapshot().engine_profile(&own_profile);
+        site_data::remember_domain("restore-cookie.test", "restore-cookie.test");
+        site_data::remember_domain("restore-storage.test", "restore-storage.test");
+        site_data::remember_domain("empty-site.test", "empty-site.test");
+        with_ledger(None, |ledger| {
+            let p = ledger.entry(profile.clone()).or_default();
+            for site in [
+                "restore-cookie.test",
+                "restore-storage.test",
+                "empty-site.test",
+            ] {
+                let mut entry = SiteEntry::default();
+                entry.at.set(PageEngine::Chromium, 10_000.0);
+                entry.carried.set(PageEngine::Webkit, 20_000.0);
+                entry.origins.push(format!("https://{site}"));
+                p.sites.insert(site.into(), entry);
+            }
+            p.cookies
+                .insert("sid\u{1}.restore-cookie.test\u{1}/".into(), "f|1".into());
+            p.storage.insert(
+                "https://restore-storage.test".into(),
+                [("k".into(), "v".into())].into(),
+            );
+        });
+        let cookie_carry = futures::executor::block_on(
+            app.prepare_webkit_load(profile.clone(), "https://restore-cookie.test".into()),
+        );
+        assert!(
+            cookie_carry.is_some(),
+            "a site with carried cookies carries before its first WebKit page even when carried.webkit > at.chromium"
+        );
+        let storage_carry = futures::executor::block_on(
+            app.prepare_webkit_load(profile.clone(), "https://restore-storage.test".into()),
+        );
+        assert!(
+            storage_carry.is_some(),
+            "a site with carried storage carries before its first WebKit page"
+        );
+        let empty_carry = futures::executor::block_on(
+            app.prepare_webkit_load(profile, "https://empty-site.test".into()),
+        );
+        assert!(
+            empty_carry.is_none(),
+            "a site with nothing carried skips the pre-page restore"
+        );
+        drop(cookie_carry);
+        drop(storage_carry);
+    }
+
+    #[test]
+    fn quick_return_after_webkit_logout_keeps_leave_grace_and_skips_restore() {
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("quick-return-logout-4979"),
+        ));
+        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let engine: Arc<dyn ardia_engine::BrowserEngine> = mock;
+        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.start();
+        let own_profile = app
+            .dispatch_action(ardia_state::Action::CreateProfile {
+                name: "quick-return-logout-4979".into(),
+                color: None,
+                icon: None,
+            })
+            .expect("profile")
+            .profile
+            .expect("id");
+        let window = app
+            .dispatch_action(ardia_state::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: Some(own_profile.clone()),
+                url: None,
+                frame: None,
+            })
+            .expect("window")
+            .window
+            .expect("id");
+        let tab = app
+            .dispatch_action(ardia_state::Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://logout-return.test/home".into()),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .expect("tab")
+            .tab
+            .expect("id");
+        app.dispatch_quietly(ardia_state::Action::SetEngine {
+            tab: tab.clone(),
+            engine: Some(PageEngine::Webkit),
+        });
+        let chromium_tab = app
+            .dispatch_action(ardia_state::Action::NewTab {
+                window,
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://logout-return.test/open-in-chromium".into()),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .expect("chromium tab")
+            .tab
+            .expect("id");
+        app.pump();
+        assert!(
+            app.engine_tab(&chromium_tab).is_some(),
+            "the Chromium tab is open, so needs_carry would normally be true"
+        );
+        let profile = app.store().snapshot().engine_profile(&own_profile);
+        site_data::remember_domain("logout-return.test", "logout-return.test");
+        site_data::remember_domain("away.test", "away.test");
+        with_ledger(None, |ledger| {
+            let p = ledger.entry(profile.clone()).or_default();
+            let mut entry = SiteEntry::default();
+            entry.at.set(PageEngine::Chromium, 10_000.0);
+            entry.carried.set(PageEngine::Webkit, 20_000.0);
+            entry.origins.push("https://logout-return.test".into());
+            p.sites.insert("logout-return.test".into(), entry);
+            p.cookies
+                .insert("sid\u{1}.logout-return.test\u{1}/".into(), "f|1".into());
+        });
+        let state = app.store().snapshot();
+        shown::note_webkit_shown(&state, &tab, "https://logout-return.test/home");
+        shown::note_webkit_shown(&state, &tab, "https://away.test/after-logout");
+        let revisit = futures::executor::block_on(
+            app.prepare_webkit_load(profile.clone(), "https://logout-return.test".into()),
+        );
+        assert!(
+            revisit.is_none(),
+            "returning within the 5 s leave grace must not run a reverse carry even with a Chromium tab open"
+        );
+        let background = futures::executor::block_on(app.carry_site(
+            profile.clone(),
+            "logout-return.test".into(),
+            PageEngine::Webkit,
+            None,
+        ));
+        assert_eq!(
+            background,
+            SiteDataCarry::default(),
+            "a background Chromium->WebKit carry during the 5 s leave grace must not undo the pending WebKit logout"
+        );
+        assert!(
+            shown::sites_in_webkit(&state, &profile)
+                .iter()
+                .any(|s| s == "logout-return.test"),
+            "the 5 s leave grace stays active so the pending WebKit-to-Chromium logout still propagates"
+        );
+        shown::forget_webkit_shown_tab(&tab);
     }
 }
