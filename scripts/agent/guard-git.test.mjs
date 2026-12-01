@@ -1536,3 +1536,142 @@ test("a deletion never stands in for a checked empty file, or the other way roun
   rustGit(tree, "merge", "-q", "--no-edit", "origin/main");
   assert.equal(push(tree), "blocked");
 });
+
+function stackedFixture() {
+  const fixture = rustFixture();
+  const { base, tree } = fixture;
+  rustGit(tree, "switch", "-q", "-c", "stack-base", "origin/main");
+  commitFile(tree, "crates/ardia-state/src/lib.rs", "pub fn base_change() {}\n");
+  passingChecks(tree);
+  return { ...fixture, layer: join(base, "layer") };
+}
+
+function pushBase(fixture, extraEnv = {}) {
+  assert.equal(push(fixture.tree, "git push -u origin stack-base", { extraEnv }), "allowed");
+  rustGit(fixture.tree, "push", "-q", "-u", "origin", "stack-base");
+}
+
+function startLayer(fixture, stackedOn = "stack-base") {
+  rustGit(fixture.tree, "worktree", "add", "-q", "-b", "layer", fixture.layer, "origin/stack-base");
+  if (stackedOn) rustGit(fixture.layer, "config", "branch.layer.ardiaBase", stackedOn);
+  commitFile(fixture.layer, "crates/ardia-ui/src/lib.rs", "pub fn layer_change() {}\n");
+}
+
+const recordedBase = (directory) => readFileSync(markerOf(directory), "utf8").match(/^base (\S+)$/m)[1];
+
+function prePushStatus(directory, localRef) {
+  const head = rustGit(directory, "rev-parse", "HEAD");
+  return spawnSync("python3", [guardOf(shared), "--pre-push", "origin"], {
+    cwd: directory,
+    input: `${localRef} ${head} refs/heads/layer ${"0".repeat(40)}\n`,
+    encoding: "utf8",
+    env: quietEnv(),
+  }).status;
+}
+
+test("a stacked branch is measured against its base branch once the base tip's run is recorded", () => {
+  const fixture = stackedFixture();
+  const { tree, layer } = fixture;
+  pushBase(fixture);
+  startLayer(fixture);
+  const result = passingChecks(layer);
+  assert.match(result.stdout, /touched crates: ardia-ui\n/);
+  assert.match(result.stderr, /measuring against origin\/stack-base/);
+  assert.equal(recordedBase(layer), rustGit(layer, "rev-parse", "origin/stack-base"));
+  assert.equal(push(layer), "allowed", blockMessage(layer));
+  commitFile(tree, "crates/ardia-state/src/lib.rs", "pub fn base_moves_on() {}\n");
+  passingChecks(tree);
+  pushBase(fixture);
+  rustGit(layer, "fetch", "-q", "origin");
+  rustGit(layer, "merge", "-q", "--no-edit", "origin/stack-base");
+  assert.equal(push(layer), "allowed", blockMessage(layer));
+  assert.equal(push(layer, "git push origin layer:refs/heads/layer"), "allowed");
+  assert.equal(prePushStatus(layer, "refs/heads/layer"), 0);
+  assert.equal(prePushStatus(layer, rustGit(layer, "rev-parse", "HEAD")), 1);
+  commitFile(layer, "crates/ardia-ui/src/lib.rs", "pub fn layer_follow_up() {}\n");
+  assert.equal(push(layer), "blocked");
+  const message = blockMessage(layer);
+  assert.match(message, /merge base with origin\/stack-base \(this branch's stacked base\) \(crates\/ardia-ui\/src\/lib\.rs\)/);
+  assert.doesNotMatch(message, /ardia-state/);
+  passingChecks(layer);
+  assert.equal(push(layer), "allowed", blockMessage(layer));
+  rustGit(layer, "config", "--unset", "branch.layer.ardiaBase");
+  assert.equal(push(layer), "blocked");
+  assert.match(blockMessage(layer), /git config branch\.layer\.ardiaBase <base branch>/);
+});
+
+test("a stacked base missing from origin falls back to origin/main and says why", () => {
+  const fixture = stackedFixture();
+  const { layer } = fixture;
+  pushBase(fixture);
+  startLayer(fixture, "gone");
+  assert.equal(push(layer), "blocked");
+  const message = blockMessage(layer);
+  assert.match(message, /merge base with origin\/main \(/);
+  assert.match(message, /measured against origin\/main because branch\.layer\.ardiaBase names gone, but origin\/gone does not exist here/);
+  assert.match(message, /crates\/ardia-state\/src\/lib\.rs/);
+  const result = passingChecks(layer);
+  assert.match(result.stderr, /origin\/gone does not exist/);
+  assert.match(result.stdout, /touched crates: ardia-state ardia-ui\n/);
+  assert.equal(push(layer), "allowed", blockMessage(layer));
+});
+
+test("a stacked base whose tip has no run recorded here falls back to origin/main", () => {
+  const fixture = stackedFixture();
+  const { tree, layer } = fixture;
+  rustGit(tree, "push", "-q", "-u", "origin", "stack-base");
+  rustGit(tree, "fetch", "-q", "origin");
+  startLayer(fixture);
+  assert.equal(push(layer), "blocked");
+  assert.match(blockMessage(layer), /origin\/stack-base at [0-9a-f]{10}, where this commit meets it, has no passing gpui-checks run this Mac can confirm/);
+  commitFile(tree, "crates/ardia-state/src/lib.rs", "pub fn skipped_base() {}\n");
+  pushBase(fixture, { ARDIA_SKIP_PUSH_CHECKS: "1" });
+  rustGit(layer, "fetch", "-q", "origin");
+  rustGit(layer, "merge", "-q", "--no-edit", "origin/stack-base");
+  const result = passingChecks(layer);
+  assert.match(result.stderr, /measuring against origin\/main: .*has no passing gpui-checks run/);
+  assert.match(result.stdout, /touched crates: ardia-state ardia-ui\n/);
+  assert.equal(recordedBase(layer), rustGit(layer, "merge-base", "origin/main", "HEAD"));
+  assert.equal(push(layer), "allowed", blockMessage(layer));
+});
+
+test("a plain branch built on another branch is still measured against origin/main", () => {
+  const fixture = stackedFixture();
+  const { layer } = fixture;
+  pushBase(fixture);
+  startLayer(fixture, null);
+  passingChecks(layer, ["--crates", "ardia-ui", "fmt", "clippy", "test"]);
+  assert.equal(push(layer), "blocked");
+  const message = blockMessage(layer);
+  assert.match(message, /merge base with origin\/main \(/);
+  assert.match(message, /git config branch\.layer\.ardiaBase <base branch>/);
+  const result = passingChecks(layer);
+  assert.doesNotMatch(result.stderr, /measuring against/);
+  assert.match(result.stdout, /touched crates: ardia-state ardia-ui\n/);
+  assert.equal(push(layer), "allowed", blockMessage(layer));
+});
+
+test("a stacked branch whose base was squash-merged into main keeps its record after merging main", () => {
+  const fixture = stackedFixture();
+  const { origin, other, layer } = fixture;
+  pushBase(fixture);
+  startLayer(fixture);
+  passingChecks(layer);
+  execFileSync("git", ["clone", "-q", origin, other], { env: quietEnv() });
+  rustGit(other, "merge", "--squash", "-q", "origin/stack-base");
+  rustGit(other, "commit", "-q", "-m", "squash stack-base");
+  commitFile(other, "third_party/gpui/src/lib.rs", "pub fn after_squash() {}\n");
+  commitFile(other, "Cargo.lock", "# after squash\n");
+  rustGit(other, "push", "-q", "origin", "HEAD:main");
+  rustGit(layer, "fetch", "-q", "origin");
+  rustGit(layer, "merge", "-q", "--no-edit", "origin/main");
+  assert.equal(push(layer), "allowed", blockMessage(layer));
+  rustGit(other, "push", "-q", "origin", "--delete", "stack-base");
+  rustGit(layer, "fetch", "-q", "--prune", "origin");
+  assert.equal(push(layer), "allowed", blockMessage(layer));
+  commitFile(layer, "crates/ardia-ui/src/lib.rs", "pub fn after_base_merged() {}\n");
+  assert.equal(push(layer), "blocked");
+  const message = blockMessage(layer);
+  assert.match(message, /merge base with origin\/main \(crates\/ardia-ui\/src\/lib\.rs\)/);
+  assert.match(message, /origin\/stack-base does not exist here/);
+});
