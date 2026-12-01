@@ -249,7 +249,7 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_ardia_talk_Phonon_nativeSpeak
     throwState(env, "Phonon is already speaking");
     return nullptr;
   }
-  Call call{env, sink, onAudio, engine, gettid()};
+  Call call{env, sink, onAudio, engine, gettid(), false, false};
   engine->speaker.store(call.thread);
   PttsResult result{};
   bool ok = library().speak(engine->handle, text.c_str(), onFrame, &call, &result);

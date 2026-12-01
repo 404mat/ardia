@@ -246,7 +246,7 @@ class TalkSpeaker private constructor(
 
         init {
             applyRate(rate)
-            track.positionNotificationPeriod = PROGRESS_FRAMES
+            track.setPositionNotificationPeriod(PROGRESS_FRAMES)
             track.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
                 override fun onMarkerReached(track: AudioTrack) = heard(this@Playback)
                 override fun onPeriodicNotification(track: AudioTrack) = heard(this@Playback)
@@ -303,7 +303,7 @@ class TalkSpeaker private constructor(
             lock.withLock {
                 total = end
                 if (!started && !paused) startLocked()
-                if (!released && total > 0) track.notificationMarkerPosition = total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                if (!released && total > 0) track.setNotificationMarkerPosition(total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
             }
         }
 
