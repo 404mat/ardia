@@ -215,7 +215,10 @@ pub fn private_session(state: &BrowserState, profile: &ProfileId) -> Option<Stri
 }
 
 pub fn engine_profile_of_folder(profile: &str) -> &str {
-    let Some((_, folder)) = profile.trim_end_matches('/').rsplit_once('/') else {
+    let Some((_, folder)) = profile
+        .trim_end_matches(['/', '\\'])
+        .rsplit_once(['/', '\\'])
+    else {
         return profile;
     };
     match folder {
@@ -272,7 +275,7 @@ impl DownloadList {
                     return true;
                 };
                 seen.insert((
-                    d.profile.clone().unwrap_or_default(),
+                    download_engine_profile(d).to_owned(),
                     d.url.clone(),
                     d.path.clone(),
                     start.to_bits(),
