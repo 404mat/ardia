@@ -6,8 +6,22 @@ export type ViewLoginOwner = { owner: string; logins: ViewLogin[] };
 export type ViewLogins = { owners: ViewLoginOwner[]; truncated: boolean };
 
 export const LONGEST_SEALED = 8192;
+export const LONGEST_USERNAME = 512;
 export const MOST_LOGINS = 5000;
-export const MOST_SEALED_BYTES = 4 * 1024 * 1024;
+export const MOST_LOGIN_BYTES = 4 * 1024 * 1024;
+
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+export function utf8Bytes(text: string): number {
+  let bytes = 0;
+  for (const char of text) {
+    const point = char.codePointAt(0)!;
+    bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
+const isSeal = (s: string) => s.length >= 4 && s.length <= LONGEST_SEALED && s.length % 4 === 0 && BASE64.test(s);
 
 const HOST_LABEL = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/;
 const DOTTED_QUAD = /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/;
@@ -30,8 +44,8 @@ function ownerLogins(scope: ScopeState | undefined): ViewLogin[] {
   const sealed: ViewLogin[] = [];
   for (const [k, v] of scope ? visible(scope, "pws:") : []) {
     const { o, u, s } = (v && typeof v === "object" ? v : {}) as { o?: unknown; u?: unknown; s?: unknown };
-    if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string" || !s || s.length > LONGEST_SEALED) continue;
-    if (k !== `pws:${o}\n${u}` || !fillableOrigin(o)) continue;
+    if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string" || !isSeal(s)) continue;
+    if (k !== `pws:${o}\n${u}` || !fillableOrigin(o) || utf8Bytes(u) > LONGEST_USERNAME) continue;
     sealed.push({ origin: o, username: u, sealed: s });
   }
   return sealed.sort(byKey);
@@ -44,12 +58,13 @@ export function viewLogins(owners: string[], scopes: Record<string, ScopeState>)
   const listed = [...new Set(owners)].sort().map((owner) => {
     const logins: ViewLogin[] = [];
     for (const login of ownerLogins(scopes[`p:${owner}`])) {
-      if (count >= MOST_LOGINS || bytes + login.sealed.length > MOST_SEALED_BYTES) {
+      const charge = utf8Bytes(login.origin) + utf8Bytes(login.username) + login.sealed.length;
+      if (count >= MOST_LOGINS || bytes + charge > MOST_LOGIN_BYTES) {
         truncated = true;
         continue;
       }
       count += 1;
-      bytes += login.sealed.length;
+      bytes += charge;
       logins.push(login);
     }
     return { owner, logins };

@@ -6,7 +6,7 @@ import { compact, syncScope, visible } from "../scope.ts";
 import { emptyScope, type Adapter, type SyncRecord, type Listing, type LogFile, type ScopeState, type Transport } from "../scopeState.ts";
 import { companionAcknowledge, companionAddBookmark, companionRemoveBookmark, companionRemovalsDone, companionSend, runCompanionCycle, type CycleInput } from "./cycle.ts";
 import { companionLoad, companionUnload, type CompanionState, type Host } from "./state.ts";
-import { fillableOrigin, LONGEST_SEALED, MOST_LOGINS, MOST_SEALED_BYTES } from "./logins.ts";
+import { fillableOrigin, LONGEST_SEALED, LONGEST_USERNAME, MOST_LOGIN_BYTES, MOST_LOGINS, utf8Bytes } from "./logins.ts";
 import { buildView, type ViewBookmark } from "./view.ts";
 import type { LocalTab, LocalVisit } from "./adapters.ts";
 
@@ -258,7 +258,7 @@ function seedMac(mac: Mac) {
   mac.put(s1, "bm:c1", { k: "f", p: "c2", t: "Loop A", a: 5, pos: "1" });
   mac.put(s1, "bm:c2", { k: "f", p: "c1", t: "Loop B", a: 6, pos: "1" });
   mac.put(s1, "bm:legacy", { k: "u", p: "bar", t: "Game", u: "netnyahoo://yahu", a: 7, pos: "2" });
-  mac.put(s1, "pws:https://bank.example\nluke", { o: "https://bank.example", u: "luke", s: "sealed-login" });
+  mac.put(s1, "pws:https://bank.example\nluke", { o: "https://bank.example", u: "luke", s: "c2VhbGVkLWxvZ2lu" });
   mac.put(s1, "ext:abc", { on: true, inc: false, pin: true });
   mac.visit(s1, "https://read.example/", "Reading", START - 2 * DAY);
   mac.put(s2, `tabs:${MAC}`, { n: "MacBook Pro", tabs: [{ u: "https://work.example/", t: "Work" }] });
@@ -1248,20 +1248,20 @@ test("the view lists each owner's logins once: only the sealed ones a phone may 
   app.records[`prof:${P1}`] = { h: "a", v: { n: "Personal", c: "blue", i: null, d: true }, o: ["x", 1] };
   const scope = emptyScope();
   const put = (key: string, v: unknown) => (scope.records[key] = { h: "a", v, o: ["x", 1] });
-  put("pws:https://shop.example\nzed", { o: "https://shop.example", u: "zed", s: "sealed-zed" });
-  put("pws:https://shop.example\nada", { o: "https://shop.example", u: "ada", s: "sealed-ada" });
-  put("pws:https://bank.example:8443\n", { o: "https://bank.example:8443", u: "", s: "sealed-blank-user" });
+  put("pws:https://shop.example\nzed", { o: "https://shop.example", u: "zed", s: "c2VhbGVkLXplZA==" });
+  put("pws:https://shop.example\nada", { o: "https://shop.example", u: "ada", s: "c2VhbGVkLWFkYQ==" });
+  put("pws:https://bank.example:8443\n", { o: "https://bank.example:8443", u: "", s: "c2VhbGVkLWJsYW5rLXVzZXI=" });
   put("pws:https://big.example\nada", { o: "https://big.example", u: "ada", s: "s".repeat(LONGEST_SEALED + 1) });
   put("pws:https://empty.example\nada", { o: "https://empty.example", u: "ada", s: "" });
   put("pws:https://nulled.example\nada", { o: "https://nulled.example", u: "ada", s: null });
   put("pws:https://keyless.example\nada", { o: "https://keyless.example", u: "ada", passwordless: true });
   put("pws:https://numbered.example\nada", { o: "https://numbered.example", u: "ada", s: 7 });
-  put("pws:http://plain.example\nada", { o: "http://plain.example", u: "ada", s: "sealed-plain" });
-  put("pws:https://moved.example\nada", { o: "https://other.example", u: "ada", s: "sealed-moved" });
-  put("pws:https://path.example/login\nada", { o: "https://path.example/login", u: "ada", s: "sealed-path" });
-  put("pws:javascript:alert(1)\nada", { o: "javascript:alert(1)", u: "ada", s: "sealed-script" });
-  put("pws:https://shape.example\nada", { o: "https://shape.example", u: 7, s: "sealed-shape" });
-  put("pws:https://text.example\nada", "sealed-text");
+  put("pws:http://plain.example\nada", { o: "http://plain.example", u: "ada", s: "c2VhbGVkLXBsYWlu" });
+  put("pws:https://moved.example\nada", { o: "https://other.example", u: "ada", s: "c2VhbGVkLW1vdmVk" });
+  put("pws:https://path.example/login\nada", { o: "https://path.example/login", u: "ada", s: "c2VhbGVkLXBhdGg=" });
+  put("pws:javascript:alert(1)\nada", { o: "javascript:alert(1)", u: "ada", s: "c2VhbGVkLXNjcmlwdA==" });
+  put("pws:https://shape.example\nada", { o: "https://shape.example", u: 7, s: "c2VhbGVkLXNoYXBl" });
+  put("pws:https://text.example\nada", "c2VhbGVkLXRleHQ=");
   put("pws:https://gone.example\nada", null);
   put("pw:https://old.example\nada", { o: "https://old.example", u: "ada", p: "plain" });
   const view = buildView({ app, [`p:${P1}`]: scope }, PHONE);
@@ -1271,9 +1271,9 @@ test("the view lists each owner's logins once: only the sealed ones a phone may 
     {
       owner: P1,
       logins: [
-        { origin: "https://bank.example:8443", username: "", sealed: "sealed-blank-user" },
-        { origin: "https://shop.example", username: "ada", sealed: "sealed-ada" },
-        { origin: "https://shop.example", username: "zed", sealed: "sealed-zed" },
+        { origin: "https://bank.example:8443", username: "", sealed: "c2VhbGVkLWJsYW5rLXVzZXI=" },
+        { origin: "https://shop.example", username: "ada", sealed: "c2VhbGVkLWFkYQ==" },
+        { origin: "https://shop.example", username: "zed", sealed: "c2VhbGVkLXplZA==" },
       ],
     },
   ]);
@@ -1282,7 +1282,7 @@ test("the view lists each owner's logins once: only the sealed ones a phone may 
   const { phone } = await joined();
   let synced: ReturnType<typeof buildView> | undefined;
   for (let i = 0; i < 10 && !synced?.logins.some((o) => o.logins.length); i++) synced = (await phone.cycle()).view ?? synced;
-  assert.deepEqual(synced?.logins.find((o) => o.owner === P1)?.logins, [{ origin: "https://bank.example", username: "luke", sealed: "sealed-login" }]);
+  assert.deepEqual(synced?.logins.find((o) => o.owner === P1)?.logins, [{ origin: "https://bank.example", username: "luke", sealed: "c2VhbGVkLWxvZ2lu" }]);
 });
 
 test("one budget across owners bounds the logins a phone gets, and says when it cut any", () => {
@@ -1292,8 +1292,8 @@ test("one budget across owners bounds the logins a phone gets, and says when it 
   put(app, `prof:${P2}`, { n: "Work", c: "red", i: null, d: false });
   const first = emptyScope();
   const second = emptyScope();
-  for (let i = 0; i < MOST_LOGINS - 2; i++) put(first, `pws:https://site${i}.example\nu`, { o: `https://site${i}.example`, u: "u", s: `sealed-${i}` });
-  for (let i = 0; i < 5; i++) put(second, `pws:https://work${i}.example\nu`, { o: `https://work${i}.example`, u: "u", s: `sealed-w${i}` });
+  for (let i = 0; i < MOST_LOGINS - 2; i++) put(first, `pws:https://site${i}.example\nu`, { o: `https://site${i}.example`, u: "u", s: Buffer.from(`sealed-${i}`).toString("base64") });
+  for (let i = 0; i < 5; i++) put(second, `pws:https://work${i}.example\nu`, { o: `https://work${i}.example`, u: "u", s: Buffer.from(`sealed-w${i}`).toString("base64") });
   const [a, z] = [P1, P2].sort();
   const view = buildView({ app, [`p:${a}`]: a === P1 ? first : second, [`p:${z}`]: z === P1 ? first : second }, PHONE);
   assert.equal(view.logins.reduce((sum, owner) => sum + owner.logins.length, 0), MOST_LOGINS);
@@ -1301,12 +1301,33 @@ test("one budget across owners bounds the logins a phone gets, and says when it 
   const small = buildView({ app, [`p:${P1}`]: second }, PHONE);
   assert.equal(small.loginsTruncated, false);
   const heavy = emptyScope();
-  const seal = "s".repeat(LONGEST_SEALED);
-  const fits = Math.floor(MOST_SEALED_BYTES / LONGEST_SEALED);
+  const seal = "A".repeat(LONGEST_SEALED);
+  const fits = Math.floor(MOST_LOGIN_BYTES / (LONGEST_SEALED + "https://big0000.example".length + 1));
   for (let i = 0; i < fits + 3; i++) put(heavy, `pws:https://big${String(i).padStart(4, "0")}.example\nu`, { o: `https://big${String(i).padStart(4, "0")}.example`, u: "u", s: seal });
   const bytes = buildView({ app, [`p:${P1}`]: heavy }, PHONE);
   assert.equal(bytes.logins.find((o) => o.owner === P1)?.logins.length, fits);
   assert.equal(bytes.loginsTruncated, true);
+});
+
+test("only Base64 seals are offered, and origin, username and seal are charged by their UTF-8 bytes", () => {
+  const app = emptyScope();
+  const put = (scope: ScopeState, key: string, v: unknown) => (scope.records[key] = { h: "a", v, o: ["x", 1] });
+  put(app, `prof:${P1}`, { n: "Personal", c: "blue", i: null, d: true });
+  const scope = emptyScope();
+  const escaped = ['"'.repeat(4000), "\u0001".repeat(4000), "\\".repeat(4000), "QUJD\n", "QUJD=", "QU JD", "QUJ", "QUJD===", "=QUJ", "QUJD!", "4pyT"];
+  escaped.forEach((s, i) => put(scope, `pws:https://e${i}.example\nu`, { o: `https://e${i}.example`, u: "u", s }));
+  put(scope, "pws:https://long.example\n" + "é".repeat(LONGEST_USERNAME), { o: "https://long.example", u: "é".repeat(LONGEST_USERNAME), s: "QUJD" });
+  put(scope, "pws:https://fits.example\n" + "é".repeat(LONGEST_USERNAME / 2), { o: "https://fits.example", u: "é".repeat(LONGEST_USERNAME / 2), s: "QUJD" });
+  const owner = buildView({ app, [`p:${P1}`]: scope }, PHONE).logins[0]!;
+  assert.deepEqual(owner.logins.map((l) => l.origin), ["https://e10.example", "https://fits.example"]);
+  assert.equal(utf8Bytes("é😀a"), 7);
+  const charged = emptyScope();
+  const name = "ü".repeat(200);
+  const perRow = utf8Bytes(`https://site0000.example`) + utf8Bytes(name) + 8192;
+  for (let i = 0; i < Math.floor(MOST_LOGIN_BYTES / perRow) + 2; i++) put(charged, `pws:https://site${String(i).padStart(4, "0")}.example\n${name}`, { o: `https://site${String(i).padStart(4, "0")}.example`, u: name, s: "A".repeat(8192) });
+  const cut = buildView({ app, [`p:${P1}`]: charged }, PHONE);
+  assert.equal(cut.logins[0]!.logins.length, Math.floor(MOST_LOGIN_BYTES / perRow), "UTF-8 bytes, not UTF-16 units, fill the budget");
+  assert.equal(cut.loginsTruncated, true);
 });
 
 test("a linked profile names its owner, and the owner's logins appear once", () => {
@@ -1316,7 +1337,7 @@ test("a linked profile names its owner, and the owner's logins appear once", () 
   put(app, `prof:${P2}`, { n: "Work", c: "red", i: null, d: false });
   put(app, `share:${P2}`, { o: P1 });
   const owner = emptyScope();
-  put(owner, "pws:https://shop.example\nada", { o: "https://shop.example", u: "ada", s: "sealed-ada" });
+  put(owner, "pws:https://shop.example\nada", { o: "https://shop.example", u: "ada", s: "c2VhbGVkLWFkYQ==" });
   const view = buildView({ app, [`p:${P1}`]: owner, [`p:${P2}`]: emptyScope() }, PHONE);
   const byId = new Map(view.profiles.map((p) => [p.syncId, p]));
   assert.equal(byId.get(P1)?.loginsOwner, P1);

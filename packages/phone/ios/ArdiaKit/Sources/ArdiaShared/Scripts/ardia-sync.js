@@ -23,8 +23,10 @@ __define("packages/sync/src/companion/index.ts", function (exports, __require) {
   __export(exports, "buildView", () => __require("packages/sync/src/companion/view.ts")["buildView"]);
   __export(exports, "fillableOrigin", () => __require("packages/sync/src/companion/logins.ts")["fillableOrigin"]);
   __export(exports, "LONGEST_SEALED", () => __require("packages/sync/src/companion/logins.ts")["LONGEST_SEALED"]);
+  __export(exports, "LONGEST_USERNAME", () => __require("packages/sync/src/companion/logins.ts")["LONGEST_USERNAME"]);
+  __export(exports, "MOST_LOGIN_BYTES", () => __require("packages/sync/src/companion/logins.ts")["MOST_LOGIN_BYTES"]);
   __export(exports, "MOST_LOGINS", () => __require("packages/sync/src/companion/logins.ts")["MOST_LOGINS"]);
-  __export(exports, "MOST_SEALED_BYTES", () => __require("packages/sync/src/companion/logins.ts")["MOST_SEALED_BYTES"]);
+  __export(exports, "utf8Bytes", () => __require("packages/sync/src/companion/logins.ts")["utf8Bytes"]);
 
 
 
@@ -2556,8 +2558,10 @@ function folderChildren(parentOf                     , keys          , fallback 
 });
 __define("packages/sync/src/companion/logins.ts", function (exports, __require) {
   __export(exports, "LONGEST_SEALED", () => LONGEST_SEALED);
+  __export(exports, "LONGEST_USERNAME", () => LONGEST_USERNAME);
   __export(exports, "MOST_LOGINS", () => MOST_LOGINS);
-  __export(exports, "MOST_SEALED_BYTES", () => MOST_SEALED_BYTES);
+  __export(exports, "MOST_LOGIN_BYTES", () => MOST_LOGIN_BYTES);
+  __export(exports, "utf8Bytes", () => utf8Bytes);
   __export(exports, "fillableOrigin", () => fillableOrigin);
   __export(exports, "viewLogins", () => viewLogins);
 const { visible } = __require("packages/sync/src/scope.ts");
@@ -2568,8 +2572,22 @@ const { visible } = __require("packages/sync/src/scope.ts");
                                                                           
 
 const LONGEST_SEALED = 8192;
+const LONGEST_USERNAME = 512;
 const MOST_LOGINS = 5000;
-const MOST_SEALED_BYTES = 4 * 1024 * 1024;
+const MOST_LOGIN_BYTES = 4 * 1024 * 1024;
+
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+function utf8Bytes(text        )         {
+  let bytes = 0;
+  for (const char of text) {
+    const point = char.codePointAt(0) ;
+    bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
+const isSeal = (s        ) => s.length >= 4 && s.length <= LONGEST_SEALED && s.length % 4 === 0 && BASE64.test(s);
 
 const HOST_LABEL = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/;
 const DOTTED_QUAD = /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/;
@@ -2592,8 +2610,8 @@ function ownerLogins(scope                        )              {
   const sealed              = [];
   for (const [k, v] of scope ? visible(scope, "pws:") : []) {
     const { o, u, s } = (v && typeof v === "object" ? v : {})                                             ;
-    if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string" || !s || s.length > LONGEST_SEALED) continue;
-    if (k !== `pws:${o}\n${u}` || !fillableOrigin(o)) continue;
+    if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string" || !isSeal(s)) continue;
+    if (k !== `pws:${o}\n${u}` || !fillableOrigin(o) || utf8Bytes(u) > LONGEST_USERNAME) continue;
     sealed.push({ origin: o, username: u, sealed: s });
   }
   return sealed.sort(byKey);
@@ -2606,12 +2624,13 @@ function viewLogins(owners          , scopes                            )       
   const listed = [...new Set(owners)].sort().map((owner) => {
     const logins              = [];
     for (const login of ownerLogins(scopes[`p:${owner}`])) {
-      if (count >= MOST_LOGINS || bytes + login.sealed.length > MOST_SEALED_BYTES) {
+      const charge = utf8Bytes(login.origin) + utf8Bytes(login.username) + login.sealed.length;
+      if (count >= MOST_LOGINS || bytes + charge > MOST_LOGIN_BYTES) {
         truncated = true;
         continue;
       }
       count += 1;
-      bytes += login.sealed.length;
+      bytes += charge;
       logins.push(login);
     }
     return { owner, logins };
