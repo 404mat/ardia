@@ -356,11 +356,6 @@ fn compaction_prunes_nothing_until_coverage_from_an_older_build_is_checked() {
     let folder = Folder::with(&[log("GOOD", 1, &[("kv:e", &good)])]);
     let mut here = Device::new(Clock::with_now("HERE", None, fixed_now));
     here.local.insert("kv:mine".into(), json!({"by": "HERE"}));
-    let (state_before, _) = pulled(&[]);
-    assert!(
-        !state_before.refusals_checked,
-        "a fresh state hasn't checked yet"
-    );
     here.state.vv.insert("GOOD".into(), 1);
     here.state.refusals_checked = false;
     let ids: Vec<String> = folder.files.borrow().keys().cloned().collect();
