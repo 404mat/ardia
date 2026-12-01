@@ -449,6 +449,7 @@ fn tile(
     let close_id = tab.id.clone();
     let drop_ctx = drops.clone();
     let double_click = refresh_shown(tab, active);
+    let defer_pick = c.layout.peek.is_some() && folder_press.is_none();
     let row = div()
         .id(row_id("tile", tab.id.as_str()))
         .a11y_button(crate::sidebar::tab_row::shown_title(c, tab))
@@ -567,11 +568,15 @@ fn tile(
                 return;
             }
             hover_card::dismiss(&pick_key, window, cx);
+            let deferred = defer_pick && crate::sidebar::tab_row::plain_press(event);
             crate::press_telemetry::note_press_started(
                 pick_id.as_str(),
-                event.click_count < 2 && !event.modifiers.modified() && !active,
+                !deferred && event.click_count < 2 && !event.modifiers.modified() && !active,
                 window.is_window_active(),
             );
+            if deferred {
+                return;
+            }
             if event.click_count == 2 {
                 crate::press_telemetry::note_tile_double_click(match &double_click {
                     Some(Msg::Store(_)) => crate::press_telemetry::TileDoubleClick::Return,
@@ -592,6 +597,9 @@ fn tile(
                 window,
                 cx,
             );
+        })
+        .when(defer_pick, |tile| {
+            tile.on_click(crate::sidebar::tab_row::pick_on_click(c, tab))
         })
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             cx.stop_propagation();
