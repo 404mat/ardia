@@ -88,6 +88,21 @@ pub enum Fork {
     Icon(String),
 }
 
+pub fn has_custom_icon(bundle: &Path) -> bool {
+    let file = custom_icon_path(bundle);
+    match std::fs::symlink_metadata(&file) {
+        Ok(_) => {}
+        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    }
+    let mut fork = file.into_os_string();
+    fork.push("/..namedfork/rsrc");
+    match std::fs::metadata(fork) {
+        Ok(meta) => meta.len() > 0,
+        Err(problem) => problem.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 pub fn fork(bundle: &Path) -> Fork {
     let file = custom_icon_path(bundle);
     match std::fs::symlink_metadata(&file) {
@@ -546,10 +561,12 @@ mod tests {
         let icon = custom_icon_path(&app);
         std::fs::write(&icon, b"").unwrap();
         assert_eq!(fork(&app), Fork::Absent);
+        assert!(!has_custom_icon(&app));
         let mut rsrc = icon.clone().into_os_string();
         rsrc.push("/..namedfork/rsrc");
         std::fs::write(&rsrc, b"an icon").unwrap();
         assert!(matches!(fork(&app), Fork::Icon(_)));
+        assert!(has_custom_icon(&app));
         std::fs::set_permissions(&icon, std::fs::Permissions::from_mode(0o000)).unwrap();
         let unreadable = fork(&app);
         std::fs::set_permissions(&icon, std::fs::Permissions::from_mode(0o600)).unwrap();
