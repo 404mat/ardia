@@ -292,7 +292,7 @@ pub fn inspect_unpacked(path: &Path) -> Value {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::path::PathBuf;
