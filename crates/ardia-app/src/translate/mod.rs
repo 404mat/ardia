@@ -117,6 +117,7 @@ pub struct TranslateBook {
     tabs: HashMap<TabId, TranslateState>,
     stages: HashMap<TabId, TranslateStage>,
     watching: HashMap<TabId, u64>,
+    detections: HashMap<TabId, u64>,
     generations: u64,
     tokens: u64,
     user_languages: Option<Vec<String>>,
@@ -138,6 +139,7 @@ impl TranslateBook {
             tabs: HashMap::new(),
             stages: HashMap::new(),
             watching: HashMap::new(),
+            detections: HashMap::new(),
             generations: 0,
             tokens: 0,
             user_languages: None,
@@ -200,6 +202,7 @@ impl TranslateBook {
         self.stages.remove(tab);
         self.worlds.remove(tab);
         self.watching.remove(tab);
+        self.detections.remove(tab);
         self.tabs
             .remove(tab)
             .and_then(|state| state.token().map(str::to_owned))
@@ -722,7 +725,20 @@ impl AppCoordinator {
         }
     }
 
+    fn begin_detection(&self, tab: &TabId) -> u64 {
+        let mut bridge = self.bridge.lock();
+        bridge.translate.generations += 1;
+        let generation = bridge.translate.generations;
+        bridge.translate.detections.insert(tab.clone(), generation);
+        generation
+    }
+
+    fn detection_current(&self, tab: &TabId, generation: u64) -> bool {
+        self.bridge.lock().translate.detections.get(tab) == Some(&generation)
+    }
+
     fn forget_detected_language(&self, tab: &TabId) {
+        self.bridge.lock().translate.detections.remove(tab);
         let current = self.translate_state(tab);
         if current.is_idle() && current.source().is_some() {
             self.set_translate_state(tab, TranslateState::Idle { source: None });
@@ -974,10 +990,14 @@ impl AppCoordinator {
             self.set_translate_state(tab, TranslateState::default());
             return;
         }
+        let generation = self.begin_detection(tab);
         let before = self.translate_state(tab);
         let Some((language, active)) = self.page_language(tab).await else {
             return;
         };
+        if !self.detection_current(tab, generation) {
+            return;
+        }
         if !active
             && let Some(token) = before.token()
             && self.translate_holds(tab, token)
@@ -1005,11 +1025,15 @@ impl AppCoordinator {
                 .unwrap_or(LanguageStatus::Unsupported)
                 == LanguageStatus::Unsupported
             {
-                self.set_translate_source(tab, None);
+                if self.detection_current(tab, generation) {
+                    self.set_translate_source(tab, None);
+                }
                 return;
             }
         }
-        self.set_translate_source(tab, source);
+        if self.detection_current(tab, generation) {
+            self.set_translate_source(tab, source);
+        }
     }
 
     pub(crate) fn translate_page_to(
@@ -1315,17 +1339,22 @@ impl AppCoordinator {
             ),
             from_sync: false,
         });
-        if !never {
-            self.detect_page_language(tab.clone());
-            return;
-        }
-        for other in state.tabs.values().filter(|other| {
+        let others = state.tabs.values().filter(|other| {
             other.id != *tab
                 && list_owner(&other.profile_id) == current.profile_id
                 && translatable_host(&other.url) == host
-        }) {
+        });
+        if !never {
+            for other in others {
+                self.detect_page_language(other.id.clone());
+            }
+            self.detect_page_language(tab.clone());
+            return;
+        }
+        for other in others {
             self.forget_detected_language(&other.id);
         }
+        self.forget_detected_language(tab);
         if !self.translate_state(tab).is_idle() {
             let me = Arc::clone(self);
             let tab = tab.clone();
@@ -1391,7 +1420,7 @@ impl AppCoordinator {
                     return;
                 }
                 if same == Some(false) && me.translate_holds(&tab, &token) {
-                    me.translate_to_idle(&tab);
+                    me.set_translate_state(&tab, TranslateState::default());
                     break;
                 }
                 let _ = sleep(Duration::from_millis(DOCUMENT_POLL_MS)).await;

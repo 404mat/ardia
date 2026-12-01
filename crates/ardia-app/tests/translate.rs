@@ -393,10 +393,18 @@ fn the_page_menu_offers_translate_then_show_original() {
     h.loaded(&other);
     let other_engine = h.app.engine_tab(&other).expect("an engine tab");
     assert_eq!(titles(other_engine), offer);
-    h.app.site_answer(tab, SiteAnswer::NeverTranslate(true));
+    h.app
+        .site_answer(tab.clone(), SiteAnswer::NeverTranslate(true));
     h.pump();
     assert!(
         titles(other_engine).is_empty(),
         "never translating the site reaches its other tabs"
+    );
+    h.app.site_answer(tab, SiteAnswer::NeverTranslate(false));
+    h.pump();
+    assert_eq!(
+        titles(other_engine),
+        offer,
+        "translating the site again reaches its other tabs"
     );
 }
