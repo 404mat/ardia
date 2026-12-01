@@ -287,7 +287,33 @@ class Replace : public password_manager::PasswordStoreConsumer {
     Next();
   }
 
+  bool ANewerCopyHasChanged() const {
+    std::optional<base::Time> newest_expected;
+    std::optional<base::Time> newest_other;
+    for (const Credentials* store : {&*account_, &*profile_}) {
+      for (const StoredCredential& credential : *store) {
+        if (!Replaceable(credential, login_) ||
+            credential.password_value == password_) {
+          continue;
+        }
+        const base::Time edited = credential.date_password_modified.is_null()
+                                      ? credential.date_created
+                                      : credential.date_password_modified;
+        auto& newest = credential.password_value == *expected_
+                           ? newest_expected
+                           : newest_other;
+        if (!newest || edited > *newest) {
+          newest = edited;
+        }
+      }
+    }
+    return newest_expected && newest_other && *newest_other > *newest_expected;
+  }
+
   void WriteOver() {
+    if (ANewerCopyHasChanged()) {
+      return Finish(kChanged);
+    }
     Step account;
     account.account = true;
     Step profile;

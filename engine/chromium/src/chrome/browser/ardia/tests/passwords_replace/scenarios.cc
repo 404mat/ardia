@@ -416,6 +416,23 @@ void DivergentPasswordsKeepTheOneThatWasNotSynced() {
   assert(world.account_store->rows.size() == 2 && world.account_store->adds == 0);
 }
 
+void NewerCopyEditedAfterTheReadRemainsNewest() {
+  for (bool account_edited : {false, true}) {
+    World world;
+    world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
+    world.account_store->Seed({{"https://a.test/", u"me", u"old"}});
+    FakeStore& edited = account_edited ? *world.account_store : *world.profile_store;
+    FakeStore& expected = account_edited ? *world.profile_store : *world.account_store;
+    expected.rows.front().date_password_modified = base::Time::Now();
+    edited.rows.front().password_value = PasswordString(std::u16string(u"user edit"));
+    edited.rows.front().date_password_modified = base::Time::Now();
+
+    Failed(Replace(world, "https://a.test", "me", "synced", "old"), "The login changed while it was being saved");
+    assert(PasswordOf(edited, "https://a.test/", u"me") == u"user edit");
+    assert(PasswordOf(expected, "https://a.test/", u"me") == u"old");
+  }
+}
+
 void LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone() {
   World world;
   world.profile_store->Seed({{"https://a.test/", u"me", u"edited"}});
@@ -767,6 +784,7 @@ int main(int argc, char** argv) {
       {"AccountOnlyLoginChangesWhereItLives", &AccountOnlyLoginChangesWhereItLives},
       {"SameLoginInBothStoresChangesInBoth", &SameLoginInBothStoresChangesInBoth},
       {"DivergentPasswordsKeepTheOneThatWasNotSynced", &DivergentPasswordsKeepTheOneThatWasNotSynced},
+      {"NewerCopyEditedAfterTheReadRemainsNewest", &NewerCopyEditedAfterTheReadRemainsNewest},
       {"LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone", &LoginThatNoLongerHoldsTheExpectedPasswordIsLeftAlone},
       {"NewLoginThatIsAlreadyHereIsLeftAlone", &NewLoginThatIsAlreadyHereIsLeftAlone},
       {"NewLoginAlreadyHereWithTheSamePasswordWritesNothing", &NewLoginAlreadyHereWithTheSamePasswordWritesNothing},
