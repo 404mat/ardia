@@ -117,6 +117,7 @@ pub const ANSWERED_DOWNLOADS_KEPT: usize = 64;
 #[derive(Default)]
 pub struct DroppedTabPrompts {
     pub installs: Vec<String>,
+    pub external_apps: Vec<String>,
     pub cast: bool,
     pub page: bool,
 }
@@ -347,6 +348,11 @@ impl PromptBook {
                 EngineEvent::ExtensionInstallPrompt { prompt, .. } => {
                     dropped.installs.push(prompt.request_id.clone());
                 }
+                EngineEvent::ExternalAppRequest { request, .. } => {
+                    if let Some(id) = request.get("id").and_then(Value::as_str) {
+                        dropped.external_apps.push(id.to_owned());
+                    }
+                }
                 EngineEvent::CastDialog { .. } => dropped.cast = true,
                 EngineEvent::DeviceChooser { .. } => dropped.page = true,
                 _ => {}
@@ -354,6 +360,23 @@ impl PromptBook {
             false
         });
         dropped
+    }
+
+    pub fn take_unbound_asks(&mut self, tab: EngineTabId) -> Vec<EngineEvent> {
+        let mut taken = Vec::new();
+        self.others.retain(|(_, event)| {
+            let unbound_ask = event.tab() == Some(tab)
+                && matches!(
+                    event,
+                    EngineEvent::PermissionRequested { .. }
+                        | EngineEvent::ExternalAppRequest { .. }
+                );
+            if unbound_ask {
+                taken.push(event.clone());
+            }
+            !unbound_ask
+        });
+        taken
     }
 
     pub fn clear_requests(&mut self) -> Vec<TabId> {

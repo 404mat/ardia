@@ -1036,6 +1036,26 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn replay_asks_held_for(&self, engine_tab: EngineTabId) {
+        let held = self.bridge.lock().prompts.take_unbound_asks(engine_tab);
+        for event in held {
+            match event {
+                EngineEvent::ExternalAppRequest { ref request, .. } => {
+                    let Some(tab) = self.state_tab(engine_tab) else {
+                        self.bridge.lock().prompts.hold(event.clone());
+                        continue;
+                    };
+                    ardia_telemetry::counts::count("external_app_prompts_after_listing");
+                    let changed = self.bridge.lock().prompts.external_app(&tab, request);
+                    if changed {
+                        self.publish_prompts(&tab);
+                    }
+                }
+                event => self.apply_event(event),
+            }
+        }
+    }
+
     pub(crate) fn publish_prompts(&self, tab: &TabId) {
         let (prompts, entries) = {
             let bridge = self.bridge.lock();
