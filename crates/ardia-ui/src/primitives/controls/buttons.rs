@@ -126,21 +126,6 @@ fn interactive(
     (element, interaction)
 }
 
-fn clicks_through(
-    element: Stateful<Div>,
-    handler: Option<ClickHandler>,
-    label: Option<SharedString>,
-) -> Stateful<Div> {
-    element
-        .a11y_maybe(Role::Button, label)
-        .when_some(handler, |this, handler| {
-            this.on_click(move |event, window, cx| {
-                cx.stop_propagation();
-                handler(event, window, cx);
-            })
-        })
-}
-
 fn clicks(
     element: Stateful<Div>,
     handler: Option<ClickHandler>,
@@ -180,7 +165,6 @@ pub struct IconButton {
     symbol_name: Option<SharedString>,
     weight: SymbolWeight,
     centres_ink: bool,
-    passes_press: bool,
 }
 
 impl IconButton {
@@ -207,7 +191,6 @@ impl IconButton {
             symbol_name: None,
             weight: SymbolWeight::Regular,
             centres_ink: false,
-            passes_press: false,
         }
     }
 
@@ -307,11 +290,6 @@ impl IconButton {
         self
     }
 
-    pub fn passes_press(mut self) -> Self {
-        self.passes_press = true;
-        self
-    }
-
     pub fn on_context_menu(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -353,12 +331,7 @@ impl RenderOnce for IconButton {
             .label
             .or_else(|| self.tip.as_ref().map(|(text, _)| text.clone()));
         let handler = self.on_click.filter(|_| enabled);
-        let element = if self.passes_press {
-            clicks_through(element, handler, label)
-        } else {
-            clicks(element, handler, label)
-        };
-        element
+        clicks(element, handler, label)
             .aria_disabled(!enabled)
             .relative()
             .flex_none()
@@ -1254,10 +1227,13 @@ pub fn spinner(side: f32, color: Hsla) -> impl IntoElement {
         .flex_none()
         .size(px(side))
         .text_color(color)
-        .with_timed_transformation(TimedTransformation::rotation(
-            Duration::from_millis(ardia_theme::motion::SPINNER_PERIOD_MS),
-            Transformation::default(),
-        ))
+        .with_timed_transformation(
+            TimedTransformation::rotation(
+                Duration::from_millis(ardia_theme::motion::SPINNER_PERIOD_MS),
+                Transformation::default(),
+            )
+            .with_max_fps(30.0),
+        )
 }
 
 pub fn progress_ring(side: f32, fraction: f32, track: Hsla, color: Hsla) -> impl IntoElement {
@@ -1375,6 +1351,7 @@ pub struct PushButton {
     glyph: Option<Icon>,
     height: f32,
     disabled: bool,
+    handles_keyboard: bool,
     p: Palette,
     on_click: Option<ClickHandler>,
 }
@@ -1388,6 +1365,7 @@ impl PushButton {
             glyph: None,
             height: PUSH_HEIGHT,
             disabled: false,
+            handles_keyboard: true,
             p: *p,
             on_click: None,
         }
@@ -1413,6 +1391,11 @@ impl PushButton {
         self
     }
 
+    pub(crate) fn keyboard_managed_by_parent(mut self) -> Self {
+        self.handles_keyboard = false;
+        self
+    }
+
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -1429,6 +1412,10 @@ impl RenderOnce for PushButton {
         let look = push_look(&self.p, kind);
         let link = kind == ButtonKind::Link;
         let swaps = look.border;
+        let focus = self
+            .handles_keyboard
+            .then(|| keyboard_focus(&self.id, enabled, window, cx));
+        let ring = focus.as_ref().is_some_and(|focus| focus.is_focused(window));
         let (element, shown) = interactive(
             self.id,
             enabled.then_some(CONTROL_PRESS_SCALE),
@@ -1487,12 +1474,81 @@ impl RenderOnce for PushButton {
             .when(look.border, |this| {
                 this.child(border_layer(self.p.control_border, BORDER_WIDTH, corner))
             });
-        clicks(element, self.on_click.filter(|_| enabled), Some(self.label))
+        let on_click = self
+            .on_click
+            .filter(|_| enabled)
+            .map(|press| -> ClickHandler {
+                Rc::new(move |event, window, cx| {
+                    if matches!(event, ClickEvent::Keyboard(_)) {
+                        ardia_telemetry::counts::count("sheet_button_key_presses");
+                    }
+                    press(event, window, cx);
+                })
+            });
+        clicks(element, on_click, Some(self.label))
+            .when_some(focus, |this, focus| {
+                this.track_focus(&focus)
+                    .on_key_down(|event: &gpui::KeyDownEvent, _, cx| {
+                        if presses_focused_button(&event.keystroke) {
+                            cx.stop_propagation();
+                        }
+                    })
+            })
             .aria_disabled(!enabled)
             .flex_none()
+            .relative()
             .when(!enabled, |this| this.opacity(DISABLED_OPACITY))
             .child(press_scaled(body, shown.scale))
+            .when(ring, |this| {
+                this.child(focus_ring(self.p.form_accent, corner, link))
+            })
     }
+}
+
+pub const FOCUS_RING_WIDTH: f32 = 3.0;
+pub const FOCUS_RING_ALPHA: f32 = 0.5;
+
+pub(crate) fn keyboard_focus(
+    id: &ElementId,
+    enabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::FocusHandle {
+    let key = ElementId::NamedChild(Arc::new(id.clone()), "keyboard-focus".into());
+    window
+        .use_keyed_state(key, cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone()
+        .tab_stop(enabled)
+}
+
+pub fn presses_focused_button(keystroke: &gpui::Keystroke) -> bool {
+    matches!(keystroke.key.as_str(), "space" | "enter") && !keystroke.modifiers.modified()
+}
+
+pub(crate) fn keyboard_only(element: Stateful<Div>, focus: &gpui::FocusHandle) -> Stateful<Div> {
+    element
+        .track_focus(focus)
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_key_down(|event: &gpui::KeyDownEvent, _, cx| {
+            if presses_focused_button(&event.keystroke) {
+                cx.stop_propagation();
+            }
+        })
+}
+
+pub(crate) fn focus_ring(accent: Hsla, corner: f32, link: bool) -> Div {
+    let outset = if link { 0.0 } else { FOCUS_RING_WIDTH };
+    div()
+        .debug_selector(|| "focus-ring".into())
+        .absolute()
+        .top(px(-outset))
+        .left(px(-outset))
+        .right(px(-outset))
+        .bottom(px(-outset))
+        .rounded(px(corner + outset))
+        .border(px(FOCUS_RING_WIDTH))
+        .border_color(accent.opacity(FOCUS_RING_ALPHA))
 }
 
 pub const KEY_CAP_HEIGHT: f32 = 24.0;

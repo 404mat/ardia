@@ -387,8 +387,10 @@ impl Tx<'_> {
         }
         let mut tally = MirrorTally::default();
         let mut order: Vec<WindowId> = Vec::new();
+        let mut seen_windows: std::collections::HashSet<&WindowId> =
+            std::collections::HashSet::new();
         for id in self.s.focus_order.iter().chain(self.s.window_order.iter()) {
-            if !order.contains(id) && regular(self.s.windows.get(id)).is_some() {
+            if regular(self.s.windows.get(id)).is_some() && seen_windows.insert(id) {
                 order.push(id.clone());
             }
         }

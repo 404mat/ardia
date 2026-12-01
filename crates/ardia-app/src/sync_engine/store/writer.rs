@@ -9,11 +9,12 @@ use ardia_telemetry::counts;
 
 use super::codec::{
     self, Body, CURRENT, Decoded, FORMAT, FrameBody, FrameHeader, LOCK, SNAPSHOT, SnapshotBody,
-    SnapshotHeader, decode, encode, encoded_len, frame_name, gen_dir, hash_hex, open_body,
+    SnapshotBodyRef, SnapshotHeader, decode, encode, encoded_len, frame_name, gen_dir, hash_hex,
+    open_body,
 };
-use super::durable::{Barrier, Durable, WriteFailure, flush_dir_barrier, write_visible};
+use super::durable::{Barrier, Durable, MAX_WRITE, WriteFailure, flush_dir_barrier, write_visible};
 use super::effects::{Outside, run_listed, survives_new_setup};
-use super::fold::{Folding, chunk_counts, snapshot_body};
+use super::fold::{Folding, chunk_counts};
 use super::invariants;
 use super::migrate;
 use super::model::Scopes;
@@ -625,7 +626,7 @@ impl SyncStore {
         what: &str,
         len: Option<u64>,
     ) -> Result<(), CommitError> {
-        let cap = self.fs.read_cap();
+        let cap = self.fs.read_cap().min(MAX_WRITE);
         let Some(len) = len else {
             return Err(CommitError::Io(format!("{what} couldn't be measured")));
         };
@@ -824,10 +825,11 @@ impl SyncStore {
     ) -> Result<HeadId, CommitError> {
         let consent = counts::consent_in_scope();
         self.readable_back(consent.as_ref(), "the new state", measured)?;
-        let body = next
-            .setup
-            .is_some()
-            .then(|| snapshot_body(&next.scopes, &next.sgens, next.clock.as_deref()));
+        let body = next.setup.is_some().then_some(SnapshotBodyRef {
+            clock: next.clock.as_deref(),
+            scopes: &next.scopes,
+            sgens: &next.sgens,
+        });
         let sealing = match (&body, &next.keys) {
             (Some(body), Some(keys)) => Some((body, keys.as_ref())),
             _ => None,
@@ -892,9 +894,14 @@ impl SyncStore {
         }
         let old = self.initialized.then_some(self.head.id.generation);
         let setup_changed = next.setup != self.head.setup;
-        let folding = Folding::from_snapshot(&header, body.or(Some(SnapshotBody::default())));
+        let keys = next.keys;
+        let folding = if next.setup.is_some() {
+            Folding::from_generation(&header, next.scopes, next.sgens, next.clock.as_deref())
+        } else {
+            Folding::from_generation(&header, Scopes::new(), BTreeMap::new(), None)
+        };
         self.head = folding.head();
-        self.keys = next.keys.clone();
+        self.keys = keys;
         self.initialized = true;
         self.last_hash = hash_hex(&encoded.bytes);
         self.bytes = 0;
@@ -1117,11 +1124,14 @@ impl SyncStore {
             };
             let (keys, sealed) = holds.get_or_init(|| {
                 (
-                    migrate::held_keys(fs.as_ref(), data_dir),
+                    migrate::read_held_keys(fs.as_ref(), data_dir),
                     migrate::sealed_legacy_left(fs.as_ref(), data_dir),
                 )
             });
-            *sealed || keys.iter().any(|key| key == device)
+            *sealed
+                || keys
+                    .as_ref()
+                    .map_or(true, |keys| keys.iter().any(|key| key == device))
         };
         let ran = run_listed(
             &listed,

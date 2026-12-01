@@ -33,10 +33,7 @@ pub fn panel_of(tab: &TabId, dialog: &CastDialog, screen: bool) -> CastPanel {
 
 impl AppCoordinator {
     fn open_cast_dialogs(&self) -> Vec<(Option<EngineTabId>, CastDialog)> {
-        self.bridge
-            .lock()
-            .prompts
-            .held()
+        self.held_prompts()
             .into_iter()
             .filter_map(|event| match event {
                 EngineEvent::CastDialog { tab, dialog } if dialog.open => Some((tab, dialog)),

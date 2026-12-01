@@ -58,7 +58,7 @@ pub fn load(dir: &Path, now_seconds: f64) -> Loaded {
                 problem: None,
             };
         }
-        crate::opened_file::Opened::Failed(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+        crate::opened_file::Opened::Failed(error) if crate::opened_file::is_link_error(&error) => {
             return Loaded {
                 entries: Vec::new(),
                 problem: Some(format!(
@@ -143,7 +143,7 @@ pub fn revoke(dir: &Path, key: &str, now_seconds: f64) -> Result<bool, String> {
     save(dir, &kept).map(|()| true)
 }
 
-pub fn add(dir: &Path, approval: StoredApproval, now_seconds: f64) -> bool {
+pub fn add(dir: &Path, approval: StoredApproval, now_seconds: f64) -> Option<Vec<String>> {
     let mut entries: Vec<StoredApproval> = load(dir, now_seconds)
         .entries
         .into_iter()
@@ -151,7 +151,11 @@ pub fn add(dir: &Path, approval: StoredApproval, now_seconds: f64) -> bool {
         .collect();
     entries.push(approval);
     let skip = entries.len().saturating_sub(MAX_ENTRIES);
-    save(dir, &entries[skip..]).is_ok()
+    let evicted = entries[..skip]
+        .iter()
+        .map(|entry| entry.key.clone())
+        .collect();
+    save(dir, &entries[skip..]).ok().map(|()| evicted)
 }
 
 fn save(dir: &Path, entries: &[StoredApproval]) -> Result<(), String> {
@@ -255,13 +259,17 @@ mod tests {
             added: 1.0,
             until,
         };
-        assert!(add(dir.path(), entry("a", Some(100.0)), 10.0));
-        assert!(add(dir.path(), entry("a", None), 10.0));
+        assert_eq!(add(dir.path(), entry("a", Some(100.0)), 10.0), Some(vec![]));
+        assert_eq!(add(dir.path(), entry("a", None), 10.0), Some(vec![]));
         let loaded = load(dir.path(), 10.0);
         assert_eq!(loaded.entries, vec![entry("a", None)]);
+        let mut evicted = Vec::new();
         for n in 0..70 {
-            assert!(add(dir.path(), entry(&format!("k{n}"), None), 10.0));
+            let dropped = add(dir.path(), entry(&format!("k{n}"), None), 10.0).expect("saved");
+            evicted.extend(dropped);
         }
+        assert!(evicted.contains(&"a".to_owned()));
+        assert_eq!(evicted.len(), 7);
         let loaded = load(dir.path(), 10.0);
         assert_eq!(loaded.entries.len(), MAX_ENTRIES);
         assert_eq!(loaded.entries.last().map(|e| e.key.as_str()), Some("k69"));

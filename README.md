@@ -122,11 +122,8 @@ packages/
 
 ## Run it
 
-The Linux desktop target is `apps/desktop`, for x86-64 Linux on Wayland or X11. Releases ship it as a `.deb`
-(`sudo apt install ./Ardia-<version>-linux-x64.deb`), an `.rpm` (`sudo dnf install ./Ardia-<version>-linux-x64.rpm`),
-a Flatpak (`flatpak install --user ./Ardia-<version>-linux-x64.flatpak`), an AppImage, a tarball and an Arch source
-package (`makepkg -si`), all from the release page: [docs/linux-port.md › Installing on Linux](docs/linux-port.md#installing-on-linux). The same
-file has the source-build and packaging instructions. It builds against the dedicated Linux Chromium host.
+Linux and Windows builds are paused until they run on the GPUI app (#5416); releases before that shipped a Linux
+`.deb`, `.rpm`, Flatpak, AppImage, tarball and Arch package, and a Windows installer, from the release page.
 
 The macOS app requires Xcode 26+ (for the Metal toolchain) and the Rust toolchain pinned in `rust-toolchain.toml`
 (rustup installs it on the first build). The scripts and the Linux and Windows UI need Node 24 (pinned in `.nvmrc`)
@@ -202,8 +199,8 @@ Only math and colour values are reused. No Dia images, fonts or binaries are cop
 - **Chromium runs the process.** The app runs inside Chrome's run loop (`NSApp` is Chrome's
   `BrowserCrApplication`), and each tab is a real Chrome tab whose `WebContents` view is hosted in a GPUI window.
   `crates/ardia-engine` compiles the bridge against ArdiaCore's public header, so the app and the engine ship together.
-- **One shared web UI for Linux and Windows.** `apps/browser/src` was the React Native Mac app's UI; Linux and Windows
-  still build it with react-native-web (`apps/desktop`) until their own GPUI port. The Mac app's React Native version is
+- **Mac only until the GPUI port reaches Linux and Windows.** The Linux and Windows web UI (`apps/desktop`) was removed
+  until both run on the GPUI app; their engines still build on CI. The Mac app's React Native version is
   in git history.
 
 ## Status

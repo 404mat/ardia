@@ -170,6 +170,13 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
             tab,
             message: text(event, "message"),
         },
+        "extensionFilesDropped" => EngineEvent::ExtensionFilesDropped {
+            tab,
+            paths: list(event, "paths")
+                .into_iter()
+                .filter_map(|path| path.as_str().map(str::to_owned))
+                .collect(),
+        },
         "deviceChooser" => EngineEvent::DeviceChooser {
             tab,
             chooser: typed(event, "chooser")?,

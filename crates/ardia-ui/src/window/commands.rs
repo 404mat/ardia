@@ -13,7 +13,7 @@ use crate::host::{DevToolsPanel, PageCommand, UtilityWindowKind};
 use crate::msg::{FindMsg, Msg, RenameTarget};
 use crate::pages::{OpenPlan, PageKind, plan_open};
 use crate::popovers::menu_items::link_text;
-use crate::settings::rows::Pane;
+use crate::settings::SettingsDestination;
 use crate::window::browser_window::BrowserWindowView;
 
 fn is_web_page(url: &str) -> bool {
@@ -67,6 +67,12 @@ impl BrowserWindowView {
             window,
             cx,
         );
+    }
+
+    fn window_profile(&self) -> Option<ProfileId> {
+        self.state
+            .window(self.window_id.as_str())
+            .map(|w| w.profile_id.clone())
     }
 
     fn profile_step(&self, delta: i32) -> Option<ProfileId> {
@@ -414,11 +420,18 @@ impl BrowserWindowView {
                     .filter(|c| c.parent_id.as_ref() == Some(&at.id))
                     .cloned()
                     .collect();
-                let mut filed = Vec::new();
+                let mut child_by_tab: std::collections::HashMap<&TabId, usize> =
+                    std::collections::HashMap::new();
+                for (ix, child) in children.iter().enumerate() {
+                    for tab in &child.tab_ids {
+                        child_by_tab.entry(tab).or_insert(ix);
+                    }
+                }
+                let mut filed = std::collections::HashSet::new();
                 for tab in &at.tab_ids {
-                    if let Some(child) = children.iter().find(|c| c.tab_ids.contains(tab)) {
-                        if !filed.contains(&child.id) {
-                            filed.push(child.id.clone());
+                    if let Some(&ix) = child_by_tab.get(tab) {
+                        let child = &children[ix];
+                        if filed.insert(child.id.clone()) {
                             stack.push((Arc::clone(child), Some(folder.clone())));
                         }
                         continue;
@@ -571,11 +584,12 @@ impl BrowserWindowView {
     pub(crate) fn run_pressed_command(
         &mut self,
         id: &str,
+        shortcut_modifiers: Option<ardia_state::shortcuts::Modifiers>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.press_shown_tab_number(id, window, cx) {
-            self.run_command(id, window, cx);
+            self.run_command_with_modifiers(id, shortcut_modifiers, window, cx);
         }
     }
 
@@ -608,6 +622,16 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_command_with_modifiers(id, None, window, cx);
+    }
+
+    fn run_command_with_modifiers(
+        &mut self,
+        id: &str,
+        shortcut_modifiers: Option<ardia_state::shortcuts::Modifiers>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if id == crate::sidebar::strip_modes::STRIP_LIST_COMMAND {
             ardia_telemetry::counts::count("tab_strip_list_opens_from_count");
             crate::sidebar::search_tabs::open(self, window, cx);
@@ -1034,7 +1058,27 @@ impl BrowserWindowView {
                         self.dispatch(Action::ActivateTab { tab }, window, cx)
                     }
                     crate::sidebar::tab_switcher::Step::Opened => {
-                        if !self.host.switcher_keys_held() {
+                        use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
+                        use ardia_state::shortcuts::{Modifiers, Platform};
+
+                        let binding = if arg == Some("backward") {
+                            SWITCHER_BACKWARD
+                        } else {
+                            SWITCHER_FORWARD
+                        };
+                        self.switcher_modifiers = shortcut_modifiers.unwrap_or_else(|| {
+                            self.state
+                                .shortcut_map(Platform::current())
+                                .primary(binding)
+                                .map_or(Modifiers::NONE, |shortcut| shortcut.modifiers)
+                        });
+                        let modifiers = self.switcher_modifiers;
+                        let can_track_release =
+                            shortcut_modifiers.is_none() || window.is_window_active();
+                        if !can_track_release
+                            || !(modifiers.control || modifiers.command || modifiers.option)
+                            || !self.host.switcher_keys_held(modifiers)
+                        {
                             self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
                             return;
                         }
@@ -1179,16 +1223,23 @@ impl BrowserWindowView {
                 window,
                 cx,
             ),
-            Command::OpenSettings => {
-                send(self, Msg::Utility(UtilityWindowKind::Settings), window, cx)
+            Command::OpenSettings
+            | Command::ManagePlugins
+            | Command::ManageExtensions
+            | Command::Autofill
+            | Command::KeyboardShortcuts => {
+                let msg =
+                    match SettingsDestination::from_command(command, arg, self.window_profile()) {
+                        Some(Some(destination)) => Msg::SettingsTo(destination),
+                        _ => Msg::Utility(UtilityWindowKind::Settings),
+                    };
+                send(self, msg, window, cx)
             }
             Command::ClearBrowsingData => {
                 crate::pages::history::request_clear_data(&window_id);
                 self.open_internal(PageKind::History, window, cx);
                 cx.notify();
             }
-            Command::ManagePlugins => send(self, Msg::SettingsAt(Pane::Plugins), window, cx),
-            Command::ManageExtensions => send(self, Msg::SettingsAt(Pane::Extensions), window, cx),
             Command::PinExtensions => send(self, Msg::PinDialog(true), window, cx),
             Command::AddExtension => send(
                 self,
@@ -1215,8 +1266,6 @@ impl BrowserWindowView {
                     );
                 }
             }
-            Command::Autofill => send(self, Msg::SettingsAt(Pane::Autofill), window, cx),
-            Command::KeyboardShortcuts => send(self, Msg::SettingsAt(Pane::Shortcuts), window, cx),
             Command::ImportBrowserData => {
                 send(self, Msg::Utility(UtilityWindowKind::Import), window, cx)
             }

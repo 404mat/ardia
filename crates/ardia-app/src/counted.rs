@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::future::Future;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ardia_telemetry::Consent;
@@ -138,18 +138,6 @@ fn schedule(delay: Duration, job: impl FnOnce() + Send + 'static) -> bool {
     true
 }
 
-fn schedule_repeat(me: Weak<AppCoordinator>, delay: Duration, job: fn(&AppCoordinator)) -> bool {
-    schedule(delay, move || {
-        let Some(coordinator) = me.upgrade() else {
-            return;
-        };
-        if !coordinator.is_shutting_down() {
-            coordinator.post(job);
-        }
-        schedule_repeat(me, delay, job);
-    })
-}
-
 pub(crate) type Token = Option<Consent>;
 
 pub(crate) fn token() -> Token {
@@ -254,7 +242,11 @@ pub(crate) fn sleep_under(name: &str, delay: Duration) -> oneshot::Receiver<()> 
 
 impl AppCoordinator {
     pub(crate) fn spawn_under(&self, token: Token, task: impl Future<Output = ()> + 'static) {
-        self.spawn_uncounted(counting_in(token, task));
+        let ticket = crate::request_ticket::current();
+        self.spawn_uncounted(counting_in(
+            token,
+            crate::request_ticket::carried(ticket, task),
+        ));
     }
 
     pub(crate) fn post_under(
@@ -298,10 +290,6 @@ impl AppCoordinator {
             log::debug!("a {name} timer didn't start");
         }
         started
-    }
-
-    pub(crate) fn repeat_while_alive(&self, delay: Duration, job: fn(&AppCoordinator)) -> bool {
-        schedule_repeat(self.weak(), delay, job)
     }
 }
 

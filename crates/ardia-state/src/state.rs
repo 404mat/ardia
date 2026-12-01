@@ -337,7 +337,16 @@ impl BrowserState {
     fn closed_for_launch(mut self, now: Millis) -> BrowserState {
         let ids = crate::ids::IdGen::with_launch(crate::ids::to_base36(now.max(0) as u64));
         let windows: Vec<WindowId> = self.window_order.iter().cloned().collect();
+        let main_windows: Vec<Arc<BrowserWindow>> = windows
+            .iter()
+            .filter_map(|id| self.windows.get(id))
+            .filter(|w| w.kind == WindowKind::Main)
+            .cloned()
+            .collect();
         let mut tx = crate::actions::Tx::new(&mut self, now, &ids);
+        for w in &main_windows {
+            tx.park_pins_for_launch(w);
+        }
         for w in windows {
             tx.close_window(&w, false);
         }
@@ -591,6 +600,14 @@ impl BrowserState {
     }
 
     pub fn last_active_profile(&self) -> ProfileId {
+        if let Some(main) = self
+            .focus_order
+            .iter()
+            .filter_map(|id| self.windows.get(id))
+            .find(|w| w.kind == WindowKind::Main && self.profiles.contains_key(&w.profile_id))
+        {
+            return main.profile_id.clone();
+        }
         if let Some(last) = self
             .last_profile_id
             .as_ref()
