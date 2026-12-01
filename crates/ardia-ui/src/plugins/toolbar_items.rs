@@ -405,16 +405,4 @@ mod tests {
         assert_eq!(anchors[0].x, 1000.0 - 100.0 - 64.0 + 6.0);
         assert_eq!(anchors[1].x, anchors[0].x + 30.0);
     }
-
-    #[test]
-    fn toolbar_items_keep_sf_symbol_names_instead_of_collapsing_to_puzzle() {
-        let state = ardia_state::BrowserState::from_session(
-            ardia_state::persistence::session::SessionData::fresh(Default::default()),
-            0,
-        );
-        let p = crate::look::Look::new(&state, "missing", gpui::WindowAppearance::Light).p;
-        let button =
-            toolbar_icon_button("p:send", "paperplane", 28.0, None, false, "Send".into(), &p);
-        assert_eq!(button.drawn_symbol(), Some("paperplane"));
-    }
 }

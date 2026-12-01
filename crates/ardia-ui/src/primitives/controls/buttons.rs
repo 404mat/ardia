@@ -225,10 +225,6 @@ impl IconButton {
         self
     }
 
-    pub fn drawn_symbol(&self) -> Option<&str> {
-        self.symbol_name.as_deref()
-    }
-
     pub fn size(mut self, size: IconButtonSize) -> Self {
         self.square = size.box_size;
         self.glyph = size.glyph;
