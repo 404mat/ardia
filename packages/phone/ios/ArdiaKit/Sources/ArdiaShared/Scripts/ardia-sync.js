@@ -21,12 +21,16 @@ __define("packages/sync/src/companion/index.ts", function (exports, __require) {
   __exportAll(exports, __require("packages/sync/src/companion/state.ts"));
   __exportAll(exports, __require("packages/sync/src/companion/cycle.ts"));
   __export(exports, "buildView", () => __require("packages/sync/src/companion/view.ts")["buildView"]);
+  __export(exports, "escapedBytes", () => __require("packages/sync/src/companion/logins.ts")["escapedBytes"]);
   __export(exports, "fillableOrigin", () => __require("packages/sync/src/companion/logins.ts")["fillableOrigin"]);
+  __export(exports, "INDEX_HEADER_BYTES", () => __require("packages/sync/src/companion/logins.ts")["INDEX_HEADER_BYTES"]);
+  __export(exports, "LONGEST_PROFILE_ESCAPED_BYTES", () => __require("packages/sync/src/companion/logins.ts")["LONGEST_PROFILE_ESCAPED_BYTES"]);
   __export(exports, "LONGEST_SEALED", () => __require("packages/sync/src/companion/logins.ts")["LONGEST_SEALED"]);
   __export(exports, "LONGEST_USERNAME", () => __require("packages/sync/src/companion/logins.ts")["LONGEST_USERNAME"]);
+  __export(exports, "MOST_INDEX_BYTES", () => __require("packages/sync/src/companion/logins.ts")["MOST_INDEX_BYTES"]);
   __export(exports, "MOST_LOGIN_BYTES", () => __require("packages/sync/src/companion/logins.ts")["MOST_LOGIN_BYTES"]);
   __export(exports, "MOST_LOGINS", () => __require("packages/sync/src/companion/logins.ts")["MOST_LOGINS"]);
-  __export(exports, "utf8Bytes", () => __require("packages/sync/src/companion/logins.ts")["utf8Bytes"]);
+  __export(exports, "ROW_OVERHEAD", () => __require("packages/sync/src/companion/logins.ts")["ROW_OVERHEAD"]);
 
 
 
@@ -2559,9 +2563,13 @@ function folderChildren(parentOf                     , keys          , fallback 
 __define("packages/sync/src/companion/logins.ts", function (exports, __require) {
   __export(exports, "LONGEST_SEALED", () => LONGEST_SEALED);
   __export(exports, "LONGEST_USERNAME", () => LONGEST_USERNAME);
+  __export(exports, "LONGEST_PROFILE_ESCAPED_BYTES", () => LONGEST_PROFILE_ESCAPED_BYTES);
   __export(exports, "MOST_LOGINS", () => MOST_LOGINS);
   __export(exports, "MOST_LOGIN_BYTES", () => MOST_LOGIN_BYTES);
-  __export(exports, "utf8Bytes", () => utf8Bytes);
+  __export(exports, "ROW_OVERHEAD", () => ROW_OVERHEAD);
+  __export(exports, "INDEX_HEADER_BYTES", () => INDEX_HEADER_BYTES);
+  __export(exports, "MOST_INDEX_BYTES", () => MOST_INDEX_BYTES);
+  __export(exports, "escapedBytes", () => escapedBytes);
   __export(exports, "fillableOrigin", () => fillableOrigin);
   __export(exports, "viewLogins", () => viewLogins);
 const { visible } = __require("packages/sync/src/scope.ts");
@@ -2573,16 +2581,28 @@ const { visible } = __require("packages/sync/src/scope.ts");
 
 const LONGEST_SEALED = 8192;
 const LONGEST_USERNAME = 512;
+const LONGEST_PROFILE_ESCAPED_BYTES = 384;
 const MOST_LOGINS = 5000;
 const MOST_LOGIN_BYTES = 4 * 1024 * 1024;
+const ROW_OVERHEAD = 640;
+const INDEX_HEADER_BYTES = 1024;
+const MOST_INDEX_BYTES = MOST_LOGIN_BYTES + MOST_LOGINS * ROW_OVERHEAD + INDEX_HEADER_BYTES;
 
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
-function utf8Bytes(text        )         {
+function escapedBytes(text        )         {
   let bytes = 0;
-  for (const char of text) {
-    const point = char.codePointAt(0) ;
-    bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit === 0x22 || unit === 0x5c || unit === 0x2f) bytes += 2;
+    else if (unit < 0x20 || unit === 0x2028 || unit === 0x2029) bytes += 6;
+    else if (unit < 0x80) bytes += 1;
+    else if (unit < 0x800) bytes += 2;
+    else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      bytes += 4;
+      i += 1;
+    } else if (unit >= 0xd800 && unit <= 0xdfff) bytes += 6;
+    else bytes += 3;
   }
   return bytes;
 }
@@ -2611,7 +2631,7 @@ function ownerLogins(scope                        )              {
   for (const [k, v] of scope ? visible(scope, "pws:") : []) {
     const { o, u, s } = (v && typeof v === "object" ? v : {})                                             ;
     if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string" || !isSeal(s)) continue;
-    if (k !== `pws:${o}\n${u}` || !fillableOrigin(o) || utf8Bytes(u) > LONGEST_USERNAME) continue;
+    if (k !== `pws:${o}\n${u}` || !fillableOrigin(o) || escapedBytes(u) > LONGEST_USERNAME) continue;
     sealed.push({ origin: o, username: u, sealed: s });
   }
   return sealed.sort(byKey);
@@ -2624,7 +2644,7 @@ function viewLogins(owners          , scopes                            )       
   const listed = [...new Set(owners)].sort().map((owner) => {
     const logins              = [];
     for (const login of ownerLogins(scopes[`p:${owner}`])) {
-      const charge = utf8Bytes(login.origin) + utf8Bytes(login.username) + login.sealed.length;
+      const charge = escapedBytes(login.origin) + escapedBytes(login.username) + escapedBytes(login.sealed);
       if (count >= MOST_LOGINS || bytes + charge > MOST_LOGIN_BYTES) {
         truncated = true;
         continue;
