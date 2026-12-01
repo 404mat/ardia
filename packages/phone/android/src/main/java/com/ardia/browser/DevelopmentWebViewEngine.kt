@@ -84,6 +84,11 @@ class DevelopmentWebViewEngine(
 
     override var onPrivateBrowsingEnded: (() -> Unit)? = null
 
+    private val wideAtZoom = HashMap<String, Double>()
+    private val privateWideAtZoom = HashMap<String, Double>()
+
+    internal fun wideAtZoom(isPrivate: Boolean): MutableMap<String, Double> = if (isPrivate) privateWideAtZoom else wideAtZoom
+
     var rememberedPermissions: RememberedSitePermissions? = null
 
     var desktopTrace: ((pageId: String, line: String) -> Unit)? = null
@@ -439,6 +444,7 @@ class DevelopmentWebViewEngine(
 
     private fun endPrivateBrowsing() {
         privateGrantedPermissions.clear()
+        privateWideAtZoom.clear()
         privateSession += 1
         val name = privateProfileName
         privateProfileName = null
