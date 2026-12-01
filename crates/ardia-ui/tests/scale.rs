@@ -645,7 +645,11 @@ mod mac {
                 Action::ActivateTab { tab },
             );
         }
-        let auto_hide = run.host.store().snapshot().settings.auto_hide_tabs;
+        let auto_hide = run
+            .host
+            .store()
+            .snapshot()
+            .auto_hides_tabs(run.window.as_str());
         let profiles = run.profiles();
         swipe_through(&mut run, &mut interactions, profiles.len(), auto_hide, "");
         let edited = ardia_state::GroupId::new("g-0-0");
