@@ -21,6 +21,24 @@ def tracked_entries(commit):
             yield os.fsdecode(path), metadata.decode()
 
 
+def restore_times(commit, cached):
+    supports_symlinks = os.utime in os.supports_follow_symlinks
+    count = 0
+    for path, identity in tracked_entries(commit):
+        previous = cached.get(path)
+        if not previous or previous[0] != identity:
+            continue
+        timestamps = (previous[1], previous[1])
+        if supports_symlinks:
+            os.utime(path, ns=timestamps, follow_symlinks=False)
+        elif not os.path.islink(path):
+            os.utime(path, ns=timestamps)
+        else:
+            continue
+        count += 1
+    return count
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("restore", "record"))
@@ -29,13 +47,7 @@ def main():
     args = parser.parse_args()
     if args.command == "restore":
         if args.receipt.is_file():
-            cached = json.loads(args.receipt.read_text())
-            count = 0
-            for path, identity in tracked_entries(args.commit):
-                previous = cached.get(path)
-                if previous and previous[0] == identity:
-                    os.utime(path, ns=(previous[1], previous[1]), follow_symlinks=False)
-                    count += 1
+            count = restore_times(args.commit, json.loads(args.receipt.read_text()))
             print(f"Restored timestamps for {count} unchanged paths")
     else:
         recorded = {path: [identity, os.lstat(path).st_mtime_ns]

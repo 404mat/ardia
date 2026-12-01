@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("gpui_tests", Path(__file__).with_name("gpui-tests.py"))
 gpui = importlib.util.module_from_spec(spec)
@@ -81,6 +82,27 @@ class CoverageTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(ValueError, "duplicate results: .*ardia-state/store/save"):
                 gpui.verify(self.reports, self.lanes)
+
+
+class CacheTimeTest(unittest.TestCase):
+    def test_regular_files_restore_on_hosts_without_symlink_timestamp_support(self):
+        spec = importlib.util.spec_from_file_location("gpui_cache_times", Path(__file__).with_name("gpui-cache-times.py"))
+        cache = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cache)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, target, link = (root / name for name in ("source", "target", "link"))
+            source.touch()
+            target.touch()
+            link.symlink_to(target)
+            original_target_time = target.stat().st_mtime_ns
+            restored = 2_000_000_000
+            entries = [(str(path), "blob") for path in (source, target, link)]
+            receipt = {str(source): ["blob", restored], str(target): ["old blob", restored], str(link): ["blob", restored]}
+            with patch.object(cache, "tracked_entries", return_value=entries), patch.object(cache.os, "supports_follow_symlinks", set()):
+                self.assertEqual(cache.restore_times("commit", receipt), 1)
+            self.assertEqual(source.stat().st_mtime_ns, restored)
+            self.assertEqual(target.stat().st_mtime_ns, original_target_time)
 
 
 class ScopeTest(unittest.TestCase):
