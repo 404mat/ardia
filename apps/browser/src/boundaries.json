@@ -2145,8 +2145,9 @@
   {
    "id": "rust-external-drop:ardia-ui/src/window/browser_window.rs",
    "source": "other-app",
-   "guard": "Files dropped on a regular window: crx_paths installs only when every dropped path is an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window; on a worker thread stage_dropped_crx opens each file once, checks that descriptor is a regular file of at most 1 GiB and copies from it into a new folder made relative to the DroppedExtensions folder's descriptor, which must be ours, 0700 and not a link; leftovers are reclaimed at launch, and only that staged copy reaches the engine's CrxInstaller, which always shows its install prompt",
+   "guard": "Files dropped on a regular window or on a page owned by a regular profile: crx_paths installs only when every dropped path is an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window; on a worker thread stage_dropped_crx opens each file once, checks that descriptor is a regular file of at most 1 GiB and copies from it into a new folder made relative to the DroppedExtensions folder's descriptor, which must be ours, 0700 and not a link; leftovers are reclaimed at launch, and only that staged copy reaches the engine's CrxInstaller, which always shows its install prompt",
    "checks": [
+    "crates/ardia-app/src/extensions.rs#pub(crate) fn install_crx_dropped_on_page",
     "crates/ardia-ui/src/host_data.rs#pub fn crx_paths",
     "crates/ardia-app/src/extensions.rs#pub(crate) fn install_dropped_crx",
     "crates/ardia-ui/src/tests/media.rs#a_drop_installs_nothing_unless_every_file_is_a_crx_on_disk",

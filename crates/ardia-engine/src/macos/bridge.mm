@@ -1417,6 +1417,10 @@ bool Listening() {
   Emit(@{@"event" : @"extensionInstallFailed", @"tab" : @(TabIdent(tab)), @"message" : message ?: @""});
 }
 
+- (void)engine:(ArdiaCoreEngine *)engine extensionFilesDropped:(NSArray<NSString *> *)paths tab:(ArdiaCoreTab *)tab {
+  Emit(@{@"event" : @"extensionFilesDropped", @"tab" : @(TabIdent(tab)), @"paths" : paths ?: @[]});
+}
+
 - (void)engine:(ArdiaCoreEngine *)engine deviceChooser:(NSDictionary<NSString *, id> *)chooser tab:(ArdiaCoreTab *)tab {
   if (!Listening()) {
     if ([chooser[@"open"] boolValue]) [EngineClass() cancelDeviceChooser:[chooser[@"id"] intValue]];

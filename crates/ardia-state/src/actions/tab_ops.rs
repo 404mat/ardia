@@ -208,6 +208,11 @@ impl Tx<'_> {
         if leaving {
             self.leave_profile_chrome(&tab.window_id, &tab.profile_id);
         }
+        if kind == Some(WindowKind::Main)
+            && self.s.persisted.parked_pins.contains_key(&tab.profile_id)
+        {
+            self.adopt_parked_pins(&tab.window_id, &tab.profile_id);
+        }
         if let Some(w) = self.window_mut(&tab.window_id) {
             if kind != Some(WindowKind::Incognito) {
                 w.profile_id = tab.profile_id.clone();

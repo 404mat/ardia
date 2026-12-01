@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
@@ -194,10 +194,12 @@ pub struct Bridge {
     pub windows: BiMap<WindowId, EngineWindowId>,
     pub tabs: BiMap<TabId, EngineTabId>,
     pub tab_homes: HashMap<TabId, WindowId>,
-    pub tab_profiles: HashMap<TabId, ProfileId>,
+    pub tab_profiles: HashMap<TabId, EngineProfileId>,
     pub profiles: ProfileMap,
+    pub profile_keys: HashMap<ProfileId, String>,
     pub profile_paths: HashMap<ProfileId, String>,
-    pub profile_waits: HashSet<ProfileId>,
+    pub profile_waits: HashMap<ProfileId, u64>,
+    pub next_profile_wait: u64,
     pub profile_failures: HashMap<ProfileId, u32>,
     pub pending_tabs: HashSet<TabId>,
     pub launch_cards: HashSet<TabId>,
@@ -258,6 +260,7 @@ pub struct Bridge {
     pub extension_loading: HashSet<ProfileId>,
     pub extension_reload: HashSet<ProfileId>,
     pub extension_watched: HashSet<ProfileId>,
+    pub(crate) crx_installs: Arc<AtomicUsize>,
     pub action_states: HashMap<TabId, ardia_engine::ExtensionActionStates>,
     pub action_refresh_at: Option<std::time::Instant>,
     pub action_refresh_pending: bool,

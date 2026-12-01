@@ -1243,16 +1243,24 @@ async function energyRun(side, i) {
   if (side.gpui) readyForGpui(dir);
   const app = new Instance(side, dir);
   app.visible = true;
+  const readDisplay = () => {
+    try {
+      return JSON.parse(acperf("display").out);
+    } catch {
+      return null;
+    }
+  };
+  const mergeDisplay = (a, b) => (a && b ? { asleep: !!(a.asleep || b.asleep), locked: !!(a.locked || b.locked) } : null);
   const r = { idle: null, video: null, videoPlaying: false, display: null };
   try {
-    try {
-      r.display = JSON.parse(acperf("display").out);
-    } catch {}
+    r.display = readDisplay();
     await app.launch();
     await app.pageState("id=seed", 30_000, (s) => s.fcp);
     for (let k = 1; k < ENERGY_TABS; k++) await app.pageState(`id=e${k}`, 30_000, (s) => s.fcp).catch(() => null);
     await sleep(20_000);
+    r.display = mergeDisplay(r.display, readDisplay());
     r.idle = await energyWindow(app, +opt["energy-idle"]);
+    r.display = mergeDisplay(r.display, readDisplay());
     if (opt["video-file"] && +opt["energy-video"] > 0) {
       const video = (await tabIds(app)).find(([, url]) => url.includes("/video?"));
       if (video) {
@@ -1261,7 +1269,9 @@ async function energyRun(side, i) {
         const target = await app.cdp.find("id=video");
         const playing = target && (await app.cdp.send(target, "Runtime.evaluate", { expression: "(() => { const v = document.querySelector('video'); return !!v && !v.paused && v.currentTime > 1; })()", returnByValue: true }));
         r.videoPlaying = !!playing?.result?.value;
+        r.display = mergeDisplay(r.display, readDisplay());
         r.video = await energyWindow(app, +opt["energy-video"]);
+        r.display = mergeDisplay(r.display, readDisplay());
       }
     }
   } finally {

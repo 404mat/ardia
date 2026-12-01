@@ -416,6 +416,7 @@ impl AppCoordinator {
             let mut bridge = self.bridge.lock();
             for (profile, _) in &ids {
                 bridge.profiles.forget(profile);
+                bridge.profile_keys.remove(profile);
                 bridge.profile_paths.remove(profile);
                 bridge.history_loaded.remove(profile);
             }
@@ -504,6 +505,7 @@ impl AppCoordinator {
                 }
                 let mut bridge = self.bridge.lock();
                 bridge.profiles.forget(&profile);
+                bridge.profile_keys.remove(&profile);
                 bridge.profile_paths.remove(&profile);
                 bridge.history_loaded.remove(&profile);
             }
