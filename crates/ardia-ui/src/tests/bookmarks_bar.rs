@@ -222,7 +222,7 @@ fn a_group_sent_to_the_bar_comes_back_with_its_icons_and_color(cx: &mut TestAppC
     browser.act(
         cx,
         Action::GroupTabs {
-            tabs: vec![a.clone(), b.clone()],
+            tabs: vec![a, b.clone()],
             name: "Outer".into(),
             pinned: false,
         },
@@ -231,7 +231,7 @@ fn a_group_sent_to_the_bar_comes_back_with_its_icons_and_color(cx: &mut TestAppC
     browser.act(
         cx,
         Action::GroupTabs {
-            tabs: vec![b.clone()],
+            tabs: vec![b],
             name: "Nested".into(),
             pinned: false,
         },
