@@ -68,7 +68,15 @@ final class PhoneLogins {
   }
 
   func openProviderSettings() async {
-    try? await ASSettingsHelper.openCredentialProviderAppSettings()
+    guard mirror != nil else { return }
+    if await registry.isEnabled() {
+      try? await ASSettingsHelper.openCredentialProviderAppSettings()
+      return
+    }
+    if await ASSettingsHelper.requestToTurnOnCredentialProviderExtension() {
+      _ = await currentState()
+      refresh(PhoneSyncHost.shared.service)
+    }
   }
 
   private func publish(_ fresh: State) {
