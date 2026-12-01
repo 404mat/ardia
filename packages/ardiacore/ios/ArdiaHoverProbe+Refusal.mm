@@ -43,9 +43,20 @@ MenuWindowInfo DescribeMenuWindow(NSWindow *window, NSWindow *browser) {
   return info;
 }
 
+namespace {
+
+bool IsFullScreenTitlebar(NSWindow *window, NSWindow *browser) {
+  if (!(browser.styleMask & NSWindowStyleMaskFullScreen) || window.parentWindow != browser) return false;
+  const MenuWindowInfo info = DescribeMenuWindow(window, browser);
+  return info.kind == MenuWindowKind::fullScreen && info.level == MenuWindowLevel::normal;
+}
+
+}
+
 bool MenuShown(NSWindow *browser, MenuWindowInfo *matched) {
   for (NSWindow *window in NSApp.windows) {
     if (window == browser || !window.isVisible) continue;
+    if (IsFullScreenTitlebar(window, browser)) continue;
     if (window.parentWindow == browser || window.level >= NSPopUpMenuWindowLevel || [window.className containsString:@"Menu"]) {
       if (matched) *matched = DescribeMenuWindow(window, browser);
       return true;

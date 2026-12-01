@@ -174,6 +174,25 @@ test("MenuShown reports the matching window as enums, never as its class name", 
   assert.match(name, /if \(!info\.present\) return @"none";/);
 });
 
+test("MenuShown does not count AppKit's full-screen title-bar window as an open menu, and still counts every other child window, pop-up and menu", () => {
+  const titlebar = body(probeRefusal, "bool IsFullScreenTitlebar(");
+  assert.notEqual(titlebar, "", "the full-screen title-bar check is found");
+  assert.match(titlebar, /browser\.styleMask & NSWindowStyleMaskFullScreen/, "only while the browser is in native full screen");
+  assert.match(titlebar, /window\.parentWindow != browser\) return false;/, "only a child of the browser");
+  assert.match(titlebar, /DescribeMenuWindow\(window, browser\)/, "classified with the same names the telemetry reports");
+  assert.match(titlebar, /info\.kind == MenuWindowKind::fullScreen && info\.level == MenuWindowLevel::normal/, "a full-screen window at the normal level, never a menu or a pop-up");
+
+  const shown = body(probeRefusal, "bool MenuShown(");
+  const skipped = shown.indexOf("if (IsFullScreenTitlebar(window, browser)) continue;");
+  const matched = shown.indexOf("if (window.parentWindow == browser ||");
+  assert.ok(skipped > 0 && matched > skipped, "the title-bar window is skipped before a child window counts as a menu");
+  assert.match(
+    shown,
+    /window\.parentWindow == browser \|\| window\.level >= NSPopUpMenuWindowLevel \|\| \[window\.className containsString:@"Menu"\]/,
+    "other child windows, pop-up levels and Menu windows still count",
+  );
+});
+
 test("a click in another browser window while an episode is open is counted, and an app-wide halfActive episode moves to that window so the click can repair it", () => {
   const handle = body(probe, "void HandleHoverCheck(");
   assert.match(
