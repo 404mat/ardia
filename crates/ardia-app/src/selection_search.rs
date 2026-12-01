@@ -6,11 +6,8 @@ use ardia_ui::UiHost;
 use serde_json::Value;
 
 use crate::coordinator::AppCoordinator;
-use crate::translate::TranslateOrigin;
 
 pub const SEARCH_ITEM: &str = "search";
-pub const TRANSLATE_PAGE_ITEM: &str = "translatePage";
-pub const SHOW_ORIGINAL_ITEM: &str = "showOriginal";
 const CHROME_SEARCH: &str = "search";
 const LABEL_LIMIT: usize = 50;
 const LABEL_MIN_WORD_CUT: usize = 25;
@@ -63,23 +60,15 @@ impl AppCoordinator {
     }
 
     fn page_menu_items(&self, tab: EngineTabId) -> Vec<ContextMenuItem> {
-        let Some(tab) = self.state_tab(tab) else {
-            return Vec::new();
-        };
-        let view = self.translate_view_for(&tab);
-        let (id, title) = match (view.available, view.translated, view.source) {
-            (true, true, _) => (SHOW_ORIGINAL_ITEM, "Show Original".to_owned()),
-            (true, false, Some(_)) => (
-                TRANSLATE_PAGE_ITEM,
-                format!("Translate to {}", view.target_name),
-            ),
-            _ => return Vec::new(),
-        };
-        vec![ContextMenuItem {
-            id: id.to_owned(),
-            title,
-            replaces: None,
-        }]
+        self.state_tab(tab)
+            .and_then(|tab| self.translate_page_menu_item(&tab))
+            .map(|(id, title)| ContextMenuItem {
+                id: id.to_owned(),
+                title,
+                replaces: None,
+            })
+            .into_iter()
+            .collect()
     }
 
     pub(crate) fn context_menu_command(
@@ -89,16 +78,10 @@ impl AppCoordinator {
         text: &str,
         modifiers: &Value,
     ) {
-        if item == TRANSLATE_PAGE_ITEM || item == SHOW_ORIGINAL_ITEM {
-            if let Some(state_tab) = self.state_tab(tab)
-                && let Some(me) = self.weak().upgrade()
-            {
-                if item == TRANSLATE_PAGE_ITEM {
-                    me.translate_page_to(state_tab, None, TranslateOrigin::PageMenu);
-                } else {
-                    me.show_original(state_tab);
-                }
-            }
+        if let Some(state_tab) = self.state_tab(tab)
+            && let Some(me) = self.weak().upgrade()
+            && me.translate_page_menu_command(state_tab, item)
+        {
             return;
         }
         if item != SEARCH_ITEM {

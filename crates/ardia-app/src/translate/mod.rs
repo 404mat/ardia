@@ -32,6 +32,8 @@ const SAMPLE_CHARS: usize = 3000;
 const TOAST_MS: i64 = 4000;
 const PROGRESS_TOAST_ID: u64 = u64::MAX - 0x7472;
 const TRANSLATE_ICON: &str = "translate";
+pub const PAGE_MENU_TRANSLATE: &str = "translatePage";
+pub const PAGE_MENU_SHOW_ORIGINAL: &str = "showOriginal";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TranslateState {
@@ -720,6 +722,13 @@ impl AppCoordinator {
         }
     }
 
+    fn forget_detected_language(&self, tab: &TabId) {
+        let current = self.translate_state(tab);
+        if current.is_idle() && current.source().is_some() {
+            self.set_translate_state(tab, TranslateState::Idle { source: None });
+        }
+    }
+
     fn translate_holds(&self, tab: &TabId, token: &str) -> bool {
         self.bridge.lock().translate.holds(tab, token)
     }
@@ -874,6 +883,29 @@ impl AppCoordinator {
                 .unwrap_or_default(),
             target_name: translator.language_name(&target),
         }
+    }
+
+    pub(crate) fn translate_page_menu_item(&self, tab: &TabId) -> Option<(&'static str, String)> {
+        let translator = self.translator();
+        if !translator.available() {
+            return None;
+        }
+        let current = self.translate_state(tab);
+        if !current.is_idle() {
+            return Some((PAGE_MENU_SHOW_ORIGINAL, "Show Original".to_owned()));
+        }
+        current.source()?;
+        let target = translator.language_name(&self.default_target());
+        Some((PAGE_MENU_TRANSLATE, format!("Translate to {target}")))
+    }
+
+    pub(crate) fn translate_page_menu_command(self: &Arc<Self>, tab: TabId, item: &str) -> bool {
+        match item {
+            PAGE_MENU_TRANSLATE => self.translate_page_to(tab, None, TranslateOrigin::PageMenu),
+            PAGE_MENU_SHOW_ORIGINAL => self.show_original(tab),
+            _ => return false,
+        }
+        true
     }
 
     pub(crate) fn translate_languages_for(&self, tab: &TabId) -> Vec<TranslateLanguage> {
@@ -1274,7 +1306,7 @@ impl AppCoordinator {
         let list = all.entry(current.profile_id.to_string()).or_default();
         list.retain(|known| *known != host);
         if never {
-            list.push(host);
+            list.push(host.clone());
         }
         self.dispatch(Action::UpdateSettings {
             patch: SettingsPatch::new().set(
@@ -1286,6 +1318,13 @@ impl AppCoordinator {
         if !never {
             self.detect_page_language(tab.clone());
             return;
+        }
+        for other in state.tabs.values().filter(|other| {
+            other.id != *tab
+                && list_owner(&other.profile_id) == current.profile_id
+                && translatable_host(&other.url) == host
+        }) {
+            self.forget_detected_language(&other.id);
         }
         if !self.translate_state(tab).is_idle() {
             let me = Arc::clone(self);
@@ -1310,6 +1349,7 @@ impl AppCoordinator {
 
     pub(crate) fn translate_loading_changed(self: &Arc<Self>, tab: &TabId, loading: bool) {
         if loading {
+            self.forget_detected_language(tab);
             self.watch_translated_document(tab.clone());
             return;
         }

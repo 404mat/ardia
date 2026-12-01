@@ -338,14 +338,20 @@ fn the_page_menu_offers_translate_then_show_original() {
         )));
     let tab = h.open("https://lemonde.fr/");
     let engine_tab = h.app.engine_tab(&tab).expect("an engine tab");
-    let page = || ContextMenuTarget::Page("https://lemonde.fr/".into());
-    let titles = || {
+    let titles = |engine_tab| {
         h.engine
-            .simulate_context_menu(engine_tab, page())
+            .simulate_context_menu(
+                engine_tab,
+                ContextMenuTarget::Page("https://lemonde.fr/".into()),
+            )
             .into_iter()
             .map(|item| (item.id, item.title))
             .collect::<Vec<_>>()
     };
+    let offer = vec![(
+        "translatePage".to_owned(),
+        "Translate to English".to_owned(),
+    )];
     let pick = |item: &str| {
         h.engine.emit(EngineEvent::ContextMenuCommand {
             tab: engine_tab,
@@ -357,22 +363,40 @@ fn the_page_menu_offers_translate_then_show_original() {
     };
 
     h.loaded(&tab);
-    assert_eq!(
-        titles(),
-        vec![(
-            "translatePage".to_owned(),
-            "Translate to English".to_owned()
-        )]
-    );
+    assert_eq!(titles(engine_tab), offer);
 
     pick("translatePage");
     assert!(h.app.translate_view(&tab).translated);
     assert_eq!(
-        titles(),
+        titles(engine_tab),
         vec![("showOriginal".to_owned(), "Show Original".to_owned())]
     );
 
     pick("showOriginal");
     assert!(!h.app.translate_view(&tab).translated);
     assert!(h.toasts().iter().any(|t| t == "Translated back to French"));
+    assert_eq!(titles(engine_tab), offer);
+
+    h.engine.emit(EngineEvent::LoadingChanged {
+        tab: engine_tab,
+        loading: true,
+    });
+    h.pump();
+    assert!(
+        titles(engine_tab).is_empty(),
+        "a new document drops the last page's language"
+    );
+    h.loaded(&tab);
+    assert_eq!(titles(engine_tab), offer);
+
+    let other = h.open("https://lemonde.fr/monde/");
+    h.loaded(&other);
+    let other_engine = h.app.engine_tab(&other).expect("an engine tab");
+    assert_eq!(titles(other_engine), offer);
+    h.app.site_answer(tab, SiteAnswer::NeverTranslate(true));
+    h.pump();
+    assert!(
+        titles(other_engine).is_empty(),
+        "never translating the site reaches its other tabs"
+    );
 }
