@@ -405,11 +405,12 @@ compile_dev_icon() {
   if xcrun actool --compile "$into" --app-icon AppIcon-Dev --platform macosx \
     --minimum-deployment-target 12.0 --output-partial-info-plist "$into/partial.plist" \
     "$dev_icon_source" >/dev/null 2>&1 &&
-    [[ -f "$into/Assets.car" && -f "$into/AppIcon-Dev.icns" ]]; then
-    cp "$into/Assets.car" "$into/AppIcon-Dev.icns" "$contents/Resources/"
+    [[ -f "$into/Assets.car" && -f "$into/AppIcon-Dev.icns" ]] &&
+    cp "$into/Assets.car" "$into/AppIcon-Dev.icns" "$contents/Resources/"; then
     rm -rf "$into"
     return 0
   fi
+  rm -f "$contents/Resources/Assets.car" "$contents/Resources/AppIcon-Dev.icns"
   rm -rf "$into"
   return 1
 }
