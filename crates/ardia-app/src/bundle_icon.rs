@@ -153,6 +153,13 @@ pub fn remembered(
     kept
 }
 
+static SET_ICON: Mutex<()> = Mutex::new(());
+
+fn set_icon_alone(disk: &dyn IconDisk, id: Option<&str>) -> bool {
+    let _alone = SET_ICON.lock().unwrap_or_else(|p| p.into_inner());
+    disk.set_icon(id)
+}
+
 #[cfg(target_os = "macos")]
 fn in_pool(work: impl FnOnce()) {
     objc2::rc::autoreleasepool(|_| work());
@@ -249,7 +256,7 @@ impl BundleIconWriter {
             Step::Keep => true,
             Step::Write => {
                 can_write
-                    && self.disk.set_icon(Some(shown))
+                    && set_icon_alone(self.disk.as_ref(), Some(shown))
                     && match self.disk.fork() {
                         Fork::Icon(written) => {
                             self.disk
@@ -259,7 +266,7 @@ impl BundleIconWriter {
                         Fork::Absent | Fork::Unreadable => false,
                     }
             }
-            Step::Clear => can_write && self.disk.set_icon(None),
+            Step::Clear => can_write && set_icon_alone(self.disk.as_ref(), None),
         };
         if !ok && can_write {
             log::warn!(
@@ -571,6 +578,74 @@ mod tests {
         let unreadable = fork(&app);
         std::fs::set_permissions(&icon, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(unreadable, Fork::Unreadable);
+    }
+
+    struct OverlapDisk {
+        icon: Mutex<Option<String>>,
+        writing: Arc<std::sync::atomic::AtomicUsize>,
+        most_at_once: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl IconDisk for OverlapDisk {
+        fn written(&self) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        fn remember(&self, _written: Vec<(String, String)>) {}
+        fn chosen(&self) -> Option<String> {
+            None
+        }
+        fn choose(&self, _id: Option<&str>) {}
+        fn fork(&self) -> Fork {
+            match self.icon.lock().unwrap().as_ref() {
+                Some(id) => Fork::Icon(format!("fp-{id}")),
+                None => Fork::Absent,
+            }
+        }
+        fn writable(&self) -> bool {
+            true
+        }
+        fn set_icon(&self, id: Option<&str>) -> bool {
+            use std::sync::atomic::Ordering;
+            let now = self.writing.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most_at_once.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            *self.icon.lock().unwrap() = id.map(str::to_owned);
+            self.writing.fetch_sub(1, Ordering::SeqCst);
+            true
+        }
+    }
+
+    #[test]
+    fn the_app_and_its_helpers_never_set_their_icons_at_the_same_time() {
+        let writing = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let most_at_once = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (done, finished) = std::sync::mpsc::channel();
+        for _ in 0..3 {
+            let writer = BundleIconWriter::new(Arc::new(OverlapDisk {
+                icon: Mutex::new(None),
+                writing: writing.clone(),
+                most_at_once: most_at_once.clone(),
+            }));
+            let done = done.clone();
+            writer.sync("plum", None, move |synced| done.send(synced).unwrap());
+        }
+        for _ in 0..3 {
+            let synced = finished
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("every sync finishes");
+            assert_eq!(
+                synced,
+                Synced {
+                    step: Step::Write,
+                    ok: true
+                }
+            );
+        }
+        assert_eq!(
+            most_at_once.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "NSWorkspace writes an empty icon when two setIcon calls overlap"
+        );
     }
 
     #[test]
