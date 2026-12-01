@@ -215,6 +215,7 @@ mod mac {
         pub times: Vec<Duration>,
         pub max_layout_nodes: usize,
         pub last_demand: PendingFrameDemand,
+        pub went_quiet: bool,
         pub sites: std::collections::BTreeMap<String, usize>,
         pub same_turn_presents: usize,
         pub group_index_builds: u64,
@@ -236,6 +237,7 @@ mod mac {
             self.times.extend(later.times);
             self.max_layout_nodes = self.max_layout_nodes.max(later.max_layout_nodes);
             self.last_demand = later.last_demand;
+            self.went_quiet = later.went_quiet;
             for (site, n) in later.sites {
                 *self.sites.entry(site).or_default() += n;
             }
@@ -375,6 +377,8 @@ mod mac {
                     std::thread::sleep(FRAME.saturating_sub(took) + self.slow);
                 }
             }
+            frames.last_demand = self.demand();
+            frames.went_quiet = quiet >= quiet_tail && !frames.last_demand.wants_frame();
             frames
         }
 
@@ -590,6 +594,16 @@ mod mac {
         suffix: &str,
     ) {
         let swipes = profiles.saturating_sub(1);
+        if let Some(first) = run.profiles().first().cloned()
+            && run.window_profile().as_ref() != Some(&first)
+        {
+            let window = run.window.clone();
+            run.act(Action::SwitchProfile {
+                window,
+                profile: first,
+            });
+            run.settle();
+        }
         for (n, toward_next) in (0..swipes)
             .map(|_| true)
             .chain((0..swipes).map(|_| false))
@@ -809,10 +823,24 @@ mod mac {
                     report.idle.top_sites()
                 ));
             }
-            if report.settle.drawn >= SETTLE_FRAMES {
+            if report.settle.drawn >= SETTLE_FRAMES || !report.settle.went_quiet {
                 problems.push(format!("{}: the window never settled", report.label));
             }
+            if !report.idle.went_quiet {
+                problems.push(format!(
+                    "{}: an idle window still wanted a frame at the end of its watch: {:?}",
+                    report.label, report.idle.last_demand
+                ));
+            }
             for interaction in &report.interactions {
+                if !interaction.frames.went_quiet {
+                    problems.push(format!(
+                        "{}: {} never went quiet for {QUIET_TAIL_FRAMES} frames; something keeps asking for redraws ({})",
+                        report.label,
+                        interaction.name,
+                        interaction.frames.top_sites()
+                    ));
+                }
                 if interaction.name == "tab switch" && interaction.frames.same_turn_presents == 0 {
                     problems.push(format!(
                         "{}: a tab switch didn't present its page in the same run-loop turn (no Window::draw_this_turn request, or the frame it asked for drew nothing); it waited for the next display frame",
