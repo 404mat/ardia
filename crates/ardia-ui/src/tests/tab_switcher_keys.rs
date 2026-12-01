@@ -142,6 +142,38 @@ fn an_option_switcher_binding_stays_open_until_option_is_released(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_mouse_switcher_shortcut_follows_the_mouse_chord_instead_of_the_keyboard_binding(
+    cx: &mut TestAppContext,
+) {
+    let browser = browser_with_tabs(cx);
+    let before = browser.active();
+    browser
+        .handle
+        .update(cx, |_, window, cx| {
+            let action = crate::keybindings::mouse_action_for(
+                ardia_state::ctrl_tab_keys::SWITCHER_FORWARD,
+                1 << 19,
+            );
+            window.dispatch_action(action, cx);
+        })
+        .expect("browser window");
+    let is_open = || crate::sidebar::tab_switcher::is_open(browser.window.as_str());
+    assert!(is_open());
+
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_modifiers_change(gpui::Modifiers {
+        alt: true,
+        ..gpui::Modifiers::none()
+    });
+    visual.run_until_parked();
+    assert!(is_open());
+    visual.simulate_modifiers_change(gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert!(!is_open());
+    assert_ne!(browser.active(), before);
+}
+
+#[gpui::test]
 fn with_control_held_escape_cancels_and_return_or_the_arrows_act(cx: &mut TestAppContext) {
     let browser = browser_with_tabs(cx);
     let before = browser.active();

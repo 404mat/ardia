@@ -137,6 +137,7 @@ pub enum ShellEffect {
         window: WindowId,
         window_number: Option<isize>,
         command: String,
+        mouse_flags: Option<u64>,
     },
     AskControlPeer {
         question: crate::control_doorbell::Question,
