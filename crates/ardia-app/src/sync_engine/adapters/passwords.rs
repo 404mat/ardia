@@ -26,6 +26,13 @@ pub struct SealedLogin {
     pub username: String,
     pub sealed: Option<String>,
     pub created: i64,
+    pending_conflict: bool,
+}
+
+struct LoginCandidate<'a> {
+    modified: f64,
+    password: &'a str,
+    created: f64,
 }
 
 pub fn login_origin(realm: &str) -> Option<String> {
@@ -50,10 +57,18 @@ pub fn sealed_logins(
     reply: &str,
     seal: &dyn Fn(&str, &str, &str) -> Option<String>,
 ) -> Option<Vec<SealedLogin>> {
+    sealed_logins_with_pending(reply, seal, |_| None)
+}
+
+fn sealed_logins_with_pending(
+    reply: &str,
+    seal: &dyn Fn(&str, &str, &str) -> Option<String>,
+    pending: impl Fn(&str) -> Option<(String, String)>,
+) -> Option<Vec<SealedLogin>> {
     let mut parsed: Value = serde_json::from_str(reply).ok()?;
     let result = (|| {
         let logins = parsed.get("logins")?.as_array()?;
-        let mut newest = IndexMap::new();
+        let mut by_login: IndexMap<_, Vec<LoginCandidate<'_>>> = IndexMap::new();
         for login in logins {
             let realm = login.get("realm")?.as_str()?;
             let username = login.get("username")?.as_str()?;
@@ -63,20 +78,60 @@ pub fn sealed_logins(
                 continue;
             };
             let modified = login.get("modified").and_then(Value::as_f64).unwrap_or(0.0);
-            let chosen = newest
+            by_login
                 .entry((origin, username))
-                .or_insert((modified, password, created));
-            if modified > chosen.0 {
-                *chosen = (modified, password, created);
-            }
+                .or_default()
+                .push(LoginCandidate {
+                    modified,
+                    password,
+                    created,
+                });
         }
-        let out = newest
+        let out = by_login
             .into_iter()
-            .map(|((origin, username), (_, password, created))| SealedLogin {
-                sealed: seal(password, &origin, username),
-                origin,
-                username: username.to_owned(),
-                created: created as i64,
+            .filter_map(|((origin, username), candidates)| {
+                let mut chosen = candidates.iter().reduce(|first, next| {
+                    if next.modified > first.modified {
+                        next
+                    } else {
+                        first
+                    }
+                })?;
+                let mut sealed = seal(chosen.password, &origin, username);
+                let mut pending_conflict = false;
+                if candidates.len() > 1
+                    && let Some((base, remote)) = pending(&key_of(&origin, username))
+                    && sealed.as_deref() == Some(remote.as_str())
+                {
+                    let local = candidates
+                        .iter()
+                        .filter_map(|candidate| {
+                            if candidate.password == chosen.password {
+                                return None;
+                            }
+                            let secret = seal(candidate.password, &origin, username)?;
+                            (secret != base && secret != remote).then_some((candidate, secret))
+                        })
+                        .reduce(|first, next| {
+                            if next.0.modified > first.0.modified {
+                                next
+                            } else {
+                                first
+                            }
+                        });
+                    if let Some((local, secret)) = local {
+                        chosen = local;
+                        sealed = Some(secret);
+                        pending_conflict = true;
+                    }
+                }
+                Some(SealedLogin {
+                    origin,
+                    username: username.to_owned(),
+                    sealed,
+                    created: chosen.created as i64,
+                    pending_conflict,
+                })
             })
             .collect();
         Some(out)
@@ -99,6 +154,7 @@ struct Local {
     username: String,
     sealed: String,
     created: i64,
+    pending_conflict: bool,
 }
 
 pub struct PasswordsAdapter {
@@ -126,20 +182,29 @@ fn password_value(value: Option<&Value>) -> Option<(String, String, String)> {
     ))
 }
 
+fn pending_passwords(base: Option<Value>, remote: Option<&Value>) -> Option<(String, String)> {
+    let base = base?.get("s")?.as_str()?.to_owned();
+    let remote = remote?.get("s")?.as_str()?;
+    (base != remote).then(|| (base, remote.to_owned()))
+}
+
 impl PasswordsAdapter {
     fn with_memory<T>(&self, f: impl FnOnce(&mut Memory) -> T) -> T {
         let mut memory = self.cx.memory.lock();
         f(memory.slot::<Memory>(&self.slot))
     }
 
-    fn read(&self) -> Option<IndexMap<String, Local>> {
+    fn read(
+        &self,
+        pending: impl Fn(&str) -> Option<(String, String)>,
+    ) -> Option<IndexMap<String, Local>> {
         let keys = self.cx.keys.clone()?;
         let reply =
             data_engine::call_secret(&self.cx, &self.profile, "ac_passwords_logins", json!({}))?;
         let seal = |password: &str, origin: &str, username: &str| {
             keys.seal_password(password, origin, username).ok()
         };
-        let list = sealed_logins(&reply, &seal)?;
+        let list = sealed_logins_with_pending(&reply, &seal, pending)?;
         let passwordless: HashSet<String> = list
             .iter()
             .filter(|l| l.sealed.is_none())
@@ -157,6 +222,7 @@ impl PasswordsAdapter {
                             username: l.username,
                             sealed,
                             created: l.created,
+                            pending_conflict: l.pending_conflict,
                         },
                     ))
                 })
@@ -240,13 +306,13 @@ impl Adapter for PasswordsAdapter {
         PASSWORD
     }
 
-    fn extract(&mut self, _cx: &ExtractContext) -> Option<Extraction> {
+    fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
         let now = ardia_state::store::now_ms();
         let (quiet_until, last_read) = self.with_memory(|m| (m.quiet_until, m.last_read));
         if now < quiet_until || (now - last_read < READ_INTERVAL_MS && !self.forced) {
             return None;
         }
-        let local = self.read()?;
+        let local = self.read(|key| pending_passwords(cx.base(key), cx.remote(key)))?;
         let blank = self.with_memory(|m| {
             m.last_read = now;
             m.created = local.iter().map(|(k, l)| (k.clone(), l.created)).collect();
@@ -275,7 +341,8 @@ impl Adapter for PasswordsAdapter {
         changed: &IndexSet<String>,
         records: &ApplyRecords,
     ) -> bool {
-        let Some(local) = self.read() else {
+        let Some(local) = self.read(|key| pending_passwords(records.base(key), visible.get(key)))
+        else {
             return false;
         };
         let passwordless = self.with_memory(|m| m.passwordless.clone());
@@ -284,7 +351,9 @@ impl Adapter for PasswordsAdapter {
             if records.held() {
                 return false;
             }
-            if passwordless.contains(key) {
+            if passwordless.contains(key)
+                || local.get(key).is_some_and(|login| login.pending_conflict)
+            {
                 records.defer(key);
                 continue;
             }
@@ -331,10 +400,12 @@ impl Adapter for PasswordsAdapter {
                 return false;
             }
             let passwordless = self.with_memory(|m| m.passwordless.clone());
-            settled = self.read().is_some_and(|now| {
-                changed
-                    .iter()
-                    .all(|k| passwordless.contains(k) || landed(&now, k))
+            settled = self.read(|_| None).is_some_and(|now| {
+                changed.iter().all(|k| {
+                    passwordless.contains(k)
+                        || local.get(k).is_some_and(|login| login.pending_conflict)
+                        || landed(&now, k)
+                })
             });
             if settled {
                 break;
@@ -427,6 +498,63 @@ mod tests {
         assert_eq!(logins.len(), 1);
         assert_eq!(logins[0].sealed.as_deref(), Some("sealed-new"));
         assert_eq!(logins[0].created, 4);
+    }
+
+    #[test]
+    fn a_partial_remote_write_does_not_hide_a_distinct_local_edit_after_restart() {
+        use ardia_state::sync_engine::scope::SyncRecord;
+
+        let (cx, engine) = fake::context(BrowserState::default(), "AAAA");
+        let origin = "https://a.com";
+        let username = "ann";
+        let key = key_of(origin, username);
+        let keys = cx.keys.as_ref().unwrap();
+        let sealed = |password| keys.seal_password(password, origin, username).unwrap();
+        let old = sealed("old");
+        let remote = sealed("remote");
+        let edit = sealed("local edit");
+        let value = |secret| json!({"o": origin, "u": username, "s": secret});
+        let mut state = ScopeState::default();
+        state.put_base(&key, value(old).to_string());
+        state.records.insert(
+            key.clone(),
+            SyncRecord {
+                h: "1-0-BBBB".into(),
+                v: value(remote.clone()),
+                o: ("BBBB".into(), 1),
+            },
+        );
+        let reply = json!({"logins": [
+            {"realm": "https://a.com/", "username": "ann", "password": "local edit", "created": 1000, "modified": 1042},
+            {"realm": "https://a.com/", "username": "ann", "password": "remote", "created": 1000, "modified": 1054}
+        ]});
+        engine.answer(move |name, _| (name == "ac_passwords_logins").then(|| reply.clone()));
+        let profile = ProfileId::from("default");
+        let mut restarted = adapter(&cx, &profile, true);
+        let extracted = restarted
+            .extract(&ExtractContext::new(&state, 1100))
+            .unwrap();
+        assert_eq!(extracted.values[&key]["s"], edit);
+
+        let records = ApplyRecords::new(&state, 1100, 0, true, &|| false);
+        assert!(restarted.apply(
+            &IndexMap::from([(key.clone(), value(remote.clone()))]),
+            &IndexSet::from([key.clone()]),
+            &records,
+        ));
+        assert_eq!(records.deferred_keys(), HashSet::from([key.clone()]));
+        assert!(
+            engine
+                .names()
+                .iter()
+                .all(|name| name == "ac_passwords_logins")
+        );
+
+        state.put_base(&key, value(remote.clone()).to_string());
+        let acknowledged = restarted
+            .extract(&ExtractContext::new(&state, 1101))
+            .unwrap();
+        assert_eq!(acknowledged.values[&key]["s"], remote);
     }
 
     #[test]
