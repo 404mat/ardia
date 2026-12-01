@@ -475,8 +475,7 @@ mod tests {
     }
 
     const OLD_GLASS: &str = include_str!("../../../../apps/browser/src/components/ui/Glass.tsx");
-    const OLD_TREATMENT: &str =
-        include_str!("../../../../packages/shaders/ios/WindowTreatmentView.swift");
+    const OLD_TREATMENT: &str = include_str!("../../tests/fixtures/WindowTreatmentView.swift");
 
     fn old_constant(name: &str) -> f32 {
         let line = OLD_GLASS

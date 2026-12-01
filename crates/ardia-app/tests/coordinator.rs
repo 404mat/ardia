@@ -1218,6 +1218,7 @@ fn imports_land_in_ardias_bookmarks() {
 #[cfg(unix)]
 #[test]
 fn the_control_socket_speaks_json_lines() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
@@ -1320,6 +1321,7 @@ fn the_control_socket_speaks_json_lines() {
 #[cfg(unix)]
 #[test]
 fn the_socket_aliases_take_only_what_tabs_navigate_takes() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
@@ -1799,6 +1801,7 @@ fn a_private_page_that_lands_in_a_regular_window_moves_to_a_private_one() {
 #[cfg(unix)]
 #[test]
 fn a_second_launch_hands_its_links_to_the_running_one() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let held = match ardia_app::instance::claim(dir.path()).unwrap() {
@@ -1885,6 +1888,7 @@ fn a_navigation_made_while_a_restore_is_pending_wins() {
 #[cfg(unix)]
 #[test]
 fn the_control_socket_never_deletes_a_regular_file_or_hangs_on_drop() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ArdiaControl.sock");
@@ -1894,9 +1898,14 @@ fn the_control_socket_never_deletes_a_regular_file_or_hangs_on_drop() {
     std::fs::remove_file(&path).unwrap();
     let server = ardia_app::ipc::socket::ControlServer::start(path.clone(), &h.app).unwrap();
     std::fs::remove_file(&path).unwrap();
+    h.app
+        .answer_control("subscribe", &json!({ "events": ["tab.navigated"] }))
+        .expect("subscribed in the test's scope");
+    assert!(ardia_app::control_events::subscribed(0));
     let (done, finished) = std::sync::mpsc::channel();
+    let scope = ardia_app::control_scope::ControlScope::current();
     std::thread::spawn(move || {
-        drop(server);
+        scope.run(|| drop(server));
         let _ = done.send(());
     });
     assert!(
@@ -1905,11 +1914,13 @@ fn the_control_socket_never_deletes_a_regular_file_or_hangs_on_drop() {
             .is_ok(),
         "dropping the server returns even when its socket file is gone"
     );
+    assert!(!ardia_app::control_events::subscribed(0));
 }
 
 #[cfg(unix)]
 #[test]
 fn a_second_launch_waits_for_a_first_one_that_is_still_starting() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("ArdiaControl.sock");
@@ -1942,6 +1953,7 @@ fn a_second_launch_waits_for_a_first_one_that_is_still_starting() {
 #[cfg(unix)]
 #[test]
 fn the_control_socket_leaves_a_file_that_replaced_it() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ArdiaControl.sock");
@@ -2143,6 +2155,7 @@ fn an_engine_private_window_belongs_to_the_profile_that_owns_its_folder() {
 #[cfg(unix)]
 #[test]
 fn the_control_socket_stops_listening_even_after_its_file_is_gone() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ArdiaControl.sock");
@@ -2834,6 +2847,7 @@ fn run_follows_the_command_policy_and_its_target() {
 #[cfg(unix)]
 #[test]
 fn the_devtools_endpoint_is_read_from_the_engines_own_file() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;

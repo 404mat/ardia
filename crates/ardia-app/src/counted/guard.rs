@@ -71,6 +71,15 @@ const REVIEWED: &[(&str, &str)] = &[
     ("intro_music.rs stop thread", "no-telemetry"),
     ("ipc.rs admit thread", "per-event"),
     ("ipc.rs start thread", "per-event"),
+    ("link_activation.rs hold block", "per-event"),
+    ("link_activation.rs install_hook block", "no-telemetry"),
+    ("link_activation.rs observe block", "per-event"),
+    ("little_handoff.rs observe_resign_active block", "per-event"),
+    (
+        "little_handoff.rs observe_workspace_activations block",
+        "no-telemetry",
+    ),
+    ("little_handoff.rs watch_app_links block", "per-event"),
     ("live/mod.rs start thread", "per-event"),
     ("menu_tracking.rs observe block", "per-event"),
     ("mouse_shortcuts.rs install block", "per-event"),
@@ -244,6 +253,7 @@ const QUEUE_REASONS: &[&str] = &[
 const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("control_doorbell.rs queued", "token-captured"),
     ("control_events.rs queues", "data"),
+    ("control_ops/devtools.rs CLOSED_UNSEEN", "data"),
     ("control_ops/devtools.rs HeldEvents", "data"),
     ("control_ops/logpoints.rs HELD", "data"),
     ("coordinator.rs events_ahead", "data"),
@@ -310,6 +320,7 @@ const REVIEWED_SAMPLES: &[(&str, &str)] = &[
         "current-period",
     ),
     ("scripting/mac.rs install after-hop", "per-event"),
+    ("little_handoff.rs watch_app_links after-hop", "per-event"),
     ("auto_clean_up.rs sweep current", "current-period"),
     (
         "telemetry.rs share_native_consent current",
