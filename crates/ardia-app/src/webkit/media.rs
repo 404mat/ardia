@@ -1175,7 +1175,6 @@ impl AppCoordinator {
             if let Some(c) = me.upgrade() {
                 if became_active {
                     services::later(&c, std::time::Duration::ZERO, |c| {
-                        c.webkit_focus_held_full_screen();
                         c.webkit_reconsider_sight();
                     });
                 }
@@ -1184,23 +1183,22 @@ impl AppCoordinator {
         });
     }
 
-    fn webkit_focus_held_full_screen(&self) {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn webkit_focus_held_full_screen(&self, pip_key_window: Option<usize>) -> bool {
         let state = self.store().snapshot();
         let Some(window_id) = crate::menu_bridge::focused_window(&state) else {
-            return;
+            return false;
         };
         let Some(window) = state.window(window_id.as_str()) else {
-            return;
+            return false;
         };
         let owner = self
             .engine_window(&window.id)
             .and_then(|engine_window| self.hosted_native_window(engine_window))
             .map(|native| native.handle());
-        for tab in crate::reconcile::shown_tabs(&state, window) {
-            if crate::webkit::page::focus_fullscreen_window(&tab, owner) {
-                break;
-            }
-        }
+        crate::reconcile::shown_tabs(&state, window)
+            .iter()
+            .any(|tab| crate::webkit::page::focus_fullscreen_window(tab, owner, pip_key_window))
     }
 
     pub(crate) fn webkit_reconsider_sight(&self) {

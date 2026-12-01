@@ -1458,7 +1458,7 @@ true"#,
             let windows_before = app_windows();
             let held = page::is_held_in_fullscreen(&hit_tab);
             let exited = page::exit_fullscreen(&hit_tab);
-            let focused = page::focus_fullscreen_window(&hit_tab, None);
+            let focused = page::focus_fullscreen_window(&hit_tab, None, None);
             let waited = page::when_fullscreen_exits(&hit_tab, || {});
             let windows_after = app_windows();
             page::close(&hit_tab);
