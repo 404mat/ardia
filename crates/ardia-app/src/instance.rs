@@ -927,6 +927,8 @@ mod tests {
             scratch: true,
             engine: crate::cli::EngineChoice::Mock,
             background: true,
+            allow_audio: false,
+            allow_occlusion: false,
             remote_debugging_port: None,
             open_urls: urls.iter().map(|url| (*url).to_owned()).collect(),
             switches: Vec::new(),
