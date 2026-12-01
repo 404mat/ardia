@@ -243,7 +243,8 @@ class ScriptletTableTest {
 
         val hostile = sharedHostileStrings().map { it.second } + chosen
         assertTrue("the shared list loaded", hostile.size > 50)
-        val lines = hostile.flatMap { text ->
+        val control = "control.example##+js(trusted-replace-argument, Element.prototype.setAttribute, 1, controlled)"
+        val lines = listOf(control) + hostile.flatMap { text ->
             val quoted = text.replace("'", "\\'")
             listOf(
                 "hostile.example##+js(trusted-replace-argument, Element.prototype.setAttribute, 1, 'x', condition, '$quoted')",
@@ -251,15 +252,16 @@ class ScriptletTableTest {
                 "$text##+js(trusted-replace-argument, Element.prototype.setAttribute, 1, x)",
                 "hostile.example#@#+js($text)",
             )
-        } + "control.example##+js(trusted-replace-argument, Element.prototype.setAttribute, 1, controlled)"
+        } + "late.example##+js(trusted-replace-argument, Element.prototype.setAttribute, 1, late)"
         val parsed = FilterParser.parse(lines.joinToString("\n"), "ublock-filters").scriptlets
         assertTrue(parsed.isWellFormed)
+        if (hostile.any { it.startsWith("!#if ") }) assertTrue("a value that starts a line with !#if opens a block that never closes, so the rest of that list stays off", parsed.bodies("late.example").isEmpty())
         parsed.hosts.values.flatten().forEach { assertTrue(ScriptletTable.runs(parsed.bodies[it])) }
         assertNotNull(ScriptletTable.restore(parsed.bodies, parsed.hosts, parsed.exceptions))
         assertFalse(runPage(parsed, "hostile.example", emptyList()).getBoolean("ran"))
-        val control = runPage(parsed, "control.example", hostile)
-        assertFalse(control.getBoolean("ran"))
-        assertEquals(List(hostile.size) { "controlled" }, control.getJSONArray("probes").let { array -> List(array.length()) { array.getString(it) } })
+        val controlled = runPage(parsed, "control.example", hostile)
+        assertFalse(controlled.getBoolean("ran"))
+        assertEquals(List(hostile.size) { "controlled" }, controlled.getJSONArray("probes").let { array -> List(array.length()) { array.getString(it) } })
     }
 
     private fun runPage(scriptlets: ScriptletTable, host: String, probes: List<String>): JSONObject {
