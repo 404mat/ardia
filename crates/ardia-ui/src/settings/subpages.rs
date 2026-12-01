@@ -1726,7 +1726,6 @@ fn new_field(
     input.update(cx, |input, cx| {
         input.set_style(style, cx);
         input.set_text(text, false, cx);
-        input.set_steps_back_on_shift_tab(true);
     });
     view.sub.subscriptions.push(cx.subscribe_in(
         &input,
@@ -1788,6 +1787,11 @@ pub(crate) fn open_sheet(
         .iter()
         .map(|(placeholder, text)| new_field(view, placeholder, text, window, cx))
         .collect();
+    if made.len() > 1 {
+        for field in &made {
+            field.update(cx, |input, _| input.set_steps_back_on_shift_tab(true));
+        }
+    }
     view.sub.fields = made;
     view.sub.sheet = Some(sheet);
     if let Some(first) = view.sub.fields.first().cloned() {
