@@ -2240,6 +2240,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_link_file_that_is_a_pipe_or_a_folder_is_refused_without_waiting() {
         let dir = scratch_dir("pipe-drop");
         let pipe = dir.join("Pipe.webloc");
@@ -2263,6 +2264,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_link_file_pointing_at_a_device_or_past_the_size_cap_is_refused() {
         let dir = scratch_dir("device-drop");
         let endless = dir.join("Endless.url");
@@ -2322,6 +2324,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn binary_and_latin1_link_files_open_like_the_old_app() {
         let dir = scratch_dir("binary-drop");
         let webloc = dir.join("Binary.webloc");
