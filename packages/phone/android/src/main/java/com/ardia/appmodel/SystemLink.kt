@@ -29,6 +29,10 @@ sealed interface SystemLink {
     companion object {
         const val SCHEME = BrowserUrl.BROWSE_SCHEME
 
+        private val tabId = Regex("[A-Za-z0-9_-]{1,64}")
+
+        fun isTabId(id: String): Boolean = tabId.matches(id)
+
         fun parse(uri: String): SystemLink? {
             val parsed = runCatching { Uri.parse(uri) }.getOrNull() ?: return null
             if (parsed.scheme?.lowercase() != SCHEME) return null
@@ -38,7 +42,7 @@ sealed interface SystemLink {
                 "incognito" -> Incognito
                 "mac-tabs" -> MacTabs
                 "open" -> parsed.getQueryParameter("url")?.takeIf(BrowserUrl::isWeb)?.let(::Open)
-                "tab" -> parsed.path?.trim('/')?.ifEmpty { null }?.let(::Tab)
+                "tab" -> parsed.path?.trim('/')?.takeIf(::isTabId)?.let(::Tab)
                 else -> null
             }
         }

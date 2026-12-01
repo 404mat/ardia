@@ -17,7 +17,7 @@ import { serialQueue } from "../../lib/serialQueue";
 import { countUsage } from "../telemetry/telemetry";
 import { heldLinks, holdLink, takeHeldLinks } from "./heldLinks";
 import { useBoot } from "../app/bootState";
-import { ALL_COVERS, coversToClose, heldAfterOnboarding, keptLinks, linkAction, restoredLinks, replayed, type Cover, type IncomingLink } from "./linkRules";
+import { ALL_COVERS, coversToClose, heldAfterOnboarding, keptLinks, linkAction, opensFromSystemSearch, restoredLinks, replayed, type Cover, type IncomingLink } from "./linkRules";
 
 let started = false;
 
@@ -48,6 +48,7 @@ async function run(link: IncomingLink, expired: () => boolean = () => false) {
     },
   });
   close(coversToClose(action));
+  if (opensFromSystemSearch(link, action)) countUsage("system_search_tabs_opened");
   switch (action.kind) {
     case "hold":
       holdLink(link);

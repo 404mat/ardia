@@ -3,7 +3,7 @@ export type IncomingLink = (
   | { kind: "search"; query: string | null }
   | { kind: "voiceSearch" }
   | { kind: "incognito" }
-  | { kind: "tab"; id: string }
+  | { kind: "tab"; id: string; source?: string }
   | { kind: "macTabs" }
   | { kind: "inbox" }
 ) & { replayed?: boolean };
@@ -30,6 +30,11 @@ export type LinkAction =
 const WEB = /^https?:\/\//i;
 
 const FROM_ANOTHER_APP = new Set(["web", "share", "intent"]);
+
+const SYSTEM_SEARCH = new Set(["spotlight", "systemSearch"]);
+
+export const opensFromSystemSearch = (link: IncomingLink, action: LinkAction) =>
+  link.kind === "tab" && link.source !== undefined && SYSTEM_SEARCH.has(link.source) && (action.kind === "switchTab" || action.kind === "restoreTab");
 
 export function linkAction(link: IncomingLink, state: LinkState): LinkAction {
   if (state.onboarding && link.kind !== "inbox") return { kind: "hold" };

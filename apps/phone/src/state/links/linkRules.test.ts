@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ALL_COVERS, coversToClose, heldAfterOnboarding, keptLinks, linkAction, opensLaunchTray, replayed, restoredLinks, type LinkState } from "./linkRules.ts";
+import { ALL_COVERS, coversToClose, heldAfterOnboarding, keptLinks, linkAction, opensFromSystemSearch, opensLaunchTray, replayed, restoredLinks, type IncomingLink, type LinkState } from "./linkRules.ts";
 
 const kinds: Record<string, "open" | "private" | "archived"> = { t1: "open", p1: "private", a1: "archived" };
 const browsing: LinkState = { onboarding: false, syncEnabled: true, canSearchByVoice: false, sharesAsShare: false, tabKind: (id) => kinds[id] ?? null };
@@ -42,6 +42,19 @@ test("voice search opens the voice screen once the phone can recognise speech", 
 test("a tab link switches to that tab when it is still open", () => {
   assert.deepEqual(linkAction({ kind: "tab", id: "t1" }, browsing), { kind: "switchTab", id: "t1" });
   assert.deepEqual(linkAction({ kind: "tab", id: "gone" }, browsing), { kind: "none" });
+});
+
+test("a tab opened or restored from Spotlight or Android's launcher search is counted; a private, gone or other tab link is not", () => {
+  const counted = (link: IncomingLink) => opensFromSystemSearch(link, linkAction(link, browsing));
+  for (const source of ["spotlight", "systemSearch"]) {
+    assert.equal(counted({ kind: "tab", id: "t1", source }), true);
+    assert.equal(counted({ kind: "tab", id: "a1", source }), true);
+    assert.equal(counted({ kind: "tab", id: "p1", source }), false);
+    assert.equal(counted({ kind: "tab", id: "gone", source }), false);
+  }
+  assert.equal(counted({ kind: "tab", id: "t1", source: "system" }), false);
+  assert.equal(counted({ kind: "tab", id: "t1" }), false);
+  assert.equal(opensFromSystemSearch({ kind: "tab", id: "t1", source: "systemSearch" }, { kind: "hold" }), false);
 });
 
 test("Mac tabs opens Spaces while syncing and Sync With Mac otherwise; the inbox link applies the inbox", () => {

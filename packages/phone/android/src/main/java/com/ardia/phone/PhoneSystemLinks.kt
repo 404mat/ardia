@@ -133,7 +133,11 @@ object PhoneSystemLinks {
         val scheme = uri.scheme?.lowercase() ?: return null
         if (scheme == "http" || scheme == "https") return mapOf("kind" to "open", "url" to uri.toString(), "source" to "web")
         if (scheme != SystemLink.SCHEME) return null
-        val source = if (declaredSource == "shortcut") "shortcut" else "system"
+        val source = when {
+            declaredSource == "shortcut" -> "shortcut"
+            declaredSource == TabSearchIndex.SOURCE && uri.host?.lowercase() == "tab" -> TabSearchIndex.SOURCE
+            else -> "system"
+        }
         if (uri.host?.lowercase() == INBOX_HOST) return mapOf("kind" to "inbox", "source" to source)
         return SystemLink.parse(uri.toString())?.takeIf(SyncOffer::allows)?.let { payload(it, source) }
     }

@@ -1,8 +1,10 @@
 package com.ardia.browser.android
 
+import android.content.ComponentName
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
+import com.ardia.browser.android.system.ShortcutActivity
 import com.ardia.phone.FirstScreenDrawn
 import com.ardia.phone.InsetHold
 import com.ardia.phone.InsetsLab
@@ -12,6 +14,7 @@ import com.ardia.phone.PhoneSystemLinks
 import com.ardia.phone.ReactBack
 import com.ardia.phone.RestorableState
 import com.ardia.phone.SystemBars
+import com.ardia.phone.TabSearchIndex
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
@@ -43,6 +46,11 @@ class MainActivity : ReactActivity() {
     override fun onResume() {
         super.onResume()
         SystemBars.apply(window)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        TabSearchIndex.update(this, ComponentName(this, ShortcutActivity::class.java), R.drawable.shortcut_tab, R.drawable.shortcut_tab_archived)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
