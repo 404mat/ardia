@@ -13,6 +13,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("acted_full_screen.rs later dispatch", "token-captured"),
     ("acted_full_screen.rs watch block", "per-event"),
     ("acted_full_screen.rs watch block", "per-event"),
+    ("adopt.rs ask_in_window executor", "token-captured"),
     ("boot.rs schedule dispatch", "per-event"),
     ("calendar.rs on_change block", "per-event"),
     ("calendar.rs start thread", "per-event"),
