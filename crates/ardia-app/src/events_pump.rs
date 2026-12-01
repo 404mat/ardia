@@ -1010,6 +1010,8 @@ impl AppCoordinator {
                 if self.peek_page_message(tab, &message) {
                 } else if message.kind == "newTabLink" {
                     self.note_link_click_message(tab, &message);
+                } else if message.kind == "appLinkTab" {
+                    self.note_app_link_message(tab, &message);
                 } else if matches!(message.kind.as_str(), "notification" | "notificationClose") {
                     self.chromium_page_notification(tab, &message);
                 } else if message.kind == "scroll" && message.main_frame {
@@ -1572,6 +1574,11 @@ impl AppCoordinator {
             _ => {
                 let opener_engine = opener;
                 let opener = opener.and_then(|opener| self.state_tab(opener));
+                if let Some(engine) = opener_engine.filter(|_| {
+                    opener.is_some() && crate::link_clicks::waits_for_click(disposition)
+                }) {
+                    self.note_link_tab_opening(tab, engine);
+                }
                 let profile = match owner {
                     Some(ProfileOwner::Regular(profile)) => {
                         Some(self.space_sharing_engine_profile(
@@ -2073,6 +2080,7 @@ impl AppCoordinator {
 
     fn on_tab_will_close(&self, tab: EngineTabId) {
         self.note_shown_tab_closing(tab);
+        self.forget_app_link_tab(tab);
         self.forget_page_notes_of(tab);
         self.drop_tab_held_prompts(tab);
         if self.is_popup_tab(tab) {
