@@ -69,6 +69,14 @@ impl AppCoordinator {
         Ok(CommandOutcome::Ran)
     }
 
+    pub(crate) fn has_capture_target(&self, tab: &TabId) -> bool {
+        #[cfg(target_os = "macos")]
+        if crate::webkit::page::view(tab).is_some() {
+            return true;
+        }
+        self.engine_tab(tab).is_some()
+    }
+
     fn screenshot_reply(&self, tab: &TabId) -> Reply<ScreenshotCopy> {
         #[cfg(target_os = "macos")]
         if let Some(view) = crate::webkit::page::view(tab) {
