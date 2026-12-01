@@ -287,6 +287,8 @@ pub(crate) struct EngineSide {
     parked: Vec<LocalTask>,
 }
 
+pub const PLUGIN_START_MS: &str = "plugin_start_ms";
+
 pub struct AppCoordinator {
     me: Weak<AppCoordinator>,
     pub(crate) store: Arc<BrowserStore>,
@@ -509,7 +511,12 @@ impl AppCoordinator {
     }
 
     pub fn start_plugins(self: &Arc<Self>, data_dir: &std::path::Path, scratch: bool) {
+        let started = std::time::Instant::now();
         let service = crate::plugins::start(self, data_dir, scratch);
+        ardia_telemetry::counts::add(
+            PLUGIN_START_MS,
+            started.elapsed().as_millis().min(u128::from(u32::MAX)) as u64,
+        );
         let config_dir = service.folders().config_dir.clone();
         *self.plugins.lock() = Some(service);
         crate::config_problems::start(self);
@@ -3021,6 +3028,18 @@ impl UiHost for AppCoordinator {
 
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView> {
         self.tab_views(&tab_id)
+    }
+
+    fn page_frame(&self, tab_id: &TabId) -> Option<ardia_engine::PageFrame> {
+        if self.backend != EngineBackend::Mac {
+            return None;
+        }
+        let engine_tab = self.engine_tab(tab_id)?;
+        let side = self.side.get()?;
+        let engine = self.engine()?;
+        let side = side.borrow();
+        let view = side.views.get(&engine_tab)?;
+        engine.page_frame(view).ok()
     }
 
     fn icon_theme_for(&self, tab_id: TabId) -> Option<IconTheme> {
