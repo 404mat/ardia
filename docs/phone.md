@@ -2603,7 +2603,10 @@ and the page appear only where the native side offers more than the default.
   wallpaper's colours, so a choice's own colours can't show there; the painted icons share the joined hills and the
   minimal ones share the split hills (`ic_launcher_minimal_monochrome`), so the style still reads. Recents takes its icon from the activity, not the alias, so
   `BrowserActivity` sets a task description with the chosen icon when it opens, and the switch sets it again, the
-  default's included, on a task that outlives it (one a link or a shortcut opened).
+  default's included, on a task that outlives it (one a link or a shortcut opened). Checked on the POCO F4 in
+  `dumpsys activity recents`: such a task's description went from Plum's icon to Ocean's, then to the default's.
+  POCO Launcher's own Recents screen ignores the description and draws the icon of the entry the task was opened
+  from, so there the change shows only on tasks opened from the launcher.
   - **The switch waits until the app is left.** Android removes every task whose launch intent names a component
     that gets disabled (`RecentTasks.cleanupDisabledPackageTasksLocked`), `DONT_KILL_APP` or not, and a task opened
     from the launcher names the alias. On the POCO F4 (Android 14) the first build switched on the tap, and Ardia
