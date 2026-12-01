@@ -87,6 +87,7 @@ published_row() {
 tag_has_key() {
   local tag=$1 key=$2 tagged tagged_key
   tagged=$(gh api "repos/$gh_repo/commits/refs/tags/$tag" --jq .sha)
+  git -C "$repo" cat-file -e "$tagged^{commit}" 2>/dev/null || git -C "$repo" fetch -q origin main
   git -C "$repo" cat-file -e "$tagged^{commit}" 2>/dev/null ||
     { echo "publish: $tag points at ${tagged:0:12}, which isn't a commit on main; check the tag by hand" >&2; exit 1; }
   tagged_key=$("$repo/engine/engine-key.sh" --platform win "$tagged")
