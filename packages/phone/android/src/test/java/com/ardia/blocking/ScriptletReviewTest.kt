@@ -123,7 +123,7 @@ class ScriptletReviewTest {
 
     @Test
     fun anExceptionWithAnArgumentForEveryCommaIsStillServedFromItsCache() = runBlocking {
-        val text = "example.com#@#+js(trusted-ra" + ",".repeat(9000) + ")"
+        val text = "! Title: uBlock filters\nexample.com#@#+js(trusted-ra" + ",".repeat(9000) + ")"
         val parsed = FilterParser.parse(text, "ublock-filters")
         assertEquals(1, parsed.convertedLines)
         assertEquals(9001, parsed.scriptlets.bodies.single().size)
