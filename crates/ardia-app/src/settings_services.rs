@@ -587,6 +587,14 @@ impl AppCoordinator {
             let services = ardia_engine::Services::new(engine.as_ref(), &dir);
             let stale = call.stale();
             let installs = matches!(call, SettingsCall::InstallUnpackedExtension { .. });
+            let changes_extensions = matches!(
+                call,
+                SettingsCall::SetExtensionEnabled { .. }
+                    | SettingsCall::ConfigureExtension { .. }
+                    | SettingsCall::ReloadExtension { .. }
+                    | SettingsCall::UninstallExtension { .. }
+                    | SettingsCall::InstallUnpackedExtension { .. }
+            );
             let result: Result<Value, String> = match call {
                 SettingsCall::UnlockPasswords(_) => {
                     let reply = services.passwords().unlock().await;
@@ -736,7 +744,9 @@ impl AppCoordinator {
                 }
                 if result.is_ok() && installs {
                     ardia_telemetry::counts::count("unpacked_extension_installs");
-                    me.extensions_changed();
+                }
+                if result.is_ok() && changes_extensions {
+                    me.refresh_toolbar_extensions();
                 }
             }
             let _ = answer.send(result);

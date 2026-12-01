@@ -486,9 +486,10 @@ impl AppCoordinator {
 
     pub(crate) fn extension_list(&self, window: &WindowId) -> ExtensionList {
         let shown = self.shown_tab(window);
+        let profile = self.extension_profile(window).map(|(profile, _)| profile);
         let cached = self.bridge.lock().toolbar_snapshots.get(window).cloned();
         match cached {
-            Some((tab, list)) if tab == shown && list.loaded => list,
+            Some((tab, list)) if tab == shown && list.loaded && list.profile == profile => list,
             Some((_, list)) => {
                 self.schedule_snapshot(window);
                 list
@@ -496,7 +497,7 @@ impl AppCoordinator {
             None => {
                 self.schedule_snapshot(window);
                 ExtensionList {
-                    profile: self.extension_profile(window).map(|(profile, _)| profile),
+                    profile,
                     loaded: false,
                     items: Arc::default(),
                 }
@@ -684,20 +685,27 @@ impl AppCoordinator {
                     Vec::new()
                 }
             };
-            {
+            let reload = {
                 let mut bridge = me.bridge.lock();
                 bridge.extension_loading.remove(&profile);
-                bridge.extension_lists.insert(profile, items);
-            }
+                bridge.extension_lists.insert(profile.clone(), items);
+                bridge.action_states.clear();
+                bridge.extension_reload.remove(&profile)
+            };
             me.password_app_lists_changed();
             me.refresh_snapshots();
+            if reload {
+                me.fetch_extensions(&profile);
+            }
         });
     }
 
-    pub(crate) fn extensions_changed(&self) {
+    pub(crate) fn refresh_toolbar_extensions(&self) {
         let stale: Vec<ProfileId> = {
             let mut bridge = self.bridge.lock();
             bridge.action_states.clear();
+            let loading: Vec<ProfileId> = bridge.extension_loading.iter().cloned().collect();
+            bridge.extension_reload.extend(loading);
             bridge
                 .extension_lists
                 .drain()
@@ -707,8 +715,12 @@ impl AppCoordinator {
         for profile in stale {
             self.fetch_extensions(&profile);
         }
-        self.refresh_extension_settings();
         self.refresh_snapshots();
+    }
+
+    pub(crate) fn extensions_changed(&self) {
+        self.refresh_toolbar_extensions();
+        self.refresh_extension_settings();
     }
 
     pub(crate) fn extension_actions_changed(&self) {
