@@ -200,6 +200,7 @@ export function createDiscordBot(config: BotConfig, assistant: SupportAssistant)
       for (let i = 0; i < chunks.length; i++) {
         const chunk = chunks[i];
         if (!chunk) continue;
+        if (i > 0 && !await search.canShare()) break;
         if (i === 0) {
           await message.reply({
             content: chunk,
