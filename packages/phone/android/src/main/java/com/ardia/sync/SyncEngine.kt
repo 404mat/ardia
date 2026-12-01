@@ -83,7 +83,6 @@ class SyncEngine(
     }
 
     @Synchronized
-    @Synchronized
     fun changeStorage(storage: SyncStorage) {
         checkLive()
         host.use(storage)
