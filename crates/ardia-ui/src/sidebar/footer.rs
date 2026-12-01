@@ -401,6 +401,11 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
         dots_row_room(width, side_room),
         1.0 / crate::scale::current(),
     ) else {
+        with_footer(&key, |s| s.reorder = None);
+        crate::sidebar::drag::with_drag(&key, |s| {
+            s.over_profile = None;
+            s.profile_hold = None;
+        });
         return div().id("profile-switcher").into_any_element();
     };
     let row: f32 = widths.iter().sum();
