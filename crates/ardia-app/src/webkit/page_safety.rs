@@ -2221,8 +2221,10 @@ fn restorable_snapshot(folder: &std::path::Path, saved: &serde_json::Value) -> b
 }
 
 const MAX_COPIED_HISTORY_BYTES: usize = 32 * 1024 * 1024;
+const COPIED_HISTORY_WAITS: std::time::Duration = std::time::Duration::from_secs(60);
 
 struct CopiedHistory {
+    taken: std::time::Instant,
     profile: String,
     generation: u64,
     url: String,
@@ -2257,6 +2259,7 @@ pub fn copy_history(copy: &TabId, source: &TabId, profile: &str) {
         return;
     }
     let copied = CopiedHistory {
+        taken: std::time::Instant::now(),
         profile: profile.to_owned(),
         generation,
         url,
@@ -2266,7 +2269,11 @@ pub fn copy_history(copy: &TabId, source: &TabId, profile: &str) {
 }
 
 pub fn keep_copied_history(waiting: impl Fn(&TabId) -> bool) {
-    COPIED_HISTORY.with(|copies| copies.borrow_mut().retain(|tab, _| waiting(tab)));
+    COPIED_HISTORY.with(|copies| {
+        copies
+            .borrow_mut()
+            .retain(|tab, copied| copied.taken.elapsed() < COPIED_HISTORY_WAITS && waiting(tab))
+    });
 }
 
 fn take_copied_history(spec: &PageSpec) -> Option<(String, Vec<u8>)> {

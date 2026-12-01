@@ -788,12 +788,15 @@ impl Tx<'_> {
             .get(&window)
             .and_then(|w| w.tab_ids.iter().position(|t| t == id))
             .map(|i| i + 1);
+        let page_holder = crate::pin_share::holder_of_page(Some(&*tab))
+            .and_then(|holder| self.s.tabs.get(holder))
+            .cloned()
+            .unwrap_or_else(|| tab.clone());
         let snapshot = TabSnapshot {
             pin: None,
+            engine: page_holder.engine,
             ..tab.snapshot()
         };
-        let page_holder = crate::pin_share::holder_of_page(Some(&*tab)).unwrap_or(id);
-        let source_engine = crate::engines::tab_engine(self.s, page_holder.as_str());
         let new = self.new_tab(
             &window,
             NewTab {
@@ -808,13 +811,9 @@ impl Tx<'_> {
             } else {
                 let mut copied = TabPage::ADOPTED;
                 copied.request(&requested);
+                copied.made_by = page_holder.page.adopted_from();
                 copied
             };
-        }
-        if crate::engines::tab_engine(self.s, new.as_str()) != source_engine
-            && let Some(t) = self.tab_mut(&new)
-        {
-            t.engine = Some(source_engine);
         }
         self.activate(&new);
         Ok(new)

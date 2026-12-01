@@ -107,4 +107,8 @@ fn a_copy_runs_in_the_engine_its_source_page_runs_in() {
     });
     let copy = w.act(Action::DuplicateTab { tab }).tab.expect("a copy");
     assert_eq!(tab_engine(&w.state, copy.as_str()), PageEngine::Webkit);
+    assert_eq!(
+        w.state.tabs[&copy].engine, None,
+        "the copy saves no engine its source didn't"
+    );
 }

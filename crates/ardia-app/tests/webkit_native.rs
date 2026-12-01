@@ -1038,17 +1038,17 @@ true"#,
             page::close(copy);
             opened
         };
-        let _ = std::fs::remove_file(
-            history
-                .join(format!(
-                    "p{}",
-                    ardia_app::webkit::page_text::hex_upper("native-test")
-                ))
-                .join(ardia_app::webkit::page_text::hex_upper(source.as_str())),
-        );
+        let source_file = history
+            .join(format!(
+                "p{}",
+                ardia_app::webkit::page_text::hex_upper("native-test")
+            ))
+            .join(ardia_app::webkit::page_text::hex_upper(source.as_str()));
+        let _ = std::fs::remove_file(&source_file);
+        let only_live = !source_file.exists();
         run.check(
             "a copy of an open page starts with its back and forward history",
-            in_the_middle && opens_in_the_middle(&TabId::new("native-copy-of-open")),
+            in_the_middle && only_live && opens_in_the_middle(&TabId::new("native-copy-of-open")),
         );
         page::flush_history();
         page::close(&source);
