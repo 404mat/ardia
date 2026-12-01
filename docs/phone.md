@@ -232,7 +232,7 @@ The Expo app has the Compose app's entry points, beside the iPhone's:
 | Share extension | a share target (`ShareActivity`): Open in Ardia, Search in Ardia, and Send to Your Mac where sync is offered |
 | Open in Ardia action | the same share target, and Search in Ardia in the text selection menu (`PROCESS_TEXT`) |
 | App Intents and Siri phrases | `WEB_SEARCH` intents; no assistant phrases |
-| Spotlight for open and archived tabs | none |
+| Spotlight for open and archived tabs | the launcher's search, on launchers that search app shortcuts (Pixel Launcher): open and archived tabs as long-lived shortcuts, see "Tabs in the launcher's search" |
 | Handoff of the current page | none: Android has no counterpart |
 
 Where it can be shared, it is the app's own code:
@@ -255,6 +255,23 @@ Where it can be shared, it is the app's own code:
   `FileChooserPlan`); the answers `takePhoto` and `recordVideo` capture through the shared capture provider.
 - **Open App Links In.** A global default (`pages.appLinksDefault`, `setAppLinksDefault`) with each site on,
   off or following it (`setOpensLinksInApps(host, null)`).
+- **Tabs in the launcher's search** (#5712). Android has no Spotlight; what a launcher's search shows from other
+  apps is its own choice. Checked on 2026-12-01 with a spike app that offered the same fake tabs three ways:
+  Pixel Launcher on the Pixel 9 emulator (Android 15) lists an app's long-lived dynamic shortcuts under "From your
+  apps", matching the start of the label, and shows nothing from AppSearch (`setSchemaTypeDisplayedBySystem`) or from
+  a global-search `searchable` provider; a shortcut that isn't long-lived, or is excluded from the launcher surface,
+  doesn't show. So `TabSearchIndex` (`packages/phone`) publishes the tabs as long-lived dynamic shortcuts. On each
+  `MainActivity.onPause` a low-priority thread reads `browser.db` (open tabs by last use, then archived ones, web
+  addresses only, as iPhone's `SpotlightIndexer`) and sets as many as the launcher's per-app budget leaves after the
+  manifest shortcuts (15 in all on both phones checked, so about 11 tabs, where iPhone indexes every open tab and 500
+  archived ones). The list is compared with what the system holds, so an unchanged list is never written again, and a
+  tab deleted from the Archive or cleared leaves it on the next pause; a closed tab is an archived tab and stays, as
+  in Spotlight. Private tabs are never in `browser.db`. Nothing runs at startup or while the import from the old app
+  is pending; below Android 11 (no long-lived shortcuts) nothing is published. A result opens `ardia://tab/<id>`
+  through `ShortcutActivity` with source `systemSearch`: the id must be 1 to 64 of `A-Z a-z 0-9 _ -`, and the app
+  switches to it only if it is a stored open tab, or restores it from the Archive, never navigating to anything the
+  intent carries. The shortcuts also fill the app icon's long-press menu after Search, Voice Search and Incognito
+  Tab, so the most recent tab shows there as the fourth row in a release build.
 
 **What the Codex review of 15 November changed.**
 - A share sent with Ardia cold waits for sync to load before it gives up. It is recorded before the wait, and a
