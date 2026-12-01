@@ -971,3 +971,74 @@ fn a_blank_little_ardia_opens_with_its_search_bar_focused_and_escape_closes_it(
         "Escape closes a blank Little Ardia window"
     );
 }
+
+#[gpui::test]
+fn link_loaded_and_reopened_little_ardia_windows_keep_search_closed(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let link_id = host
+        .open_window(WindowKind::LittleArdia, None)
+        .expect("blank little window for link");
+    let link_tab = host
+        .store()
+        .snapshot()
+        .active_tab(link_id.as_str())
+        .expect("tab")
+        .id
+        .clone();
+    let shared: Arc<dyn UiHost> = host.clone();
+    let handle = cx
+        .update(|cx| {
+            open_little_ardia_window(
+                shared,
+                OpenWindowTarget {
+                    window_id: link_id,
+                    ..OpenWindowTarget::default()
+                },
+                cx,
+            )
+        })
+        .expect("little ardia opens")
+        .downcast::<LittleArdiaWindowView>()
+        .expect("a little ardia window");
+    cx.run_until_parked();
+    assert!(
+        handle
+            .update(cx, |view, _, _| view.panel().is_open())
+            .expect("open")
+    );
+    host.dispatch(Action::UpdatePage {
+        tab: link_tab,
+        update: ardia_state::PageUpdate {
+            url: Some("https://clicked.example/".into()),
+            ..ardia_state::PageUpdate::default()
+        },
+    });
+    cx.run_until_parked();
+    assert!(
+        !handle
+            .update(cx, |view, _, _| view.panel().is_open())
+            .expect("open"),
+        "assigning a URL to a blank Little Ardia closes its auto-opened search bar"
+    );
+
+    let saved_id = host
+        .open_window(WindowKind::LittleArdia, Some("https://restored.example/"))
+        .expect("saved little window");
+    host.dispatch(Action::CloseWindow { window: saved_id });
+    host.dispatch(Action::ReopenClosed { window: None });
+    let state = host.store().snapshot();
+    let reopened = state
+        .windows
+        .values()
+        .find(|w| {
+            w.kind == WindowKind::LittleArdia
+                && state
+                    .active_tab(w.id.as_str())
+                    .is_some_and(|t| t.url == "https://restored.example/")
+        })
+        .expect("reopened little window");
+    assert!(
+        !reopened.chrome.command_bar.open,
+        "reopening a closed Little Ardia with a URL keeps search closed"
+    );
+}

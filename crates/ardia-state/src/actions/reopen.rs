@@ -330,7 +330,8 @@ impl Tx<'_> {
         if entry.small && !entry.tab.profile_id.is_incognito() {
             let profile =
                 Some(entry.tab.profile_id.clone()).filter(|p| self.s.profiles.contains_key(p));
-            let window = self.open_window(WindowKind::LittleArdia, profile, None, None)?;
+            let initial_url = (!entry.tab.url.is_empty()).then(|| entry.tab.url.clone());
+            let window = self.open_window(WindowKind::LittleArdia, profile, initial_url, None)?;
             let first = self.s.windows[&window]
                 .tab_ids
                 .first()
