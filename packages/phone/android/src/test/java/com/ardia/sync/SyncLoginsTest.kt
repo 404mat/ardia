@@ -16,10 +16,14 @@ class SyncLoginsTest {
         @Volatile
         private var transitions = 0L
 
+        @Volatile
+        var onEnd: () -> Unit = {}
+
         override fun transition(): Long = transitions
 
         override fun endConnection(after: Long?): Long? {
             calls += "end"
+            onEnd()
             transitions += 1
             return transitions
         }
@@ -54,10 +58,10 @@ class SyncLoginsTest {
         }
     }
 
-    private fun rig(): Triple<FakeDevice, HeldExecutor, SyncController> {
+    private fun rig(sink: (MutableList<String>) -> RecordingSink = ::RecordingSink): Triple<FakeDevice, HeldExecutor, SyncController> {
         val device = FakeDevice()
         val held = HeldExecutor()
-        val controller = SyncController(makeDevice = { device }, timers = ManualTimers(), executor = held, logins = RecordingSink(device.calls))
+        val controller = SyncController(makeDevice = { device }, timers = ManualTimers(), executor = held, logins = sink(device.calls))
         held.runAll()
         device.calls.clear()
         return Triple(device, held, controller)
@@ -74,6 +78,29 @@ class SyncLoginsTest {
         held.runAll()
         stopping.join()
         assertTrue(device.calls.indexOf("end") < device.calls.indexOf("stop"))
+    }
+
+    @Test
+    fun aStopWhoseCallerIsCancelledWhileItRevokesStillRunsToTheEnd() = runBlocking {
+        val inEnd = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val (device, held, controller) = rig { calls ->
+            RecordingSink(calls).apply {
+                onEnd = {
+                    inEnd.countDown()
+                    release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            }
+        }
+        val stopping = launch(Dispatchers.Default) { controller.stopSyncing() }
+        assertTrue(inEnd.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        stopping.cancel()
+        release.countDown()
+        val deadline = System.currentTimeMillis() + 5_000
+        while (synchronized(held.waiting) { held.waiting.isEmpty() } && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        held.runAll()
+        stopping.join()
+        assertTrue(device.calls.toString(), device.calls.contains("stop"))
     }
 
     @Test

@@ -113,6 +113,8 @@ class Rig(
     val lab = ArrayList<String>()
     var onLab: (String) -> Unit = {}
     val activations = ArrayList<String?>()
+    var rebuilds = 0
+    var clock = 1_000_000L
     val replica = Replica()
     val files = FaultyFiles(directory)
     val store: LoginStore = LoginStore(
@@ -130,6 +132,8 @@ class Rig(
             onLab(it)
         },
         activationChanged = { activations += it },
+        rebuild = { rebuilds += 1 },
+        now = { clock },
     )
     val profiles = listOf(profile("p1", "Personal"), profile("p2", "Work"))
 

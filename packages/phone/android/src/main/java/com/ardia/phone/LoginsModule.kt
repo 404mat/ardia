@@ -33,7 +33,11 @@ class LoginsModule : Module() {
             lab("switch asked ${if (on) "on" else "off"}: supported ${LoginStore.supported(app)}, screen lock ${LoginStore.deviceSecure(app)}, can prove ${LoginStore.canProve(app)}")
             if (!LoginStore.supported(app)) return@AsyncFunction state(app)
             if (on) {
-                if (!LoginStore.lockReady(app)) return@AsyncFunction state(app) + ("needsScreenLock" to true)
+                when (LoginStore.lock(app)) {
+                    com.ardia.logins.Readiness.NOT_READY -> return@AsyncFunction state(app) + ("needsScreenLock" to true)
+                    com.ardia.logins.Readiness.UNKNOWN -> return@AsyncFunction state(app) + ("lockUnavailable" to true)
+                    com.ardia.logins.Readiness.READY -> Unit
+                }
                 if (!LoginStore.switchOn(app, true)) {
                     lab("the switch couldn't be saved on")
                     return@AsyncFunction state(app) + ("saveFailed" to true)
@@ -49,10 +53,9 @@ class LoginsModule : Module() {
 
         AsyncFunction("removeFromPhone") { ->
             val app = context
-            LoginStore.retryUnsavedOff(app)
+            val saved = LoginStore.switchOn(app, false)
             val ok = LoginStore.shared(app).revoke()
-            lab("remove from phone asked: ${if (ok) "nothing left" else "still something on this phone"}")
-            if (ok && LoginStore.switchedOn(app)) SyncController.active?.refreshLogins()
+            lab("remove from phone asked: ${if (ok) "nothing left" else "still something on this phone"}; filling turned off${if (saved) "" else " (not saved yet)"}")
             state(app)
         }
 
@@ -103,7 +106,13 @@ class LoginsModule : Module() {
             put("supported", supported)
             put("providerEnabled", on)
             put("count", if (ready) store.count else 0)
-            if (on && !LoginStore.lockReady(app)) put("needsScreenLock", true)
+            if (on) {
+                when (LoginStore.lock(app)) {
+                    com.ardia.logins.Readiness.NOT_READY -> put("needsScreenLock", true)
+                    com.ardia.logins.Readiness.UNKNOWN -> put("lockUnavailable", true)
+                    com.ardia.logins.Readiness.READY -> Unit
+                }
+            }
             if (store.revokeFailed) put("leftOnPhone", true)
             if (LoginStore.offUnsaved(app)) put("offNotSaved", true)
         }

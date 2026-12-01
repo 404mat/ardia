@@ -66,6 +66,7 @@ function page({ protocol = "https:", bridgeIsEventTarget = false, subframe = fal
       return values.get(this);
     },
     set(value) {
+      if (this.throwOnSet || (this.type === "file" && value !== "")) throw new Error("InvalidStateError");
       values.set(this, value);
     },
   });
@@ -185,6 +186,23 @@ test("a fill for a field that changed after the report is refused and writes not
     assert.equal(p.password.value, "");
     assert.equal(p.username.value, "");
     assert.equal(p.sent.at(-1), `loginFillRefused:${JSON.stringify({ t: token, f: field })}`);
+  }
+});
+
+test("a write that throws or a username swapped to a file input refuses, replies and leaves the script listening", () => {
+  for (const change of [(p) => (p.username.throwOnSet = true), (p) => (p.password.throwOnSet = true), (p) => (p.username.type = "file")]) {
+    const p = page();
+    p.focus(p.password);
+    const { t: token, f: field } = reportOf(p.sent[0]);
+    change(p);
+    p.deliver(`loginFill:${JSON.stringify({ t: token, f: field, u: "ada", p: "s3cret" })}`);
+    assert.equal(p.sent.at(-1), `loginFillRefused:${JSON.stringify({ t: token, f: field })}`);
+    assert.equal(p.password.value, "");
+    const before = p.sent.length;
+    p.document.activeElement = null;
+    p.focus(p.password);
+    assert.equal(p.sent.length, before + 1, "the next focus still reports");
+    assert.match(p.sent.at(-1), /^loginField:/);
   }
 });
 

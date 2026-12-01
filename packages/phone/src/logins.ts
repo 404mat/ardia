@@ -1,7 +1,7 @@
 import { requireOptionalNativeModule } from "expo-modules-core";
 import type { Subscription } from "./pageTypes";
 
-export type LoginsState = { supported: boolean; providerEnabled: boolean; count: number; needsScreenLock?: boolean; leftOnPhone?: boolean; offNotSaved?: boolean };
+export type LoginsState = { supported: boolean; providerEnabled: boolean; count: number; needsScreenLock?: boolean; lockUnavailable?: boolean; leftOnPhone?: boolean; offNotSaved?: boolean };
 
 type LoginsNative = {
   state(): Promise<LoginsState>;
@@ -19,10 +19,10 @@ const count = (value: unknown) => (typeof value === "number" && Number.isSafeInt
 
 export function loginsStateOf(raw: unknown): LoginsState {
   if (!raw || typeof raw !== "object") return UNSUPPORTED;
-  const { supported, providerEnabled, count: total, needsScreenLock, leftOnPhone, offNotSaved } = raw as Partial<Record<keyof LoginsState, unknown>>;
+  const { supported, providerEnabled, count: total, needsScreenLock, lockUnavailable, leftOnPhone, offNotSaved } = raw as Partial<Record<keyof LoginsState, unknown>>;
   if (supported !== true) return leftOnPhone === true ? { ...UNSUPPORTED, leftOnPhone: true } : UNSUPPORTED;
   const state: LoginsState = { supported: true, providerEnabled: providerEnabled === true, count: count(total) };
-  return { ...state, ...(needsScreenLock === true ? { needsScreenLock: true } : {}), ...(leftOnPhone === true ? { leftOnPhone: true } : {}), ...(offNotSaved === true ? { offNotSaved: true } : {}) };
+  return { ...state, ...(needsScreenLock === true ? { needsScreenLock: true } : {}), ...(lockUnavailable === true ? { lockUnavailable: true } : {}), ...(leftOnPhone === true ? { leftOnPhone: true } : {}), ...(offNotSaved === true ? { offNotSaved: true } : {}) };
 }
 
 export const logins = {

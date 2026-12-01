@@ -40,6 +40,13 @@ test("Android says when a switch-off could not remove what this phone holds, and
   const left = passwordsLeftCopy("android");
   assert.equal(left.action, "Remove Passwords");
   assert.doesNotMatch(left.footer + left.title, /Mac/);
+  assert.match(left.footer, /also turns off filling/, "removing them turns the switch off, so the passwords aren't fetched again at once");
+});
+
+test("Android tells a phone whose lock can't be checked right now to try later, not to set one", () => {
+  const line = passwordsReadyLine({ supported: true, providerEnabled: true, count: 0, lockUnavailable: true }, "android");
+  assert.match(line, /Try again later/);
+  assert.doesNotMatch(line, /Set a screen lock/);
 });
 
 test("Android says when turning off could not be saved", () => {

@@ -299,7 +299,10 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   and is saved again on every state read and on returning to the foreground; an on that can't be saved stays off and
   says so. When cleanup can't delete the files or the key pair (`leftOnPhone`), Settings › Passwords shows "Passwords
   Are Still on This Phone" with a Remove Passwords row that retries the cleanup (`ArdiaLogins.removeFromPhone`), and
-  after Stop Syncing, when the Passwords page is gone, the Sync page shows the same notice and row.
+  after Stop Syncing, when the Passwords page is gone, the Sync page shows the same notice and row. Remove Passwords
+  also turns the switch off (the notice says so), so a successful cleanup isn't followed by the passwords being fetched
+  again. When the device check can't be asked right now (`BIOMETRIC_ERROR_HW_UNAVAILABLE`), the row says to try again
+  later (`lockUnavailable`) instead of asking for a screen lock the phone already has.
 - **What the phone keeps.** Nothing is decrypted or copied ahead of time. The phone keeps the sealed records the
   current view lists, plus one way to open them, in one directory of credential-encrypted storage
   (`noBackupFilesDir/Logins`, `LoginFiles`):
@@ -315,7 +318,8 @@ from every other app. The user's own autofill service keeps working in Ardia's p
     included; the picker shows them as U+FFFD), so no row the companion budgeted is dropped
     (`LoginIndexTest.aMixedListIsEligibleExactlyAsTheCompanionEmitsIt` runs one list through the companion's own
     `viewLogins` and then through Kotlin). Lone surrogates are written as `\u` escapes, which cost the 6 bytes they are
-    charged
+    charged. Record ids, row digests and the key binding hash each string's UTF-16 code units, so two usernames that
+    differ only by a lone surrogate stay two rows (`LoginIndexTest.usernamesThatDifferOnlyByALoneSurrogateStayTwoRows`)
     (`LoginStoreTest.theWorstCaseListTheCompanionCanEmitFitsTheIndexAndReadsBack`). Files are opened without
     following links, must be regular files, and their size is taken from the open channel.
   - `key`: the sync core's `password-key` (the HKDF-derived key `SyncKeys` opens seals with), wrapped with RSA-OAEP
@@ -345,8 +349,8 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   (`LoginRules.decide`, tested row by row in `LoginStoreTest.theRuleTableDecidesEveryInput`), the same shape as the
   iPhone's:
   - switch: `on` or `off`, the saved preference only;
-  - capability: `ready` (sync offered and a WebView with isolated worlds), `notReady`, or `unknown` when the check
-    throws;
+  - capability: `ready` (sync offered and a WebView with isolated worlds), `notReady`, or `unknown` when a probe
+    throws (a WebView feature probe that throws is `unknown`, never `notReady`);
   - lock and key: `ready`, `notReady` or `unknown` (a screen lock the device check can prove, and this activation's
     key pair present and not invalidated; a read that throws, and `BIOMETRIC_ERROR_HW_UNAVAILABLE`, are `unknown`;
     `DeviceConditions` maps the platform's answers and is tested as built, not with injected readiness);
@@ -387,7 +391,12 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   `SyncServiceLoginsTest.aStopThatLandsAfterConnectReadTheStopFlagRefusesConnectsRevokeAndItsSession`). Connect and
   Change Folder check the phrase and the folder before anything ends: a folder without this sync, or with another
   one, leaves the working logins offered (`SyncServiceLoginsTest.aFolderThatIsntThisSyncLeavesTheWorkingLoginsOffered`).
-  If Change Folder fails after its revoke, the old engine keeps its storage, forgets the view it last sent
+  Inside the transition, Change Folder reads the new folder again before anything is saved or released, keeps the old
+  storage and grant until that read succeeds, and puts the old storage back if saving fails
+  (`SyncServiceLoginsTest.aChainThatDisappearsBetweenTheCheckAndTheMoveLeavesTheOldFolderInPlace`). Once asked, Stop
+  Syncing runs to the end even if its caller is cancelled, so the stop flag it sets is always cleared
+  (`SyncLoginsTest.aStopWhoseCallerIsCancelledWhileItRevokesStillRunsToTheEnd`). If Change Folder fails after its
+  revoke, the old engine keeps its storage, forgets the view it last sent
   (`companionForgetView`) and gets a new connection, so its next cycle re-emits and re-activates
   (`SyncService.afterFolderChange`). Checked in `SyncService`: `start`, `connect`, `changeFolder`, `acknowledgeReset`,
   `stopSyncing`, `startOver` and `resetFromElsewhere`. Every
@@ -420,7 +429,11 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   `state`, require the activation the offer was made in, require the picked row still in that activation's index,
   read `key`, unwrap and check the binding, open that one sealed record with the password key, check its origin and
   username, recheck the page, hand it to the isolated world, wipe the password and the key. A pick is valid only for
-  the activation it was made in. A seal that won't open is counted then (`passwords_open_failed`).
+  the activation it was made in, and only with a key authorized for that activation. A key file that is gone or
+  malformed, a wrap that won't unwrap or is bound elsewhere, or a seal that won't open is counted then
+  (`passwords_open_failed`), tells the user the fill didn't work, and marks the activation bad: it is revoked and the
+  same view activates again, at most once per 10 minutes so a phone that keeps failing doesn't loop. A user who
+  isn't authenticated any more changes nothing.
 - **Plainly:** a password already handed to the page cannot be recalled. During a fill the app briefly holds a key
   that can open any synced password; it lives inside one function and is wiped. Android's sync already derives that
   key in the app process, so this adds only the fill path.
@@ -444,8 +457,12 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   prompting. The authorized key is dropped when the picker is dismissed and when the activation changes, which also
   cancels a fill in progress. In the isolated world the values are written only if the bound fields are still
   connected, in the same document and form, still a current-password field (and a username field), visible and still
-  focused; both values are set first and only then are `input` and `change` dispatched, so no page handler runs
-  between the check and the last write. The world answers `loginFilled` or `loginFillRefused`; only `loginFilled`
+  focused, and the username field must be a text, email or tel input; both values are set first and only then are
+  `input` and `change` dispatched, so no page handler runs between the check and the last write. Every write runs in
+  a `try` whose `finally` clears the fill flag and always answers, so a write that throws (a username swapped to a
+  file input) refuses and the script keeps listening. A report while the switch is off spends no rate budget; the
+  dedupe key includes the field id; the offer counts what the picker will show (at most 50); a late activation
+  notice can't clear a newer offer; and after the lock recovers, a focus report reconciles and re-offers. The world answers `loginFilled` or `loginFillRefused`; only `loginFilled`
   counts as a fill. `PageLoginsWorldTest` proves this in a real WebView against hostile pages, on the real fill path
   (the prompt and picker stubbed): a second password field focused by the page during the prompt or the picker gets
   nothing, and a page that retypes or rerenders the form on the username's `input` event sees both values already

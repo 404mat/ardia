@@ -88,11 +88,14 @@ class PageLoginsWorldTest {
         @Volatile
         var on = true
 
+        @Volatile
+        var lock = Readiness.READY
+
         override fun switchedOn() = on
 
         override fun capable() = Readiness.READY
 
-        override fun lock() = Readiness.READY
+        override fun lock() = lock
     }
 
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
@@ -460,6 +463,40 @@ class PageLoginsWorldTest {
         assertEquals(1, store.count)
         assertEquals(listOf(LoginFiles.INDEX, LoginFiles.KEY, LoginFiles.STATE), directory.list()!!.sorted())
         conditions.on = true
+    }
+
+    @Test
+    fun aUsernameSwappedToAFileInputDuringThePromptRefusesAndTheScriptKeepsListening() {
+        load("https://shop.example/login")
+        focus("p")
+        nextReport()
+        await { logins.offer.value != null }
+        startFill()
+        main("document.getElementById('u').type = 'file'")
+        onMain { authenticator.approve() }
+        val answers = quiet(2_000).map { it.data }
+        assertTrue(answers.toString(), answers.any { it?.startsWith(LoginFields.REFUSED) == true })
+        assertFalse(answers.toString(), answers.any { it?.startsWith(LoginFields.FILLED) == true })
+        assertEquals("", value("p"))
+        main("document.getElementById('u').type = 'email'")
+        focus("decoy")
+        quiet(600)
+        focus("p")
+        assertTrue(LoginFields.parse(nextReport().data) != null)
+        await { logins.offer.value != null }
+    }
+
+    @Test
+    fun aFocusAfterTheLockRecoversRepopulatesTheOffer() {
+        conditions.lock = Readiness.UNKNOWN
+        store.reconcile()
+        assertEquals(0, store.count)
+        conditions.lock = Readiness.READY
+        load("https://shop.example/login")
+        focus("p")
+        nextReport()
+        await { logins.offer.value != null }
+        assertEquals(1, logins.offer.value!!.count)
     }
 
     @Test

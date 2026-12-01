@@ -127,6 +127,18 @@ class SyncServiceLoginsTest {
     }
 
     @Test
+    fun aChainThatDisappearsBetweenTheCheckAndTheMoveLeavesTheOldFolderInPlace() {
+        val (rig, _) = activated()
+        val vanishing = folderWith(SyncKeys(entropy).chainTag)
+        val sink = object : LoginSink by rig.store {
+            override fun endConnection(after: Long?): Long? = rig.store.endConnection(after).also { File(vanishing, SyncKeys(entropy).chainTag).deleteRecursively() }
+        }
+        val service = SyncService(sync, FileKeyStore(keys), RuntimeEnvironment.getApplication().assets, LocalFolderAccess(), logins = sink)
+        assertEquals(ConnectResult.NoSyncData, service.changeFolder(SyncFolderPick.Folder(vanishing)))
+        assertEquals(working.path, (SyncFiles(sync).loadMeta().folder as SyncFolderLocation.Path).path)
+    }
+
+    @Test
     fun aFolderChangeThatFailsAfterItsRevokeRestoresTheConnectionAndForgetsTheView() {
         assertEquals(SyncService.FolderFollowUp.RESTORE, SyncService.afterFolderChange(ConnectResult.FolderUnavailable, running = true))
         assertEquals(SyncService.FolderFollowUp.RESTORE, SyncService.afterFolderChange(ConnectResult.KeyStoreFailed, running = true))

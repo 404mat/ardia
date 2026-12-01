@@ -250,7 +250,8 @@ class LoginStoreTest {
         val cipher = rig.authorize(old)
         rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse")))
         assertNull(rig.store.dispatch(old, cipher) { String(it) })
-        assertNull(rig.store.dispatch(old.copy(activation = rig.store.activation!!), cipher) { String(it) })
+        assertNull(rig.store.dispatch(old.copy(activation = rig.store.activation!!), cipher, authorizedFor = old.activation) { String(it) })
+        assertEquals(0, rig.rebuilds)
         assertEquals("correct horse", rig.password(rig.offered("https://shop.example").single()))
     }
 
@@ -272,18 +273,67 @@ class LoginStoreTest {
 
     @Test
     fun aWrappedKeyFromOneActivationWithAnIndexFromAnotherIsRefused() {
+        for (forged in listOf<(String, String, String) -> String>({ keyA, _, _ -> keyA }, { keyA, activationA, activationB -> keyA.replace(activationA, activationB) })) {
+            val rig = ready()
+            val keyA = File(rig.directory, LoginFiles.KEY).readText()
+            val activationA = rig.store.activation!!
+            rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse")))
+            val entryB = rig.offered("https://shop.example").single()
+            File(rig.directory, LoginFiles.KEY).writeText(forged(keyA, activationA, entryB.activation))
+            assertNull(rig.password(entryB))
+            holdsNothing(rig)
+        }
+    }
+
+    @Test
+    fun aWrapThatStillDecodesButWontUnwrapIsRebuiltOnceWithABackoffAndTheSameViewFillsAgain() {
         val rig = ready()
-        val keyA = File(rig.directory, LoginFiles.KEY).readText()
-        val activationA = rig.store.activation!!
-        rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse")))
-        val entryB = rig.offered("https://shop.example").single()
-        val keyB = File(rig.directory, LoginFiles.KEY).readText()
-        File(rig.directory, LoginFiles.KEY).writeText(keyA)
-        assertNull(rig.password(entryB))
-        File(rig.directory, LoginFiles.KEY).writeText(keyA.replace(activationA, entryB.activation))
-        assertNull(rig.password(entryB))
-        File(rig.directory, LoginFiles.KEY).writeText(keyB)
-        assertEquals("correct horse", rig.password(entryB))
+        val view = { rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse"), rig.replica.login("https://bank.example:8443", "luke", "hunter2"))) }
+        val garbage = java.util.Base64.getEncoder().encodeToString(ByteArray(256) { 7 })
+        val damage = { File(rig.directory, LoginFiles.KEY).let { it.writeText(it.readText().replace(Regex("\"wrapped\":\"[^\"]+\""), "\"wrapped\":\"$garbage\"")) } }
+        damage()
+        assertNull(rig.password(rig.offered("https://shop.example").single()))
+        holdsNothing(rig)
+        assertEquals(1, rig.rebuilds)
+        view()
+        assertEquals("correct horse", rig.password(rig.offered("https://shop.example").single()))
+        damage()
+        rig.clock += 1_000
+        assertNull(rig.password(rig.offered("https://shop.example").single()))
+        assertEquals(1, rig.rebuilds)
+        assertEquals(listOf(LoginFiles.INDEX, LoginFiles.KEY, LoginFiles.STATE), rig.onDisk())
+        rig.clock += LoginStore.REBUILD_BACKOFF_MILLIS
+        assertNull(rig.password(rig.offered("https://shop.example").single()))
+        assertEquals(2, rig.rebuilds)
+        holdsNothing(rig)
+    }
+
+    @Test
+    fun aKeyFileLostAfterValidationIsRebuiltAndTheSameViewFillsAgain() {
+        val rig = ready()
+        val entry = rig.offered("https://shop.example").single()
+        File(rig.directory, LoginFiles.KEY).delete()
+        assertNull(rig.password(entry))
+        assertEquals(1, rig.rebuilds)
+        holdsNothing(rig)
+        rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse"), rig.replica.login("https://bank.example:8443", "luke", "hunter2")))
+        assertEquals("correct horse", rig.password(rig.offered("https://shop.example").single()))
+    }
+
+    @Test
+    fun aCapabilityProbeThatThrowsChangesNothingAndOnlyARealNoRevokes() {
+        var worlds: Boolean? = true
+        val device = DeviceConditions(switch = { true }, offered = { true }, worlds = { worlds }, secure = { true }, answer = { android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS })
+        val rig = ready(Rig(device = device))
+        worlds = null
+        assertEquals(Readiness.UNKNOWN, device.capable())
+        rig.store.reconcile()
+        assertEquals(listOf(LoginFiles.INDEX, LoginFiles.KEY, LoginFiles.STATE), rig.onDisk())
+        worlds = true
+        assertTrue(rig.store.reconcile())
+        worlds = false
+        rig.store.reconcile()
+        holdsNothing(rig)
     }
 
     @Test

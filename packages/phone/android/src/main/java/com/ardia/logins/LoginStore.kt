@@ -37,14 +37,21 @@ interface LoginConditions {
 class DeviceConditions(
     private val switch: () -> Boolean,
     private val offered: () -> Boolean,
-    private val worlds: () -> Boolean,
+    private val worlds: () -> Boolean?,
     private val secure: () -> Boolean,
     private val answer: () -> Int?,
 ) : LoginConditions {
     override fun switchedOn(): Boolean = switch()
 
     override fun capable(): Readiness = try {
-        if (offered() && worlds()) Readiness.READY else Readiness.NOT_READY
+        when {
+            !offered() -> Readiness.NOT_READY
+            else -> when (worlds()) {
+                true -> Readiness.READY
+                false -> Readiness.NOT_READY
+                null -> Readiness.UNKNOWN
+            }
+        }
     } catch (error: Exception) {
         Readiness.UNKNOWN
     }
@@ -89,6 +96,8 @@ class LoginStore(
     private val lab: (String) -> Unit = {},
     private val random: SecureRandom = SecureRandom(),
     private val activationChanged: (String?) -> Unit = {},
+    private val rebuild: () -> Unit = {},
+    private val now: () -> Long = System::currentTimeMillis,
 ) : LoginSink {
     private class Published(val activation: String, val connection: String, val rows: Map<String, IndexRow>, val byOrigin: Map<PageOrigin, List<LoginEntry>>)
 
@@ -102,6 +111,8 @@ class LoginStore(
     private var announce = false
     private var announced: String? = null
     private var committed: Pair<StateFile, List<IndexRow>>? = null
+    private var lastRebuild: Long? = null
+    private var rebuildAsked = false
 
     @Volatile
     private var session: LoginConnection? = null
@@ -197,46 +208,56 @@ class LoginStore(
         announced = now
         val tell = announce || moved
         announce = false
+        val rebuilding = rebuildAsked
+        rebuildAsked = false
         lock.unlock()
         for ((field, at) in counts) counter(field, at)
         if (tell) changed()
         if (moved) activationChanged(now)
+        if (rebuilding) rebuild()
     }
 
     private fun count(field: String) {
         queuedCounts += field to runCatching(window).getOrNull()
     }
 
-    fun <T> dispatch(entry: LoginEntry, authorized: Cipher, deliver: (CharArray) -> T?): T? = locked {
+    fun <T> dispatch(entry: LoginEntry, authorized: Cipher, authorizedFor: String = entry.activation, broken: () -> Unit = {}, deliver: (CharArray) -> T?): T? = locked {
         val now = published ?: return@locked null
         val connection = session ?: return@locked null
+        if (authorizedFor != entry.activation) return@locked null
         if (now.activation != entry.activation || now.connection != connection.id || !ready()) return@locked null
         val state = (files.readState() as? Read.Present)?.value ?: return@locked null
         if (state.activation != entry.activation || state.connection != connection.id) return@locked null
         val row = now.rows[entry.id] ?: return@locked null
         if (row.origin != entry.origin.serialized || row.username != entry.username) return@locked null
-        val key = (files.readKey() as? Read.Present)?.value ?: return@locked null
-        if (key.activation != entry.activation || key.connection != connection.id) return@locked null
-        val wrapped = runCatching { Base64.getDecoder().decode(key.wrapped) }.getOrNull() ?: return@locked null
+        val fail = { why: String ->
+            count(PendingCounts.PASSWORDS_OPEN_FAILED)
+            brokenLocked(why)
+            broken()
+            null
+        }
+        val key = (files.readKey() as? Read.Present)?.value ?: return@locked fail("the key file is gone or unreadable")
+        if (key.activation != entry.activation || key.connection != connection.id) return@locked fail("the key file belongs to another activation")
+        val wrapped = runCatching { Base64.getDecoder().decode(key.wrapped) }.getOrNull() ?: return@locked fail("the wrapped key isn't Base64")
         val unwrapped = try {
             authorized.doFinal(wrapped)
         } catch (error: Exception) {
-            count(PendingCounts.PASSWORDS_OPEN_FAILED)
-            lab("the authorized key didn't unwrap this activation's password key")
-            return@locked null
+            if (isLockout(error)) {
+                lab("the authorized key needs the user again; nothing changes")
+                return@locked null
+            }
+            return@locked fail("the authorized key didn't unwrap this activation's password key")
         }
         try {
-            if (unwrapped.size != SyncKeys.PASSWORD_KEY_BYTES + SyncKeys.BINDING_BYTES) return@locked null
+            if (unwrapped.size != SyncKeys.PASSWORD_KEY_BYTES + SyncKeys.BINDING_BYTES) return@locked fail("the unwrapped key has the wrong size")
             val bound = unwrapped.copyOfRange(SyncKeys.PASSWORD_KEY_BYTES, unwrapped.size)
-            if (!MessageDigest.isEqual(bound, LoginRows.binding(entry.activation, connection.id))) return@locked null
+            if (!MessageDigest.isEqual(bound, LoginRows.binding(entry.activation, connection.id))) return@locked fail("the unwrapped key is bound elsewhere")
             val passwordKey = unwrapped.copyOfRange(0, SyncKeys.PASSWORD_KEY_BYTES)
             try {
                 val password = try {
                     SyncKeys.openPasswordWith(passwordKey, row.sealed, row.origin, row.username)
                 } catch (error: SyncKeys.Failure) {
-                    count(PendingCounts.PASSWORDS_OPEN_FAILED)
-                    lab("the selected login didn't open")
-                    return@locked null
+                    return@locked fail("the selected login didn't open")
                 }
                 try {
                     if (password.isEmpty()) null else deliver(password)
@@ -249,6 +270,22 @@ class LoginStore(
         } finally {
             unwrapped.fill(0)
         }
+    }
+
+    private fun isLockout(error: Exception): Boolean =
+        error.javaClass.name.let { it == "android.security.keystore.UserNotAuthenticatedException" || it == "android.security.keystore.KeyPermanentlyInvalidatedException" }
+
+    private fun brokenLocked(why: String) {
+        val at = now()
+        val last = lastRebuild
+        if (last != null && at - last < REBUILD_BACKOFF_MILLIS) {
+            lab("$why; already rebuilt recently, so not again yet")
+            return
+        }
+        lastRebuild = at
+        lab("$why; revoking so the same view activates again")
+        revokeLocked("the activation didn't open")
+        rebuildAsked = true
     }
 
     private fun settleLocked(view: View?): Boolean {
@@ -423,6 +460,7 @@ class LoginStore(
 
     companion object {
         private const val WRAPPED_BYTES = 256
+        const val REBUILD_BACKOFF_MILLIS = 10L * 60 * 1000
         private val version = MutableStateFlow(0L)
 
         val changes: StateFlow<Long> = version.asStateFlow()
@@ -478,8 +516,10 @@ class LoginStore(
 
         fun canProve(context: Context): Boolean = lock(context) == Readiness.READY
 
-        fun isolatedWorldsSupported(): Boolean =
-            runCatching { androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD) }.getOrDefault(false)
+        fun isolatedWorldsProbe(): Boolean? =
+            runCatching { androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD) }.getOrNull()
+
+        fun isolatedWorldsSupported(): Boolean = isolatedWorldsProbe() == true
 
         fun supported(context: Context): Boolean = SyncOffer.isOffered && isolatedWorldsSupported()
 
@@ -497,7 +537,7 @@ class LoginStore(
                 val conditions = DeviceConditions(
                     switch = { switchedOn(app) },
                     offered = { SyncOffer.isOffered },
-                    worlds = ::isolatedWorldsSupported,
+                    worlds = ::isolatedWorldsProbe,
                     secure = { deviceSecure(app) },
                     answer = { biometricAnswer(app) },
                 )
@@ -517,6 +557,7 @@ class LoginStore(
                     window = { UsageConsent.window(app) },
                     lab = { line -> if (com.ardia.phone.PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB logins $line") },
                     activationChanged = { activation -> main.post { PageLogins.activationChanged(activation) } },
+                    rebuild = { com.ardia.sync.SyncController.active?.refreshLogins() },
                 ).also { shared = it }
             }
         }

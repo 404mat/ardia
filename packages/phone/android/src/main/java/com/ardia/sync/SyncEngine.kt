@@ -82,6 +82,8 @@ class SyncEngine(
         }
     }
 
+    val storage: SyncStorage get() = host.vault.storage
+
     @Synchronized
     fun changeStorage(storage: SyncStorage) {
         checkLive()

@@ -4,4 +4,5 @@
     <string name="ardia_logins_fill">Fill password</string>
     <string name="ardia_logins_no_username">No username</string>
     <string name="ardia_logins_prompt_title">Fill password from your desktop</string>
+    <string name="ardia_logins_fill_failed">That password couldn’t be filled. Ardia is getting your passwords again; try once more in a moment.</string>
 </resources>

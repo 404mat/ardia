@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -238,7 +239,7 @@ class SyncController(
         return result
     }
 
-    suspend fun stopSyncing() {
+    suspend fun stopSyncing(): Unit = withContext(NonCancellable) {
         made?.requestStop()
         withContext(Dispatchers.IO) { runCatching { logins.endConnection() } }
         stopLoop()
@@ -250,6 +251,7 @@ class SyncController(
             publish()
             updateBackground()
         }
+        Unit
     }
 
     suspend fun acknowledgeReset() {

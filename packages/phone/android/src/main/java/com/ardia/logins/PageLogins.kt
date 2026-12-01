@@ -77,7 +77,7 @@ class PageLogins(
         internal val view: Any,
     )
 
-    private class Pending(val token: String, val field: String, val via: String)
+    private class Pending(val token: String, val field: String, val via: String, val at: Long)
 
     private val mutableOffer = MutableStateFlow<Offer?>(null)
     val offer: StateFlow<Offer?> = mutableOffer.asStateFlow()
@@ -88,6 +88,8 @@ class PageLogins(
     private var pending: Pending? = null
     private var lastReport: Pair<String, Long>? = null
     private val reports = ArrayDeque<Long>()
+    private var recovering = false
+    private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
 
     @Volatile
     var shown: Boolean = false
@@ -120,25 +122,43 @@ class PageLogins(
             lab("a field report during a fill was ignored")
             return true
         }
-        if (!accepts(report)) return true
         val logins = store()
-        if (!logins.ready()) return true.also { notReady(logins) }
-        val entries = logins.offers(origin)
+        if (!logins.switchedOn()) return true
+        if (!accepts(report)) return true
+        offerFor(logins, report, origin, reply, view, retry = true)
+        return true
+    }
+
+    private fun offerFor(logins: LoginStore, report: LoginFieldReport, origin: PageOrigin, reply: JavaScriptReplyProxy, view: Any, retry: Boolean) {
+        if (!logins.ready()) return notReady(logins)
+        val entries = LoginFields.offered(origin, logins.offers(origin))
         lab("field focused (password ${report.password}): ${entries.size} login(s) for this exact origin")
         val activation = entries.firstOrNull()?.activation
         if (activation == null) {
             if (mutableOffer.value?.origin == origin) mutableOffer.value = null
-            return true
+            if (retry && logins.count == 0 && !recovering) recover(logins, report, origin, reply, view)
+            return
         }
         mutableOffer.value = Offer(origin, entries.size, activation, report.token, report.field, reply, page, view)
-        return true
+    }
+
+    private fun recover(logins: LoginStore, report: LoginFieldReport, origin: PageOrigin, reply: JavaScriptReplyProxy, view: Any) {
+        recovering = true
+        val at = page
+        Thread {
+            logins.reconcile()
+            main.post {
+                recovering = false
+                if (page == at && filling == null && visible(view) && PageOrigin.ofUrl(committedUrl()) == origin) offerFor(logins, report, origin, reply, view, retry = false)
+            }
+        }.start()
     }
 
     private fun visible(view: Any?): Boolean = shown && foreground && (view as? android.view.View)?.isShown == true
 
     private fun accepts(report: LoginFieldReport): Boolean {
         val now = clock()
-        val key = report.token + report.password
+        val key = report.token + report.field + report.password
         val last = lastReport
         if (last != null && last.first == key && now - last.second < SAME_REPORT_MILLIS) return false
         while (reports.isNotEmpty() && now - reports.first() > WINDOW_MILLIS) reports.removeFirst()
@@ -167,6 +187,7 @@ class PageLogins(
     }
 
     private fun activationMoved(activation: String?) {
+        if (activation != runCatching { store().activation }.getOrNull()) return
         if (activation == null || (filling != null && fillingActivation != activation)) {
             if (filling != null) lab("the logins changed during a fill; it was cancelled")
             clear()
@@ -231,13 +252,13 @@ class PageLogins(
         if (authorized == null || filling !== cancellation || cancellation.isCanceled || !current(offer, view) || !offer.origin.admits(entry.origin) || entry.activation != offer.activation) {
             return ended(cancellation, null)
         }
-        val sent = store().dispatch(entry, authorized) { password ->
+        val sent = store().dispatch(entry, authorized, authorizedFor = offer.activation, broken = ::fillFailed) { password ->
             if (filling !== cancellation || cancellation.isCanceled || !current(offer, view)) return@dispatch null
             runCatching { offer.reply.postMessage(LoginFields.fill(offer.token, offer.field, entry.username, password)) }.isSuccess.takeIf { it }
         }
         held = null
         if (sent == true) {
-            pending = Pending(offer.token, offer.field, via)
+            pending = Pending(offer.token, offer.field, via, clock())
             filling = null
             fillingActivation = null
             mutableOffer.value = null
@@ -247,8 +268,17 @@ class PageLogins(
         }
     }
 
+    private fun fillFailed() {
+        lab("the fill didn't work; the passwords are fetched again")
+        runCatching { android.widget.Toast.makeText(context.applicationContext ?: context, R.string.ardia_logins_fill_failed, android.widget.Toast.LENGTH_LONG).show() }
+    }
+
     private fun acknowledged(ack: LoginFillAck) {
         val waiting = pending ?: return
+        if (clock() - waiting.at > PENDING_MILLIS) {
+            pending = null
+            return
+        }
         if (waiting.token != ack.token || waiting.field != ack.field) return
         pending = null
         lab(if (ack.wrote) "the isolated world wrote the fields" else "the isolated world refused: the field changed")
@@ -277,6 +307,7 @@ class PageLogins(
         private const val SAME_REPORT_MILLIS = 500L
         private const val WINDOW_MILLIS = 10_000L
         private const val MOST_REPORTS = 20
+        private const val PENDING_MILLIS = 10_000L
         private val live = WeakHashMap<PageLogins, Unit>()
 
         @Volatile

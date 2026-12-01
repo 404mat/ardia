@@ -62,9 +62,11 @@ object PageLoginScript {
   const visible = (el) => !!el && el.isConnected && !el.disabled && !el.readOnly && el.getClientRects().length > 0;
   const isCurrentPassword = (el) => !!el && el.tagName === "INPUT" && el.type === "password" && (el.getAttribute("autocomplete") || "").toLowerCase() !== "new-password";
   const passwordIn = (root) => Array.from((root || document).querySelectorAll("input[type=password]")).find((el) => visible(el) && isCurrentPassword(el)) || null;
+  const TEXT_LIKE = ["text", "email", "tel"];
+  const isTextLike = (el) => !!el && el.tagName === "INPUT" && TEXT_LIKE.includes(el.type);
   const usernameFor = (password) => {
     const scope = password.form || document;
-    const fields = Array.from(scope.querySelectorAll("input")).filter((el) => visible(el) && /^(text|email|tel|)${'$'}/i.test(el.getAttribute("type") || "text"));
+    const fields = Array.from(scope.querySelectorAll("input")).filter((el) => visible(el) && isTextLike(el));
     return fields.filter((el) => el.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING).pop() || null;
   };
   const loginField = (el) => {
@@ -123,7 +125,7 @@ object PageLoginScript {
     if (!found || document !== page) return false;
     const { password, username, form, focused } = found;
     if (!password.isConnected || password.ownerDocument !== page || !isCurrentPassword(password) || !visible(password) || password.form !== form) return false;
-    if (username && (!username.isConnected || username.ownerDocument !== page || username.form !== form || username.type === "password" || !visible(username))) return false;
+    if (username && (!username.isConnected || username.ownerDocument !== page || username.form !== form || !isTextLike(username) || !visible(username))) return false;
     const now = document.activeElement;
     return now === focused || now === password || now === username;
   };
@@ -142,28 +144,26 @@ object PageLoginScript {
     }
     if (!fill || fill.t !== token || typeof fill.f !== "string" || typeof fill.p !== "string" || !fill.p || typeof fill.u !== "string") return;
     const id = fill.f;
-    const found = resolve(id);
-    bound.delete(id);
-    if (!stillTheBoundField(found)) {
-      fill.p = "";
-      send("loginFillRefused:" + JSON.stringify({ t: token, f: id }));
-      return;
-    }
-    const writeUsername = !!(found.username && fill.u);
+    let wrote = false;
     filling = true;
     try {
-      if (writeUsername) valueOf.set.call(found.username, fill.u);
-      valueOf.set.call(found.password, fill.p);
+      const found = resolve(id);
+      bound.delete(id);
+      if (stillTheBoundField(found)) {
+        const writeUsername = !!(found.username && fill.u);
+        if (writeUsername) valueOf.set.call(found.username, fill.u);
+        valueOf.set.call(found.password, fill.p);
+        fill.p = "";
+        if (writeUsername) announce(found.username);
+        announce(found.password);
+        wrote = true;
+      }
+    } catch (error) {
     } finally {
       fill.p = "";
-    }
-    try {
-      if (writeUsername) announce(found.username);
-      announce(found.password);
-    } finally {
       filling = false;
+      send((wrote ? "loginFilled:" : "loginFillRefused:") + JSON.stringify({ t: token, f: id }));
     }
-    send("loginFilled:" + JSON.stringify({ t: token, f: id }));
   });
 })();
 """.trim()

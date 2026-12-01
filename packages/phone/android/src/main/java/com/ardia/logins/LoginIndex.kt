@@ -85,7 +85,7 @@ object LoginRows {
     fun charge(row: IndexRow): Int = escapedBytes(row.origin) + escapedBytes(row.username) + escapedBytes(row.sealed)
 
     fun recordId(owner: String, origin: String, username: String): String =
-        Base64.getUrlEncoder().withoutPadding().encodeToString(sha256(lengthPrefixed("ardia-login-id/1", owner, origin, username)).copyOf(16))
+        Base64.getUrlEncoder().withoutPadding().encodeToString(sha256(lengthPrefixed("ardia-login-id/2", owner, origin, username)).copyOf(16))
 
     fun profileName(owner: String, profiles: List<SyncedProfile>): String? =
         (profiles.firstOrNull { it.syncId == owner } ?: profiles.firstOrNull { (it.loginsOwner ?: it.syncId) == owner })?.name?.takeIf(::isProfile)
@@ -137,20 +137,21 @@ object LoginRows {
 
     fun digest(rows: List<IndexRow>): String {
         val sha = MessageDigest.getInstance("SHA-256")
-        for (row in rows) sha.update(lengthPrefixed("ardia-login-row/1", row.id, row.owner, row.profile ?: "", row.origin, row.username, row.sealed))
+        for (row in rows) sha.update(lengthPrefixed("ardia-login-row/2", row.id, row.owner, row.profile ?: "", row.origin, row.username, row.sealed))
         return Base64.getUrlEncoder().withoutPadding().encodeToString(sha.digest())
     }
 
-    fun binding(activation: String, connection: String): ByteArray = sha256(lengthPrefixed("ardia-login-key/1", activation, connection))
+    fun binding(activation: String, connection: String): ByteArray = sha256(lengthPrefixed("ardia-login-key/2", activation, connection))
 
     private fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
 
     private fun lengthPrefixed(vararg parts: String): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         for (part in parts) {
-            val bytes = part.toByteArray(Charsets.UTF_8)
-            out.write(ByteBuffer.allocate(4).putInt(bytes.size).array())
-            out.write(bytes)
+            val units = ByteBuffer.allocate(part.length * 2)
+            for (unit in part) units.putChar(unit)
+            out.write(ByteBuffer.allocate(4).putInt(part.length).array())
+            out.write(units.array())
         }
         return out.toByteArray()
     }

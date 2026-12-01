@@ -307,25 +307,33 @@ class SyncService(
     }
 
     private fun moveFolder(deviceId: String, entropy: ByteArray, grant: SyncFolderGrant): ConnectResult {
+        when (SyncEngine.check(entropy, grant.storage)) {
+            FolderCheck.MATCHES -> Unit
+            FolderCheck.MISMATCH -> return ConnectResult.Mismatch
+            FolderCheck.NO_SYNC_DATA -> return ConnectResult.NoSyncData
+            FolderCheck.UNAVAILABLE -> return ConnectResult.FolderUnavailable
+        }
         if (!folders.keep(grant.location)) return ConnectResult.FolderUnavailable
         val previous = meta.folder
+        val current = engine
+        val previousStorage = current?.storage
+        if (current != null) {
+            try {
+                current.changeStorage(grant.storage)
+            } catch (error: Exception) {
+                folders.release(grant.location, keeping = previous)
+                return ConnectResult.FolderUnavailable
+            }
+        }
         if (!savedMeta(meta.copy(folder = grant.location, chainSeen = false))) {
+            if (current != null && previousStorage != null) runCatching { current.changeStorage(previousStorage) }
             folders.release(grant.location, keeping = previous)
             return ConnectResult.KeyStoreFailed
         }
         previous?.let { folders.release(it, keeping = grant.location) }
         folderName = grant.location.name
         missingSince = null
-        val current = engine
-        if (current != null) {
-            try {
-                current.changeStorage(grant.storage)
-            } catch (error: Exception) {
-                return ConnectResult.FolderUnavailable
-            }
-        } else if (makeEngine(deviceId, entropy, grant.storage) == null) {
-            return ConnectResult.Connected
-        }
+        if (current == null && makeEngine(deviceId, entropy, grant.storage) == null) return ConnectResult.Connected
         phase = SyncPhase.Starting
         return ConnectResult.Connected
     }

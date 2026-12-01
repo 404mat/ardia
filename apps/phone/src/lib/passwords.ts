@@ -1,4 +1,4 @@
-export type PasswordsState = { supported: boolean; providerEnabled: boolean; count: number; needsScreenLock?: boolean; leftOnPhone?: boolean; offNotSaved?: boolean };
+export type PasswordsState = { supported: boolean; providerEnabled: boolean; count: number; needsScreenLock?: boolean; lockUnavailable?: boolean; leftOnPhone?: boolean; offNotSaved?: boolean };
 
 export const PASSWORDS_MIRRORED_BUCKETS = ["0", "1-10", "11-100", "101-1000", "1000+"] as const;
 
@@ -21,7 +21,7 @@ export type PasswordsLeftCopy = { title: string; footer: string; action: string 
 export function passwordsLeftCopy(platform: "android" | "ios"): PasswordsLeftCopy {
   return platform === "ios"
     ? { title: "Passwords Are Still on This iPhone", footer: "Ardia couldn’t remove your Mac’s passwords from this iPhone. Try again to remove them.", action: "Remove Passwords" }
-    : { title: "Passwords Are Still on This Phone", footer: "Ardia couldn’t remove your desktop’s passwords from this phone. Try again to remove them.", action: "Remove Passwords" };
+    : { title: "Passwords Are Still on This Phone", footer: "Ardia couldn’t remove your desktop’s passwords from this phone. Removing them also turns off filling passwords from your desktop.", action: "Remove Passwords" };
 }
 
 export type PasswordsCopy = { title: string; autofill: string; on: string; off: string; footerOff: string; footerOn: string };
@@ -43,6 +43,7 @@ export function passwordsReadyLine(state: PasswordsState, platform: "android" | 
     if (state.leftOnPhone) return "Passwords are still on this phone. Remove them below.";
     if (state.offNotSaved) return "Ardia couldn’t save this setting. Passwords stay off, and Ardia keeps trying to save it.";
     if (state.needsScreenLock) return "Set a screen lock on this phone to fill passwords.";
+    if (state.lockUnavailable) return "Your fingerprint and screen lock can’t be checked right now. Try again later.";
     if (!state.providerEnabled) return "Fills only in Ardia’s own tabs.";
     if (state.count === 0) return "No passwords from your desktop yet.";
     return state.count === 1 ? "1 password from your desktop is ready." : `${state.count.toLocaleString("en-US")} passwords from your desktop are ready.`;

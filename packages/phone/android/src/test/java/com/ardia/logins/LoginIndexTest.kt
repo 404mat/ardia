@@ -63,7 +63,7 @@ class LoginIndexTest {
     @Test
     fun aMixedListIsEligibleExactlyAsTheCompanionEmitsIt() {
         val seals = listOf("c2VhbGVk", "A".repeat(LoginRows.LONGEST_SEALED), "AAA=", "no!e", "c2Vh bGVk", "A".repeat(LoginRows.LONGEST_SEALED + 4))
-        val usernames = listOf("ada", "", "\"".repeat(256), "\"".repeat(256) + "a", "a".repeat(512), "é".repeat(256), "é".repeat(257), "ada\u202e", "\u200bzero", "x\ud800", "\udc00", "😀".repeat(128), "😀".repeat(129), "tab\there", "nul\u0000") +
+        val usernames = listOf("ada", "", "\"".repeat(256), "\"".repeat(256) + "a", "a".repeat(512), "é".repeat(256), "é".repeat(257), "ada\u202e", "\u200bzero", "x\ud800", "\udc00", "ada\ud800", "ada\ud801", "😀".repeat(128), "😀".repeat(129), "tab\there", "nul\u0000") +
             SharedFixtures.hostile.map { it.second }.take(40)
         val origins = listOf("https://shop.example", "https://bank.example:8443", "https://shop.example:443", "http://shop.example", "https://SHOP.example", "https://1.2.3.4", "https://1.2.3.256") + SharedFixtures.refusedOrigins.take(10)
         val owners = listOf("p1", "bad owner\n", "Ω", "p1")
@@ -76,6 +76,13 @@ class LoginIndexTest {
         val kept = LoginRows.eligible(view, emptyList(), truncated)
         assertEquals(emitted.sortedBy { it.joinToString("\u0001") }, kept.rows.map { listOf(it.owner, it.origin, it.username, it.sealed) }.sortedBy { it.joinToString("\u0001") })
         assertEquals(truncated, kept.truncated)
+    }
+
+    @Test
+    fun usernamesThatDifferOnlyByALoneSurrogateStayTwoRows() {
+        assertTrue(LoginRows.recordId("p1", "https://shop.example", "ada\ud800") != LoginRows.recordId("p1", "https://shop.example", "ada\ud801"))
+        val rows = LoginRows.eligible(listOf(owner("p1", SyncedLogin("https://shop.example", "ada\ud800", seal), SyncedLogin("https://shop.example", "ada\ud801", seal))), emptyList(), false).rows
+        assertEquals(2, rows.size)
     }
 
     @Test
