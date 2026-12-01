@@ -9,14 +9,15 @@
 # under a hash of its inputs (apps/phone/ios with its Podfile.lock, packages/phone/ios, ArdiaKit, the sync core and its
 # Rust crates, app.json, the module config, the lockfile and patches). When that hash is unchanged the cached app is copied, the commit's
 # bundle is compiled into it with Hermes and the copy is re-signed ad hoc; otherwise xcodebuild runs first, through
-# scripts/agent/locked. Writes $ARDIA_APK_DIR/<name>.app (default /tmp/ardia-phone) and <name>.txt beside it; the app
-# logs "ARDIA build <commit> dirty: … from the …; native …" at launch.
+# scripts/agent/locked. Pods' hermesc is cached beside the app, so a worktree without Pods can reuse the cached build.
+# Writes $ARDIA_APK_DIR/<name>.app (default /tmp/ardia-phone) and <name>.txt beside it; the app logs
+# "ARDIA build <commit> dirty: … from the …; native …" at launch.
 # --lab off bundles the JavaScript as a release build does (EXPO_PUBLIC_ARDIA_LAB unset); the default is on.
 # Refuses under 4 GB free on the data volume, under 6 GB when the native app is rebuilt over its cached build products,
 # and under 10 GB when it is built from nothing.
 set -euo pipefail
 if [ $# -lt 1 ] || [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
-  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
   [ $# -ge 1 ] && exit 0 || exit 64
 fi
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -86,6 +87,12 @@ echo "bundling $commit from the $source"
 hashBefore="$(nativeHash)"
 stateBefore="$(nativeState)"
 cachedApp="$cache/Ardia.app"
+cachedHermesc="$cache/hermesc"
+podsHermesc="$root/apps/phone/ios/Pods/hermes-engine/destroot/bin/hermesc"
+cacheHermesc() {
+  cp "$podsHermesc" "$cachedHermesc.partial"
+  mv "$cachedHermesc.partial" "$cachedHermesc"
+}
 native=reused
 if [ ! -d "$cachedApp" ] || [ "$(cat "$cache/native.hash" 2>/dev/null)" != "$hashBefore" ]; then
   native=built
@@ -108,12 +115,17 @@ if [ ! -d "$cachedApp" ] || [ "$(cat "$cache/native.hash" 2>/dev/null)" != "$has
     cp "$work/xcodebuild.log" "$out/$name.xcodebuild.log"
     exit 1
   }
-  rm -rf "$cachedApp" "$cache/native.hash"
+  rm -rf "$cachedApp" "$cache/native.hash" "$cachedHermesc"
   cp -R "$cache/dd/Build/Products/Release-iphonesimulator/Ardia.app" "$cachedApp"
   rm -f "$cachedApp/main.jsbundle"
+  cacheHermesc
   echo "$hashBefore" > "$cache/native.hash"
 else
   echo "native inputs $hashBefore match the cached build: reusing it"
+  if [ ! -x "$cachedHermesc" ] && [ -x "$podsHermesc" ] && cmp -s "$root/apps/phone/ios/Podfile.lock" "$root/apps/phone/ios/Pods/Manifest.lock"; then
+    cacheHermesc
+  fi
+  [ -x "$cachedHermesc" ] || { echo "no hermesc at $cachedHermesc, and no Pods matching Podfile.lock to take it from: run pod install for apps/phone/ios" >&2; exit 1; }
 fi
 built="$out/$name.building.app"
 rm -rf "$built"
@@ -122,14 +134,12 @@ phone="$exportDir/apps/phone"
 entry="$(cd "$phone" && node -e "require('expo/scripts/resolveAppEntry')" "$phone" ios absolute | tail -n 1)"
 cli="$(cd "$phone" && node --print "require.resolve('@expo/cli', { paths: [require.resolve('expo/package.json')] })")"
 reactNative="$(cd "$phone" && node --print "require('path').dirname(require.resolve('react-native/package.json'))")"
-hermesc="$root/apps/phone/ios/Pods/hermes-engine/destroot/bin/hermesc"
-[ -x "$hermesc" ] || { echo "no hermesc at $hermesc: run pod install for apps/phone/ios" >&2; exit 1; }
 (cd "$phone" && EXPO_PUBLIC_ARDIA_LAB="$([ "$lab" = on ] && echo true || echo false)" node "$cli" export:embed --entry-file "$entry" --platform ios --dev false --reset-cache --bundle-output "$work/main.jsbundle" --assets-dest "$built" --minify false --config-cmd "'$(command -v node)' '$reactNative/cli.js' config") > "$work/bundle.log" 2>&1 || {
   tail -30 "$work/bundle.log" >&2
   echo "bundling failed" >&2
   exit 1
 }
-"$hermesc" -emit-binary -max-diagnostic-width=80 -O -out "$built/main.jsbundle" "$work/main.jsbundle" > "$work/hermes.log" 2>&1 || {
+"$cachedHermesc" -emit-binary -max-diagnostic-width=80 -O -out "$built/main.jsbundle" "$work/main.jsbundle" > "$work/hermes.log" 2>&1 || {
   grep -E "error:" "$work/hermes.log" | awk 'NR <= 20' >&2
   echo "Hermes failed to compile the bundle" >&2
   exit 1
