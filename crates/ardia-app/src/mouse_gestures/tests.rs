@@ -423,7 +423,7 @@ fn a_regular_window_selects_the_pane_drawn_on_and_aims_tab_commands_at_its_tab()
     store
         .dispatch(Action::MoveTabs {
             tabs: vec![lone.clone()],
-            window: other.clone(),
+            window: other,
             before: None,
         })
         .expect("moved");
@@ -509,7 +509,7 @@ fn close_tab_closes_only_the_pane_drawn_on_never_the_sidebar_selection_and_count
         .unwrap();
     app.pump();
     let drawn_on = Site {
-        window: window.clone(),
+        window,
         tab: right.clone(),
         page: 1,
     };
@@ -558,7 +558,7 @@ fn reload_selects_the_inactive_pane_and_reloads_that_page() {
         })
         .unwrap();
     app.app
-        .dispatch_action(Action::ActivateTab { tab: left.clone() })
+        .dispatch_action(Action::ActivateTab { tab: left })
         .unwrap();
     app.pump();
     let right_engine = app.app.engine_tab(&right).expect("right is live");
@@ -573,7 +573,7 @@ fn reload_selects_the_inactive_pane_and_reloads_that_page() {
     let state = app.app.store().snapshot();
     assert_eq!(
         state.active_tab(window.as_str()).map(|t| t.id.clone()),
-        Some(right.clone()),
+        Some(right),
         "the pane drawn on is selected first, as a left press does"
     );
     let reloads: Vec<_> = app
