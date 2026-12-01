@@ -618,8 +618,16 @@ impl<E: BrowserEngine + ?Sized> Sites<'_, E> {
     }
 
     pub fn clear_data(&self, origin: &str) -> Reply<Value> {
-        self.0
-            .call("ac_site_data_clear", json!({ "origin": origin }))
+        self.clear_data_in(origin, false)
+    }
+
+    pub fn clear_data_in(&self, origin: &str, off_the_record: bool) -> Reply<Value> {
+        let args = if off_the_record {
+            json!({ "origin": origin, "offTheRecord": true })
+        } else {
+            json!({ "origin": origin })
+        };
+        self.0.call("ac_site_data_clear", args)
     }
 
     pub fn zoom_levels(&self) -> Reply<Value> {

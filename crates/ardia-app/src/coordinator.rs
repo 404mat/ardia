@@ -2825,12 +2825,22 @@ impl AppCoordinator {
             let (Some(engine), Some(dir)) = (me.engine(), me.service_profile_dir(&profile)) else {
                 return;
             };
-            let reply = ardia_engine::Services::new(engine.as_ref(), &dir)
-                .sites()
-                .clear_data(&origin);
-            if let Err(problem) = reply.await {
-                log::debug!("site data for {origin} wasn't cleared: {problem}");
-                return;
+            let carry_profile = me.store.snapshot().engine_profile(&profile);
+            let reply = me.clear_one_site(engine, dir, carry_profile, origin.clone());
+            let outcome = match reply.await {
+                Ok(Ok(value)) => Some(value),
+                Ok(Err(problem)) => {
+                    log::warn!("site data for {origin} wasn't cleared: {problem}");
+                    None
+                }
+                Err(_) => {
+                    log::warn!("site data clear for {origin} did not finish");
+                    None
+                }
+            };
+            let (note, complete) = crate::site::site_clear_note(outcome.as_ref());
+            if !complete {
+                log::warn!("site data for {origin} was only partially cleared");
             }
             let now = me.store.snapshot();
             let same = now
@@ -2838,7 +2848,10 @@ impl AppCoordinator {
                 .and_then(|t| ardia_ui::content::toolbar_menus::site_origin(&t.url))
                 .is_some_and(|o| o == origin);
             if same {
-                me.reload(tab, false);
+                if outcome.is_some() {
+                    me.reload(tab.clone(), false);
+                }
+                me.note_site_cleared(&tab, note);
             }
         });
     }
