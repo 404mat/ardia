@@ -10,6 +10,7 @@ import {
   utcDay,
   type Counted,
   type DailyCounts,
+  type DailyFacts,
   type DeviceFacts,
   type EventProps,
   type PhoneEvent,
@@ -38,6 +39,7 @@ export type GateDeps = {
   setTimer: (run: () => void, ms: number) => unknown;
   clearTimer: (timer: unknown) => void;
   onChange?: (sharing: boolean) => void;
+  dailyFacts?: () => DailyFacts;
 };
 
 export type SharingSource = EventProps<"sharing_turned_on">["source"];
@@ -83,7 +85,7 @@ export function createGate(deps: GateDeps) {
   }
 
   function emitDue(due: DailyCounts | null) {
-    if (due) capture("usage_counts", usageProps(due));
+    if (due) capture("usage_counts", { ...usageProps(due), ...deps.dailyFacts?.() });
   }
 
   function count(field: Counted) {

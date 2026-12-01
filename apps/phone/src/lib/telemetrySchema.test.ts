@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { HOSTILE_VALUES } from "../../../../scripts/security/hostile-inputs.mjs";
-import { appVersionOf, backdropProps, browseForMeCounts, COUNTED, geminiNanoMissingCount, glassClarityBucket, launchPageProps, launchProps, launchTrayProps, legacyImportOutcome, osVersionOf, pageSummaryOpenedCount, pageSummarySettledCount, pageSummarySettledCounts, parseDaily, pendingUsage, rollOver, scrollCaptureCount, talkToMeCount } from "./telemetrySchema.ts";
+import { appVersionOf, backdropProps, browseForMeCounts, COUNTED, dailyFacts, geminiNanoMissingCount, glassClarityBucket, launchPageProps, launchProps, launchTrayProps, legacyImportOutcome, osVersionOf, pageSummaryOpenedCount, pageSummarySettledCount, pageSummarySettledCounts, parseDaily, pendingUsage, rollOver, scrollCaptureCount, talkToMeCount } from "./telemetrySchema.ts";
 
 test("launch timings are measured from the process start, and dropped when it is unknown or out of range", () => {
   assert.deepEqual(launchProps(1000, 1300, 1900), { launch_ms: 900, js_ms: 300 });
@@ -154,4 +154,10 @@ test("Glass Clarity goes out in tenths, the standard as 0.5, and out-of-range va
   assert.equal(glassClarityBucket(-1), "0");
   assert.equal(glassClarityBucket(Number.NaN), "0.5");
   assert.ok(COUNTED.includes("glass_clarity_changed"));
+});
+
+test("the passkey entitlement goes out as the platform read it, and not at all when the platform can't read it", () => {
+  assert.deepEqual(dailyFacts(true), { passkey_entitled: true });
+  assert.deepEqual(dailyFacts(false), { passkey_entitled: false });
+  assert.deepEqual(dailyFacts(null), {});
 });

@@ -5210,7 +5210,8 @@ app ships with the default browser on, and one build setting turns all of it on 
   the iOS Release workflow's `default_browser` input is on by default.
 - **The entitlement.** `CODE_SIGN_ENTITLEMENTS = $(ARDIA_ENTITLEMENTS_$(ARDIA_DEFAULT_BROWSER))`, so `NO` signs with
   `apps/phone/ios/Config/Ardia.entitlements` and `YES` with `apps/phone/ios/Config/Ardia-DefaultBrowser.entitlements`,
-  the same file plus `com.apple.developer.web-browser`. Main's SwiftUI app signs with the same two files.
+  the same file plus `com.apple.developer.web-browser` and the passkey key ("Passkeys on iPhone" below). Main's
+  SwiftUI app signs with the same two files.
 - **Info.plist.** `ArdiaDefaultBrowser` is `$(ARDIA_DEFAULT_BROWSER)`, which ArdiaKit's
   `DefaultBrowserStatus.isOffered` reads. The http and https `CFBundleURLTypes` iOS requires of a default browser are
   already declared and do nothing until the system lists Ardia.
@@ -5223,7 +5224,24 @@ app ships with the default browser on, and one build setting turns all of it on 
   Without it a build with `YES` fails to sign ("requires approval from Apple"), so it cannot ship half on.
 
 `apps/phone/src/dev/defaultBrowserSwitch.test.ts` keeps this true: every configuration says `YES`, the entitlement and
-the Info.plist key come from that one setting, and the two entitlement files differ only by the web-browser key.
+the Info.plist key come from that one setting, and the two entitlement files differ only by the two browser keys.
+
+#### Passkeys on iPhone (#5698)
+
+- **The entitlement.** `Ardia-DefaultBrowser.entitlements` also carries
+  `com.apple.developer.web-browser.public-key-credential`, which Apple granted on the team's account (the Mac app has
+  it since #353). It needs `com.apple.developer.web-browser`, so it rides the same `ARDIA_DEFAULT_BROWSER` switch and
+  the `NO` build has neither. Automatic signing puts it in the profile once the App ID has the capability.
+- **What it does.** With it, WKWebView runs `navigator.credentials.create()` and `.get()` for any relying party, not
+  only the app's associated domains, through the system passkey sheet: iCloud Keychain, and any passkey provider the
+  user turned on in Settings › General › AutoFill & Passwords. Normal and private tabs both get it. Ardia has no
+  WebAuthn code and no page script touches `navigator.credentials`; cancelling the sheet gives the page WebKit's
+  `NotAllowedError`, the site's own error path. Without the key those calls fail for every other site.
+- **Sync.** Ardia sync carries no passkeys. They live in iCloud Keychain or the user's provider and sync there.
+- **Telemetry.** The daily `usage_counts` carries `passkey_entitled`, read once per launch from the app's own signed
+  entitlements (ArdiaKit `SignedEntitlements`: the simulator's `__TEXT,__entitlements` section, else the code
+  signature's entitlements blob), not from a build setting. A release build reporting `false` means the profile lost
+  the key.
 
 #### Settings on Expo UI: main's SwiftUI screens, the checklist
 

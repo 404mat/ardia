@@ -107,7 +107,7 @@ export const EVENT_FIELDS = {
   perf_launch_page: { page_ms: { kind: "ms" }, page_cover: { kind: "enum", values: ["drawn", "cap"] } },
   perf_search_open: { open_ms: { kind: "ms" } },
   perf_search_suggest: { local_ms: { kind: "ms" }, remote_ms: { kind: "ms" } },
-  usage_counts: USAGE_FIELDS,
+  usage_counts: { ...USAGE_FIELDS, passkey_entitled: { kind: "flag", onlyWhereOffered: true } },
   app_crashed: {
     kind: { kind: "enum", values: CRASH_KINDS },
     reason: { kind: "enum", values: CRASH_REASONS },
@@ -225,6 +225,10 @@ export function pendingUsage(pending: Record<string, unknown>): Counted[] {
 }
 
 export type DailyCounts = { day: string } & Record<Counted, number>;
+
+export type DailyFacts = { passkey_entitled?: boolean };
+
+export const dailyFacts = (passkeyEntitled: boolean | null): DailyFacts => (passkeyEntitled === null ? {} : { passkey_entitled: passkeyEntitled });
 
 export type BrowseForMeOutcome = "chatgpt" | "on_device" | "excerpts" | "failed";
 
