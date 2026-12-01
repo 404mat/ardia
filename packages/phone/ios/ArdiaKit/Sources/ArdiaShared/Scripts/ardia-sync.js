@@ -2136,6 +2136,7 @@ __define("packages/sync/src/companion/view.ts", function (exports, __require) {
   __export(exports, "pinnedArea", () => pinnedArea);
   __export(exports, "bookmarkTree", () => bookmarkTree);
   __export(exports, "historyList", () => historyList);
+  __export(exports, "sealedLogins", () => sealedLogins);
   __export(exports, "buildView", () => buildView);
 const { visible } = __require("packages/sync/src/scope.ts");
                                                    
@@ -2160,6 +2161,7 @@ const MAX_BOOKMARK_DEPTH = 100;
                                                                                                                             
                                                                                                                                                             
                                                                                      
+                                                                             
                     
                  
                
@@ -2172,6 +2174,7 @@ const MAX_BOOKMARK_DEPTH = 100;
                                                                      
                             
                          
+                      
   
                                                                                                                                               
                                                                                                              
@@ -2468,6 +2471,20 @@ function spaceOrder(app            , me        )           {
   return newest?.order ?? [];
 }
 
+const LOGIN_ORIGIN = /^https?:\/\/[^/\s]+$/;
+
+function sealedLogins(scope                        )              {
+  if (!scope) return [];
+  const out              = [];
+  for (const [k, v] of visible(scope, "pws:")) {
+    const { o, u, s } = (v && typeof v === "object" ? v : {})                                             ;
+    if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string" || !s) continue;
+    if (k !== `pws:${o}\n${u}` || !LOGIN_ORIGIN.test(o)) continue;
+    out.push({ origin: o, username: u, sealed: s });
+  }
+  return out.sort((a, z) => (a.origin < z.origin ? -1 : a.origin > z.origin ? 1 : a.username < z.username ? -1 : a.username > z.username ? 1 : 0));
+}
+
 function buildView(scopes                            , me        )       {
   const app = scopes.app;
   if (!app) return { devices: [], profiles: [], search: null, look: null };
@@ -2506,6 +2523,7 @@ function buildView(scopes                            , me        )       {
       pinned: pinnedArea(own),
       bookmarks: bookmarkTree(data),
       history: historyList(data),
+      logins: sealedLogins(data),
     };
   });
   const rank = new Map(spaceOrder(app, me).map((id, i) => [id, i]));

@@ -1242,6 +1242,35 @@ test("a 20,000-deep folder chain, and folders named like the roots, give the pho
   assert.ok(performance.now() - started < 5_000, `${Math.round(performance.now() - started)} ms`);
 });
 
+test("the view hands each profile its sealed logins, sorted, and drops a record that isn't a well-formed login", async () => {
+  const app = emptyScope();
+  app.records[`prof:${P1}`] = { h: "a", v: { n: "Personal", c: "blue", i: null, d: true }, o: ["x", 1] };
+  const scope = emptyScope();
+  const put = (key: string, v: unknown) => (scope.records[key] = { h: "a", v, o: ["x", 1] });
+  put("pws:https://shop.example\nzed", { o: "https://shop.example", u: "zed", s: "sealed-zed" });
+  put("pws:https://shop.example\nada", { o: "https://shop.example", u: "ada", s: "sealed-ada" });
+  put("pws:http://bank.example:8443\n", { o: "http://bank.example:8443", u: "", s: "sealed-blank-user" });
+  put("pws:https://moved.example\nada", { o: "https://other.example", u: "ada", s: "sealed-moved" });
+  put("pws:https://path.example/login\nada", { o: "https://path.example/login", u: "ada", s: "sealed-path" });
+  put("pws:javascript:alert(1)\nada", { o: "javascript:alert(1)", u: "ada", s: "sealed-script" });
+  put("pws:https://empty.example\nada", { o: "https://empty.example", u: "ada", s: "" });
+  put("pws:https://shape.example\nada", { o: "https://shape.example", u: 7, s: "sealed-shape" });
+  put("pws:https://text.example\nada", "sealed-text");
+  put("pws:https://gone.example\nada", null);
+  put("pw:https://old.example\nada", { o: "https://old.example", u: "ada", p: "plain" });
+  const view = buildView({ app, [`p:${P1}`]: scope }, PHONE);
+  assert.deepEqual(view.profiles[0]!.logins, [
+    { origin: "http://bank.example:8443", username: "", sealed: "sealed-blank-user" },
+    { origin: "https://shop.example", username: "ada", sealed: "sealed-ada" },
+    { origin: "https://shop.example", username: "zed", sealed: "sealed-zed" },
+  ]);
+  assert.equal(JSON.stringify(view).includes("plain"), false, "a legacy pw: record never reaches the view");
+  const { phone } = await joined();
+  let synced: ReturnType<typeof buildView> | undefined;
+  for (let i = 0; i < 10 && !synced?.profiles.some((p) => p.logins.length); i++) synced = (await phone.cycle()).view ?? synced;
+  assert.deepEqual(synced?.profiles.find((p) => p.syncId === P1)?.logins, [{ origin: "https://bank.example", username: "luke", sealed: "sealed-login" }]);
+});
+
 test("a record holding one time many times over keeps its other times when the phone adds a visit", async () => {
   const { folder, mac, phone } = await joined();
   const url = "https://repeat.example/";

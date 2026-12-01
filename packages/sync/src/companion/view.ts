@@ -21,6 +21,7 @@ type ViewPinnedSection = { tab: ViewPinnedTab } | { group: ViewPinnedGroup };
 type ViewPinnedGroup = { key: string; name: string; icon: string | null; color: string | null; items: ViewPinnedSection[] };
 export type ViewBookmark = { key: string; title: string; url: string | null; added: number; root: "bar" | "other" | null; children: ViewBookmark[] | null };
 type ViewHistory = { url: string; title: string; visits: number; lastVisit: number };
+export type ViewLogin = { origin: string; username: string; sealed: string };
 type ViewProfile = {
   syncId: string;
   name: string;
@@ -33,6 +34,7 @@ type ViewProfile = {
   pinned: { tiles: ViewPinnedTile[]; sections: ViewPinnedSection[] };
   bookmarks: ViewBookmark[];
   history: ViewHistory[];
+  logins: ViewLogin[];
 };
 type ViewSearch = { engineId: string; customURL: string | null; customEngines: { id: string; name: string; keyword: string; url: string }[] };
 type ViewLook = { interfaceStyle: "glass" | "classic" | null; appearance: "auto" | "light" | "dark" | null };
@@ -329,6 +331,20 @@ function spaceOrder(app: ScopeState, me: string): string[] {
   return newest?.order ?? [];
 }
 
+const LOGIN_ORIGIN = /^https?:\/\/[^/\s]+$/;
+
+export function sealedLogins(scope: ScopeState | undefined): ViewLogin[] {
+  if (!scope) return [];
+  const out: ViewLogin[] = [];
+  for (const [k, v] of visible(scope, "pws:")) {
+    const { o, u, s } = (v && typeof v === "object" ? v : {}) as { o?: unknown; u?: unknown; s?: unknown };
+    if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string" || !s) continue;
+    if (k !== `pws:${o}\n${u}` || !LOGIN_ORIGIN.test(o)) continue;
+    out.push({ origin: o, username: u, sealed: s });
+  }
+  return out.sort((a, z) => (a.origin < z.origin ? -1 : a.origin > z.origin ? 1 : a.username < z.username ? -1 : a.username > z.username ? 1 : 0));
+}
+
 export function buildView(scopes: Record<string, ScopeState>, me: string): View {
   const app = scopes.app;
   if (!app) return { devices: [], profiles: [], search: null, look: null };
@@ -367,6 +383,7 @@ export function buildView(scopes: Record<string, ScopeState>, me: string): View 
       pinned: pinnedArea(own),
       bookmarks: bookmarkTree(data),
       history: historyList(data),
+      logins: sealedLogins(data),
     };
   });
   const rank = new Map(spaceOrder(app, me).map((id, i) => [id, i]));
