@@ -337,7 +337,16 @@ impl BrowserState {
     fn closed_for_launch(mut self, now: Millis) -> BrowserState {
         let ids = crate::ids::IdGen::with_launch(crate::ids::to_base36(now.max(0) as u64));
         let windows: Vec<WindowId> = self.window_order.iter().cloned().collect();
+        let main_windows: Vec<Arc<BrowserWindow>> = windows
+            .iter()
+            .filter_map(|id| self.windows.get(id))
+            .filter(|w| w.kind == WindowKind::Main)
+            .cloned()
+            .collect();
         let mut tx = crate::actions::Tx::new(&mut self, now, &ids);
+        for w in &main_windows {
+            tx.park_pins_for_launch(w);
+        }
         for w in windows {
             tx.close_window(&w, false);
         }
@@ -591,6 +600,14 @@ impl BrowserState {
     }
 
     pub fn last_active_profile(&self) -> ProfileId {
+        if let Some(main) = self
+            .focus_order
+            .iter()
+            .filter_map(|id| self.windows.get(id))
+            .find(|w| w.kind == WindowKind::Main && self.profiles.contains_key(&w.profile_id))
+        {
+            return main.profile_id.clone();
+        }
         if let Some(last) = self
             .last_profile_id
             .as_ref()
@@ -651,18 +668,21 @@ impl BrowserState {
     }
 
     pub fn theme(&self, window: &str, system_dark: bool, system_increase_contrast: bool) -> Theme {
-        let w = self.windows.get(window);
-        let incognito = w.is_some_and(|w| w.kind == WindowKind::Incognito);
-        let profile = w.map_or_else(
-            || self.last_active_profile(),
-            |w| {
-                if w.profile_id.is_incognito() {
-                    w.profile_id.incognito_original()
-                } else {
-                    w.profile_id.clone()
-                }
-            },
-        );
+        let Some(w) = self.windows.get(window) else {
+            return self.look_theme(
+                &self.last_active_profile(),
+                false,
+                system_dark,
+                system_increase_contrast,
+                LookSource::Utility,
+            );
+        };
+        let incognito = w.kind == WindowKind::Incognito;
+        let profile = if w.profile_id.is_incognito() {
+            w.profile_id.incognito_original()
+        } else {
+            w.profile_id.clone()
+        };
         self.profile_theme(&profile, incognito, system_dark, system_increase_contrast)
     }
 
@@ -673,12 +693,29 @@ impl BrowserState {
         system_dark: bool,
         system_increase_contrast: bool,
     ) -> Theme {
-        let app_dark = self.app_dark(system_dark);
         let source = if self.settings.spaces_follow_appearance {
             LookSource::App
         } else {
             LookSource::Own
         };
+        self.look_theme(
+            profile,
+            incognito,
+            system_dark,
+            system_increase_contrast,
+            source,
+        )
+    }
+
+    fn look_theme(
+        &self,
+        profile: &ProfileId,
+        incognito: bool,
+        system_dark: bool,
+        system_increase_contrast: bool,
+        source: LookSource,
+    ) -> Theme {
+        let app_dark = self.app_dark(system_dark);
         let (color, custom) = self
             .profiles
             .get(profile)
@@ -692,8 +729,7 @@ impl BrowserState {
             app_dark,
             source,
             self.settings.adapt_text_to_color,
-        )
-        .tinted();
+        );
         if self.settings.high_contrast_text(system_increase_contrast) {
             theme.high_contrast()
         } else {

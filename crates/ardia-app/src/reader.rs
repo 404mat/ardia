@@ -249,9 +249,6 @@ impl AppCoordinator {
             titles.push(("togglePageEngine", "Open Page in Chromium"));
         }
         if let Some(tab) = active.as_ref().and_then(|tab| state.tab(tab.as_str())) {
-            if tab.pin.is_some() {
-                titles.push(("togglePinnedRow", "Move out of Pinned"));
-            }
             let mute = ardia_state::mute::mute_state(state, tab);
             if mute.is_some() {
                 titles.push(("toggleMute", ardia_state::mute::mute_title(mute)));
@@ -272,9 +269,12 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn system_dark(&self) -> bool {
+        self.bridge.lock().readers.system_dark
+    }
+
     fn reader_look(&self) -> ReaderLook {
-        let dark = self.bridge.lock().readers.system_dark;
-        look_of(&self.store.snapshot(), dark)
+        look_of(&self.store.snapshot(), self.system_dark())
     }
 
     fn call_reader(

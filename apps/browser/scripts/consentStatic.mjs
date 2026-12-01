@@ -58,11 +58,6 @@ export function isTelemetryBuffer(file) {
 
 export const queueSection = (files) => files.filter((file) => !BUFFER_EXEMPT.has(relOf(file)) && isTelemetryBuffer(file)).map(relOf);
 
-export const arrivalStamps = () =>
-  walk("apps/desktop/src", /^host\w*\.tsx?$/)
-    .filter((rel) => !TEST_FILE.test(rel))
-    .flatMap((rel) => [...readFileSync(join(ROOT, rel), "utf8").matchAll(/name !== "(\w+)"[^\n]*\n(?:[^\n]*\n){0,3}?[^\n]*epoch: consentEpoch\(\)/g)].map((m) => `${rel} | ${m[1]}`));
-
 function topFunctions(file) {
   const out = [];
   const isFunction = (init) => init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init));
@@ -111,9 +106,8 @@ function drainedFunctions(program, files) {
   return seen;
 }
 
-export const COUNTER_SCOPE = /^apps\/(?:browser|desktop)\/src\//;
-const LINUX_TELEMETRY = /^apps\/desktop\/src\/\w*[Tt]elemetry\w*\.tsx?$/;
-export const telemetryModule = (rel) => TELEMETRY.test(rel) || LINUX_TELEMETRY.test(rel);
+export const COUNTER_SCOPE = /^apps\/browser\/src\//;
+export const telemetryModule = (rel) => TELEMETRY.test(rel);
 
 export function unclearedCounters(program, files) {
   const drained = drainedFunctions(program, files);

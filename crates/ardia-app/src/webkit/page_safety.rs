@@ -28,6 +28,12 @@ struct ShownDialog {
     sheet: Option<Retained<AnyObject>>,
 }
 
+struct FilePanelSlot {
+    id: u64,
+    answer: crate::webkit::answer::SharedAnswer<Option<Vec<String>>>,
+    panel: Option<Retained<AnyObject>>,
+}
+
 struct HeldBlocked {
     id: String,
     url: String,
@@ -40,6 +46,7 @@ struct Safety {
     private: bool,
     waiting: VecDeque<DialogRequest>,
     shown: Option<ShownDialog>,
+    file_panel: Option<FilePanelSlot>,
     script_dialogs: usize,
     suppressed: bool,
     retry_queued: bool,
@@ -66,6 +73,7 @@ thread_local! {
     static EXTERNAL_GRANTS: RefCell<HashSet<ExternalGrant>> = RefCell::new(HashSet::new());
     static NEXT_EXTERNAL: Cell<u64> = const { Cell::new(0) };
     static NEXT_TRUST: Cell<u64> = const { Cell::new(0) };
+    static FILE_PANEL_SEQ: Cell<u64> = const { Cell::new(0) };
     static HISTORY_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     static CHALLENGES: RefCell<HashMap<u64, crate::counted::Counted<ChallengeAnswer>>> = RefCell::new(HashMap::new());
     static NEXT_CHALLENGE: Cell<u64> = const { Cell::new(0) };
@@ -328,7 +336,7 @@ fn foremost_window(delegate: &PageDelegate) -> Option<Retained<AnyObject>> {
     if delegate.ivars().tab.borrow().is_none() {
         return None;
     }
-    let hidden: bool = unsafe { msg_send![&*web, isHidden] };
+    let hidden: bool = unsafe { msg_send![&*web, isHiddenOrHasHiddenAncestor] };
     if hidden {
         return None;
     }
@@ -477,9 +485,19 @@ fn show_next_dialog(delegate: &PageDelegate) {
 }
 
 fn cancel_dialogs(delegate: &PageDelegate) {
-    let (dropped, shown) = with_safety(delegate, |s| {
-        (std::mem::take(&mut s.waiting), s.shown.take())
+    let (dropped, shown, file_panel) = with_safety(delegate, |s| {
+        (
+            std::mem::take(&mut s.waiting),
+            s.shown.take(),
+            s.file_panel.take(),
+        )
     });
+    if let Some(slot) = file_panel {
+        slot.answer.give(None);
+        if let Some(panel) = &slot.panel {
+            crate::webkit::file_panel::mac::dismiss(panel);
+        }
+    }
     for request in dropped {
         (request.cancelled)();
     }
@@ -615,6 +633,94 @@ fn script_prompt(
             cancelled: Box::new(move || again.give(None)),
         },
     );
+}
+
+fn run_open_panel(
+    delegate: &PageDelegate,
+    parameters: &AnyObject,
+    frame: &AnyObject,
+    handler: RcBlock<dyn Fn(*mut AnyObject)>,
+) {
+    use crate::webkit::file_panel::{self, mac as panels};
+    let answer =
+        crate::webkit::answer::Answer::new(None, move |paths: Option<Vec<String>>| match paths {
+            Some(paths) => {
+                let urls = panels::file_urls(&paths);
+                handler.call((Retained::as_ptr(&urls).cast::<AnyObject>().cast_mut(),));
+            }
+            None => handler.call((std::ptr::null_mut(),)),
+        })
+        .shared();
+    let tab = delegate.ivars().tab.borrow().clone();
+    let live = tab.as_ref().is_some_and(|tab| {
+        with_page(tab, |page| std::ptr::eq(&*page.delegate, delegate)).unwrap_or(false)
+    });
+    let (Some(tab), Some(window), true) = (tab, foremost_window(delegate), live) else {
+        return answer.give(None);
+    };
+    if with_safety(delegate, |s| s.file_panel.is_some()) {
+        return answer.give(None);
+    }
+    let mut ask = panels::ask_of(parameters, frame);
+    ask.documents = Some(delegate.ivars().committed_document.get());
+    crate::webkit::telemetry::note_webkit_count("filePanel");
+    match file_panel::armed(&tab, &ask) {
+        ArmedPanel::Chose(paths) => return answer.give(file_panel::picks(paths, ask.multiple)),
+        ArmedPanel::Cancel => return answer.give(None),
+        ArmedPanel::NotArmed => {}
+    }
+    if background() {
+        log::info!("[webkit] file panel (background mode, not shown)");
+        return answer.give(None);
+    }
+    let id = FILE_PANEL_SEQ.with(|seq| {
+        seq.set(seq.get() + 1);
+        seq.get()
+    });
+    with_safety(delegate, |s| {
+        s.file_panel = Some(FilePanelSlot {
+            id,
+            answer: answer.clone(),
+            panel: None,
+        })
+    });
+    let key = key(delegate);
+    let release = move || {
+        SAFETY.with(|map| {
+            if let Some(s) = map.borrow_mut().get_mut(&key)
+                && s.file_panel.as_ref().is_some_and(|slot| slot.id == id)
+            {
+                s.file_panel = None;
+            }
+        });
+    };
+    let picked = answer.clone();
+    let shown = panels::show(
+        &window,
+        &ask,
+        parameters,
+        Box::new(move |paths| {
+            release();
+            picked.give(paths);
+        }),
+    );
+    match shown {
+        Some(panel) => with_safety(delegate, |s| {
+            if let Some(slot) = s.file_panel.as_mut().filter(|slot| slot.id == id) {
+                slot.panel = Some(panel);
+            }
+        }),
+        None => {
+            SAFETY.with(|map| {
+                if let Some(s) = map.borrow_mut().get_mut(&key)
+                    && s.file_panel.as_ref().is_some_and(|slot| slot.id == id)
+                {
+                    s.file_panel = None;
+                }
+            });
+            answer.give(None);
+        }
+    }
 }
 
 fn origin_of_frame(frame: &WKFrameInfo) -> Option<String> {
@@ -922,6 +1028,9 @@ fn load_failed(delegate: &PageDelegate, web: &WKWebView, error: &NSError, commit
     let (domain, code, failing) = error_parts(error);
     let failing = failing.unwrap_or_else(|| current_url(web));
     if text::is_cancelled(&domain, code) || committed || failing.is_empty() {
+        if !unsafe { web.isLoading() } {
+            reveal_initial_page(web);
+        }
         delegate.queue_navigation();
         return;
     }
@@ -1517,7 +1626,10 @@ struct ExceptionCheck {
     print: String,
 }
 
-unsafe fn exception_check(delegate: &PageDelegate, challenge: &AnyObject) -> Option<ExceptionCheck> {
+unsafe fn exception_check(
+    delegate: &PageDelegate,
+    challenge: &AnyObject,
+) -> Option<ExceptionCheck> {
     unsafe {
         let space: Option<Retained<AnyObject>> =
             msg_send![challenge, performSelector: sel!(protectionSpace)];
@@ -1548,6 +1660,7 @@ unsafe fn exception_check(delegate: &PageDelegate, challenge: &AnyObject) -> Opt
 }
 
 fn adopt_download(delegate: &PageDelegate, web: &WKWebView, download: &AnyObject) {
+    reveal_initial_page(web);
     let (_, private) = store_key(delegate);
     let profile = delegate.ivars().profile.borrow().clone();
     downloads::adopt(download, &profile, private, web);
@@ -1679,10 +1792,7 @@ fn remove_entries(folder: &crate::plugins::beneath::Folder) -> std::io::Result<(
     Ok(())
 }
 
-fn remove_trash(
-    parent: &crate::plugins::beneath::Folder,
-    trash: &str,
-) -> std::io::Result<()> {
+fn remove_trash(parent: &crate::plugins::beneath::Folder, trash: &str) -> std::io::Result<()> {
     let Some(entry) = parent.entry(trash)? else {
         return Ok(());
     };
@@ -3136,14 +3246,24 @@ mod history_tests {
             "history from before the clear stayed where restore reads"
         );
         let trash = trash_in(&tabs);
-        assert_eq!(trash.len(), 1, "the cleared history waits in one trash folder");
+        assert_eq!(
+            trash.len(),
+            1,
+            "the cleared history waits in one trash folder"
+        );
         assert!(trash[0].join("BEFORE").exists());
-        queue_history(HistoryJob::Write(snapshot(&folder, "https://after-the-clear.example")));
+        queue_history(HistoryJob::Write(snapshot(
+            &folder,
+            "https://after-the-clear.example",
+        )));
         assert!(
             !history_saved_by(soon()).succeeded,
             "the drain keeps reporting the history still on disk"
         );
-        assert!(folder.join("TAB").exists(), "history after the clear is saved");
+        assert!(
+            folder.join("TAB").exists(),
+            "history after the clear is saved"
+        );
         unlock_trash(&tabs);
         let lookalike = tabs.join("backup.trash-notes");
         std::fs::create_dir_all(&lookalike).unwrap();
@@ -3159,8 +3279,14 @@ mod history_tests {
         );
         std::fs::remove_dir_all(&lookalike).unwrap();
         set_history_dir(None);
-        assert!(trash_in(&tabs).is_empty(), "the cleared history was left on disk");
-        assert!(folder.join("TAB").exists(), "history saved after the clear was removed");
+        assert!(
+            trash_in(&tabs).is_empty(),
+            "the cleared history was left on disk"
+        );
+        assert!(
+            folder.join("TAB").exists(),
+            "history saved after the clear was removed"
+        );
         queue_history(HistoryJob::Remove(folder));
         assert!(history_saved_by(soon()).succeeded);
     }
@@ -3180,7 +3306,10 @@ mod history_tests {
         }
         assert!(!history_marker(&folder, "cleared").exists());
         std::fs::create_dir_all(&folder).unwrap();
-        queue_history(HistoryJob::Write(snapshot(&folder, "https://after-a-failed-marker.example")));
+        queue_history(HistoryJob::Write(snapshot(
+            &folder,
+            "https://after-a-failed-marker.example",
+        )));
         let _ = history_saved_by(soon());
         set_history_dir(None);
         assert!(
@@ -3312,7 +3441,8 @@ mod challenge_tests {
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
-        fn CFDataCreate(allocator: *const c_void, bytes: *const u8, length: isize) -> *const c_void;
+        fn CFDataCreate(allocator: *const c_void, bytes: *const u8, length: isize)
+        -> *const c_void;
         fn CFGetRetainCount(value: *const c_void) -> isize;
     }
 
@@ -3344,7 +3474,8 @@ mod challenge_tests {
         let replies: Replies = Rc::new(RefCell::new(Vec::new()));
         let seen = Rc::clone(&replies);
         let answer = ChallengeAnswer::new(None, move |reply: Option<HeldTrust>| {
-            seen.borrow_mut().push(reply.as_ref().map(HeldTrust::address));
+            seen.borrow_mut()
+                .push(reply.as_ref().map(HeldTrust::address));
         });
         (replies, answer)
     }
@@ -3385,7 +3516,11 @@ mod challenge_tests {
             inline,
             drop,
         );
-        assert_eq!(watched.extra_holds(), 0, "the dropped job released the trust");
+        assert_eq!(
+            watched.extra_holds(),
+            0,
+            "the dropped job released the trust"
+        );
         assert!(
             replies.borrow().is_empty(),
             "the handler stays on the main thread, parked, instead of going with the job"

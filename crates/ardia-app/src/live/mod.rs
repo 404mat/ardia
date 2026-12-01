@@ -68,7 +68,6 @@ pub struct LiveHub {
     shared_fetches: Mutex<HashMap<FetchKey, (u64, Fetched)>>,
     main: Mutex<Option<MainRunner>>,
     last_saved: Mutex<Option<Value>>,
-    google_redirects: Mutex<HashMap<ardia_state::TabId, std::sync::mpsc::Sender<String>>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,7 +119,6 @@ impl LiveHub {
             shared_fetches: Mutex::new(HashMap::new()),
             main: Mutex::new(None),
             last_saved: Mutex::new(None),
-            google_redirects: Mutex::new(HashMap::new()),
         })
     }
 
@@ -1049,15 +1047,34 @@ fn worker(hub: std::sync::Weak<LiveHub>, jobs: Receiver<crate::counted::Counted<
                 }
             });
         }
-        if now >= next_tick {
+        let has_folders = !live.snapshot().folder_order.is_empty();
+        if has_folders && now >= next_tick {
             next_tick = now + TICK.as_millis() as i64;
             live.refresh_folders(live.due_folders(None), false);
         }
-        let wait_until = next_timer.unwrap_or(next_tick).min(next_tick);
+        let idle = !has_folders && next_timer.is_none();
+        if idle {
+            live.forget_shared_fetches();
+        }
         drop(live);
-        let wait =
-            Duration::from_millis((wait_until - now_ms()).clamp(1, TICK.as_millis() as i64) as u64);
-        match jobs.recv_timeout(wait) {
+        let received = if idle {
+            match jobs.recv() {
+                Ok(job) => Ok(job),
+                Err(_) => return,
+            }
+        } else {
+            let wait_until = match (has_folders, next_timer) {
+                (true, Some(timer)) => timer.min(next_tick),
+                (true, None) => next_tick,
+                (false, Some(timer)) => timer,
+                (false, None) => unreachable!(),
+            };
+            let wait = Duration::from_millis(
+                (wait_until - now_ms()).clamp(1, TICK.as_millis() as i64) as u64,
+            );
+            jobs.recv_timeout(wait)
+        };
+        match received {
             Ok(job) => job.run(|job| match job {
                 Job::Refresh {
                     folder,
@@ -1132,7 +1149,6 @@ impl crate::coordinator::AppCoordinator {
             }
         }));
         let hub = install(created);
-        self.bridge.lock().live_hub = Some(Arc::downgrade(hub));
         hub.start();
         self.start_calendar(Arc::clone(hub));
         self.start_report();

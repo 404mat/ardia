@@ -292,7 +292,9 @@ impl BrowserWindowView {
                 return;
             }
             SiteAnswer::DismissSelection => {
-                self.site.selection_shown = None;
+                if self.site.selection_shown.take().is_some() {
+                    ardia_telemetry::counts::count("selection_search_scroll_dismissed");
+                }
                 self.site.selection_timer = None;
             }
             SiteAnswer::Popups(_) => self.close_site_popover(&Popover::BlockedPopups, window, cx),

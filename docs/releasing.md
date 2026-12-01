@@ -592,10 +592,10 @@ updates a React Native copy in place, and macOS keeps its permissions, keychain 
 
 **Cutting one.** Dispatch the Release workflow with the version (an ordinary nightly, `<next stable>-nightly.<n>`, with
 its notes and `version.env` bumped) and `dry_run`. `gpui_ref` defaults to the dispatched commit. The preflight
-refuses a commit with a failed or unfinished check, or whose `GPUI crates` check (`gpui.yml`: format, clippy with
-`-D warnings` and the tests of the GPUI crates, then a bundle without Chromium, on a Blacksmith Mac) didn't pass;
-skipped and neutral checks don't count. So the dry run and the release build the same reviewed, tested code. Locally
-it is `scripts/release.sh <version>` with `RELEASE_PROVISIONING_PROFILE` set.
+requires a successful full GPUI run from a push to main or a release tag, with all crate tests, Clippy, formatting,
+the schema, the bundle and platform harnesses. A failed or unfinished check on the commit blocks the release.
+Use the same tested commit for the dry run and release. Locally, run `scripts/release.sh <version>` with
+`RELEASE_PROVISIONING_PROFILE` set.
 
 **What changes in the pipeline.** Only the build phase: `scripts/release/gpui-archive.sh` builds the port with
 `build-gpui-macos.sh --release` against the prebuilt engine of the *port's* engine key (with `ARDIA_RELEASE_VERSION`

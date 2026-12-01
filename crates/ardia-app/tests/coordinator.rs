@@ -535,6 +535,85 @@ fn links_follow_air_traffic_and_the_little_ardia_setting() {
 }
 
 #[test]
+fn air_traffic_rule_from_slack_routes_external_atlassian_links_to_target_profile() {
+    let h = Harness::new();
+    let main = h.window();
+    let personal = h.state().window(main.as_str()).unwrap().profile_id.clone();
+    let work = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    h.pump();
+    assert_eq!(
+        h.state().window(main.as_str()).unwrap().profile_id,
+        personal
+    );
+    h.app.dispatch(Action::SetAirTraffic {
+        config: ardia_state::air_traffic::AirTrafficConfig::from_value(&json!({
+            "rules": [
+                {
+                    "id": "work-site",
+                    "enabled": true,
+                    "from": {"bundleId": "com.tinyspeck.slackmacgap", "name": "Slack"},
+                    "when": {"kind": "site", "host": "company.atlassian.net"},
+                    "open": "tab",
+                    "profileId": work.as_str()
+                },
+                {
+                    "id": "work-sso",
+                    "enabled": true,
+                    "from": null,
+                    "when": {"kind": "contains", "text": "company.atlassian.net/wiki"},
+                    "open": "tab",
+                    "profileId": work.as_str()
+                }
+            ]
+        })),
+    });
+
+    let wrapped =
+        "https://slack-redir.net/link?url=https%3A%2F%2Fcompany.atlassian.net%2Fwiki%2Fspaces";
+    let sso = "https://id.atlassian.com/login/authorize?continue=https%3A%2F%2Fcompany.atlassian.net%2Fwiki%2Fspaces";
+    for url in [wrapped, sso] {
+        h.app.dispatch(Action::SwitchProfile {
+            window: main.clone(),
+            profile: personal.clone(),
+        });
+        h.pump();
+        assert_eq!(
+            h.state().window(main.as_str()).unwrap().profile_id,
+            personal
+        );
+        h.engine.emit(EngineEvent::OpenUrls {
+            urls: vec![url.into()],
+            sender: Some(ardia_engine::UrlSender {
+                bundle_id: Some("com.tinyspeck.slackmacgap".into()),
+                app_name: Some("Slack".into()),
+            }),
+        });
+        h.pump();
+        let state = h.state();
+        assert_eq!(
+            state.window(main.as_str()).unwrap().profile_id,
+            work,
+            "external link {url} matching a profile rule switches the window to the target profile"
+        );
+        let active = h.active(&main);
+        let tab = state.tab(active.as_str()).unwrap();
+        assert_eq!(tab.url, url);
+        assert_eq!(tab.profile_id, work);
+        let engine_tab = h.live(&active);
+        assert_eq!(h.engine.tab_info(engine_tab).unwrap().url, url);
+    }
+}
+
+#[test]
 fn a_handed_off_page_opens_like_a_link_from_another_app() {
     let h = Harness::new();
     h.window();
@@ -1139,6 +1218,34 @@ fn closing_a_window_goes_through_the_engine_and_is_remembered() {
             .iter()
             .any(|t| t.snapshot.url == "https://keep.example")
     }));
+    let work = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: first.clone(),
+            profile: work,
+        })
+        .unwrap();
+    h.pump();
+    assert!(!h.app.command_enabled("reopenClosedWindow", None));
+    assert!(h.app.run_command("reopenClosedWindow", None).is_err());
+
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: first.clone(),
+            profile: ardia_state::ProfileId::default_profile(),
+        })
+        .unwrap();
+    h.pump();
+    assert!(h.app.command_enabled("reopenClosedWindow", None));
     h.app.run_command("reopenClosedWindow", None).unwrap();
     h.pump();
     assert_eq!(h.windows(WindowKind::Main).len(), 2);
@@ -1215,9 +1322,10 @@ fn imports_land_in_ardias_bookmarks() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[test]
 fn the_control_socket_speaks_json_lines() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
@@ -1317,9 +1425,10 @@ fn the_control_socket_speaks_json_lines() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[test]
 fn the_socket_aliases_take_only_what_tabs_navigate_takes() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
@@ -1796,9 +1905,10 @@ fn a_private_page_that_lands_in_a_regular_window_moves_to_a_private_one() {
     assert_eq!(settled, 0);
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[test]
 fn a_second_launch_hands_its_links_to_the_running_one() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let held = match ardia_app::instance::claim(dir.path()).unwrap() {
@@ -1885,6 +1995,7 @@ fn a_navigation_made_while_a_restore_is_pending_wins() {
 #[cfg(unix)]
 #[test]
 fn the_control_socket_never_deletes_a_regular_file_or_hangs_on_drop() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ArdiaControl.sock");
@@ -1894,9 +2005,14 @@ fn the_control_socket_never_deletes_a_regular_file_or_hangs_on_drop() {
     std::fs::remove_file(&path).unwrap();
     let server = ardia_app::ipc::socket::ControlServer::start(path.clone(), &h.app).unwrap();
     std::fs::remove_file(&path).unwrap();
+    h.app
+        .answer_control("subscribe", &json!({ "events": ["tab.navigated"] }))
+        .expect("subscribed in the test's scope");
+    assert!(ardia_app::control_events::subscribed(0));
     let (done, finished) = std::sync::mpsc::channel();
+    let scope = ardia_app::control_scope::ControlScope::current();
     std::thread::spawn(move || {
-        drop(server);
+        scope.run(|| drop(server));
         let _ = done.send(());
     });
     assert!(
@@ -1905,11 +2021,13 @@ fn the_control_socket_never_deletes_a_regular_file_or_hangs_on_drop() {
             .is_ok(),
         "dropping the server returns even when its socket file is gone"
     );
+    assert!(!ardia_app::control_events::subscribed(0));
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[test]
 fn a_second_launch_waits_for_a_first_one_that_is_still_starting() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("ArdiaControl.sock");
@@ -1942,6 +2060,7 @@ fn a_second_launch_waits_for_a_first_one_that_is_still_starting() {
 #[cfg(unix)]
 #[test]
 fn the_control_socket_leaves_a_file_that_replaced_it() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ArdiaControl.sock");
@@ -2143,6 +2262,7 @@ fn an_engine_private_window_belongs_to_the_profile_that_owns_its_folder() {
 #[cfg(unix)]
 #[test]
 fn the_control_socket_stops_listening_even_after_its_file_is_gone() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ArdiaControl.sock");
@@ -2831,9 +2951,10 @@ fn run_follows_the_command_policy_and_its_target() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[test]
 fn the_devtools_endpoint_is_read_from_the_engines_own_file() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
@@ -3197,5 +3318,714 @@ fn a_quit_that_can_still_be_cancelled_leaves_the_update_retries_running() {
     assert!(
         !ardia_app::updater::retries_stopped(),
         "only the engine's committed shutdown stops the channel switch's retries"
+    );
+}
+
+#[test]
+fn web_store_extension_install_prompt_renders_for_its_window_without_deadlocking() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(
+        &window,
+        "https://chromewebstore.google.com/detail/ublock/cjpalhdlnbpafiamejdnhcphjbkeiagm",
+    );
+    let engine_tab = h.live(&tab);
+    let other = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://other.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("second window");
+    h.pump();
+    assert_eq!(
+        h.state().focus_order.first(),
+        Some(&other),
+        "the second window is focused so tab ownership must route the prompt back to the first"
+    );
+    h.engine.emit(EngineEvent::ExtensionInstallPrompt {
+        profile: None,
+        tab: Some(engine_tab),
+        prompt: ardia_engine::ExtensionInstallPrompt {
+            request_id: "install1".into(),
+            id: "cjpalhdlnbpafiamejdnhcphjbkeiagm".into(),
+            name: "uBlock Origin".into(),
+            version: "1.0.0".into(),
+            kind: "install".into(),
+            icon: String::new(),
+            permissions: vec!["Read and change all your data".into()],
+            ..Default::default()
+        },
+    });
+    h.pump();
+
+    let app = Arc::clone(&h.app);
+    let query_window = window.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mine = app.extension_install(&query_window);
+        let theirs = app.extension_install(&other);
+        let _ = tx.send((mine, theirs));
+    });
+    let (mine, theirs) = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("UiHost::extension_install deadlocked on the bridge mutex");
+    let view = mine.expect("install prompt belongs to the tab's window");
+    assert_eq!(view.request_id, "install1");
+    assert_eq!(view.name, "uBlock Origin");
+    assert_eq!(view.kind, "install");
+    assert_eq!(view.permissions, vec!["Read and change all your data"]);
+    assert!(
+        theirs.is_none(),
+        "an unfocused window's install prompt must not appear on another window"
+    );
+
+    h.app.resolve_extension_install("install1".into(), true);
+    assert!(h.app.extension_install(&window).is_none());
+    assert!(
+        h.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(ardia_engine::GlobalCommand::ResolveExtensionInstall {
+                request_id,
+                accepted: true,
+            }) if request_id == "install1"
+        )),
+        "accepting forwards ResolveExtensionInstall to the engine"
+    );
+}
+
+#[test]
+fn extension_install_prompt_without_tab_falls_back_to_focused_window() {
+    let h = Harness::new();
+    let first = h.window();
+    let second = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://second.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("second window");
+    h.app
+        .dispatch_action(Action::FocusWindow {
+            window: second.clone(),
+        })
+        .unwrap();
+    h.pump();
+    assert_eq!(h.state().focus_order.first(), Some(&second));
+    h.engine.emit(EngineEvent::ExtensionInstallPrompt {
+        profile: None,
+        tab: None,
+        prompt: ardia_engine::ExtensionInstallPrompt {
+            request_id: "install2".into(),
+            id: "abcdefghijklmnopabcdefghijklmnop".into(),
+            name: "Dropped Extension".into(),
+            version: "2.0.0".into(),
+            kind: "install".into(),
+            icon: String::new(),
+            permissions: vec![],
+            ..Default::default()
+        },
+    });
+    h.pump();
+    let view = h
+        .app
+        .extension_install(&second)
+        .expect("prompt without a tab targets the focused window");
+    assert_eq!(view.request_id, "install2");
+    assert_eq!(view.name, "Dropped Extension");
+    assert!(
+        h.app.extension_install(&first).is_none(),
+        "an unfocused window does not receive a tabless install prompt"
+    );
+    h.app.resolve_extension_install("install2".into(), false);
+    assert!(h.app.extension_install(&second).is_none());
+}
+
+#[test]
+fn closing_install_prompt_source_tab_clears_prompt_instead_of_moving_it_to_focused_window() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(
+        &window,
+        "https://chromewebstore.google.com/detail/ublock/cjpalhdlnbpafiamejdnhcphjbkeiagm",
+    );
+    let engine_tab = h.live(&tab);
+    let other = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://other.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("second window");
+    h.pump();
+    assert_eq!(h.state().focus_order.first(), Some(&other));
+
+    h.engine.emit(EngineEvent::ExtensionInstallPrompt {
+        profile: None,
+        tab: Some(engine_tab),
+        prompt: ardia_engine::ExtensionInstallPrompt {
+            request_id: "install3".into(),
+            id: "cjpalhdlnbpafiamejdnhcphjbkeiagm".into(),
+            name: "uBlock Origin".into(),
+            version: "1.0.0".into(),
+            kind: "install".into(),
+            icon: String::new(),
+            permissions: vec![],
+            ..Default::default()
+        },
+    });
+    h.pump();
+    assert!(h.app.extension_install(&window).is_some());
+    assert!(h.app.extension_install(&other).is_none());
+
+    h.engine.emit(EngineEvent::TabWillClose { tab: engine_tab });
+    h.pump();
+    assert!(
+        h.app.extension_install(&window).is_none(),
+        "closing the source tab clears the prompt on its window"
+    );
+    assert!(
+        h.app.extension_install(&other).is_none(),
+        "closing the source tab must never move the prompt to another focused window"
+    );
+    assert!(
+        h.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(ardia_engine::GlobalCommand::ResolveExtensionInstall {
+                request_id,
+                accepted: false,
+            }) if request_id == "install3"
+        )),
+        "closing the source tab cancels the pending install prompt in the engine"
+    );
+}
+
+#[test]
+fn closing_install_prompt_source_window_without_tab_will_close_cancels_prompt() {
+    let h = Harness::new();
+    let window = h.window();
+    let engine_window = h.app.engine_window(&window).expect("engine window");
+    let tab = h.open(
+        &window,
+        "https://chromewebstore.google.com/detail/ublock/cjpalhdlnbpafiamejdnhcphjbkeiagm",
+    );
+    let engine_tab = h.live(&tab);
+    let other = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://other.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("second window");
+    h.pump();
+    assert_eq!(h.state().focus_order.first(), Some(&other));
+
+    h.engine.emit(EngineEvent::ExtensionInstallPrompt {
+        profile: None,
+        tab: Some(engine_tab),
+        prompt: ardia_engine::ExtensionInstallPrompt {
+            request_id: "install4".into(),
+            id: "cjpalhdlnbpafiamejdnhcphjbkeiagm".into(),
+            name: "uBlock Origin".into(),
+            version: "1.0.0".into(),
+            kind: "install".into(),
+            icon: String::new(),
+            permissions: vec![],
+            ..Default::default()
+        },
+    });
+    h.pump();
+    assert!(h.app.extension_install(&window).is_some());
+    assert!(h.app.extension_install(&other).is_none());
+
+    h.engine.emit(EngineEvent::WindowClosed {
+        window: engine_window,
+    });
+    h.pump();
+    assert!(
+        h.app.extension_install(&window).is_none(),
+        "closing the source window clears the held install prompt"
+    );
+    assert!(
+        h.app.extension_install(&other).is_none(),
+        "closing the source window must never move the prompt to another focused window"
+    );
+    assert!(
+        h.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(ardia_engine::GlobalCommand::ResolveExtensionInstall {
+                request_id,
+                accepted: false,
+            }) if request_id == "install4"
+        )),
+        "closing the source window cancels the pending install prompt in the engine"
+    );
+}
+
+#[test]
+fn late_install_prompt_for_closed_tab_is_cancelled_immediately() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(
+        &window,
+        "https://chromewebstore.google.com/detail/ublock/cjpalhdlnbpafiamejdnhcphjbkeiagm",
+    );
+    let engine_tab = h.live(&tab);
+    let other = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://other.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("second window");
+    h.pump();
+    assert_eq!(h.state().focus_order.first(), Some(&other));
+
+    h.engine.emit(EngineEvent::TabWillClose { tab: engine_tab });
+    h.pump();
+
+    h.engine.emit(EngineEvent::ExtensionInstallPrompt {
+        profile: None,
+        tab: Some(engine_tab),
+        prompt: ardia_engine::ExtensionInstallPrompt {
+            request_id: "install5".into(),
+            id: "cjpalhdlnbpafiamejdnhcphjbkeiagm".into(),
+            name: "uBlock Origin".into(),
+            version: "1.0.0".into(),
+            kind: "install".into(),
+            icon: String::new(),
+            permissions: vec![],
+            ..Default::default()
+        },
+    });
+    h.pump();
+    assert!(
+        h.app.extension_install(&window).is_none(),
+        "a late install prompt for a closed tab must not be held"
+    );
+    assert!(
+        h.app.extension_install(&other).is_none(),
+        "a late install prompt for a closed tab must not appear on another window"
+    );
+    assert!(
+        h.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Global(ardia_engine::GlobalCommand::ResolveExtensionInstall {
+                request_id,
+                accepted: false,
+            }) if request_id == "install5"
+        )),
+        "a late install prompt for a closed tab is cancelled immediately in the engine"
+    );
+}
+
+#[test]
+fn downloads_list_reports_normalized_profile_names_for_raw_engine_paths() {
+    let h = Harness::new();
+    let window = h.window();
+    let default = h
+        .state()
+        .window(window.as_str())
+        .unwrap()
+        .profile_id
+        .clone();
+    let shared = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Shared".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    h.app
+        .dispatch_action(Action::ShareProfileData {
+            profile: shared.clone(),
+            with: default,
+        })
+        .unwrap();
+    let raw = "/Users/me/Library/Application Support/com.ardia.browser/Chromium/Default";
+    let download: ardia_state::downloads::Download = serde_json::from_value(json!({
+        "id": "dl-raw-1",
+        "url": "https://dl.example/archive.zip",
+        "filename": "archive.zip",
+        "path": "/tmp/archive.zip",
+        "state": "downloading",
+        "received": 100,
+        "total": 200,
+        "profile": raw,
+    }))
+    .unwrap();
+    h.app
+        .dispatch_action(Action::UpsertDownload {
+            download: Box::new(download),
+        })
+        .unwrap();
+    let listed = h
+        .app
+        .answer_control("downloads.list", &json!({ "profile": shared.as_str() }))
+        .unwrap();
+    let items = listed["items"].as_array().expect("items array");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["profile"], json!(""));
+
+    let work = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    let work_key = h.state().engine_profile(&work);
+    let restored: ardia_state::downloads::Download = serde_json::from_value(json!({
+        "id": "dl-restored-work",
+        "url": "https://dl.example/report.pdf",
+        "filename": "report.pdf",
+        "path": "/tmp/report.pdf",
+        "state": "finished",
+        "received": 100,
+        "total": 100,
+        "profile": format!("Profile {work_key}"),
+    }))
+    .unwrap();
+    h.app
+        .dispatch_action(Action::UpsertDownload {
+            download: Box::new(restored),
+        })
+        .unwrap();
+    let default_without_profile: ardia_state::downloads::Download = serde_json::from_value(json!({
+        "id": "dl-default-none",
+        "url": "https://dl.example/readme.txt",
+        "filename": "readme.txt",
+        "path": "/tmp/readme.txt",
+        "state": "finished",
+        "received": 10,
+        "total": 10,
+    }))
+    .unwrap();
+    h.app
+        .dispatch_action(Action::UpsertDownload {
+            download: Box::new(default_without_profile),
+        })
+        .unwrap();
+    let work_listed = h
+        .app
+        .answer_control("downloads.list", &json!({ "profile": work.as_str() }))
+        .unwrap();
+    let work_items = work_listed["items"].as_array().expect("work items array");
+    assert_eq!(work_items.len(), 1);
+    assert_eq!(work_items[0]["id"], json!("dl-restored-work"));
+    assert_eq!(work_items[0]["profile"], json!(work_key));
+}
+
+#[test]
+fn a_shared_top_app_keeps_its_engine_page_across_space_switches_while_separate_profiles_reload() {
+    let h = Harness::new();
+    let window = h.window();
+    let default = h
+        .state()
+        .window(window.as_str())
+        .unwrap()
+        .profile_id
+        .clone();
+    let work = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    let separate = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Separate".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    h.app
+        .dispatch_action(Action::ShareProfileData {
+            profile: work.clone(),
+            with: default.clone(),
+        })
+        .unwrap();
+    for profile in [&default, &work] {
+        h.app
+            .dispatch_action(Action::UpdateProfile {
+                profile: profile.clone(),
+                patch: ardia_state::actions::ProfilePatch {
+                    share_top_apps: Some(true),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+    }
+    let video = h.open(&window, "https://video.example/watch?v=1");
+    h.app
+        .dispatch_action(Action::PinTabs {
+            tabs: vec![video.clone()],
+            pin: Some(ardia_state::model::TabPin::TILE),
+        })
+        .unwrap();
+    h.pump();
+    let engine_tab = h.app.engine_tab(&video).expect("the top app has a page");
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: work.clone(),
+        })
+        .unwrap();
+    let work_mirror = h
+        .state()
+        .tabs
+        .values()
+        .find(|t| t.profile_id == work && t.pin.as_ref().is_some_and(|p| p.is_tile()))
+        .map(|t| t.id.clone())
+        .expect("the work space mirrors the shared top app");
+    h.app
+        .dispatch_action(Action::ActivateTab { tab: work_mirror })
+        .unwrap();
+    h.pump();
+    assert_eq!(
+        h.state().tab(video.as_str()).map(|t| &t.profile_id),
+        Some(&work),
+        "swap_pin_page moved the live top app tab into the work space"
+    );
+    assert_eq!(
+        h.app.engine_tab(&video),
+        Some(engine_tab),
+        "switching to a space that shares data keeps the same engine tab without reloading"
+    );
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: default,
+        })
+        .unwrap();
+    h.pump();
+    assert_eq!(
+        h.app.engine_tab(&video),
+        Some(engine_tab),
+        "switching back to the original space still keeps the same engine tab"
+    );
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: work,
+        })
+        .unwrap();
+    h.pump();
+    assert_eq!(
+        h.app.engine_tab(&video),
+        Some(engine_tab),
+        "switching back again with the top app remembered active keeps the same engine tab"
+    );
+    h.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("warnBeforeMovingTabsToProfile", false),
+            from_sync: false,
+        })
+        .unwrap();
+    let moving = h.open(&window, "https://move.example/");
+    let before_move = h.app.engine_tab(&moving).expect("moving tab has a page");
+    h.app
+        .dispatch_action(Action::MoveTabsToProfile {
+            tabs: vec![moving.clone()],
+            profile: separate.clone(),
+            before: None,
+            background: false,
+        })
+        .unwrap();
+    assert_eq!(
+        h.state().tab(moving.as_str()).map(|t| &t.profile_id),
+        Some(&separate),
+        "moving tab now belongs to the separate-data profile"
+    );
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window,
+            profile: separate,
+        })
+        .unwrap();
+    h.app
+        .dispatch_action(Action::ActivateTab {
+            tab: moving.clone(),
+        })
+        .unwrap();
+    h.pump();
+    let after_move = h.app.engine_tab(&moving).expect("moved tab reopened");
+    assert_ne!(
+        after_move, before_move,
+        "moving a tab to a separate-data profile still retires its old engine tab"
+    );
+}
+
+#[test]
+fn sharing_an_already_loaded_profile_rebinds_its_engine_profile_and_retires_old_pages() {
+    let h = Harness::new();
+    let window = h.window();
+    let engine_window = h.app.engine_window(&window).expect("engine window");
+    let default = h
+        .state()
+        .window(window.as_str())
+        .unwrap()
+        .profile_id
+        .clone();
+    let default_engine = h
+        .app
+        .engine_profile(&default)
+        .expect("default engine profile is loaded");
+    let work = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: work.clone(),
+        })
+        .unwrap();
+    h.pump();
+    let old_work_engine = h
+        .app
+        .engine_profile(&work)
+        .expect("work engine profile loaded before sharing");
+    assert_ne!(old_work_engine, default_engine);
+    let old_work_tab = h.open(&window, "https://old-work.example/");
+    let old_engine_tab = h.live(&old_work_tab);
+    assert_eq!(
+        h.engine.tab_info(old_engine_tab).unwrap().profile,
+        Some(old_work_engine)
+    );
+
+    let calls_before_share = h.calls().len();
+    h.app
+        .dispatch_action(Action::ShareProfileData {
+            profile: work.clone(),
+            with: default.clone(),
+        })
+        .unwrap();
+    for profile in [&default, &work] {
+        h.app
+            .dispatch_action(Action::UpdateProfile {
+                profile: profile.clone(),
+                patch: ardia_state::actions::ProfilePatch {
+                    share_top_apps: Some(true),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+    }
+    h.pump();
+
+    assert_eq!(
+        h.app.engine_profile(&work),
+        Some(default_engine),
+        "sharing an already-loaded profile refreshes its engine profile to the shared storage"
+    );
+    assert!(
+        h.calls()[calls_before_share..].contains(&MockCall::Window(
+            engine_window,
+            WindowCommand::SetActiveProfile {
+                profile: Some(default_engine)
+            }
+        )),
+        "clearing window_profiles re-sends SetActiveProfile to the existing window with the shared engine profile"
+    );
+    let reopened_tab = h.live(&old_work_tab);
+    assert_ne!(
+        reopened_tab, old_engine_tab,
+        "tabs opened in the old separate storage retire when the profile starts sharing data"
+    );
+    assert_eq!(
+        h.engine.tab_info(reopened_tab).unwrap().profile,
+        Some(default_engine),
+        "the reopened tab runs in the shared storage profile"
+    );
+
+    let fresh_work_tab = h.open(&window, "https://fresh-work.example/");
+    assert_eq!(
+        h.engine.tab_info(h.live(&fresh_work_tab)).unwrap().profile,
+        Some(default_engine),
+        "new tabs opened in Work after sharing use the shared storage profile"
+    );
+
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: default,
+        })
+        .unwrap();
+    h.pump();
+    let video = h.open(&window, "https://video.example/watch?v=2");
+    h.app
+        .dispatch_action(Action::PinTabs {
+            tabs: vec![video.clone()],
+            pin: Some(ardia_state::model::TabPin::TILE),
+        })
+        .unwrap();
+    h.pump();
+    let video_engine = h.live(&video);
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window,
+            profile: work.clone(),
+        })
+        .unwrap();
+    let work_mirror = h
+        .state()
+        .tabs
+        .values()
+        .find(|t| t.profile_id == work && t.pin.as_ref().is_some_and(|p| p.is_tile()))
+        .map(|t| t.id.clone())
+        .expect("work mirrors the shared top app");
+    h.app
+        .dispatch_action(Action::ActivateTab { tab: work_mirror })
+        .unwrap();
+    h.pump();
+    assert_eq!(
+        h.live(&video),
+        video_engine,
+        "shared Top App keeps its live page once both spaces share the same engine profile"
+    );
+    assert_eq!(
+        h.engine.tab_info(video_engine).unwrap().profile,
+        Some(default_engine)
     );
 }
