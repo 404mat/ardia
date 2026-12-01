@@ -140,6 +140,9 @@ case "$platform" in
         --title "Windows engine ${key:0:12}" \
         --notes "Windows x64 and arm64 engines for engine key $key (engine/engine-key.sh --platform win), built by Engine CI from $(git -C "$repo" rev-parse HEAD). scripts/windows/engine/prebuilt.json pins both once both are here. Not an app release." >&2 ||
       gh release view "$tag" -R "$gh_repo" >/dev/null
+    tagged=$(gh api "repos/$gh_repo/commits/$tag" --jq .sha)
+    git -C "$repo" cat-file -e "$tagged^{commit}" 2>/dev/null && [ "$("$repo/engine/engine-key.sh" --platform win "$tagged")" = "$key" ] ||
+      { echo "publish: $tag points at ${tagged:0:12}, whose Windows key isn't ${key:0:12}; check the tag by hand" >&2; exit 1; }
     gh release upload "$tag" -R "$gh_repo" "$zip" "$zip.sha256" >&2
     row=$(printf '%s\t%s\t%s' "$key" "$tag" "$sha")
     ;;

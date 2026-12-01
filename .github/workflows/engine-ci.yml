@@ -484,7 +484,7 @@ jobs:
 
   tables:
     needs: [main-tree, main-mac]
-    if: ${{ always() && github.event_name != 'pull_request' && (needs.main-tree.result == 'success' || needs.main-mac.result == 'success') }}
+    if: ${{ always() && github.event_name != 'pull_request' && contains(toJSON(needs.*.outputs), '"row-') }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     environment: engine-publish

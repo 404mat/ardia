@@ -368,18 +368,21 @@ class WindowsPinTest(Scratch):
                                   capture_output=True, text=True).stdout.strip()
         self.tag = f"windows-engine-{self.key[:12]}"
 
-    def pin(self, cpus=("x64", "arm64"), markers=None, source=None, prerelease=True):
-        assets = [{"name": f"ardia-chromium-win-{cpu}.zip", "state": "uploaded", "size": 9, "digest": "sha256:" + self.HEX[cpu] * 64}
-                  for cpu in cpus]
+    def pin(self, cpus=("x64", "arm64"), markers=None, source=None, prerelease=True, size=9,
+            companions=(".sha256", ".published.json")):
+        assets = []
+        for cpu in cpus:
+            name = f"ardia-chromium-win-{cpu}.zip"
+            assets.append({"name": name, "state": "uploaded", "size": size, "digest": "sha256:" + self.HEX[cpu] * 64})
+            assets += [{"name": f"{name}{suffix}", "state": "uploaded", "size": 9} for suffix in companions]
         release = self.tmp / "release.json"
-        release.write_text(json.dumps({"prerelease": prerelease, "draft": False, "assets": assets,
-                                       "target_commitish": source or self.source}))
+        release.write_text(json.dumps({"prerelease": prerelease, "draft": False, "assets": assets}))
         for cpu in ("x64", "arm64"):
             sha = (markers or {}).get(cpu, self.HEX[cpu] * 64)
             (self.tmp / f"release.json.{cpu}").write_text(json.dumps({"sha256": sha}))
         out = self.tmp / "prebuilt.json"
         r = run(CI / "windows_pin.py", "--key", self.key, "--tag", self.tag, "--release-json", release,
-                "--repo", self.repo, "--out", out)
+                "--source", source or self.source, "--repo", self.repo, "--out", out)
         return r.stdout, out
 
     def test_both_finished_engines_make_the_pin(self):
@@ -409,6 +412,10 @@ class WindowsPinTest(Scratch):
             "marker for other bytes": {"markers": {"arm64": "c" * 64}},
             "not a prerelease": {"prerelease": False},
             "source of another key": {"source": "0" * 40},
+            "a tree for a source": {"source": subprocess.run(["git", "-C", str(self.repo), "rev-parse", f"{self.source}^{{tree}}"],
+                                                             capture_output=True, text=True).stdout.strip()},
+            "negative size": {"size": -1},
+            "no checksum": {"companions": (".published.json",)},
         }.items():
             stdout, out = self.pin(**kwargs)
             self.assertIn("written=false", stdout, name)

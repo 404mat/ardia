@@ -43,7 +43,7 @@ git -C "$repo" config user.email "41898282+github-actions[bot]@users.noreply.git
 for attempt in $(seq 1 "$retries"); do
   git -C "$repo" fetch -q origin main
   git -C "$repo" checkout -q -B "$branch" origin/main
-  added=() windows=""
+  added=() windows="" pinned_windows=""
   while IFS=$'\t' read -r platform key tag sha built; do
     row=$(printf '%s\t%s\t%s' "$key" "$tag" "$sha")
     [ -z "$built" ] || row=$(printf '%s\t%s' "$row" "$built")
@@ -51,20 +51,30 @@ for attempt in $(seq 1 "$retries"); do
       mac-arm64) table=packages/ardiacore/prebuilt-engines.tsv ;;
       linux-x64) table=packages/ardiacore/prebuilt-engines-linux.tsv ;;
       win-x64 | win-arm64)
-        windows="$tag"
+        [ "$pinned_windows" != "$key" ] || continue
         [ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["key"])' "$repo/scripts/windows/engine/prebuilt.json")" != "$key" ] || continue
+        if [ "$("$repo/engine/engine-key.sh" --platform win)" != "$key" ]; then
+          echo "commit-tables: main's Windows key moved past ${key:0:12}; its pin would roll main back, so it's left out"
+          continue
+        fi
+        windows="$tag"
         work=$(mktemp -d)
         gh api "repos/$gh_repo/releases/tags/$tag" >"$work/release.json"
+        gh api "repos/$gh_repo/commits/$tag" --jq .sha >"$work/source"
         for cpu in x64 arm64; do
-          gh release download "$tag" -R "$gh_repo" -p "ardia-chromium-win-$cpu.zip.published.json" -O "$work/release.json.$cpu" 2>/dev/null || : >"$work/release.json.$cpu"
+          marker="ardia-chromium-win-$cpu.zip.published.json"
+          : >"$work/release.json.$cpu"
+          if jq -e --arg name "$marker" 'any(.assets[]?; .name == $name)' "$work/release.json" >/dev/null; then
+            gh release download "$tag" -R "$gh_repo" -p "$marker" -O "$work/release.json.$cpu" --clobber
+          fi
         done
         pinned=$(python3 -I "$repo/scripts/engine/ci/windows_pin.py" --key "$key" --tag "$tag" --release-json "$work/release.json" \
-          --repo "$repo" --out "$repo/scripts/windows/engine/prebuilt.json")
+          --source "$(cat "$work/source")" --repo "$repo" --out "$repo/scripts/windows/engine/prebuilt.json")
         rm -rf "$work"
         if grep -qx 'written=true' <<<"$pinned"; then
           git -C "$repo" add scripts/windows/engine/prebuilt.json
-          case " ${added[*]} " in *" windows ${key:0:12} "*) ;; *) added+=("windows ${key:0:12}") ;; esac
-          windows=""
+          added+=("windows ${key:0:12}")
+          pinned_windows=$key windows=""
         else
           echo "commit-tables: prebuilt.json waits: $(sed -n 's/^reason=//p' <<<"$pinned")"
         fi
