@@ -108,6 +108,7 @@ jobs:
   native:
     name: GPUI macOS (${{ matrix.lane }})
     needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.native) }}
@@ -194,7 +195,7 @@ jobs:
   portable:
     name: GPUI Ubuntu (${{ matrix.lane }})
     needs: plan
-    if: needs.plan.outputs.has_portable == 'true'
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has_portable == 'true' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.portable) }}
@@ -218,6 +219,7 @@ jobs:
   lint:
     name: GPUI Clippy (${{ matrix.platform }})
     needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -258,7 +260,7 @@ jobs:
   bundle:
     name: GPUI macOS bundle
     needs: plan
-    if: needs.plan.outputs.bundle == 'true'
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bundle == 'true' }}
     runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 20
     env:
@@ -329,7 +331,7 @@ jobs:
   attached-linux:
     name: GPUI attached (Linux x64)
     needs: plan
-    if: needs.plan.outputs.desktop == 'true'
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.desktop == 'true' }}
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 60
     env:
@@ -376,7 +378,7 @@ jobs:
   attached-windows:
     name: GPUI attached (Windows x64)
     needs: plan
-    if: needs.plan.outputs.desktop == 'true'
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.desktop == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 60
     env:
