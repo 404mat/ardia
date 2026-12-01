@@ -54,6 +54,13 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         let context = LAContext()
         context.localizedReason = reason
         do {
+          try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+        } catch let error as LAError where [.userCancel, .systemCancel, .appCancel, .userFallback].contains(error.code) {
+          return .failure(.cancelled)
+        } catch {
+          return .failure(.refused(Int32(errSecAuthFailed)))
+        }
+        do {
           let secret = try vault.secret(for: item, context: context)
           return .success((secret, try? vault.manifest()))
         } catch let failure as VaultFailure {

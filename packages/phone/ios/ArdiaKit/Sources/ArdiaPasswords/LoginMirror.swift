@@ -61,6 +61,7 @@ public actor LoginMirror {
     }
     try? await registry.removeAll()
     try? vault.deleteAllItems()
+    if (try? vault.items())?.isEmpty == true { try? vault.removeManifest() }
   }
 
   private func repair() async {

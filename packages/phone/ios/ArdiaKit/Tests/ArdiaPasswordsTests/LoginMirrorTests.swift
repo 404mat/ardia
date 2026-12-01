@@ -202,8 +202,8 @@ import Testing
     await mirror.run(.on(Self.records([("https://shop.example", "ada", "s1")])), open: Self.opener)
     kit.registry.failsRemoveAll = true
     await mirror.run(.off, open: Self.opener)
-    let manifest = try! kit.vault.manifest()!
-    #expect(!manifest.enabled && manifest.versions.isEmpty && manifest.generation == generation + 3)
+    #expect(generation == 1)
+    #expect(try! kit.vault.manifest() == nil, "once every item is gone the revoked manifest goes too, so nothing of the mirror stays in the Keychain")
     #expect((try? kit.vault.items()) == [])
     kit.registry.failsRemoveAll = false
     await mirror.run(.unknown, open: Self.opener)
@@ -241,6 +241,7 @@ import Testing
     #expect(!CredentialCheck.handOver(identity: (shop.id, shop.origin, shop.username), item: shop, secret: shopSecret, manifest: nil))
     await mirror.run(.off, open: Self.opener)
     #expect(!CredentialCheck.handOver(identity: (shop.id, shop.origin, shop.username), item: shop, secret: shopSecret, manifest: try! kit.vault.manifest()))
+    #expect(!CredentialCheck.handOver(identity: (shop.id, shop.origin, shop.username), item: shop, secret: shopSecret, manifest: MirrorManifest(enabled: false, generation: 1, versions: [shop.id: shop.version])))
   }
 
   @Test func aPhoneWithNoPasscodeHoldsNothing() async {

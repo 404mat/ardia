@@ -110,7 +110,7 @@ final class TestIdentityRegistry: IdentityRegistry, @unchecked Sendable {
     #expect(vault.fillable().isEmpty)
     #expect((try vault.items()).isEmpty)
     #expect(registry.identities.isEmpty)
-    #expect(try vault.manifest()?.enabled == false)
+    #expect(try vault.manifest() == nil)
   }
 
   @Test func aCachedViewFromBeforeLoginsSyncedIsUnknownNotEmpty() throws {
