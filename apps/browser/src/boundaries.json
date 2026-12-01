@@ -2924,6 +2924,17 @@
     "apps/browser/src/hostileInputs.test.mjs"
    ],
    "detected": false
+  },
+  {
+   "id": "rust-webkit-open-panel:ardia-app/src/webkit/file_panel.rs",
+   "source": "page",
+   "guard": "A WebKit page's file chooser: only the tab in front whose live page owns the delegate is answered, one panel at a time; the page's accept list is read through respondsToSelector, taken only if it is an NSArray, and only its NSString items, which accepted() trims, lowercases and maps to UTType; an automation arm answers only the eligible non-Peek, non-private tab it was staged for, and never a folder chooser",
+   "checks": [
+    "crates/ardia-app/src/webkit/file_panel.rs#pub fn accepted",
+    "crates/ardia-app/src/webkit/page_safety.rs#fn run_open_panel",
+    "crates/ardia-app/src/control_ops/files.rs#pub fn answer_armed_webkit_panel"
+   ],
+   "detected": false
   }
  ]
 }
