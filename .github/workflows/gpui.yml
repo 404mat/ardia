@@ -136,7 +136,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: gpui-v3-${{ matrix.cache }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-${{ github.sha }}
+          key: &test-cache-key gpui-v3-${{ matrix.cache }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-${{ github.sha }}
           restore-keys: |
             gpui-v3-${{ matrix.cache }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-
             gpui-v3-${{ matrix.cache }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-main-
@@ -189,7 +189,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: *rust-cache
-          key: ${{ steps.cache.outputs.cache-primary-key }}
+          key: *test-cache-key
 
   portable:
     name: GPUI Ubuntu (${{ matrix.lane }})
@@ -351,7 +351,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: gpui-attachment-v2-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-${{ github.sha }}
+          key: &linux-attachment-cache-key gpui-attachment-v2-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-${{ github.sha }}
           restore-keys: |
             gpui-attachment-v2-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-
             gpui-attachment-v2-linux-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-main-
@@ -360,7 +360,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/gpui-apt/*.deb
-          key: gpui-ubuntu-2404-dev-packages-${{ runner.arch }}-${{ hashFiles('scripts/ci/gpui-linux-dev-packages.sh') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}
+          key: &linux-package-cache-key gpui-ubuntu-2404-dev-packages-${{ runner.arch }}-${{ hashFiles('scripts/ci/gpui-linux-dev-packages.sh') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}
           restore-keys: gpui-ubuntu-2404-dev-packages-${{ runner.arch }}-${{ hashFiles('scripts/ci/gpui-linux-dev-packages.sh') }}-main
       - name: System packages
         run: scripts/ci/gpui-linux-dev-packages.sh "$RUNNER_TEMP/gpui-apt"
@@ -368,7 +368,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/gpui-apt/*.deb
-          key: ${{ steps.packages.outputs.cache-primary-key }}
+          key: *linux-package-cache-key
       - name: Toolchain
         run: |
           command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
@@ -385,7 +385,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: *rust-cache
-          key: ${{ steps.cache.outputs.cache-primary-key }}
+          key: *linux-attachment-cache-key
 
   attached-windows:
     name: GPUI attached (Windows x64)
@@ -411,7 +411,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: gpui-attachment-v2-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-${{ github.sha }}
+          key: &windows-attachment-cache-key gpui-attachment-v2-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-${{ github.sha }}
           restore-keys: |
             gpui-attachment-v2-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-
             gpui-attachment-v2-windows-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-main-
@@ -443,4 +443,4 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: *rust-cache
-          key: ${{ steps.cache.outputs.cache-primary-key }}
+          key: *windows-attachment-cache-key
