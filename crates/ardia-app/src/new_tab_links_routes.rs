@@ -609,3 +609,107 @@ fn a_blocked_link_peek_left_behind_keeps_the_tab_the_person_switched_to() {
         "the tab the person chose stays in front"
     );
 }
+
+#[test]
+fn a_page_opened_tab_joins_the_space_it_was_opened_in_when_spaces_share_data() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let _started = crate::telemetry::test_client::start(true);
+    let f = Fixture::new("shared-space");
+    let main = f.window_of(WindowKind::Main);
+    let profile_of = |window: &WindowId| {
+        f.app
+            .store()
+            .snapshot()
+            .window(window.as_str())
+            .expect("window")
+            .profile_id
+            .clone()
+    };
+    let personal = profile_of(&main);
+    f.app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .expect("work");
+    let work = f
+        .app
+        .store()
+        .snapshot()
+        .profile_order
+        .iter()
+        .find(|p| **p != personal)
+        .cloned()
+        .expect("the new space");
+    f.app
+        .dispatch_action(Action::ShareProfileData {
+            profile: work.clone(),
+            with: personal.clone(),
+        })
+        .expect("share");
+    let switch = |profile: &ardia_state::ProfileId| {
+        f.app
+            .dispatch_action(Action::SwitchProfile {
+                window: main.clone(),
+                profile: profile.clone(),
+            })
+            .expect("switch");
+        f.pump();
+    };
+    switch(&work);
+    let work_tab = f.active_in(&main);
+    f.app
+        .dispatch_action(Action::Navigate {
+            tab: work_tab.clone(),
+            input: "https://work.example/".into(),
+        })
+        .expect("navigate");
+    assert!(f.until(Duration::from_secs(2), || {
+        f.app.engine_tab(&work_tab).is_some()
+    }));
+    switch(&personal);
+    let opener = page_opener(&f);
+    let shared = f
+        .app
+        .engine_profile(&personal)
+        .expect("personal's engine profile");
+    assert_eq!(f.app.engine_profile(&work), Some(shared));
+    assert!(
+        f.app
+            .profile_owner(shared)
+            .is_some_and(|known| known.owner == crate::maps::ProfileOwner::Regular(work.clone())),
+        "the last space opened owns the shared engine profile"
+    );
+    let _ = link_counts();
+    let engine_window = f.app.engine_window(&main).expect("engine window");
+    let engine_opener = f.app.engine_tab(&opener).expect("engine tab");
+    crate::peek_links::note_mouse_up(0, Instant::now());
+    let link = f
+        .engine
+        .simulate_link_tab(engine_window, engine_opener, "background_tab")
+        .expect("link tab");
+    let url = "https://b.example/cmd-clicked";
+    f.engine.set_page(link, url, false).expect("page");
+    f.engine.emit(EngineEvent::UrlChanged {
+        tab: link,
+        url: url.into(),
+    });
+    assert!(f.until(Duration::from_secs(3), || f.app.state_tab(link).is_some()));
+    let state = f.app.store().snapshot();
+    let tab = state
+        .tab(f.app.state_tab(link).expect("listed").as_str())
+        .expect("tab")
+        .clone();
+    assert_eq!(
+        tab.profile_id, personal,
+        "a ⌘-clicked link opens in the space it was clicked in, not the last one opened"
+    );
+    assert_eq!(tab.window_id, main);
+    let counts = link_counts();
+    assert_eq!(
+        count_of(&counts, "page_tabs_kept_in_their_space"),
+        1,
+        "{counts:?}"
+    );
+}
