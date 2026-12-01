@@ -38,7 +38,21 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   `deleted file` entries (drop them and run `pnpm install` again under the same lock).
 
 ## The engine
-- ArdiaCore is built outside the repo in `~/chromium-build` (the tree and its patches: `engine/patches`,
+- **Which tree.** Main's Mac engine is built from **`mbp2:~/chromium-build-158-88`** (Chromium 158.0.8127.88, the
+  version `engine/patches/build/env.sh` pins); every `~/chromium-build` on the Macs is still 158.0.8127.36 and builds a
+  stale engine. Name the tree on each engine command rather than exporting it, since `AC_LOCK_ROOT` moves every lock
+  `scripts/agent/locked` takes, cargo's and xcodebuild's included:
+  `T=~/chromium-build-158-88; AC_CHROMIUM_BUILD=$T CHROMIUM_SRC=$T/chromium_git/chromium/src AC_SERIES_BASE=$T/series-base AC_LOCK_ROOT=$T/lock scripts/agent/engine-build --as <you>`.
+  Build the app against what it made from a copy taken under that tree's lock, so a rebuild can't change it mid-copy:
+  `C=$(mktemp -d); AC_LOCK_ROOT=$T/lock scripts/agent/locked chromium --as <you> -- ditto "$T/chromium_git/chromium/src/out/Release_GN_arm64/Chromium Framework.framework" "$C/Chromium Framework.framework"`,
+  then `scripts/agent/run -- scripts/build-gpui-macos.sh --framework "$C/Chromium Framework.framework" --out <your dir>` (its
+  cargo slot stays in the shared root). Without it the GPUI build takes the published engine for the tree's key. Before building, run `series.py check` with the same
+  variables: it compares only the paths the series touches and lists the ones that differ. Check `env.sh` against the
+  tree's `chrome/VERSION` before trusting this line.
+  Linux x64 and Windows x64 engines, and an engine change you can push, build on CI ([engine-ci.md](engine-ci.md): a
+  dispatch of Engine CI on your branch), except a change to what a tree is seeded from, which Engine CI leaves out until
+  the tree is reseeded. Windows arm64 is seeded on CI; until main publishes it there (#5616), it's built on `mini`.
+- ArdiaCore is built outside the repo in that tree (the tree and its patches: `engine/patches`,
   `docs/engine-build.md` › "Rebuilding"; `engine/chromium/apply.sh` and `engine/ardiacore/apply.sh` copy our code in).
   Fresh Mac Chromium builds (full rebuilds and version bumps) run on `mbp1` (MacBook M5 Pro, when plugged in) and are
   synced to `mbp2` and `mini`; incremental builds run on whichever Mac has resources free, prioritizing plugged-in
@@ -46,13 +60,15 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   The GPUI build (`scripts/build-gpui-macos.sh`) bundles the published prebuilt engine for the tree's engine key
   (`packages/ardiacore/prebuilt-engines.tsv`, cached in `ARDIA_ENGINE_CACHE`), or the one you built with
   `--local-engine`, or any framework with `--framework <path>`.
-- One agent at a time edits or builds `~/chromium-build`: hold the chromium lock for the whole edit → build cycle
-  (`scripts/agent/locked chromium --take <you>`, then each command as `scripts/agent/locked chromium --as <you> --
-  …`, and `--release <you>` at the end; an unreleased take expires after 60 min, so renew it by running commands
+- One agent at a time edits or builds a tree: hold its chromium lock for the whole edit → build cycle
+  (`AC_LOCK_ROOT=$T/lock scripts/agent/locked chromium --take <you>`, then each command as
+  `AC_LOCK_ROOT=$T/lock scripts/agent/locked chromium --as <you> -- …`, and `--release <you>` with the same
+  `AC_LOCK_ROOT` at the end: every agent on a tree uses that tree's lock root, on every command; an unreleased take expires after 60 min, so renew it by running commands
   with `--as`). Builds are incremental only: `scripts/agent/engine-build [--as <you>] [target…]` (default
   `chrome_framework`; `--help`) runs both `apply.sh` and their checks, then autoninja, under the chromium lock; run it
   with `run_in_background`. By hand, after both `apply.sh`:
-  `cd ~/chromium-build/chromium_git/chromium/src && PATH=$HOME/chromium-build/depot_tools:$PATH DEPOT_TOOLS_UPDATE=0 ~/Documents/ardia/scripts/agent/locked chromium [--as <you>] -- autoninja -C out/Release_GN_arm64 chrome_framework`.
+  `T=~/chromium-build-158-88; cd "$T/chromium_git/chromium/src" && PATH=$T/depot_tools:$PATH DEPOT_TOOLS_UPDATE=0 AC_LOCK_ROOT=$T/lock ~/Documents/ardia/scripts/agent/locked chromium [--as <you>] -- autoninja -C out/Release_GN_arm64 chrome_framework`
+  (the tree named on the command, as above).
   `apply.sh` copies the whole working tree, so other agents' uncommitted engine files get compiled too.
   A new framework is what `--local-engine` builds pick up, so say so in your report. To try one privately, build the
   app with `scripts/build-gpui-macos.sh --framework <framework> --out <your dir>`.

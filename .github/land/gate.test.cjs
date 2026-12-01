@@ -14,7 +14,7 @@ function run(workflow, name, { app = "github-actions", status = "COMPLETED", con
 const conventions = (options = {}) => run("Conventions", "conventions across the repository", options);
 const greptile = (options = {}) => run("", gate.GREPTILE_CHECK, { app: gate.GREPTILE_APP, ...options });
 const linked = () => run("Linked issue", "linked-issue", { event: "pull_request_target" });
-const evalGate = ({ trusted = true, withLinked = true, ...options }) => gate.evaluate({ ...options, labels: [...(options.labels || []), ...(trusted ? ["vouch:trusted"] : [])], contexts: [...(options.contexts || []), ...(withLinked ? [linked()] : [])] });
+const evalGate = ({ trusted = true, withLinked = true, optedIn = true, ...options }) => gate.evaluate({ ...options, labels: [...(options.labels || []), ...(trusted ? ["vouch:trusted"] : []), ...(optedIn ? ["land"] : [])], contexts: [...(options.contexts || []), ...(withLinked ? [linked()] : [])] });
 const green = () => [conventions(), greptile(), run("Checks", "repository, vouch and stale tests")];
 
 test("a head whose checks passed, that Greptile reviewed and nothing holds is ready", () => {
@@ -261,7 +261,7 @@ function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(num
     isDraft,
     headRefOid: head,
     autoMergeRequest: autoMerge ? { enabledAt: updatedAt } : null,
-    labels: { totalCount: labels.length + 1, nodes: ["vouch:trusted", ...labels].map((name) => ({ name })) },
+    labels: { totalCount: labels.length + 2, nodes: ["vouch:trusted", "land", ...labels].map((name) => ({ name })) },
     commits: { nodes: [{ commit: { oid: oid || head, checkSuites: { totalCount: suites.length, nodes: suites }, statusCheckRollup: { contexts: { pageInfo: { hasNextPage, endCursor: "c" }, nodes: contexts } } } }] },
   };
 }
@@ -481,4 +481,23 @@ test("a Land gate check is recognised whichever suite GitHub put it in", () => {
   const inSuite = run("Conventions", gate.GATE, { id: 900, status: "IN_PROGRESS", conclusion: "", title: "Waiting: x" });
   assert.equal(gate.latestGateRun([inSuite]).id, 900);
   assert.equal(evalGate({ contexts: [...green(), inSuite] }).state, "success");
+});
+
+test("a PR lands only after its author opts in with the land label, and hold still overrides", () => {
+  const verdict = gate.evaluate({ contexts: [...green(), linked()], labels: ["vouch:trusted"] });
+  assert.equal(verdict.state, "failure");
+  assert.match(verdict.reasons.join("\n"), /adds the `land` label/);
+  assert.equal(gate.evaluate({ contexts: [...green(), linked()], labels: ["vouch:trusted", gate.LAND] }).state, "success");
+  assert.equal(gate.evaluate({ contexts: [...green(), linked()], labels: ["vouch:trusted", gate.LAND, gate.HOLD] }).state, "failure");
+  assert.ok(gate.LABEL_SPECS.some((spec) => spec.name === gate.LAND));
+});
+
+test("adding or removing the land label re-runs the gate", () => {
+  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
+  assert.ok(land.includes(`"${gate.LAND}"`));
+});
+
+test("Linked issue never cancels its own runs, running or pending, which would show a red cancelled check on a busy PR", () => {
+  const text = fs.readFileSync(path.join(WORKFLOWS, "linked-issue.yml"), "utf8");
+  assert.doesNotMatch(text, /^\s*concurrency:/m, "a concurrency group keeps one pending run and cancels the rest");
 });
