@@ -33,7 +33,6 @@ On iPhone, missing on Android:
 | Clearing cookies and cache for a time range | all time only; history follows the range |
 | Incognito on every phone | needs a System WebView with profiles, else it asks for a WebView update |
 | Open and archived tabs in system search (#5712) | absent |
-| Assistant phrases for search, voice search, Incognito, open a link (#5713) | launcher shortcuts and `WEB_SEARCH` only |
 
 On Android, missing on iPhone:
 
@@ -45,6 +44,9 @@ Waiting on the owner (the other phone may have no way to match):
 - Handoff of the current page between iPhone and Mac.
 - Search and Voice Search widgets on the Lock Screen.
 - Checking for and installing updates inside the app (Android); iPhone updates through TestFlight and the App Store.
+- Assistant phrases for search, voice search, Incognito and opening a link (#5713). Google's assistant reads an app's
+  actions only from a Google Play listing, and Ardia for Android ships as an APK. Automation apps can already start
+  all four through the `ardia://` links and `WEB_SEARCH`.
 
 ## Intended differences
 These are decided and are not gaps:
