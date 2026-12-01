@@ -87,10 +87,12 @@ pub fn docked_corners(
     container: [f32; 2],
 ) -> gpui::Corners<gpui::Pixels> {
     let zero = gpui::px(0.0);
+    let width = f64::from(container[0].max(0.0).trunc());
+    let height = f64::from(container[1].max(0.0).trunc());
     let left = rect.x <= 0.5;
     let top = rect.y <= 0.5;
-    let right = rect.x + rect.width >= f64::from(container[0]) - 0.5;
-    let bottom = rect.y + rect.height >= f64::from(container[1]) - 0.5;
+    let right = rect.x + rect.width >= width - 0.5;
+    let bottom = rect.y + rect.height >= height - 0.5;
     gpui::Corners {
         top_left: if left && top { shape.top_left } else { zero },
         top_right: if right && top { shape.top_right } else { zero },
@@ -243,5 +245,20 @@ mod tests {
         assert_eq!(right_page.bottom_left, gpui::px(12.0));
         assert_eq!(right_page.top_right, z);
         assert_eq!(right_page.bottom_right, z);
+
+        let scaled_bottom_devtools = docked_corners(
+            shape,
+            ardia_engine::Rect {
+                x: 0.0,
+                y: 400.0,
+                width: 1000.0,
+                height: 300.0,
+            },
+            [1000.9, 700.9],
+        );
+        assert_eq!(scaled_bottom_devtools.top_left, z);
+        assert_eq!(scaled_bottom_devtools.top_right, z);
+        assert_eq!(scaled_bottom_devtools.bottom_left, gpui::px(12.0));
+        assert_eq!(scaled_bottom_devtools.bottom_right, gpui::px(12.0));
     }
 }
