@@ -1169,6 +1169,12 @@ The owner's reference is Safari's swipe up on its bottom bar (#2607; the measure
   url-bar collapse fell from 1.1 to about 0.8 ms a frame, #5542). It is visible again the moment any of it comes back.
   A touch-down on the Tabs button or the bar wakes the deck (`deckPull.warm`), which brings it back under the page
   before the landing's first frame, so that frame doesn't also pay for recording the deck.
+  `DeckPark` is an `ExpoView`, which is a `LinearLayout`, so it lays nothing out and measures nothing itself
+  (as `MotionView` does): its own layout pass put the cards and controls beside the backdrop, one deck width to the
+  right, and the first Tabs tap after launch showed an empty deck. It also keeps the visibility React asks for apart
+  from parking, because Fabric sets `VISIBLE` after every layout of a view that isn't `display: none`: a parked deck
+  stays hidden through that, and a deck React hid stays hidden when it comes back on screen. JS takes the native
+  view only when the binary says it has it (`hasDeckPark`), so new JS on an older debug binary keeps a plain `View`.
 - **Release.** `pullLands` commits on distance (90 pt past recognition, which is about Safari's 100 to 150 pt of whole
   travel) or on a flick of 900 pt/s; a drag back down at 250 pt/s always returns. The landing is a critically damped
   spring that carries on at the page's speed; the deck's header fades in on `deckPull.reveal` during it, as Safari's

@@ -34,6 +34,10 @@ class LookModule : Module() {
             true
         }
 
+        Function("hasDeckPark") {
+            true
+        }
+
         Function("glassRender") {
             readGlassLaunch()
             val context = appContext.reactContext

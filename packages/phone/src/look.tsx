@@ -43,6 +43,7 @@ export type SavedLaunchLook = { color?: string; themeColors: string[]; darkTheme
 
 type LookNative = {
   hasGlass?: () => boolean;
+  hasDeckPark?: () => boolean;
   glassRender?: () => string;
   rememberLaunchLook?: (saved: SavedLaunchLook) => boolean;
   setPageFrost?: (mode: "live" | "solid") => string;
@@ -139,7 +140,7 @@ export function nativeGlassRender(): NativeGlassRender | null {
 
 export const DeckBackdrop = look<DeckBackdropProps>("DeckBackdrop");
 
-export const DeckPark: ComponentType<ViewProps> = hasNativeLook && Platform.OS === "android" ? requireNativeViewManager<ViewProps>("ArdiaPhoneLook", "DeckPark") : View;
+export const DeckPark: ComponentType<ViewProps> = Platform.OS === "android" && lookNative?.hasDeckPark?.() === true ? requireNativeViewManager<ViewProps>("ArdiaPhoneLook", "DeckPark") : View;
 
 export const ProfileBackdrop = look<ProfileBackdropProps>("ProfileBackdrop");
 
