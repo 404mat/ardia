@@ -1,5 +1,5 @@
 import argparse
-import concurrent.futures
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import xml.etree.ElementTree as ET
 
 REPO = Path(__file__).resolve().parents[2]
 PORTABLE = {
@@ -114,10 +115,14 @@ def capture(command, show=False):
 
 
 def owner(package, target, test):
+    if (package, target) == ("gpui_platform", "attached_macos"):
+        return "attached"
     if (package, target) in VISUAL:
         return "visual"
-    if package == "ardia-app" and test and test.startswith("race_lab::"):
-        return "macos-race"
+    if package == "ardia-app" and target == "ardia_app":
+        if test.startswith("race_lab::"):
+            return f"app-race-{1 + hashlib.sha256(test.encode()).digest()[0] % 2}"
+        return "app-unit"
     if (package, target) in MACOS_TARGETS or test == "@harness":
         return "macos"
     if package == "ardia-engine" and test.startswith("macos::"):
@@ -154,7 +159,13 @@ def run_target(binary):
         cases, ignored = {"@harness"}, set()
     else:
         cases, ignored = inventory(binary), inventory(binary, ignored=True)
-    selected = {case for case in cases if owner(package, target, case) == lane}
+    if lane.startswith("app-integration-"):
+        selected = cases
+    else:
+        selected = {
+            case for case in cases if owner(package, target, case) == lane
+            or (owner(package, target, case) == "macos" and lane in {"ui-native", "support-native"})
+        }
     completed = selected - ignored
     if selected:
         if target in custom:
@@ -181,90 +192,140 @@ def run_target(binary):
         json.dump(record, output)
 
 
-def cargo_command(lane):
-    with (REPO / "Cargo.toml").open("rb") as manifest:
-        packages = [Path(member).name for member in tomllib.load(manifest)["workspace"]["members"]
-                    if Path(member).parts[0] == "crates"]
-    targets = ["--lib"] if lane == "macos-race" else ["--bins", "--tests"]
-    if lane == "visual":
-        packages = ["ardia-ui"]
-        targets = ["--test", "scale", "--test", "shots"]
-    elif lane in PORTABLE:
-        packages = PORTABLE[lane]
+def package_flags(packages):
     flags = [arg for package in packages for arg in ("-p", package)]
     for package in packages:
         if package in {"ardia-state", "ardia-theme"}:
             flags += ["--features", f"{package}/test-hooks"]
-    return ["cargo", "test", "--locked", "--no-fail-fast", *flags], targets
+    return flags
 
 
-def run_lane(lane, scratch, config):
-    flags, targets = cargo_command(lane)
-    env = {**os.environ, "GPUI_TEST_LANE": lane, "GPUI_TEST_REPORTS": str(scratch)}
-    command = [*flags, *targets, "--config", config]
-    subprocess.run(command, check=True, timeout=2400, env=env)
-    if lane == "visual":
-        subprocess.run(
-            ["cargo", "test", "--locked", "-p", "gpui_platform", "--test", "attached_macos",
-             "--config", config],
-            check=True, timeout=2400, env=env,
-        )
-
-
-def run_workflow(lane, output):
-    host = re.search(r"^host: (.+)$", capture(["rustc", "-vV"]), re.MULTILINE).group(1)
-    os_suffix = "-apple-darwin" if lane in {"macos", "visual"} else "-unknown-linux-gnu"
-    if not host.endswith(os_suffix):
-        raise ValueError(f"{lane} requires a host ending in {os_suffix}, got {host}")
-    runner = json.dumps([sys.executable, str(Path(__file__).resolve()), "target"])
-    config = f"target.{host}.runner={runner}"
-    doctests = 0
-    ignored_doctests = 0
-    with tempfile.TemporaryDirectory(prefix="gpui-tests-") as directory:
-        scratch = Path(directory)
-        if lane == "macos":
-            command, targets = cargo_command(lane)
-            compiled = capture([*command, *targets, "--no-run", "--message-format=json-render-diagnostics"])
-            app_builds = [
-                message for message in map(json.loads, compiled.splitlines())
-                if message["reason"] == "build-script-executed"
-                and ("/ardia-app#" in message["package_id"] or "#ardia-app@" in message["package_id"])
-            ]
-            if not app_builds or any("translate_shim" not in build["cfgs"] for build in app_builds):
-                raise ValueError("ardia-app must build and link the translation shim on macOS")
-            print("==> the translation shim is built and linked", flush=True)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
-                race = workers.submit(run_lane, "macos-race", scratch, config)
-                run_lane(lane, scratch, config)
-                race.result()
-            log = capture([*command, "--doc"], show=True)
-            results = [tuple(map(int, match)) for match in SUMMARY.findall(log)]
-            doctests = sum(result[0] for result in results)
-            ignored_doctests = sum(result[2] for result in results)
+def integration_targets(package, *, custom=True):
+    manifest = REPO / "crates" / package / "Cargo.toml"
+    with manifest.open("rb") as stream:
+        config = tomllib.load(stream)
+    paths = manifest.parent / "tests"
+    targets = {file.stem for file in paths.glob("*.rs")}
+    targets |= {file.parent.name for file in paths.glob("*/main.rs")}
+    for target in config.get("test", []):
+        if not custom and target.get("harness") is False:
+            targets.discard(target["name"])
         else:
-            run_lane(lane, scratch, config)
-        records = [json.loads(path.read_text()) for path in scratch.glob("*.json")]
-    report = {
-        field: sorted({name for record in records for name in record[field]})
+            targets.add(target["name"])
+    return sorted(targets)
+
+
+def test_flags(targets):
+    return [flag for target in targets for flag in ("--test", target)]
+
+
+def macos_targets(lane):
+    if lane == "attached":
+        return ["--test", "attached_macos"]
+    if lane == "visual":
+        return ["--test", "scale", "--test", "shots"]
+    if lane == "ui-native":
+        return ["--lib", "--bins", *test_flags(
+            name for name in integration_targets("ardia-ui") if ("ardia-ui", name) not in VISUAL
+        )]
+    if lane.startswith("app-integration-"):
+        index = int(lane[-1]) - 1
+        targets = integration_targets("ardia-app")[index::3]
+        return (["--bins"] if index == 0 else []) + test_flags(targets)
+    if lane == "support-native":
+        return ["--lib", "--bins", "--tests"]
+    return ["--lib"]
+
+
+def report(expected=(), ignored=(), passed=(), doctests=0, ignored_doctests=0):
+    return dict(expected=sorted(expected), ignored=sorted(ignored), passed=sorted(passed),
+                doctests=doctests, ignored_doctests=ignored_doctests)
+
+
+def macos_run(lane, packages, scratch):
+    if lane == "docs":
+        log = capture(["cargo", "test", "--locked", "--no-fail-fast", *package_flags(packages), "--doc"], show=True)
+        results = [tuple(map(int, match)) for match in SUMMARY.findall(log)]
+        return report(doctests=sum(result[0] for result in results),
+                      ignored_doctests=sum(result[2] for result in results))
+    host = re.search(r"^host: (.+)$", capture(["rustc", "-vV"]), re.MULTILINE).group(1)
+    if not host.endswith("-apple-darwin"):
+        raise ValueError(f"{lane} requires macOS, got {host}")
+    runner = json.dumps([sys.executable, str(Path(__file__).resolve()), "target"])
+    command = ["cargo", "test", "--locked", "--no-fail-fast", *package_flags(packages),
+               *macos_targets(lane), "--config", f"target.{host}.runner={runner}"]
+    env = {**os.environ, "GPUI_TEST_LANE": lane, "GPUI_TEST_REPORTS": str(scratch)}
+    if lane == "app-unit":
+        compiled = capture([*command, "--no-run", "--message-format=json-render-diagnostics"])
+        builds = [
+            message for message in map(json.loads, compiled.splitlines())
+            if message["reason"] == "build-script-executed"
+            and ("/ardia-app#" in message["package_id"] or "#ardia-app@" in message["package_id"])
+        ]
+        if not builds or any("translate_shim" not in build["cfgs"] for build in builds):
+            raise ValueError("ardia-app must build and link the translation shim on macOS")
+    subprocess.run(command, check=True, timeout=2400, env=env)
+    results = [json.loads(path.read_text()) for path in scratch.glob("*.json")]
+    if not results:
+        raise ValueError(f"{lane}: no test binaries reported")
+    return report(**{
+        field: {name for result in results for name in result[field]}
         for field in ("expected", "ignored", "passed")
+    })
+
+
+def portable_run(lane, packages, scratch):
+    flags = ["--locked", *package_flags(packages), "--lib", "--bins"]
+    flags += test_flags(sorted({name for package in packages for name in integration_targets(package, custom=False)}))
+    tests = json.loads(capture(["cargo", "nextest", "list", *flags, "--message-format", "json"]))
+    expected, ignored, selected, filters, identities = set(), set(), set(), [], {}
+    for binary_id, suite in tests["rust-suites"].items():
+        package, target = suite["package-name"], suite["binary-name"]
+        for test, details in suite["testcases"].items():
+            name = f"{package}/{target}/{test}"
+            identities[binary_id, test] = name
+            if details["ignored"]:
+                ignored.add(name)
+            else:
+                expected.add(name)
+                if owner(package, target, test) == lane:
+                    selected.add(name)
+                else:
+                    filters.append(f"(binary_id(={binary_id}) & test(={test}))")
+    junit = scratch / "junit.xml"
+    config = scratch / "nextest.toml"
+    config.write_text(f"[profile.ci.junit]\npath = {json.dumps(str(junit))}\n")
+    command = ["cargo", "nextest", "run", *flags, "--config-file", str(config),
+               "--profile", "ci", "--no-fail-fast", "--status-level", "fail", "--no-tests", "fail"]
+    if filters:
+        command += ["-E", "!(" + " | ".join(filters) + ")"]
+    invoke(command)
+    passed = {
+        identities[case.attrib["classname"], case.attrib["name"]]
+        for case in ET.parse(junit).iter("testcase")
+        if case.find("failure") is None and case.find("error") is None and case.find("skipped") is None
     }
-    report.update(doctests=doctests, ignored_doctests=ignored_doctests)
-    if not report["passed"]:
-        raise ValueError(f"{lane}: no tests passed")
-    print(f"==> {lane}: {len(report['passed'])} passed, {len(report['ignored'])} listed as ignored, "
-          f"{doctests} doctests passed, {ignored_doctests} doctests ignored", flush=True)
-    output.write_text(json.dumps(report, indent=2) + "\n")
+    if passed != selected:
+        raise ValueError(f"{lane}: missing {sorted(selected - passed)}, unexpected {sorted(passed - selected)}")
+    return report(expected, ignored, passed)
 
 
-def verify(directory):
-    reports = {lane: json.loads((directory / f"{lane}.json").read_text())
-               for lane in ("macos", "visual", *PORTABLE)}
-    macos = reports["macos"]
-    visual = reports["visual"]
-    visual_harnesses = {f"{package}/{target}/@harness" for package, target in VISUAL}
-    native = set(macos["expected"]) | set(visual["expected"]) | visual_harnesses
-    required = native | {test for lane in PORTABLE for test in reports[lane]["expected"]
-                         if not test.endswith("/@harness")}
+def run_workflow(lane, packages, output):
+    with tempfile.TemporaryDirectory(prefix="gpui-tests-") as directory:
+        run = portable_run if lane in PORTABLE else macos_run
+        result = run(lane, packages, Path(directory))
+    print(f"==> {lane}: {len(result['passed'])} passed, {len(result['ignored'])} listed as ignored, "
+          f"{result['doctests']} doctests passed, {result['ignored_doctests']} doctests ignored", flush=True)
+    output.write_text(json.dumps(result, indent=2) + "\n")
+
+
+def verify(directory, lanes):
+    reports = {lane: json.loads((directory / f"{lane}.json").read_text()) for lane in lanes}
+    portable = set(lanes) & PORTABLE.keys()
+    native = {test for lane in reports.keys() - portable for test in reports[lane]["expected"]}
+    native |= {f"{package}/{target}/@harness" for package, target in VISUAL
+               if ("attached" if package == "gpui_platform" else "visual") in reports}
+    required = native | {test for lane in portable for test in reports[lane]["expected"]}
     passed = set()
     for lane, report in reports.items():
         results = set(report["passed"])
@@ -277,13 +338,13 @@ def verify(directory):
               f"{harnesses} standalone harnesses")
     if required != passed:
         raise ValueError(f"missing: {sorted(required - passed)}; unexpected: {sorted(passed - required)}")
-    doctests = macos["doctests"]
+    doctests = sum(report["doctests"] for report in reports.values())
     ignored = {test for report in reports.values() for test in report["ignored"]} - passed
-    ignored_doctests = macos["ignored_doctests"]
+    ignored_doctests = sum(report["ignored_doctests"] for report in reports.values())
     print(f"Coverage: {len(passed) + doctests}/{len(required) + doctests} passed, "
           f"{len(ignored) + ignored_doctests} ignored by the tests")
     offloaded = len(
-        native & {test for lane in PORTABLE for test in reports[lane]["passed"]}
+        native & {test for lane in portable for test in reports[lane]["passed"]}
     )
     print(f"macOS inventory: {len(native) + doctests}; run on Linux: {offloaded}")
 
@@ -294,18 +355,20 @@ def main():
     target = subparsers.add_parser("target")
     target.add_argument("binary")
     run = subparsers.add_parser("run")
-    run.add_argument("lane", choices=("macos", "visual", *PORTABLE))
+    run.add_argument("lane")
     run.add_argument("report", type=Path)
+    run.add_argument("--crates", required=True)
     coverage = subparsers.add_parser("verify")
     coverage.add_argument("directory", type=Path)
+    coverage.add_argument("--lanes", required=True)
     args = parser.parse_args()
     if args.command == "target":
         run_target(args.binary)
     elif args.command == "run":
         os.chdir(REPO)
-        run_workflow(args.lane, args.report.resolve())
+        run_workflow(args.lane, args.crates.split(","), args.report.resolve())
     else:
-        verify(args.directory)
+        verify(args.directory, json.loads(args.lanes))
 
 
 if __name__ == "__main__":

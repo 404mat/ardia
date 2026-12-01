@@ -380,3 +380,21 @@ prints each row with its tests.
 | `profile-pager-race-test.mjs` | Loaded the pager's source with its dependencies mocked; `profile-swipe-test.mjs` runs the same races against the real app |
 | `profile-motion-stall-test.mjs`, `profile-swipe-replay.mjs` (and the owner's trackpad recording) | One-off investigation harnesses for the native pager, done in 0.2.18 |
 | `packages/import/src/index.test.ts`, Swift tests for file imports, Firefox and Chromium parsing (Dia tabs have tests again: `DiaTabsTests.swift`) | The JS wrapper is a thin bridge; parsing failures show in the importer's own result |
+
+
+## GPUI CI
+
+Before pushing Rust changes, run `scripts/gpui-checks.sh --touched fmt clippy test schema`. The guard
+records the Rust inputs and directly changed crates that Clippy and tests checked. Pass
+`--crates all` for the complete local suite.
+
+GPUI PR tests include changed crates and their workspace reverse dependents. Shared inputs such as
+the workspace manifest, lockfile, vendored GPUI or workflow trigger the full suite. Formatting,
+Clippy and schema checks run on each GPUI PR. The app bundle runs for packaging inputs. Linux and
+Windows attached checks are skipped when every changed path is macOS-only. Pushes to main and
+release tags run the full GPUI matrix.
+
+Ubuntu jobs use nextest. macOS jobs run the native tests and standalone harnesses. The GPUI crates
+job checks the inventories against the passing reports. Tests already marked ignored are counted
+separately. Same-repository PRs can warm their own test caches, and the Agent check workflow reads
+the macOS cache for its Xcode version.

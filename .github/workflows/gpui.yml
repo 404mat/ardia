@@ -2,7 +2,7 @@ name: GPUI
 
 on:
   pull_request:
-    paths: &gpui
+    paths:
       - "crates/**"
       - "third_party/**"
       - "packages/core-rs/crates/ardia-crypto/**"
@@ -15,7 +15,15 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - "rustfmt.toml"
-      - "scripts/build-gpui-macos.sh"
+      - "scripts/build-gpui-macos*"
+      - "scripts/release/gpui-*"
+      - "scripts/ci/gpui-plan.py"
+      - "**/resources/**"
+      - "**/icons/**"
+      - "**/*.icns"
+      - "**/*.xcassets/**"
+      - "clippy.toml"
+      - ".github/workflows/agent-check.yml"
       - "scripts/gpui-checks.sh"
       - "scripts/agent/deadline"
       - "scripts/ci/metal-toolchain.sh"
@@ -32,7 +40,7 @@ on:
       - ".github/workflows/gpui.yml"
   push:
     branches: [main]
-    paths: *gpui
+    tags: ["v*"]
 
 permissions:
   contents: read
@@ -65,133 +73,206 @@ jobs:
             const vouch = require(`${process.env.GITHUB_WORKSPACE}/.github/vouch/vouch.cjs`);
             await vouch.gate({ github, context, core });
 
-  crates:
-    name: GPUI crates
+  plan:
+    name: GPUI test scope
     needs: gate
     if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
-    runs-on: blacksmith-12vcpu-macos-27
-    timeout-minutes: 90
-    env:
-      CARGO_TERM_COLOR: never
-      CARGO_INCREMENTAL: "0"
-    defaults:
-      run:
-        shell: bash
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.scope.outputs.native }}
+      portable: ${{ steps.scope.outputs.portable }}
+      has_portable: ${{ steps.scope.outputs.has_portable }}
+      bundle: ${{ steps.scope.outputs.bundle }}
+      desktop: ${{ steps.scope.outputs.desktop }}
+      lanes: ${{ steps.scope.outputs.lanes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - id: xcode
-        run: scripts/ci/xcode-cache-build.sh
-      - id: cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: gpui-crates-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: gpui-crates-${{ steps.xcode.outputs.build }}-
-      - name: Toolchain
+          fetch-depth: 2
+      - id: scope
+        name: Select tests
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
-          rustup toolchain install
-          rustup component add clippy rustfmt
-          rustc --version && cargo --version
-          scripts/ci/metal-toolchain.sh
-      - name: Clippy
-        run: scripts/gpui-checks.sh clippy
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
-        with:
-          python-version: '3.12'
-      - name: macOS tests
-        run: python3 -I scripts/ci/gpui-tests.py run macos "$RUNNER_TEMP/macos.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: gpui-tests-macos
-          path: ${{ runner.temp }}/macos.json
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
-      - if: ${{ success() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: gpui-crates-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          rustup toolchain install --profile minimal
+          if [ -n "$BASE_SHA" ]; then
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            python3 -I scripts/ci/gpui-plan.py --base "$BASE_SHA"
+          else
+            python3 -I scripts/ci/gpui-plan.py --full
+          fi
 
-  visuals:
-    name: GPUI visuals and bundle (macOS)
-    needs: gate
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+  native:
+    name: GPUI macOS (${{ matrix.lane }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.native) }}
     runs-on: blacksmith-12vcpu-macos-27
-    timeout-minutes: 90
-    env:
+    timeout-minutes: 25
+    env: &test-env
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
-    defaults:
-      run:
-        shell: bash
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - id: xcode
+      - &xcode
+        id: xcode
+        if: runner.os == 'macOS'
         run: scripts/ci/xcode-cache-build.sh
-      - id: cache
+      - &test-cache
+        id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
+          path: &rust-cache |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: gpui-visuals-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: gpui-v3-${{ matrix.lane }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-${{ github.sha }}
           restore-keys: |
-            gpui-visuals-${{ steps.xcode.outputs.build }}-
-            gpui-crates-${{ steps.xcode.outputs.build }}-
-      - name: Toolchain
+            gpui-v3-${{ matrix.lane }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-
+            gpui-v3-${{ matrix.lane }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-main-
+      - &rust
+        name: Rust toolchain
         run: |
           command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
-          rustup toolchain install
-          rustc --version && cargo --version
-          scripts/ci/metal-toolchain.sh
+          rustup toolchain install --profile minimal
+          rustc --version
+      - &metal
+        name: Metal toolchain
+        if: runner.os == 'macOS'
+        run: scripts/ci/metal-toolchain.sh
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
-      - name: Install the tools the frame tap checks use
+      - name: Install film tools
+        if: matrix.lane == 'attached'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
           if [ ! -x /opt/homebrew/bin/ffmpeg ] || [ ! -x /opt/homebrew/bin/ffprobe ]; then
             brew install ffmpeg
           fi
-          /opt/homebrew/bin/ffmpeg -version > /dev/null
-          /opt/homebrew/bin/ffprobe -version > /dev/null
-      - name: Visual and attached harnesses
-        run: python3 -I scripts/ci/gpui-tests.py run visual "$RUNNER_TEMP/visual.json"
-      - name: The app bundles without Chromium
+          /opt/homebrew/bin/ffmpeg -version >/dev/null
+          /opt/homebrew/bin/ffprobe -version >/dev/null
+      - &run-tests
+        name: Tests
         env:
-          GPUI_CHECKS_OUT: ${{ runner.temp }}/gpui-app
-        run: scripts/gpui-checks.sh bundle
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          GPUI_LANE: ${{ matrix.lane }}
+          GPUI_CRATES: ${{ matrix.crates }}
+        run: python3 -I scripts/ci/gpui-tests.py run "$GPUI_LANE" "$RUNNER_TEMP/$GPUI_LANE.json" --crates "$GPUI_CRATES"
+      - &test-report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: gpui-tests-visual
-          path: ${{ runner.temp }}/visual.json
+          name: gpui-tests-${{ matrix.lane }}
+          path: ${{ runner.temp }}/${{ matrix.lane }}.json
           if-no-files-found: error
           overwrite: true
           retention-days: 7
+      - &save-test-cache
+        if: ${{ success() && steps.cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: *rust-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  portable:
+    name: GPUI Ubuntu (${{ matrix.lane }})
+    needs: plan
+    if: needs.plan.outputs.has_portable == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.portable) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env: *test-env
+    steps:
+      - *checkout
+      - *xcode
+      - *test-cache
+      - *rust
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83
+        with:
+          tool: cargo-nextest@0.9.114
+      - *run-tests
+      - *test-report
+      - *save-test-cache
+
+  lint:
+    name: GPUI Clippy (${{ matrix.platform }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS
+            runner: blacksmith-12vcpu-macos-27
+          - platform: Ubuntu
+            runner: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - *checkout
+      - *xcode
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: *rust-cache
+          key: ${{ runner.os == 'macOS' && format('gpui-crates-{0}-{1}', steps.xcode.outputs.build, hashFiles('rust-toolchain.toml', 'Cargo.lock')) || format('gpui-lint-linux-{0}', hashFiles('rust-toolchain.toml', 'Cargo.lock')) }}
+          restore-keys: ${{ runner.os == 'macOS' && format('gpui-crates-{0}-', steps.xcode.outputs.build) || 'gpui-lint-linux-' }}
+      - *rust
+      - *metal
+      - name: Clippy
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            scripts/gpui-checks.sh clippy
+          else
+            cargo clippy --locked --no-deps -p ardia-state -p ardia-theme -p ardia-telemetry --all-targets -- -D warnings
+          fi
       - if: ${{ success() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
+          path: *rust-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  bundle:
+    name: GPUI macOS bundle
+    needs: plan
+    if: needs.plan.outputs.bundle == 'true'
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - *checkout
+      - *xcode
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: *rust-cache
           key: gpui-visuals-${{ steps.xcode.outputs.build }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            gpui-visuals-${{ steps.xcode.outputs.build }}-
+            gpui-crates-${{ steps.xcode.outputs.build }}-
+      - *rust
+      - *metal
+      - run: GPUI_CHECKS_OUT="$RUNNER_TEMP/gpui-app" scripts/gpui-checks.sh bundle
+      - if: ${{ success() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: *rust-cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   portable-checks:
     name: GPUI format and schema
@@ -215,91 +296,30 @@ jobs:
           npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/typescript" typescript@5.9.3
           TYPESCRIPT_DIR="$RUNNER_TEMP/typescript/node_modules/typescript" scripts/gpui-checks.sh schema
 
-  portable:
-    name: GPUI portable (${{ matrix.shard }})
-    needs: gate
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [state, support, ui]
-    runs-on: ${{ matrix.shard == 'ui' && 'blacksmith-16vcpu-ubuntu-2404' || 'blacksmith-8vcpu-ubuntu-2404' }}
-    timeout-minutes: 45
-    env:
-      CARGO_TERM_COLOR: never
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - id: cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: gpui-portable-${{ matrix.shard }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: gpui-portable-${{ matrix.shard }}-
-      - name: Linux GPUI libraries
-        if: matrix.shard == 'ui'
-        run: |
-          sudo apt-get update -qq
-          packages=(
-            pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev
-            libxkbcommon-x11-dev libx11-dev libx11-xcb-dev libxcb1-dev libvulkan1
-            mesa-vulkan-drivers libasound2-dev libssl-dev
-          )
-          sudo apt-get install -y -qq --no-install-recommends "${packages[@]}"
-      - name: Toolchain
-        run: |
-          rustup toolchain install --profile minimal
-          rustc --version && cargo --version
-      - name: Tests
-        env:
-          GPUI_SHARD: ${{ matrix.shard }}
-        run: python3 -I scripts/ci/gpui-tests.py run "$GPUI_SHARD" "$RUNNER_TEMP/$GPUI_SHARD.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: gpui-tests-${{ matrix.shard }}
-          path: ${{ runner.temp }}/${{ matrix.shard }}.json
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
-      - if: ${{ success() && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: gpui-portable-${{ matrix.shard }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-
   coverage:
-    name: GPUI test coverage
-    needs: [crates, visuals, portable]
+    name: GPUI crates
+    needs: [plan, native, portable, lint, portable-checks, bundle]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.native.result == 'success' && needs.lint.result == 'success' && needs.portable-checks.result == 'success' && (needs.portable.result == 'success' || needs.plan.outputs.has_portable == 'false') && (needs.bundle.result == 'success' || needs.plan.outputs.bundle == 'false') }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: gpui-tests-*
           path: ${{ runner.temp }}/gpui-reports
           merge-multiple: true
-      - name: Account for every test
+      - name: Account for every selected test
+        env:
+          GPUI_LANES: ${{ needs.plan.outputs.lanes }}
         run: |
           python3 -IB scripts/ci/gpui-tests.test.py
-          python3 -I scripts/ci/gpui-tests.py verify "$RUNNER_TEMP/gpui-reports"
+          python3 -I scripts/ci/gpui-tests.py verify "$RUNNER_TEMP/gpui-reports" --lanes "$GPUI_LANES"
 
   attached-linux:
     name: GPUI attached (Linux x64)
-    needs: gate
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    needs: plan
+    if: needs.plan.outputs.desktop == 'true'
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 60
     env:
@@ -324,7 +344,7 @@ jobs:
           restore-keys: gpui-attached-linux-
       - name: System packages
         run: |
-          sudo apt-get update -qq
+          sudo apt-get update -qq -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
           sudo apt-get install -y -qq --no-install-recommends xvfb xauth libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers pkg-config
       - name: Toolchain
         run: |
@@ -345,8 +365,8 @@ jobs:
 
   attached-windows:
     name: GPUI attached (Windows x64)
-    needs: gate
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    needs: plan
+    if: needs.plan.outputs.desktop == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
