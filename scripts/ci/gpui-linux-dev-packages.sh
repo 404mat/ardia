@@ -14,7 +14,7 @@ installed() {
 }
 shopt -s nullglob
 cached=("$archives"/*.deb)
-if (( ${#cached[@]} )) && sudo dpkg -i "${cached[@]}" && installed; then
+if (( ${#cached[@]} )) && sudo dpkg --auto-deconfigure -i "${cached[@]}" && installed; then
   exit 0
 fi
 if ! sudo apt-get "${options[@]}" install -y -qq --no-install-recommends --download-only "${libraries[@]}"; then
@@ -27,6 +27,6 @@ if ! sudo apt-get "${options[@]}" install -y -qq --no-install-recommends --downl
 fi
 cached=("$archives"/*.deb)
 if (( ${#cached[@]} )); then
-  sudo dpkg -i "${cached[@]}"
+  sudo dpkg --auto-deconfigure -i "${cached[@]}"
 fi
 installed
