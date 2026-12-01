@@ -3,6 +3,8 @@ const GATE_WORKFLOW = "Land";
 const ACTIONS_APP = "github-actions";
 const ANCHOR_WORKFLOW = "Conventions";
 const ANCHOR_EVENT = "pull_request";
+const LINKED_ISSUE_WORKFLOW = "Linked issue";
+const TRUSTED = "vouch:trusted";
 const GREPTILE_APP = "greptile-apps";
 const GREPTILE_CHECK = "Greptile Review";
 const HOLD = "hold";
@@ -34,7 +36,7 @@ const CONTEXT_FIELDS = `
     ... on StatusContext { context state }
   }`;
 
-const SUITE_FIELDS = `checkSuites(first: ${SUITE_PAGE}) { totalCount nodes { databaseId status app { slug } workflowRun { databaseId event workflow { name } } } }`;
+const SUITE_FIELDS = `checkSuites(first: ${SUITE_PAGE}) { totalCount nodes { databaseId status conclusion app { slug } workflowRun { databaseId event workflow { name } } } }`;
 
 const PULL_FIELDS = `
   number state isDraft headRefOid updatedAt
@@ -63,8 +65,10 @@ const LIST_QUERY = `query($owner: String!, $name: String!, $cursor: String) {
   }
 }`;
 
-const HEAD_SEARCH_QUERY = `query($search: String!) {
-  search(query: $search, type: ISSUE, first: 20) { nodes { ... on PullRequest { number headRefOid } } }
+const HEAD_PULLS_QUERY = `query($owner: String!, $name: String!, $sha: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $sha) { ... on Commit { associatedPullRequests(first: 50) { nodes { number state headRefOid } } } }
+  }
 }`;
 
 function normalizeContext(node) {
@@ -96,6 +100,7 @@ function normalizeSuite(node) {
   return {
     id: node.databaseId || 0,
     status: node.status || "",
+    conclusion: node.conclusion || "",
     app: (node.app && node.app.slug) || "",
     workflow: (run && run.workflow && run.workflow.name) || "",
     event: (run && run.event) || "",
@@ -116,6 +121,13 @@ function label(context) {
 }
 
 function latestContexts(contexts) {
+  const newestSuite = new Map();
+  for (const context of contexts) {
+    if (!context || context.kind !== "check" || context.app !== ACTIONS_APP || !context.workflow) continue;
+    const key = `${context.workflow}\u0000${context.event}`;
+    newestSuite.set(key, Math.max(newestSuite.get(key) || 0, context.suiteId || 0));
+  }
+  contexts = contexts.filter((context) => !context || context.kind !== "check" || context.app !== ACTIONS_APP || !context.workflow || (context.suiteId || 0) === newestSuite.get(`${context.workflow}\u0000${context.event}`));
   const groups = new Map();
   for (const context of contexts) {
     if (!context || isGateRun(context) || (context.kind === "check" && isOwnWorkflow(context))) continue;
@@ -150,6 +162,7 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
   if (names.has(HOLD)) failures.push(`On hold: remove the \`${HOLD}\` label to land`);
   if (names.has(DENOUNCED)) failures.push("The author is denounced");
   if (names.has(UNVOUCHED)) failures.push("An unvouched author's PR lands only by a maintainer's hand");
+  else if (!names.has(TRUSTED) && !names.has(DENOUNCED)) waits.push("Vouch hasn't labelled the author yet");
   if (isDraft) waits.push("Draft: mark it ready for review");
   if (!complete) waits.push(`More than ${CONTEXT_PAGE} checks and the rest couldn't be read`);
   if (!labelsComplete) waits.push(`More than ${LABEL_PAGE} labels, so a hold could be missed`);
@@ -167,15 +180,26 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
     } else if (FAILED_STATES.has(context.state)) failed.add(label(context));
     else if (PENDING_STATES.has(context.state)) running.add(label(context));
   }
-  const unfinished = suites.filter((suite) => suite && suite.app === ACTIONS_APP && suite.hasRun && !isOwnWorkflow(suite) && suite.status !== "COMPLETED");
+  const actionSuites = suites.filter((suite) => suite && suite.app === ACTIONS_APP && suite.hasRun && !isOwnWorkflow(suite));
+  const newestSuites = new Map();
+  for (const suite of actionSuites) {
+    const key = `${suite.workflow}\u0000${suite.event}`;
+    if (!newestSuites.has(key) || suite.id > newestSuites.get(key).id) newestSuites.set(key, suite);
+  }
+  const unfinished = [...newestSuites.values()].filter((suite) => suite.status !== "COMPLETED");
+  for (const suite of newestSuites.values()) {
+    if (suite.status === "COMPLETED" && FAILED_CONCLUSIONS.has(suite.conclusion) && !latest.some((context) => context.kind === "check" && context.suiteId === suite.id)) failed.add(`${suite.workflow || "a workflow"} (no jobs ran)`);
+  }
   const runningWorkflows = new Set(latest.filter((context) => context.kind === "check" && context.status !== "COMPLETED").map((context) => context.workflow));
   for (const suite of unfinished) if (!runningWorkflows.has(suite.workflow)) running.add(`${suite.workflow || "a workflow"} (starting)`);
   if (failed.size) failures.push(`Failed: ${[...failed].sort().join(", ")}`);
   if (running.size) waits.push(`Running: ${[...running].sort().join(", ")}`);
 
-  if (!latest.some((context) => context.kind === "check" && context.app === ACTIONS_APP && context.workflow === ANCHOR_WORKFLOW && context.event === ANCHOR_EVENT)) {
-    waits.push(`${ANCHOR_WORKFLOW} hasn't started on this head (a fork's workflows wait for a maintainer's approval)`);
-  }
+  const ranOnHead = (workflow, event) => latest.some((context) => context.kind === "check" && context.app === ACTIONS_APP && context.workflow === workflow && context.event === event);
+  const anchor = latest.filter((context) => context.kind === "check" && context.app === ACTIONS_APP && context.workflow === ANCHOR_WORKFLOW && context.event === ANCHOR_EVENT);
+  if (!anchor.length) waits.push(`${ANCHOR_WORKFLOW} hasn't started on this head (a fork's workflows wait for a maintainer's approval)`);
+  else if (anchor.every((context) => context.status === "COMPLETED") && !anchor.some((context) => context.conclusion === "SUCCESS")) failures.push(`${ANCHOR_WORKFLOW} didn't run on this head`);
+  if (!ranOnHead(LINKED_ISSUE_WORKFLOW, "pull_request_target")) waits.push(`${LINKED_ISSUE_WORKFLOW} hasn't checked this head yet`);
 
   if (!waived) {
     const greptile = latest.filter(isGreptile);
@@ -302,8 +326,10 @@ async function writeGate(github, repo, sha, contexts, verdict, core, label) {
 
 async function openPullsAtHead(github, repo, sha) {
   if (!/^[0-9a-f]{40}$/.test(sha || "")) return [];
-  const data = await github.graphql(HEAD_SEARCH_QUERY, { search: `repo:${repo.owner}/${repo.repo} is:pr is:open ${sha}` });
-  return ((data && data.search && data.search.nodes) || []).filter((node) => node && node.headRefOid === sha).map((node) => node.number);
+  const data = await github.graphql(HEAD_PULLS_QUERY, { owner: repo.owner, name: repo.repo, sha });
+  const commit = data && data.repository && data.repository.object;
+  const nodes = (commit && commit.associatedPullRequests && commit.associatedPullRequests.nodes) || [];
+  return nodes.filter((node) => node && node.state === "OPEN" && node.headRefOid === sha).map((node) => node.number);
 }
 
 async function gateHead(github, repo, sha, known, core) {
@@ -343,11 +369,11 @@ async function sweep(github, repo, core, { now = Date.now(), dispatch }) {
   };
   const unchanged = (pull) => pull && gatePlan(evaluate(pull), latestGateRun(pull.contexts)).action === "none";
   let cursor = null;
+  const byHead = new Map();
   for (let page = 0; page < 50; page += 1) {
     const data = await github.graphql(SWEEP_QUERY, { owner: repo.owner, name: repo.repo, cursor, after: null });
     const connection = data.repository.pullRequests;
     let older = false;
-    const byHead = new Map();
     for (const node of connection.nodes) {
       if (Date.parse(node.updatedAt) < since) {
         older = true;
@@ -356,15 +382,14 @@ async function sweep(github, repo, core, { now = Date.now(), dispatch }) {
       if (!byHead.has(node.headRefOid)) byHead.set(node.headRefOid, []);
       byHead.get(node.headRefOid).push(node);
     }
-    for (const [sha, nodes] of byHead) {
-      if (seenHeads.has(sha)) continue;
-      seenHeads.add(sha);
-      const pulls = nodes.map(pullFromSweepNode);
-      if (pulls.length === 1 && unchanged(pulls[0])) continue;
-      await send(sha, `#${nodes.map((node) => node.number).join(",")}`);
-    }
     if (older || !connection.pageInfo.hasNextPage) break;
     cursor = connection.pageInfo.endCursor;
+  }
+  for (const [sha, nodes] of byHead) {
+    seenHeads.add(sha);
+    const pulls = nodes.map(pullFromSweepNode);
+    if (pulls.length === 1 && unchanged(pulls[0])) continue;
+    await send(sha, `#${nodes.map((node) => node.number).join(",")}`);
   }
   cursor = null;
   for (let page = 0; page < 20; page += 1) {
