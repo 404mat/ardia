@@ -713,3 +713,103 @@ fn a_page_opened_tab_joins_the_space_it_was_opened_in_when_spaces_share_data() {
         "{counts:?}"
     );
 }
+
+#[test]
+fn a_window_the_engine_opens_joins_the_space_in_front_when_spaces_share_data() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let _started = crate::telemetry::test_client::start(true);
+    let f = Fixture::new("shared-space-window");
+    f.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("popupsOpenAsTabs", false),
+            from_sync: false,
+        })
+        .expect("settings");
+    let main = f.window_of(WindowKind::Main);
+    let personal = f
+        .app
+        .store()
+        .snapshot()
+        .window(main.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    f.app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .expect("work");
+    let work = f
+        .app
+        .store()
+        .snapshot()
+        .profile_order
+        .iter()
+        .find(|p| **p != personal)
+        .cloned()
+        .expect("the new space");
+    f.app
+        .dispatch_action(Action::ShareProfileData {
+            profile: work.clone(),
+            with: personal.clone(),
+        })
+        .expect("share");
+    f.app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::LittleArdia,
+            profile: Some(work.clone()),
+            url: Some("https://work.example/".into()),
+            frame: None,
+        })
+        .expect("little ardia");
+    f.pump();
+    let little = f.window_of(WindowKind::LittleArdia);
+    let little_tab = f.active_in(&little);
+    assert!(f.until(Duration::from_secs(2), || {
+        f.app.engine_tab(&little_tab).is_some()
+    }));
+    let shared = f.app.engine_profile(&work).expect("work's engine profile");
+    assert_eq!(f.app.engine_profile(&personal), Some(shared));
+    let popup_space = |front: &WindowId| {
+        f.app
+            .dispatch_action(Action::FocusWindow {
+                window: front.clone(),
+            })
+            .expect("focus");
+        f.pump();
+        let before: Vec<WindowId> = f
+            .app
+            .store()
+            .snapshot()
+            .window_order
+            .iter()
+            .cloned()
+            .collect();
+        f.engine
+            .simulate_new_browser(Some(shared), ardia_engine::NewBrowserKind::Popup)
+            .expect("a popup window");
+        assert!(f.until(Duration::from_secs(2), || {
+            f.app.store().snapshot().window_order.len() > before.len()
+        }));
+        let state = f.app.store().snapshot();
+        let opened = state
+            .window_order
+            .iter()
+            .find(|w| !before.contains(w))
+            .and_then(|w| state.window(w.as_str()))
+            .expect("the popup's window");
+        opened.profile_id.clone()
+    };
+    assert_eq!(
+        popup_space(&main),
+        personal,
+        "a popup from the page in front opens in that page's space"
+    );
+    assert_eq!(
+        popup_space(&little),
+        work,
+        "with Little Ardia in front, its space wins over the last main window's"
+    );
+}

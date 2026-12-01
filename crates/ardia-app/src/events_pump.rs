@@ -1024,14 +1024,28 @@ impl AppCoordinator {
     ) -> Option<(WindowId, Option<TabId>)> {
         let profile = known.map(|known| match &known.owner {
             ProfileOwner::Regular(owner) => {
-                let front = self.store.snapshot().last_active_profile();
-                let shares = engine_profile.is_some()
-                    && self.bridge.lock().profiles.engine_of(&front) == engine_profile;
-                if shares && front != *owner {
-                    ardia_telemetry::counts::count("page_windows_kept_in_their_space");
-                    front
-                } else {
-                    owner.clone()
+                let state = self.store.snapshot();
+                let focused = state
+                    .focus_order
+                    .first()
+                    .and_then(|window| state.window(window.as_str()))
+                    .map(|window| window.profile_id.clone());
+                let bridge = self.bridge.lock();
+                let front = focused
+                    .into_iter()
+                    .chain(std::iter::once(state.last_active_profile()))
+                    .find(|profile| {
+                        profile == owner
+                            || (engine_profile.is_some()
+                                && bridge.profiles.engine_of(profile) == engine_profile)
+                    });
+                drop(bridge);
+                match front {
+                    Some(front) if front != *owner => {
+                        ardia_telemetry::counts::count("page_windows_kept_in_their_space");
+                        front
+                    }
+                    _ => owner.clone(),
                 }
             }
             private => private.original().clone(),
