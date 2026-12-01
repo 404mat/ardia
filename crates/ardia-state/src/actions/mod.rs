@@ -93,6 +93,7 @@ pub struct Tx<'a> {
     pub(crate) ids: &'a IdGen,
     pub(crate) out: Outcome,
     pub(crate) keeps_top_apps: Option<bool>,
+    sidebar_moves: HashSet<TabId>,
 }
 
 impl<'a> Tx<'a> {
@@ -121,6 +122,7 @@ impl<'a> Tx<'a> {
             ids,
             out: Outcome::default(),
             keeps_top_apps: None,
+            sidebar_moves: HashSet::new(),
         }
     }
 
@@ -451,6 +453,9 @@ impl<'a> Tx<'a> {
                 before,
             } => self.move_tabs(&tabs, &window, before.as_ref()),
             Action::SetPin { tab, pin } => self.set_pin(&tab, pin),
+            Action::DropPinnedRows { tabs, before } => {
+                self.drop_pinned_rows(&tabs, before.as_ref())
+            }
             Action::PinTabs { tabs, pin } => self.pin_tabs(&tabs, pin),
             Action::MoveTabsToProfile {
                 tabs,
@@ -571,7 +576,11 @@ impl<'a> Tx<'a> {
             Action::ToggleReopenAtPinnedUrl { tab } => self.toggle_reopen_at_pinned_url(&tab),
             Action::ClearUnpinned { window } => self.clear_unpinned(&window).map(|_| ()),
             Action::CloseDuplicateTabs { window } => self.close_duplicate_tabs(&window).map(|_| ()),
-            Action::ArrangeTabs { window, tabs } => self.arrange_tabs(&window, &tabs),
+            Action::ArrangeTabs {
+                window,
+                tabs,
+                moved,
+            } => self.arrange_tabs(&window, &tabs, moved),
             Action::CleanUpTabs { tabs } => {
                 self.clean_up_tabs(&tabs);
                 Ok(())
@@ -806,8 +815,9 @@ impl BrowserState {
             }
         }
         tx.settle_pin_homes(&empty);
-        tx.mirror_pins(&empty);
-        tx.mirror_top_apps(&empty);
+        let authored_pins = tx.s.clone();
+        tx.mirror_pins(&empty, &HashSet::new());
+        tx.mirror_top_apps(&empty, &authored_pins);
         tx.activate_shown_at_load();
         self
     }
@@ -825,7 +835,8 @@ impl BrowserState {
         let mut tx = Tx::new(&mut next, now, ids);
         tx.run(action)?;
         let out = std::mem::take(&mut tx.out);
-        Ok(next.settled_with(self, now, ids, out))
+        let moved = std::mem::take(&mut tx.sidebar_moves);
+        Ok(next.settled_with(self, now, ids, out, &moved))
     }
 
     fn tear_off(
@@ -841,17 +852,18 @@ impl BrowserState {
         let mut tx = Tx::new(&mut next, now, ids);
         let (window, blank) = tx.open_torn_off_window(&tabs, frame)?;
         let out = std::mem::take(&mut tx.out);
-        let (opened, out) = next.settled_with(self, now, ids, out);
+        let (opened, out) = next.settled_with(self, now, ids, out, &HashSet::new());
         let mut next = opened.clone();
         let mut tx = Tx::new(&mut next, now, ids);
         tx.out = out;
         tx.move_torn_off(&tabs, &window, &blank)?;
         let out = std::mem::take(&mut tx.out);
-        Ok(next.settled_with(&opened, now, ids, out))
+        Ok(next.settled_with(&opened, now, ids, out, &HashSet::new()))
     }
 
     pub fn settled_after(self, prev: &BrowserState, now: Millis, ids: &IdGen) -> BrowserState {
-        self.settled_with(prev, now, ids, Outcome::default()).0
+        self.settled_with(prev, now, ids, Outcome::default(), &HashSet::new())
+            .0
     }
 
     fn settled_with(
@@ -860,14 +872,16 @@ impl BrowserState {
         now: Millis,
         ids: &IdGen,
         before: Outcome,
+        moved: &HashSet<TabId>,
     ) -> (BrowserState, Outcome) {
         let mut tx = Tx::new(&mut self, now, ids);
         tx.out = before;
         tx.settle_groups();
         tx.settle_windows();
         tx.settle_pin_homes(prev);
-        tx.mirror_pins(prev);
-        tx.mirror_top_apps(prev);
+        let authored_pins = tx.s.clone();
+        tx.mirror_pins(prev, moved);
+        tx.mirror_top_apps(prev, &authored_pins);
         tx.pages_into_splits(prev);
         tx.mirror_tabs(prev);
         tx.unshare_tabs(prev);

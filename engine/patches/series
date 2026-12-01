@@ -121,6 +121,8 @@ chromium chromium-extension-renderer-relaunch.patch mac
 chromium chromium-extension-tab-move-closing-window.patch
 chromium chromium-webstore-icon-optional.patch
 chromium chromium-enterprise-context-info.patch
+chromium chromium-password-store-conditional-writes.patch
+chromium chromium-mac-passkey-configured-cached.patch mac
 chromium chromium-ardia-layer.patch mac
 chromium chromium-session-ending-hook.patch mac
 chromium chromium-ardia-linux-layer.patch linux
@@ -148,6 +150,8 @@ chromium chromium-linux-borderless-frame.patch linux
 chromium chromium-linux-geolocation.patch linux
 chromium chromium-linux-ime-password-copies.patch linux
 chromium chromium-linux-floating-windows.patch linux
+
+chromium chromium-page-window-drag-listeners.patch mac
 
 layer engine/chromium
 layer engine/ardiacore mac

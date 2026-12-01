@@ -11,7 +11,8 @@
   "import": "a file or browser profile the user chose to import",
   "update": "a release manifest, its signature and the package the browser downloaded for the self-updater, trusted only once the release key's signature verifies",
   "extension": "a Chrome extension the user installed, through its manifest read from its install folder",
-  "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed"
+  "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed",
+  "filter-list": "a filter list the phone downloaded from its publisher's address (uBlock Origin's own lists, the other catalog lists, or one the user added) or read back from its compiled cache, which a mistaken or compromised publisher could fill with any text"
  },
  "customEvents": {
   "ardia:media-element": "Page-world shim names a media element for the isolated world to track; only an HTMLMediaElement is taken, and only its own playback state is read",
@@ -336,6 +337,21 @@
    "source": "page",
    "guard": "crates/ardia-engine/src/page_script.js: trusted events only; sends one boolean, read through Document.prototype.hasFocus saved before page code runs",
    "detected": false
+  },
+  {
+   "id": "gpui-file-chooser:armedFileChooser",
+   "source": "frame",
+   "guard": "ArdiaCore's ACWebContentsDelegate::RunFileChooser asks the host only for an active, non-fenced frame in the tab's primary page (checked with ChromeSelectFilePolicy), sending the tab, native window, the frame's committed origin (empty when opaque) and the tab's main-frame document count; FileChooserAsk::from_question takes open, openMultiple and folder choosers with a document count; GPUI's FileArms::answer_chooser (for both Chromium choosers and WebKit file panels via answer_armed_webkit_panel) hands staged copies only to the upload arm of that very tab, confirming its native window, engine tab, main-frame document count and top-level origin, refusing folder choosers, and ending the arm when the tab navigates or moves to another window; a window's open panel is never answered",
+   "detected": false,
+   "checks": [
+    "engine/ardiacore/src/ardia/core/ac_web_contents_delegate.mm#AnswerFileChooserFromHost",
+    "crates/ardia-engine/src/policy.rs#pub fn from_question",
+    "crates/ardia-app/src/file_arms/mod.rs#pub fn answer_chooser",
+    "crates/ardia-app/src/control_ops/files.rs#pub fn answer_armed_webkit_panel",
+    "crates/ardia-app/tests/control_areas.rs#files_arm_upload_answers_only_the_armed_tabs_own_document",
+    "crates/ardia-app/tests/control_areas.rs#files_arm_upload_ends_when_its_tab_leaves_the_armed_document",
+    "crates/ardia-app/tests/control_areas.rs#a_webkit_upload_arm_answers_only_its_own_tabs_file_chooser"
+   ]
   },
   {
    "id": "gpui-page-message:fullscreenRefused",
@@ -1242,6 +1258,17 @@
    ]
   },
   {
+   "id": "gpui-renderer-result:pageHeaderDrag",
+   "source": "page",
+   "guard": "The Chromium renderer returns a typed boolean after native DOM listener and shadow tree checks. The Objective-C bridge decodes a boolean. The shell revalidates the original document, tab, view and frame after the renderer reply and requires native left-mouse travel before moving.",
+   "checks": [
+    "crates/ardia-engine/src/macos/mod.rs#page_window_drag_eligible",
+    "crates/ardia-engine/src/macos/mod.rs#page_window_drag_requires_a_boolean_renderer_reply",
+    "crates/ardia-app/src/page_window_drag.rs#finish_probe"
+   ],
+   "detected": false
+  },
+  {
    "id": "external-url:admitIncomingUrl",
    "source": "other-app",
    "guard": "Web, file, about:blank and listed ardia: routes only; unsafe characters refused; JavaScript only behind allowJavaScriptFromAppleEvents",
@@ -1522,9 +1549,6 @@
    "guard": "Windows WebUI host (--ardia-shell=webui): ArdiaUpdates.installKind, status, check, update, claimOutcome and restart run only for the live trusted chrome://ardia/ shell document; every call goes through the pure CheckUpdateCall in webui_update_policy.h before it reaches the service: an args value that is present but not a list is refused, installKind, status, check and restart take no arguments, update takes one whole build number from 1 to 2^53-1 (BuildArgument), starts only when it is the build the last verified check offered and the copy is installed (BeginDownload), and says whether this call started the run, so only the window that started it records the consent period, claimOutcome takes one whole run number (RunArgument) and answers with the outcome it consumed, so a window counts and shows only that, anything else is refused with an error; the renderer reads every reply through readEngineStatus and readCheckAnswer in apps/desktop/src/platform/win/hostUpdates.ts, which keep only known phases and kinds, map any reason outside the engine's own set to other, drop an offer unless it is newer than the running build, versions matching ^[0-9][0-9A-Za-z.+-]{0,63}$, safe integer builds above the running build and sizes up to 1 GiB, and messages of at most 200 characters without control characters; apps/browser/src/hostileInputs.test.mjs compiles webui_update_policy_test and sends every shared hostile value, after the same JSON round trip the bridge makes, as each call's only argument, beside a second argument and as the whole args value, asserting that only whole numbers in range ever pass and that none but the valid controls reach BeginDownload or ClaimOutcome; apps/desktop/src/platform/win/hostUpdates.test.mjs runs the shared hostile list through both readers and the saved preferences",
    "checks": [
     "scripts/windows/engine/src/ardia/win/webui/webui_update_policy.h#BeginDownload",
-    "apps/desktop/src/platform/win/hostUpdates.ts#readEngineStatus",
-    "apps/desktop/src/platform/win/hostUpdates.ts#readCheckAnswer",
-    "apps/desktop/src/platform/win/hostUpdates.test.mjs#windows webui update replies refuse every hostile input",
     "scripts/windows/engine/src/ardia/win/webui/webui_update_policy.h#CheckUpdateCall",
     "scripts/windows/engine/src/ardia/win/webui/webui_updates.cc#policy::CheckUpdateCall",
     "scripts/windows/engine/tests/webui_update_policy_test.cc#CheckHostileCall",
@@ -1634,12 +1658,6 @@
     "scripts/windows/engine/src/ardia/win/webui/webui_storage.cc#RemoveStoredDocument",
     "scripts/windows/engine/src/ardia/win/webui/webui_storage.cc#ReadBootstrapDocuments",
     "scripts/windows/engine/src/ardia/win/webui/webui_storage.cc#ReadAsset",
-    "scripts/windows/webui-pilot/bridge.ps1#documents-refuse-hostile-corpus",
-    "scripts/windows/webui-pilot/bridge.ps1#documents-refuse-reparse-point",
-    "scripts/windows/webui-pilot/bridge.ps1#documents-launch-guard-read-only",
-    "scripts/windows/webui-pilot/junction.ps1#asset-junction-escape-refused",
-    "scripts/windows/webui-pilot/junction.ps1#asset-sink-refuses-hostile-corpus",
-    "scripts/windows/webui-pilot/junction.ps1#documents-read-under-junction-app-data-root",
     "scripts/windows/engine/tests/webui_policy_test.cc#TestDocumentNames",
     "scripts/windows/engine/src/ardia/win/webui/webui_host_calls.cc#ValidDocumentRequest",
     "scripts/windows/engine/src/ardia/win/webui/webui_storage.cc#ReadDocumentFile",
@@ -1654,7 +1672,6 @@
    "checks": [
     "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_telemetry_policy.h#PostAcceptable",
     "scripts/windows/engine/src/ardia/win/webui/webui_telemetry.cc#WinTelemetryClient",
-    "scripts/windows/webui-pilot/bridge.ps1#telemetry-refuses-invalid-requests",
     "scripts/windows/engine/tests/webui_policy_test.cc#TestDesktopTelemetryPolicy"
    ],
    "detected": false
@@ -1675,12 +1692,7 @@
     "scripts/windows/engine/src/ardia/win/webui/desktop_platform_win.cc#RawUserInfo",
     "scripts/windows/engine/src/ardia/win/webui/webui_host_calls.cc#CapabilityFor",
     "scripts/windows/engine/src/ardia/win/webui/webui_host_view.cc#Trusted",
-    "scripts/windows/webui-pilot/platform.ps1#set-launch-at-login-refuses-shared-corpus",
-    "scripts/windows/webui-pilot/platform.ps1#set-default-browser-refuses-shared-corpus",
-    "scripts/windows/engine/src/ardia/win/webui/desktop_platform_win.cc#g_default_apps_opens",
-    "scripts/windows/webui-pilot/hostile-corpus.mjs#HOSTILE_VALUES",
-    "scripts/windows/webui-pilot/platform.ps1#open-external-refuses-shared-corpus",
-    "scripts/windows/webui-pilot/platform.ps1#dpapi-case-distinct-accounts"
+    "scripts/windows/engine/src/ardia/win/webui/desktop_platform_win.cc#g_default_apps_opens"
    ],
    "detected": false
   },
@@ -1938,17 +1950,6 @@
    "detected": false
   },
   {
-   "id": "desktop-pager-frames:onPagerFrame",
-   "source": "native",
-   "guard": "Desktop WebUI: ArdiaShell onPagerFrame events from the engine's pager spring reach a pager only through readPagerFrame. It refuses a frame unless key is a 1-256 [A-Za-z0-9_.:-] token, phase is idle, tracking, holding or settling, count is a safe integer of at least 1, selected a safe integer below count, sequence and selectionSequence (or selection_sequence) safe integers of at least 0, frame a safe integer of at least 1, and position finite within 2^20; velocity may be omitted (read as 0) but otherwise must be finite within 2^10; profileId (or profile_id) may be omitted or null, otherwise it must be a 1-256 token; flags count only when exactly true. Pager.applyNativeFrame then drops, without moving its frame watermark, a frame whose number does not exceed the last accepted one, any frame while a local drag is tracking, a frame whose count differs from the pager's, and a frame naming an unknown profileId; a frame whose profileId sits in a different slot than selected is dropped too, and if native owned the motion the JS spring takes it over; after any JS takeover (a JS command, Reduce Motion, a reorder, a diverged profileId or the 250 ms watchdog) every frame is dropped until a fully valid frame marks a new gesture began. apps/desktop/src/pagerMotion.test.mjs sends the shared hostile list as each of the ten fields and as the whole payload, checks at the pager's snapshot that nothing moves, and then sends a valid control that does.",
-   "checks": [
-    "apps/desktop/src/shims/web/motion/pagerFrames.ts#readPagerFrame",
-    "apps/desktop/src/shims/web/motion/pager.ts#applyNativeFrame",
-    "apps/desktop/src/pagerMotion.test.mjs#native pager frames refuse every hostile input and still pass a valid control"
-   ],
-   "detected": false
-  },
-  {
    "id": "desktop-shell:extensions.configure#sites",
    "source": "frame",
    "guard": "Site access changes from the Linux and Windows shell (extensions.configure grantSite and revokeSite): Linux's Configuration takes them only as non-empty strings of at most 2,048 bytes beside known option keys (Windows forwards the shell's JSON as is); the engine refuses a site key that isn't text and checks the site before changing anything (SiteProblem: the extension must be one the user may change, the site must parse as an http(s) or file URLPattern whose path is /*, must not cover every site, and must overlap a host the extension requires or an optional host the user already approved), so a refused request leaves site access as it was; a grant keeps the pattern's own HTTP(S) scheme mask (RuntimeSitePattern) and a remove goes through Chromium's ScriptingPermissionsModifier::RemoveHostPermissions. The shell's own Add Site sheet sends only what extensionSitePattern returns: an http(s) host pattern or nothing",
@@ -1960,7 +1961,6 @@
     "engine/chromium/src/chrome/browser/ardia/ac_extension_sites.cc#RuntimeSitePattern",
     "engine/chromium/src/chrome/browser/ardia/ac_extension_sites.cc#ChangeSite",
     "apps/browser/src/state/extensions/sitePatterns.ts#extensionSitePattern",
-    "engine/ardiacore-linux/tests/test_extension_contract.py#ARDIA_HOSTILE",
     "apps/browser/src/hostileInputs.test.mjs#extensionSitePattern"
    ],
    "detected": false
@@ -2102,11 +2102,13 @@
   {
    "id": "rust-webkit-handler:ardia-app/src/webkit/services.rs",
    "source": "page",
-   "guard": "The autofill and services handler: forward parses the body with json_of and parse_body, takes only OWNED_KINDS unless it came through the autofill world, and routes each kind only to the tab that owns the web view (owner_of)",
+   "guard": "The autofill and services handler: forward parses the body with json_of and parse_body, takes only OWNED_KINDS unless it came through the autofill world, routes each kind only to the tab that owns the web view (owner_of), and validates pip messages through webkit::media::pip_report so active is a boolean and ended/unloaded are absent or booleans before mutating AutoPip or media.book",
    "checks": [
     "crates/ardia-app/src/webkit/services.rs#pub fn parse_body",
     "crates/ardia-app/src/webkit/services.rs#pub const OWNED_KINDS",
-    "crates/ardia-app/src/webkit/services.rs#fn forward("
+    "crates/ardia-app/src/webkit/services.rs#fn forward(",
+    "crates/ardia-app/src/webkit/media.rs#pub fn pip_report",
+    "crates/ardia-app/src/webkit/media.rs#hostile_pip_ended_and_unloaded_messages_do_not_mutate_state"
    ],
    "count": 1
   },
@@ -2950,6 +2952,27 @@
     "crates/ardia-app/src/webkit/file_panel.rs#pub fn accepted",
     "crates/ardia-app/src/webkit/page_safety.rs#fn run_open_panel",
     "crates/ardia-app/src/control_ops/files.rs#pub fn answer_armed_webkit_panel"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-blocking:scriptlets",
+   "source": "filter-list",
+   "guard": "Filter-list scriptlet rules (##+js and #@#+js) become script the phones run in every frame at document start, so only a fixed subset is taken: ScriptletTable.parse (Swift and Kotlin, the same cases on both) keeps a rule only with at least one valid dotted host, quoted arguments that close, a name in ScriptletTable.supported (trusted-replace-argument and its alias), a run rule only from a list whose id starts with ublock- (never added lists or My filters, which may only add exceptions), and only argument shapes the runtime carries out exactly (runs: a non-empty chain, a whole-number position, no repl:, add:, json: or object value, extra arguments only as condition pairs); Android also honours !#if blocks for these rules and their document exceptions as uBlock on Chromium (Preparser: expression length and nesting capped, blocks deeper than 64 kept off with their ends still matched, a directive found after up to 256 characters of indent before the line-length cap). The page never receives rule text as code: the table is serialized as data (BlockingScripts.jsString on Android, JSONEncoder on iPhone) and handed as the one argument of the shared ardia-scriptlets.js, which looks names up in its own map and never evaluates a value. Android's compiled cache is checked again on read: it must name the list it is read for, a list whose id is not ublock- may bring no scriptlets, and ScriptletTable.restore wants indices in range, no duplicate bodies and every run body passing runs; the parser and the reader count the rule budget the same way. Trusted sites, an off switch or a list's category turned off give a page no scriptlets. Each shared hostile value is parsed on its own in four positions (condition, chain, host, exception) in ScriptletReviewTest and is either refused or reaches the shared script in Node as data, checked at the sink with a positive control on every page; iPhone's hostile argument test runs the same script in a WKWebView",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun parse",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun runs",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun trusts",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#fun restore",
+    "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#BlockingScripts.jsString",
+    "packages/phone/android/src/main/java/com/ardia/blocking/Preparser.kt#fun holds",
+    "packages/phone/android/src/main/java/com/ardia/blocking/FilterParser.kt#ScriptletTable.parse(line, trustsScriptlets)",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/ScriptletTable.swift#static func parse",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/ScriptletTable.swift#static func runs",
+    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/Scriptlets/ardia-scriptlets.js#const scriptlets = {",
+    "packages/phone/android/src/test/java/com/ardia/blocking/ScriptletReviewTest.kt#eachSharedHostileValueIsRefusedOrReachesThePageAsData",
+    "packages/phone/android/src/main/java/com/ardia/blocking/CompiledListFile.kt#if (id != expectedId) return null",
+    "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/ScriptletTests.swift#hostileArgumentTextStaysDataInThePageScript"
    ],
    "detected": false
   }

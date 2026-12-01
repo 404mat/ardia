@@ -23,6 +23,7 @@ const RESULTS_LIST: &str = "settings:results";
 use std::sync::Arc;
 
 use crate::scale::px;
+use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
 use ardia_state::shortcuts::{Key, Modifiers, Shortcut};
 use ardia_state::{Action, BrowserState, Interest, Topics};
 use ardia_theme::layout::lights;
@@ -87,6 +88,17 @@ fn bold() -> gpui::HighlightStyle {
 }
 const REVEAL_COMMAND: &str = "settings:reveal:";
 const FILTER_COMMAND: &str = "settings:shortcutFilter:";
+
+fn listed_shortcut(id: &str) -> Option<(&'static str, bool)> {
+    match id {
+        SWITCHER_FORWARD => Some((SWITCHER_FORWARD, true)),
+        SWITCHER_BACKWARD => Some((SWITCHER_BACKWARD, true)),
+        _ => ardia_state::commands::COMMANDS
+            .iter()
+            .find(|spec| spec.command.id() == id)
+            .map(|spec| (spec.command.id(), !spec.keys.is_empty())),
+    }
+}
 pub const SETTINGS_SIZE: [f32; 2] = [820.0, 640.0];
 pub const SETTINGS_MIN_SIZE: [f32; 2] = [720.0, 480.0];
 
@@ -1575,10 +1587,7 @@ impl SettingsWindowView {
             other if other.starts_with("settings:hoverShortcut:") => {
                 let rest = &other["settings:hoverShortcut:".len()..];
                 let next = match rest.split_once(':') {
-                    Some(("in", id)) => ardia_state::commands::COMMANDS
-                        .iter()
-                        .map(|spec| spec.command.id())
-                        .find(|known| *known == id),
+                    Some(("in", id)) => listed_shortcut(id).map(|(id, _)| id),
                     Some(("out", id)) if self.hovered_shortcut == Some(id) => None,
                     _ => self.hovered_shortcut,
                 };
@@ -1699,15 +1708,12 @@ impl SettingsWindowView {
                 if self.hide_tabs_keys_here(id).flatten().is_some() {
                     ardia_telemetry::counts::count("auto_hide_tabs_keys_cleared");
                 }
-                if let Some(spec) = ardia_state::commands::COMMANDS
-                    .iter()
-                    .find(|spec| spec.command.id() == id)
-                {
+                if let Some((id, has_default)) = listed_shortcut(id) {
                     let id = id.to_owned();
-                    self.host.dispatch(if spec.keys.is_empty() {
-                        Action::ResetShortcut { id }
-                    } else {
+                    self.host.dispatch(if has_default {
                         Action::SetShortcut { id, shortcut: None }
+                    } else {
+                        Action::ResetShortcut { id }
                     });
                 }
             }
@@ -1781,6 +1787,31 @@ impl SettingsWindowView {
                 if self.state.profile(id).is_some() {
                     self.profile = Some(ardia_state::ProfileId::from(id.to_owned()));
                     cx.notify();
+                }
+            }
+            other if other.starts_with(panes::OPEN_URL_COMMAND) => {
+                let url = other[panes::OPEN_URL_COMMAND.len()..].to_owned();
+                match self.state.main_window_for(None).cloned() {
+                    Some(main) => {
+                        self.host.dispatch(Action::NewTab {
+                            window: main.clone(),
+                            tab: ardia_state::actions::NewTab {
+                                url: Some(url),
+                                ..ardia_state::actions::NewTab::default()
+                            },
+                        });
+                        if let Some(handle) = crate::window::WindowRegistry::get(&main, cx) {
+                            let _ = handle.update(cx, |_, window, _| window.activate_window());
+                        }
+                    }
+                    None => {
+                        self.host.dispatch(Action::OpenWindow {
+                            kind: ardia_state::windows::WindowKind::Main,
+                            profile: None,
+                            url: Some(url),
+                            frame: None,
+                        });
+                    }
                 }
             }
             other if other.starts_with(subpages::COMMAND) => {

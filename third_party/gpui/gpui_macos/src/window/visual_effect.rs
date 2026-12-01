@@ -409,6 +409,28 @@ impl EffectLayout {
             .map(|(id, _, placement)| (*id, placement.clone()))
             .collect()
     }
+
+    pub(super) fn order_entries(&self) -> Vec<(DrawOrder, u64, [f64; 4])> {
+        let mut entries = self
+            .regions
+            .iter()
+            .filter(|(_, _, placement)| placement.layer.is_none())
+            .map(|(id, order, placement)| {
+                let visible = match placement.mask {
+                    EffectMask::Shaped { clip, .. } => [
+                        placement.frame[0] + clip[0],
+                        placement.frame[1] + clip[1],
+                        clip[2],
+                        clip[3],
+                    ],
+                    _ => placement.frame,
+                };
+                (*order, *id, visible)
+            })
+            .collect::<Vec<_>>();
+        entries.sort_by_key(|(order, ..)| *order);
+        entries
+    }
 }
 
 #[derive(Clone)]
@@ -424,7 +446,13 @@ pub(super) struct EffectHost {
 
 impl EffectHost {
     pub(super) fn changes_shown(&self, layout: &EffectLayout) -> bool {
-        self.views.changes_shown(&layout.wanted_views())
+        self.views
+            .changes_where(&layout.wanted_views(), |prev, next| {
+                prev.frame != next.frame
+                    || prev.mask != next.mask
+                    || prev.holes != next.holes
+                    || prev.layer != next.layer
+            })
     }
 
     pub(super) fn sync(
@@ -435,14 +463,30 @@ impl EffectHost {
         containers: &[Container<'_>],
     ) -> Vec<(DrawOrder, Retained<NSView>)> {
         let wanted = layout.wanted_views();
-        let views = self.views.sync(
-            &wanted,
-            &mut EffectOps {
-                host,
-                gpui_view,
-                containers,
-            },
-        );
+        let mut ops = EffectOps {
+            host,
+            gpui_view,
+            containers,
+            changed: Vec::new(),
+        };
+        let views = self.views.sync(&wanted, &mut ops);
+        let mut seen: Vec<*const NSView> = Vec::new();
+        for view in &ops.changed {
+            if crate::main_thread_marker().is_none() || view.window().is_none() {
+                continue;
+            }
+            let ptr = Retained::as_ptr(view);
+            if !seen.contains(&ptr) {
+                seen.push(ptr);
+                view.layoutSubtreeIfNeeded();
+                let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&**view, layer] };
+                if let Some(layer) = layer {
+                    unsafe {
+                        let _: () = msg_send![&*layer, layoutIfNeeded];
+                    }
+                }
+            }
+        }
         layout
             .regions
             .iter()
@@ -470,6 +514,7 @@ struct EffectOps<'a> {
     host: &'a NSView,
     gpui_view: &'a NSView,
     containers: &'a [Container<'a>],
+    changed: Vec<Retained<NSView>>,
 }
 
 impl EffectOps<'_> {
@@ -557,6 +602,7 @@ impl PoolOps<EffectView, EffectPlacement> for EffectOps<'_> {
                 .apply(view, placement.size(), &placement.holes);
         }
         apply_layers(effect_view, placement, previous);
+        self.changed.push(view.clone());
     }
 
     fn is_placed(&mut self, view: &EffectView, placement: &EffectPlacement) -> bool {
@@ -566,6 +612,7 @@ impl PoolOps<EffectView, EffectPlacement> for EffectOps<'_> {
 
     fn show(&mut self, view: &EffectView) {
         view.view.setHidden(false);
+        self.changed.push(view.view.clone());
     }
 
     fn hide(&mut self, view: &EffectView) {
@@ -757,6 +804,7 @@ mod tests {
                 host: &host,
                 gpui_view: &gpui_view,
                 containers: &[],
+                changed: Vec::new(),
             }
             .create();
             Self {
@@ -772,6 +820,7 @@ mod tests {
                 host: &self.host,
                 gpui_view: &self.gpui_view,
                 containers: &[],
+                changed: Vec::new(),
             }
             .apply(&self.view, &placement, self.applied.as_ref());
             self.applied = Some(placement);

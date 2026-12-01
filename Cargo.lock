@@ -337,6 +337,7 @@ dependencies = [
  "unicode-script",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "zed-reqwest",
  "zeroize",
 ]
@@ -426,6 +427,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "url",
+ "winapi-util",
  "zeroize",
 ]
 
@@ -4187,6 +4189,7 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-uniform-type-identifiers",
 ]

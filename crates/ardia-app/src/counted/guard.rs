@@ -20,7 +20,6 @@ const REVIEWED: &[(&str, &str)] = &[
         "content_blocker/menu_pick.rs watch_menu_picks block",
         "per-event",
     ),
-    ("content_blocker/pick.rs install_monitor block", "per-event"),
     (
         "context_menu_share.rs sweep_when_due thread",
         "no-telemetry",
@@ -88,6 +87,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("ntp_extras.rs preload thread", "no-telemetry"),
     ("ntp_extras.rs set_sharing thread", "no-telemetry"),
     ("page_swipe.rs hit_chain block", "per-event"),
+    ("page_window_drag.rs install block", "per-event"),
     ("peek_links.rs watch_mouse block", "per-event"),
     ("plugins/fetch.rs resolve_within thread", "no-telemetry"),
     ("plugins/official.rs download thread", "no-telemetry"),
@@ -267,6 +267,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("link_clicks.rs tabs", "no-telemetry"),
     ("link_sources.rs SENDERS", "data"),
     ("page_swipe.rs queued", "data"),
+    ("page_window_drag.rs queued", "data"),
     ("plugins/service.rs commits", "token-captured"),
     ("plugins/service.rs outbox", "token-captured"),
     ("power_up.rs frames", "data"),

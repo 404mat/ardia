@@ -90,6 +90,15 @@ pub(crate) fn holds_card(window: &str, key: &TabId) -> bool {
     })
 }
 
+pub(crate) fn has_overlay(window: &str) -> bool {
+    CARDS.with(|cards| {
+        cards
+            .borrow()
+            .get(window)
+            .is_some_and(|s| s.shown.is_some() || s.leaving.is_some())
+    })
+}
+
 fn with_state<R>(window: &str, f: impl FnOnce(&mut CardState) -> R) -> R {
     CARDS.with(|cards| f(cards.borrow_mut().entry(window.to_owned()).or_default()))
 }
