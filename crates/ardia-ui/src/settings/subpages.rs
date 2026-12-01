@@ -197,9 +197,9 @@ fn value(view: &SettingsWindowView, query: SettingsQuery) -> Option<Value> {
     view.host.settings_value(&query)
 }
 
-pub fn open_detail(
+pub fn prepare_detail(
     view: &mut SettingsWindowView,
-    detail: Option<Detail>,
+    detail: Option<&Detail>,
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) {
@@ -210,7 +210,7 @@ pub fn open_detail(
     view.sub.import_status = None;
     view.sub.export_status = None;
     view.sub.site_status = None;
-    if detail == Some(Detail::Passwords) {
+    if detail == Some(&Detail::Passwords) {
         let search = view
             .sub
             .search
@@ -231,14 +231,23 @@ pub fn open_detail(
                 }),
             );
     }
-    if detail == Some(Detail::FilterLists) {
+    if detail == Some(&Detail::FilterLists) {
         crate::settings::general_subpages::prepare_list_input(view, window, cx);
         view.host
             .content_blocker_command(crate::site::model::ContentBlockerCommand::Refresh);
     }
-    if detail == Some(Detail::CrashDetails) {
+    if detail == Some(&Detail::CrashDetails) {
         view.sub.data_status = None;
     }
+}
+
+pub fn open_detail(
+    view: &mut SettingsWindowView,
+    detail: Option<Detail>,
+    window: &mut Window,
+    cx: &mut Context<SettingsWindowView>,
+) {
+    prepare_detail(view, detail.as_ref(), window, cx);
     view.visit_detail(detail, cx);
 }
 
