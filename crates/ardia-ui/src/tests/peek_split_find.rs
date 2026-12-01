@@ -70,6 +70,79 @@ fn the_peek_bar_offers_split_open_and_close(cx: &mut TestAppContext) {
     assert!(split.contains(peeked.as_str()));
 }
 
+fn peek_page_shape(
+    cx: &mut TestAppContext,
+    page_frame: u8,
+) -> (gpui::Corners<gpui::Pixels>, gpui::Corners<gpui::Pixels>) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("pageFrame", page_frame),
+            from_sync: false,
+        },
+    );
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peek.example/frameless".into(),
+            source: Some(browser.active()),
+        },
+    );
+    browser.open_peek_fully(cx);
+    let peeked = browser
+        .state()
+        .shown_peek(browser.window.as_str())
+        .expect("a peek")
+        .tab_id
+        .clone();
+    browser.host.set_native_views(
+        peeked.clone(),
+        Some(ardia_engine::NativeViewHandle(
+            std::ptr::NonNull::<u8>::dangling().as_ptr().cast(),
+        )),
+        None,
+    );
+    browser.redraw(cx);
+    browser
+        .handle
+        .read_with(cx, |view, cx| {
+            (
+                view.natives
+                    .corners(&peeked, cx)
+                    .expect("the peeked page is mounted"),
+                view.natives
+                    .hole_of(&peeked, cx)
+                    .expect("the peeked page is mounted"),
+            )
+        })
+        .expect("open")
+}
+
+#[gpui::test]
+fn a_peek_keeps_round_bottom_corners_with_no_page_frame(cx: &mut TestAppContext) {
+    let (corners, hole) = peek_page_shape(cx, 0);
+    let card_radius = crate::scale::px(crate::little_ardia::small_chrome::SMALL_WINDOW_RADIUS);
+    assert_eq!(corners.bottom_left, card_radius);
+    assert_eq!(corners.bottom_right, card_radius);
+    assert_eq!(corners.top_left, crate::scale::px(0.));
+    assert_eq!(hole.bottom_left, corners.bottom_left);
+    assert_eq!(hole.bottom_right, corners.bottom_right);
+    assert_eq!(hole.top_left, crate::scale::px(0.));
+    assert_eq!(hole.top_right, crate::scale::px(0.));
+}
+
+#[gpui::test]
+fn a_thin_framed_peek_erases_its_whole_page_rectangle(cx: &mut TestAppContext) {
+    assert_eq!(peek_page_shape(cx, 4).1, gpui::Corners::default());
+}
+
+#[gpui::test]
+fn a_wide_framed_peek_erases_its_whole_page_rectangle(cx: &mut TestAppContext) {
+    assert_eq!(peek_page_shape(cx, 9).1, gpui::Corners::default());
+}
+
 #[gpui::test]
 fn peek_buttons_move_beside_the_card_and_the_scrim_closes_it(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
@@ -1141,4 +1214,70 @@ fn both_split_shortcuts_say_when_the_split_is_full(cx: &mut TestAppContext) {
             .iter()
             .all(|toast| toast.message.starts_with("Cannot Add New Pane"))
     );
+}
+
+#[gpui::test]
+fn close_tab_from_the_menu_closes_the_peek_and_keeps_the_tab_under_it(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let under = browser.new_tab(cx, "https://under-the-peek.example/");
+    browser.act(cx, Action::ActivateTab { tab: under.clone() });
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peeked.example/".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    let before = browser.tab_count();
+    browser.act(
+        cx,
+        Action::SetPopover {
+            window: browser.window.clone(),
+            popover: Some(ardia_state::windows::Popover::Custom(
+                "command:closeTab".into(),
+            )),
+        },
+    );
+    browser.settle_peek(cx);
+    let state = browser.state();
+    assert!(state.shown_peek(browser.window.as_str()).is_none());
+    assert!(
+        state.tab(under.as_str()).is_some(),
+        "Close Peek leaves the tab under the Peek open"
+    );
+    assert_eq!(
+        state
+            .active_tab(browser.window.as_str())
+            .map(|t| t.id.clone()),
+        Some(under)
+    );
+    assert_eq!(browser.tab_count(), before, "the sidebar keeps every tab");
+}
+
+#[gpui::test]
+fn cmd_w_with_a_peek_open_closes_only_the_peek(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let under = browser.new_tab(cx, "https://under-cmd-w.example/");
+    browser.act(cx, Action::ActivateTab { tab: under.clone() });
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peeked-cmd-w.example/".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    let before = browser.tab_count();
+    browser.keys(cx, "cmd-w");
+    browser.settle_peek(cx);
+    let state = browser.state();
+    assert!(state.shown_peek(browser.window.as_str()).is_none());
+    assert!(
+        state.tab(under.as_str()).is_some(),
+        "⌘W closes the Peek, not the tab under it"
+    );
+    assert_eq!(browser.tab_count(), before);
 }
