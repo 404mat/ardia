@@ -1072,3 +1072,121 @@ fn devtools_changed_notifies_page_topic_and_reports_engine_layout() {
     assert_eq!(layout.page.y, 200.0);
     assert_eq!(layout.page.height, 400.0);
 }
+
+#[test]
+fn unclaimed_escape_from_a_focused_peek_page_closes_the_peek() {
+    use ardia_engine::{HostPolicy, KeyEvent, KeyEventKind, Modifiers};
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let window = h.window();
+    let source = h.active();
+    h.app
+        .dispatch_action(Action::OpenPeek {
+            window: window.clone(),
+            url: "https://peek-esc.example/".into(),
+            source: Some(source),
+        })
+        .unwrap();
+    h.app.pump();
+    let engine_window = h.app.engine_window(&window).expect("engine window");
+    let peek_tab = h
+        .app
+        .store()
+        .snapshot()
+        .shown_peek(window.as_str())
+        .expect("peek open")
+        .tab_id
+        .clone();
+    let policy = ardia_app::policy::AppPolicy::new(h.app.weak(), Vec::new());
+
+    let esc = KeyEvent {
+        kind: KeyEventKind::Down,
+        key_code: 53,
+        characters: "\u{1b}".into(),
+        characters_ignoring_modifiers: "\u{1b}".into(),
+        modifiers: Modifiers::NONE,
+        is_repeat: false,
+    };
+    assert!(!policy.handle_key(
+        engine_window,
+        &KeyEvent {
+            modifiers: Modifiers::COMMAND,
+            ..esc.clone()
+        }
+    ));
+    assert!(!policy.handle_key(
+        engine_window,
+        &KeyEvent {
+            modifiers: Modifiers::SHIFT,
+            ..esc.clone()
+        }
+    ));
+    assert!(!policy.handle_key(
+        engine_window,
+        &KeyEvent {
+            is_repeat: true,
+            ..esc.clone()
+        }
+    ));
+    assert!(!policy.handle_key(
+        engine_window,
+        &KeyEvent {
+            kind: KeyEventKind::Up,
+            ..esc.clone()
+        }
+    ));
+    assert!(!policy.handle_key(
+        engine_window,
+        &KeyEvent {
+            key_code: 0,
+            characters: "a".into(),
+            characters_ignoring_modifiers: "a".into(),
+            ..esc
+        }
+    ));
+    assert!(
+        h.app
+            .store()
+            .snapshot()
+            .shown_peek(window.as_str())
+            .is_some()
+    );
+
+    h.app
+        .dispatch_action(Action::SetFind {
+            tab: peek_tab.clone(),
+            find: ardia_state::tabs::FindState {
+                open: true,
+                query: "needle".into(),
+                ..ardia_state::tabs::FindState::default()
+            },
+        })
+        .unwrap();
+    h.app.pump();
+    assert!(
+        policy.handle_key(engine_window, &esc),
+        "first Escape closes Peek's find bar"
+    );
+    h.app.pump();
+    let after_find = h.app.store().snapshot();
+    let peek_find = &after_find.tab(peek_tab.as_str()).unwrap().live.find;
+    assert!(!peek_find.open);
+    assert_eq!(peek_find.query, "needle");
+    assert!(
+        after_find.shown_peek(window.as_str()).is_some(),
+        "Peek stays open after closing its find bar"
+    );
+
+    assert!(
+        policy.handle_key(engine_window, &esc),
+        "second Escape closes Peek"
+    );
+    h.app.pump();
+    assert!(
+        h.app
+            .store()
+            .snapshot()
+            .shown_peek(window.as_str())
+            .is_none(),
+        "Peek closed on unclaimed Escape"
+    );
+}

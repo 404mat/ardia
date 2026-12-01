@@ -299,8 +299,21 @@ fn recent_tab_ids_unfiltered(state: &BrowserState, window: &str) -> Vec<TabId> {
 
 pub fn in_order_tab_ids(state: &BrowserState, window: &str) -> Vec<TabId> {
     let active = state.active_tab(window).map(|t| t.id.clone());
-    let sections = crate::sidebar::model::sections(state, window);
+    let sections = crate::sidebar::model::shared_sections(state, window);
+    let mut innermost: HashMap<&str, (usize, &ardia_state::groups::TabGroup)> = HashMap::new();
+    for group in state.groups.values() {
+        let depth = ardia_state::groups::ancestors(&state.groups, group.id.as_str()).len();
+        for tab in &group.tab_ids {
+            let deeper = innermost
+                .get(tab.as_str())
+                .is_none_or(|(best, _)| depth > *best);
+            if deeper {
+                innermost.insert(tab.as_str(), (depth, group.as_ref()));
+            }
+        }
+    }
     let mut stops: Vec<TabId> = Vec::new();
+    let mut stops_seen: HashSet<TabId> = HashSet::new();
     let mut groups_seen: HashSet<ardia_state::GroupId> = HashSet::new();
     for id in sections.ordered_tabs() {
         let Some(tab) = state.tab(id.as_str()) else {
@@ -309,13 +322,15 @@ pub fn in_order_tab_ids(state: &BrowserState, window: &str) -> Vec<TabId> {
         if Some(&id) != active.as_ref() && !switchable(tab) {
             continue;
         }
-        if stops.contains(&id) {
+        if stops_seen.contains(&id) {
             continue;
         }
-        let owner = ardia_state::groups::innermost_group_of(&state.groups, id.as_str())
-            .and_then(|g| state.groups.get(&g).cloned())
+        let owner = innermost
+            .get(id.as_str())
+            .map(|(_, g)| *g)
             .filter(|g| g.collapsed);
         let Some(group) = owner else {
+            stops_seen.insert(id.clone());
             stops.push(id);
             continue;
         };
@@ -340,7 +355,7 @@ pub fn in_order_tab_ids(state: &BrowserState, window: &str) -> Vec<TabId> {
                 .map(|t| t.id.clone())
         };
         if let Some(stop) = stop
-            && !stops.contains(&stop)
+            && stops_seen.insert(stop.clone())
         {
             stops.push(stop);
         }

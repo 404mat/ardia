@@ -3,6 +3,7 @@ use crate::ids::{IdGen, TabId, WindowId};
 use crate::model::Millis;
 use crate::persistence::DataDir;
 use crate::persistence::documents;
+use crate::persistence::pin_guard::{PinBackupOutcome, PinBackupStats, PinGuard};
 use crate::persistence::session::{self, LoadOptions, LoadReport, SessionFiles};
 use crate::state::BrowserState;
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -112,6 +113,7 @@ struct SaveQueue {
     held: bool,
     saves: u64,
     download_history: DownloadHistoryWrites,
+    pin_backups: PinBackupStats,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -240,10 +242,11 @@ impl BrowserStore {
             true,
             Some(Arc::clone(files.dir().fence())),
         );
+        let pin_guard = PinGuard::new(Arc::clone(&shared.state.read()));
         let worker = Arc::clone(&shared);
         let persister = std::thread::Builder::new()
             .name("ardia-state-save".into())
-            .spawn(move || persist_loop(&worker, files))?;
+            .spawn(move || persist_loop(&worker, files, pin_guard))?;
         Ok((
             BrowserStore {
                 shared,
@@ -539,6 +542,10 @@ impl BrowserStore {
         self.shared.queue.lock().download_history
     }
 
+    pub fn pin_backup_stats(&self) -> PinBackupStats {
+        self.shared.queue.lock().pin_backups
+    }
+
     pub fn last_save_error(&self) -> Option<String> {
         self.shared.last_error.lock().clone()
     }
@@ -706,16 +713,27 @@ impl Drop for BrowserStore {
     }
 }
 
+struct SaveOutcome {
+    failed: Dirty,
+    error: Option<String>,
+    downloads_written: Option<usize>,
+    pin_backup: PinBackupOutcome,
+    pin_backup_failed: bool,
+}
+
 fn save_dirty(
     dir: &DataDir,
     files: &mut SessionFiles,
-    state: &BrowserState,
+    pin_guard: &mut PinGuard,
+    state: &Arc<BrowserState>,
     dirty: Dirty,
     now: Millis,
-) -> (Dirty, Option<String>, Option<usize>) {
+) -> SaveOutcome {
     let mut failed = Dirty::default();
     let mut error = None;
     let mut downloads_written = None;
+    let mut pin_backup = PinBackupOutcome::None;
+    let mut pin_backup_failed = false;
     let mut note = |ok: Result<(), String>, flag: &mut bool| {
         if let Err(e) = ok {
             *flag = true;
@@ -723,12 +741,30 @@ fn save_dirty(
         }
     };
     if dirty.session {
-        note(
-            files
-                .save(&state.session_json(), now)
-                .map_err(|e| format!("session: {e}")),
-            &mut failed.session,
-        );
+        match pin_guard.prepare(dir, state, now) {
+            Ok(outcome) => {
+                pin_backup = outcome;
+                let json = state.session_json();
+                match files.write_session(&json, now) {
+                    Ok(()) => {
+                        pin_guard.commit(Arc::clone(state));
+                        #[cfg(test)]
+                        fence_tests::pause_before_daily_backup(dir.root());
+                        note(
+                            files
+                                .write_daily_backup(&json, now)
+                                .map_err(|e| format!("session backup: {e}")),
+                            &mut failed.session,
+                        );
+                    }
+                    Err(e) => note(Err(format!("session: {e}")), &mut failed.session),
+                }
+            }
+            Err(e) => {
+                pin_backup_failed = true;
+                note(Err(format!("pin backup: {e}")), &mut failed.session);
+            }
+        }
     }
     if dirty.downloads {
         let kept = if files.downloads_aside {
@@ -768,11 +804,19 @@ fn save_dirty(
             &mut failed.typed_redirects,
         );
     }
-    (failed, error, downloads_written)
+    SaveOutcome {
+        failed,
+        error,
+        downloads_written,
+        pin_backup,
+        pin_backup_failed,
+    }
 }
 
-fn persist_loop(shared: &Shared, files: SessionFiles) {
-    let ended = catch_unwind(AssertUnwindSafe(|| save_until_shutdown(shared, files)));
+fn persist_loop(shared: &Shared, files: SessionFiles, pin_guard: PinGuard) {
+    let ended = catch_unwind(AssertUnwindSafe(|| {
+        save_until_shutdown(shared, files, pin_guard)
+    }));
     let mut queue = shared.queue.lock();
     queue.stopped = true;
     queue.saving = false;
@@ -784,7 +828,7 @@ fn persist_loop(shared: &Shared, files: SessionFiles) {
     shared.saved.notify_all();
 }
 
-fn save_until_shutdown(shared: &Shared, mut files: SessionFiles) {
+fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: PinGuard) {
     let dir = files.dir().clone();
     loop {
         let (dirty, ticket, stopping) = {
@@ -817,35 +861,60 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles) {
                 queue.shutdown,
             )
         };
-        let (failed, downloads_written) = if dirty.any() {
+        let outcome = if dirty.any() {
             let state = Arc::clone(&shared.state.read());
             let saved = catch_unwind(AssertUnwindSafe(|| {
                 let _span = ardia_profile::span(ardia_profile::Span::SessionSave);
-                save_dirty(&dir, &mut files, &state, dirty, now_ms())
+                save_dirty(&dir, &mut files, &mut pin_guard, &state, dirty, now_ms())
             }));
-            let (failed, error, downloads_written) =
-                saved.unwrap_or_else(|_| (dirty, Some("saving panicked".to_owned()), None));
-            *shared.last_error.lock() = error;
-            (failed, downloads_written)
+            let outcome = saved.unwrap_or_else(|_| SaveOutcome {
+                failed: dirty,
+                error: Some("saving panicked".to_owned()),
+                downloads_written: None,
+                pin_backup: PinBackupOutcome::None,
+                pin_backup_failed: false,
+            });
+            *shared.last_error.lock() = outcome.error.clone();
+            outcome
         } else {
-            (Dirty::default(), None)
+            SaveOutcome {
+                failed: Dirty::default(),
+                error: None,
+                downloads_written: None,
+                pin_backup: PinBackupOutcome::None,
+                pin_backup_failed: false,
+            }
         };
         let mut queue = shared.queue.lock();
         queue.saving = false;
-        if let Some(bytes) = downloads_written {
+        if let Some(bytes) = outcome.downloads_written {
             queue.download_history.writes += 1;
             queue.download_history.bytes += bytes as u64;
+        }
+        match outcome.pin_backup {
+            PinBackupOutcome::None => {}
+            PinBackupOutcome::BackedUp { pins, beside } => {
+                queue.pin_backups.backups += 1;
+                queue.pin_backups.pins_backed_up =
+                    queue.pin_backups.pins_backed_up.saturating_add(pins);
+                if beside {
+                    queue.pin_backups.beside += 1;
+                }
+            }
+        }
+        if outcome.pin_backup_failed {
+            queue.pin_backups.failures += 1;
         }
         if dirty.any() {
             queue.saves += 1;
         }
         queue.flush_done = queue.flush_done.max(ticket);
-        if failed.any() && !stopping {
-            queue.dirty = queue.dirty.union(failed);
+        if outcome.failed.any() && !stopping {
+            queue.dirty = queue.dirty.union(outcome.failed);
             let retry = Instant::now() + RETRY_DELAY;
             queue.due = Some(queue.due.map_or(retry, |d| d.min(retry)));
         }
-        let finished = stopping && (!queue.dirty.any() || failed.any());
+        let finished = stopping && (!queue.dirty.any() || outcome.failed.any());
         drop(queue);
         shared.saved.notify_all();
         if finished {
@@ -857,9 +926,39 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles) {
 #[cfg(test)]
 mod fence_tests {
     use super::*;
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{OnceLock, mpsc};
+
     use crate::actions::{Action, NewTab};
     use crate::persistence::session::{LoadOptions, SESSION};
     use crate::windows::WindowKind;
+
+    type PauseGate = (mpsc::Sender<()>, mpsc::Receiver<()>);
+
+    fn daily_backup_pauses() -> &'static Mutex<HashMap<PathBuf, PauseGate>> {
+        static PAUSES: OnceLock<Mutex<HashMap<PathBuf, PauseGate>>> = OnceLock::new();
+        PAUSES.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub(super) fn pause_before_daily_backup(dir: &Path) {
+        let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let gate = daily_backup_pauses().lock().remove(&key);
+        if let Some((reached_tx, resume_rx)) = gate {
+            let _ = reached_tx.send(());
+            let _ = resume_rx.recv_timeout(Duration::from_secs(10));
+        }
+    }
+
+    fn pause_next_daily_backup_in(dir: &Path) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let (reached_tx, reached_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        daily_backup_pauses()
+            .lock()
+            .insert(key, (reached_tx, resume_rx));
+        (reached_rx, resume_tx)
+    }
 
     #[test]
     fn a_save_still_writing_when_the_store_is_abandoned_never_lands() {
@@ -909,6 +1008,168 @@ mod fence_tests {
             std::fs::read(dir.path().join(SESSION)).unwrap(),
             saved,
             "the slow save's write landed after the store was abandoned"
+        );
+    }
+
+    #[test]
+    fn daily_backup_failure_after_session_rename_still_commits_pin_guard_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        let now = 1_795_000_000_000;
+        let ids = IdGen::with_launch("dg");
+        let initial = BrowserState::from_session(
+            crate::persistence::session::SessionData::fresh(LoadOptions::default()),
+            now,
+        );
+        let (initial, out) = initial
+            .reduce(
+                Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: Some("https://first.example/".into()),
+                    frame: None,
+                },
+                now,
+                &ids,
+            )
+            .unwrap();
+        let win = out.window.unwrap();
+        let tab = initial.windows[&win].tab_ids[0].clone();
+        let initial = Arc::new(initial);
+        let mut files = SessionFiles::new(data.clone(), SESSION.to_owned());
+        let mut guard = PinGuard::new(Arc::clone(&initial));
+        files.write_session(&initial.session_json(), now).unwrap();
+
+        let (pinned, _) = initial
+            .reduce(
+                Action::SetPin {
+                    tab: tab.clone(),
+                    pin: Some(crate::model::TabPin::TILE),
+                },
+                now + 1,
+                &ids,
+            )
+            .unwrap();
+        let pinned = Arc::new(pinned);
+        let dirty = Dirty {
+            session: true,
+            ..Dirty::default()
+        };
+        let (reached_rx, resume_tx) = pause_next_daily_backup_in(dir.path());
+        let fence = Arc::clone(data.fence());
+        let pinned_for_first = Arc::clone(&pinned);
+        let handle = std::thread::spawn(move || {
+            let first = save_dirty(
+                &data,
+                &mut files,
+                &mut guard,
+                &pinned_for_first,
+                dirty,
+                now + 1,
+            );
+            (first, guard)
+        });
+        reached_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("write_session completed before daily backup");
+        assert!(fence.close(Duration::from_secs(5)));
+        resume_tx.send(()).unwrap();
+        let (first, mut guard) = handle.join().unwrap();
+        assert!(
+            first.failed.session,
+            "daily backup fails when the write fence closes right after session.json renames"
+        );
+        let fresh_data = DataDir::new(dir.path());
+        let mut fresh_files = SessionFiles::new(fresh_data.clone(), SESSION.to_owned());
+        let (unpinned, _) = pinned
+            .reduce(Action::SetPin { tab, pin: None }, now + 2, &ids)
+            .unwrap();
+        let second = save_dirty(
+            &fresh_data,
+            &mut fresh_files,
+            &mut guard,
+            &Arc::new(unpinned),
+            dirty,
+            now + 2,
+        );
+        assert!(!second.failed.session);
+        assert!(matches!(
+            second.pin_backup,
+            PinBackupOutcome::BackedUp { pins: 1, .. }
+        ));
+        assert_eq!(documents::load_pin_backups(&fresh_data).len(), 1);
+    }
+
+    #[test]
+    fn pin_backup_failure_holds_a_writable_session_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        let now = 1_795_000_000_000;
+        let ids = IdGen::with_launch("pb");
+        let state = BrowserState::from_session(
+            crate::persistence::session::SessionData::fresh(LoadOptions::default()),
+            now,
+        );
+        let (state, out) = state
+            .reduce(
+                Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: Some("https://keep.example/".into()),
+                    frame: None,
+                },
+                now,
+                &ids,
+            )
+            .unwrap();
+        let win = out.window.unwrap();
+        let tab = state.windows[&win].tab_ids[0].clone();
+        let (pinned, _) = state
+            .reduce(
+                Action::SetPin {
+                    tab: tab.clone(),
+                    pin: Some(crate::model::TabPin::TILE),
+                },
+                now,
+                &ids,
+            )
+            .unwrap();
+        let pinned = Arc::new(pinned);
+        let mut files = SessionFiles::new(data.clone(), SESSION.to_owned());
+        files.write_session(&pinned.session_json(), now).unwrap();
+        let before = std::fs::read(dir.path().join(SESSION)).unwrap();
+
+        data.write_atomic(documents::PINS_BACKUP, b"{ corrupt")
+            .unwrap();
+        let fail_now = 1_795_000_099_999;
+        for seq in 1..=256 {
+            let _ = std::fs::write(
+                dir.path()
+                    .join(format!("pins-backup-{fail_now}-{seq}.json")),
+                b"occupied",
+            );
+        }
+        let mut guard = PinGuard::new(Arc::clone(&pinned));
+        let (dropped, _) = pinned
+            .reduce(Action::SetPin { tab, pin: None }, fail_now, &ids)
+            .unwrap();
+        let outcome = save_dirty(
+            &data,
+            &mut files,
+            &mut guard,
+            &Arc::new(dropped),
+            Dirty {
+                session: true,
+                ..Dirty::default()
+            },
+            fail_now,
+        );
+        assert!(outcome.pin_backup_failed);
+        assert!(outcome.failed.session);
+        assert_eq!(
+            std::fs::read(dir.path().join(SESSION)).unwrap(),
+            before,
+            "session.json is never overwritten when the pin backup fails even though session.json is writable"
         );
     }
 }
