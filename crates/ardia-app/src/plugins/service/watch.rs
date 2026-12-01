@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use super::PluginService;
@@ -14,19 +14,8 @@ pub fn inside(entry: &Path, data_dir: &Path) -> bool {
         .is_some_and(|(parent, root)| parent.starts_with(root))
 }
 
-fn nearest_existing(path: &Path) -> PathBuf {
-    let mut at = path.to_path_buf();
-    while std::fs::symlink_metadata(&at).is_err() {
-        match at.parent() {
-            Some(parent) if parent != at => at = parent.to_path_buf(),
-            _ => break,
-        }
-    }
-    at
-}
-
 pub fn watched_roots(user_root: &Path) -> Vec<String> {
-    let mut roots = vec![nearest_existing(user_root).to_string_lossy().into_owned()];
+    let mut roots = vec![user_root.to_string_lossy().into_owned()];
     if let Ok(entries) = std::fs::read_dir(user_root) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -46,10 +35,11 @@ pub fn watched_roots(user_root: &Path) -> Vec<String> {
 impl PluginService {
     pub fn watch_folders(&self) {
         let me = self.me.clone();
+        let telemetry = ardia_telemetry::scope::Carried::here();
         let watcher = Arc::new(crate::folder_watch::FolderWatcher::new(Box::new(
             move |_changed| {
                 if let Some(service) = me.upgrade() {
-                    service.folders_changed();
+                    telemetry.run(|| service.folders_changed());
                 }
             },
         )));

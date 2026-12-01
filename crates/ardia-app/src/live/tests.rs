@@ -204,6 +204,55 @@ fn each_source_a_folder_refresh_asks_is_counted_as_a_fetch() {
 }
 
 #[test]
+fn refreshes_asked_while_a_source_fetch_runs_share_it() {
+    let _started = crate::telemetry::test_client::start(true);
+    let dir = tempfile::tempdir().expect("dir");
+    let hub = hub_with(dir.path(), github_stub(), None);
+    hub.connect(LiveSourceId::Github, "tok", None, None)
+        .expect("connected");
+    hub.update(false, |s| {
+        for id in ["lf-a", "lf-b"] {
+            s.create_folder(
+                id.into(),
+                "p",
+                LiveFolderKind::PullRequests,
+                Some(vec![LiveSourceId::Github]),
+                0,
+            );
+        }
+    });
+    let fetches = || {
+        let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        let field = |name: &str| counts.get(name).and_then(Value::as_u64).unwrap_or(0);
+        (
+            field("live_source_fetches"),
+            field("live_source_fetches_shared"),
+        )
+    };
+    let _ = fetches();
+    hub.refresh_folders(vec!["lf-a".into(), "lf-b".into()], false);
+    assert_eq!(fetches(), (1, 1), "folders refreshed together");
+    for folder in ["lf-a", "lf-b"] {
+        assert_eq!(hub.snapshot().items[folder].len(), 1, "{folder}");
+    }
+    hub.refresh_folder("lf-b", true);
+    assert_eq!(fetches(), (1, 0), "a refresh asked after the fetch landed");
+    let asked = hub.fetch_clock.load(Ordering::Acquire);
+    hub.refresh_folder("lf-a", false);
+    hub.refresh_folder_asked("lf-b", false, asked);
+    assert_eq!(fetches(), (1, 1), "a refresh queued while the fetch ran");
+    hub.update(false, |s| {
+        s.update_folder("lf-b", |f| f.filters.authored = !f.filters.authored)
+    });
+    let asked = hub.fetch_clock.load(Ordering::Acquire);
+    hub.refresh_folder("lf-a", false);
+    hub.refresh_folder_asked("lf-b", false, asked);
+    assert_eq!(fetches(), (2, 0), "other filters fetch on their own");
+    hub.forget_shared_fetches();
+    assert!(hub.shared_fetches.lock().is_empty());
+}
+
+#[test]
 fn signed_out_sources_report_an_error_on_first_fetch() {
     let dir = tempfile::tempdir().expect("dir");
     let hub = hub_with(dir.path(), github_stub(), None);
@@ -250,4 +299,108 @@ fn a_scheduled_save_runs_under_the_consent_of_the_change_that_scheduled_it() {
         vec![None],
         "the change was made while sharing was off"
     );
+}
+
+#[test]
+fn the_google_sign_in_tab_closes_without_leaving_its_code_in_recently_closed() {
+    let dir = tempfile::tempdir().expect("dir");
+    let store = Arc::new(BrowserStore::in_memory(
+        ardia_state::BrowserState::from_session(
+            ardia_state::persistence::session::SessionData::fresh(
+                ardia_state::persistence::session::LoadOptions::default(),
+            ),
+            1_795_000_000_000,
+        ),
+        ardia_state::ids::IdGen::with_launch("live"),
+    ));
+    let window = store
+        .dispatch(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .ok()
+        .and_then(|o| o.window)
+        .expect("window");
+    let transport = StubTransport::new(Box::new(|_, _, _| {
+        reply(400, json!({"error": "invalid_grant"}))
+    }));
+    let hub = hub_with(dir.path(), transport, Some(Arc::clone(&store)));
+    let signing_in = {
+        let hub = Arc::clone(&hub);
+        std::thread::spawn(move || {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            hub.connect_google(&window, "client", "secret", &cancel)
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let (tab, state) = loop {
+        let found = store.snapshot().tabs.values().find_map(|t| {
+            if !t.url.contains("/google/auth?") {
+                return None;
+            }
+            let params = super::oauth::query_of(&t.url);
+            let state = params
+                .iter()
+                .find(|(k, _)| k == "state")
+                .map(|(_, v)| v.clone())?;
+            Some((t.id.clone(), state))
+        });
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the consent tab never opened"
+        );
+        std::thread::yield_now();
+    };
+    let redirect = format!(
+        "{}?state={state}&code=4/secret-code",
+        super::oauth::GOOGLE_REDIRECT
+    );
+    store
+        .dispatch(Action::UpdatePage {
+            tab: tab.clone(),
+            update: ardia_state::PageUpdate {
+                url: Some(redirect),
+                ..Default::default()
+            },
+        })
+        .expect("redirect lands");
+    let _ = signing_in.join().expect("sign-in thread");
+    let state = store.snapshot();
+    assert!(state.tab(tab.as_str()).is_none(), "the sign-in tab closes");
+    assert!(
+        state
+            .closed
+            .tabs
+            .iter()
+            .all(|closed| !closed.tab.url.contains("secret-code")),
+        "the redirect carrying the code isn't kept in Recently Closed"
+    );
+}
+
+#[test]
+fn google_redirect_match_requires_path_boundary() {
+    assert!(super::oauth::is_google_redirect(
+        super::oauth::GOOGLE_REDIRECT
+    ));
+    assert!(super::oauth::is_google_redirect(&format!(
+        "{}?code=abc&state=123",
+        super::oauth::GOOGLE_REDIRECT
+    )));
+    assert!(super::oauth::is_google_redirect(&format!(
+        "{}#frag",
+        super::oauth::GOOGLE_REDIRECT
+    )));
+    assert!(!super::oauth::is_google_redirect(&format!(
+        "{}-extra?code=abc",
+        super::oauth::GOOGLE_REDIRECT
+    )));
+    assert!(!super::oauth::is_google_redirect(&format!(
+        "{}/other?code=abc",
+        super::oauth::GOOGLE_REDIRECT
+    )));
 }

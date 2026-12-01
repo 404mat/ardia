@@ -30,6 +30,12 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
             return code;
         }
     };
+    if let Some(refusal) =
+        cli::pipe_refusal(&config.switches, config.launch_options().mock_keychain)
+    {
+        eprintln!("{refusal}");
+        return 2;
+    }
     match launch(config) {
         Ok(code) => code,
         Err(problem) => {
@@ -42,6 +48,13 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
 fn prepare_environment(config: &LaunchConfig) {
     if config.background {
         unsafe { std::env::set_var(cli::BACKGROUND_ENV, "1") };
+    }
+    if let Some(name) =
+        crate::private_pasteboard::name_for_hidden_launch(config.background, std::process::id())
+        && !crate::private_pasteboard::isolate(name)
+    {
+        log::error!("a hidden instance couldn't move its clipboard off the general pasteboard");
+        std::process::exit(70);
     }
     if let Some(framework) = &config.framework {
         unsafe { std::env::set_var(cli::FRAMEWORK_ENV, framework) };
@@ -159,6 +172,7 @@ pub fn drain_profile_writers_within(
 
 pub fn shut_down_or_exit(coordinator: &Arc<AppCoordinator>, budget: DrainBudget) {
     let deadline = arm_shutdown_watchdog(budget);
+    crate::webkit::page::close_main_pump();
     let _ = drain_profile_writers_by(coordinator, budget, deadline);
     crate::shutdown_watchdog::conclude(DRAIN_TIMEOUT_EXIT);
 }
@@ -186,6 +200,7 @@ pub fn drain_profile_writers_by(
     budget: DrainBudget,
     deadline: std::time::Instant,
 ) -> bool {
+    let after_updates = stop_after_updates(coordinator, deadline);
     ardia_telemetry::begin_ending();
     crate::updater::stop_retries();
     coordinator.hold_for_quit();
@@ -198,10 +213,42 @@ pub fn drain_profile_writers_by(
             let _counting = carried.enter();
             persist_and_stop_by(&writer, budget, deadline, &done);
         });
-    spawned.is_ok()
+    let drained = spawned.is_ok()
         && finished
             .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-            .unwrap_or(false)
+            .unwrap_or(false);
+    if let Some(stopped) = after_updates {
+        let _ = stopped.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()));
+    }
+    drained
+}
+
+fn stop_after_updates(
+    coordinator: &Arc<AppCoordinator>,
+    deadline: std::time::Instant,
+) -> Option<std::sync::mpsc::Receiver<()>> {
+    use crate::plugins::after_update::{QUIT_BUDGET, QUIT_GRACE, record_quit_stops, runs};
+    runs().begin_quit();
+    if runs().running() == 0 {
+        return None;
+    }
+    let data_dir = coordinator.plugin_service()?.folders().data_dir.clone();
+    let consent = crate::counted::token()
+        .map(|c| c.epoch().to_owned())
+        .unwrap_or_default();
+    let budget = QUIT_BUDGET.min(deadline.saturating_duration_since(std::time::Instant::now()));
+    let (stopped, done) = std::sync::mpsc::sync_channel(1);
+    let carried = crate::counted::carried();
+    std::thread::Builder::new()
+        .name("ardia-drain-after-update".into())
+        .spawn(move || {
+            let _counting = carried.enter();
+            let stops = runs().stop_for_quit(QUIT_GRACE, budget);
+            record_quit_stops(&data_dir, stops, &consent);
+            let _ = stopped.send(());
+        })
+        .ok()
+        .map(|_| done)
 }
 
 type SessionEnding = Option<(ardia_telemetry::SessionEnd, bool)>;
@@ -244,6 +291,7 @@ fn persist_and_stop_by(
             let _ = stored_tx.send(store.save_and_close_by(deadline));
         })
         .is_ok();
+    crate::sync_engine::ui_bridge::note_cold_start_at_quit(coordinator);
     let telemetry = start_telemetry_end(budget, deadline);
     use ardia_state::settled::Settled;
     let services = coordinator.stop_sync_by(deadline);
@@ -258,8 +306,6 @@ fn persist_and_stop_by(
         .and(history)
         .and(stored)
         .and(Settled::of(fenced, true));
-    let finished = required.finished && crate::shutdown_watchdog::finished_by(deadline);
-    let _ = done.send(finished);
     if !required.finished {
         log::warn!(
             "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, folder closed {fenced})"
@@ -270,20 +316,55 @@ fn persist_and_stop_by(
         );
         ardia_telemetry::counts::add(budget.failed_counter, 1);
     }
-    if !finished {
+    if !required.finished {
+        ardia_telemetry::seal_writes_by(deadline);
+        let _ = done.send(false);
         return;
     }
-    coordinator.stop_extras();
-    crate::profiling::stop();
-    let ending = telemetry.and_then(|ended| ended.recv_timeout(left()).ok().flatten());
+    let seal_reserve = std::time::Duration::from_millis(500).min(left() / 2);
+    let telemetry_deadline = deadline - seal_reserve;
+    let ending = telemetry.and_then(|ended| {
+        ended
+            .recv_timeout(telemetry_deadline.saturating_duration_since(std::time::Instant::now()))
+            .ok()
+            .flatten()
+    });
     if let Some((end, snapshot_saved)) = ending {
-        let finished_saved = end.finish_by(budget.finished_counter, deadline);
+        let finished_saved = finish_telemetry_by(end, budget.finished_counter, telemetry_deadline);
         if !(snapshot_saved && finished_saved) {
             log::warn!(
                 "telemetry's quit counts weren't saved in time (started {snapshot_saved}, finished {finished_saved})"
             );
         }
     }
+    let sealed = ardia_telemetry::seal_writes_by(deadline);
+    if !sealed {
+        log::warn!("a telemetry write was still running at the deadline");
+    }
+    let _ = done.send(sealed && crate::shutdown_watchdog::finished_by(deadline));
+    coordinator.stop_extras();
+    crate::profiling::stop();
+}
+
+fn finish_telemetry_by(
+    end: ardia_telemetry::SessionEnd,
+    counter: &'static str,
+    deadline: std::time::Instant,
+) -> bool {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let carried = crate::counted::carried();
+    let spawned = std::thread::Builder::new()
+        .name("ardia-drain-telemetry-end".into())
+        .spawn(move || {
+            let _counting = carried.enter();
+            let _ = tx.send(end.finish_by(counter, deadline));
+        })
+        .is_ok();
+    if !spawned {
+        return false;
+    }
+    rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        .unwrap_or(false)
 }
 
 pub fn end_if_undrained(drained: bool, end: impl FnOnce(i32)) {
@@ -313,16 +394,51 @@ fn note_session_counts(store: &Arc<BrowserStore>) {
     let store = Arc::clone(store);
     let last = std::sync::atomic::AtomicU64::new(store.saves());
     let download_history = download_history_counts(&store);
+    let pin_backups = pin_backup_counts(&store);
     ardia_telemetry::counts::register_source(move |_| {
         let now = store.saves();
         let before = last.swap(now, std::sync::atomic::Ordering::Relaxed);
         let mut fields = download_history();
+        fields.extend(pin_backups());
         fields.insert(
             "session_saves".to_owned(),
             serde_json::json!(now.saturating_sub(before)),
         );
         fields
     });
+}
+
+fn pin_backup_counts(
+    store: &Arc<BrowserStore>,
+) -> impl Fn() -> serde_json::Map<String, serde_json::Value> + Send + Sync + 'static {
+    let store = Arc::clone(store);
+    let last = parking_lot::Mutex::new(store.pin_backup_stats());
+    move || {
+        let (before, now) = {
+            let mut last = last.lock();
+            let now = store.pin_backup_stats();
+            let before = std::mem::replace(&mut *last, now);
+            (before, now)
+        };
+        serde_json::Map::from_iter([
+            (
+                "session_pin_backups".to_owned(),
+                serde_json::json!(now.backups.saturating_sub(before.backups)),
+            ),
+            (
+                "session_pins_backed_up".to_owned(),
+                serde_json::json!(now.pins_backed_up.saturating_sub(before.pins_backed_up)),
+            ),
+            (
+                "session_pin_backup_failures".to_owned(),
+                serde_json::json!(now.failures.saturating_sub(before.failures)),
+            ),
+            (
+                "session_pin_backups_beside".to_owned(),
+                serde_json::json!(now.beside.saturating_sub(before.beside)),
+            ),
+        ])
+    }
 }
 
 fn download_history_counts(
@@ -368,7 +484,10 @@ fn start_ipc(
 }
 
 #[cfg(not(unix))]
-fn start_ipc(_: &LaunchConfig, _: &Arc<AppCoordinator>) -> Option<()> {
+fn start_ipc(config: &LaunchConfig, _: &Arc<AppCoordinator>) -> Option<()> {
+    if config.ipc {
+        log::warn!("the ardia command's control socket needs Ardia on macOS or Linux for now");
+    }
     None
 }
 
@@ -435,6 +554,7 @@ pub fn take_adoption(
     Ok(())
 }
 
+#[allow(clippy::arc_with_non_send_sync)]
 fn standalone_engine(config: &LaunchConfig) -> (Arc<dyn BrowserEngine>, bool) {
     if config.engine == EngineChoice::Auto {
         #[cfg(target_os = "linux")]
@@ -503,6 +623,7 @@ fn run_standalone(
             scratch: config.scratch,
             favicon_dir: Some(config.data_dir.join("Favicons")),
             delays_new_tab_pages: true,
+            reads_config_at_launch: true,
             ..CoordinatorConfig::default()
         },
     );
@@ -525,6 +646,7 @@ fn run_standalone(
     {
         let coordinator = coordinator.clone();
         app.on_open_urls(move |urls| {
+            crate::link_activation::link_arrived(&urls);
             crate::link_sources::remember(&urls, &crate::link_sources::current_sender());
             coordinator.queue_urls(urls)
         });
@@ -535,7 +657,10 @@ fn run_standalone(
     crate::telemetry::quit();
     crate::profiling::stop();
     coordinator.flush();
+    #[cfg(unix)]
     drop(control);
+    #[cfg(not(unix))]
+    let _ = control;
     Ok(0)
 }
 
@@ -598,7 +723,6 @@ mod chromium {
         wakes: Option<UnboundedReceiver<()>>,
         app: Option<gpui::ApplicationHandle>,
         booted: Arc<AtomicBool>,
-        updates: (bool, bool),
         once_owned: Option<Owned>,
         kept: Vec<Box<dyn std::any::Any>>,
     }
@@ -632,7 +756,6 @@ mod chromium {
             let app = gpui_platform::attached_macos_application()
                 .run_embedded(move |cx| shell::install(cx, coordinator, wakes, ShellMode::Hosted));
             self.app = Some(app);
-            crate::updater::with(self.updates.0, self.updates.1, |_| ());
         }
     }
 
@@ -702,6 +825,7 @@ mod chromium {
                 scratch: config.scratch,
                 favicon_dir: Some(config.data_dir.join("Favicons")),
                 delays_new_tab_pages: true,
+                reads_config_at_launch: true,
                 ..CoordinatorConfig::default()
             },
         );
@@ -736,7 +860,6 @@ mod chromium {
                 wakes: Some(wakes),
                 app: None,
                 booted: booted.clone(),
-                updates: (config.scratch, config.background),
                 once_owned: Some(once_owned),
                 kept: Vec::new(),
             })
@@ -789,6 +912,7 @@ mod chromium {
                 }
                 match own_profile(&config, &engine_for_profile) {
                     Ok((coordinator, booted)) => {
+                        crate::native_messaging::sync_at_launch(user_data_dir);
                         let drained = coordinator.clone();
                         engine_for_profile.on_shutdown_will_begin(|session_ending| {
                             super::arm_shutdown_watchdog(super::drain_budget(session_ending));
@@ -907,6 +1031,43 @@ mod tests {
         assert_eq!(again["download_history_writes"], 0);
         assert_eq!(again["download_history_kb_written"], 0);
     }
+
+    #[test]
+    fn each_pin_backup_is_counted_with_pins_and_beside_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) =
+            BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).expect("a store");
+        let store = Arc::new(store);
+        let take = super::pin_backup_counts(&store);
+        let win = store
+            .dispatch(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("https://pin.example/".into()),
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        let tab = store.snapshot().windows[&win].tab_ids[0].clone();
+        store
+            .dispatch(Action::SetPin {
+                tab: tab.clone(),
+                pin: Some(ardia_state::model::TabPin::TILE),
+            })
+            .unwrap();
+        assert!(store.flush(Duration::from_secs(5)));
+        store.dispatch(Action::SetPin { tab, pin: None }).unwrap();
+        assert!(store.flush(Duration::from_secs(5)));
+        let fields = take();
+        assert_eq!(fields["session_pin_backups"], 1);
+        assert_eq!(fields["session_pins_backed_up"], 1);
+        assert_eq!(fields["session_pin_backup_failures"], 0);
+        assert_eq!(fields["session_pin_backups_beside"], 0);
+        let again = take();
+        assert_eq!(again["session_pin_backups"], 0);
+        assert_eq!(again["session_pins_backed_up"], 0);
+    }
 }
 
 #[cfg(test)]
@@ -920,6 +1081,8 @@ mod launch_session_counts {
             scratch: true,
             engine: crate::cli::EngineChoice::Mock,
             background: true,
+            allow_audio: false,
+            allow_occlusion: false,
             remote_debugging_port: None,
             open_urls: Vec::new(),
             switches: Vec::new(),

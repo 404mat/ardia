@@ -103,6 +103,7 @@ object PhonePages {
         made.onPrivateBrowsingEnded = ::privateBrowsingEnded
         made.addPrivateSessionEndListener { session -> downloadNotices(context).endPrivateSession(session) }
         made.onPageNightChange = { night -> pageSink?.invoke(mapOf("name" to "pages.dark", "dark" to night)) }
+        made.onScriptletPage = { isPrivate -> pageSink?.invoke(mapOf("name" to "pages.scriptlets", "isPrivate" to isPrivate)) }
         made.pageNight = sitePreferences.pageNight
         made.onNightShadeVerdict = { use -> scope.launch(Dispatchers.IO) { PendingCounts.add(context, PendingCounts.nightShadeField(use), UsageConsent.window(context)) } }
         if (PhoneLab.isOn) {
@@ -130,15 +131,20 @@ object PhonePages {
                 downloadSink?.invoke(finished(identified.id, identified.outcome))
             }
         }
+        scope.launch { blocking.scriptletChanges.drop(1).collect { made.mainHandler.post(made::refreshScriptlets) } }
         scope.launch { blocking.changes.collect { blockingSink?.invoke(mapOf("name" to "blocking.state", "state" to blocking.state())) } }
         return made
     }
 
+    private val hostVisibility = HostVisibility(shown = { shared?.hostStarted() }, hidden = { shared?.hostStopped() })
+
     fun attach(activity: Activity) {
         host = WeakReference(activity)
+        hostVisibility.watch(activity as? androidx.lifecycle.LifecycleOwner)
         watchDraws(activity.window.decorView)
         if (shared == null && UpgradeGate.pending(activity)) return
         val attached = engine(activity)
+        if (hostVisibility.hostIsOffScreen) attached.hostStopped()
         actAsOldWebView(attached, activity)
         attached.attach(activity)
         attached.enterFront()
@@ -156,6 +162,7 @@ object PhonePages {
     fun detach(activity: Activity) {
         if (host?.get() === activity) {
             host = null
+            hostVisibility.watch(null)
             shared?.leaveFront()
         }
         if (drawWatched?.get() === activity.window.decorView) watchDraws(null)
@@ -218,7 +225,7 @@ object PhonePages {
         if (pageId != null && hostIsResumed()) engine.enterFront()
     }
 
-    private fun hostIsResumed(): Boolean {
+    internal fun hostIsResumed(): Boolean {
         val activity = host?.get() as? androidx.lifecycle.LifecycleOwner ?: return false
         return activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
     }

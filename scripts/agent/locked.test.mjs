@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -153,4 +153,214 @@ test("a lock record path taken by a directory is left alone, and the nested call
   assert.match(nested.stdout, /nested=75/);
   assert.deepEqual(readdirSync(join(root, "ac-pod.held")), []);
   assert.deepEqual(readdirSync(root).filter((name) => name.startsWith("ac-pod.held.")), []);
+});
+
+async function holdCargoSlot({ root, env, cleanup }, name, args = []) {
+  const ready = join(root, `${name}.ready`);
+  const gate = join(root, `${name}.gate`);
+  assert.equal(spawnSync("mkfifo", [gate]).status, 0);
+  const holder = spawn(locked, ["cargo", ...args, "--wait", "10", "--as", name, "--", "bash", "-c", `echo "$CARGO_BUILD_JOBS $AC_LOCKED_CARGO_SLOT" > "${ready}"; read -r _ < "${gate}"`], { env, stdio: "ignore", detached: true });
+  const exited = new Promise((resolve) => holder.once("exit", (code, signal) => resolve(code ?? signal)));
+  const release = async () => {
+    if (holder.exitCode === null && holder.signalCode === null) {
+      try {
+        openGate(gate);
+      } catch {
+        signalGroup(holder.pid, "SIGTERM");
+      }
+    }
+    return exited;
+  };
+  cleanup(release);
+  await until(() => existsSync(ready) && readFileSync(ready, "utf8").trim() !== "", 10_000, `${name} to take a cargo slot`);
+  return { release, slot: readFileSync(ready, "utf8").trim() };
+}
+
+function cargoEnv(env) {
+  const out = { ...env, AC_CARGO_BUILD_SLOTS: "2", AC_CARGO_CHECK_SLOTS: "1", RUSTC_WRAPPER: "", AC_OWNER_MAC_MARKER: join(tmpdir(), "no-owner-mac-marker-here") };
+  for (const name of ["AC_LOCKED_CARGO_SLOT", "AC_LOCKED_STARTED", "AC_LOCKED_QUIET_BUSY"]) delete out[name];
+  return out;
+}
+
+test("cargo slots: two builds run at once at half the cores, a third gives up with 75 and names the holders", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const lock = lockRoot(t);
+  lock.env = cargoEnv(lock.env);
+  const cores = Number(spawnSync("bash", ["-c", "sysctl -n hw.ncpu 2>/dev/null || nproc"], { encoding: "utf8" }).stdout.trim());
+  const half = String(Math.max(1, Math.floor(cores / 2)));
+  const first = await holdCargoSlot(lock, "one");
+  const second = await holdCargoSlot(lock, "two");
+  assert.deepEqual([first.slot, second.slot].sort(), [`${half} cargo-build-1`, `${half} cargo-build-2`]);
+  const who = spawnSync(locked, ["cargo", "--who"], { env: lock.env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(who.status, 0, who.stderr);
+  assert.match(who.stdout, /cargo-build-1 .* by one /);
+  assert.match(who.stdout, /cargo-check-1 .* free/);
+  const third = spawnSync(locked, ["cargo", "--wait", "1", "--", "echo", "RAN"], { env: lock.env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(third.status, 75, third.stderr);
+  assert.equal(third.stdout.includes("RAN"), false);
+  assert.match(third.stderr, /by two /);
+  const check = spawnSync(locked, ["cargo", "--check", "--wait", "1", "--", "bash", "-c", 'echo "$AC_LOCKED_CARGO_SLOT"'], { env: lock.env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(check.status, 0, check.stderr);
+  assert.equal(check.stdout.trim(), "cargo-check-1", "a check never queues behind builds");
+  assert.equal(await first.release(), 0);
+  assert.equal(await second.release(), 0);
+});
+
+test("cargo slots: a nested call runs straight through, and a command's own exit 75 isn't mistaken for a busy slot", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { root, env } = lockRoot(t);
+  const started = join(root, "started");
+  const nested = spawnSync(locked, ["cargo", "--wait", "5", "--", locked, "cargo", "--wait", "1", "--", "bash", "-c", 'echo "$AC_LOCKED_CARGO_SLOT"; exit 75'], {
+    env: { ...cargoEnv(env), AC_LOCKED_STARTED: started },
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  assert.equal(nested.status, 75, nested.stderr);
+  assert.equal(nested.stdout.trim(), "cargo-build-1", "ran once, in the outer call's slot");
+  assert.equal(existsSync(started), true, "the caller learns the command started");
+});
+
+test("cargo slots: a check falls back to a free build slot when the check slot is busy", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const lock = lockRoot(t);
+  lock.env = cargoEnv(lock.env);
+  const held = await holdCargoSlot(lock, "checker", ["--check"]);
+  assert.match(held.slot, /cargo-check-1$/);
+  const second = spawnSync(locked, ["cargo", "--check", "--wait", "1", "--", "bash", "-c", 'echo "$AC_LOCKED_CARGO_SLOT"'], { env: lock.env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(second.stdout.trim(), "cargo-build-1");
+  assert.equal(await held.release(), 0);
+});
+
+test("cargo slots: the owner's working Mac gets half the jobs", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { root, env } = lockRoot(t);
+  const base = cargoEnv(env);
+  const cores = Number(spawnSync("bash", ["-c", "sysctl -n hw.ncpu 2>/dev/null || nproc"], { encoding: "utf8" }).stdout.trim());
+  const show = 'echo "$CARGO_BUILD_JOBS"';
+  const plain = spawnSync(locked, ["cargo", "--wait", "5", "--", "bash", "-c", show], { env: { ...base, AC_OWNER_MAC_MARKER: join(root, "absent") }, encoding: "utf8", timeout: 20_000 });
+  assert.equal(plain.stdout.trim(), String(Math.max(1, Math.floor(cores / 2))), plain.stderr);
+  const marker = join(root, "owner-mac");
+  closeSync(openSync(marker, "w"));
+  const owner = spawnSync(locked, ["cargo", "--wait", "5", "--", "bash", "-c", show], { env: { ...base, AC_OWNER_MAC_MARKER: marker }, encoding: "utf8", timeout: 20_000 });
+  assert.equal(owner.stdout.trim(), String(Math.max(1, Math.floor(Math.floor((cores + 1) / 2) / 2))), owner.stderr);
+  const who = spawnSync(locked, ["cargo", "--who"], { env: { ...base, AC_OWNER_MAC_MARKER: marker }, encoding: "utf8", timeout: 20_000 });
+  assert.match(who.stdout, /the owner's working Mac: slots use half of them/);
+});
+
+test("a hold whose command is gone is broken by the next caller, not waited out (#5322)", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const { root, env } = lockRoot(t);
+  const holderFile = join(root, "ac-perflab.holder");
+  const holder = spawn(locked, ["perflab", "--wait", "10", "--", "sleep", "120"], { env, stdio: "ignore", detached: true });
+  t.after(() => {
+    try {
+      process.kill(-holder.pid, "SIGKILL");
+    } catch {}
+  });
+  await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the holder to record its command");
+  const recorded = Number(readFileSync(holderFile, "utf8").split(" ")[1]);
+  const inner = Number(spawnSync("ps", ["-o", "ppid=", "-p", String(recorded)], { encoding: "utf8" }).stdout.trim());
+  process.kill(inner, "SIGSTOP");
+  process.kill(recorded, "SIGKILL");
+  const started = Date.now();
+  const next = spawnSync(locked, ["perflab", "--wait", "40", "--", "echo", "GOT-IT"], { env, encoding: "utf8", timeout: 60_000 });
+  assert.equal(next.status, 0, next.stderr);
+  assert.match(next.stdout, /GOT-IT/);
+  assert.match(next.stderr, new RegExp(`still held for a command that is gone \\(pid ${recorded}\\)`));
+  assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
+});
+
+test("a busy lock whose command is alive is waited for, never broken", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const { root, env } = lockRoot(t);
+  const holderFile = join(root, "ac-perflab.holder");
+  const holder = spawn(locked, ["perflab", "--wait", "10", "--", "sleep", "120"], { env, stdio: "ignore", detached: true });
+  t.after(() => {
+    try {
+      process.kill(-holder.pid, "SIGKILL");
+    } catch {}
+  });
+  await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the holder to record its command");
+  const next = spawnSync(locked, ["perflab", "--wait", "12", "--", "echo", "GOT-IT"], { env, encoding: "utf8", timeout: 60_000 });
+  assert.equal(next.status, 75, next.stderr);
+  assert.doesNotMatch(next.stdout, /GOT-IT/);
+});
+
+test("a command's own exit 75 isn't mistaken for a busy lock and run again", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { root, env } = lockRoot(t);
+  const counter = join(root, "runs");
+  const result = spawnSync(locked, ["perflab", "--wait", "20", "--", "bash", "-c", `echo x >> "${counter}"; exit 75`], { env, encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 75);
+  assert.equal(readFileSync(counter, "utf8"), "x\n", "ran once");
+});
+
+test("a cargo slot held for a command that is gone is broken by the next caller (#5322)", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const { root, env } = lockRoot(t);
+  const slotEnv = { ...cargoEnv(env), AC_CARGO_BUILD_SLOTS: "1" };
+  const holderFile = join(root, "ac-cargo-build-1.holder");
+  const holder = spawn(locked, ["cargo", "--wait", "10", "--", "sleep", "120"], { env: slotEnv, stdio: "ignore", detached: true });
+  t.after(() => {
+    try {
+      process.kill(-holder.pid, "SIGKILL");
+    } catch {}
+  });
+  await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the slot holder to record its command");
+  const recorded = Number(readFileSync(holderFile, "utf8").split(" ")[1]);
+  const inner = Number(spawnSync("ps", ["-o", "ppid=", "-p", String(recorded)], { encoding: "utf8" }).stdout.trim());
+  process.kill(inner, "SIGSTOP");
+  process.kill(recorded, "SIGKILL");
+  const next = spawnSync(locked, ["cargo", "--wait", "40", "--", "echo", "GOT-IT"], { env: slotEnv, encoding: "utf8", timeout: 60_000 });
+  assert.equal(next.status, 0, next.stderr);
+  assert.match(next.stdout, /GOT-IT/);
+  assert.match(next.stderr, /cargo-build-1 was still held for a command that is gone/);
+});
+
+test("--take keeps waiting past one slice for a lock a live command holds", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const { root, env } = lockRoot(t);
+  const holderFile = join(root, "ac-perflab.holder");
+  const holder = spawn(locked, ["perflab", "--wait", "10", "--", "sleep", "9"], { env, stdio: "ignore", detached: true });
+  t.after(() => {
+    try {
+      process.kill(-holder.pid, "SIGKILL");
+    } catch {}
+  });
+  await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the holder to record its command");
+  const take = spawnSync(locked, ["perflab", "--take", "waiter", "--wait", "40"], { env, encoding: "utf8", timeout: 60_000 });
+  assert.equal(take.status, 0, take.stderr);
+  assert.match(take.stderr, /taken by waiter/);
+  spawnSync(locked, ["perflab", "--release", "waiter"], { env, encoding: "utf8", timeout: 20_000 });
+});
+
+test("recovery leaves alone a holder that took the lock after the dead one", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const { root, env } = lockRoot(t);
+  const holderFile = join(root, "ac-perflab.holder");
+  const holder = spawn(locked, ["perflab", "--wait", "10", "--", "sleep", "120"], { env, stdio: "ignore", detached: true });
+  t.after(() => {
+    try {
+      process.kill(-holder.pid, "SIGKILL");
+    } catch {}
+  });
+  await until(() => existsSync(holderFile) && /^pid \d+/.test(readFileSync(holderFile, "utf8")), 10_000, "the holder to record its command");
+  const live = Number(readFileSync(holderFile, "utf8").split(" ")[1]);
+  const result = spawnSync(
+    "bash",
+    ["-c", `sed -n '/^own_record()/p; /^break_hold()/,/^}/p' "$1" > "$3"; . "$3"; break_hold perflab "$2" 999999; echo "rc=$?"`, "_", locked, holderFile, join(root, "functions.sh")],
+    { encoding: "utf8", timeout: 20_000 },
+  );
+  assert.match(result.stdout, /^rc=1$/m, "a keeper line naming another command is not stopped");
+  assert.equal(spawnSync("kill", ["-0", String(live)]).status, 0, "the live holder's command still runs");
+});
+
+test("recovery ignores a holder file it doesn't own or that is a symlink", { skip: !canLock && "needs lockf or flock" }, async (t) => {
+  const { root } = lockRoot(t);
+  const decoy = spawn("bash", ["-c", "exec -a locked-decoy sleep 60"], { stdio: "ignore" });
+  t.after(() => decoy.kill("SIGKILL"));
+  await until(() => /locked-decoy/.test(spawnSync("ps", ["-o", "command=", "-p", String(decoy.pid)], { encoding: "utf8" }).stdout), 5_000, "the decoy to start");
+  const real = join(root, "elsewhere");
+  writeFileSync(real, `pid 999999 since 00:00:00 in /: gone\nkeeper 999999 ${decoy.pid} 1\n`);
+  const linked = join(root, "ac-perflab.holder");
+  symlinkSync(real, linked);
+  const result = spawnSync(
+    "bash",
+    ["-c", `sed -n '/^own_record()/p; /^break_hold()/,/^}/p' "$1" > "$3"; . "$3"; break_hold perflab "$2" 999999; echo "rc=$?"`, "_", locked, linked, join(root, "functions.sh")],
+    { encoding: "utf8", timeout: 20_000 },
+  );
+  assert.match(result.stdout, /^rc=1$/m);
+  const state = spawnSync("ps", ["-o", "stat=", "-p", String(decoy.pid)], { encoding: "utf8" }).stdout.trim();
+  assert.ok(state && !state.startsWith("Z"), `the process the planted record names is untouched (state ${state || "gone"})`);
 });

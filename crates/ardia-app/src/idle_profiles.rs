@@ -45,6 +45,20 @@ pub fn shown_engine_profiles(state: &BrowserState) -> HashSet<String> {
         .collect()
 }
 
+pub fn cli_held_engine_profiles(state: &BrowserState) -> HashSet<String> {
+    crate::control_tabs::holds_left()
+        .into_iter()
+        .filter_map(|held| state.tab(held.tab.as_str()))
+        .map(|tab| state.engine_profile(&tab.profile_id))
+        .collect()
+}
+
+pub fn profiles_in_use(state: &BrowserState) -> HashSet<String> {
+    let mut in_use = shown_engine_profiles(state);
+    in_use.extend(cli_held_engine_profiles(state));
+    in_use
+}
+
 pub fn engine_profile_count(state: &BrowserState) -> usize {
     state
         .profiles
@@ -121,6 +135,7 @@ pub struct ProfileUnloading {
     pub last_release_at: Option<Millis>,
     pub eager_loaded: bool,
     pub reopened_at: HashMap<String, Instant>,
+    pub kept_for_cli: HashSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,6 +202,16 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn note_profiles_in_use(&self, state: &BrowserState, now: Millis) {
+        let held = cli_held_engine_profiles(state);
+        let mut in_use = shown_engine_profiles(state);
+        in_use.extend(held.iter().cloned());
+        let mut bridge = self.bridge.lock();
+        let book = &mut bridge.lifecycle.profiles;
+        book.idle.note_shown(&in_use, now);
+        book.kept_for_cli.retain(|folder| held.contains(folder));
+    }
+
     pub(crate) fn tend_profiles(&self, state: &BrowserState, now: Millis) {
         let (check, release) = {
             let mut bridge = self.bridge.lock();
@@ -205,13 +230,7 @@ impl AppCoordinator {
             }
             (check, release)
         };
-        let shown = shown_engine_profiles(state);
-        self.bridge
-            .lock()
-            .lifecycle
-            .profiles
-            .idle
-            .note_shown(&shown, now);
+        self.note_profiles_in_use(state, now);
         if check {
             self.check_idle_profiles(state, now);
         }
@@ -222,7 +241,6 @@ impl AppCoordinator {
 
     fn check_idle_profiles(&self, state: &BrowserState, now: Millis) {
         let delay = profile_unload_delay(&state.settings);
-        let shown = shown_engine_profiles(state);
         if delay.is_none() {
             let mut bridge = self.bridge.lock();
             bridge
@@ -240,13 +258,24 @@ impl AppCoordinator {
             .into_iter()
             .filter(|folder| unloadable(folder))
             .collect();
-        let due = self
-            .bridge
-            .lock()
-            .lifecycle
-            .profiles
-            .idle
-            .ready(&loaded, &shown, now, delay);
+        let shown = shown_engine_profiles(state);
+        let held = cli_held_engine_profiles(state);
+        let mut in_use = shown.clone();
+        in_use.extend(held.iter().cloned());
+        let due = {
+            let mut bridge = self.bridge.lock();
+            let book = &mut bridge.lifecycle.profiles;
+            book.kept_for_cli.retain(|folder| held.contains(folder));
+            for folder in &held {
+                if loaded.contains(folder)
+                    && !shown.contains(folder)
+                    && book.kept_for_cli.insert(folder.clone())
+                {
+                    ardia_telemetry::counts::count("profiles_kept_for_cli");
+                }
+            }
+            book.idle.ready(&loaded, &in_use, now, delay)
+        };
         for folder in due {
             self.unload_idle_profile(&folder, now, false);
         }
@@ -295,7 +324,7 @@ impl AppCoordinator {
     ) -> UnloadOutcome {
         let state = self.store().snapshot();
         let delay = profile_unload_delay(&state.settings);
-        let in_use = shown_engine_profiles(&state).contains(folder);
+        let in_use = profiles_in_use(&state).contains(folder);
         let due = self
             .bridge
             .lock()
@@ -313,6 +342,10 @@ impl AppCoordinator {
         let Some(&(_, engine_profile)) = ids.first() else {
             return UnloadOutcome::Unloaded;
         };
+        if self.hidden_profile_busy(engine_profile) {
+            self.release_hidden_of_profile(engine_profile);
+            return UnloadOutcome::Busy("hidden".into());
+        }
         let profiles: HashSet<ProfileId> = state
             .profiles
             .keys()
@@ -387,6 +420,7 @@ impl AppCoordinator {
             let mut bridge = self.bridge.lock();
             for (profile, _) in &ids {
                 bridge.profiles.forget(profile);
+                bridge.profile_keys.remove(profile);
                 bridge.profile_paths.remove(profile);
                 bridge.history_loaded.remove(profile);
             }
@@ -436,7 +470,7 @@ impl AppCoordinator {
         self.mark_dirty();
     }
 
-    fn release_unused_profiles(&self, state: &BrowserState) {
+    pub(crate) fn release_unused_profiles(&self, state: &BrowserState) {
         let Some(engine) = self.engine().filter(|engine| engine.is_started()) else {
             return;
         };
@@ -453,6 +487,16 @@ impl AppCoordinator {
                 }
             }
         }
+        let hidden_busy: HashSet<String> = state
+            .profiles
+            .keys()
+            .filter(|profile| {
+                self.engine_profile(profile)
+                    .is_some_and(|engine_profile| self.hidden_profile_busy(engine_profile))
+            })
+            .map(|profile| state.engine_profile(profile))
+            .collect();
+        in_use.extend(hidden_busy);
         let releasing: Vec<String> = {
             let mut bridge = self.bridge.lock();
             let book = &mut bridge.lifecycle.profiles;
@@ -475,6 +519,7 @@ impl AppCoordinator {
                 }
                 let mut bridge = self.bridge.lock();
                 bridge.profiles.forget(&profile);
+                bridge.profile_keys.remove(&profile);
                 bridge.profile_paths.remove(&profile);
                 bridge.history_loaded.remove(&profile);
             }
@@ -557,6 +602,227 @@ mod tests {
         assert_eq!(field(&counts, "unloaded_profiles_reopened"), 1);
         assert!(field(&counts, "unloaded_profile_reload_ms") >= 20);
         drop(started);
+    }
+
+    #[test]
+    fn a_profile_holding_cli_tabs_stays_loaded_and_is_counted_once() {
+        use ardia_state::actions::Action;
+        let _serial = crate::control_tabs::HOLD_TESTS.lock();
+        let _scope = crate::control_scope::ControlScope::isolated();
+        crate::control_tabs::release_all_holds();
+        let started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let app = &world.app;
+        let work = app
+            .dispatch_quietly(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .and_then(|outcome| outcome.profile)
+            .expect("a profile");
+        app.dispatch_quietly(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("memorySaver", true)
+                .set("unloadProfilesAfter", "5m"),
+            from_sync: false,
+        });
+        let tab = world.hidden[0].clone();
+        app.dispatch_quietly(Action::MoveTabsToProfile {
+            tabs: vec![tab.clone()],
+            profile: work.clone(),
+            before: None,
+            background: true,
+        });
+        world.pump();
+        let state = app.store().snapshot();
+        assert_eq!(state.tab(tab.as_str()).map(|t| &t.profile_id), Some(&work));
+        let folder = state.engine_profile(&work);
+        assert!(!shown_engine_profiles(&state).contains(&folder));
+        assert!(app.resolve_profile(&work).is_some(), "work is loaded");
+        crate::control_tabs::hold_tabs_for_tests("agent", vec![tab.clone()]);
+        assert!(cli_held_engine_profiles(&state).contains(&folder));
+        let delay = 5 * 60_000;
+        let kept = || {
+            ardia_telemetry::counts::take(consent.as_ref())
+                .get("profiles_kept_for_cli")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        let due = |at: Millis| {
+            app.bridge
+                .lock()
+                .lifecycle
+                .profiles
+                .idle
+                .due(&folder, at, Some(delay))
+        };
+        kept();
+        app.check_idle_profiles(&state, 1_000_000);
+        app.check_idle_profiles(&state, 1_000_000 + delay);
+        assert!(!due(1_000_000 + delay), "a held profile isn't idle");
+        assert!(app.engine_profile(&work).is_some(), "work stays loaded");
+        assert_eq!(
+            app.unload_idle_profile(&folder, 1_000_000 + delay, false),
+            UnloadOutcome::Busy("notDue".into())
+        );
+        assert_eq!(kept(), 1);
+        app.check_idle_profiles(&state, 1_000_000 + 2 * delay);
+        assert_eq!(kept(), 0, "counted once per hold");
+        crate::control_tabs::release_all_holds();
+        app.tend_profiles(&state, 1_000_000 + 3 * delay);
+        assert!(app.bridge.lock().lifecycle.profiles.kept_for_cli.is_empty());
+        assert!(due(1_000_000 + 4 * delay), "idle once the hold ends");
+        crate::control_tabs::hold_tabs_for_tests("agent", vec![tab]);
+        app.check_idle_profiles(&state, 1_000_000 + 4 * delay);
+        assert_eq!(kept(), 1, "a new hold counts again");
+        crate::control_tabs::release_all_holds();
+        drop(started);
+    }
+
+    fn unload_world() -> (
+        crate::tab_lifecycle::tests::World,
+        ProfileId,
+        EngineProfileId,
+        ardia_engine::EngineWindowId,
+    ) {
+        use ardia_engine::BrowserEngine;
+        use ardia_state::actions::Action;
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let work = world
+            .app
+            .dispatch_quietly(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .and_then(|outcome| outcome.profile)
+            .expect("a profile");
+        world.app.dispatch_quietly(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("memorySaver", true)
+                .set("unloadProfilesAfter", "5m"),
+            from_sync: false,
+        });
+        world.pump();
+        assert!(world.app.resolve_profile(&work).is_some());
+        let engine_profile = world.app.engine_profile(&work).expect("an engine profile");
+        let engine = world.engine.clone();
+        let hidden = world
+            .app
+            .hidden_window(
+                engine_profile,
+                crate::hidden_windows::Purpose::Offscreen,
+                || {
+                    engine
+                        .create_window(ardia_engine::Rect::new(0.0, 0.0, 640.0, 400.0))
+                        .ok()
+                },
+                |_| true,
+            )
+            .expect("a hidden window");
+        (world, work, engine_profile, hidden)
+    }
+
+    #[test]
+    fn a_profile_with_an_empty_hidden_window_closes_it_and_unloads_once_it_is_gone() {
+        use ardia_engine::BrowserEngine;
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (world, work, engine_profile, hidden) = unload_world();
+        world.app.set_hidden_timers(false);
+        world.engine.hold_window_closes(hidden, true);
+        let state = world.app.store().snapshot();
+        let folder = state.engine_profile(&work);
+        let delay = 5 * 60_000;
+        world.app.check_idle_profiles(&state, 1_000_000);
+        assert_eq!(
+            world
+                .app
+                .unload_idle_profile(&folder, 1_000_000 + delay, true),
+            UnloadOutcome::Busy("hidden".into())
+        );
+        assert_eq!(
+            world.app.hidden_state(hidden),
+            Some(crate::hidden_windows::State::Closing),
+            "the engine held the close back"
+        );
+        assert_eq!(
+            world
+                .app
+                .unload_idle_profile(&folder, 1_000_000 + delay, true),
+            UnloadOutcome::Busy("hidden".into()),
+            "a window that is still closing keeps the profile"
+        );
+        world.engine.hold_window_closes(hidden, false);
+        world.app.tick_hidden_windows_at(
+            std::time::Instant::now() + crate::hidden_windows::LONGEST_RETRY,
+        );
+        world.pump();
+        assert_eq!(
+            world.app.hidden_state(hidden),
+            None,
+            "asked again, it closed and its WindowClosed ended it"
+        );
+        assert_eq!(
+            world
+                .app
+                .unload_idle_profile(&folder, 1_000_000 + delay, true),
+            UnloadOutcome::Unloaded
+        );
+        assert!(
+            world.engine.profile_info(engine_profile).is_err(),
+            "the profile is released"
+        );
+    }
+
+    #[test]
+    fn a_profile_whose_hidden_window_is_being_moved_into_stays_loaded() {
+        use ardia_state::actions::Action;
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (world, work, engine_profile, hidden) = unload_world();
+        let tab = world.hidden[0].clone();
+        world.app.dispatch_quietly(Action::MoveTabsToProfile {
+            tabs: vec![tab.clone()],
+            profile: work.clone(),
+            before: None,
+            background: true,
+        });
+        world.pump();
+        assert!(
+            world.app.engine_tab(&tab).is_some(),
+            "the work tab has a page"
+        );
+        let held = world
+            .app
+            .reserve_hidden(
+                engine_profile,
+                crate::hidden_windows::Purpose::Offscreen,
+                || None,
+                |_| true,
+            )
+            .expect("the existing window");
+        assert_eq!(held.window, hidden);
+        let state = world.app.store().snapshot();
+        let folder = state.engine_profile(&work);
+        let delay = 5 * 60_000;
+        world.app.check_idle_profiles(&state, 1_000_000);
+        assert_eq!(
+            world
+                .app
+                .unload_idle_profile(&folder, 1_000_000 + delay, true),
+            UnloadOutcome::Busy("hidden".into())
+        );
+        assert_eq!(
+            world.app.hidden_state(hidden),
+            Some(crate::hidden_windows::State::Reserved(1)),
+            "the window a request holds stays"
+        );
+        assert!(
+            world.app.engine_tab(&tab).is_some(),
+            "the profile's tabs keep their pages while a request holds its hidden window"
+        );
+        drop(held);
     }
 
     #[test]

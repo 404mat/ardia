@@ -19,6 +19,7 @@ use crate::primitives::site_icons::{SiteIcon, site_icon};
 
 const MAX_CACHED: usize = 384;
 pub const MAX_DATA_URI: usize = 256 * 1024;
+pub const DATA_URI_SIDE: u32 = 256;
 
 thread_local! {
     static DECODED: RefCell<HashMap<u64, Option<Arc<Image>>>> = RefCell::new(HashMap::new());
@@ -27,15 +28,21 @@ thread_local! {
 pub type InkFn = dyn Fn([u8; 4]) -> Option<Arc<Image>> + Send + Sync;
 
 #[derive(Clone)]
-pub struct FaviconInker(Arc<InkFn>);
+pub enum FaviconInker {
+    Light(Arc<InkFn>),
+    DarkClassic(Arc<Image>),
+}
 
 impl FaviconInker {
     pub fn new(ink: impl Fn([u8; 4]) -> Option<Arc<Image>> + Send + Sync + 'static) -> Self {
-        FaviconInker(Arc::new(ink))
+        Self::Light(Arc::new(ink))
     }
 
     pub fn ink(&self, color: [u8; 4]) -> Option<Arc<Image>> {
-        (self.0)(color)
+        match self {
+            Self::Light(ink) => ink(color),
+            Self::DarkClassic(_) => None,
+        }
     }
 }
 
@@ -47,7 +54,11 @@ impl std::fmt::Debug for FaviconInker {
 
 impl PartialEq for FaviconInker {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        match (self, other) {
+            (Self::Light(a), Self::Light(b)) => Arc::ptr_eq(a, b),
+            (Self::DarkClassic(a), Self::DarkClassic(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 }
 
@@ -74,6 +85,7 @@ pub enum Favicon {
         site: Option<SiteIcon>,
     },
     Emoji(SharedString),
+    Symbol(SharedString),
     Letter(char),
     Glyph(Icon),
     Site(SiteIcon),
@@ -109,10 +121,22 @@ pub fn decode_data_uri(uri: &str) -> Option<Arc<Image>> {
     } else {
         payload.as_bytes().to_vec()
     };
-    (!bytes.is_empty()).then(|| Arc::new(Image::from_bytes(format, bytes)))
+    if bytes.is_empty() {
+        return None;
+    }
+    if format == ImageFormat::Svg {
+        return Some(Arc::new(Image::from_bytes(format, bytes)));
+    }
+    let raster = super::web_image::thumbnail(&bytes, DATA_URI_SIDE)?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    raster.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        png.into_inner(),
+    )))
 }
 
-fn cached_data_uri(uri: &str) -> Option<Arc<Image>> {
+pub fn cached_data_uri(uri: &str) -> Option<Arc<Image>> {
     let mut hasher = DefaultHasher::new();
     uri.hash(&mut hasher);
     let key = hasher.finish();
@@ -139,11 +163,10 @@ pub fn initial_of(label: &str) -> char {
 }
 
 fn looks_like_emoji(text: &str) -> bool {
-    let mut chars = text.chars();
-    let Some(first) = chars.next() else {
+    let Some(first) = text.chars().next() else {
         return false;
     };
-    !first.is_ascii() && text.chars().count() <= 8
+    (!first.is_ascii() || text.contains('\u{20E3}')) && text.chars().count() <= 8
 }
 
 pub fn favicon_of(
@@ -153,6 +176,12 @@ pub fn favicon_of(
     label: &str,
 ) -> Favicon {
     if let Some(custom) = custom_icon.map(str::trim).filter(|c| !c.is_empty()) {
+        if let Some(name) = crate::icon_picker::symbols::icon_symbol(Some(custom))
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            return Favicon::Symbol(SharedString::from(name.to_owned()));
+        }
         if looks_like_emoji(custom) {
             return Favicon::Emoji(SharedString::from(custom.to_owned()));
         }
@@ -251,6 +280,62 @@ pub fn favicon_radius(side: f32) -> f32 {
     } else {
         FAVICON_HAIR_RADIUS
     }
+}
+
+pub fn white_glyph_pixels(source: &image::RgbaImage) -> image::RgbaImage {
+    image::RgbaImage::from_fn(source.width(), source.height(), |x, y| {
+        image::Rgba([255, 255, 255, source.get_pixel(x, y)[3]])
+    })
+}
+
+fn white_glyphs()
+-> &'static parking_lot::Mutex<std::collections::HashMap<u64, Option<Arc<gpui::RenderImage>>>> {
+    static GLYPHS: std::sync::OnceLock<
+        parking_lot::Mutex<std::collections::HashMap<u64, Option<Arc<gpui::RenderImage>>>>,
+    > = std::sync::OnceLock::new();
+    GLYPHS.get_or_init(Default::default)
+}
+
+pub const WHITE_GLYPHS_KEPT: usize = 64;
+
+pub fn white_glyph_image(source: &Image) -> Option<Arc<gpui::RenderImage>> {
+    if let Some(found) = white_glyphs().lock().get(&source.id) {
+        return found.clone();
+    }
+    if !matches!(
+        source.format,
+        gpui::ImageFormat::Png | gpui::ImageFormat::Jpeg | gpui::ImageFormat::Webp
+    ) {
+        return None;
+    }
+    let made = super::web_image::thumbnail(&source.bytes, DATA_URI_SIDE)
+        .map(|decoded| white_glyph_pixels(&decoded))
+        .map(|pixels| Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)])));
+    if made.is_some() {
+        ardia_telemetry::counts::count("tile_white_glyphs");
+    }
+    let mut kept = white_glyphs().lock();
+    if kept.len() >= WHITE_GLYPHS_KEPT {
+        kept.clear();
+    }
+    kept.insert(source.id, made.clone());
+    made
+}
+
+pub fn white_glyph(favicon: &Favicon, side: f32) -> Option<AnyElement> {
+    let source = match favicon {
+        Favicon::Image(image) | Favicon::Template { image, .. } => image,
+        _ => return None,
+    };
+    let glyph = white_glyph_image(source)?;
+    Some(
+        div()
+            .debug_selector(|| "tile-white-glyph".into())
+            .flex_none()
+            .size(px(side))
+            .child(img(glyph).size_full().object_fit(ObjectFit::Contain))
+            .into_any_element(),
+    )
 }
 
 fn rounded_image(image: Arc<Image>, side: f32) -> AnyElement {
@@ -372,28 +457,14 @@ pub fn letter_tile(letter: char, side: f32, p: &Palette) -> AnyElement {
         .into_any_element()
 }
 
-static NEW_TAB_MARK: std::sync::LazyLock<Arc<[u8]>> = std::sync::LazyLock::new(|| {
-    let png = base64::engine::general_purpose::STANDARD
-        .encode(include_bytes!("../../assets/new-tab-mark.png"));
-    Arc::from(
-        format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 16 16\"><image width=\"16\" height=\"16\" xlink:href=\"data:image/png;base64,{png}\"/></svg>"
-        )
-        .into_bytes(),
-    )
-});
+const NEW_TAB_MARK_PNG: &[u8] = include_bytes!("../../assets/new-tab-mark.png");
 
-pub fn new_tab_mark_mask() -> Arc<[u8]> {
-    Arc::clone(&NEW_TAB_MARK)
+pub fn new_tab_mark_png() -> &'static [u8] {
+    NEW_TAB_MARK_PNG
 }
 
 pub fn new_tab_mark(side: f32, color: gpui::Hsla) -> AnyElement {
-    gpui::svg()
-        .data(&new_tab_mark_mask())
-        .flex_none()
-        .size(px(side))
-        .text_color(color)
-        .into_any_element()
+    crate::primitives::symbol_glyphs::tinted_png_mask(NEW_TAB_MARK_PNG, side, color)
 }
 
 pub const NEW_TAB_MARK_ALPHA: f32 = 0.28;
@@ -430,6 +501,22 @@ pub fn render_favicon(favicon: &Favicon, side: f32, p: &Palette) -> AnyElement {
             .line_height(px(side))
             .child(emoji.clone())
             .into_any_element(),
+        Favicon::Symbol(name) => div()
+            .flex_none()
+            .size(px(side))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                crate::primitives::icons::symbol_icon(
+                    name.clone(),
+                    Icon::Globe,
+                    (side - 3.0).max(1.0),
+                    p.icon,
+                )
+                .weight(crate::icon_picker::symbols::SymbolWeight::Medium),
+            )
+            .into_any_element(),
         Favicon::Letter(letter) => letter_tile(*letter, side, p),
         Favicon::NewTab => new_tab_mark(
             side,
@@ -447,6 +534,32 @@ mod tests {
     use super::*;
 
     const DOT: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    #[test]
+    fn an_inline_icon_reaches_the_ui_as_a_small_png_of_our_own() {
+        use base64::Engine as _;
+        let uri_of = |width: u32, height: u32| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(width, height, image::Rgb([9, 9, 9]))
+                .write_to(&mut out, image::ImageFormat::Png)
+                .unwrap();
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(out.into_inner())
+            )
+        };
+        let image = decode_data_uri(&uri_of(1200, 600)).expect("decoded");
+        assert_eq!(image.format, ImageFormat::Png);
+        let shown = image::load_from_memory(&image.bytes).unwrap();
+        assert_eq!(
+            (shown.width(), shown.height()),
+            (DATA_URI_SIDE, DATA_URI_SIDE / 2)
+        );
+        assert!(
+            decode_data_uri(&uri_of(super::super::web_image::MAX_SOURCE_SIDE + 1, 1)).is_none(),
+            "an inline icon past the source budget never reaches the UI"
+        );
+    }
 
     #[test]
     fn data_uris_decode_once_and_reject_garbage() {
@@ -525,6 +638,17 @@ mod tests {
             favicon_of("https://x.com", None, Some("🚀"), "x.com"),
             Favicon::Emoji("🚀".into())
         );
+        assert_eq!(
+            favicon_of("https://x.com", None, Some("symbol:book"), "x.com"),
+            Favicon::Symbol("book".into()),
+            "a tab's symbol icon replaces its site icon"
+        );
+        assert_eq!(
+            favicon_of("", None, Some("symbol:laptopcomputer"), ""),
+            Favicon::Symbol("laptopcomputer".into()),
+            "a group's symbol icon is drawn, not the New Tab mark"
+        );
+        assert_eq!(favicon_of("", None, Some("symbol:"), ""), Favicon::NewTab);
         assert_eq!(initial_of("www.github.com"), 'G');
         assert_eq!(initial_of("  "), '•');
     }
@@ -674,5 +798,28 @@ mod tests {
             Favicon::Image(plain),
             "ordinary icons are never inked"
         );
+    }
+
+    #[test]
+    fn keycap_emoji_icons_draw_as_emoji() {
+        for keycap in ["1\u{FE0F}\u{20E3}", "#\u{FE0F}\u{20E3}", "7\u{20E3}"] {
+            assert_eq!(
+                favicon_of("", None, Some(keycap), ""),
+                Favicon::Emoji(keycap.into()),
+                "a keycap emoji starts with an ASCII digit or sign and is still an emoji"
+            );
+        }
+        assert_eq!(favicon_of("", None, Some("1"), ""), Favicon::NewTab);
+    }
+
+    #[test]
+    fn new_tab_mark_renders_as_a_tinted_png_mask() {
+        let image = crate::primitives::symbol_glyphs::tinted_png_image(
+            new_tab_mark_png(),
+            gpui::hsla(0.0, 0.0, 1.0, 1.0),
+        )
+        .expect("new tab mark PNG decodes");
+        let bytes = image.as_bytes(0).expect("frame bytes");
+        assert!(bytes.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
     }
 }

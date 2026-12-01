@@ -1,8 +1,14 @@
+#![cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, unused_imports, unused_variables, unused_mut)
+)]
+
 pub mod acted_full_screen;
 pub mod adopt;
 pub mod app_commands;
 pub mod app_icon_choice;
 pub mod app_icons;
+pub mod approval_notices;
 pub mod arc_themes;
 pub mod auto_clean_up;
 pub mod automation_rules;
@@ -18,6 +24,7 @@ pub mod calendar;
 pub mod cast;
 pub mod child_cpu;
 pub mod cli;
+pub mod clock;
 pub mod close_warnings;
 pub mod config_problems;
 pub mod config_settings;
@@ -53,9 +60,11 @@ pub mod file_arms;
 pub mod file_coordination;
 pub mod find_replace;
 pub mod folder_watch;
+pub(crate) mod fs_modes;
 pub mod global_hotkey;
 pub mod hidden_frames;
 pub mod hidden_pages;
+pub mod hidden_windows;
 pub mod history_sync;
 mod host_idn;
 #[cfg(target_os = "macos")]
@@ -75,8 +84,11 @@ pub mod ipc;
 pub mod last_window;
 pub mod launch_journey;
 pub mod library_actions;
+pub mod link_activation;
+pub mod link_clicks;
 pub mod link_sources;
 pub mod links;
+pub mod little_handoff;
 pub mod live;
 pub mod load_focus;
 pub mod logging;
@@ -87,7 +99,10 @@ pub mod media;
 pub mod menu_bridge;
 pub mod menu_swatch;
 pub mod menu_test;
+pub mod menu_tracking;
 pub mod mouse_shortcuts;
+#[cfg(unix)]
+pub mod native_messaging;
 pub mod native_ui;
 pub mod net;
 pub mod new_tab_links;
@@ -95,19 +110,25 @@ pub mod new_tab_pages;
 pub mod notifications;
 pub mod ntp_extras;
 pub mod onboarding_doc;
+pub mod opened_file;
 pub mod page_actions;
 pub mod page_icons;
 pub mod page_notifications;
 pub mod page_overlays;
 pub mod page_script;
 pub mod page_swipe;
+mod page_window_drag;
+pub mod password_app_pairing;
 pub mod peek_links;
 pub mod pin_handoff;
 pub mod pip_telemetry;
 pub mod plugins;
 pub mod pointer_hold;
 pub mod policy;
+#[cfg(unix)]
+pub(crate) mod posix;
 pub mod power_up;
+pub mod private_pasteboard;
 pub mod profile_sync;
 pub mod profiling;
 pub mod program_control;
@@ -122,6 +143,7 @@ pub mod report;
 pub mod report_draft;
 pub mod report_local;
 pub mod report_telemetry;
+pub mod request_ticket;
 pub mod saved_history;
 pub mod screen_capture;
 pub mod screen_lock;
@@ -130,6 +152,7 @@ pub mod scripting;
 pub mod scroll_bars;
 pub mod scroll_zoom;
 pub mod secrets;
+pub mod selection_search;
 pub mod settings_data;
 pub mod settings_services;
 pub mod shared_folders;
@@ -138,15 +161,20 @@ pub mod shell;
 pub mod shutdown_watchdog;
 pub mod sidebar_edge;
 pub mod site;
+#[cfg(test)]
+pub(crate) mod sparse_files;
+pub mod strip_follow;
 pub mod symbols;
 pub mod sync_engine;
 pub mod sync_status;
 pub mod system_contrast;
 pub mod system_permissions;
 pub mod system_probe;
+pub mod system_quit;
 pub mod system_setup;
 pub mod system_state;
 pub mod tab_lifecycle;
+pub mod tab_pictures;
 pub mod telemetry;
 pub mod telemetry_events;
 pub mod telemetry_snapshot;
@@ -156,12 +184,15 @@ pub mod translate;
 pub mod typed_redirects;
 pub mod undo_reopen;
 pub mod webkit;
+pub mod webui_pages;
 
 pub use boot::run;
 pub use coordinator::{
     AppCoordinator, CoordinatorConfig, HostedWindow, Presentation, PumpReport, ShellEffect,
 };
 pub mod synthetic_input;
+pub mod update_cadence;
 pub mod updater;
 pub mod window_frames;
 pub mod window_occlusion;
+pub mod window_roles;
