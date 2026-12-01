@@ -2220,37 +2220,32 @@ fn restorable_snapshot(folder: &std::path::Path, saved: &serde_json::Value) -> b
         })
 }
 
-struct SeededHistory {
-    url: String,
-    state: Vec<u8>,
-}
-
-thread_local! {
-    static SEEDED_HISTORY: RefCell<HashMap<TabId, SeededHistory>> = RefCell::new(HashMap::new());
-}
-
-pub fn seed_history(copy: &TabId, source: &TabId, profile: &str) {
+pub fn copy_history(copy: &TabId, source: &TabId, profile: &str) {
+    let Some(folder) = history_folder(profile) else {
+        return;
+    };
+    let generation = history_generation(&folder);
     let live = with_page(source, |page| {
-        let private = known_safety(&page.delegate, |s| s.private).unwrap_or(true);
-        (!private)
+        let current = known_safety(&page.delegate, |s| {
+            !s.private && s.history_generation == generation
+        })
+        .unwrap_or(false);
+        current
             .then(|| page.delegate.web())
             .flatten()
             .and_then(|web| live_history(&web))
     })
     .flatten();
-    let seeded =
-        live.or_else(|| history_folder(profile).and_then(|folder| saved_history(&folder, source)));
-    if let Some((url, state)) = seeded {
-        SEEDED_HISTORY.with(|seeds| {
-            seeds
-                .borrow_mut()
-                .insert(copy.clone(), SeededHistory { url, state })
-        });
+    let Some((url, state)) = live.or_else(|| saved_history(&folder, source)) else {
+        return;
+    };
+    let file = folder.join(text::hex_upper(copy.as_str()));
+    let Some(save) = history_save(file, folder, url, state, generation) else {
+        return;
+    };
+    if let Err(problem) = write_history(save) {
+        log::warn!("[webkit] a duplicated tab's history couldn't be saved: {problem}");
     }
-}
-
-pub fn keep_seeded_history(open: impl Fn(&TabId) -> bool) {
-    SEEDED_HISTORY.with(|seeds| seeds.borrow_mut().retain(|tab, _| open(tab)));
 }
 
 fn saved_history(folder: &std::path::Path, tab: &TabId) -> Option<(String, Vec<u8>)> {
@@ -2276,15 +2271,12 @@ fn saved_history(folder: &std::path::Path, tab: &TabId) -> Option<(String, Vec<u
 }
 
 fn restore_history(web: &WKWebView, delegate: &PageDelegate, spec: &PageSpec) -> bool {
-    let seeded = SEEDED_HISTORY.with(|seeds| seeds.borrow_mut().remove(&spec.tab));
     if spec.private || spec.url.is_empty() {
         return false;
     }
-    let restorable = match seeded {
-        Some(seeded) => Some((seeded.url, seeded.state)),
-        None => history_folder(&spec.profile).and_then(|folder| saved_history(&folder, &spec.tab)),
-    };
-    let Some((url, bytes)) = restorable else {
+    let Some((url, bytes)) =
+        history_folder(&spec.profile).and_then(|folder| saved_history(&folder, &spec.tab))
+    else {
         return false;
     };
     if !text::same_page(&url, &spec.url) {
@@ -2303,7 +2295,9 @@ fn restore_history(web: &WKWebView, delegate: &PageDelegate, spec: &PageSpec) ->
         let _: () = msg_send![web, setInteractionState: &*data];
     }
     let restored = unsafe { web.backForwardList().currentItem() }.is_some();
-    if !restored {
+    if restored {
+        crate::webkit::telemetry::note_webkit_count("historyRestored");
+    } else {
         start_loading(web, &spec.url);
     }
     let _ = delegate;
@@ -2541,6 +2535,16 @@ fn history_snapshot(delegate: &PageDelegate) -> Option<HistorySave> {
     }
     let (url, bytes) = live_history(&web)?;
     let file = folder.join(text::hex_upper(tab.as_str()));
+    history_save(file, folder, url, bytes, generation)
+}
+
+fn history_save(
+    file: PathBuf,
+    folder: PathBuf,
+    url: String,
+    state: Vec<u8>,
+    generation: u64,
+) -> Option<HistorySave> {
     let body = serde_json::json!({
         "version": 1,
         "url": url,
@@ -2556,7 +2560,7 @@ fn history_snapshot(delegate: &PageDelegate) -> Option<HistorySave> {
         file,
         folder,
         body,
-        state: bytes,
+        state,
         ticket,
         generation,
         epoch,

@@ -1119,12 +1119,17 @@ impl AppCoordinator {
         let Some(listed) = state.tab(copy.as_str()) else {
             return;
         };
+        let source =
+            ardia_state::pin_share::holder_of_page(state.tab(source.as_str()).map(|t| &**t))
+                .unwrap_or(source);
         if self.page_engine_of(&state, copy) == PageEngine::Webkit {
-            crate::webkit::page::seed_history(
-                copy,
-                source,
-                &state.engine_profile(&listed.profile_id),
-            );
+            if !listed.is_incognito() {
+                crate::webkit::page::copy_history(
+                    copy,
+                    source,
+                    &state.engine_profile(&listed.profile_id),
+                );
+            }
             return;
         }
         let Some(engine) = self.engine() else {

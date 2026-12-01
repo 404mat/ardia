@@ -426,7 +426,6 @@ impl AppCoordinator {
             book.cooling.retain(open);
             book.pending_moves.retain(|tab, _| open(tab));
             book.last_moved.retain(|tab, _| open(tab));
-            page::keep_seeded_history(open);
         }
         self.end_closed_private_sessions(state);
         let shown = webkit_shown_tabs(state);
