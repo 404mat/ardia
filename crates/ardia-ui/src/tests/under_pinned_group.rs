@@ -215,6 +215,26 @@ fn a_pinned_row_above_the_group_let_go_past_its_last_row_still_lands_after_it(
 }
 
 #[gpui::test]
+fn a_small_wiggle_down_from_a_pinned_row_above_a_pinned_group_leaves_it_in_place(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new(cx, true);
+    let (browser, t) = (&world.browser, &world.t);
+    let before = order(browser);
+    let from = row(browser, cx, &t[0]).center();
+    let aimed = drop_at(&world, cx, &t[0], from + point(px(0.), px(14.)));
+    let state = browser.state();
+    assert_eq!(aimed, None, "no slot while over its own place");
+    assert_eq!(state.group_of(t[0].as_str()).map(|g| g.id.clone()), None);
+    assert_eq!(
+        state.tab(t[0].as_str()).and_then(|tab| tab.pin.clone()),
+        Some(TabPin::Row)
+    );
+    assert_eq!(world.members(), vec![t[1].clone(), t[2].clone()]);
+    assert_eq!(order(browser), before);
+}
+
+#[gpui::test]
 fn a_one_point_jitter_at_the_boundary_under_a_pinned_group_keeps_the_slot(cx: &mut TestAppContext) {
     let world = World::new(cx, false);
     let (browser, t) = (&world.browser, &world.t);
