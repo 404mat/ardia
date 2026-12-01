@@ -12,7 +12,7 @@ class LoginMirrorTest {
     private val shopAda = "https://shop.example" to "ada"
 
     private fun ready(rig: Rig = Rig()): Rig {
-        assertTrue(rig.mirror.session("s1"))
+        assertTrue(rig.mirror.session(connection("s1")))
         rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse"), rig.replica.login("https://bank.example:8443", "luke", "hunter2")))
         assertEquals(2, rig.mirror.offerable)
         return rig
@@ -29,13 +29,13 @@ class LoginMirrorTest {
         data class Row(val name: String, val setup: (Rig) -> Unit, val expectHeld: Boolean)
         val rows = listOf(
             Row("a: no connection revokes", { it.mirror.session(null) }, false),
-            Row("a: another connection revokes before its first view", { it.mirror.session("s2") }, false),
+            Row("a: another connection revokes before its first view", { it.mirror.session(connection("s2", 2)) }, false),
             Row("b: switch off revokes", { it.conditions.on = false; it.view(owner("p1")) }, false),
             Row("b: lock not ready revokes", { it.conditions.ready = false; it.view(owner("p1")) }, false),
             Row("b: switch off revokes on reconcile without a view", { it.conditions.on = false; it.mirror.reconcile() }, false),
             Row("c: an unread view changes nothing", { it.view(owner("p1"), current = false) }, true),
-            Row("c: a view without logins changes nothing", { it.mirror.mirror("s1", null, it.profiles, true, it.replica.open, true) }, true),
-            Row("c: a view for another session changes nothing", { it.view(owner("p1"), session = "s9") }, true),
+            Row("c: a view without logins changes nothing", { it.mirror.mirror(connection("s1"), null, it.profiles, true, it.replica.open, true) }, true),
+            Row("c: a view for another session changes nothing", { it.view(owner("p1"), session = connection("s9")) }, true),
             Row("d: a current view reconciles", { it.view(owner("p1", it.replica.login("https://shop.example", "ada", "correct horse"))) }, true),
         )
         for (row in rows) {
@@ -52,10 +52,10 @@ class LoginMirrorTest {
         assertEquals(0, restarted.mirror.offerable)
         restarted.view(owner("p1"), current = false)
         assertEquals(0, restarted.mirror.offerable)
-        assertTrue(restarted.mirror.session("s1"))
+        assertTrue(restarted.mirror.session(connection("s1")))
         assertEquals(2, restarted.mirror.offerable)
         val other = rig.fresh()
-        assertTrue(other.mirror.session("s2"))
+        assertTrue(other.mirror.session(connection("s2", 2)))
         holdsNothing(other)
     }
 
@@ -191,7 +191,7 @@ class LoginMirrorTest {
     fun noLockScreenMeansNoMirror() {
         val rig = Rig()
         rig.keys.creatable = false
-        assertTrue(rig.mirror.session("s1"))
+        assertTrue(rig.mirror.session(connection("s1")))
         rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "x")))
         holdsNothing(rig)
     }
@@ -199,7 +199,7 @@ class LoginMirrorTest {
     @Test
     fun twoOwnersWithTheSameLoginKeepTwoEntriesToldApartByProfile() {
         val rig = Rig()
-        rig.mirror.session("s1")
+        rig.mirror.session(connection("s1"))
         val same = rig.replica.login("https://shop.example", "ada", "same")
         rig.view(owner("p1", same), owner("p2", same))
         assertEquals(setOf("Personal", "Work"), rig.offered("https://shop.example").map { it.profile }.toSet())
@@ -219,7 +219,7 @@ class LoginMirrorTest {
     @Test
     fun anEmptyPasswordIsNeverPublished() {
         val rig = Rig()
-        rig.mirror.session("s1")
+        rig.mirror.session(connection("s1"))
         rig.view(owner("p1", SyncedLogin("https://shop.example", "ada", "s")), open = { CharArray(0) })
         assertEquals(0, rig.mirror.offerable)
     }
@@ -227,7 +227,7 @@ class LoginMirrorTest {
     @Test
     fun hostileRecordsNeverReachTheIndex() {
         val rig = Rig()
-        rig.mirror.session("s1")
+        rig.mirror.session(connection("s1"))
         val hostile = SharedFixtures.hostile.flatMap { (_, value) ->
             listOf(SyncedLogin(value, "ada", "s"), SyncedLogin("https://$value", "ada", "s"), SyncedLogin("https://shop.example", value, "s"), SyncedLogin("https://shop.example", "ada$value", "s"))
         }
@@ -241,4 +241,16 @@ class LoginMirrorTest {
 
     private fun SyncedLoginOwnerOf(owner: String, present: List<Pair<String, String>>, logins: List<SyncedLogin>) =
         com.ardia.sync.SyncedLoginOwner(owner, true, present.map { SyncedLoginKey(it.first, it.second) }, logins)
+
+    @Test
+    fun aPassFromAnOlderConnectionSerialDoesNothingEvenWithTheSameId() {
+        val rig = ready()
+        assertTrue(rig.mirror.session(null))
+        assertTrue(rig.mirror.session(connection("s1", 2)))
+        assertFalse(rig.mirror.session(connection("s1", 1)))
+        rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse")), session = connection("s1", 1))
+        assertEquals(0, rig.mirror.offerable)
+        rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse")), session = connection("s1", 2))
+        assertEquals(1, rig.mirror.offerable)
+    }
 }

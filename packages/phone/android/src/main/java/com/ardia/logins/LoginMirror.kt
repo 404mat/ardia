@@ -7,6 +7,7 @@ import android.os.Build
 import com.ardia.phone.PendingCounts
 import com.ardia.phone.SyncOffer
 import com.ardia.phone.UsageConsent
+import com.ardia.sync.LoginConnection
 import com.ardia.sync.LoginSink
 import com.ardia.sync.SyncedLogin
 import com.ardia.sync.SyncedLoginOwner
@@ -32,12 +33,13 @@ class LoginMirror(
 ) : LoginSink {
     private class Failure(val version: String, val attempts: Int, val nextAt: Long)
 
-    private class Pass(val session: String, val generation: Long, val stored: Map<String, SealedEntry>, val key: List<Any?>)
+    private class Pass(val session: LoginConnection, val generation: Long, val stored: Map<String, SealedEntry>, val key: List<Any?>)
 
     private val lock = Any()
     private var state: VaultState? = null
     private var generation = 0L
-    private var session: String? = null
+    private var session: LoginConnection? = null
+    private var newestSerial = 0L
     private var entries: Map<String, SealedEntry> = emptyMap()
     private var lastPass: List<Any?>? = null
     private val failures = HashMap<String, Failure>()
@@ -53,7 +55,10 @@ class LoginMirror(
 
     fun offers(page: PageOrigin): List<LoginEntry> = byOrigin[page].orEmpty()
 
-    override fun session(id: String?): Boolean = synchronized(lock) {
+    override fun session(connection: LoginConnection?): Boolean = synchronized(lock) {
+        if (connection != null && connection.serial < newestSerial) return@synchronized false
+        if (connection != null) newestSerial = connection.serial
+        val id = connection?.id
         val stored = loaded()
         if (id == null || stored.connection != id) {
             if (stored.connection != null || vault.holdsAnything() || entries.isNotEmpty()) {
@@ -63,7 +68,7 @@ class LoginMirror(
                 }
             }
         }
-        session = id
+        session = connection
         if (id != null && loaded().connection == null) {
             val next = loaded().copy(connection = id)
             if (!vault.writeState(next)) {
@@ -85,7 +90,7 @@ class LoginMirror(
         false
     }
 
-    override fun mirror(session: String, owners: List<SyncedLoginOwner>?, profiles: List<SyncedProfile>, current: Boolean, open: (SyncedLogin) -> CharArray?, force: Boolean) {
+    override fun mirror(session: LoginConnection, owners: List<SyncedLoginOwner>?, profiles: List<SyncedProfile>, current: Boolean, open: (SyncedLogin) -> CharArray?, force: Boolean) {
         val pass = synchronized(lock) {
             if (this.session != session) return
             if (!runCatching { conditions.switchedOn() && conditions.lockReady() }.getOrDefault(false)) {
@@ -93,18 +98,18 @@ class LoginMirror(
                 return
             }
             if (!current || owners == null) return
-            if (loaded().connection != session) {
+            if (loaded().connection != session.id) {
                 if (loaded().connection != null && !revokeLocked("connection replaced")) return
-                if (!sessionRecordedLocked(session)) return
+                if (!sessionRecordedLocked(session.id)) return
             }
             when (runCatching { vault.keys.state() }.getOrDefault(LoginKeyState.MISSING)) {
                 LoginKeyState.INVALIDATED -> {
                     if (!revokeLocked("key invalidated")) return
-                    if (!this.sessionRecordedLocked(session)) return
+                    if (!this.sessionRecordedLocked(session.id)) return
                 }
                 LoginKeyState.MISSING -> if (entries.isNotEmpty() || vault.hasStore()) {
                     if (!revokeLocked("key missing")) return
-                    if (!this.sessionRecordedLocked(session)) return
+                    if (!this.sessionRecordedLocked(session.id)) return
                 }
                 LoginKeyState.VALID -> Unit
             }
@@ -141,7 +146,7 @@ class LoginMirror(
 
     fun <T> dispatch(entry: LoginEntry, authorized: Cipher, deliver: (CharArray) -> T?): T? = synchronized(lock) {
         val stored = entries[entry.id]
-        val ok = session != null && session == state?.connection && generation == entry.generation && stored != null && stored.version == entry.version &&
+        val ok = session != null && session?.id == state?.connection && generation == entry.generation && stored != null && stored.version == entry.version &&
             runCatching { conditions.switchedOn() && conditions.lockReady() }.getOrDefault(false)
         if (!ok || stored == null) return@synchronized null
         val password = vault.open(stored, generation, authorized) ?: return@synchronized null
@@ -170,7 +175,7 @@ class LoginMirror(
 
     private fun publishFromDiskLocked() {
         val stored = loaded()
-        if (session == null || session != stored.connection) return
+        if (session == null || session?.id != stored.connection) return
         if (!runCatching { conditions.switchedOn() && conditions.lockReady() }.getOrDefault(false)) return
         val read = vault.readEntries(stored.generation) ?: return
         entries = read.associateBy { it.id }

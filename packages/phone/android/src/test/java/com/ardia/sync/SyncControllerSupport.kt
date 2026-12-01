@@ -82,7 +82,7 @@ class FakeDevice(var enabledOnStart: Boolean = true) : SyncDevice {
 
     val syncs: Int get() = calls.count { it == "sync" }
 
-    override fun loginSession(): String? = if (isEnabled) "connection-1" else null
+    override fun loginSession(): LoginConnection? = if (isEnabled) LoginConnection("connection-1", 1) else null
 
     private fun record(call: String) {
         calls += call

@@ -57,7 +57,7 @@ interface SyncDevice {
 
     fun refreshLogins() = Unit
 
-    fun loginSession(): String? = null
+    fun loginSession(): LoginConnection? = null
 }
 
 class SyncService(
@@ -82,6 +82,7 @@ class SyncService(
     private var foreground = false
     private val received = ArrayList<ReceivedTab>()
     private var viewIsCurrent = false
+    private var loginConnection: LoginConnection? = null
 
     override val isDemo: Boolean get() = false
 
@@ -137,7 +138,7 @@ class SyncService(
         if (meta.outOfSync) {
             isEnabled = false
             phase = SyncPhase.Reset
-            runCatching { logins.session(null) }
+            endLoginConnection()
             return
         }
         val deviceId = meta.deviceId
@@ -145,7 +146,7 @@ class SyncService(
         if (!meta.enabled || deviceId == null || location == null) {
             isEnabled = false
             phase = SyncPhase.Off
-            runCatching { logins.session(null) }
+            endLoginConnection()
             return
         }
         isEnabled = true
@@ -163,11 +164,22 @@ class SyncService(
         phase = SyncPhase.Starting
         made.cachedSnapshot()?.let { if (snapshot == SyncSnapshot.empty) snapshot = it }
         viewIsCurrent = false
-        runCatching { logins.session(deviceId) }
+        startLoginConnection(deviceId)
     }
 
     @Synchronized
-    override fun loginSession(): String? = if (isEnabled && engine != null) meta.deviceId else null
+    override fun loginSession(): LoginConnection? = loginConnection?.takeIf { isEnabled && engine != null && it.id == meta.deviceId }
+
+    private fun startLoginConnection(deviceId: String) {
+        val next = LoginConnection(deviceId, loginSerials.incrementAndGet())
+        loginConnection = next
+        runCatching { logins.session(next) }
+    }
+
+    private fun endLoginConnection() {
+        loginConnection = null
+        runCatching { logins.session(null) }
+    }
 
     @Synchronized
     override fun refreshLogins() {
@@ -177,8 +189,8 @@ class SyncService(
 
     private fun mirrorLogins(current: SyncEngine, force: Boolean) {
         if (engine !== current || !isEnabled) return
-        val session = meta.deviceId ?: return
-        runCatching { logins.mirror(session, snapshot.logins, snapshot.profiles, viewIsCurrent, current::openPassword, force) }
+        val connection = loginConnection?.takeIf { it.id == meta.deviceId } ?: return
+        runCatching { logins.mirror(connection, snapshot.logins, snapshot.profiles, viewIsCurrent, current::openPassword, force) }
     }
 
     fun check(phrase: String): PhraseCheck = SyncJoin.check(phrase)
@@ -239,7 +251,7 @@ class SyncService(
         missingSince = null
         viewIsCurrent = false
         makeEngine(deviceId, entropy, grant.storage) ?: return ConnectResult.Connected
-        runCatching { logins.session(deviceId) }
+        startLoginConnection(deviceId)
         isEnabled = true
         phase = SyncPhase.Starting
         visitsFetchedGeneration = -1
@@ -289,7 +301,7 @@ class SyncService(
         lastSynced = null
         isEnabled = false
         phase = SyncPhase.Off
-        runCatching { logins.session(null) }
+        endLoginConnection()
     }
 
     override fun localDidChange() {
@@ -404,7 +416,7 @@ class SyncService(
     override fun stopSyncing() {
         if (stopping) return
         stopping = true
-        runCatching { logins.session(null) }
+        endLoginConnection()
         try {
             val deviceId = meta.deviceId
             isEnabled = false
@@ -524,7 +536,7 @@ class SyncService(
             phase = SyncPhase.Stalled(STALLED_MESSAGE)
             return false
         }
-        runCatching { logins.session(null) }
+        endLoginConnection()
         val deviceId = SyncKeys.newFileId()
         if (!keyStore.save(entropy, deviceId)) {
             phase = SyncPhase.Stalled(STALLED_MESSAGE)
@@ -546,7 +558,7 @@ class SyncService(
         visitsFetchedGeneration = -1
         viewIsCurrent = false
         val made = makeEngine(deviceId, entropy, grant.storage) != null
-        if (made) runCatching { logins.session(deviceId) }
+        if (made) startLoginConnection(deviceId)
         return made
     }
 
@@ -558,7 +570,7 @@ class SyncService(
         snapshot = SyncSnapshot.empty
         isEnabled = false
         phase = SyncPhase.Reset
-        runCatching { logins.session(null) }
+        endLoginConnection()
     }
 
     private fun retireAsGhost(oldId: String) {
@@ -638,6 +650,8 @@ class SyncService(
     }
 
     companion object {
+        private val loginSerials = java.util.concurrent.atomic.AtomicLong()
+
         const val HISTORY_WINDOW_MS = 90L * 86_400_000
         const val VISIT_OVERLAP_MS = 300_000L
         const val RESET_CONFIRMATION_MS = 60_000L

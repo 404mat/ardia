@@ -12,12 +12,12 @@ import org.junit.Test
 
 class SyncLoginsTest {
     private class RecordingSink(val calls: MutableList<String>) : LoginSink {
-        override fun session(id: String?): Boolean {
-            calls += "session $id"
+        override fun session(connection: LoginConnection?): Boolean {
+            calls += "session ${connection?.id}"
             return true
         }
 
-        override fun mirror(session: String, owners: List<SyncedLoginOwner>?, profiles: List<SyncedProfile>, current: Boolean, open: (SyncedLogin) -> CharArray?, force: Boolean) {
+        override fun mirror(connection: LoginConnection, owners: List<SyncedLoginOwner>?, profiles: List<SyncedProfile>, current: Boolean, open: (SyncedLogin) -> CharArray?, force: Boolean) {
             calls += "mirror"
         }
 

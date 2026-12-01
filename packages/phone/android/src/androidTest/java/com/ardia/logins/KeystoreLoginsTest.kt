@@ -3,6 +3,7 @@ package com.ardia.logins
 import android.app.KeyguardManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.ardia.sync.LoginConnection
 import com.ardia.sync.SyncedLogin
 import com.ardia.sync.SyncedLoginKey
 import com.ardia.sync.SyncedLoginOwner
@@ -41,9 +42,9 @@ class KeystoreLoginsTest {
 
             override fun lockReady() = secure
         })
-        assertTrue(mirror.session("s1"))
+        assertTrue(mirror.session(LoginConnection("s1", 1)))
         mirror.mirror(
-            "s1",
+            LoginConnection("s1", 1),
             listOf(SyncedLoginOwner("p1", true, listOf(SyncedLoginKey(shop.origin, shop.username)), listOf(shop))),
             listOf(SyncedProfile(syncId = "p1", name = "Personal", isDefault = true, loginsOwner = "p1")),
             true,

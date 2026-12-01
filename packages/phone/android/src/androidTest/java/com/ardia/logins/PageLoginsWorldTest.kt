@@ -13,6 +13,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.webkit.JavaScriptReplyProxy
 import com.ardia.browser.PageTestActivity
 import com.ardia.browser.onMain
+import com.ardia.sync.LoginConnection
 import com.ardia.sync.SyncedLogin
 import com.ardia.sync.SyncedLoginKey
 import com.ardia.sync.SyncedLoginOwner
@@ -93,9 +94,9 @@ class PageLoginsWorldTest {
         })
         val sync = SyncKeys(ByteArray(32) { it.toByte() })
         val login = SyncedLogin("https://shop.example", "ada", sync.sealPassword(password, "https://shop.example", "ada"))
-        assertTrue(mirror.session("s1"))
+        assertTrue(mirror.session(LoginConnection("s1", 1)))
         mirror.mirror(
-            "s1",
+            LoginConnection("s1", 1),
             listOf(SyncedLoginOwner("p1", true, listOf(SyncedLoginKey(login.origin, login.username)), listOf(login))),
             listOf(SyncedProfile(syncId = "p1", name = "Personal", isDefault = true, loginsOwner = "p1")),
             true,

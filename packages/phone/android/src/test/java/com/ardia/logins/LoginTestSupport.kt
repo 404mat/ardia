@@ -1,5 +1,6 @@
 package com.ardia.logins
 
+import com.ardia.sync.LoginConnection
 import com.ardia.sync.SyncedLogin
 import com.ardia.sync.SyncedLoginKey
 import com.ardia.sync.SyncedLoginOwner
@@ -72,6 +73,8 @@ class Replica(seed: Int = 0) {
 fun owner(id: String, vararg logins: SyncedLogin, complete: Boolean = true, present: List<SyncedLoginKey>? = null) =
     SyncedLoginOwner(id, complete, present ?: logins.map { SyncedLoginKey(it.origin, it.username) }, logins.toList())
 
+fun connection(id: String, serial: Long = 1) = LoginConnection(id, serial)
+
 fun profile(id: String, name: String, owner: String = id) = SyncedProfile(syncId = id, name = name, isDefault = id == "p1", loginsOwner = owner)
 
 class Rig(val conditions: Conditions = Conditions(), val keys: SoftwareLoginKeys = SoftwareLoginKeys()) {
@@ -83,7 +86,7 @@ class Rig(val conditions: Conditions = Conditions(), val keys: SoftwareLoginKeys
     val mirror = LoginMirror(vault, conditions, { field, by -> counted += field to by }, { clock })
     val profiles = listOf(profile("p1", "Personal"), profile("p2", "Work"))
 
-    fun view(vararg owners: SyncedLoginOwner, current: Boolean = true, session: String = "s1", open: (SyncedLogin) -> CharArray? = replica.open, force: Boolean = false) =
+    fun view(vararg owners: SyncedLoginOwner, current: Boolean = true, session: LoginConnection = connection("s1"), open: (SyncedLogin) -> CharArray? = replica.open, force: Boolean = false) =
         mirror.mirror(session, owners.toList(), profiles, current, open, force)
 
     fun offered(origin: String): List<LoginEntry> {
