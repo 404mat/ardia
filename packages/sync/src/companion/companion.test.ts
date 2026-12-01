@@ -6,6 +6,7 @@ import { compact, syncScope, visible } from "../scope.ts";
 import { emptyScope, type Adapter, type SyncRecord, type Listing, type LogFile, type ScopeState, type Transport } from "../scopeState.ts";
 import { companionAcknowledge, companionAddBookmark, companionRemoveBookmark, companionRemovalsDone, companionSend, runCompanionCycle, type CycleInput } from "./cycle.ts";
 import { companionLoad, companionUnload, type CompanionState, type Host } from "./state.ts";
+import { fillableOrigin } from "./logins.ts";
 import { buildView, type ViewBookmark } from "./view.ts";
 import type { LocalTab, LocalVisit } from "./adapters.ts";
 
@@ -1249,7 +1250,8 @@ test("the view hands each profile its sealed logins, sorted, and drops a record 
   const put = (key: string, v: unknown) => (scope.records[key] = { h: "a", v, o: ["x", 1] });
   put("pws:https://shop.example\nzed", { o: "https://shop.example", u: "zed", s: "sealed-zed" });
   put("pws:https://shop.example\nada", { o: "https://shop.example", u: "ada", s: "sealed-ada" });
-  put("pws:http://bank.example:8443\n", { o: "http://bank.example:8443", u: "", s: "sealed-blank-user" });
+  put("pws:https://bank.example:8443\n", { o: "https://bank.example:8443", u: "", s: "sealed-blank-user" });
+  put("pws:http://plain.example\nada", { o: "http://plain.example", u: "ada", s: "sealed-plain" });
   put("pws:https://moved.example\nada", { o: "https://other.example", u: "ada", s: "sealed-moved" });
   put("pws:https://path.example/login\nada", { o: "https://path.example/login", u: "ada", s: "sealed-path" });
   put("pws:javascript:alert(1)\nada", { o: "javascript:alert(1)", u: "ada", s: "sealed-script" });
@@ -1260,7 +1262,7 @@ test("the view hands each profile its sealed logins, sorted, and drops a record 
   put("pw:https://old.example\nada", { o: "https://old.example", u: "ada", p: "plain" });
   const view = buildView({ app, [`p:${P1}`]: scope }, PHONE);
   assert.deepEqual(view.profiles[0]!.logins, [
-    { origin: "http://bank.example:8443", username: "", sealed: "sealed-blank-user" },
+    { origin: "https://bank.example:8443", username: "", sealed: "sealed-blank-user" },
     { origin: "https://shop.example", username: "ada", sealed: "sealed-ada" },
     { origin: "https://shop.example", username: "zed", sealed: "sealed-zed" },
   ]);
@@ -1269,6 +1271,48 @@ test("the view hands each profile its sealed logins, sorted, and drops a record 
   let synced: ReturnType<typeof buildView> | undefined;
   for (let i = 0; i < 10 && !synced?.profiles.some((p) => p.logins.length); i++) synced = (await phone.cycle()).view ?? synced;
   assert.deepEqual(synced?.profiles.find((p) => p.syncId === P1)?.logins, [{ origin: "https://bank.example", username: "luke", sealed: "sealed-login" }]);
+});
+
+test("only an origin a browser would write back unchanged, over https, can be filled", () => {
+  const fine = ["https://shop.example", "https://shop.example:8443", "https://a.b-c.shop.example", "https://xn--bcher-kva.example", "https://my_host.example", "https://shop.example.", "https://192.168.1.10", "https://192.168.1.10:8443", "https://localhost"];
+  const refused = [
+    "http://shop.example",
+    "https://shop.example/",
+    "https://shop.example:443",
+    "https://shop.example:0",
+    "https://shop.example:65536",
+    "https://shop.example:08443",
+    "https://Shop.example",
+    "https://user@shop.example",
+    "https://user:pass@shop.example",
+    "https://shop.example?next=https://evil.example",
+    "https://shop.example#frag",
+    "https://shop.example\\evil.example",
+    "https://shop.example\u0000.evil.example",
+    "https://shop%2eexample",
+    "https://b\u00fccher.example",
+    "https://shop..example",
+    "https://-shop.example",
+    "https://shop-.example",
+    "https://.shop.example",
+    "https://[::1]",
+    "https://2130706433",
+    "https://0x7f.0.0.1",
+    "https://127.1",
+    "https://127.0.0.01",
+    "https://256.1.1.1",
+    "https://1.2.3.4.5",
+    "https://shop.example\n",
+    " https://shop.example",
+    "https://",
+    "https://:8443",
+    "ftp://shop.example",
+    "javascript:alert(1)",
+    `https://${"a".repeat(64)}.example`,
+    `https://${Array(130).fill("a").join(".")}`,
+  ];
+  assert.deepEqual(fine.filter((o) => !fillableOrigin(o)), []);
+  assert.deepEqual(refused.filter((o) => fillableOrigin(o)), []);
 });
 
 test("a record holding one time many times over keeps its other times when the phone adds a visit", async () => {
