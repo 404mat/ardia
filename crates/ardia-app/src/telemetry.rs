@@ -678,6 +678,45 @@ pub(crate) mod test_client {
         assert_eq!(started.client.saved_text("watchEndedNotice"), None);
     }
 
+    #[test]
+    fn freeze_event_activities_survive_telemetry_sanitization_without_host_masking() {
+        for span in ardia_profile::Span::ALL {
+            let hang = ardia_profile::Hang {
+                at_ns: 1,
+                us: 600_000,
+                culprit: span.name(),
+                input_wait_us: 0,
+                action_in_flight: "none",
+            };
+            let raw =
+                ardia_profile::report::freeze_event(&hang, std::time::Duration::from_secs(10));
+            let clean = ardia_telemetry::sanitize::clean_properties(&raw);
+            let expected = ardia_profile::field_name(span.name());
+            assert_eq!(
+                clean.get("activity").and_then(serde_json::Value::as_str),
+                Some(expected.as_str())
+            );
+        }
+        for slot in ardia_profile::FrameSlot::ALL {
+            let name = slot.trace_name(ardia_profile::FrameMetric::Frame);
+            let hang = ardia_profile::Hang {
+                at_ns: 1,
+                us: 600_000,
+                culprit: name,
+                input_wait_us: 0,
+                action_in_flight: "none",
+            };
+            let raw =
+                ardia_profile::report::freeze_event(&hang, std::time::Duration::from_secs(10));
+            let clean = ardia_telemetry::sanitize::clean_properties(&raw);
+            let expected = ardia_profile::field_name(name);
+            assert_eq!(
+                clean.get("activity").and_then(serde_json::Value::as_str),
+                Some(expected.as_str())
+            );
+        }
+    }
+
     pub(crate) fn serial() -> MutexGuard<'static, ()> {
         SERIAL.lock()
     }

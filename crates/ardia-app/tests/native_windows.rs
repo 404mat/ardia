@@ -471,6 +471,139 @@ mod macos {
         pump(Duration::from_millis(50));
     }
 
+    fn window_frames_released_on_close(run: &mut Run) {
+        use ardia_app::window_frames::place_utility;
+        use ardia_ui::UtilityWindowKind;
+        use objc2::rc::{Retained, Weak, autoreleasepool};
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let reported_frame = Rc::new(Cell::new(None));
+        let reported_sink = reported_frame.clone();
+        let closing_id = WindowId::new("window-frames-close-sync");
+        let sink_id = closing_id.clone();
+        let sink: ardia_app::window_frames::FrameSink = Rc::new(move |window, reported, _| {
+            if window == sink_id {
+                reported_sink.set(Some(reported));
+            }
+        });
+        let (closed_flushed_synchronously, expected_frame, main_gone) = autoreleasepool(|_| {
+            let owned = unsafe {
+                Retained::from_raw(window(140.0, 140.0, 720.0, 520.0, TITLED)).expect("window")
+            };
+            let raw = Retained::as_ptr(&owned).cast_mut();
+            let weak = Weak::from_retained(&owned);
+            ardia_app::window_frames::place(handle(raw), &main_placement());
+            ardia_app::window_frames::watch(
+                handle(raw),
+                closing_id.clone(),
+                WindowKind::Main,
+                None,
+                sink,
+            );
+            let moved = NSRect::new(NSPoint::new(180.0, 160.0), NSSize::new(760.0, 540.0));
+            unsafe {
+                let _: () = msg_send![raw, setFrame: moved, display: false];
+            }
+            let expected = frame(raw);
+            close(raw);
+            let still_pending = ardia_app::window_frames::flush(&closing_id);
+            drop(owned);
+            (
+                !still_pending,
+                Frame::new(
+                    expected.origin.x,
+                    expected.origin.y,
+                    expected.size.width,
+                    expected.size.height,
+                ),
+                weak,
+            )
+        });
+        let main_deallocated = main_gone.load().is_none();
+        let successor = window(200.0, 200.0, 720.0, 520.0, TITLED);
+        ardia_app::window_frames::place(handle(successor), &main_placement());
+        ardia_app::window_frames::flush_all();
+
+        let aux_gone = autoreleasepool(|_| {
+            let owned = unsafe {
+                Retained::from_raw(window(0.0, 0.0, 820.0, 640.0, UTILITY)).expect("aux window")
+            };
+            let raw = Retained::as_ptr(&owned).cast_mut();
+            let weak = Weak::from_retained(&owned);
+            place_utility(handle(raw), UtilityWindowKind::Settings, false);
+            let moved = NSRect::new(NSPoint::new(120.0, 120.0), NSSize::new(820.0, 640.0));
+            unsafe {
+                let _: () = msg_send![raw, setFrame: moved, display: false];
+            }
+            close(raw);
+            drop(owned);
+            weak
+        });
+        let aux_deallocated = aux_gone.load().is_none();
+
+        let dropped_id = WindowId::new("window-frames-drop-without-close");
+        let dropped_sink: ardia_app::window_frames::FrameSink = Rc::new(|_, _, _| {});
+        let dropped_gone = autoreleasepool(|_| {
+            let owned = unsafe {
+                Retained::from_raw(window(240.0, 240.0, 700.0, 500.0, TITLED)).expect("window")
+            };
+            let raw = Retained::as_ptr(&owned).cast_mut();
+            let weak = Weak::from_retained(&owned);
+            ardia_app::window_frames::place(handle(raw), &main_placement());
+            ardia_app::window_frames::watch(
+                handle(raw),
+                dropped_id.clone(),
+                WindowKind::Main,
+                None,
+                dropped_sink,
+            );
+            drop(owned);
+            weak
+        });
+        let dropped_deallocated = dropped_gone.load().is_none();
+        let after_dead = window(260.0, 260.0, 700.0, 500.0, TITLED);
+        ardia_app::window_frames::place(handle(after_dead), &main_placement());
+        let flushed_dead = ardia_app::window_frames::flush(&dropped_id);
+
+        let timer_dead_id = WindowId::new("window-frames-timer-dead");
+        let timer_dead_sink: ardia_app::window_frames::FrameSink = Rc::new(|_, _, _| {});
+        let timer_dead_gone = autoreleasepool(|_| {
+            let owned = unsafe {
+                Retained::from_raw(window(280.0, 280.0, 700.0, 500.0, TITLED)).expect("window")
+            };
+            let raw = Retained::as_ptr(&owned).cast_mut();
+            let weak = Weak::from_retained(&owned);
+            ardia_app::window_frames::watch(
+                handle(raw),
+                timer_dead_id.clone(),
+                WindowKind::Main,
+                None,
+                timer_dead_sink,
+            );
+            drop(owned);
+            weak
+        });
+        let timer_dead_deallocated = timer_dead_gone.load().is_none();
+        pump(Duration::from_millis(450));
+        let flushed_timer_dead = ardia_app::window_frames::flush(&timer_dead_id);
+        ardia_app::window_frames::flush_all();
+        close(successor);
+        close(after_dead);
+        pump(Duration::from_millis(50));
+        run.check(
+            "closing and freeing a watched or utility window cleans up synchronously without touching freed handles",
+            closed_flushed_synchronously
+                && reported_frame.get() == Some(expected_frame)
+                && main_deallocated
+                && aux_deallocated
+                && dropped_deallocated
+                && !flushed_dead
+                && timer_dead_deallocated
+                && !flushed_timer_dead,
+        );
+    }
+
     fn hidden_page_shelves(run: &mut Run) {
         use ardia_app::hidden_pages::mac;
         use ardia_engine::EngineTabId;
@@ -503,6 +636,19 @@ mod macos {
             "releasing a closed tab's parked page lets it go",
             mac::parked_count() == 0 && dropped.load().is_none(),
         );
+        let replaced = autoreleasepool(|_| {
+            let first = view();
+            let second = view();
+            let tab = EngineTabId::from_raw(42).unwrap();
+            mac::park(ptr(&host), tab, ptr(&first), false);
+            mac::park(ptr(&host), tab, ptr(&second), false);
+            (Weak::from_retained(&first), Weak::from_retained(&second))
+        });
+        run.check(
+            "re-parking a tab replaces and releases its previous parked view",
+            mac::parked_count() == 1 && replaced.0.load().is_none() && replaced.1.load().is_some(),
+        );
+        autoreleasepool(|_| mac::release_closed(|_| false));
         autoreleasepool(|_| mac::forget_host(ptr(&host)));
 
         let mock = Arc::new(MockBrowserEngine::started());
@@ -570,6 +716,47 @@ mod macos {
         );
         app.begin_shutdown();
         close(native);
+
+        let drop_host = view();
+        let drop_native = window(60.0, 60.0, 500.0, 400.0, TITLED);
+        let dropped_with_shelf = autoreleasepool(|_| {
+            let app = coordinator();
+            let opened = app
+                .dispatch_action(Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: Some("https://drop-shelf.example/".into()),
+                    frame: None,
+                })
+                .expect("window")
+                .window
+                .expect("window id");
+            app.pump();
+            let engine_window = app.engine_window(&opened).expect("engine window");
+            let page = view();
+            app.host_engine_window(
+                engine_window,
+                ardia_engine::NativeWindow::borrowed(handle(drop_native)),
+                ardia_engine::NativeView::borrowed(ardia_engine::NativeViewHandle(ptr(&drop_host))),
+            );
+            mac::park(
+                ptr(&drop_host),
+                EngineTabId::from_raw(43).unwrap(),
+                ptr(&page),
+                false,
+            );
+            let weak = Weak::from_retained(&page);
+            app.begin_shutdown();
+            drop(app);
+            weak
+        });
+        run.check(
+            "dropping a coordinator with a populated shelf releases its shelf and parked pages",
+            mac::parked_count() == 0
+                && mac::shelf_count() == 0
+                && dropped_with_shelf.load().is_none(),
+        );
+        close(drop_native);
     }
 
     pub fn run() -> i32 {
@@ -717,6 +904,7 @@ mod macos {
 
         utility_windows(&mut run);
         window_manager_roles(&mut run);
+        window_frames_released_on_close(&mut run);
         intro_cover(&mut run);
         hidden_page_shelves(&mut run);
 

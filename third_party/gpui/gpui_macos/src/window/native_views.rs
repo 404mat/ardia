@@ -166,13 +166,18 @@ impl Placement {
     /// device pixels from the top left of the GPUI view, whose frame is
     /// `gpui_frame`. Returns `None` if the clip leaves none of the view visible.
     fn new(native_view: &PaintNativeView, scale_factor: f64, gpui_frame: [f64; 4]) -> Option<Self> {
+        if !scale_factor.is_finite()
+            || scale_factor <= 0.
+            || !gpui_frame.iter().all(|value| value.is_finite())
+        {
+            return None;
+        }
         let bounds = native_view.bounds;
         let visible = bounds.intersect(&native_view.content_mask.bounds);
         if visible.is_empty() {
             return None;
         }
         let to_points = |value: ScaledPixels| f64::from(value) / scale_factor;
-        // AppKit measures from the bottom left of the enclosing view.
         let to_frame = |bounds: Bounds<ScaledPixels>| {
             let [gpui_x, gpui_y, _, gpui_height] = gpui_frame;
             let height = to_points(bounds.size.height);
@@ -185,13 +190,26 @@ impl Placement {
         };
         let container = to_frame(visible);
         let [x, y, width, height] = to_frame(bounds);
+        if !container.iter().all(|value| value.is_finite())
+            || container[2] <= 0.
+            || container[3] <= 0.
+            || ![x, y, width, height].iter().all(|value| value.is_finite())
+            || width < 0.
+            || height < 0.
+        {
+            return None;
+        }
         let alpha = f64::from(native_view.opacity).clamp(0., 1.);
         let alpha = if alpha.is_nan() { 1. } else { alpha };
         if !native_view.is_transformed() {
+            let view = [x - container[0], y - container[1], width, height];
+            if !view.iter().all(|value| value.is_finite()) {
+                return None;
+            }
             return Some(Self {
                 container,
                 bounds: [container[2], container[3]],
-                view: [x - container[0], y - container[1], width, height],
+                view,
                 alpha,
                 layer: None,
             });
@@ -239,6 +257,19 @@ impl Placement {
                     container[3] / scale_y,
                 ]
             };
+            if !full.iter().all(|value| value.is_finite())
+                || full[2] <= 0.
+                || full[3] <= 0.
+                || !local_center.iter().all(|value| value.is_finite())
+                || !view.iter().all(|value| value.is_finite())
+                || view[2] < 0.
+                || view[3] < 0.
+                || !clip.iter().all(|value| value.is_finite())
+                || clip[2] < 0.
+                || clip[3] < 0.
+            {
+                return None;
+            }
             return Some(Self {
                 container: full,
                 bounds: [full[2], full[3]],
@@ -251,15 +282,26 @@ impl Placement {
                 }),
             });
         }
+        let bounds = [container[2] / scale_x, container[3] / scale_y];
+        let view = [
+            center[0] / scale_x - layout_width / 2.,
+            center[1] / scale_y - layout_height / 2.,
+            layout_width,
+            layout_height,
+        ];
+        if !bounds.iter().all(|value| value.is_finite())
+            || bounds[0] <= 0.
+            || bounds[1] <= 0.
+            || !view.iter().all(|value| value.is_finite())
+            || view[2] < 0.
+            || view[3] < 0.
+        {
+            return None;
+        }
         Some(Self {
             container,
-            bounds: [container[2] / scale_x, container[3] / scale_y],
-            view: [
-                center[0] / scale_x - layout_width / 2.,
-                center[1] / scale_y - layout_height / 2.,
-                layout_width,
-                layout_height,
-            ],
+            bounds,
+            view,
             alpha,
             layer: None,
         })
@@ -931,10 +973,12 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
                     .iter()
                     .map(|subview| Retained::as_ptr(&subview))
                     .collect();
-                content_view.sortSubviewsUsingFunction_context(
-                    compare_stacking,
-                    (&raw mut stacking).cast(),
-                );
+                if subviews_need_sort(&stacking) {
+                    content_view.sortSubviewsUsingFunction_context(
+                        compare_stacking,
+                        (&raw mut stacking).cast(),
+                    );
+                }
             }
         }
     }
@@ -958,11 +1002,16 @@ fn place_view(view: &NSView, container: &NSView, placement: &Placement) -> bool 
     let to_rect = |[x, y, width, height]: [f64; 4]| {
         NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
     };
-    container.setFrame(to_rect(placement.container));
+    let container_frame = to_rect(placement.container);
+    if container.frame() != container_frame {
+        container.setFrame(container_frame);
+    }
     placement.transform_container(container);
     let frame = to_rect(placement.view);
     if is_in_container(view, container) {
-        view.setFrame(frame);
+        if view.frame() != frame {
+            view.setFrame(frame);
+        }
         return true;
     }
     for placeholder in container.subviews().iter() {
@@ -1426,6 +1475,13 @@ impl Stacking {
             (0, self.back_layers.len() + place(view).unwrap_or_default())
         }
     }
+}
+
+fn subviews_need_sort(stacking: &Stacking) -> bool {
+    stacking
+        .current
+        .windows(2)
+        .any(|pair| stacking.rank(pair[0]) > stacking.rank(pair[1]))
 }
 
 unsafe extern "C-unwind" fn compare_stacking(
@@ -2360,18 +2416,13 @@ pub(super) fn gpui_view_is_focused(state: &MacWindowState) -> bool {
 /// Tells the accessibility adapter whether the GPUI view is first responder,
 /// which the window does not report correctly while that is changing.
 fn update_accessibility_focus(window_state: &Rc<Mutex<MacWindowState>>, is_first_responder: bool) {
-    let events = {
-        let Some(mut lock) = window_state.try_lock() else {
+    let is_focused = {
+        let Some(lock) = window_state.try_lock() else {
             return;
         };
-        let is_focused = is_first_responder && lock.native_window().isKeyWindow();
-        lock.accesskit_adapter
-            .as_mut()
-            .and_then(|adapter| adapter.update_view_focus_state(is_focused))
+        is_first_responder && lock.native_window().isKeyWindow()
     };
-    if let Some(events) = events {
-        events.raise();
-    }
+    super::queue_a11y_focus_update(window_state, is_focused);
 }
 
 extern "C" fn become_first_responder(this: &AnyObject, _: Sel) -> Bool {
