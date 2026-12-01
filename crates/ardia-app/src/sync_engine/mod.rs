@@ -2400,6 +2400,8 @@ fn reseed_one(
     state.track_touched();
     state.files.clear();
     state.damaged.clear();
+    state.held_files.clear();
+    state.refusals_checked = true;
     state.pending_since = None;
     state.pending = 0;
     let expired = |key: &str, value: &Value, now: i64| adapters::history::expired(key, value, now);

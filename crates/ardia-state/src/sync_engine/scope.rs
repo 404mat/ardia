@@ -1658,12 +1658,7 @@ pub fn pull(
     let read_now: HashSet<&String> = parsed.iter().map(|(id, _, _)| id).collect();
     let recheck_missed = rechecking.iter().any(|id| !read_now.contains(id));
     state.refusals_checked = !recheck_missed;
-    unreadable.retain(|id| !rechecking.contains(id));
-    let read: Vec<String> = parsed
-        .iter()
-        .map(|(id, _, _)| id.clone())
-        .filter(|id| !rechecking.contains(id))
-        .collect();
+    let read: Vec<String> = parsed.iter().map(|(id, _, _)| id.clone()).collect();
     note_file_health(
         state,
         &read,

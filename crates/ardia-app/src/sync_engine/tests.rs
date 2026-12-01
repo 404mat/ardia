@@ -1707,3 +1707,38 @@ fn a_profile_skipped_and_settled_by_an_older_build_still_takes_the_other_macs_ch
         "the older build's settled base never reverts the other Mac"
     );
 }
+
+#[test]
+fn recreating_a_folder_from_state_an_older_build_saved_still_uploads_this_macs_data() {
+    use ardia_ui::sync_api::FolderRecreateResult;
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("Ardia Sync");
+    let path = folder.to_string_lossy().into_owned();
+    let a = mac("Older A");
+    a.engine.turn_on(&path).unwrap();
+    cycle(&[&a, &a]);
+    std::fs::remove_dir_all(&folder).unwrap();
+    cycle(&[&a]);
+    for state in a.engine.inner.lock().scopes.values_mut() {
+        state.refusals_checked = false;
+    }
+    assert_eq!(a.engine.recreate_folder(), FolderRecreateResult::Recreated);
+    assert!(
+        !super::reseeding(&a.engine.doc.lock()),
+        "the reseed finished instead of leaving its marker for a retry"
+    );
+    let b = mac("Older B");
+    b.engine
+        .enter_phrase(&path, &a.engine.recovery_words().unwrap().join(" "))
+        .unwrap();
+    cycle(&[&b, &b]);
+    assert!(
+        b.engine
+            .published()
+            .view
+            .devices
+            .iter()
+            .any(|d| d.name == "Older A"),
+        "the recreated folder holds this Mac's data"
+    );
+}
