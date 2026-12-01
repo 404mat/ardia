@@ -148,6 +148,9 @@ For the architecture and the test tooling, read `docs/agent-brief.md`.
   comment reopens a PR it closed. Team and collaborator PRs, `vouch:trusted`, `ready`, `pinned` and `keep-open` are
   never touched; add `keep-open` to hold one. A run acts on at most 40 PRs (`max_prs` on dispatch) and stops
   cleanly at a rate limit; dispatch it with `dry_run` to see what it would do.
+- **Hold what isn't ready.** A PR waiting on a Codex or Opus round, a real-input check it depends on, or an owner
+  decision gets the `hold` label (or stays a draft) until that's done: anything green, reviewed and conflict-free
+  merges on its own, and a queue once merged #5586 in the middle of its Codex round.
 - **Merging.** The owner's own PRs (`mantrakp04`) may merge on local verification without waiting for GitHub CI,
   when the owner says so or in a full send; run CI's checks for what changed locally first, then watch the merged
   run and fix forward if it fails. Every other PR waits for its CI to pass. Bot review comments (CodeRabbit,
