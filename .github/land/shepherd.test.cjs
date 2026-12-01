@@ -348,7 +348,7 @@ test("conflicting trusted branches go to the JSON merge with the App token and a
     for (const candidate of candidates) confirmed.push(await confirm(candidate));
     seen.push({ numbers: candidates.map((candidate) => candidate.number), token, defaultBranch, confirmed });
     return [
-      { number: 1, head: candidates[0].head, outcome: "merged", mainSha: "newmain", files: ["crates/ardia-telemetry/port-fields.json"] },
+      { number: 1, head: candidates[0].head, outcome: "merged", mainSha: "newmain", files: ["crates/ardia-ui/src/settings/whats_sent.json"] },
       { number: 2, head: candidates[1].head, outcome: "refused", mainSha: "mainsha", files: ["a.json"], detail: "$.x: both sides set different values" },
     ];
   };
@@ -495,7 +495,7 @@ test("the board shows the verdict GitHub will see for a head shared with a held 
 
 test("a PR the shepherd just merged main into shows its new head and isn't flagged for the conflict it fixed", async () => {
   const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", updatedAt: ago(90) })]], pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }] } } });
-  const mergeCandidates = async ({ candidates }) => [{ number: 1, head: "f".repeat(40), outcome: "merged", mainSha: "mainsha", files: ["crates/ardia-telemetry/port-fields.json"] }];
+  const mergeCandidates = async ({ candidates }) => [{ number: 1, head: "f".repeat(40), outcome: "merged", mainSha: "mainsha", files: ["crates/ardia-ui/src/settings/whats_sent.json"] }];
   const board = await shepherd.run({ github, context, core, now: NOW, appToken: "t", mergeCandidates });
   const entry = board.prs.find((item) => item.number === 1);
   assert.equal(entry.head, "f".repeat(40));
