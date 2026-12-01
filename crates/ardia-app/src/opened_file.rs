@@ -27,6 +27,12 @@ pub fn open(path: &Path, links: Links) -> Opened {
         };
         options.custom_flags(refuse | libc::O_NONBLOCK | libc::O_CLOEXEC);
     }
+    #[cfg(not(unix))]
+    if links == Links::Refuse
+        && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Opened::Failed(std::io::Error::other("the path is a link"));
+    }
     match options.open(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Opened::Missing,
         Err(error) => Opened::Failed(error),
@@ -54,6 +60,21 @@ pub fn read_regular(path: &Path, limit: u64, links: Links) -> Option<Vec<u8>> {
     }
 }
 
+pub fn remove_if_unchanged(path: &Path, opened: &Metadata) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let unchanged = std::fs::symlink_metadata(path)
+            .is_ok_and(|now| now.dev() == opened.dev() && now.ino() == opened.ino());
+        if !unchanged {
+            return;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = opened;
+    let _ = std::fs::remove_file(path);
+}
+
 #[cfg(target_os = "macos")]
 pub fn opened_path(file: &File) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
@@ -78,9 +99,65 @@ pub fn opened_path(_: &File) -> Option<PathBuf> {
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn a_file_that_grows_after_it_was_checked_is_read_only_up_to_its_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("data");
+        std::fs::write(&file, b"twelve bytes").unwrap();
+        let Opened::File(opened, meta) = open(&file, Links::Refuse) else {
+            panic!("opened");
+        };
+        assert_eq!(meta.len(), 12);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(b" and more")
+            .unwrap();
+        assert_eq!(
+            read_limited(opened, 12),
+            None,
+            "the growth is seen and refused"
+        );
+    }
+
+    #[test]
+    fn a_name_replaced_after_the_open_does_not_change_what_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("data");
+        std::fs::write(&file, b"first").unwrap();
+        let Opened::File(opened, _) = open(&file, Links::Refuse) else {
+            panic!("opened");
+        };
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, b"second").unwrap();
+        assert_eq!(read_limited(opened, 64).as_deref(), Some(&b"first"[..]));
+    }
+
+    #[test]
+    fn an_entry_is_removed_only_while_it_is_the_one_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("data");
+        std::fs::write(&file, b"old").unwrap();
+        let Opened::File(_, meta) = open(&file, Links::Refuse) else {
+            panic!("opened");
+        };
+        let newer = dir.path().join("newer");
+        std::fs::write(&newer, b"new").unwrap();
+        std::fs::rename(&newer, &file).unwrap();
+        remove_if_unchanged(&file, &meta);
+        assert_eq!(std::fs::read(&file).unwrap(), b"new", "a newer entry stays");
+        let Opened::File(_, meta) = open(&file, Links::Refuse) else {
+            panic!("opened");
+        };
+        remove_if_unchanged(&file, &meta);
+        assert!(!file.exists());
+    }
 
     #[test]
     fn a_read_takes_the_file_it_checked_and_stops_at_its_limit() {
@@ -124,6 +201,7 @@ mod tests {
             panic!("opened");
         };
         let named = opened_path(&opened).expect("a path");
-        assert_eq!(named.canonicalize().unwrap(), file.canonicalize().unwrap());
+        assert_eq!(named, file.canonicalize().unwrap());
+        assert!(named.starts_with(dir.path().canonicalize().unwrap()));
     }
 }

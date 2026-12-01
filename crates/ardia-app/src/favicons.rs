@@ -437,7 +437,7 @@ pub fn read_cached(dir: &Path, url: &str, now: SystemTime) -> Option<Vec<u8>> {
         .is_some_and(|age| age < DISK_ICON_TTL);
     let limit = (MAX_ICON_BYTES + MAX_ICON_URL + 1) as u64;
     if !fresh || !meta.is_file() || meta.len() > limit {
-        let _ = std::fs::remove_file(&path);
+        crate::opened_file::remove_if_unchanged(&path, &meta);
         return None;
     }
     let stored = crate::opened_file::read_limited(file, limit)?;

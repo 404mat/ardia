@@ -260,7 +260,7 @@ fn hex(bytes: &[u8]) -> String {
 pub fn sha256_file(path: &Path) -> Option<String> {
     let mut file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .ok()?;
     if !file.metadata().ok()?.is_file() {
@@ -304,7 +304,7 @@ pub struct Snapshot {
 pub fn snapshot(path: &Path, scratch: &Path, limits: &Limits) -> Option<Snapshot> {
     let mut input = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .ok()?;
     let meta = input.metadata().ok()?;
@@ -1747,7 +1747,9 @@ fn copy_local(
     let (source, meta) = match crate::opened_file::open(&path, crate::opened_file::Links::Refuse) {
         crate::opened_file::Opened::File(source, meta) => (source, meta),
         crate::opened_file::Opened::Missing => return Err(missing()),
-        crate::opened_file::Opened::Failed(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+        crate::opened_file::Opened::Failed(e)
+            if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) =>
+        {
             return Err(missing());
         }
         crate::opened_file::Opened::Failed(e) => return Err(copy_failed(e)),

@@ -58,6 +58,14 @@ pub fn load(dir: &Path, now_seconds: f64) -> Loaded {
                 problem: None,
             };
         }
+        crate::opened_file::Opened::Failed(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Loaded {
+                entries: Vec::new(),
+                problem: Some(format!(
+                    "{FILE_NAME} isn't a private file of yours, so Ardia ignores it."
+                )),
+            };
+        }
         crate::opened_file::Opened::Failed(error) => {
             return Loaded {
                 entries: Vec::new(),
