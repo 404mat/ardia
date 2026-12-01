@@ -618,9 +618,165 @@ fn turning_the_setting_off_mid_gesture_cancels_it() {
     app.app.apply_mouse_gestures(true);
     tracker().press(1.0, Some(site("t")), origin(), origin(), true);
     app.app.apply_mouse_gestures(false);
+    app.app.apply_mouse_gestures(true);
     assert_eq!(
         tracker().release(1.5, origin(), enabled(), |_, _| true),
-        Release::Cancelled
+        Release::Cancelled,
+        "turning it back on before the release doesn't revive the gesture"
     );
     assert_eq!(test_report()["outcome"], "cancelled");
+    app.app.apply_mouse_gestures(false);
+}
+
+#[test]
+fn shutting_down_drops_a_gesture_still_held_and_any_replay_waiting() {
+    let mut held = Tracker::default();
+    held.press(1.0, Some(site("t")), origin(), origin(), false);
+    assert!(held.is_tracking());
+    held.clear();
+    assert!(!held.is_tracking());
+    assert_eq!(held.queued_replays(), 0);
+    assert_eq!(
+        held.release(1.2, origin(), true, |_, _| true),
+        Release::Pass,
+        "a release after shutdown belongs to nothing"
+    );
+}
+
+#[test]
+fn a_replay_older_than_a_second_never_slips_through() {
+    let mut tracker = Tracker::default();
+    tracker.press(1.0, Some(site("t")), origin(), origin(), false);
+    assert_eq!(
+        tracker.release(1.1, origin(), true, |_, _| true),
+        Release::Replay
+    );
+    assert!(
+        !tracker.lets_through(Kind::Up, 5.0),
+        "a different event long after the pair drops it"
+    );
+    assert!(!tracker.lets_through(Kind::Down, 1.0));
+    assert_eq!(tracker.queued_replays(), 0);
+}
+
+fn little_ardia(app: &App) -> (WindowId, TabId) {
+    let (window, tab) = open_window(app.app.store(), WindowKind::LittleArdia);
+    app.pump();
+    (window, tab)
+}
+
+#[test]
+fn new_tab_drawn_in_little_ardia_opens_in_the_main_window_of_its_profile() {
+    let app = App::new();
+    let main = app.app.store().snapshot().window_order[0].clone();
+    let before = app
+        .app
+        .store()
+        .snapshot()
+        .window(main.as_str())
+        .map(|w| w.tab_ids.len());
+    let (little, tab) = little_ardia(&app);
+    let drawn_on = Site {
+        window: little.clone(),
+        tab,
+        page: 1,
+    };
+    assert!(app.app.run_mouse_gesture(&drawn_on, action("newTab")));
+    app.pump();
+    let state = app.app.store().snapshot();
+    assert_eq!(
+        state.window(main.as_str()).map(|w| w.tab_ids.len()),
+        before.map(|n| n + 1),
+        "the new tab is in the main window"
+    );
+    assert_eq!(
+        state.window(little.as_str()).map(|w| w.tab_ids.len()),
+        Some(1),
+        "Little Ardia keeps its one page"
+    );
+}
+
+#[test]
+fn reopen_closed_tab_drawn_in_little_ardia_reopens_the_last_closed_tab() {
+    let app = App::new();
+    let main = app.app.store().snapshot().window_order[0].clone();
+    let gone = app.open(&main, "https://gone.example/");
+    app.app
+        .dispatch_action(Action::CloseTabs {
+            tabs: vec![gone],
+            last_closes_window: false,
+        })
+        .unwrap();
+    app.pump();
+    let open_before = app.app.store().snapshot().tabs.len();
+    let (little, tab) = little_ardia(&app);
+    let drawn_on = Site {
+        window: little,
+        tab,
+        page: 1,
+    };
+    assert!(
+        app.app
+            .run_mouse_gesture(&drawn_on, action("reopenClosedTab"))
+    );
+    app.pump();
+    let state = app.app.store().snapshot();
+    assert_eq!(
+        state.tabs.len(),
+        open_before + 2,
+        "Little Ardia's page and the reopened tab"
+    );
+    assert!(
+        state
+            .tabs
+            .values()
+            .any(|t| t.url == "https://gone.example/"),
+        "the closed page is back"
+    );
+}
+
+#[test]
+fn back_drawn_in_little_ardia_goes_back_on_the_page_drawn_on() {
+    let app = App::new();
+    let (little, tab) = little_ardia(&app);
+    let engine_tab = app
+        .app
+        .engine_tab(&tab)
+        .expect("Little Ardia's page is live");
+    app.engine.take_calls();
+    let drawn_on = Site {
+        window: little,
+        tab,
+        page: 1,
+    };
+    assert!(app.app.run_mouse_gesture(&drawn_on, action("back")));
+    app.pump();
+    let backs: Vec<_> = app
+        .engine
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            MockCall::Tab(tab, TabCommand::GoBack) => Some(tab),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(backs, vec![engine_tab]);
+}
+
+#[test]
+fn a_little_ardia_gesture_whose_window_closed_runs_nothing() {
+    let app = App::new();
+    let (little, tab) = little_ardia(&app);
+    app.app
+        .dispatch_action(Action::CloseWindow {
+            window: little.clone(),
+        })
+        .unwrap();
+    app.pump();
+    let drawn_on = Site {
+        window: little,
+        tab,
+        page: 1,
+    };
+    assert!(!app.app.run_mouse_gesture(&drawn_on, action("back")));
 }

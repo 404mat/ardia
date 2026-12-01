@@ -487,6 +487,7 @@ impl AppCoordinator {
     }
 
     pub fn hold_for_quit(&self) {
+        crate::mouse_gestures::shut_down();
         crate::window_frames::flush_all();
         if !self.shutting_down.swap(true, Ordering::AcqRel) {
             crate::control_events::emit_quitting();

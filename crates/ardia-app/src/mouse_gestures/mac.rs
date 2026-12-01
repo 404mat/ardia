@@ -44,6 +44,7 @@ struct Drawn {
 
 thread_local! {
     static PRESS: RefCell<Option<Retained<NSEvent>>> = const { RefCell::new(None) };
+    static PAGE: RefCell<Option<objc2::rc::Weak<AnyObject>>> = const { RefCell::new(None) };
     static WINDOW: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
     static CLOSING: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
     static TRAIL: RefCell<Option<Trail>> = const { RefCell::new(None) };
@@ -168,12 +169,8 @@ fn hit_view(window: &AnyObject, at: NSPoint) -> *mut AnyObject {
             return std::ptr::null_mut();
         }
         let frame: *mut AnyObject = msg_send![content, superview];
-        let local: NSPoint = if frame.is_null() {
-            at
-        } else {
-            msg_send![frame, convertPoint: at, fromView: std::ptr::null::<AnyObject>()]
-        };
-        msg_send![content, hitTest: local]
+        let root = if frame.is_null() { content } else { frame };
+        msg_send![root, hitTest: at]
     }
 }
 
@@ -235,6 +232,10 @@ fn began(me: &AppCoordinator, event: NonNull<NSEvent>) -> bool {
         return true;
     }
     PRESS.set(unsafe { Retained::retain(event.as_ptr()) });
+    PAGE.set(tracker().site().map(|site| {
+        let page = unsafe { &*(site.page as *const AnyObject) };
+        objc2::rc::Weak::new(page)
+    }));
     CLOSING.set(
         window
             .as_deref()
@@ -243,7 +244,9 @@ fn began(me: &AppCoordinator, event: NonNull<NSEvent>) -> bool {
     WINDOW.set(window);
     let serial = GESTURE.get().wrapping_add(1);
     GESTURE.set(serial);
-    watch_release(serial);
+    if !DRIVING.get() {
+        watch_release(serial);
+    }
     false
 }
 
@@ -262,21 +265,38 @@ fn moved(event: &NSEvent) -> bool {
     }
 }
 
+fn page_alive(site: &Site) -> bool {
+    PAGE.with_borrow(|page| {
+        page.as_ref()
+            .and_then(objc2::rc::Weak::load)
+            .is_some_and(|alive| Retained::as_ptr(&alive) as usize == site.page)
+    })
+}
+
 fn still_there(me: &AppCoordinator, window: Option<&AnyObject>, site: &Site, at: Point) -> bool {
     let Some(window) = window else {
         return false;
     };
     let visible: Bool = unsafe { msg_send![window, isVisible] };
-    visible.as_bool() && site_at(me, window, NSPoint::new(at.x, at.y)).as_ref() == Some(site)
+    visible.as_bool()
+        && page_alive(site)
+        && site_at(me, window, NSPoint::new(at.x, at.y)).as_ref() == Some(site)
 }
 
 fn ended(me: &AppCoordinator, event: &NSEvent) -> bool {
     let window = WINDOW.take();
     let press = PRESS.take();
     let screen = screen_point(event);
-    let release = tracker().release(event.timestamp(), screen, enabled(), |site, at| {
-        still_there(me, window.as_deref(), site, at)
-    });
+    let serial = GESTURE.get();
+    let pressed = tracker().pressed();
+    let there = pressed
+        .as_ref()
+        .is_some_and(|(site, at)| still_there(me, window.as_deref(), site, *at));
+    let release = if GESTURE.get() == serial {
+        tracker().release(event.timestamp(), screen, enabled(), |_, _| there)
+    } else {
+        Release::Cancelled
+    };
     finish();
     match release {
         Release::Pass => true,
@@ -314,9 +334,16 @@ pub fn cancel() {
     }
 }
 
+pub fn shut_down() {
+    tracker().clear();
+    GESTURE.set(GESTURE.get().wrapping_add(1));
+    finish();
+}
+
 fn finish() {
     WINDOW.set(None);
     PRESS.set(None);
+    PAGE.set(None);
     stop_observing_close();
     close_trail();
 }

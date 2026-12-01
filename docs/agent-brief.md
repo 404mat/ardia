@@ -341,7 +341,9 @@ Drive and capture a hidden instance of the GPUI app (`scripts/build-gpui-macos.s
   the control socket: `move`, `click` and `key` (`"key": "cmd-s"`), in window points from the top left. `"native":
   true` on a click, `down`, `up`, `drag` or key makes it an AppKit event sent to the window; nothing moves the real
   pointer. Right-button ones go through the app's `sendEvent:`, so its event monitors see them as a real mouse's (a
-  mouse gesture: `down`, a few `drag`s and `up` with `"button": "right"`; `status` then reports `mouseGesture`).
+  mouse gesture: `down`, a few `drag`s and `up` with `"button": "right"`; `status` then reports `mouseGesture`). These are
+  injected AppKit events, not a real mouse. `input` works with program control off, but `status` needs it: seed
+  `cliControl: true` in the scratch profile's settings.
 - **Keep the data dir short and under `~`.** The control socket is refused when `<data dir>/ArdiaControl.sock` is
   over 100 bytes (`MAX_SOCKET_PATH`, `crates/ardia-app/src/ipc.rs`), which leaves about 82 bytes for
   `ARDIA_DATA_DIR`; the app then starts without a socket, with only a warning in the log. A data folder writable by

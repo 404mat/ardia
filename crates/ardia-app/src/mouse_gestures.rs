@@ -132,11 +132,22 @@ impl Tracker {
         self.tracking.as_ref().map(|t| &t.site)
     }
 
+    pub fn pressed(&self) -> Option<(Site, Point)> {
+        self.tracking.as_ref().map(|t| (t.site.clone(), t.at))
+    }
+
+    pub fn clear(&mut self) {
+        self.tracking = None;
+        self.replays.clear();
+    }
+
     pub fn queued_replays(&self) -> usize {
         self.replays.len()
     }
 
     pub fn lets_through(&mut self, kind: Kind, timestamp: f64) -> bool {
+        self.replays
+            .retain(|(_, queued)| (timestamp - queued).abs() <= STALE_REPLAY_SECONDS);
         match self.replays.first() {
             Some(&(queued, at)) if queued == kind && at == timestamp => {
                 self.replays.remove(0);
@@ -310,6 +321,22 @@ pub fn route(state: &BrowserState, window: &WindowId, tab: &TabId, command: &str
     }
 }
 
+pub fn little_target(
+    state: &BrowserState,
+    site: &Site,
+    command: &str,
+) -> Option<(WindowId, Option<TabId>)> {
+    match command {
+        "newTab" => {
+            let profile = &state.window(site.window.as_str())?.profile_id;
+            let main = state.main_window_for(Some(profile))?.clone();
+            Some((main, None))
+        }
+        "reopenClosedTab" => Some((site.window.clone(), None)),
+        _ => Some((site.window.clone(), Some(site.tab.clone()))),
+    }
+}
+
 pub fn tracker() -> MutexGuard<'static, Tracker> {
     static TRACKER: OnceLock<Mutex<Tracker>> = OnceLock::new();
     TRACKER
@@ -329,6 +356,17 @@ pub fn install(coordinator_ref: Weak<AppCoordinator>) {
     }
     #[cfg(target_os = "macos")]
     mac::install();
+}
+
+pub fn shut_down() {
+    #[cfg(target_os = "macos")]
+    {
+        if objc2::MainThreadMarker::new().is_some() {
+            mac::shut_down();
+            return;
+        }
+    }
+    tracker().clear();
 }
 
 pub fn cancel() {
@@ -392,17 +430,17 @@ impl AppCoordinator {
     pub(crate) fn run_mouse_gesture(&self, site: &Site, action: GestureAction) -> bool {
         let state = self.store().snapshot();
         let route = route(&state, &site.window, &site.tab, action.command);
-        if route == Route::Drop {
-            return false;
-        }
-        ardia_telemetry::counts::count(action.field);
         match route {
-            Route::Drop => {}
-            Route::Little => self.effect(ShellEffect::RunCommand {
-                window: site.window.clone(),
-                window_number: None,
-                command: action.command.to_owned(),
-            }),
+            Route::Drop => return false,
+            Route::Little => {
+                let Some((window, tab)) = little_target(&state, site, action.command) else {
+                    return false;
+                };
+                if let Err(problem) = self.run_command_at(action.command, None, Some(window), tab) {
+                    log::debug!("a mouse gesture's {} didn't run: {problem}", action.command);
+                    return false;
+                }
+            }
             Route::Regular { activate, targeted } => {
                 if activate
                     && let Err(problem) = self.dispatch_action(Action::ActivateTab {
@@ -419,6 +457,7 @@ impl AppCoordinator {
                         Some(site.tab.clone()),
                     ) {
                         log::debug!("a mouse gesture's {} didn't run: {problem}", action.command);
+                        return false;
                     }
                 } else {
                     self.effect(ShellEffect::RunCommand {
@@ -429,6 +468,7 @@ impl AppCoordinator {
                 }
             }
         }
+        ardia_telemetry::counts::count(action.field);
         true
     }
 }
