@@ -415,7 +415,8 @@ impl Look {
         let key = LookKey::of(state, window, appearance);
         let theme = state.theme(window, key.system_dark, key.increase_contrast);
         if theme.custom.is_some()
-            && theme.roles.go_button != tokens::roles(theme.roles.dark).go_button
+            && theme.roles.go_button
+                != ardia_theme::theme_file::base_roles(theme.roles.dark).go_button
         {
             ardia_telemetry::counts::count("theme_go_button_tints");
         }
