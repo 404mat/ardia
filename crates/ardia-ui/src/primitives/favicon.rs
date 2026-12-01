@@ -126,7 +126,7 @@ pub fn decode_data_uri(uri: &str) -> Option<Arc<Image>> {
     )))
 }
 
-fn cached_data_uri(uri: &str) -> Option<Arc<Image>> {
+pub fn cached_data_uri(uri: &str) -> Option<Arc<Image>> {
     let mut hasher = DefaultHasher::new();
     uri.hash(&mut hasher);
     let key = hasher.finish();

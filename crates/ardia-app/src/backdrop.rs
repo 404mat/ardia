@@ -119,6 +119,10 @@ impl BackdropCache {
         !self.ready.contains_key(&key) && !self.failed.contains(&key) && self.pending.insert(key)
     }
 
+    pub fn abandon(&mut self, key: BackdropKey) {
+        self.pending.remove(&key);
+    }
+
     pub fn finish(&mut self, key: BackdropKey, image: Option<Arc<Image>>) {
         self.pending.remove(&key);
         match image {
@@ -450,7 +454,7 @@ impl AppCoordinator {
             });
         if let Err(problem) = spawned {
             log::debug!("the pinned backdrop wasn't drawn: {problem}");
-            self.bridge.lock().backdrops.finish(key, None);
+            self.bridge.lock().backdrops.abandon(key);
         }
         None
     }

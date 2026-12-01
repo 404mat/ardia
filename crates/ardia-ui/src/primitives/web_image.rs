@@ -109,7 +109,7 @@ mod platform {
         ) -> Ref;
         fn CFDictionaryGetValue(dictionary: Ref, key: Ref) -> Ref;
         fn CFNumberCreate(allocator: Ref, kind: isize, value: *const c_void) -> Ref;
-        fn CFNumberGetValue(number: Ref, kind: isize, value: *mut c_void) -> bool;
+        fn CFNumberGetValue(number: Ref, kind: isize, value: *mut c_void) -> u8;
         fn CFRelease(object: Ref);
     }
 
@@ -148,7 +148,7 @@ mod platform {
 
     impl Owned {
         fn new(object: Ref) -> Option<Self> {
-            (!object.is_null()).then_some(Self(object))
+            (!object.is_null()).then(|| Self(object))
         }
     }
 
@@ -181,7 +181,7 @@ mod platform {
         let mut value: i64 = 0;
         let read =
             unsafe { CFNumberGetValue(number, NUMBER_SINT64, (&raw mut value).cast::<c_void>()) };
-        read.then(|| u32::try_from(value).ok()).flatten()
+        (read != 0).then(|| u32::try_from(value).ok()).flatten()
     }
 
     pub fn thumbnail(bytes: &[u8], max_side: u32) -> Option<RgbaImage> {
@@ -266,6 +266,16 @@ mod platform {
         }
         RgbaImage::from_raw(out_width as u32, out_height as u32, pixels)
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_null_from_image_io_is_never_released() {
+            assert!(Owned::new(std::ptr::null()).is_none());
+        }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -317,6 +327,18 @@ mod tests {
 
     #[test]
     fn a_web_image_past_the_source_budget_is_never_decoded() {
+        let header_only = &encoded(8, 8, image::ImageFormat::Png)[..33];
+        assert!(
+            thumbnail(header_only, 64).is_none(),
+            "an image whose header reads but whose pixels don't is refused, not a crash"
+        );
+        let mut garbled = encoded(64, 64, image::ImageFormat::Png);
+        let end = garbled.len();
+        for byte in &mut garbled[41..end - 12] {
+            *byte = 0x5a;
+        }
+        assert!(thumbnail(&garbled, 64).is_none_or(|shown| shown.width() <= 64));
+        assert!(thumbnail(b"GIF89a", 64).is_none());
         let huge = encoded(MAX_SOURCE_SIDE + 1, 1, image::ImageFormat::Png);
         assert!(thumbnail(&huge, 64).is_none());
         assert!(thumbnail(b"not an image", 64).is_none());

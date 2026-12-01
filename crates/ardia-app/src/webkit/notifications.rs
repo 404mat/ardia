@@ -1009,10 +1009,13 @@ impl AppCoordinator {
                         failure,
                     )
                 } else {
-                    (
-                        icon_file(&fetched_rich.id, &icon),
-                        local_icon_failure(&icon),
-                    )
+                    let file = icon_file(&fetched_rich.id, &icon);
+                    let failure = local_icon_failure(&icon).or_else(|| {
+                        let decodable =
+                            icon_bytes(&icon).is_some_and(|(bytes, _)| icon_png(&bytes).is_some());
+                        (file.is_none() && !decodable).then_some("undecodable")
+                    });
+                    (file, failure)
                 };
                 if fetched_done.swap(true, Ordering::AcqRel) {
                     return;

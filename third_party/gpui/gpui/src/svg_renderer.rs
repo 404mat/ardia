@@ -213,6 +213,10 @@ impl SvgRenderer {
                 select_font: font_resolver,
                 select_fallback: fallback_selection,
             },
+            image_href_resolver: usvg::ImageHrefResolver {
+                resolve_data: Box::new(|_, _, _| None),
+                resolve_string: Box::new(|_, _| None),
+            },
             ..Default::default()
         };
         Self {
@@ -553,6 +557,24 @@ mod tests {
     const IBM_PLEX_REGULAR: &[u8] =
         include_bytes!("../resources/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
     const LILEX_REGULAR: &[u8] = include_bytes!("../resources/fonts/lilex/Lilex-Regular.ttf");
+
+    #[test]
+    fn an_svg_never_decodes_an_image_it_embeds_or_links() {
+        fn has_image(group: &usvg::Group) -> bool {
+            group.children().iter().any(|node| match node {
+                usvg::Node::Image(_) => true,
+                usvg::Node::Group(inner) => has_image(inner),
+                _ => false,
+            })
+        }
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let svg = renderer
+            .parse_svg(
+                br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><g><image width="4" height="4" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0IiBoZWlnaHQ9IjQiPjxyZWN0IHdpZHRoPSI0IiBoZWlnaHQ9IjQiLz48L3N2Zz4="/></g></svg>"#,
+            )
+            .unwrap();
+        assert!(!has_image(svg.0.root()), "an embedded image is dropped");
+    }
 
     #[test]
     fn renders_parsed_svg_at_requested_size() -> Result<()> {
