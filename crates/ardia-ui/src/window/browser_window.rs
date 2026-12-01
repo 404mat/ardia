@@ -95,6 +95,7 @@ pub struct BrowserWindowView {
     pub(crate) look: Look,
     pub(crate) emit: Emit,
     pub(crate) focus: FocusHandle,
+    pub(crate) switcher_took_page_focus: bool,
     pub(crate) panel: CommandPanel,
     pub(crate) find_input: Entity<TextInput>,
     pub(crate) replace_input: Entity<TextInput>,
@@ -252,6 +253,13 @@ impl BrowserWindowView {
                 this.restyle(window, cx)
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active()
+                    && crate::sidebar::tab_switcher::is_open(this.window_id.as_str())
+                {
+                    crate::sidebar::tab_switcher::cancel(this.window_id.as_str());
+                    ardia_telemetry::counts::count("tab_switcher_dismissed_by_leaving");
+                    cx.notify();
+                }
                 this.restyle(window, cx);
                 this.bar_key_changed(window, cx);
                 this.restore_focus_on_activation(window, cx);
@@ -305,6 +313,7 @@ impl BrowserWindowView {
             look,
             emit,
             focus,
+            switcher_took_page_focus: false,
             panel,
             find_input,
             replace_input,
@@ -1289,6 +1298,7 @@ impl BrowserWindowView {
             && !self.panel.is_open()
             && self.ui.rename.is_none()
             && self.state.shown_peek(self.window_id.as_str()).is_none()
+            && !crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
         {
             ardia_telemetry::counts::count("page_focus_returns_to_page");
             self.refocus_page(window, cx);
@@ -2483,6 +2493,9 @@ impl BrowserWindowView {
     }
 
     fn settle_pending_page_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::sidebar::tab_switcher::is_open(self.window_id.as_str()) {
+            return;
+        }
         let Some((tab, since)) = self.pending_page_focus.take() else {
             return;
         };
@@ -2547,6 +2560,27 @@ impl BrowserWindowView {
         };
         if self.page_may_take_window_focus(&source, cx) && !self.field_holds_focus(window, cx) {
             ardia_telemetry::counts::count("page_focus_returns_after_peek");
+            self.refocus_page(window, cx);
+        }
+    }
+
+    pub(crate) fn take_keyboard_for_switcher(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.switcher_took_page_focus && self.natives.holds_focus(window, cx) {
+            self.switcher_took_page_focus = true;
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    fn give_focus_back_after_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::sidebar::tab_switcher::is_open(self.window_id.as_str()) {
+            self.switcher_took_page_focus = true;
+            return;
+        }
+        if self.focus.is_focused(window) {
             self.refocus_page(window, cx);
         }
     }
@@ -2665,6 +2699,11 @@ impl BrowserWindowView {
     }
 
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::sidebar::tab_switcher::is_open(self.window_id.as_str()) {
+            crate::sidebar::tab_switcher::cancel(self.window_id.as_str());
+            cx.notify();
+            return;
+        }
         let active = self
             .state
             .active_tab(self.window_id.as_str())
@@ -3377,7 +3416,16 @@ pub fn peek_page_of(page: Rect, toolbar_lift: f32) -> Rect {
 impl Render for BrowserWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::sidebar::drag::note_frame();
-        crate::profiled::profiled_root(ardia_profile::FrameSlot::Main, self.render_root(window, cx))
+        let root = self.render_root(window, cx);
+        if self.switcher_took_page_focus
+            && !crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
+        {
+            self.switcher_took_page_focus = false;
+            cx.defer_in(window, |view, window, cx| {
+                view.give_focus_back_after_switcher(window, cx)
+            });
+        }
+        crate::profiled::profiled_root(ardia_profile::FrameSlot::Main, root)
     }
 }
 
@@ -3779,11 +3827,33 @@ impl BrowserWindowView {
             )
             .track_focus(&self.focus)
             .on_any_mouse_down(cx.listener(Self::keep_focus_on_chrome_press))
+            .capture_any_mouse_down(cx.listener(|view, _, window, _cx| {
+                let key = view.window_id.as_str();
+                if crate::sidebar::tab_switcher::is_open(key)
+                    && !crate::sidebar::tab_switcher::panel_showing(key)
+                {
+                    crate::sidebar::tab_switcher::cancel(key);
+                    ardia_telemetry::counts::count("tab_switcher_dismissed_by_click");
+                    window.refresh();
+                }
+            }))
             .size_full()
             .relative()
             .overflow_hidden()
             .font_family(ui_font())
             .text_color(p.text)
+            .on_modifiers_changed(cx.listener(
+                |view, event: &gpui::ModifiersChangedEvent, window, cx| {
+                    let held = event.modifiers.control || event.modifiers.platform;
+                    if !held && crate::sidebar::tab_switcher::is_open(view.window_id.as_str()) {
+                        view.handle(
+                            Msg::command(crate::sidebar::tab_switcher::COMMIT_ID),
+                            window,
+                            cx,
+                        );
+                    }
+                },
+            ))
             .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
                 let active = view
                     .state
