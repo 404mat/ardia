@@ -87,6 +87,17 @@ pub struct AwayLabel {
 }
 
 pub fn away_label(away: &AwayTitle, look: AwayLabel) -> AnyElement {
+    let dim = crate::sidebar::row_look::SLEEPING_TITLE_OPACITY;
+    let color = if look.dim_title {
+        look.color.opacity(dim)
+    } else {
+        look.color
+    };
+    let slash_color = if look.dim_title {
+        look.color.alpha(SLASH_ALPHA).opacity(dim)
+    } else {
+        look.color.alpha(SLASH_ALPHA)
+    };
     div()
         .id("away-title")
         .a11y(crate::primitives::a11y::Role::Group, away_spoken(away))
@@ -95,9 +106,6 @@ pub fn away_label(away: &AwayTitle, look: AwayLabel) -> AnyElement {
         .h(px(look.height))
         .flex()
         .items_center()
-        .when(look.dim_title, |d| {
-            d.opacity(crate::sidebar::row_look::SLEEPING_TITLE_OPACITY)
-        })
         .when_some(away.pinned.clone(), |d, pinned| {
             d.child(
                 div()
@@ -106,7 +114,7 @@ pub fn away_label(away: &AwayTitle, look: AwayLabel) -> AnyElement {
                     .max_w(px(look.max_width * PINNED_MAX_SHARE))
                     .text_size(px(look.size))
                     .font_weight(look.weight)
-                    .text_color(look.color)
+                    .text_color(color)
                     .truncate()
                     .child(pinned),
             )
@@ -118,12 +126,12 @@ pub fn away_label(away: &AwayTitle, look: AwayLabel) -> AnyElement {
                 .mr(px(SLASH_GAP))
                 .text_size(px(look.size))
                 .font_weight(look.weight)
-                .text_color(look.color.alpha(SLASH_ALPHA))
+                .text_color(slash_color)
                 .child("/"),
         )
         .child(
             div().flex_1().min_w_0().flex().items_center().child(
-                fade_label(away.page.clone(), look.color, look.size)
+                fade_label(away.page.clone(), color, look.size)
                     .weight(look.weight)
                     .line_height(look.height),
             ),

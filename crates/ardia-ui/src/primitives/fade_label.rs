@@ -102,6 +102,36 @@ pub struct ShapedLabel {
     fades: bool,
 }
 
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct PaintedLabel {
+    pub bounds: Bounds<Pixels>,
+    pub alpha: f32,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PAINTED_LABELS: std::cell::RefCell<Option<Vec<PaintedLabel>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn record_painted_labels<R>(run: impl FnOnce() -> R) -> (R, Vec<PaintedLabel>) {
+    PAINTED_LABELS.with(|slot| *slot.borrow_mut() = Some(Vec::new()));
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PAINTED_LABELS.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+    let _reset = Reset;
+    let out = run();
+    let labels = PAINTED_LABELS
+        .with(|slot| slot.borrow_mut().take())
+        .unwrap_or_default();
+    (out, labels)
+}
+
 impl Element for FadeLabel {
     type RequestLayoutState = ();
     type PrepaintState = Option<ShapedLabel>;
@@ -163,6 +193,15 @@ impl Element for FadeLabel {
         let Some(ShapedLabel { line, fades }) = line.take() else {
             return;
         };
+        #[cfg(test)]
+        {
+            let alpha = self.color.a;
+            PAINTED_LABELS.with(|slot| {
+                if let Some(list) = slot.borrow_mut().as_mut() {
+                    list.push(PaintedLabel { bounds, alpha });
+                }
+            });
+        }
         let line_height = self.line_height;
         let text_inset = self.text_inset;
         let draw = |window: &mut Window, cx: &mut App| {
