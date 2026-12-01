@@ -1,7 +1,7 @@
 # Building the engine from source
 
 Ardia runs on ArdiaCore: Chrome's own framework (`//chrome:chrome_framework`) built from our Chromium tree, with our
-layers linked in (`docs/ardiacore-spike.md`). The tree is **Chromium 158.0.8127.88** (`CHROMIUM_VERSION` in
+layers linked in. The tree is **Chromium 158.0.8127.88** (`CHROMIUM_VERSION` in
 `env.sh`), plus **Helium** 0.22.4 (helium-chromium) and 0.22.4.1 (helium-macos) minus a short skip list, then our
 patch series. Nothing of CEF's is checked out or built. CEF left the tree
 on 2026-10-09: its 117 patches to Chrome are gone, except a few kept as `chromium-cef-carryover.patch`
@@ -189,9 +189,8 @@ Removed, all in git history:
 
 ## Using it
 
-The app's build (`apps/browser/macos`) stages `out/Release_GN_arm64/Chromium Framework.framework` itself
-(`packages/ardiacore/scripts/stage-framework.sh`, under the chromium lock) and embeds it (`embed.sh`). A checkout without a
-Chromium tree downloads the prebuilt engine matching its macOS engine key instead (`engine/engine-key.sh --platform
+The GPUI app's build (`scripts/build-gpui-macos.sh --local-engine`) bundles `out/Release_GN_arm64/Chromium
+Framework.framework` from the tree. Without that flag it downloads the prebuilt engine matching its macOS engine key instead (`engine/engine-key.sh --platform
 macos`: one hash of every file the framework is built from, which is `engine/` but for the lines of
 `engine/patches/series` only for other platforms (`linux`, `win`, `linux,win`; read with `series.py`'s parser), their
 patches and layers, and the translation units a `BUILD.gn` lists only under conditions the Mac never takes (`is_linux`,
@@ -338,7 +337,7 @@ the signature again, so a new writer fails the release.
 
 ## ArdiaCore's layer: `//ardia/core`
 
-ArdiaCore (`docs/ardiacore-spike.md`) is our own layer over Chrome. `engine/ardiacore/apply.sh` copies `engine/ardiacore/src` to
+ArdiaCore is our own layer over Chrome. `engine/ardiacore/apply.sh` copies `engine/ardiacore/src` to
 `//ardia/core` and adds its hooks: in files only Chrome's framework compiles (`chrome/BUILD.gn`'s macOS
 `chrome_dll`, `chrome/app/chrome_main.cc`), H1–H6 ([above](#our-hooks-in-chromes-code)), and a few `CHECK`s made
 tolerant of a Browser without a `BrowserView` (`read_anything_side_panel_controller.cc`, `sad_tab_controller.cc`…).
@@ -349,8 +348,8 @@ missing. `series.py check` doesn't replace it: it runs `apply.sh` itself, so a h
 copy too. Changing or removing a hook means restoring its file from the series (`series.py check --keep <dir>` writes
 the expected files) before `apply.sh` runs again.
 
-The engine reads no environment variable. The app turns its launch variables into switches (`ArdiaLaunchConfig`
-`engineSwitches`: `--ardia-background`, `--ardia-data-dir`, `--ardia-downloads-dir`, `--ardia-switches`, and
+The engine reads no environment variable. The app turns its launch variables into switches (`crates/ardia-engine`'s
+`launch.rs`: `--ardia-background`, `--ardia-data-dir`, `--ardia-downloads-dir`, `--ardia-switches`, and
 `--ardia-test`/`--ardia-trace` in a test instance), and `//ardia/core:launch_switches` (`ac_launch_switches.{h,cc}`,
 also used by `chrome/browser/ardia`) reads them: `BackgroundInstance()`, `InstanceValue()`, `SwitchOn()`,
 `Traced()` and `TestValue()`/`TestFlag()`. Test and trace values count only past one gate, `TestInstance()`: the browser
@@ -412,8 +411,8 @@ framework.
   An engine without them answers `{"error": "the engine has no …"}` (`ArdiaEngineBridge`), and the WebKit copy keeps
   its own storage, alarms, grants (from the Preferences file) and rules, as before.
 - **The app** includes `public/ac_engine.h` from the repo and looks each export up with `dlsym` on the engine
-  framework (`packages/ardiacore/ios/ArdiaEngineBridge.mm`). A missing export aborts: the app bundles an engine it wasn't built
-  for. Add each new call to `docs/ardiacore-parity.md`.
+  framework (`crates/ardia-engine/src/macos/bridge.mm`). A missing export aborts: the app bundles an engine it wasn't built
+  for.
 
 ## The patch series
 

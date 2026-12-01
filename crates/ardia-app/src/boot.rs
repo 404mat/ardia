@@ -550,6 +550,7 @@ fn run_standalone(
             scratch: config.scratch,
             favicon_dir: Some(config.data_dir.join("Favicons")),
             delays_new_tab_pages: true,
+            reads_config_at_launch: true,
             ..CoordinatorConfig::default()
         },
     );
@@ -748,6 +749,7 @@ mod chromium {
                 scratch: config.scratch,
                 favicon_dir: Some(config.data_dir.join("Favicons")),
                 delays_new_tab_pages: true,
+                reads_config_at_launch: true,
                 ..CoordinatorConfig::default()
             },
         );
