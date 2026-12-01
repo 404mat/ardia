@@ -21,7 +21,7 @@ pub fn home(command: Command) -> CommandHome {
     match command {
         Quit | ReopenClosedWindow | RestoreClosed | CopyDiagnostics | CopyLastFreeze
         | VideoTour | ReleaseNotes | TaskManager | CaretBrowsing | EmailPageLocation
-        | MinimizeAll | ArrangeInFront => CommandHome::App,
+        | CopyScreenshot | MinimizeAll | ArrangeInFront => CommandHome::App,
         Undo | Redo | Cut | Copy | Paste | PasteAndMatchStyle | SelectAll => CommandHome::Platform,
         NewTab
         | NewWindow

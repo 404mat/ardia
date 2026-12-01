@@ -107,6 +107,7 @@ pub mod page_actions;
 pub mod page_icons;
 pub mod page_notifications;
 pub mod page_overlays;
+pub mod page_screenshot;
 pub mod page_script;
 pub mod page_swipe;
 pub mod password_app_pairing;

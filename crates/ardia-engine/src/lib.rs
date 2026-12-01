@@ -211,6 +211,12 @@ pub trait BrowserEngine {
         let _ = (tab, cover, fade);
         Err(EngineError::Unsupported("cover pages on this platform"))
     }
+    fn copy_screenshot(&self, tab: EngineTabId) -> Reply<ScreenshotCopy> {
+        let _ = tab;
+        Reply::err(EngineError::Unsupported(
+            "copy page screenshots on this platform",
+        ))
+    }
     fn devtools_call(
         &self,
         tab: EngineTabId,

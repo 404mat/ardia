@@ -1806,6 +1806,18 @@
    "detected": false
   },
   {
+   "id": "page-pixels:copyScreenshot",
+   "source": "page",
+   "guard": "Copy Screenshot copies only pixels: the page's own compositor frame from ArdiaCoreTab copyPicture (a WebKit tab: WKWebView takeSnapshotWithConfiguration) of the active tab's view, refused for a Chromium tab when its view has no window, is hidden or still awaits its first document, and for a WebKit tab when the view has no window, is hidden or can't take a snapshot; the app asks only for a tab whose address isn't empty or one of Ardia's own pages. Nothing the page returns, no markup and no script result reaches the pasteboard. The image is redrawn into sRGB by NSBitmapImageRep and written as PNG and TIFF only, and a write the pasteboard refuses is reported as a failure",
+   "checks": [
+    "crates/ardia-engine/src/macos/bridge.mm#static void ACCopyTabScreenshot(",
+    "crates/ardia-engine/src/macos/bridge.mm#ardia_bridge_copy_view_screenshot(void *view",
+    "crates/ardia-engine/src/macos/bridge.mm#static NSDictionary *ACCopiedScreenshot(",
+    "crates/ardia-app/src/page_screenshot.rs#pub fn captures_page("
+   ],
+   "detected": false
+  },
+  {
    "id": "windows-webui-documents:liveDocuments",
    "source": "frame",
    "guard": "Windows WebUI host (--ardia-shell=webui): documents.watch, unwatch, commit and flush arrive as engine.call from the live trusted chrome://ardia/ shell document only, for the app profile name \"default\" only, with JSON text of at most 8 MiB (DocumentEngineRequestAllowed) parsed in RFC mode to depth 48 as an object (ParseDocumentVerb picks the verb; anything else is ERR_DOCUMENT_REQUEST); a subscription names exactly {document: \"live.json\"}; a private window gets ERR_DOCUMENT_AUTH; the client id is scoped to the authority, the window and the renderer generation (EnsureDocumentClient) and is retired with the renderer; change events reach the shell only while the subscription sequence that asked for them is current (DocumentSubscription) and the authority scope still matches; the shared LinuxDocumentService from engine/ardiacore-linux validates every operation and reads and writes its envelope through ReadCanonicalDocument and WriteCanonicalEnvelope, capped at kLinuxLiveMaxBytes; scripts/windows/engine/tests/webui_window_policy_test.cc unit-tests the verb parser and the subscription sequence",

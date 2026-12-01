@@ -1522,6 +1522,7 @@ impl BrowserWindowView {
             | Command::TaskManager
             | Command::CaretBrowsing
             | Command::EmailPageLocation
+            | Command::CopyScreenshot
             | Command::MinimizeAll
             | Command::ArrangeInFront => self.host.run_app_command(window_id, id),
             Command::Undo

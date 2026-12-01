@@ -355,6 +355,9 @@ pub fn dia_menu_bar(context: &MenuContext) -> MenuBar {
             command("Copy URL as Markdown", "copyUrlAsMarkdown")
                 .key("c", OPT | SHIFT | CMD)
                 .item(),
+            command("Copy Screenshot", "copyScreenshot")
+                .key("1", SHIFT | CMD)
+                .item(),
             standard("Paste", "paste:").key("v", CMD).item(),
             standard("Paste and Match Style", "pasteAndMatchStyle:")
                 .menu_target()

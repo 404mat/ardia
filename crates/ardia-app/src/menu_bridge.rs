@@ -807,6 +807,7 @@ impl AppCoordinator {
                     .map(|()| CommandOutcome::Ran)
             }
             "emailPageLocation" => self.email_page_location(&need_tab()?),
+            "copyScreenshot" => self.copy_page_screenshot(&need_tab()?),
             "taskManager" => self.chrome_command(run_window, IDC_TASK_MANAGER),
             "caretBrowsing" => self.chrome_command(run_window, IDC_CARET_BROWSING_TOGGLE),
             "cast" => {

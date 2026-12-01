@@ -59,6 +59,7 @@ const AUTOMATION: &[(&str, Decision)] = &[
     ("print", Decision::NeedsPerson),
     ("copyUrl", Decision::Run),
     ("copyUrlAsMarkdown", Decision::Run),
+    ("copyScreenshot", Decision::Run),
     ("findInPage", Decision::Run),
     ("findNext", Decision::Run),
     ("findPrevious", Decision::Run),

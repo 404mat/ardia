@@ -70,6 +70,10 @@ pub const BAR_KEYWORDS: &[(&str, &[&str])] = &[
     ),
     ("copyUrl", &["copy link"]),
     ("copyUrlAsMarkdown", &["markdown link"]),
+    (
+        "copyScreenshot",
+        &["screenshot", "capture page", "snapshot", "screen grab"],
+    ),
     ("bookmarkPage", &["add bookmark", "bookmark"]),
     ("share", &["airdrop", "share link", "send link"]),
     ("zoomReset", &["reset zoom"]),

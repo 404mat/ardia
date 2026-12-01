@@ -894,6 +894,30 @@ pub struct PipEntry {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct ScreenshotCopy {
+    pub ok: bool,
+    pub width: u32,
+    pub height: u32,
+    pub reason: Option<String>,
+}
+
+impl ScreenshotCopy {
+    pub const NO_PAGE: &'static str = "noPage";
+
+    pub fn refused(reason: &str) -> Self {
+        Self {
+            reason: Some(reason.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    pub fn found_no_page(&self) -> bool {
+        !self.ok && self.reason.as_deref() == Some(Self::NO_PAGE)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct BlockedPopup {
     pub id: String,
     pub url: String,

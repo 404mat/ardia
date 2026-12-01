@@ -2657,6 +2657,82 @@ extern "C" ArdiaBridgeStatus ardia_bridge_tab_call(uint64_t tabId, const char *j
   });
 }
 
+static const NSTimeInterval kScreenshotPictureTimeout = 1.0;
+
+typedef void (^ACSnapshotTaken)(NSImage *image, NSError *error);
+
+static NSDictionary *ACScreenshotRefused(NSString *reason) {
+  return @{@"ok" : @NO, @"reason" : reason};
+}
+
+static NSDictionary *ACCopiedScreenshot(CGImageRef picture, CGFloat backingScale) {
+  if (!picture || CGImageGetWidth(picture) == 0 || CGImageGetHeight(picture) == 0) return ACScreenshotRefused(@"noPicture");
+  NSBitmapImageRep *drawn = [[[NSBitmapImageRep alloc] initWithCGImage:picture] bitmapImageRepByConvertingToColorSpace:NSColorSpace.sRGBColorSpace
+                                                                                                   renderingIntent:NSColorRenderingIntentDefault];
+  if (!drawn || drawn.pixelsWide <= 0 || drawn.pixelsHigh <= 0) return ACScreenshotRefused(@"unencodable");
+  const CGFloat scale = MAX(backingScale, 1.0);
+  drawn.size = NSMakeSize(drawn.pixelsWide / scale, drawn.pixelsHigh / scale);
+  NSData *png = [drawn representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+  NSData *tiff = drawn.TIFFRepresentation;
+  if (!png.length || !tiff.length) return ACScreenshotRefused(@"unencodable");
+  NSPasteboard *board = NSPasteboard.generalPasteboard;
+  [board clearContents];
+  if (![board setData:png forType:NSPasteboardTypePNG] || ![board setData:tiff forType:NSPasteboardTypeTIFF])
+    return ACScreenshotRefused(@"unwritable");
+  return @{@"ok" : @YES, @"width" : @(drawn.pixelsWide), @"height" : @(drawn.pixelsHigh)};
+}
+
+static void ACFinishScreenshot(ABCompletion *done, CGImageRef picture, CGFloat backingScale) {
+  if (NSThread.isMainThread) {
+    [done finish:ACCopiedScreenshot(picture, backingScale)];
+    return;
+  }
+  CGImageRetain(picture);
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [done finish:ACCopiedScreenshot(picture, backingScale)];
+    CGImageRelease(picture);
+  });
+}
+
+static void ACCopyTabScreenshot(ArdiaCoreTab *tab, ABCompletion *done) {
+  NSView *page = tab.view;
+  NSWindow *window = page.window;
+  const BOOL awaitsFirstDocument = tab.loading && tab.committedInitial && !tab.initialDocumentAccessed;
+  if (!window || page.isHiddenOrHasHiddenAncestor || awaitsFirstDocument) {
+    [done finish:ACScreenshotRefused(@"noPicture")];
+    return;
+  }
+  const CGFloat backingScale = window.backingScaleFactor;
+  [tab copyPicture:kScreenshotPictureTimeout
+        completion:^(CGImageRef picture) {
+          ACFinishScreenshot(done, picture, backingScale);
+        }];
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_copy_view_screenshot(void *view, uint64_t request) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    NSView *page = (__bridge NSView *)view;
+    if (!page) return ARDIA_BRIDGE_BAD_ARGUMENT;
+    ABCompletion *done = [[ABCompletion alloc] initWithRequest:request];
+    SEL take = NSSelectorFromString(@"takeSnapshotWithConfiguration:completionHandler:");
+    NSWindow *window = page.window;
+    if (!window || page.isHiddenOrHasHiddenAncestor || ![page respondsToSelector:take]) {
+      [done finish:ACScreenshotRefused(@"noPage")];
+      return ARDIA_BRIDGE_OK;
+    }
+    const CGFloat backingScale = window.backingScaleFactor;
+    ACSnapshotTaken taken = ^(NSImage *image, NSError *error) {
+      NSRect rect = NSMakeRect(0, 0, image.size.width, image.size.height);
+      NSAffineTransform *transform = [NSAffineTransform transform];
+      [transform scaleBy:backingScale];
+      CGImageRef picture = [image CGImageForProposedRect:&rect context:nil hints:@{NSImageHintCTM : transform}];
+      ACFinishScreenshot(done, picture, backingScale);
+    };
+    ((void (*)(id, SEL, id, ACSnapshotTaken))objc_msgSend)(page, take, nil, taken);
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
 extern "C" ArdiaBridgeStatus ardia_bridge_tab_async(uint64_t tabId, const char *json, uint64_t request) {
   return Guarded([&]() -> ArdiaBridgeStatus {
     if (!gStarted) return ARDIA_BRIDGE_NOT_STARTED;
@@ -2671,6 +2747,8 @@ extern "C" ArdiaBridgeStatus ardia_bridge_tab_async(uint64_t tabId, const char *
       [ACPageCover coverTab:tab
                keepingShape:Flag(args, @"keepShape")
                        then:^(uint64_t cover) { [done finish:@{@"covered" : @(cover != 0), @"cover" : @(cover)}]; }];
+    } else if ([op isEqualToString:@"copyScreenshot"]) {
+      ACCopyTabScreenshot(tab, done);
     } else if ([op isEqualToString:@"askBeforeLeaving"]) {
       [tab askBeforeLeaving:^(BOOL leave) { [done finish:@{@"leave" : @(leave)}]; }];
     } else if ([op isEqualToString:@"enterPip"]) {

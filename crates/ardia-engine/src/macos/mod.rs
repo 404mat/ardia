@@ -373,6 +373,21 @@ pub fn is_main_thread() -> bool {
     unsafe { ffi::ardia_bridge_is_main_thread() }
 }
 
+pub fn copy_view_screenshot(view: NativeViewHandle) -> Reply<ScreenshotCopy> {
+    if view.0.is_null() {
+        return Reply::ok(ScreenshotCopy::refused(ScreenshotCopy::NO_PAGE));
+    }
+    if let Err(error) = ensure_bridge_host() {
+        return Reply::err(error);
+    }
+    submit_async(
+        |_, request| unsafe { ffi::ardia_bridge_copy_view_screenshot(view.0, request) },
+        &json!({}),
+        |c| typed(payload(c)?),
+        || EngineError::bad_argument("that view is gone"),
+    )
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(default)]
 pub struct ClassCheck {
@@ -1356,6 +1371,12 @@ impl BrowserEngine for MacEngine {
                 Ok((covered && cover > 0).then_some(cover))
             },
         )
+    }
+
+    fn copy_screenshot(&self, tab: EngineTabId) -> Reply<ScreenshotCopy> {
+        self.tab_async(tab, &json!({ "op": "copyScreenshot" }), |c| {
+            typed(payload(c)?)
+        })
     }
 
     fn uncover_page(&self, tab: EngineTabId, cover: u64, fade: bool) -> EngineResult<()> {

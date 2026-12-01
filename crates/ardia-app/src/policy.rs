@@ -267,6 +267,7 @@ impl AppCoordinator {
             | "forceReload" | "stop" | "copyUrl" | "copyUrlAsMarkdown" | "share" | "toggleMute"
             | "findInPage" | "zoomIn" | "zoomOut" | "zoomReset" | "devTools" | "toggleDevTools"
             | "viewSource" | "print" | "savePage" => tab.is_some(),
+            "copyScreenshot" => tab.is_some_and(|t| crate::page_screenshot::captures_page(&t.url)),
             "back" => tab.is_some_and(|t| t.live.can_go_back),
             "forward" => tab.is_some_and(|t| t.live.can_go_forward),
             "returnToPinnedUrl" => {

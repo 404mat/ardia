@@ -177,6 +177,7 @@ icons! {
     LockFill => "lock.fill", "<rect x=\"3.25\" y=\"7\" width=\"9.5\" height=\"7\" rx=\"1.75\" fill=\"#000\"/><path d=\"M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2\"/>";
     PlayTv => "play.tv", "<rect x=\"1.75\" y=\"2.75\" width=\"12.5\" height=\"9\" rx=\"2\"/><path d=\"M5.5 14h5M6.75 5.25v4l3.25-2Z\"/>";
     RecordCircle => "record.circle", "<circle cx=\"8\" cy=\"8\" r=\"6.25\"/><circle cx=\"8\" cy=\"8\" r=\"3.25\" fill=\"#000\"/>";
+    CameraViewfinder => "camera.viewfinder", "<path d=\"M1.75 4.75v-1.5a1.5 1.5 0 0 1 1.5-1.5h1.5M11.25 1.75h1.5a1.5 1.5 0 0 1 1.5 1.5v1.5M14.25 11.25v1.5a1.5 1.5 0 0 1-1.5 1.5h-1.5M4.75 14.25h-1.5a1.5 1.5 0 0 1-1.5-1.5v-1.5\"/><rect x=\"4.25\" y=\"5.5\" width=\"7.5\" height=\"5.5\" rx=\"1\"/><circle cx=\"8\" cy=\"8.25\" r=\"1.4\"/>";
 }
 
 pub struct IconElement {
