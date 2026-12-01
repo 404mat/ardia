@@ -2423,7 +2423,31 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         .slots
         .iter()
         .find(|s| s.tabs.contains(&active))
-        .map(|s| (dock_span(dock) + s.left, s.width));
+        .map(|slot| {
+            let whole = (dock_span(dock) + slot.left, slot.width);
+            if slot.tabs.len() < 2 {
+                return whole;
+            }
+            let slot_spans: Vec<crate::sidebar::strip_modes::SlotSpan> = layout
+                .slots
+                .iter()
+                .map(|s| crate::sidebar::strip_modes::SlotSpan {
+                    tabs: s.tabs.clone(),
+                    left: dock_span(dock) + s.left,
+                    width: s.width,
+                })
+                .collect();
+            crate::sidebar::strip_modes::group_member_spans(
+                &entries,
+                &slot_spans,
+                &active,
+                layout.widths,
+                &measures,
+            )
+            .get(&active)
+            .copied()
+            .unwrap_or(whole)
+        });
     let viewport = reveal_viewport(page_width, pinned, room_for_new_tab + count_room);
     let pad = EDGE_FADE + GAP;
     let target = |from: f32| {
@@ -2432,6 +2456,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
             .filter(|to| (to - from).abs() >= 0.5)
     };
     let mut keep_until = None;
+    let mut aimed = None;
     if let Some(x) = home {
         crate::sidebar::strip_modes::cancel_snap(&c.window.id);
         scroll.set_offset(point(px(-x), px(0.)));
@@ -2449,12 +2474,17 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         {
             crate::sidebar::strip_modes::cancel_snap(&c.window.id);
             scroll.set_offset(point(px(-to), px(0.)));
+            aimed = Some(to);
             if reason == Some(RevealReason::LayoutMoved) {
                 ardia_telemetry::counts::count("strip_selected_kept_in_view");
             }
         }
     }
-    let shown = target(scrolled).is_none();
+    let shown = target(aimed.unwrap_or(scrolled)).is_none();
+    let revealing = keep_until.is_some()
+        && span.is_some_and(|(x, w)| {
+            reveal_offset(x, w, aimed.unwrap_or(scrolled), viewport, pad).is_some()
+        });
     SCROLLS.with(|s| {
         if let Some(entry) = s.borrow_mut().get_mut(&c.window.id) {
             entry.1 = Some(Revealed {
@@ -2895,7 +2925,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         .child(measure_probe(probes))
         .child(bounds_probe(c.window.id.clone()))
         .child(crate::sidebar::strip_motion::frame_driver(
-            running || dragging_in.is_some() || (glow > 0.0 && glow < 1.0),
+            running || revealing || dragging_in.is_some() || (glow > 0.0 && glow < 1.0),
         ))
         .child(
             div()

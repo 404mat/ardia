@@ -125,3 +125,43 @@ fn opening_and_closing_a_group_keeps_the_selected_tab_in_view_on_a_crowded_top_s
             .unwrap_or_else(|e| panic!("nested={nested} after the group closes: {e}"));
     }
 }
+
+#[gpui::test]
+fn opening_a_wide_group_reveals_the_selected_member_not_the_group_start(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::SetTabLayout {
+            window: Some(browser.window.clone()),
+            layout: TabLayout::Top,
+        },
+    );
+    let tabs: Vec<TabId> = (0..40)
+        .map(|i| browser.new_tab(cx, &format!("https://wide{i}.test/")))
+        .collect();
+    browser.act(
+        cx,
+        Action::GroupTabs {
+            tabs: tabs[10..34].to_vec(),
+            name: "Wide".into(),
+            pinned: false,
+        },
+    );
+    let wide = browser
+        .state()
+        .groups
+        .values()
+        .find(|g| g.name == "Wide")
+        .map(|g| g.id.clone())
+        .expect("the group");
+    fold(&browser, cx, &wide, true);
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: tabs[33].clone(),
+        },
+    );
+    settle(&browser, cx);
+    fold(&browser, cx, &wide, false);
+    in_view(&browser, cx, &tabs[33]).unwrap_or_else(|e| panic!("after the wide group opens: {e}"));
+}
