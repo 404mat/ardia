@@ -524,9 +524,12 @@ impl<E: BrowserEngine + ?Sized> Extensions<'_, E> {
             .call("ac_extensions_install", json!({ "path": path }))
     }
 
-    pub fn install_crx(&self, path: &str) -> Reply<Value> {
-        self.0
-            .call("ac_extensions_install_crx", json!({ "path": path }))
+    pub fn install_crx(&self, path: &str, tab_id: Option<i32>) -> Reply<Value> {
+        let args = match tab_id {
+            Some(tab_id) => json!({ "path": path, "tabId": tab_id }),
+            None => json!({ "path": path }),
+        };
+        self.0.call("ac_extensions_install_crx", args)
     }
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Reply<Value> {

@@ -1417,6 +1417,10 @@ bool Listening() {
   Emit(@{@"event" : @"extensionInstallFailed", @"tab" : @(TabIdent(tab)), @"message" : message ?: @""});
 }
 
+- (void)engine:(ArdiaCoreEngine *)engine extensionFilesDropped:(NSArray<NSString *> *)paths tab:(ArdiaCoreTab *)tab {
+  Emit(@{@"event" : @"extensionFilesDropped", @"tab" : @(TabIdent(tab)), @"paths" : paths ?: @[]});
+}
+
 - (void)engine:(ArdiaCoreEngine *)engine deviceChooser:(NSDictionary<NSString *, id> *)chooser tab:(ArdiaCoreTab *)tab {
   if (!Listening()) {
     if ([chooser[@"open"] boolValue]) [EngineClass() cancelDeviceChooser:[chooser[@"id"] intValue]];
@@ -1678,6 +1682,31 @@ static void EmitTitle(ArdiaCoreTab *tab, NSString *event) {
 - (NSDictionary<NSString *, id> *)tab:(ArdiaCoreTab *)tab runContextMenu:(NSDictionary<NSString *, id> *)menu {
   id answer = Answer(@{@"question" : @"runContextMenu", @"tab" : @(TabIdent(tab)), @"menu" : menu ?: @{}});
   return [answer isKindOfClass:NSDictionary.class] ? answer : nil;
+}
+
+static uint64_t OwnerWindowIdent(ArdiaCoreTab *tab) {
+  ArdiaCoreProfile *profile = tab.profile;
+  if (!profile) return 0;
+  for (ArdiaCoreWindow *core in [Windows() liveObjects])
+    if ([[core tabsForProfile:profile] containsObject:tab]) return WindowIdent(core);
+  return 0;
+}
+
+- (NSArray<NSString *> *)tab:(ArdiaCoreTab *)tab answerFileChooser:(NSDictionary<NSString *, id> *)chooser {
+  if (![chooser isKindOfClass:NSDictionary.class]) return nil;
+  NSMutableDictionary *question = [chooser mutableCopy];
+  question[@"question"] = @"armedFileChooser";
+  question[@"tab"] = @(TabIdent(tab));
+  const uint64_t window = OwnerWindowIdent(tab);
+  if (window) question[@"window"] = @(window);
+  id answer = Answer(question);
+  if (![answer isKindOfClass:NSDictionary.class] || ![answer[@"handled"] isEqual:@YES]) return nil;
+  NSMutableArray<NSString *> *picks = [NSMutableArray array];
+  for (id path in [answer[@"paths"] isKindOfClass:NSArray.class] ? answer[@"paths"] : @[])
+    if ([path isKindOfClass:NSString.class] && [path length]) [picks addObject:path];
+  NSLog(@"[ardia-engine] file chooser answered for the ardia command: %@",
+        picks.count ? [NSString stringWithFormat:@"chose %lu", (unsigned long)picks.count] : @"cancelled");
+  return picks;
 }
 
 - (void)tab:(ArdiaCoreTab *)tab navigationBecameDownload:(NSString *)url {
@@ -2404,6 +2433,7 @@ NSDictionary *TabInfo(ArdiaCoreTab *tab) {
     @"faviconUrl" : tab.faviconURL ?: NSNull.null,
     @"themeColor" : tab.themeColor ?: NSNull.null,
     @"committedOrigin" : tab.committedOrigin ?: NSNull.null,
+    @"documentOrigin" : tab.documentOrigin ?: NSNull.null,
     @"committedHttpStatus" : @(tab.committedHTTPStatus),
     @"committedDocumentCount" : @(tab.committedDocumentCount),
     @"initialDocumentAccessed" : @(tab.initialDocumentAccessed),
@@ -2423,6 +2453,10 @@ NSDictionary<NSString *, TabOp> *TabOps() {
   dispatch_once(&once, ^{
     ops = @{
       @"info" : ^id(ArdiaCoreTab *tab, NSDictionary *) { return TabInfo(tab); },
+      @"pageWindowDragDocumentCurrent" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {
+        return @([tab respondsToSelector:@selector(pageWindowDragDocumentCurrentAt:)] &&
+                 [tab pageWindowDragDocumentCurrentAt:Num(a, @"press")]);
+      },
       @"navigationEntries" : ^id(ArdiaCoreTab *tab, NSDictionary *) { return tab.navigationEntries ?: @[]; },
       @"securityInfo" : ^id(ArdiaCoreTab *tab, NSDictionary *) { return tab.securityInfo ?: @{}; },
       @"passwordPrompt" : ^id(ArdiaCoreTab *tab, NSDictionary *) { return tab.passwordPrompt; },
@@ -2940,6 +2974,14 @@ extern "C" ArdiaBridgeStatus ardia_bridge_tab_async(uint64_t tabId, const char *
     ABCompletion *done = [[ABCompletion alloc] initWithRequest:request];
     if ([op isEqualToString:@"evaluate"]) {
       [tab evaluate:Str(args, @"code") completion:^(NSString *result) { [done finish:@{@"json" : result ?: NSNull.null}]; }];
+    } else if ([op isEqualToString:@"pageWindowDragHit"]) {
+      if (![tab respondsToSelector:@selector(pageWindowDragHit:pressAt:completion:)]) {
+        [done finish:@{@"eligible" : @NO}];
+      } else {
+        [tab pageWindowDragHit:Str(args, @"code")
+                      pressAt:Num(args, @"press")
+                   completion:^(BOOL eligible) { [done finish:@{@"eligible" : @(eligible)}]; }];
+      }
     } else if ([op isEqualToString:@"coverPage"]) {
       [ACPageCover coverTab:tab
                keepingShape:Flag(args, @"keepShape")
@@ -3131,14 +3173,13 @@ bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response) {
   if (gOwnPanels > 0 || !parent || !Hosted()) return false;
   const uint64_t window = ParentIdent(parent);
   if (!window || !FromChromium()) return false;
-  const bool open = [panel isKindOfClass:NSOpenPanel.class];
-  NSOpenPanel *openPanel = open ? (NSOpenPanel *)panel : nil;
+  if ([panel isKindOfClass:NSOpenPanel.class]) return false;
   id answer = Answer(@{
     @"question" : @"armedFilePanel",
     @"window" : @(window),
-    @"save" : @(!open),
-    @"multiple" : @(openPanel.allowsMultipleSelection),
-    @"files" : @(!open || openPanel.canChooseFiles),
+    @"save" : @YES,
+    @"multiple" : @NO,
+    @"files" : @YES,
     @"message" : @(panel.message.length > 0),
     @"accessory" : @(panel.accessoryView != nil),
     @"name" : panel.nameFieldStringValue ?: @"",
@@ -3147,7 +3188,7 @@ bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response) {
   NSMutableArray<NSURL *> *picks = [NSMutableArray array];
   for (id path in [answer[@"paths"] isKindOfClass:NSArray.class] ? answer[@"paths"] : @[])
     if ([path isKindOfClass:NSString.class] && [path length]) [picks addObject:[NSURL fileURLWithPath:path isDirectory:NO]];
-  NSLog(@"[ardia-engine] %@ panel answered for the ardia command: %@", open ? @"open" : @"save",
+  NSLog(@"[ardia-engine] save panel answered for the ardia command: %@",
         picks.count ? [NSString stringWithFormat:@"chose %lu", (unsigned long)picks.count] : @"cancelled");
   if (picks.count) ReturnPicks(panel, picks);
   *response = picks.count ? NSModalResponseOK : NSModalResponseCancel;
@@ -3171,7 +3212,6 @@ void Install() {
   static bool installed = false;
   if (installed) return;
   installed = true;
-  Hook(NSOpenPanel.class);
   Hook(NSSavePanel.class);
 }
 
@@ -3394,6 +3434,7 @@ namespace {
 
 bool CloseForeignWindow(NSWindow *window) {
   if (!window || window.sheetParent || !(window.styleMask & NSWindowStyleMaskClosable)) return false;
+  if ([NSStringFromClass(window.class) containsString:@"FullScreenWindow"]) return false;
   for (id live in [Windows() liveObjects])
     if ([live isKindOfClass:WindowClass()] && ((ArdiaCoreWindow *)live).window == window) return false;
   [window performClose:nil];

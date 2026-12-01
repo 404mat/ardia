@@ -38,7 +38,9 @@ pub use events::{
 };
 pub use launch::{LaunchOptions, is_background, merge_feature_lists};
 pub use mock::MockBrowserEngine;
-pub use policy::{ArmedPanel, DefaultPolicy, FilePanelAsk, HostPolicy, NewBrowserWindow};
+pub use policy::{
+    ArmedPanel, DefaultPolicy, FileChooserAsk, FilePanelAsk, HostPolicy, NewBrowserWindow,
+};
 pub use reply::{Reply, Responder};
 pub use services::{DownloadCommand, SecretValue, ServiceName, Services};
 pub use types::*;
@@ -196,6 +198,14 @@ pub trait BrowserEngine {
         extension_ids: &[String],
     ) -> EngineResult<ExtensionActionStates>;
     fn side_panel_url(&self, tab: EngineTabId, extension_id: &str) -> EngineResult<Option<String>>;
+    fn page_window_drag_document_current(&self, _tab: EngineTabId, _press: f64) -> bool {
+        false
+    }
+
+    fn page_window_drag_hit(&self, _tab: EngineTabId, _press: f64, _code: &str) -> Reply<bool> {
+        Reply::ok(false)
+    }
+
     fn evaluate_js(&self, tab: EngineTabId, code: &str) -> Reply<Option<Value>>;
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool>;
     fn choose_files_to_open(&self, window: Option<EngineWindowId>) -> Reply<Vec<PathBuf>> {

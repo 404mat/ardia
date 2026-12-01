@@ -28,15 +28,21 @@ thread_local! {
 pub type InkFn = dyn Fn([u8; 4]) -> Option<Arc<Image>> + Send + Sync;
 
 #[derive(Clone)]
-pub struct FaviconInker(Arc<InkFn>);
+pub enum FaviconInker {
+    Light(Arc<InkFn>),
+    DarkClassic(Arc<Image>),
+}
 
 impl FaviconInker {
     pub fn new(ink: impl Fn([u8; 4]) -> Option<Arc<Image>> + Send + Sync + 'static) -> Self {
-        FaviconInker(Arc::new(ink))
+        Self::Light(Arc::new(ink))
     }
 
     pub fn ink(&self, color: [u8; 4]) -> Option<Arc<Image>> {
-        (self.0)(color)
+        match self {
+            Self::Light(ink) => ink(color),
+            Self::DarkClassic(_) => None,
+        }
     }
 }
 
@@ -48,7 +54,11 @@ impl std::fmt::Debug for FaviconInker {
 
 impl PartialEq for FaviconInker {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        match (self, other) {
+            (Self::Light(a), Self::Light(b)) => Arc::ptr_eq(a, b),
+            (Self::DarkClassic(a), Self::DarkClassic(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 }
 

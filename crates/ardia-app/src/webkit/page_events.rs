@@ -70,7 +70,7 @@ impl AppCoordinator {
         crate::webkit::file_panel::install(Arc::new(move |tab, ask| {
             me.upgrade()
                 .map_or(ardia_engine::ArmedPanel::NotArmed, |coordinator| {
-                    coordinator.answer_armed_webkit_panel(tab, *ask)
+                    coordinator.answer_armed_webkit_panel(tab, ask)
                 })
         }));
     }
