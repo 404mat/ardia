@@ -2285,11 +2285,27 @@ fn take_copied_history(spec: &PageSpec) -> Option<(String, Vec<u8>)> {
     current.then_some((copied.url, copied.state))
 }
 
+fn saved_in_a_cleared_range(folder: &std::path::Path, file: &std::path::Path) -> bool {
+    let Ok(saved) = std::fs::metadata(file).and_then(|info| info.modified()) else {
+        return false;
+    };
+    history_writes().lock().map_or(true, |writes| {
+        writes.cleared_ranges.get(folder).is_some_and(|ranges| {
+            ranges
+                .iter()
+                .any(|(from, cleared_at)| saved >= *from && saved < *cleared_at)
+        })
+    })
+}
+
 fn saved_history(folder: &std::path::Path, tab: &TabId) -> Option<(String, Vec<u8>)> {
     if history_marker(folder, "forgotten").exists() {
         return None;
     }
     let file = folder.join(text::hex_upper(tab.as_str()));
+    if saved_in_a_cleared_range(folder, &file) {
+        return None;
+    }
     let data = std::fs::read(&file).ok()?;
     if data.len() > 32 * 1024 * 1024 {
         return None;
@@ -2393,6 +2409,7 @@ fn schedule_history_save(delegate: &PageDelegate) {
 
 #[derive(Default)]
 struct HistoryWrites {
+    cleared_ranges: HashMap<PathBuf, Vec<(std::time::SystemTime, std::time::SystemTime)>>,
     generations: HashMap<PathBuf, u64>,
     written: HashMap<PathBuf, u64>,
     epochs: HashMap<PathBuf, Option<String>>,
@@ -2467,6 +2484,13 @@ fn clear_history(profile: &str, since_ms: Option<f64>) {
         .filter(|ms| ms.is_finite() && *ms > 0.0)
         .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(ms / 1000.0));
     if let Some(cutoff) = cutoff {
+        if let Ok(mut writes) = history_writes().lock() {
+            writes
+                .cleared_ranges
+                .entry(folder.clone())
+                .or_default()
+                .push((cutoff, std::time::SystemTime::now()));
+        }
         queue_history(HistoryJob::RemoveSince(folder, cutoff));
         return;
     }
@@ -3439,6 +3463,49 @@ mod history_tests {
         assert!(
             restorable_snapshot(&folder, &kept),
             "a kept snapshot still restores after the clear"
+        );
+    }
+
+    #[test]
+    fn tab_history_a_waiting_clear_will_remove_is_never_read() {
+        let _alone = drain_alone();
+        let dir = tempfile::tempdir().unwrap();
+        set_history_dir(Some(dir.path().to_path_buf()));
+        let folder = history_folder("Default").unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        let now = std::time::SystemTime::now();
+        let (older, newer) = (TabId::new("older"), TabId::new("newer"));
+        let file = |tab: &TabId| folder.join(text::hex_upper(tab.as_str()));
+        snapshot_file(&file(&older), "https://older.example", None);
+        written_at(&file(&older), now - std::time::Duration::from_secs(2 * 3600));
+        snapshot_file(&file(&newer), "https://newer.example", None);
+        let cutoff_ms = (now - std::time::Duration::from_secs(3600))
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+            * 1000.0;
+        refuse_history_worker(true);
+        clear_history("Default", Some(cutoff_ms));
+        let inside_while_waiting = saved_history(&folder, &newer);
+        let before_while_waiting = saved_history(&folder, &older);
+        refuse_history_worker(false);
+        let drained =
+            history_saved_by(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        snapshot_file(&file(&newer), "https://after-the-clear.example", None);
+        let saved_after = saved_history(&folder, &newer);
+        set_history_dir(None);
+        assert!(drained.succeeded);
+        assert!(
+            inside_while_waiting.is_none(),
+            "history the waiting clear will remove isn't read"
+        );
+        assert!(
+            before_while_waiting.is_some(),
+            "history saved before the cutoff still is"
+        );
+        assert!(
+            saved_after.is_some(),
+            "history saved after the clear is read again"
         );
     }
 
