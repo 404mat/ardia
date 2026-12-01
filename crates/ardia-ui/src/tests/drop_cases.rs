@@ -838,11 +838,8 @@ fn folders_groups_and_splits_dropped_beside_a_collapsed_group_land_next_to_it_ou
         };
         for tab in folder_tabs {
             let pinned = after.tab(tab.as_str()).and_then(|t| t.pin.clone());
-            assert_eq!(
-                pinned.is_some(),
-                beside == "g0",
-                "{case}: {tab:?} {pinned:?}"
-            );
+            let wanted = (beside == "g0").then_some(TabPin::Row);
+            assert_eq!(pinned, wanted, "{case}: {tab:?}");
             assert!(after.group_of(tab.as_str()).is_none(), "{case}");
         }
     }
