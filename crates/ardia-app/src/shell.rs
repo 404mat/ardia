@@ -901,6 +901,7 @@ pub fn install(
             let coordinator = coordinator.clone();
             async move {
                 coordinator.begin_shutdown();
+                crate::webkit::page::close_main_pump();
                 if !coordinator.flush() {
                     log::warn!("the session didn't finish saving before quitting");
                 }

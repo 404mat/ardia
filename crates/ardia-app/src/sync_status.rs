@@ -205,12 +205,25 @@ impl AppCoordinator {
     }
 
     pub(crate) fn write_sync_type(&self, data_type: &str, on: bool) {
+        self.write_sync_type_then(data_type, on, None);
+    }
+
+    pub(crate) fn write_sync_type_then(
+        &self,
+        data_type: &str,
+        on: bool,
+        ack: Option<crate::sync_engine::ui_bridge::ChoiceAck>,
+    ) {
         if !ardia_state::sync::DATA_TYPES.contains(&data_type) {
+            if let Some(ack) = ack {
+                ack.answer(false);
+            }
             return;
         }
-        crate::sync_engine::ui_bridge::choose(
+        crate::sync_engine::ui_bridge::choose_then(
             self,
             crate::sync_engine::ui_bridge::SyncChoice::Type(data_type.to_owned(), on),
+            ack,
         );
     }
 
@@ -234,27 +247,8 @@ impl AppCoordinator {
                 .map(|link| link.profile_id.clone())
                 .collect(),
         };
-        let state = self.store.snapshot();
-        for profile in &synced {
-            if state
-                .profiles
-                .get(profile)
-                .is_some_and(|found| found.sync_tabs != on)
-            {
-                let _ = self.store.dispatch(ardia_state::Action::UpdateProfile {
-                    profile: profile.clone(),
-                    patch: ardia_state::actions::ProfilePatch {
-                        sync_tabs: Some(on),
-                        ..ardia_state::actions::ProfilePatch::default()
-                    },
-                });
-            }
-        }
         for profile in synced {
-            crate::sync_engine::ui_bridge::choose(
-                self,
-                crate::sync_engine::ui_bridge::SyncChoice::OpenTabs(profile, on),
-            );
+            self.write_profile_tabs_synced(profile, on);
         }
     }
 

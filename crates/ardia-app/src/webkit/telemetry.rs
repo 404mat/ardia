@@ -37,6 +37,7 @@ pub const WEBKIT_COUNTS: &[(&str, &str)] = &[
     ("workerClick", "webkit_worker_clicks"),
     ("translation", "webkit_translations"),
     ("siteSettingApplied", "webkit_site_settings_applied"),
+    ("filePanel", "webkit_file_panels"),
     ("uploadFiltered", "webkit_uploads_filtered"),
     ("screenShareRequest", "webkit_screen_share_requests"),
     ("screenShareAllowed", "webkit_screen_share_allowed"),
