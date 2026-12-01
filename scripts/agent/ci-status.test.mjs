@@ -380,6 +380,25 @@ test("a new head isn't green until its checks have had time to register", async 
   assert.equal(settled.status, 0, settled.stderr);
 });
 
+test("checks fetched before the settle period ends, or from a poller that doesn't record first sight, aren't green yet", async (t) => {
+  const { env, run } = fixture(t);
+  const cache = join(env.AC_CI_CACHE, "example--repo");
+  mkdirSync(cache, { recursive: true });
+  const now = Date.now() / 1000;
+  const entry = (extra) => ({ number: 7, branch: "branch-7", head: pr(7).headRefOid, rollup: "SUCCESS", counts: { success: 1 }, checks: [{ workflow: "CI", name: "build", state: "SUCCESS", at: "" }], ...extra });
+  const holder = spawn("python3", ["-c", "import fcntl, sys, time; f = open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); time.sleep(30)", join(cache, "poller.lock")], { stdio: ["ignore", "pipe", "ignore"] });
+  t.after(() => holder.kill("SIGKILL"));
+  await new Promise((resolve) => holder.stdout.once("data", resolve));
+  for (const [label, prs] of [
+    ["fetched 60 s after first sight", { 7: entry({ head_seen_at: now - 200, detailed_at: now - 140, fetched_at: now - 1 }) }],
+    ["no first-sight record", { 7: entry({ detailed_at: now - 1, fetched_at: now - 1 }) }],
+  ]) {
+    writeFileSync(join(cache, "status.json"), JSON.stringify({ repo: "example/repo", fetched_at: now, errors: [], failed: [], poll: 1, runs: {}, prs }));
+    const result = run(["7"], { AC_CI_SETTLE: "120", AC_CI_POLL: "600" });
+    assert.match(result.stdout, /, pending, /, label);
+  }
+});
+
 test("one --deadline covers the first read too", (t) => {
   const { run } = fixture(t);
   const started = Date.now();

@@ -20,8 +20,9 @@ A PR is green when the latest result of every check (per workflow and check name
 cancelled with nothing after it, and pending otherwise; a PR with more than 100 checks is never called green from a
 partial list. A wait never answers for another head: --head names the commit; without it, when the PR's branch is
 the one checked out here (or the branch it tracks) and the PR isn't from a fork, the wait is for this checkout's HEAD, and otherwise it trusts only
-checks fetched after it started, so the result from before a push is never returned. A head reads green only once it
-has been seen for AC_CI_SETTLE seconds (default 120), since GitHub registers a new head's checks over its first
+checks fetched after it started, so the result from before a push is never returned. A head reads green only from checks
+fetched at least AC_CI_SETTLE seconds (default 120) after it was first seen (by the poller, or by this reader when an
+older poller doesn't record it), since GitHub registers a new head's checks over its first
 minute or two and a rollup of the few that exist can look green. One --deadline (default 540 s) covers the whole call.
 
 While one of GitHub's API limits is spent (GraphQL for PRs, REST for runs), the poller stops calling that API until it
@@ -52,6 +53,7 @@ STALE_AFTER = max(3 * POLL, 30)
 DETAILED_PER_POLL = int(os.environ.get("AC_CI_DETAILED_PER_POLL", "15"))
 OLD_RUNS_PER_POLL = int(os.environ.get("AC_CI_OLD_RUNS_PER_POLL", "10"))
 SETTLE = float(os.environ.get("AC_CI_SETTLE", "120"))
+HEADS_FIRST_READ = {}
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
 FAILING = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 PASSING = {"SUCCESS", "SKIPPED", "NEUTRAL"}
@@ -349,8 +351,11 @@ def pr_verdict(entry, head=None):
     if head and not (entry.get("head") or "").startswith(head):
         return "pending"
     verdict = checks_verdict(entry)
-    if verdict == "green" and time.time() - entry.get("head_seen_at", 0) < SETTLE:
-        return "pending"
+    if verdict == "green":
+        seen = entry.get("head_seen_at") or HEADS_FIRST_READ.setdefault(entry.get("head"), time.time())
+        fetched = entry.get("detailed_at") or entry.get("fetched_at") or 0
+        if fetched - seen < SETTLE:
+            return "pending"
     return verdict
 
 
