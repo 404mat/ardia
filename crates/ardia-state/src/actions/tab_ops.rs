@@ -213,6 +213,16 @@ impl Tx<'_> {
         {
             self.adopt_parked_pins(&tab.window_id, &tab.profile_id);
         }
+        if leaving
+            && kind == Some(WindowKind::Main)
+            && self.s.focus_order.first() == Some(&tab.window_id)
+        {
+            self.s.last_profile_id = Some(tab.profile_id.clone());
+            self.out.changes.note(Topics::FOCUS, false);
+            self.out
+                .counts
+                .push(("focused_tab_activation_profile_updates", 1));
+        }
         if let Some(w) = self.window_mut(&tab.window_id) {
             if kind != Some(WindowKind::Incognito) {
                 w.profile_id = tab.profile_id.clone();
