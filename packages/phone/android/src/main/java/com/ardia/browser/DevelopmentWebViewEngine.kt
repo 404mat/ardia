@@ -224,9 +224,9 @@ class DevelopmentWebViewEngine(
 
     private val mediaParking = PageMediaParking({ hostActivity() }, { pageSize })
 
-    private val mediaSettle = Runnable { mediaSettler.settle() }
+    private val mediaSettle: Runnable = Runnable { mediaSettler.settle() }
 
-    private val mediaSettler = PageMediaSettler(
+    private val mediaSettler: PageMediaSettler = PageMediaSettler(
         keeper = mediaKeeper,
         roster = roster,
         clock = android.os.SystemClock::uptimeMillis,
