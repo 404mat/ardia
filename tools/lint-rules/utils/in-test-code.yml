@@ -4,7 +4,9 @@ rule:
   any:
     - inside:
         stopBy: end
-        kind: mod_item
+        any:
+          - kind: mod_item
+          - kind: function_item
         follows:
           stopBy:
             not:

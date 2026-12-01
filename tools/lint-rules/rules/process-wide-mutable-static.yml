@@ -22,7 +22,9 @@ rule:
     - not:
         has:
           field: type
-          regex: ^((std::sync::)?(OnceLock|LazyLock)\s*<\s*)?(std::sync::|parking_lot::)?(Mutex|RwLock)\s*<\s*\(\s*\)\s*,?\s*>(\s*,?\s*>)?$
+          any:
+            - regex: ^((std::sync::)?OnceLock\s*<\s*)?(std::sync::|parking_lot::)?(Mutex|RwLock)\s*<\s*\(\s*\)\s*,?\s*>(\s*,?\s*>)?$
+            - regex: ^(std::sync::)?LazyLock\s*<\s*(std::sync::|parking_lot::)?(Mutex|RwLock)\s*<\s*\(\s*\)\s*,?\s*>\s*(,\s*[\s\S]*)?>$
     - not:
         follows:
           stopBy:

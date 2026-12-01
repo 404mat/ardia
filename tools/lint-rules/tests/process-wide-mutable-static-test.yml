@@ -71,6 +71,20 @@ valid:
     mod spaced_checks {
         static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
     }
+  - |
+    static EXPLICIT_INIT_GATE: LazyLock<Mutex<()>, fn() -> Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+  - |
+    static EXPLICIT_INIT_RW_GATE: std::sync::LazyLock<parking_lot::RwLock<()>, fn() -> parking_lot::RwLock<()>> = std::sync::LazyLock::new(Default::default);
+  - |
+    #[cfg(test)]
+    fn helper() {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
+  - |
+    #[cfg(all(test, target_os = "macos"))]
+    fn mac_helper() {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
 invalid:
   - |
     static MOUSE: Mutex<MouseUp> = Mutex::new(MouseUp::new());
@@ -111,3 +125,10 @@ invalid:
   - |
     #[cfg(all( not(test), unix))]
     static SPACED_LIVE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+  - |
+    static EXPLICIT_INIT_STATE: LazyLock<Mutex<Vec<()>>, fn() -> Mutex<Vec<()>>> = LazyLock::new(Default::default);
+  - |
+    #[cfg(not(test))]
+    fn live_helper() {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
