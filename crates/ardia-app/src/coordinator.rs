@@ -53,6 +53,7 @@ pub struct CoordinatorConfig {
     pub scratch: bool,
     pub favicon_dir: Option<PathBuf>,
     pub delays_new_tab_pages: bool,
+    pub reads_config_at_launch: bool,
 }
 
 impl Default for CoordinatorConfig {
@@ -66,6 +67,7 @@ impl Default for CoordinatorConfig {
             scratch: false,
             favicon_dir: None,
             delays_new_tab_pages: false,
+            reads_config_at_launch: false,
         }
     }
 }
@@ -312,6 +314,9 @@ pub struct AppCoordinator {
     quit_cancels_applied: AtomicU64,
     pub(crate) events_ahead: Mutex<VecDeque<ardia_engine::EngineEvent>>,
     pub(crate) started: AtomicBool,
+    pub(crate) launch_actions_ran: AtomicBool,
+    pub(crate) launch_window_up: AtomicBool,
+    pub(crate) launch_config_pending: AtomicBool,
     pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
     link_batches: Mutex<crate::links::LinkBatches>,
     next_link_batch: std::sync::atomic::AtomicU64,
@@ -359,6 +364,7 @@ impl AppCoordinator {
         let shutting_down = Arc::new(AtomicBool::new(false));
         let feed = EngineFeed::attach(engine.as_ref(), store.clone(), shutting_down.clone());
         let backend = engine.backend();
+        let reads_config_at_launch = config.reads_config_at_launch;
         let coordinator = Arc::new_cyclic(|me: &Weak<AppCoordinator>| AppCoordinator {
             icon_disk: config.favicon_dir.clone().and_then(|dir| {
                 let me = me.clone();
@@ -396,6 +402,9 @@ impl AppCoordinator {
             quit_cancels_applied: AtomicU64::new(0),
             events_ahead: Mutex::new(VecDeque::new()),
             started: AtomicBool::new(false),
+            launch_actions_ran: AtomicBool::new(false),
+            launch_window_up: AtomicBool::new(false),
+            launch_config_pending: AtomicBool::new(reads_config_at_launch),
             pending_urls: Mutex::new(Vec::new()),
             link_batches: Mutex::new(crate::links::LinkBatches::default()),
             next_link_batch: std::sync::atomic::AtomicU64::new(1),
@@ -4130,11 +4139,15 @@ impl UiHost for AppCoordinator {
             bridge.gpui_requested.remove(&window_id);
             bridge.gpui.insert(window_id.clone(), handle);
         }
-        let little = self
+        let kind = self
             .store
             .snapshot()
             .window(window_id.as_str())
-            .is_some_and(|w| w.kind == ardia_state::windows::WindowKind::LittleArdia);
+            .map(|w| w.kind);
+        if kind.is_some_and(|k| k.has_tabs()) && !self.launch_actions_ran.load(Ordering::Acquire) {
+            self.post(AppCoordinator::note_launch_window);
+        }
+        let little = kind == Some(ardia_state::windows::WindowKind::LittleArdia);
         if little
             && let Some(native) = self
                 .engine_window(&window_id)
