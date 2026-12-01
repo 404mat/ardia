@@ -516,7 +516,10 @@ mod tests {
         let missing = dir.join("plugins");
         let root = Root::new(missing.to_str().unwrap().to_owned());
         assert_eq!(
-            hits(std::slice::from_ref(&root), std::slice::from_ref(&root.stream)),
+            hits(
+                std::slice::from_ref(&root),
+                std::slice::from_ref(&root.stream)
+            ),
             vec![missing.to_str().unwrap().to_owned()],
             "FSEvents reports a coalesced or dropped batch as a rescan of the parent, which may hold the folder"
         );
