@@ -21,7 +21,7 @@ class LoginIndexTest {
     fun escapedBytesCountsExactlyLikeTheCompanion() {
         val samples = listOf("", "ada", "\"", "\\", "/", "https://shop.example", "\n", "\u0000", "\u001f", "\u2028", "\u2029", "é", "€", "😀", "\ud800", "\udc00", "a\ud83dz", "\ud83d\ude00\ud83d", "\u007f", "\u0080", "\u07ff", "\u0800", "\uffff") +
             SharedFixtures.hostile.map { it.second }
-        assertEquals(SharedFixtures.companionEscapedBytes(samples), samples.map(LoginRows.escapedBytes))
+        assertEquals(SharedFixtures.companionEscapedBytes(samples), samples.map { LoginRows.escapedBytes(it) })
     }
 
     @Test
