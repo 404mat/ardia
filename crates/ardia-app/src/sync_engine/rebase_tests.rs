@@ -1039,3 +1039,47 @@ fn adding_a_dependent_never_recreates_an_owner_deleted_here_before_sync_took_the
         "Work, deleted here, isn't brought back to share its data"
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn a_profile_from_another_device_is_neither_added_nor_removed_while_sync_stops_or_once_marked_for_removal()
+ {
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = mac("remote-guards-a");
+    let work = a.create_profile("Work");
+    turn_on(&a, &folder);
+    let work_sync = a.sync_id(&work).unwrap();
+    a.relaunch(without(&a.session(), &work), "remote-guards-2");
+    a.cycle();
+    assert!(
+        a.remote_names().contains(&"Work".to_owned()),
+        "Work is offered"
+    );
+    a.engine
+        .stopping
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        a.engine.add_remote_profile(&work_sync),
+        None,
+        "no add while sync stops"
+    );
+    assert_eq!(
+        a.engine.remove_remote_profile_saved(&work_sync),
+        None,
+        "no removal while sync stops"
+    );
+    a.engine
+        .stopping
+        .store(false, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        a.engine.remove_remote_profile_saved(&work_sync),
+        Some(true),
+        "the removal mark is saved"
+    );
+    assert_eq!(
+        a.engine.add_remote_profile(&work_sync),
+        None,
+        "a profile marked for removal isn't added back"
+    );
+    assert!(!a.remote_names().contains(&"Work".to_owned()));
+}

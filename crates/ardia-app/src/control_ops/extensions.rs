@@ -235,6 +235,12 @@ fn uninstall(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
                 name_of(&x)
             )));
         };
+        if !c.a_person_can_see_questions() {
+            return Err(super::kit::unseen(format!(
+                "{} wasn't removed",
+                name_of(&x)
+            )));
+        }
         let message = if flag(&x, "fromWebStore") {
             "Its data and settings will be removed too.".to_owned()
         } else {
@@ -505,7 +511,7 @@ pub const METHODS: &[SocketMethod] = &[
         params: || old::params("extensions.uninstall"),
         result: "{removed}",
         run: Run::Later(uninstall),
-        wait: None,
+        wait: Some(super::table::A_PERSON_ANSWERS),
     },
     SocketMethod {
         name: "extensions.install",

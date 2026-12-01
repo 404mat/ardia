@@ -296,6 +296,11 @@ fn delete(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
             "Profile {id} wasn't deleted: Ardia asks the user first, and no window is open to ask in."
         ))));
     };
+    if !c.a_person_can_see_questions() {
+        return done(Err(super::kit::unseen(format!(
+            "Profile {id} wasn't deleted"
+        ))));
+    }
     let name = s
         .profiles
         .get(&id)
@@ -390,6 +395,6 @@ pub const METHODS: &[SocketMethod] = &[
         params: || old::params("profiles.delete"),
         result: "{deleted}",
         run: Run::Later(delete),
-        wait: None,
+        wait: Some(super::table::A_PERSON_ANSWERS),
     },
 ];

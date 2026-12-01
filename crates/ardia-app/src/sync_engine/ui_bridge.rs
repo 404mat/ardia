@@ -886,9 +886,24 @@ pub fn action(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
 pub fn add_remote_profile(
     coordinator: &AppCoordinator,
     sync_id: String,
+    still_wanted: impl FnOnce() -> bool + Send + 'static,
 ) -> futures::channel::oneshot::Receiver<Option<ProfileId>> {
     on_sync_thread(coordinator, None, move |engine| {
-        engine.add_remote_profile(&sync_id)
+        still_wanted()
+            .then(|| engine.add_remote_profile(&sync_id))
+            .flatten()
+    })
+}
+
+pub fn remove_remote_profile(
+    coordinator: &AppCoordinator,
+    sync_id: String,
+    still_wanted: impl FnOnce() -> bool + Send + 'static,
+) -> futures::channel::oneshot::Receiver<Option<bool>> {
+    on_sync_thread(coordinator, None, move |engine| {
+        still_wanted()
+            .then(|| engine.remove_remote_profile_saved(&sync_id))
+            .flatten()
     })
 }
 

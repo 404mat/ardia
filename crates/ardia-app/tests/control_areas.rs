@@ -34,6 +34,10 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::configured(false)
+    }
+
+    fn configured(background: bool) -> Self {
         let scope = ControlScope::isolated();
         let dir = tempfile::tempdir().expect("dir");
         let engine = Arc::new(MockBrowserEngine::started());
@@ -47,6 +51,7 @@ impl Rig {
         ));
         let config = CoordinatorConfig {
             data_dir: Some(dir.path().to_path_buf()),
+            background,
             ..CoordinatorConfig::default()
         };
         let app = AppCoordinator::new(store, shared, config);
@@ -671,6 +676,27 @@ fn sync_refuses_like_the_old_socket_while_it_is_off() {
         message == "Sync isn't available in this build of Ardia."
             || message == "Sync is off; turn it on in Settings › General before listing devices.",
         "{message}"
+    );
+}
+
+#[test]
+fn a_question_nobody_can_see_is_refused_rather_than_read_as_cancel() {
+    let mut rig = Rig::configured(true);
+    let made = rig.result("profiles.create", json!({ "name": "Work" }));
+    let id = made["id"].as_str().expect("a profile id").to_owned();
+    let (code, message) = rig.error("profiles.delete", json!({ "profile": id }));
+    assert_eq!(code, "refused", "{message}");
+    assert!(
+        message.contains("nobody can see that question"),
+        "{message}"
+    );
+    assert!(
+        rig.app
+            .store()
+            .snapshot()
+            .profiles
+            .contains_key(&ardia_state::ProfileId::from(id.as_str())),
+        "the profile is still there"
     );
 }
 

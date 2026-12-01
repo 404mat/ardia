@@ -627,6 +627,17 @@ impl AppCoordinator {
         self.test_confirm_titled(question, "Cancel")
     }
 
+    pub(crate) fn a_person_can_see_questions(&self) -> bool {
+        let test = std::env::var(crate::control_peer::TEST_ENV).ok();
+        !self.config.background
+            || crate::menu_test::dialog_test_file(
+                self.config.scratch,
+                self.config.data_dir.as_deref(),
+                test.as_deref(),
+            )
+            .is_some()
+    }
+
     fn test_confirm_titled(
         &self,
         question: &Confirmation,
