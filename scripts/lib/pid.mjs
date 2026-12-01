@@ -14,7 +14,14 @@ const validPid = (pid) => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7ffff
 
 export const isAlive = (pid) => validPid(pid) && signalState(pid) !== "gone";
 
+let procHidesProcesses;
+const procHidesSome = () =>
+  (procHidesProcesses ??= readFileSync("/proc/self/mountinfo", "utf8")
+    .split("\n")
+    .some((line) => line.split(" ")[4] === "/proc" && /[ ,]hidepid=(?!(0|off)(,|$))/.test(line)));
+
 function linuxProcessTable() {
+  if (procHidesSome()) return null;
   return readdirSync("/proc").flatMap((name) => {
     if (!/^\d+$/.test(name)) return [];
     let stat;
@@ -30,7 +37,7 @@ function linuxProcessTable() {
 }
 
 function psProcessTable() {
-  const ps = spawnSync("ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8", timeout: 5000 });
+  const ps = spawnSync("ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8", timeout: 2000 });
   if (ps.status !== 0) return null;
   return ps.stdout.trim().split("\n").map((line) => {
     const [pgid, stat = ""] = line.trim().split(/\s+/);

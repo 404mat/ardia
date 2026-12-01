@@ -36,6 +36,7 @@ test("groupAlive counts a group whose only members are exited but unreaped as go
       printed += chunk;
       if (printed.includes("\n")) resolve(Number(printed));
     });
+    parent.once("error", reject);
     parent.once("exit", (code) => reject(new Error(`perl exited ${code} before printing its child's pid`)));
   });
   for (const end = Date.now() + 5000; Date.now() < end && (signalState(-zombie) === "gone" || groupAlive(zombie)); ) await new Promise((r) => setTimeout(r, 20));
