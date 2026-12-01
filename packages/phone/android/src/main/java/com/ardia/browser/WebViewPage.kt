@@ -531,7 +531,7 @@ internal class WebViewPage(
             WebViewCompat.addDocumentStartJavaScript(web, TouchScrollers.script, setOf("*"))
             WebViewCompat.addDocumentStartJavaScript(web, PageBlobs.script, setOf("*"))
         }
-        if (engine.supportsMessageListener && com.ardia.logins.LoginMirror.isolatedWorldsSupported()) installLogins(web)
+        if (engine.supportsMessageListener && com.ardia.logins.LoginStore.isolatedWorldsSupported()) installLogins(web)
         if (engine.supportsMessageListener) {
             WebViewCompat.addWebMessageListener(web, PageScripts.BRIDGE_NAME, setOf("*")) { _, message, origin, isMainFrame, reply ->
                 val data = if (message.type == androidx.webkit.WebMessageCompat.TYPE_STRING) message.data else null

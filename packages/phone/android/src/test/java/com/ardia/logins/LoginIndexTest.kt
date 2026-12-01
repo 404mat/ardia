@@ -45,7 +45,7 @@ class LoginIndexTest {
         val good = LoginRows.eligible(listOf(owner("p1", SyncedLogin("https://shop.example", "ada", seal))), emptyList(), false).rows.single()
         assertTrue(LoginRows.within(listOf(good)))
         assertFalse(LoginRows.within(listOf(good, good)))
-        for (bad in listOf(good.copy(id = "x".repeat(22)), good.copy(origin = "http://shop.example"), good.copy(username = "ada‮"), good.copy(sealed = "nope"), good.copy(owner = "bad owner"), good.copy(username = "é".repeat(257)))) {
+        for (bad in listOf(good.copy(id = "x".repeat(22)), good.copy(origin = "http://shop.example"), good.copy(username = "ada‮"), good.copy(sealed = "no!e"), good.copy(owner = "bad owner"), good.copy(username = "é".repeat(257)))) {
             assertFalse(bad.toString(), LoginRows.within(listOf(bad)))
         }
     }

@@ -104,10 +104,23 @@ class Rig(
     val directory: File = Files.createTempDirectory("logins").toFile(),
 ) {
     val counted = ArrayList<Pair<String, Int>>()
+    var countedUnderLock = false
+    var owedDone = 0
     val lab = ArrayList<String>()
     val replica = Replica()
     val files = FaultyFiles(directory)
-    val store = LoginStore(files, keys, conditions, { field, by -> counted += field to by }, { lab += it })
+    val store: LoginStore = LoginStore(
+        files,
+        keys,
+        conditions,
+        { field, by ->
+            countedUnderLock = countedUnderLock || this.store.lockHeld
+            counted += field to by
+        },
+        { lab += it },
+        revokeWaitMillis = 200,
+        owedRevokeDone = { owedDone += 1 },
+    )
     val profiles = listOf(profile("p1", "Personal"), profile("p2", "Work"))
 
     fun view(vararg owners: SyncedLoginOwner, current: Boolean = true, session: LoginConnection = connection("s1"), truncated: Boolean = false, wrapper: PasswordKeyWrapper = replica.wrapper) =

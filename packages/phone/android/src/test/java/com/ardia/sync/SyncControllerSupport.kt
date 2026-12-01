@@ -84,6 +84,10 @@ class FakeDevice(var enabledOnStart: Boolean = true) : SyncDevice {
 
     override fun loginSession(): LoginConnection? = if (isEnabled) LoginConnection("connection-1", 1) else null
 
+    override fun requestStop() {
+        record("requestStop")
+    }
+
     private fun record(call: String) {
         calls += call
         threads += Thread.currentThread().name

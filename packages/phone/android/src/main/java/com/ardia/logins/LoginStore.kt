@@ -17,6 +17,9 @@ import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.Cipher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,9 +35,11 @@ class LoginStore(
     val files: LoginFiles,
     val keys: LoginKeyPairs,
     private val conditions: LoginConditions,
-    private val count: (field: String, by: Int) -> Unit = { _, _ -> },
+    private val counter: (field: String, by: Int) -> Unit = { _, _ -> },
     private val lab: (String) -> Unit = {},
     private val random: SecureRandom = SecureRandom(),
+    private val revokeWaitMillis: Long = 2_000,
+    private val owedRevokeDone: () -> Unit = {},
 ) : LoginSink {
     private class Published(val activation: String, val connection: String, val rows: Map<String, IndexRow>, val byOrigin: Map<PageOrigin, List<LoginEntry>>)
 
@@ -42,10 +47,17 @@ class LoginStore(
 
     private class View(val eligible: EligibleLogins, val wrapper: PasswordKeyWrapper)
 
-    private val lock = Any()
+    private val lock = ReentrantLock()
     private var generation = 0L
+    private val queuedCounts = ArrayList<String>()
+    private var owedDone = false
+
+    @Volatile
     private var session: LoginConnection? = null
     private var newestSerial = 0L
+
+    @Volatile
+    private var owed = false
 
     @Volatile
     private var published: Published? = null
@@ -56,66 +68,137 @@ class LoginStore(
 
     val count: Int get() = published?.rows?.size ?: 0
 
+    val revokePending: Boolean get() = owed
+
+    val lockHeld: Boolean get() = lock.isLocked
+
     val activation: String? get() = published?.activation
 
     fun offers(page: PageOrigin): List<LoginEntry> = published?.byOrigin?.get(page).orEmpty()
 
     fun ready(): Boolean = runCatching { conditions.switchedOn() && conditions.lock() == Readiness.READY }.getOrDefault(false)
 
-    override fun session(connection: LoginConnection?): Boolean = synchronized(lock) {
-        if (connection != null && connection.serial < newestSerial) return@synchronized false
-        if (connection != null) newestSerial = connection.serial
-        session = connection
-        settleLocked(null)
-    }
-
-    override fun revoke(): Boolean = synchronized(lock) { revokeLocked("asked") }
-
-    fun reconcile(): Boolean = synchronized(lock) { settleLocked(null) }
-
-    override fun mirror(connection: LoginConnection, owners: List<SyncedLoginOwner>?, truncated: Boolean, profiles: List<SyncedProfile>, current: Boolean, wrapper: PasswordKeyWrapper) {
-        val captured = synchronized(lock) { generation }
-        val view = if (current && owners != null) View(LoginRows.eligible(owners, profiles, truncated), wrapper) else null
-        synchronized(lock) {
-            if (session != connection) return
-            if (generation != captured) {
-                lab("pass dropped: a revoke ran while it read the view")
-                return
-            }
-            settleLocked(view)
+    override fun session(connection: LoginConnection?): Boolean {
+        if (connection == null) {
+            session = null
+            return guardedRevoke("connection none")
+        }
+        return locked {
+            if (connection.serial < newestSerial) return@locked false
+            newestSerial = connection.serial
+            session = connection
+            settleLocked(null)
         }
     }
 
-    fun <T> dispatch(entry: LoginEntry, authorized: Cipher, deliver: (CharArray) -> T?): T? = synchronized(lock) {
-        val now = published ?: return@synchronized null
-        val connection = session ?: return@synchronized null
-        if (now.activation != entry.activation || now.connection != connection.id || !ready()) return@synchronized null
-        val state = (files.readState() as? Read.Present)?.value ?: return@synchronized null
-        if (state.activation != entry.activation || state.connection != connection.id) return@synchronized null
-        val row = now.rows[entry.id] ?: return@synchronized null
-        if (row.origin != entry.origin.serialized || row.username != entry.username) return@synchronized null
-        val key = (files.readKey() as? Read.Present)?.value ?: return@synchronized null
-        if (key.activation != entry.activation || key.connection != connection.id) return@synchronized null
-        val wrapped = runCatching { Base64.getDecoder().decode(key.wrapped) }.getOrNull() ?: return@synchronized null
+    override fun revoke(): Boolean = guardedRevoke("asked")
+
+    fun reconcile(): Boolean = locked { settleLocked(null) }
+
+    override fun mirror(connection: LoginConnection, owners: List<SyncedLoginOwner>?, truncated: Boolean, profiles: List<SyncedProfile>, current: Boolean, wrapper: PasswordKeyWrapper) {
+        val captured = locked { generation }
+        val view = if (current && owners != null) View(LoginRows.eligible(owners, profiles, truncated), wrapper) else null
+        locked {
+            if (session != connection) return@locked
+            if (generation != captured) {
+                lab("pass dropped: a revoke ran while it read the view")
+                return@locked
+            }
+            settleLocked(view)
+            Unit
+        }
+    }
+
+    private inline fun <T> locked(body: () -> T): T {
+        lock.lock()
+        val result = try {
+            finishOwedLocked()
+            body()
+        } finally {
+            release()
+        }
+        return result
+    }
+
+    private fun release() {
+        val counts = ArrayList(queuedCounts)
+        queuedCounts.clear()
+        val done = owedDone
+        owedDone = false
+        lock.unlock()
+        for (field in counts) counter(field, 1)
+        if (done) {
+            changed()
+            owedRevokeDone()
+        }
+    }
+
+    private fun count(field: String) {
+        queuedCounts += field
+    }
+
+    private fun guardedRevoke(why: String): Boolean {
+        if (!lock.tryLock(revokeWaitMillis, TimeUnit.MILLISECONDS)) {
+            denyWithoutLock(why)
+            return false
+        }
+        return try {
+            finishOwedLocked()
+            revokeLocked(why)
+        } finally {
+            release()
+        }
+    }
+
+    private fun denyWithoutLock(why: String) {
+        owed = true
+        published = null
+        val activations = keys.activations()
+        for (activation in activations.orEmpty()) keys.delete(activation)
+        files.deleteState()
+        revokeFailed = true
+        lab("revoke ($why) couldn't take the lock: key pairs and state denied, the rest is owed")
+        changed()
+    }
+
+    private fun finishOwedLocked() {
+        if (!owed) return
+        if (revokeLocked("owed")) {
+            owed = false
+            owedDone = true
+        }
+    }
+
+    fun <T> dispatch(entry: LoginEntry, authorized: Cipher, deliver: (CharArray) -> T?): T? = locked {
+        val now = published ?: return@locked null
+        val connection = session ?: return@locked null
+        if (now.activation != entry.activation || now.connection != connection.id || !ready()) return@locked null
+        val state = (files.readState() as? Read.Present)?.value ?: return@locked null
+        if (state.activation != entry.activation || state.connection != connection.id) return@locked null
+        val row = now.rows[entry.id] ?: return@locked null
+        if (row.origin != entry.origin.serialized || row.username != entry.username) return@locked null
+        val key = (files.readKey() as? Read.Present)?.value ?: return@locked null
+        if (key.activation != entry.activation || key.connection != connection.id) return@locked null
+        val wrapped = runCatching { Base64.getDecoder().decode(key.wrapped) }.getOrNull() ?: return@locked null
         val unwrapped = try {
             authorized.doFinal(wrapped)
         } catch (error: Exception) {
-            count(PendingCounts.PASSWORDS_OPEN_FAILED, 1)
+            count(PendingCounts.PASSWORDS_OPEN_FAILED)
             lab("the authorized key didn't unwrap this activation's password key")
-            return@synchronized null
+            return@locked null
         }
         try {
-            if (unwrapped.size != SyncKeys.PASSWORD_KEY_BYTES + SyncKeys.BINDING_BYTES) return@synchronized null
+            if (unwrapped.size != SyncKeys.PASSWORD_KEY_BYTES + SyncKeys.BINDING_BYTES) return@locked null
             val bound = unwrapped.copyOfRange(SyncKeys.PASSWORD_KEY_BYTES, unwrapped.size)
-            if (!MessageDigest.isEqual(bound, LoginRows.binding(entry.activation, connection.id))) return@synchronized null
+            if (!MessageDigest.isEqual(bound, LoginRows.binding(entry.activation, connection.id))) return@locked null
             val passwordKey = unwrapped.copyOfRange(0, SyncKeys.PASSWORD_KEY_BYTES)
             try {
                 val password = try {
                     SyncKeys.openPasswordWith(passwordKey, row.sealed, row.origin, row.username)
                 } catch (error: SyncKeys.Failure) {
-                    count(PendingCounts.PASSWORDS_OPEN_FAILED, 1)
+                    count(PendingCounts.PASSWORDS_OPEN_FAILED)
                     lab("the selected login didn't open")
-                    return@synchronized null
+                    return@locked null
                 }
                 try {
                     if (password.isEmpty()) null else deliver(password)
@@ -227,7 +310,7 @@ class LoginStore(
         if (!revokeLocked("new activation")) return false
         val activation = newActivation()
         val failed = { step: String ->
-            count(PendingCounts.PASSWORDS_STORE_FAILED, 1)
+            count(PendingCounts.PASSWORDS_STORE_FAILED)
             lab("activation failed at $step; nothing is fillable until the next pass")
             revokeLocked("activation failed")
             false
@@ -251,7 +334,7 @@ class LoginStore(
         for (activation in activations.orEmpty()) ok = keys.delete(activation) && ok
         ok = files.deleteAll() && ok
         revokeFailed = !ok
-        if (!ok) count(PendingCounts.PASSWORDS_STORE_FAILED, 1)
+        if (!ok) count(PendingCounts.PASSWORDS_STORE_FAILED)
         lab("revoked ($why): ${if (ok) "key pair and files gone" else "FAILED, something is still on this phone"}")
         changed()
         return ok
@@ -315,6 +398,8 @@ class LoginStore(
         @Volatile
         private var shared: LoginStore? = null
 
+        private val background = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "ardia-logins-counts").apply { isDaemon = true } }
+
         fun shared(context: Context): LoginStore = shared ?: synchronized(this) {
             shared ?: run {
                 val app = context.applicationContext ?: context
@@ -327,8 +412,9 @@ class LoginStore(
                     LoginFiles(directory(app)),
                     KeystoreLoginKeys(),
                     conditions,
-                    count = { field, by -> PendingCounts.add(app, field, UsageConsent.window(app), by) },
+                    counter = { field, by -> background.execute { PendingCounts.add(app, field, UsageConsent.window(app), by) } },
                     lab = { line -> if (com.ardia.phone.PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB logins $line") },
+                    owedRevokeDone = { com.ardia.sync.SyncController.active?.refreshLogins() },
                 ).also { shared = it }
             }
         }

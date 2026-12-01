@@ -48,6 +48,10 @@ object LoginRows {
     const val MOST_LOGIN_BYTES = 4 * 1024 * 1024
     const val LONGEST_SEALED = 8_192
     const val LONGEST_USERNAME_BYTES = 512
+    const val LONGEST_PROFILE_ESCAPED_BYTES = 384
+    const val ROW_OVERHEAD = 640
+    const val INDEX_HEADER_BYTES = 1_024
+    const val MOST_INDEX_BYTES = MOST_LOGIN_BYTES.toLong() + MOST_LOGINS * ROW_OVERHEAD + INDEX_HEADER_BYTES
     private val BASE64 = Regex("^[A-Za-z0-9+/]+={0,2}$")
     private val ACTIVATION = Regex("^[A-Za-z0-9_-]{22}$")
     private val ID = Regex("^[A-Za-z0-9_-]{22}$")
@@ -57,36 +61,44 @@ object LoginRows {
 
     fun isActivation(text: String): Boolean = ACTIVATION.matches(text)
 
-    fun utf8Bytes(text: String): Int {
+    fun escapedBytes(text: String): Int {
         var bytes = 0
-        var index = 0
-        while (index < text.length) {
-            val point = text.codePointAt(index)
+        var i = 0
+        while (i < text.length) {
+            val unit = text[i].code
             bytes += when {
-                point < 0x80 -> 1
-                point < 0x800 -> 2
-                point < 0x10000 -> 3
-                else -> 4
+                unit == 0x22 || unit == 0x5c || unit == 0x2f -> 2
+                unit < 0x20 || unit == 0x2028 || unit == 0x2029 -> 6
+                unit < 0x80 -> 1
+                unit < 0x800 -> 2
+                unit in 0xd800..0xdbff && i + 1 < text.length && (text[i + 1].code and 0xfc00) == 0xdc00 -> {
+                    i += 1
+                    4
+                }
+                unit in 0xd800..0xdfff -> 6
+                else -> 3
             }
-            index += Character.charCount(point)
+            i += 1
         }
         return bytes
     }
 
-    fun charge(row: IndexRow): Int = utf8Bytes(row.origin) + utf8Bytes(row.username) + row.sealed.length
+    fun charge(row: IndexRow): Int = escapedBytes(row.origin) + escapedBytes(row.username) + escapedBytes(row.sealed)
 
     fun recordId(owner: String, origin: String, username: String): String =
         Base64.getUrlEncoder().withoutPadding().encodeToString(sha256(lengthPrefixed("ardia-login-id/1", owner, origin, username)).copyOf(16))
 
     fun profileName(owner: String, profiles: List<SyncedProfile>): String? =
-        (profiles.firstOrNull { it.syncId == owner } ?: profiles.firstOrNull { (it.loginsOwner ?: it.syncId) == owner })?.name?.takeIf(LoginOrigin::isProfileName)
+        (profiles.firstOrNull { it.syncId == owner } ?: profiles.firstOrNull { (it.loginsOwner ?: it.syncId) == owner })?.name?.takeIf(::isProfile)
+
+    fun isProfile(name: String): Boolean = LoginOrigin.isProfileName(name) && escapedBytes(name) <= LONGEST_PROFILE_ESCAPED_BYTES
 
     fun valid(row: IndexRow): Boolean {
         val origin = LoginOrigin.parse(row.origin) ?: return false
         if (origin.serialized != row.origin) return false
         if (!OWNER.matches(row.owner) || !ID.matches(row.id) || row.id != recordId(row.owner, row.origin, row.username)) return false
-        if (!LoginOrigin.isUsername(row.username) || utf8Bytes(row.username) > LONGEST_USERNAME_BYTES) return false
-        if (row.profile != null && !LoginOrigin.isProfileName(row.profile)) return false
+        if (!LoginOrigin.isUsername(row.username) || escapedBytes(row.username) > LONGEST_USERNAME_BYTES) return false
+        if (row.profile != null && !isProfile(row.profile)) return false
         return isSeal(row.sealed)
     }
 
@@ -168,6 +180,8 @@ open class LoginFiles(val directory: File) {
         null
     }
 
+    fun deleteState(): Boolean = delete(File(directory, STATE)) && syncDirectory()
+
     open fun deleteAll(): Boolean {
         val gone = listOf(STATE, KEY, INDEX).map { name -> delete(File(directory, name)) }.all { it }
         val others = (directory.listFiles() ?: emptyArray()).map(::delete).all { it }
@@ -176,7 +190,10 @@ open class LoginFiles(val directory: File) {
     }
 
     protected open fun delete(file: File): Boolean = try {
-        if (file.isDirectory) file.deleteRecursively() else !file.exists() || file.delete()
+        java.nio.file.Files.deleteIfExists(file.toPath())
+        true
+    } catch (error: java.io.IOException) {
+        false
     } catch (error: SecurityException) {
         false
     }
@@ -206,18 +223,30 @@ open class LoginFiles(val directory: File) {
     }
 
     protected open fun readBytes(file: File, most: Long): ByteArray? {
-        val length = file.length()
-        if (length > most) return null
-        return file.readBytes().takeIf { it.size <= most }
+        val path = file.toPath()
+        val attributes = java.nio.file.Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        if (!attributes.isRegularFile) return null
+        java.nio.file.Files.newByteChannel(path, StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { channel ->
+            val size = channel.size()
+            if (size > most) return null
+            val buffer = ByteBuffer.allocate(size.toInt())
+            while (buffer.hasRemaining()) if (channel.read(buffer) < 0) break
+            if (channel.read(ByteBuffer.allocate(1)) > 0) return null
+            return buffer.array().copyOf(buffer.position())
+        }
     }
 
     private fun <T> read(name: String, most: Long, decode: (String) -> T): Read<T> {
         val file = File(directory, name)
         val bytes = try {
-            if (!file.exists()) return Read.Absent
+            if (!java.nio.file.Files.exists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return Read.Absent
             readBytes(file, most) ?: return Read.Malformed
         } catch (missing: FileNotFoundException) {
             return Read.Absent
+        } catch (missing: java.nio.file.NoSuchFileException) {
+            return Read.Absent
+        } catch (loop: java.nio.file.FileSystemLoopException) {
+            return Read.Malformed
         } catch (error: java.io.IOException) {
             return Read.Unreadable
         } catch (error: SecurityException) {
@@ -235,6 +264,6 @@ open class LoginFiles(val directory: File) {
         const val KEY = "key"
         const val INDEX = "index"
         const val MOST_SMALL_BYTES = 16L * 1024
-        const val MOST_INDEX_BYTES = 32L * 1024 * 1024
+        const val MOST_INDEX_BYTES = LoginRows.MOST_INDEX_BYTES
     }
 }

@@ -14,7 +14,7 @@ import org.junit.Test
 
 class LoginStoreTest {
     private fun ready(rig: Rig = Rig()): Rig {
-        assertTrue(rig.store.session(connection("s1")))
+        assertFalse(rig.store.session(connection("s1")))
         rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse"), rig.replica.login("https://bank.example:8443", "luke", "hunter2")))
         assertEquals(2, rig.store.count)
         return rig
@@ -365,5 +365,120 @@ class LoginStoreTest {
             assertTrue(LoginRows.isSeal(row.getString("sealed")))
         }
         assertTrue(rig.offered("https://evil.example").isEmpty())
+    }
+
+    @Test
+    fun aPassWhoseGenerationMovedWhileItReadTheViewIsDropped() {
+        val rig = ready()
+        val before = rig.store.activation
+        var fired = false
+        val owners = object : java.util.AbstractList<com.ardia.sync.SyncedLoginOwner>() {
+            private val real = listOf(owner("p1", rig.replica.login("https://shop.example", "ada", "stale")))
+
+            override val size: Int get() = real.size
+
+            override fun get(index: Int): com.ardia.sync.SyncedLoginOwner {
+                if (!fired) {
+                    fired = true
+                    rig.conditions.on = false
+                    rig.store.revoke()
+                    rig.conditions.on = true
+                }
+                return real[index]
+            }
+        }
+        rig.store.mirror(connection("s1"), owners, false, rig.profiles, true, rig.replica.wrapper)
+        assertTrue(fired)
+        assertEquals(0, rig.store.count)
+        holdsNothing(rig)
+        assertTrue(rig.lab.any { it.startsWith("pass dropped") })
+        assertNotEquals(before, rig.store.activation)
+    }
+
+    @Test
+    fun aRevokeThatCantTakeTheLockDeniesAtOnceAndFinishesLater() {
+        val rig = ready()
+        val entry = rig.offered("https://shop.example").single()
+        val cipher = rig.authorize(entry)
+        val inside = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val holder = Thread {
+            rig.store.dispatch(entry, cipher) {
+                inside.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                true
+            }
+        }
+        holder.start()
+        assertTrue(inside.await(5, TimeUnit.SECONDS))
+        assertFalse(rig.store.revoke())
+        assertTrue(rig.store.revokePending)
+        assertTrue(rig.store.revokeFailed)
+        assertEquals(0, rig.store.count)
+        assertFalse(File(rig.directory, LoginFiles.STATE).exists())
+        assertEquals(emptyList<String>(), rig.keys.activations())
+        release.countDown()
+        holder.join(5_000)
+        assertEquals(0, rig.owedDone)
+        rig.store.reconcile()
+        assertFalse(rig.store.revokePending)
+        assertFalse(rig.store.revokeFailed)
+        assertEquals(1, rig.owedDone)
+        holdsNothing(rig)
+    }
+
+    @Test
+    fun countsAreNeverSentWhileTheLockIsHeld() {
+        val rig = ready()
+        rig.keys.creatable = false
+        rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "x")))
+        rig.keys.creatable = true
+        rig.view(owner("p1", Replica(seed = 3).login("https://shop.example", "ada", "x")))
+        assertNull(rig.password(rig.offered("https://shop.example").single()))
+        assertTrue(rig.counted.contains("passwords_store_failed" to 1))
+        assertTrue(rig.counted.contains("passwords_open_failed" to 1))
+        assertFalse(rig.countedUnderLock)
+    }
+
+    @Test
+    fun usernamesThatDoubleWhenEscapedStillFitTheReaderAtTheBudget() {
+        val rig = Rig()
+        rig.store.session(connection("s1"))
+        val sealed = "A".repeat(LoginRows.LONGEST_SEALED - 512)
+        val escaped = "\\\"".repeat(85)
+        val many = (0 until LoginRows.MOST_LOGINS).map { com.ardia.sync.SyncedLogin("https://s$it.example", escaped + it, sealed) }
+        val eligible = LoginRows.eligible(listOf(owner("p1", *many.toTypedArray())), emptyList(), false)
+        assertTrue(eligible.rows.sumOf { LoginRows.charge(it).toLong() } <= LoginRows.MOST_LOGIN_BYTES)
+        rig.view(owner("p1", *many.toTypedArray()))
+        assertEquals(eligible.rows.size, rig.store.count)
+        assertTrue(File(rig.directory, LoginFiles.INDEX).length() > LoginRows.MOST_LOGIN_BYTES)
+        val restarted = rig.fresh()
+        restarted.store.session(connection("s1"))
+        assertEquals(eligible.rows.size, restarted.store.count)
+    }
+
+    @Test
+    fun aStrandedPartialIsRemovedWhenAnActivationStartsAndOnRevoke() {
+        val rig = ready()
+        File(rig.directory, "index.partial").writeText("half")
+        rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse")))
+        assertFalse(File(rig.directory, "index.partial").exists())
+        File(rig.directory, "state.partial").writeText("half")
+        rig.store.revoke()
+        holdsNothing(rig)
+    }
+
+    @Test
+    fun aSymlinkInPlaceOfAFileIsNeverFollowed() {
+        val rig = ready()
+        val elsewhere = File(rig.directory.parentFile, "elsewhere-${System.nanoTime()}")
+        File(rig.directory, LoginFiles.STATE).renameTo(elsewhere)
+        java.nio.file.Files.createSymbolicLink(File(rig.directory, LoginFiles.STATE).toPath(), elsewhere.toPath())
+        assertEquals(Read.Malformed, rig.files.readState())
+        val restarted = rig.fresh()
+        restarted.store.session(connection("s1"))
+        assertEquals(0, restarted.store.count)
+        assertTrue(elsewhere.exists())
+        elsewhere.delete()
     }
 }

@@ -56,7 +56,7 @@ class SyncLoginsTest {
         val (device, held, controller) = rig()
         val stopping = launch { controller.stopSyncing() }
         yield()
-        assertEquals(listOf("session null"), device.calls.toList())
+        assertEquals(listOf("requestStop", "session null"), device.calls.toList())
         assertFalse(stopping.isCompleted)
         held.runAll()
         stopping.join()
@@ -110,5 +110,15 @@ class SyncLoginsTest {
         val current = syncJson.decodeFromString(SyncSnapshot.serializer(), """{"profiles":[{"syncId":"p1","name":"Personal","isDefault":true,"loginsOwner":"p1"}],"logins":[{"owner":"p1","logins":[{"origin":"https://shop.example","username":"ada","sealed":"c2VhbGVk"}]}],"loginsTruncated":true}""")
         assertEquals(SyncedLoginOwner("p1", listOf(SyncedLogin("https://shop.example", "ada", "c2VhbGVk"))), current.logins!!.single())
         assertTrue(current.loginsTruncated)
+    }
+
+    @Test
+    fun aCycleThatBringsNoNewViewStillMakesTheHeldViewCurrentButOnlyForItsOwnConnection() {
+        val held = SyncSnapshot(profiles = listOf(SyncedProfile(syncId = "p1", name = "Personal", isDefault = true)))
+        assertTrue(SyncService.viewIsCurrentAfter(cycleView = null, held = held, before = false, sameConnection = true))
+        assertTrue(SyncService.viewIsCurrentAfter(cycleView = held, held = held, before = false, sameConnection = true))
+        assertFalse(SyncService.viewIsCurrentAfter(cycleView = null, held = SyncSnapshot.empty, before = false, sameConnection = true))
+        assertFalse(SyncService.viewIsCurrentAfter(cycleView = held, held = held, before = false, sameConnection = false))
+        assertFalse(SyncService.viewIsCurrentAfter(cycleView = null, held = held, before = false, sameConnection = false))
     }
 }

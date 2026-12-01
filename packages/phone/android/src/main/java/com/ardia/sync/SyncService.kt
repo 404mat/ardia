@@ -58,6 +58,8 @@ interface SyncDevice {
     fun refreshLogins() = Unit
 
     fun loginSession(): LoginConnection? = null
+
+    fun requestStop() = Unit
 }
 
 class SyncService(
@@ -83,6 +85,9 @@ class SyncService(
     private val received = ArrayList<ReceivedTab>()
     private var viewIsCurrent = false
     private var loginConnection: LoginConnection? = null
+
+    @Volatile
+    private var stopRequested = false
 
     override val isDemo: Boolean get() = false
 
@@ -170,7 +175,12 @@ class SyncService(
     @Synchronized
     override fun loginSession(): LoginConnection? = loginConnection?.takeIf { isEnabled && engine != null && it.id == meta.deviceId }
 
+    override fun requestStop() {
+        stopRequested = true
+    }
+
     private fun startLoginConnection(deviceId: String) {
+        if (stopRequested) return
         val next = LoginConnection(deviceId, loginSerials.incrementAndGet())
         loginConnection = next
         runCatching { logins.session(next) }
@@ -200,6 +210,7 @@ class SyncService(
     @Synchronized
     override fun connect(phrase: String, pick: SyncFolderPick): ConnectResult {
         if (stopping) return ConnectResult.Busy
+        stopRequested = false
         endLoginConnection()
         foreground = true
         val entropy = try {
@@ -364,6 +375,7 @@ class SyncService(
                 return
             }
             val dirty = localDirty.getAndSet(false)
+            val startedWith = loginConnection
             try {
                 val outcome = current.cycle(local)
                 if (local.visits != null && outcome.status == CycleOutcome.Status.OK) {
@@ -374,7 +386,7 @@ class SyncService(
                     dueVisits = outcome.visitsDue
                     if (dueVisits.isNotEmpty() && dueVisits != local.fetchedDue) again = true
                 }
-                apply(outcome, current)
+                apply(outcome, current, startedWith)
             } catch (error: SyncError.Retired) {
                 restoreDirty(dirty)
             } catch (error: SyncError.StateUnreadable) {
@@ -471,6 +483,7 @@ class SyncService(
             phase = SyncPhase.Off
         } finally {
             stopping = false
+            stopRequested = false
         }
     }
 
@@ -492,7 +505,7 @@ class SyncService(
         null
     }
 
-    private fun apply(outcome: CycleOutcome, current: SyncEngine) {
+    private fun apply(outcome: CycleOutcome, current: SyncEngine, startedWith: LoginConnection?) {
         if (engine !== current) return
         if (outcome.chainSeen && !meta.chainSeen) updateMeta { it.copy(chainSeen = true) }
         when (outcome.status) {
@@ -517,10 +530,8 @@ class SyncService(
             }
             CycleOutcome.Status.OK -> {
                 missingSince = null
-                outcome.snapshot?.let { fresh ->
-                    if (!fresh.sameAs(snapshot)) snapshot = fresh
-                    viewIsCurrent = true
-                }
+                outcome.snapshot?.let { fresh -> if (!fresh.sameAs(snapshot)) snapshot = fresh }
+                viewIsCurrent = viewIsCurrentAfter(outcome.snapshot, snapshot, viewIsCurrent, startedWith == loginConnection)
                 mirrorLogins(current)
                 pendingDownloads = outcome.pending
                 phase = SyncPhase.Updated
@@ -542,6 +553,7 @@ class SyncService(
     }
 
     private fun startOver(broken: SyncEngine): Boolean {
+        if (stopRequested) return false
         val oldId = meta.deviceId
         val entropy = oldId?.let(keyStore::load)
         val grant = meta.folder?.let(folders::resolve)
@@ -665,6 +677,12 @@ class SyncService(
 
     companion object {
         private val loginSerials = java.util.concurrent.atomic.AtomicLong()
+
+        fun viewIsCurrentAfter(cycleView: SyncSnapshot?, held: SyncSnapshot, before: Boolean, sameConnection: Boolean): Boolean = when {
+            !sameConnection -> before
+            cycleView != null -> true
+            else -> before || held != SyncSnapshot.empty
+        }
 
         const val HISTORY_WINDOW_MS = 90L * 86_400_000
         const val VISIT_OVERLAP_MS = 300_000L

@@ -111,6 +111,7 @@ class SyncController(
 
     @Volatile
     private var ready: SyncDevice? = null
+    @Volatile
     private var made: SyncDevice? = null
     private val announced = HashSet<String>()
     private var backgroundWanted: Boolean? = null
@@ -238,6 +239,7 @@ class SyncController(
     }
 
     suspend fun stopSyncing() {
+        made?.requestStop()
         runCatching { logins.session(null) }
         stopLoop()
         cancelDebounce()
