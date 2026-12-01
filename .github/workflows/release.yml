@@ -299,7 +299,7 @@ jobs:
           app="$RUNNER_TEMP/build-in/Ardia.xcarchive/Products/Applications/Ardia.app"
           kind="$(plutil -extract ArdiaMacApp raw "$app/Contents/Info.plist" 2>/dev/null || echo "not GPUI")"
           [ "$kind" = gpui ] || { echo "::error::the build artifact is $kind, not the GPUI app"; exit 1; }
-          recorded=$(sed -n 's/^gpui port \([0-9a-f]\{40\}\)$/\1/p' "$RUNNER_TEMP/build-in/provenance.txt" | head -1)
+          recorded=$(sed -n 's/^gpui port \([0-9a-f]\{40\}\)$/\1/p' "$RUNNER_TEMP/build-in/provenance.txt" | awk 'NR == 1')
           bundled="$(plutil -extract ArdiaGpuiCommit raw "$app/Contents/Info.plist" 2>/dev/null || true)"
           [ "$recorded" = "$PORT_SHA" ] && [ "$bundled" = "$PORT_SHA" ] \
             || { echo "::error::the build names port ${recorded:-nothing} (provenance) and ${bundled:-nothing} (ArdiaGpuiCommit), not the $PORT_SHA preflight checked"; exit 1; }
@@ -324,7 +324,7 @@ jobs:
           rm -rf "$secrets"
           printf '%s=\n' RELEASE_PROVISIONING_PROFILE SPARKLE_KEY_FILE NOTARY_KEY >> "$GITHUB_ENV"
           [ ! -e "$secrets" ] || { echo "::error::couldn't remove $secrets"; exit 1; }
-          if security find-identity -v -p codesigning | grep -q 'Developer ID Application: .*(U5L5T3NGVV)'; then
+          if security find-identity -v -p codesigning | grep 'Developer ID Application: .*(U5L5T3NGVV)' >/dev/null; then
             echo "::error::a Developer ID identity is still in the keychain search list"
             exit 1
           fi
@@ -393,6 +393,26 @@ jobs:
         with:
           name: release
           path: ${{ runner.temp }}/release
+      - name: GPUI UI, navigation and idle invariants
+        run: |
+          set -eo pipefail
+          (
+            set -e
+            unpacked=$(mktemp -d "$RUNNER_TEMP/gpui-ux-app.XXXXXX")
+            data=
+            trap 'rm -rf "$unpacked" "${data:-$unpacked}"' EXIT
+            data=$(mktemp -d "$HOME/.gpui-ux.XXXXXX")
+            ditto -x -k "$RUNNER_TEMP/release/Ardia-$VERSION.zip" "$unpacked"
+            node scripts/gpui-ux-invariants.mjs "$unpacked/Ardia.app" "$data"
+          ) 2>&1 | tee "$RUNNER_TEMP/gpui-ux.log"
+      - name: GPUI UX report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gpui-ux-report
+          path: ${{ runner.temp }}/gpui-ux.log
+          if-no-files-found: ignore
+          retention-days: 14
       - name: timeout, which Blacksmith's macOS image leaves out
         run: command -v timeout >/dev/null || brew install coreutils
       - name: Sparkle's SDK, for the test host
@@ -430,7 +450,7 @@ jobs:
           secrets="$RUNNER_TEMP/release-signing"
           if [ -f "$secrets/release.keychain-db" ]; then security delete-keychain "$secrets/release.keychain-db" || true; fi
           rm -rf "$secrets"
-          if security find-identity -v -p codesigning | grep -q 'Developer ID Application: .*(U5L5T3NGVV)'; then
+          if security find-identity -v -p codesigning | grep 'Developer ID Application: .*(U5L5T3NGVV)' >/dev/null; then
             echo "::error::a Developer ID identity is still in the keychain search list"
             exit 1
           fi

@@ -159,7 +159,7 @@ mod tests {
             };
             let relative = file
                 .strip_prefix(root)
-                .map(|p| p.to_string_lossy().into_owned())
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default();
             let control_file = relative.starts_with("control_") || relative == "ipc.rs";
             for line in text.lines() {

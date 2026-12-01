@@ -11,13 +11,12 @@ pub static FRAUD_WARNINGS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_fraud_warnings(on: bool) -> bool {
-    let before = FRAUD_WARNINGS.swap(on, std::sync::atomic::Ordering::Relaxed);
-    if before == on {
-        return false;
-    }
+    let changed = FRAUD_WARNINGS.swap(on, std::sync::atomic::Ordering::Relaxed) != on;
     #[cfg(target_os = "macos")]
-    mac::apply_fraud_warnings(on);
-    true
+    if changed {
+        mac::apply_fraud_warnings(on);
+    }
+    changed
 }
 
 #[derive(Clone)]
@@ -268,6 +267,19 @@ pub fn is_fullscreen_window_class(class_name: &str) -> bool {
     class_name.contains("FullScreenWindow")
 }
 
+pub fn is_plain_escape_key(
+    is_key_down: bool,
+    is_repeat: bool,
+    key_code: u16,
+    characters_ignoring_modifiers: Option<&str>,
+    has_blocked_modifiers: bool,
+) -> bool {
+    is_key_down
+        && !is_repeat
+        && !has_blocked_modifiers
+        && (key_code == 53 || characters_ignoring_modifiers == Some("\u{1b}"))
+}
+
 pub fn count_script(query: &str) -> String {
     let quoted = serde_json::Value::String(query.to_owned()).to_string();
     format!(
@@ -291,7 +303,7 @@ mod mac {
         AllocAnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class,
         msg_send, sel,
     };
-    use objc2_app_kit::{NSEventModifierFlags, NSResponder, NSView};
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSResponder, NSView};
     use objc2_foundation::{
         NSDictionary, NSError, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest, NSUUID,
     };
@@ -459,7 +471,8 @@ mod mac {
             }
 
             #[unsafe(method(webViewWebContentProcessDidTerminate:))]
-            unsafe fn terminated(&self, _web: &WKWebView) {
+            unsafe fn terminated(&self, web: &WKWebView) {
+                reveal_initial_page(web);
                 if let Some(tab) = self.ivars().tab.borrow().as_ref() {
                     crate::webkit::media::page_gone(tab);
                 }
@@ -865,7 +878,27 @@ mod mac {
             mine && self.ivars().find.borrow().text == string.to_string()
         }
 
+        fn reveal_after_first_paint(&self, web: &WKWebView) {
+            if web.alphaValue() != 0.0 {
+                return;
+            }
+            if !responds(web, sel!(_doAfterNextPresentationUpdate:)) {
+                reveal_initial_page(web);
+                return;
+            }
+            let weak = self.ivars().web.borrow().clone();
+            let carried = crate::counted::carried();
+            let completion = RcBlock::new(move || {
+                let _counting = carried.enter();
+                if let Some(web) = weak.as_ref().and_then(Weak::load) {
+                    reveal_initial_page(&web);
+                }
+            });
+            let _: () = unsafe { msg_send![web, _doAfterNextPresentationUpdate: &*completion] };
+        }
+
         fn on_commit(&self, web: &WKWebView) {
+            self.reveal_after_first_paint(web);
             let url = current_url(web);
             let host = host_of(&url);
             if !host.is_empty() {
@@ -1538,6 +1571,23 @@ mod mac {
 
     thread_local! {
         static COUNTED_OVERLAYS: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+        static PLAIN_ESCAPE_PENDING: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+    }
+
+    fn event_is_plain_escape(event: &NSEvent) -> bool {
+        let is_key_down = event.r#type() == NSEventType::KeyDown;
+        let is_repeat = is_key_down && event.isARepeat();
+        let blocked = event.modifierFlags().intersects(
+            NSEventModifierFlags::Command
+                | NSEventModifierFlags::Option
+                | NSEventModifierFlags::Control
+                | NSEventModifierFlags::Shift,
+        );
+        let key_code = if is_key_down { event.keyCode() } else { 0 };
+        let chars = is_key_down
+            .then(|| event.charactersIgnoringModifiers().map(|s| s.to_string()))
+            .flatten();
+        is_plain_escape_key(is_key_down, is_repeat, key_code, chars.as_deref(), blocked)
     }
 
     define_class!(
@@ -1571,6 +1621,56 @@ mod mac {
                     }
                 }
                 hit
+            }
+
+            #[unsafe(method(keyDown:))]
+            fn key_down(&self, event: &NSEvent) {
+                let key = self as *const Self as usize;
+                let plain = event_is_plain_escape(event);
+                PLAIN_ESCAPE_PENDING.with(|pending| {
+                    let mut pending = pending.borrow_mut();
+                    if plain {
+                        pending.insert(key);
+                    } else {
+                        pending.remove(&key);
+                    }
+                });
+                unsafe {
+                    let _: () = msg_send![super(self), keyDown: event];
+                }
+            }
+
+            #[unsafe(method(performKeyEquivalent:))]
+            fn perform_key_equivalent(&self, event: &NSEvent) -> Bool {
+                if !event_is_plain_escape(event) {
+                    let key = self as *const Self as usize;
+                    PLAIN_ESCAPE_PENDING.with(|pending| {
+                        pending.borrow_mut().remove(&key);
+                    });
+                }
+                unsafe { msg_send![super(self), performKeyEquivalent: event] }
+            }
+
+            #[unsafe(method(resignFirstResponder))]
+            fn resign_first_responder(&self) -> Bool {
+                let key = self as *const Self as usize;
+                PLAIN_ESCAPE_PENDING.with(|pending| {
+                    pending.borrow_mut().remove(&key);
+                });
+                unsafe { msg_send![super(self), resignFirstResponder] }
+            }
+
+            #[unsafe(method(cancelOperation:))]
+            fn cancel_operation(&self, _sender: Option<&AnyObject>) {
+                let key = self as *const Self as usize;
+                let had_plain =
+                    PLAIN_ESCAPE_PENDING.with(|pending| pending.borrow_mut().remove(&key));
+                if !had_plain {
+                    return;
+                }
+                if let Some((tab, sink)) = owner_of(self) {
+                    sink(tab, WebKitEvent::UnclaimedEscape);
+                }
             }
         }
     );
@@ -1772,6 +1872,12 @@ mod mac {
             .map(|s| s.to_string())
     }
 
+    fn reveal_initial_page(web: &WKWebView) {
+        if web.alphaValue() == 0.0 {
+            web.setAlphaValue(1.0);
+        }
+    }
+
     fn handle_of(web: &WKWebView) -> NativeViewHandle {
         NativeViewHandle((web as *const WKWebView).cast_mut().cast::<c_void>())
     }
@@ -1813,6 +1919,10 @@ mod mac {
         let mtm = MainThreadMarker::new()?;
         let config = configuration(mtm, &spec.profile, spec.private);
         let web = make_view(mtm, &config);
+        if !spec.url.is_empty() {
+            web.setAlphaValue(0.0);
+            ardia_telemetry::counts::count("tab_loading_backdrops_applied");
+        }
         let delegate = PageDelegate::make(mtm, &spec.profile);
         *delegate.ivars().web.borrow_mut() = Some(Weak::from_retained(&web));
         bind(&delegate, &spec);
@@ -2128,6 +2238,10 @@ mod mac {
     }
 
     fn end_page(web: &WKWebView) {
+        let key = web as *const WKWebView as usize;
+        PLAIN_ESCAPE_PENDING.with(|pending| {
+            pending.borrow_mut().remove(&key);
+        });
         if capturing(web) {
             ardia_telemetry::counts::count("webkit_captures_stopped_on_close");
         }
@@ -2281,7 +2395,10 @@ mod mac {
     }
 
     pub fn stop(tab: &TabId) {
-        with_page(tab, |page| unsafe { page.web.stopLoading() });
+        with_page(tab, |page| {
+            unsafe { page.web.stopLoading() };
+            reveal_initial_page(&page.web);
+        });
     }
 
     fn apply_zoom(page: &Page, zoom: f64) {
@@ -2940,6 +3057,14 @@ mod stub {
         let _ = held;
         false
     }
+
+    pub fn live_tab_for(
+        profile: &str,
+        origin: Option<&str>,
+    ) -> Option<(TabId, crate::webkit::WebKitSink)> {
+        let _ = (profile, origin);
+        None
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -3120,5 +3245,22 @@ mod tests {
         );
         assert_eq!(page_message(r#"{"kind":"other"}"#), None);
         assert!(count_script("a\"b").contains("\"a\\\"b\""));
+    }
+
+    #[test]
+    fn plain_escape_key_matches_only_unmodified_non_repeat_escape_down() {
+        assert!(is_plain_escape_key(true, false, 53, Some("\u{1b}"), false));
+        assert!(is_plain_escape_key(true, false, 53, None, false));
+        assert!(is_plain_escape_key(true, false, 0, Some("\u{1b}"), false));
+        assert!(!is_plain_escape_key(
+            false,
+            false,
+            53,
+            Some("\u{1b}"),
+            false
+        ));
+        assert!(!is_plain_escape_key(true, true, 53, Some("\u{1b}"), false));
+        assert!(!is_plain_escape_key(true, false, 53, Some("\u{1b}"), true));
+        assert!(!is_plain_escape_key(true, false, 0, Some("a"), false));
     }
 }

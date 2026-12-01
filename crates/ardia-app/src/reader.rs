@@ -272,9 +272,12 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn system_dark(&self) -> bool {
+        self.bridge.lock().readers.system_dark
+    }
+
     fn reader_look(&self) -> ReaderLook {
-        let dark = self.bridge.lock().readers.system_dark;
-        look_of(&self.store.snapshot(), dark)
+        look_of(&self.store.snapshot(), self.system_dark())
     }
 
     fn call_reader(

@@ -513,6 +513,33 @@ fn typing_ardia_settings_urls_opens_settings_without_changing_tabs(cx: &mut Test
 }
 
 #[gpui::test]
+fn settings_extension_commands_opens_shortcuts_page(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let settings = open_settings_for(&browser.host, cx);
+    let before = browser.state().tabs.len();
+    settings
+        .update(cx, |view, window, cx| {
+            view.handle(
+                crate::msg::Msg::Command(gpui::SharedString::new_static(
+                    "settings:openUrl:chrome://extensions/shortcuts",
+                )),
+                window,
+                cx,
+            );
+        })
+        .expect("open");
+    cx.run_until_parked();
+    assert_eq!(browser.state().tabs.len(), before + 1);
+    assert_eq!(
+        browser
+            .state()
+            .active_tab(browser.window.as_str())
+            .map(|tab| tab.url.as_str()),
+        Some("ardia://extensions/shortcuts")
+    );
+}
+
+#[gpui::test]
 fn history_back_and_forward_restore_profile_across_deep_links(cx: &mut TestAppContext) {
     let (browser, work) = second_profile_browser(cx);
     let personal = ProfileId::new("default");
