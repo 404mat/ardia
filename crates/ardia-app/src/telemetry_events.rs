@@ -177,8 +177,8 @@ pub fn mark_first_window() {
     }
     if first && let Some(client) = ardia_telemetry::client() {
         let consent = crate::counted::token();
-        client.every(LAUNCH_SETTLE, Some(LAUNCH_RETRY), move || {
-            send_launch(consent.as_ref())
+        client.rescheduling(LAUNCH_SETTLE, move || {
+            (!send_launch(consent.as_ref())).then_some(LAUNCH_RETRY)
         });
     }
 }
@@ -708,36 +708,36 @@ fn coordinator() -> Option<Arc<AppCoordinator>> {
     COORDINATOR.lock().as_ref().and_then(Weak::upgrade)
 }
 
-fn send_launch(consent: Option<&Consent>) {
+fn send_launch(consent: Option<&Consent>) -> bool {
     if LAUNCH_SENT.load(Ordering::Relaxed) {
-        return;
+        return true;
     }
     if !still_valid(consent) {
         LAUNCH_SENT.store(true, Ordering::Relaxed);
         crate::launch_journey::end();
-        return;
+        return true;
     }
     let Some(client) = ardia_telemetry::client() else {
-        return;
+        return true;
     };
     let marks = *MARKS.lock();
     let info = client.info();
     let Some(t0) = process_start_ms().or(info.process_start) else {
-        return;
+        return false;
     };
     let journey = crate::launch_journey::snapshot();
     let content = ardia_ui::launch_frames::content_at();
     let usable = ardia_ui::launch_frames::usable_at();
     if !crate::launch_journey::settled(&journey, t0, marks.first_window, content, usable, now_ms())
     {
-        return;
+        return false;
     }
     if LAUNCH_SENT.swap(true, Ordering::Relaxed) {
-        return;
+        return true;
     }
     crate::launch_journey::end();
     let Some(session) = client.session_start() else {
-        return;
+        return true;
     };
     let coordinator = coordinator();
     let state = coordinator.as_ref().map(|c| c.store().snapshot());
@@ -765,6 +765,7 @@ fn send_launch(consent: Option<&Consent>) {
         |at| launch_mark_ms(t0, at),
     ));
     ardia_telemetry::capture_for("perf_launch", props, consent);
+    true
 }
 
 const TOOLBAR_BOUNCE: Duration = Duration::from_millis(1000);
@@ -1400,6 +1401,42 @@ pub fn hang_bucket(ms: i64) -> &'static str {
         .map_or("renderer_unresponsive_over_2m", |(_, field)| field)
 }
 
+const ENGINE_COUNTS: [(&str, &str); 4] = [
+    ("keptFramesHeld", "kept_frames_held"),
+    ("keptFramesReleasedAtLimit", "kept_frames_released_at_limit"),
+    (
+        "keptFramesReleasedUnderPressure",
+        "kept_frames_released_under_pressure",
+    ),
+    ("memorySaverKeptPageRearms", "memory_saver_kept_tab_rearms"),
+];
+
+const MOST_PER_ENGINE_COUNT: u64 = 10_000;
+
+pub(crate) fn note_engine_counts(payload: &Value) {
+    let Some(counts) = payload.get("counts").and_then(Value::as_object) else {
+        return;
+    };
+    let Some(at) = payload
+        .get("at")
+        .and_then(Value::as_f64)
+        .filter(|at| at.is_finite())
+    else {
+        return;
+    };
+    let Some(consent) = ardia_telemetry::consent::consent_for_engine_count(at) else {
+        return;
+    };
+    if ardia_telemetry::counts::consent_in_scope().as_ref() != Some(&consent) {
+        return;
+    }
+    for (key, field) in ENGINE_COUNTS {
+        if let Some(by) = counts.get(key).and_then(Value::as_u64) {
+            ardia_telemetry::counts::add_for(Some(&consent), field, by.min(MOST_PER_ENGINE_COUNT));
+        }
+    }
+}
+
 fn close_hang(tab: &str, exited: bool, consent: Option<&Consent>) {
     let mut hangs = HANGS.lock();
     let Some((at, epoch)) = hangs.open.as_mut().and_then(|open| open.remove(tab)) else {
@@ -1455,6 +1492,47 @@ pub fn start(coordinator: &Arc<AppCoordinator>, unclean: bool) {
 mod tests {
     use super::*;
     use ardia_telemetry::{ClientSession, PreviousSession};
+
+    #[test]
+    fn a_page_that_crashed_while_sharing_was_off_stays_uncounted_when_sharing_turns_on_before_it_is_handled()
+     {
+        let started = crate::telemetry::test_client::start_isolated(false);
+        {
+            let mut gone = PAGE_GONE.lock();
+            gone.shared = 0;
+            gone.gone_this_session = 0;
+        }
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let engine_tab = world.engine_tab(&world.hidden[0]);
+        world
+            .engine
+            .simulate_renderer_crash(engine_tab)
+            .expect("crash");
+        started
+            .client
+            .set_sharing(true, ardia_telemetry::SharingSource::Settings, None);
+        assert!(ardia_telemetry::consent_now().is_some());
+        world.pump();
+        {
+            let gone = PAGE_GONE.lock();
+            assert_eq!(
+                (gone.shared, gone.gone_this_session),
+                (0, 0),
+                "the crash happened while sharing was off, so it stays local even though sharing was on by the time it was handled"
+            );
+        }
+        world
+            .engine
+            .simulate_renderer_crash(engine_tab)
+            .expect("crash");
+        world.pump();
+        let gone = PAGE_GONE.lock();
+        assert_eq!(
+            (gone.shared, gone.gone_this_session),
+            (1, 1),
+            "a crash while sharing is on is counted"
+        );
+    }
 
     #[test]
     fn renderer_hangs_counted_before_a_period_change_never_go_out_under_the_next_one() {

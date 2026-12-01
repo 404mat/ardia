@@ -9,8 +9,8 @@ use ardia_state::tabs::Tab;
 use ardia_state::{Action, BrowserState, Millis, TabId};
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, LayoutId, ModifiersChangedEvent, MouseButton, ParentElement,
-    Pixels, ScrollEvent, SharedString, Styled, Window, div, prelude::*, rgba,
+    InspectorElementId, IntoElement, LayoutId, MouseButton, ParentElement, Pixels, ScrollEvent,
+    SharedString, Styled, Window, div, prelude::*, rgba,
 };
 
 use crate::msg::{Emit, Msg};
@@ -299,8 +299,21 @@ fn recent_tab_ids_unfiltered(state: &BrowserState, window: &str) -> Vec<TabId> {
 
 pub fn in_order_tab_ids(state: &BrowserState, window: &str) -> Vec<TabId> {
     let active = state.active_tab(window).map(|t| t.id.clone());
-    let sections = crate::sidebar::model::sections(state, window);
+    let sections = crate::sidebar::model::shared_sections(state, window);
+    let mut innermost: HashMap<&str, (usize, &ardia_state::groups::TabGroup)> = HashMap::new();
+    for group in state.groups.values() {
+        let depth = ardia_state::groups::ancestors(&state.groups, group.id.as_str()).len();
+        for tab in &group.tab_ids {
+            let deeper = innermost
+                .get(tab.as_str())
+                .is_none_or(|(best, _)| depth > *best);
+            if deeper {
+                innermost.insert(tab.as_str(), (depth, group.as_ref()));
+            }
+        }
+    }
     let mut stops: Vec<TabId> = Vec::new();
+    let mut stops_seen: HashSet<TabId> = HashSet::new();
     let mut groups_seen: HashSet<ardia_state::GroupId> = HashSet::new();
     for id in sections.ordered_tabs() {
         let Some(tab) = state.tab(id.as_str()) else {
@@ -309,13 +322,15 @@ pub fn in_order_tab_ids(state: &BrowserState, window: &str) -> Vec<TabId> {
         if Some(&id) != active.as_ref() && !switchable(tab) {
             continue;
         }
-        if stops.contains(&id) {
+        if stops_seen.contains(&id) {
             continue;
         }
-        let owner = ardia_state::groups::innermost_group_of(&state.groups, id.as_str())
-            .and_then(|g| state.groups.get(&g).cloned())
+        let owner = innermost
+            .get(id.as_str())
+            .map(|(_, g)| *g)
             .filter(|g| g.collapsed);
         let Some(group) = owner else {
+            stops_seen.insert(id.clone());
             stops.push(id);
             continue;
         };
@@ -340,7 +355,7 @@ pub fn in_order_tab_ids(state: &BrowserState, window: &str) -> Vec<TabId> {
                 .map(|t| t.id.clone())
         };
         if let Some(stop) = stop
-            && !stops.contains(&stop)
+            && stops_seen.insert(stop.clone())
         {
             stops.push(stop);
         }
@@ -560,6 +575,14 @@ pub(crate) fn peek(window: &str) -> Option<Switcher> {
 
 pub fn is_open(window: &str) -> bool {
     SWITCHERS.with(|s| s.borrow().contains_key(window))
+}
+
+pub fn panel_showing(window: &str) -> bool {
+    SWITCHERS.with(|s| {
+        s.borrow()
+            .get(window)
+            .is_some_and(|open| open.visible(Instant::now()))
+    })
 }
 
 pub enum Step {
@@ -832,15 +855,6 @@ impl Element for Watcher {
         window: &mut Window,
         _cx: &mut App,
     ) {
-        let key = self.window.clone();
-        let emit = self.emit.clone();
-        window.on_modifiers_changed(move |event: &ModifiersChangedEvent, window, cx| {
-            let held = event.modifiers.control || event.modifiers.platform;
-            if held || !is_open(&key) {
-                return;
-            }
-            emit.send(Msg::command(COMMIT_ID), window, cx);
-        });
         KEY_TARGETS.with(|targets| {
             targets.borrow_mut().insert(
                 window.window_handle().window_id(),
@@ -1241,6 +1255,16 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
             .border_color(c.p.popover_border)
             .shadow(vec![shadow(gpui::black().opacity(0.45), 14.0, 32.0)])
             .occlude()
+            .on_mouse_down_out({
+                let key = key.clone();
+                move |_, window, _| {
+                    if is_open(&key) {
+                        cancel(&key);
+                        ardia_telemetry::counts::count("tab_switcher_dismissed_by_click");
+                        window.refresh();
+                    }
+                }
+            })
             .child(watcher)
             .child(
                 div()

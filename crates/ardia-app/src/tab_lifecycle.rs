@@ -455,6 +455,22 @@ pub fn recent_tabs_to_reload(
         .collect()
 }
 
+type BusySample = (Option<Vec<crate::busy_tabs::CpuReading>>, Millis, u64);
+
+fn is_awake_engine_tab(
+    bridge: &crate::coordinator::Bridge,
+    state: &BrowserState,
+    tab: &TabId,
+) -> bool {
+    state.tab(tab.as_str()).is_some_and(|listed| {
+        !matches!(listed.page.kind, PageKind::Asleep | PageKind::Frozen { .. })
+            && !bridge
+                .applied
+                .get(tab)
+                .is_some_and(|applied| applied.asleep)
+    })
+}
+
 #[derive(Debug, Default)]
 pub struct LifecycleBook {
     booted_at: Option<Instant>,
@@ -463,7 +479,11 @@ pub struct LifecycleBook {
     new_tabs_this_pass: HashSet<TabId>,
     wake_due: Option<Instant>,
     pub(crate) system: Option<SystemState>,
+    pending_system: Option<SystemState>,
+    pending_busy: Option<BusySample>,
+    tick_queued: bool,
     memory_saver_sent: Option<Value>,
+    memory_saver_retry_at: Option<Millis>,
     pub(crate) battery_saver: Option<bool>,
     battery_saver_when: Option<BatterySaverWhen>,
     low_battery_held: bool,
@@ -652,6 +672,14 @@ impl LifecycleBook {
             .map(|(_, consent)| consent)
     }
 
+    pub fn unused_sweep_needs_main(&self, wanted: bool, now: Millis) -> bool {
+        if !wanted {
+            return self.unused_slot.is_some();
+        }
+        let slot = now.div_euclid(UNUSED_SWEEP_MS);
+        self.unused_slot.is_none_or(|last| slot > last)
+    }
+
     pub fn unused_sweep_due(&mut self, wanted: bool, now: Millis) -> bool {
         if !wanted {
             self.unused_slot = None;
@@ -732,7 +760,18 @@ impl AppCoordinator {
                     if coordinator.is_shutting_down() {
                         continue;
                     }
-                    coordinator.post(Self::lifecycle_tick);
+                    let system = crate::system_state::read();
+                    let now = ardia_state::store::now_ms();
+                    let state = coordinator.store().snapshot();
+                    let busy = coordinator.begin_busy_tick(&state, now).map(|generation| {
+                        let readings = crate::child_cpu::sample();
+                        (readings, now, generation)
+                    });
+                    if coordinator.queue_lifecycle_tick(&state, system, busy, now) {
+                        coordinator.post(|coordinator| {
+                            coordinator.drain_lifecycle_tick();
+                        });
+                    }
                 }
             });
         if let Err(problem) = spawned {
@@ -841,14 +880,21 @@ impl AppCoordinator {
         else {
             return;
         };
-        self.bridge.lock().lifecycle.memory_saver_sent = Some(request.clone());
+        {
+            let mut bridge = self.bridge.lock();
+            bridge.lifecycle.memory_saver_sent = Some(request.clone());
+            bridge.lifecycle.memory_saver_retry_at = None;
+        }
         let reply = engine.call_service("ac_memory_saver", &folder, &request.to_string());
         let me = self.weak();
         self.spawn(async move {
             if let Err(problem) = reply.await {
                 log::debug!("Memory Saver didn't take the settings: {problem}");
                 if let Some(me) = me.upgrade() {
-                    me.bridge.lock().lifecycle.memory_saver_sent = None;
+                    let mut bridge = me.bridge.lock();
+                    bridge.lifecycle.memory_saver_sent = None;
+                    bridge.lifecycle.memory_saver_retry_at =
+                        Some(ardia_state::store::now_ms() + LIFECYCLE_TICK.as_millis() as Millis);
                 }
             }
         });
@@ -915,10 +961,14 @@ impl AppCoordinator {
             return;
         };
         let now = ardia_state::store::now_ms();
-        let (message, icon) = if on {
-            ("Battery Saver Mode Activated", "battery.25")
+        let (message, icon, action) = if on {
+            (
+                "Battery Saver Mode Activated\nBusy background tabs are paused.",
+                "battery.25",
+                Some(ardia_ui::popovers::toast::open_settings_action("advanced")),
+            )
         } else {
-            ("Battery Saver Mode Deactivated", "battery.100.bolt")
+            ("Battery Saver Mode Deactivated", "battery.100.bolt", None)
         };
         self.dispatch_quietly(Action::PushToast {
             window,
@@ -926,7 +976,7 @@ impl AppCoordinator {
                 id: now.max(0) as u64,
                 kind: ToastKind::Info,
                 message: message.to_owned(),
-                action: None,
+                action,
                 icon: Some(icon.to_owned()),
                 created_at: now,
                 expires_at: Some(now + 6_000),
@@ -934,9 +984,119 @@ impl AppCoordinator {
         });
     }
 
-    fn lifecycle_tick(&self) {
-        let system = crate::system_state::read();
-        let now = ardia_state::store::now_ms();
+    fn lifecycle_needs_main_locked(
+        bridge: &crate::coordinator::Bridge,
+        state: &BrowserState,
+        system: SystemState,
+        now: Millis,
+    ) -> bool {
+        let book = &bridge.lifecycle;
+        if book.system != Some(system) || book.memory_saver_retry_at.is_some_and(|at| now >= at) {
+            return true;
+        }
+        if !book.audible.is_empty()
+            || !book.hover_wakes.is_empty()
+            || state.tabs.values().any(|tab| tab.live.audible)
+            || bridge
+                .media
+                .book
+                .sessions
+                .values()
+                .any(|session| session.now.is_playing())
+        {
+            return true;
+        }
+        if book
+            .profiles
+            .last_check_at
+            .is_none_or(|at| now - at >= crate::idle_profiles::CHECK_EVERY_MS)
+            || book
+                .profiles
+                .last_release_at
+                .is_none_or(|at| now - at >= crate::idle_profiles::RELEASE_EVERY_MS)
+        {
+            return true;
+        }
+        let unused_wanted = unused_after_ms(&state.settings).is_some();
+        if book.unused_sweep_needs_main(unused_wanted, now) {
+            return true;
+        }
+        if let Some(rules) = sleep_rules(&state.settings, Some(&system))
+            && (rules.pressure == MemoryPressure::Normal || book.pressure_armed(Instant::now()))
+            && book
+                .last_sweep_at
+                .is_none_or(|at| now - at >= rules.every_ms)
+        {
+            let awake = bridge
+                .tabs
+                .iter()
+                .filter(|(tab, _)| is_awake_engine_tab(bridge, state, tab))
+                .count();
+            if awake > rules.tabs {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lifecycle_needs_main(
+        &self,
+        state: &BrowserState,
+        system: SystemState,
+        now: Millis,
+    ) -> bool {
+        let bridge = self.bridge.lock();
+        Self::lifecycle_needs_main_locked(&bridge, state, system, now)
+    }
+
+    fn queue_lifecycle_tick(
+        &self,
+        state: &BrowserState,
+        system: SystemState,
+        busy: Option<BusySample>,
+        now: Millis,
+    ) -> bool {
+        self.note_profiles_in_use(state, now);
+        let mut bridge = self.bridge.lock();
+        bridge.lifecycle.pending_system = Some(system);
+        if busy.is_some() {
+            bridge.lifecycle.pending_busy = busy;
+        }
+        if bridge.lifecycle.tick_queued {
+            return false;
+        }
+        let needed = bridge.lifecycle.pending_busy.is_some()
+            || Self::lifecycle_needs_main_locked(&bridge, state, system, now);
+        if needed {
+            bridge.lifecycle.tick_queued = true;
+        }
+        needed
+    }
+
+    fn drain_lifecycle_tick(&self) {
+        let (system, busy) = {
+            let mut bridge = self.bridge.lock();
+            let book = &mut bridge.lifecycle;
+            book.tick_queued = false;
+            let Some(system) = book.pending_system.take() else {
+                return;
+            };
+            (system, book.pending_busy.take())
+        };
+        self.lifecycle_tick_with(system, busy);
+    }
+
+    fn lifecycle_tick_with(&self, system: SystemState, sampled_busy: Option<BusySample>) {
+        self.lifecycle_tick_at(system, sampled_busy, ardia_state::store::now_ms());
+    }
+
+    fn lifecycle_tick_at(
+        &self,
+        system: SystemState,
+        sampled_busy: Option<BusySample>,
+        now: Millis,
+    ) {
         let state = self.store().snapshot();
         let playing: HashSet<TabId> = {
             let bridge = self.bridge.lock();
@@ -978,7 +1138,9 @@ impl AppCoordinator {
         self.sweep_unused_if_due(now);
         self.tend_hover_wakes(&self.store().snapshot(), now);
         self.tend_profiles(&state, now);
-        self.tend_busy_tabs(&state, now);
+        if let Some((readings, sampled_at, generation)) = sampled_busy {
+            self.finish_busy_tick(readings, sampled_at, generation);
+        }
     }
 
     fn sleep_facts(
@@ -1021,13 +1183,13 @@ impl AppCoordinator {
             .tabs
             .iter()
             .filter_map(|(tab, engine_tab)| {
-                let listed = state.tab(tab.as_str())?;
-                let asleep = matches!(listed.page.kind, PageKind::Asleep | PageKind::Frozen { .. })
-                    || bridge
-                        .applied
-                        .get(tab)
-                        .is_some_and(|applied| applied.asleep);
-                (!asleep).then(|| ((**listed).clone(), *engine_tab))
+                is_awake_engine_tab(&bridge, state, tab)
+                    .then(|| {
+                        state
+                            .tab(tab.as_str())
+                            .map(|listed| ((**listed).clone(), *engine_tab))
+                    })
+                    .flatten()
             })
             .collect()
     }
@@ -2659,6 +2821,187 @@ pub(crate) mod tests {
             "nothing was left to clear"
         );
         drop(started);
+    }
+
+    #[test]
+    fn an_idle_lifecycle_tick_skips_the_main_thread_until_state_changes_or_work_is_due() {
+        let world = World::new(2);
+        let t0: Millis = 1_000 * UNUSED_SWEEP_MS + 10_000;
+        let steady = SystemState {
+            on_battery: false,
+            battery_level: Some(1.0),
+            low_power_mode: false,
+            memory_pressure: MemoryPressure::Normal,
+            physical_memory: 16 << 30,
+        };
+        world.app.lifecycle_tick_at(steady, None, t0);
+        let state = world.app.store().snapshot();
+        assert!(!world.app.lifecycle_needs_main(&state, steady, t0));
+        let battery = SystemState {
+            on_battery: true,
+            ..steady
+        };
+        assert!(world.app.lifecycle_needs_main(&state, battery, t0));
+        world.app.bridge.lock().lifecycle.memory_saver_retry_at = Some(t0 + 5_000);
+        assert!(!world.app.lifecycle_needs_main(&state, steady, t0 + 4_999));
+        assert!(world.app.lifecycle_needs_main(&state, steady, t0 + 5_000));
+        world.app.bridge.lock().lifecycle.memory_saver_retry_at = None;
+        assert!(world.app.lifecycle_needs_main(
+            &state,
+            steady,
+            t0 + crate::idle_profiles::CHECK_EVERY_MS
+        ));
+    }
+
+    #[test]
+    fn queued_lifecycle_tick_consumes_only_the_latest_power_and_pressure_sample() {
+        let world = World::new(1);
+        world.app.dispatch_quietly(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("batterySaverWhen", "unplugged"),
+            from_sync: false,
+        });
+        let t0: Millis = 1_000 * UNUSED_SWEEP_MS + 10_000;
+        let ac = SystemState {
+            on_battery: false,
+            battery_level: Some(1.0),
+            low_power_mode: false,
+            memory_pressure: MemoryPressure::Normal,
+            physical_memory: 16 << 30,
+        };
+        let battery = SystemState {
+            on_battery: true,
+            memory_pressure: MemoryPressure::Warning,
+            ..ac
+        };
+        world.app.lifecycle_tick_at(ac, None, t0);
+        assert_eq!(world.app.bridge.lock().lifecycle.battery_saver, Some(false));
+        let state = world.app.store().snapshot();
+        assert!(
+            world
+                .app
+                .queue_lifecycle_tick(&state, battery, None, t0 + 5_000)
+        );
+        assert!(
+            !world
+                .app
+                .queue_lifecycle_tick(&state, ac, None, t0 + 10_000)
+        );
+        world.app.drain_lifecycle_tick();
+        assert_eq!(world.app.bridge.lock().lifecycle.system, Some(ac));
+        assert_eq!(world.app.bridge.lock().lifecycle.battery_saver, Some(false));
+        assert_eq!(
+            world.app.bridge.lock().lifecycle.last_pressure,
+            MemoryPressure::Normal
+        );
+    }
+
+    #[test]
+    fn sleeping_tabs_over_budget_do_not_defeat_the_idle_lifecycle_gate() {
+        let world = World::new(7);
+        world.app.dispatch_quietly(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("memorySaverMode", "maximum"),
+            from_sync: false,
+        });
+        let tight = SystemState {
+            on_battery: false,
+            battery_level: Some(1.0),
+            low_power_mode: false,
+            memory_pressure: MemoryPressure::Normal,
+            physical_memory: 8 << 30,
+        };
+        let t0: Millis = 1_000 * UNUSED_SWEEP_MS + 10_000;
+        {
+            let mut bridge = world.app.bridge.lock();
+            for tab in &world.hidden {
+                bridge.applied.entry(tab.clone()).or_default().asleep = true;
+            }
+        }
+        world.app.lifecycle_tick_at(tight, None, t0);
+        let state = world.app.store().snapshot();
+        assert!(
+            !world.app.lifecycle_needs_main(&state, tight, t0 + 5_000),
+            "asleep tabs should not keep waking the main thread"
+        );
+    }
+
+    #[test]
+    fn short_profile_visits_between_minute_checks_reset_idle_timestamps() {
+        let world = World::new(0);
+        let created = world
+            .app
+            .store()
+            .dispatch(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .expect("profile");
+        let work = created.profile.expect("profile id");
+        let steady = SystemState {
+            on_battery: false,
+            battery_level: Some(1.0),
+            low_power_mode: false,
+            memory_pressure: MemoryPressure::Normal,
+            physical_memory: 16 << 30,
+        };
+        let t0: Millis = 1_000 * UNUSED_SWEEP_MS + 10_000;
+        world.app.lifecycle_tick_at(steady, None, t0);
+        let work_folder = world.app.store().snapshot().engine_profile(&work);
+        {
+            let mut bridge = world.app.bridge.lock();
+            let mut loaded = HashSet::new();
+            loaded.insert(work_folder.clone());
+            bridge.lifecycle.profiles.idle.ready(
+                &loaded,
+                &HashSet::new(),
+                t0 - 30 * MINUTE_MS,
+                Some(15 * MINUTE_MS),
+            );
+        }
+        assert!(world.app.bridge.lock().lifecycle.profiles.idle.due(
+            &work_folder,
+            t0,
+            Some(15 * MINUTE_MS)
+        ));
+        let work_window = world
+            .app
+            .store()
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: Some(work),
+                url: None,
+                frame: None,
+            })
+            .expect("work window")
+            .window
+            .expect("window id");
+        let shown_state = world.app.store().snapshot();
+        assert!(
+            !world
+                .app
+                .queue_lifecycle_tick(&shown_state, steady, None, t0 + 5_000)
+        );
+        world
+            .app
+            .store()
+            .dispatch(Action::CloseWindow {
+                window: work_window,
+            })
+            .expect("close work window");
+        let hidden_state = world.app.store().snapshot();
+        assert!(
+            !world
+                .app
+                .queue_lifecycle_tick(&hidden_state, steady, None, t0 + 25_000)
+        );
+        assert!(
+            !world.app.bridge.lock().lifecycle.profiles.idle.due(
+                &work_folder,
+                t0 + crate::idle_profiles::CHECK_EVERY_MS,
+                Some(15 * MINUTE_MS)
+            ),
+            "a brief visit between minute checks must reset the profile idle timer"
+        );
     }
 }
 

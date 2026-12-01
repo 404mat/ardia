@@ -40,6 +40,7 @@ impl Write for Lines {
 }
 
 struct Fixture {
+    _quiet: Option<ardia_telemetry::counts::CountingNothing>,
     app: Arc<AppCoordinator>,
     engine: Arc<MockBrowserEngine>,
     data: PathBuf,
@@ -91,6 +92,7 @@ impl Fixture {
         app.set_waker(|| {});
         app.start();
         let fixture = Self {
+            _quiet: crate::telemetry::test_client::quiet_unless_counting(),
             app,
             engine,
             data,
@@ -376,7 +378,7 @@ fn peeked(f: &Fixture, link: EngineTabId) -> Option<bool> {
 #[test]
 fn a_clicked_link_is_matched_and_opens_where_new_tab_links_go() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("matched");
     let opener = page_opener(&f);
     let _ = link_counts();
@@ -400,7 +402,7 @@ fn a_clicked_link_is_matched_and_opens_where_new_tab_links_go() {
 #[test]
 fn a_tab_the_page_noted_no_click_for_waits_then_opens_as_a_tab() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("unmatched");
     let opener = page_opener(&f);
     let _ = link_counts();
@@ -429,7 +431,7 @@ fn a_tab_the_page_noted_no_click_for_waits_then_opens_as_a_tab() {
 #[test]
 fn a_note_that_lands_during_the_wait_still_matches() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("late-note");
     let opener = page_opener(&f);
     let _ = link_counts();
@@ -455,7 +457,7 @@ fn a_note_that_lands_during_the_wait_still_matches() {
 #[test]
 fn a_link_onto_the_blocked_page_opens_behind_its_page() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("blocked-behind");
     let opener = page_opener(&f);
     let main = f.window_of(WindowKind::Main);
@@ -483,7 +485,7 @@ fn a_link_onto_the_blocked_page_opens_behind_its_page() {
 #[test]
 fn a_link_tab_closed_during_its_wait_leaves_the_next_click_its_note() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("closed-wait");
     let opener = page_opener(&f);
     let _ = link_counts();
@@ -517,7 +519,7 @@ fn a_link_tab_closed_during_its_wait_leaves_the_next_click_its_note() {
 #[test]
 fn a_link_peek_that_lands_on_the_blocked_page_goes_behind_its_page() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("blocked-peek");
     let opener = page_opener(&f);
     let main = f.window_of(WindowKind::Main);
@@ -564,7 +566,7 @@ fn a_link_peek_that_lands_on_the_blocked_page_goes_behind_its_page() {
 #[test]
 fn a_blocked_link_peek_left_behind_keeps_the_tab_the_person_switched_to() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    let _started = crate::telemetry::test_client::start(true);
+    let _started = crate::telemetry::test_client::start_isolated(true);
     let f = Fixture::new("blocked-peek-elsewhere");
     let opener = page_opener(&f);
     let main = f.window_of(WindowKind::Main);
@@ -607,5 +609,306 @@ fn a_blocked_link_peek_left_behind_keeps_the_tab_the_person_switched_to() {
         f.active_in(&main),
         other,
         "the tab the person chose stays in front"
+    );
+}
+
+#[test]
+fn a_page_opened_tab_joins_the_space_it_was_opened_in_when_spaces_share_data() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let _started = crate::telemetry::test_client::start_isolated(true);
+    let f = Fixture::new("shared-space");
+    let main = f.window_of(WindowKind::Main);
+    let profile_of = |window: &WindowId| {
+        f.app
+            .store()
+            .snapshot()
+            .window(window.as_str())
+            .expect("window")
+            .profile_id
+            .clone()
+    };
+    let personal = profile_of(&main);
+    f.app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .expect("work");
+    let work = f
+        .app
+        .store()
+        .snapshot()
+        .profile_order
+        .iter()
+        .find(|p| **p != personal)
+        .cloned()
+        .expect("the new space");
+    f.app
+        .dispatch_action(Action::ShareProfileData {
+            profile: work.clone(),
+            with: personal.clone(),
+        })
+        .expect("share");
+    let switch = |profile: &ardia_state::ProfileId| {
+        f.app
+            .dispatch_action(Action::SwitchProfile {
+                window: main.clone(),
+                profile: profile.clone(),
+            })
+            .expect("switch");
+        f.pump();
+    };
+    switch(&work);
+    let work_tab = f.active_in(&main);
+    f.app
+        .dispatch_action(Action::Navigate {
+            tab: work_tab.clone(),
+            input: "https://work.example/".into(),
+        })
+        .expect("navigate");
+    assert!(f.until(Duration::from_secs(2), || {
+        f.app.engine_tab(&work_tab).is_some()
+    }));
+    switch(&personal);
+    let opener = page_opener(&f);
+    let shared = f
+        .app
+        .engine_profile(&personal)
+        .expect("personal's engine profile");
+    assert_eq!(f.app.engine_profile(&work), Some(shared));
+    assert!(
+        f.app
+            .profile_owner(shared)
+            .is_some_and(|known| known.owner == crate::maps::ProfileOwner::Regular(work.clone())),
+        "the last space opened owns the shared engine profile"
+    );
+    let _ = link_counts();
+    let engine_window = f.app.engine_window(&main).expect("engine window");
+    let engine_opener = f.app.engine_tab(&opener).expect("engine tab");
+    crate::peek_links::note_mouse_up(0, Instant::now());
+    let link = f
+        .engine
+        .simulate_link_tab(engine_window, engine_opener, "background_tab")
+        .expect("link tab");
+    let url = "https://b.example/cmd-clicked";
+    f.engine.set_page(link, url, false).expect("page");
+    f.engine.emit(EngineEvent::UrlChanged {
+        tab: link,
+        url: url.into(),
+    });
+    assert!(f.until(Duration::from_secs(3), || f.app.state_tab(link).is_some()));
+    let state = f.app.store().snapshot();
+    let tab = state
+        .tab(f.app.state_tab(link).expect("listed").as_str())
+        .expect("tab")
+        .clone();
+    assert_eq!(
+        tab.profile_id, personal,
+        "a ⌘-clicked link opens in the space it was clicked in, not the last one opened"
+    );
+    assert_eq!(tab.window_id, main);
+    let counts = link_counts();
+    assert_eq!(
+        count_of(&counts, "page_tabs_kept_in_their_space"),
+        1,
+        "{counts:?}"
+    );
+}
+
+#[test]
+fn a_window_the_engine_opens_joins_the_space_in_front_when_spaces_share_data() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let _started = crate::telemetry::test_client::start_isolated(true);
+    let f = Fixture::new("shared-space-window");
+    f.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("popupsOpenAsTabs", false),
+            from_sync: false,
+        })
+        .expect("settings");
+    let main = f.window_of(WindowKind::Main);
+    let personal = f
+        .app
+        .store()
+        .snapshot()
+        .window(main.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    f.app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .expect("work");
+    let work = f
+        .app
+        .store()
+        .snapshot()
+        .profile_order
+        .iter()
+        .find(|p| **p != personal)
+        .cloned()
+        .expect("the new space");
+    f.app
+        .dispatch_action(Action::ShareProfileData {
+            profile: work.clone(),
+            with: personal.clone(),
+        })
+        .expect("share");
+    f.app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::LittleArdia,
+            profile: Some(work.clone()),
+            url: Some("https://work.example/".into()),
+            frame: None,
+        })
+        .expect("little ardia");
+    f.pump();
+    let little = f.window_of(WindowKind::LittleArdia);
+    let little_tab = f.active_in(&little);
+    assert!(f.until(Duration::from_secs(2), || {
+        f.app.engine_tab(&little_tab).is_some()
+    }));
+    let shared = f.app.engine_profile(&work).expect("work's engine profile");
+    assert_eq!(f.app.engine_profile(&personal), Some(shared));
+    let popup_space = |front: &WindowId| {
+        f.app
+            .dispatch_action(Action::FocusWindow {
+                window: front.clone(),
+            })
+            .expect("focus");
+        f.pump();
+        let before: Vec<WindowId> = f
+            .app
+            .store()
+            .snapshot()
+            .window_order
+            .iter()
+            .cloned()
+            .collect();
+        f.engine
+            .simulate_new_browser(Some(shared), ardia_engine::NewBrowserKind::Popup)
+            .expect("a popup window");
+        assert!(f.until(Duration::from_secs(2), || {
+            f.app.store().snapshot().window_order.len() > before.len()
+        }));
+        let state = f.app.store().snapshot();
+        let opened = state
+            .window_order
+            .iter()
+            .find(|w| !before.contains(w))
+            .and_then(|w| state.window(w.as_str()))
+            .expect("the popup's window");
+        opened.profile_id.clone()
+    };
+    assert_eq!(
+        popup_space(&main),
+        personal,
+        "a popup from the page in front opens in that page's space"
+    );
+    assert_eq!(
+        popup_space(&little),
+        work,
+        "with Little Ardia in front, its space wins over the last main window's"
+    );
+}
+
+#[test]
+fn a_page_opened_tab_waiting_for_its_address_survives_little_ardia_opening_in_ardia() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let _started = crate::telemetry::test_client::start(true);
+    let f = Fixture::new("expand-wait");
+    f.app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::LittleArdia,
+            profile: None,
+            url: Some("https://a.example/page".into()),
+            frame: None,
+        })
+        .expect("little ardia");
+    f.pump();
+    let little = f.window_of(WindowKind::LittleArdia);
+    let opener = f.active_in(&little);
+    assert!(f.until(Duration::from_secs(2), || {
+        f.app.engine_tab(&opener).is_some()
+    }));
+    let engine_little = f.app.engine_window(&little).expect("engine window");
+    let engine_opener = f.app.engine_tab(&opener).expect("engine tab");
+    let _ = link_counts();
+    let link = f
+        .engine
+        .simulate_link_tab(engine_little, engine_opener, "foreground_tab")
+        .expect("link tab");
+    f.pump();
+    assert!(
+        f.app.state_tab(link).is_none(),
+        "a blank page-opened tab waits for its address before it is listed"
+    );
+    f.app
+        .dispatch_action(Action::PromoteLittleArdia { window: little })
+        .expect("open in Ardia");
+    f.pump();
+    let home_window = f
+        .app
+        .store()
+        .snapshot()
+        .tab(opener.as_str())
+        .map(|t| t.window_id.clone())
+        .expect("the page's new window");
+    f.engine.emit(EngineEvent::TabInserted {
+        window: f.app.engine_window(&home_window).expect("engine window"),
+        tab: link,
+        opener: None,
+        disposition: "background_tab".into(),
+    });
+    f.pump();
+    assert!(
+        f.app.state_tab(link).is_none(),
+        "moved with its page, the tab still waits for its address instead of being listed blank"
+    );
+    let url = "https://b.example/scripted";
+    f.engine.set_page(link, url, false).expect("page");
+    f.engine.emit(EngineEvent::UrlChanged {
+        tab: link,
+        url: url.into(),
+    });
+    let home = || {
+        let state = f.app.store().snapshot();
+        state.tab(opener.as_str()).map(|t| t.window_id.clone())
+    };
+    assert!(
+        f.until(Duration::from_secs(2), || {
+            f.app.state_tab(link).is_some_and(|tab| {
+                let state = f.app.store().snapshot();
+                state.tab(tab.as_str()).map(|t| t.window_id.clone()) == home()
+            })
+        }),
+        "the tab follows its page into Ardia: listed as {:?}, engine says {:?}",
+        f.app.state_tab(link),
+        f.engine.tab_info(link).map(|info| info.url)
+    );
+    let listed = f.app.state_tab(link).expect("listed");
+    assert_eq!(
+        f.app
+            .store()
+            .snapshot()
+            .tab(listed.as_str())
+            .and_then(|t| t.opener_id.clone()),
+        Some(opener.clone()),
+        "it is listed as the page's link, opened by it"
+    );
+    assert_eq!(
+        f.active_in(&home_window),
+        listed,
+        "a native move's background insert doesn't turn the page's foreground link into a background one"
+    );
+    let counts = link_counts();
+    assert_eq!(
+        count_of(&counts, "link_tabs_kept_from_closed_window"),
+        1,
+        "{counts:?}"
     );
 }

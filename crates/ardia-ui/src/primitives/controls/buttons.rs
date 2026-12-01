@@ -162,6 +162,7 @@ pub struct IconButton {
     on_click: Option<ClickHandler>,
     on_context_menu: Option<ClickHandler>,
     symbol: Option<(Arc<dyn crate::host::UiHost>, SharedString)>,
+    symbol_name: Option<SharedString>,
     weight: SymbolWeight,
     centres_ink: bool,
 }
@@ -187,6 +188,7 @@ impl IconButton {
             on_click: None,
             on_context_menu: None,
             symbol: None,
+            symbol_name: None,
             weight: SymbolWeight::Regular,
             centres_ink: false,
         }
@@ -198,6 +200,11 @@ impl IconButton {
         name: impl Into<SharedString>,
     ) -> Self {
         self.symbol = Some((host, name.into()));
+        self
+    }
+
+    pub fn symbol_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.symbol_name = Some(name.into());
         self
     }
 
@@ -323,7 +330,8 @@ impl RenderOnce for IconButton {
         let label = self
             .label
             .or_else(|| self.tip.as_ref().map(|(text, _)| text.clone()));
-        clicks(element, self.on_click.filter(|_| enabled), label)
+        let handler = self.on_click.filter(|_| enabled);
+        clicks(element, handler, label)
             .aria_disabled(!enabled)
             .relative()
             .flex_none()
@@ -358,7 +366,13 @@ impl RenderOnce for IconButton {
                     ink,
                 ),
                 None => {
-                    let glyph = icon(self.icon, self.glyph, ink).weight(self.weight);
+                    let glyph = match self.symbol_name {
+                        Some(name) => {
+                            crate::primitives::icons::symbol_icon(name, self.icon, self.glyph, ink)
+                        }
+                        None => icon(self.icon, self.glyph, ink),
+                    }
+                    .weight(self.weight);
                     if self.centres_ink {
                         glyph.centres_ink().into_any_element()
                     } else {
@@ -1213,10 +1227,13 @@ pub fn spinner(side: f32, color: Hsla) -> impl IntoElement {
         .flex_none()
         .size(px(side))
         .text_color(color)
-        .with_timed_transformation(TimedTransformation::rotation(
-            Duration::from_millis(ardia_theme::motion::SPINNER_PERIOD_MS),
-            Transformation::default(),
-        ))
+        .with_timed_transformation(
+            TimedTransformation::rotation(
+                Duration::from_millis(ardia_theme::motion::SPINNER_PERIOD_MS),
+                Transformation::default(),
+            )
+            .with_max_fps(30.0),
+        )
 }
 
 pub fn progress_ring(side: f32, fraction: f32, track: Hsla, color: Hsla) -> impl IntoElement {

@@ -82,11 +82,22 @@ fn shielded<T>(fallback: T, body: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(fallback)
 }
 
+static OPEN_URLS_OBSERVER: std::sync::OnceLock<fn(&[String])> = std::sync::OnceLock::new();
+
+pub fn set_open_urls_observer(observer: fn(&[String])) {
+    let _ = OPEN_URLS_OBSERVER.set(observer);
+}
+
 unsafe extern "C" fn host_event(_: *mut c_void, json: *const c_char) {
     shielded((), || {
         if let (Some(shared), Some(json)) = (HOST.current(), text_of(json))
             && let Some(event) = decode_bridge_event(&json)
         {
+            if let (crate::events::EngineEvent::OpenUrls { urls, .. }, Some(observer)) =
+                (&event, OPEN_URLS_OBSERVER.get())
+            {
+                shielded((), || observer(urls));
+            }
             shared.bus.publish(event);
         }
     })
@@ -186,6 +197,10 @@ fn answer_json(shared: &MacShared, question: &Value) -> Option<Value> {
         .and_then(Value::as_u64)
         .and_then(EngineTabId::from_raw)?;
     match question.get("question")?.as_str()? {
+        "armedFileChooser" => {
+            let ask = crate::policy::FileChooserAsk::from_question(question)?;
+            Some(policy.armed_file_chooser(tab, &ask).to_answer())
+        }
         "contextMenuItems" => {
             let value = question
                 .get("value")
@@ -343,6 +358,10 @@ pub(crate) fn submit_async<T: Send + 'static>(
 
 fn payload(completion: Completion) -> EngineResult<Value> {
     completion.into_json()
+}
+
+fn page_window_drag_eligible(reply: &Value) -> EngineResult<bool> {
+    field(reply, "eligible")
 }
 
 fn field<T: serde::de::DeserializeOwned>(value: &Value, name: &str) -> EngineResult<T> {
@@ -927,6 +946,26 @@ impl BrowserEngine for MacEngine {
 
     fn global(&self, command: GlobalCommand) -> EngineResult<()> {
         command.validate()?;
+        if let GlobalCommand::AnswerTerminate { ref attempt, .. } = command {
+            let open = self.shared.bus.open_quit();
+            if let Some(answered) = attempt.as_deref()
+                && open.as_ref().and_then(|(arg, _)| arg.as_deref()) != Some(answered)
+            {
+                return Err(EngineError::failed(
+                    "the engine was no longer waiting on that quit",
+                ));
+            }
+            let accepted = self.engine_call(&command)?;
+            if accepted != Value::Bool(true) {
+                return Err(EngineError::failed(
+                    "the engine was no longer waiting on that quit",
+                ));
+            }
+            if let Some((_, request)) = open {
+                self.shared.bus.settle_quit(request);
+            }
+            return Ok(());
+        }
         self.engine_call(&command)?;
         if let Some(prompt) = command.settles() {
             self.shared.bus.settle_prompt(&prompt);
@@ -1318,6 +1357,25 @@ impl BrowserEngine for MacEngine {
         )?)
     }
 
+    fn page_window_drag_document_current(&self, tab: EngineTabId, press: f64) -> bool {
+        self.tab_call(
+            tab,
+            &json!({ "op": "pageWindowDragDocumentCurrent", "press": press }),
+            false,
+        )
+        .ok()
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+    }
+
+    fn page_window_drag_hit(&self, tab: EngineTabId, press: f64, code: &str) -> Reply<bool> {
+        self.tab_async(
+            tab,
+            &json!({ "op": "pageWindowDragHit", "press": press, "code": code }),
+            |completion| page_window_drag_eligible(&payload(completion)?),
+        )
+    }
+
     fn evaluate_js(&self, tab: EngineTabId, code: &str) -> Reply<Option<Value>> {
         self.tab_async(
             tab,
@@ -1479,6 +1537,22 @@ impl BrowserEngine for MacEngine {
             }));
         }
         Ok(answer)
+    }
+
+    fn page_frame(&self, view: &NativeView) -> EngineResult<PageFrame> {
+        let view = view
+            .live_object()
+            .ok_or_else(|| EngineError::bad_argument("page views must come from the engine"))?;
+        let mut frame = PageFrame::default();
+        let status = unsafe {
+            ffi::ardia_bridge_page_frame(view, &mut frame.mark, &mut frame.widget_hidden)
+        };
+        if status != ffi::OK {
+            return Err(status_error(status, || {
+                EngineError::bad_argument("that isn't a view")
+            }));
+        }
+        Ok(frame)
     }
 
     fn set_scroll_observer(&self, enabled: bool) -> EngineResult<()> {
@@ -2061,6 +2135,36 @@ mod hosted {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_window_drag_requires_a_boolean_renderer_reply() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let output = std::process::Command::new("node")
+            .current_dir(root)
+            .args([
+                "--input-type=module",
+                "-e",
+                "import {HOSTILE_VALUES} from './scripts/security/hostile-inputs.mjs'; console.log(JSON.stringify(HOSTILE_VALUES.map(row => JSON.stringify({eligible: row.value}))));",
+            ])
+            .output()
+            .expect("node runs the shared hostile inputs");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let replies: Vec<String> = serde_json::from_slice(&output.stdout).expect("hostile replies");
+        let admitted: Vec<_> = replies
+            .iter()
+            .filter(|wire| {
+                serde_json::from_str(wire)
+                    .ok()
+                    .is_some_and(|reply| page_window_drag_eligible(&reply) == Ok(true))
+            })
+            .collect();
+        assert_eq!(admitted, [&String::from(r#"{"eligible":true}"#)]);
+        assert!(page_window_drag_eligible(&json!({})).is_err());
+    }
 
     #[test]
     fn statuses_map_to_errors() {
