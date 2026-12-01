@@ -60,25 +60,27 @@ class FakeWeb : Closeable {
         return "HTTP/1.1 $status\r\n$header\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n$body"
     }
 
-    private fun answer(socket: Socket) = socket.use {
-        val reader = it.getInputStream().bufferedReader()
-        val path = reader.readLine()?.split(' ')?.getOrNull(1) ?: return
-        var host = ""
-        val headers = LinkedHashMap<String, String>()
-        while (true) {
-            val line = reader.readLine() ?: break
-            if (line.isEmpty()) break
-            val name = line.substringBefore(':').trim().lowercase()
-            val value = line.substringAfter(':', "").trim()
-            headers[name] = value
-            if (name == "host") host = value
-        }
-        requested += host + path
-        seenHeaders[host + path] = headers
-        val reply = routes[host + path] ?: response("404 Not Found", "Content-Type: text/plain", "")
-        it.getOutputStream().apply {
-            write(reply.toByteArray())
-            flush()
+    private fun answer(socket: Socket) {
+        socket.use {
+            val reader = it.getInputStream().bufferedReader()
+            val path = reader.readLine()?.split(' ')?.getOrNull(1) ?: return
+            var host = ""
+            val headers = LinkedHashMap<String, String>()
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.isEmpty()) break
+                val name = line.substringBefore(':').trim().lowercase()
+                val value = line.substringAfter(':', "").trim()
+                headers[name] = value
+                if (name == "host") host = value
+            }
+            requested += host + path
+            seenHeaders[host + path] = headers
+            val reply = routes[host + path] ?: response("404 Not Found", "Content-Type: text/plain", "")
+            it.getOutputStream().apply {
+                write(reply.toByteArray())
+                flush()
+            }
         }
     }
 
