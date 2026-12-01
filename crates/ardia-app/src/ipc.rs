@@ -330,7 +330,10 @@ impl AppCoordinator {
             }
         };
         if self.is_shutting_down() {
-            return Err(ControlError::new("failed", "Ardia is quitting."));
+            return Err(ControlError::new(
+                "failed",
+                crate::control_protocol::QUITTING,
+            ));
         }
         let opened = self
             .config
@@ -338,7 +341,10 @@ impl AppCoordinator {
             .as_deref()
             .map_or(0, |dir| crate::instance::deliver_queued(dir, record, self));
         if self.is_shutting_down() {
-            return Err(ControlError::new("failed", "Ardia is quitting."));
+            return Err(ControlError::new(
+                "failed",
+                crate::control_protocol::QUITTING,
+            ));
         }
         Ok(json!({ "opened": opened }))
     }

@@ -8,6 +8,7 @@ pub const MIN_CLIENT_PROTOCOL: u64 = 4;
 pub const MAX_ID_BYTES: usize = 256;
 pub const CONTROL_OFF: &str = "Control is off.";
 pub const OPEN_QUEUED: &str = "open_queued";
+pub const QUITTING: &str = "Ardia is quitting.";
 pub const NO_ANSWER_IN_TIME: &str = "Ardia didn't answer in time; the request may still run.";
 
 #[derive(Clone, Debug, PartialEq)]

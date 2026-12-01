@@ -454,13 +454,14 @@ fn take_queued_each(
         return;
     };
     let named = first.filter(|name| is_record_name(name));
+    let mut claimed = 0;
     if let Some(urls) = named
         .filter(|_| !stop())
         .and_then(|name| claim_in(&dir, name))
     {
+        claimed += 1;
         take(urls);
     }
-    let mut claimed = 0;
     for name in dir.names() {
         if claimed == MAX_QUEUE_FILES || stop() {
             return;
@@ -697,25 +698,47 @@ fn leave_for_later(config: &LaunchConfig, queue: Option<&Path>, who: &str) -> Op
         Some(1)
     };
     if std::os::unix::net::UnixStream::connect(config.socket_path()).is_ok() {
+        let socket = config.socket_path();
         let record = file.file_name().and_then(|name| name.to_str());
-        let reply = ask_to_open_queued(&config.socket_path(), record.unwrap_or_default());
-        if std::fs::symlink_metadata(&file)
-            .is_err_and(|problem| problem.kind() == io::ErrorKind::NotFound)
+        let reply = ask_to_open_queued(&socket, record.unwrap_or_default());
+        if let Ok(Reply::Refused { code, message }) = &reply
+            && (code == "unknown_method" || message == crate::control_protocol::CONTROL_OFF)
         {
-            return delivered();
+            log::info!("the running Ardia is an older build, so the links go over the socket");
+            let Some(urls) = claim_queued(&file) else {
+                return delivered();
+            };
+            return match forward(&socket, &urls, Duration::from_secs(2)) {
+                Ok(opened) if opened == urls.len() => delivered(),
+                _ => None,
+            };
         }
-        if let Err(problem) = reply {
-            log::warn!("the running Ardia didn't take the queued links: {problem}");
-            return None;
-        }
-        log::warn!("the running Ardia reads another launch queue, so the links go over the socket");
-        let urls: Vec<String> = queueable(&config.open_urls).into_iter().cloned().collect();
-        return match forward_each(&config.socket_path(), &urls, Duration::from_secs(2)) {
-            Ok((_, confirmed)) if confirmed == urls.len() => {
-                claim_queued(&file);
-                delivered()
+        let gone = std::fs::symlink_metadata(&file)
+            .is_err_and(|problem| problem.kind() == io::ErrorKind::NotFound);
+        return match reply {
+            Ok(Reply::Refused { message, .. }) if message == crate::control_protocol::QUITTING => {
+                log::warn!("the running Ardia is quitting, so it may not open the links");
+                None
             }
-            _ => None,
+            _ if gone => delivered(),
+            Ok(Reply::Answered) => {
+                log::warn!(
+                    "the running Ardia reads another launch queue, so it can't take the links"
+                );
+                None
+            }
+            Ok(Reply::Later) => {
+                log::warn!("the running Ardia didn't answer in time; the links stay queued");
+                None
+            }
+            Ok(Reply::Refused { message, .. }) => {
+                log::warn!("the running Ardia didn't take the queued links: {message}");
+                None
+            }
+            Err(problem) => {
+                log::warn!("the running Ardia didn't take the queued links: {problem}");
+                None
+            }
         };
     }
     if accepted < asked {
@@ -776,7 +799,7 @@ impl RunningArdia {
         })
     }
 
-    fn ask(&mut self, id: usize, method: &str, params: serde_json::Value) -> io::Result<bool> {
+    fn ask(&mut self, id: usize, method: &str, params: serde_json::Value) -> io::Result<Reply> {
         use std::io::BufRead;
 
         use serde_json::{Value, json};
@@ -796,53 +819,70 @@ impl RunningArdia {
         }
         let reply: Value = serde_json::from_str(&line)
             .map_err(|problem| io::Error::new(io::ErrorKind::InvalidData, problem))?;
-        let Some(error) = reply.get("error") else {
-            return Ok(true);
-        };
-        if error.get("message").and_then(Value::as_str)
-            == Some(crate::control_protocol::NO_ANSWER_IN_TIME)
-        {
-            log::info!("the running Ardia is still starting, so the link opens once it's ready");
-            return Ok(false);
+        if reply.get("id") != Some(&json!(id)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the running Ardia answered another request",
+            ));
         }
+        let Some(error) = reply.get("error") else {
+            return if reply.get("result").is_some() {
+                Ok(Reply::Answered)
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the running Ardia's answer has no result",
+                ))
+            };
+        };
         let message = error
             .get("message")
             .and_then(Value::as_str)
-            .unwrap_or("the running Ardia refused");
-        Err(io::Error::other(message.to_owned()))
+            .unwrap_or("the running Ardia refused")
+            .to_owned();
+        if message == crate::control_protocol::NO_ANSWER_IN_TIME {
+            log::info!("the running Ardia is still starting, so the link opens once it's ready");
+            return Ok(Reply::Later);
+        }
+        let code = error
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        Ok(Reply::Refused { code, message })
     }
 }
 
 #[cfg(unix)]
-fn ask_to_open_queued(socket: &Path, record: &str) -> io::Result<()> {
-    RunningArdia::connect(socket, Duration::from_secs(2))?
-        .ask(
-            0,
-            crate::control_protocol::OPEN_QUEUED,
-            serde_json::json!({ "record": record }),
-        )
-        .map(drop)
+enum Reply {
+    Answered,
+    Later,
+    Refused { code: String, message: String },
+}
+
+#[cfg(unix)]
+fn ask_to_open_queued(socket: &Path, record: &str) -> io::Result<Reply> {
+    RunningArdia::connect(socket, Duration::from_secs(2))?.ask(
+        0,
+        crate::control_protocol::OPEN_QUEUED,
+        serde_json::json!({ "record": record }),
+    )
 }
 
 #[cfg(unix)]
 pub fn forward(socket: &Path, urls: &[String], wait: Duration) -> io::Result<usize> {
-    forward_each(socket, urls, wait).map(|(opened, _)| opened)
-}
-
-#[cfg(unix)]
-fn forward_each(socket: &Path, urls: &[String], wait: Duration) -> io::Result<(usize, usize)> {
     let mut running = RunningArdia::connect(socket, wait)?;
-    let (mut opened, mut confirmed) = (0, 0);
+    let mut opened = 0;
     for (index, url) in urls.iter().enumerate() {
         match running.ask(index, "open_url", serde_json::json!({ "url": url })) {
-            Ok(answered) => {
-                opened += 1;
-                confirmed += usize::from(answered);
+            Ok(Reply::Answered | Reply::Later) => opened += 1,
+            Ok(Reply::Refused { message, .. }) => {
+                log::warn!("a link didn't open in the running Ardia: {message}")
             }
             Err(problem) => log::warn!("a link didn't open in the running Ardia: {problem}"),
         }
     }
-    Ok((opened, confirmed))
+    Ok(opened)
 }
 
 #[cfg(test)]
