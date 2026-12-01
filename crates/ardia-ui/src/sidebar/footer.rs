@@ -438,7 +438,8 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
     let tab_dragging = crate::sidebar::drag::live_drag(&key).is_some();
     let shifts = reorder.as_ref().filter(|r| r.started).and_then(|r| {
         let from = ids.iter().position(|id| *id == r.id)?;
-        Some((from, dot_shifts(&widths, from, r.to), r.shift))
+        let to = dot_drag(&widths, from, r.shift).to;
+        Some((from, dot_shifts(&widths, from, to), r.shift))
     });
     let offsets: Vec<f32> = with_footer(&key, |s| {
         ids.iter()
