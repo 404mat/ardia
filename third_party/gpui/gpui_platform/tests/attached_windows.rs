@@ -31,8 +31,9 @@ mod windows_host {
             Graphics::Gdi::{
                 BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, ClientToScreen,
                 CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DIB_RGB_COLORS, DeleteDC,
-                DeleteObject, GetDC, HBRUSH, HDC, MapWindowPoints, RDW_ALLCHILDREN, RDW_ERASE,
-                RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY, SelectObject,
+                DeleteObject, GdiFlush, GetDC, HBRUSH, HDC, MapWindowPoints, RDW_ALLCHILDREN,
+                RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY,
+                SelectObject,
             },
             Graphics::{
                 Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP},
@@ -976,6 +977,7 @@ mod windows_host {
                 .expect("a capture bitmap");
             let previous = SelectObject(memory, bitmap.into());
             fill(memory);
+            GdiFlush().ok().ok();
             let length = (width * height * 4) as usize;
             let bgra = std::slice::from_raw_parts(bits as *const u8, length).to_vec();
             SelectObject(memory, previous);
