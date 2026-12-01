@@ -67,7 +67,7 @@ inline bool RetainedLoginsAreUnchanged(
   const auto matches = [&](const auto& before, const auto& after) {
     return IsRankedLogin(after, login) && key(before) == key(after) &&
            PasswordModified(before) == PasswordModified(after) &&
-           before.password_value == after.password_value.value();
+           before.password_value == after.password_value;
   };
   return std::ranges::all_of(retained, [&](const auto& before) {
     return std::ranges::any_of(live, [&](const auto& after) { return matches(before, after); });

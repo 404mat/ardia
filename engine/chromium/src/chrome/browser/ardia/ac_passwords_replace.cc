@@ -170,7 +170,7 @@ class Replace : public password_manager::PasswordStoreConsumer {
     }
     const auto retained = partial_revisions_.find(PasswordLoginRevision(credential, account));
     return retained != partial_revisions_.end() &&
-           credential.password_value == retained->second.value();
+           credential.password_value == retained->second;
   }
 
   bool Expected(const StoredCredential& credential) const {

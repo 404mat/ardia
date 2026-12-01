@@ -162,7 +162,7 @@ class FakeStore : public password_manager::PasswordStoreInterface,
         if (!std::ranges::any_of(rows, [&](const StoredCredential& row) {
               return SameKey(row, original) && row.primary_key == original.primary_key &&
                      row.date_password_modified == original.date_password_modified &&
-                     row.password_value == original.password_value.value();
+                     row.password_value == original.password_value;
             })) {
           return false;
         }
@@ -208,7 +208,7 @@ class FakeStore : public password_manager::PasswordStoreInterface,
               return matches(row) && SameKey(row, form) &&
                      row.primary_key == form.primary_key &&
                      row.date_password_modified == form.date_password_modified &&
-                     row.password_value == form.password_value.value();
+                     row.password_value == form.password_value;
             });
           })) {
         return false;
