@@ -230,6 +230,7 @@ impl AppCoordinator {
                 window,
                 window_number: None,
                 command: "closeTab".into(),
+                mouse_flags: None,
             });
         } else {
             self.dispatch_quietly(Action::SetCommandBar {

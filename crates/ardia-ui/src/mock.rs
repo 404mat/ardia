@@ -921,7 +921,7 @@ impl UiHost for MockUiHost {
             .push(tab_id.clone());
     }
 
-    fn switcher_keys_held(&self) -> bool {
+    fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {
         !self.recorded.lock().switcher_keys_up
     }
 

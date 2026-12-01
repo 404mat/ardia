@@ -1000,7 +1000,17 @@ fn top_apps_fit(c: &Chrome, cells: usize, page_height: f32) -> bool {
         )
 }
 
-fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bool) -> AnyElement {
+fn docked_for(key: &str) -> bool {
+    DOCKED.with(|d| d.borrow().get(key).copied().unwrap_or(false))
+}
+
+fn page(
+    c: &Chrome,
+    profile: &ProfileId,
+    page_height: f32,
+    top_apps_anchored: bool,
+    position: f32,
+) -> AnyElement {
     let sections = c.sections;
     let key = format!("{}:{profile}", c.window.id);
     let handle = scroll_edge::handle(&key);
@@ -1008,7 +1018,8 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
     let arc = c.layout.sidebar_field;
     let inner = sidebar_inner_width(c);
     let top_gap = sidebar_top_gap(c);
-    let player_height = crate::media::sidebar_player::player_height(c, profile);
+    let was_docked = docked_for(&key);
+    let player_height = crate::media::sidebar_player::player_height(c, profile, was_docked);
     let has_tiles = pinned_shown() && !sections.tiles.is_empty();
     let cells = folders::cell_count(&sections.tiles);
     let fixed = has_tiles && top_apps_fit(c, cells, page_height - player_height);
@@ -1031,7 +1042,6 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
     let rows_height = handle
         .bounds_for_item(0)
         .map(|b| crate::scale::points(b.size.height));
-    let was_docked = DOCKED.with(|d| d.borrow().get(&key).copied().unwrap_or(false));
     let folding = crate::sidebar::group_list::fold_deficit(c.state, c.window.id.as_str(), profile);
     let docked = !new_tab_at_top(c)
         && new_tab_shown()
@@ -1047,6 +1057,11 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
             note_dock_change(docked, folding.is_some());
         }
     }
+    let player_height = if docked == was_docked {
+        player_height
+    } else {
+        crate::media::sidebar_player::player_height(c, profile, docked)
+    };
     let floor = (folding.is_some() && !docked).then(|| {
         let bottom = handle.bounds().bottom()
             + if was_docked {
@@ -1138,7 +1153,7 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
         )
         .child(edge_slot(bottom_line, -sidebar::SCROLL_EDGE_LINE))
         .children(crate::media::sidebar_player::sidebar_player(
-            c, profile, docked,
+            c, profile, docked, position,
         ))
         .when(docked, |this| {
             this.child(
@@ -1440,11 +1455,9 @@ fn anchored_top_apps(c: &Chrome, slots: &[Option<usize>], page_height: f32) -> O
             let sections = model::shared_sections_for(c.state, c.window.id.as_str(), Some(profile));
             folders::cell_count(&sections.tiles)
         };
-        top_apps_fit(
-            c,
-            cells,
-            page_height - crate::media::sidebar_player::player_height(c, profile),
-        )
+        let docked = docked_for(&format!("{}:{profile}", c.window.id));
+        let player_height = crate::media::sidebar_player::player_height(c, profile, docked);
+        top_apps_fit(c, cells, page_height - player_height)
     };
     (fits(first) && fits(second)).then(|| {
         if second == current {
@@ -1540,7 +1553,7 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
                         Some((other, look)),
                     )
                 };
-            let docked = DOCKED.with(|d| d.borrow().get(&slot_key).copied().unwrap_or(false));
+            let docked = docked_for(&slot_key);
             let snap_key = PageSnapKey {
                 sections_gen,
                 active,
@@ -1587,7 +1600,7 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
                 None
             } else {
                 let body = match other_holder {
-                    None => page(c, &profile, page_height, top_apps_anchored),
+                    None => page(c, &profile, page_height, top_apps_anchored, position),
                     Some((other, look)) => {
                         let look = look.ink();
                         let chrome = Chrome {
@@ -1597,7 +1610,7 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
                             p: &look.p,
                             ..*c
                         };
-                        page(&chrome, &profile, page_height, top_apps_anchored)
+                        page(&chrome, &profile, page_height, top_apps_anchored, position)
                     }
                 };
                 Some(
@@ -1629,7 +1642,7 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
             m.borrow_mut().remove(&slot_key);
         });
         let body = if profile == current {
-            page(c, &profile, page_height, top_apps_anchored)
+            page(c, &profile, page_height, top_apps_anchored, position)
         } else {
             let other = model::shared_sections_for(c.state, c.window.id.as_str(), Some(&profile));
             let look = c.look.of_profile(c.state, &profile);
@@ -1641,7 +1654,7 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
                 p: &look.p,
                 ..*c
             };
-            page(&chrome, &profile, page_height, top_apps_anchored)
+            page(&chrome, &profile, page_height, top_apps_anchored, position)
         };
         Some(
             div()

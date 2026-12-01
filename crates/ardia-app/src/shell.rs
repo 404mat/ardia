@@ -434,6 +434,7 @@ impl Shell {
                 window,
                 window_number,
                 command,
+                mouse_flags,
             } => {
                 let under_pointer = window_number.and_then(|wanted| {
                     let windows = self.coordinator.bridge.lock().gpui.clone();
@@ -460,7 +461,11 @@ impl Shell {
                     return;
                 };
                 let ran = handle.update(cx, |_, window, cx| {
-                    window.dispatch_action(ardia_ui::keybindings::action_for(&command), cx);
+                    let action = match mouse_flags {
+                        Some(flags) => ardia_ui::keybindings::mouse_action_for(&command, flags),
+                        None => ardia_ui::keybindings::action_for(&command),
+                    };
+                    window.dispatch_action(action, cx);
                 });
                 if ran.is_err() {
                     log::debug!("a mouse shortcut found {window} closed");

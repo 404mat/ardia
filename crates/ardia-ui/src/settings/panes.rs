@@ -4,7 +4,8 @@ use std::sync::OnceLock;
 
 use crate::primitives::a11y::Accessible;
 use crate::scale::px;
-use ardia_state::commands::COMMANDS;
+use ardia_state::commands::{COMMANDS, Command};
+use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
 use ardia_state::model::TabLayout;
 use ardia_state::settings::{Settings, SettingsPatch};
 use ardia_state::shortcuts::Platform;
@@ -1714,16 +1715,24 @@ fn menu_layout() -> &'static MenuLayout {
 #[cfg(target_os = "macos")]
 fn build_menu_paths() -> MenuLayout {
     use ardia_engine::macos::menu::{Menu, MenuContext, MenuItem, dia_menu_bar};
+    fn shortcut_id(id: &str, arg: Option<&str>) -> String {
+        match (id, arg) {
+            ("quit", _) => "std:quit:".to_owned(),
+            ("tabSwitcher", Some("forward")) => SWITCHER_FORWARD.to_owned(),
+            ("tabSwitcher", Some("backward")) => SWITCHER_BACKWARD.to_owned(),
+            _ => id.to_owned(),
+        }
+    }
+
     fn walk(menu: &Menu, path: &mut Vec<String>, out: &mut HashMap<String, Vec<String>>) {
         path.push(menu.title.clone());
         for item in &menu.items {
             match item {
-                MenuItem::Command(command) if !command.hidden && command.arg.is_none() => {
-                    let id = if command.command == "quit" {
-                        "std:quit:".to_owned()
-                    } else {
-                        command.command.clone()
-                    };
+                MenuItem::Command(command)
+                    if (!command.hidden && command.arg.is_none())
+                        || command.command == Command::TabSwitcher.id() =>
+                {
+                    let id = shortcut_id(&command.command, command.arg.as_deref());
                     out.entry(id).or_insert_with(|| path.clone());
                 }
                 MenuItem::Standard(standard) if !standard.hidden && !standard.alternate => {
@@ -1750,11 +1759,7 @@ fn build_menu_paths() -> MenuLayout {
         for item in items {
             match item {
                 MenuItem::Command(command) => {
-                    let id = if command.command == "quit" {
-                        "std:quit:".to_owned()
-                    } else {
-                        command.command.clone()
-                    };
+                    let id = shortcut_id(&command.command, command.arg.as_deref());
                     positions.entry(id).or_insert(*at);
                     *at += 1;
                 }
@@ -1983,8 +1988,9 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
     let map = view.state.shortcut_map(platform);
     let overrides = &view.state.settings.shortcuts;
     let paths = menu_paths();
-    let listed: Vec<(&'static str, &'static str, Option<String>)> = COMMANDS
+    let mut listed: Vec<(&'static str, &'static str, Option<String>)> = COMMANDS
         .iter()
+        .filter(|spec| spec.command != Command::TabSwitcher)
         .filter(|spec| {
             if paths.is_empty() {
                 !spec.command.id().starts_with("std:")
@@ -1992,12 +1998,13 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
                 paths.contains_key(spec.command.id())
             }
         })
-        .map(|spec| {
-            let id = spec.command.id();
-            (id, spec.title, map.primary(id).map(|s| s.format(platform)))
-        })
+        .map(|spec| (spec.command.id(), spec.title))
+        .chain([
+            (SWITCHER_FORWARD, "Tab Switcher (forward)"),
+            (SWITCHER_BACKWARD, "Tab Switcher (backward)"),
+        ])
+        .map(|(id, title)| (id, title, map.primary(id).map(|s| s.format(platform))))
         .collect();
-    let mut listed = listed;
     listed.sort_by_key(|(id, _, _)| menu_position(id));
     listed
         .iter()
