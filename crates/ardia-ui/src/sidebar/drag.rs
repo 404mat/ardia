@@ -911,7 +911,7 @@ fn lift(window: &str, s: &mut DragState) {
     let rows: Vec<_> = placed
         .into_iter()
         .filter(|(id, ..)| !in_block(id))
-        .filter(|(id, ..)| s.folder.is_none() || !lanes.3.contains_key(id))
+        .filter(|(id, ..)| s.folder.is_none() || lanes.3.get(id).is_none_or(|head| !head.open))
         .filter(|(id, top, ..)| {
             folded_group_id(id).is_none()
                 || block_top.is_none_or(|block| *top < block || *top >= block + height)
@@ -2754,7 +2754,8 @@ pub fn folder_drop_messages(
     let onto_row = matches!(
         spot,
         DropSpot::BeforeRow(target) | DropSpot::AfterRow(target)
-            if matches!(pins.get(target), Some(Some(TabPin::Row)))
+            if folded_group_id(target).is_none()
+                && matches!(pins.get(target), Some(Some(TabPin::Row)))
     );
     let (before, pin) = match spot {
         DropSpot::Tile(index) => (
