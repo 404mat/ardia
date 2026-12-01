@@ -889,9 +889,7 @@ pub fn add_remote_profile(
     still_wanted: impl FnOnce() -> bool + Send + 'static,
 ) -> futures::channel::oneshot::Receiver<Option<ProfileId>> {
     on_sync_thread(coordinator, None, move |engine| {
-        still_wanted()
-            .then(|| engine.add_remote_profile(&sync_id))
-            .flatten()
+        engine.add_remote_profile_if(&sync_id, still_wanted)
     })
 }
 
@@ -901,9 +899,7 @@ pub fn remove_remote_profile(
     still_wanted: impl FnOnce() -> bool + Send + 'static,
 ) -> futures::channel::oneshot::Receiver<Option<bool>> {
     on_sync_thread(coordinator, None, move |engine| {
-        still_wanted()
-            .then(|| engine.remove_remote_profile_saved(&sync_id))
-            .flatten()
+        engine.remove_remote_profile_saved_if(&sync_id, still_wanted)
     })
 }
 

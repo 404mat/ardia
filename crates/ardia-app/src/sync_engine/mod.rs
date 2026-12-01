@@ -1790,7 +1790,7 @@ impl SyncEngine {
                 }
                 Err(CommitError::Unsynced(problem)) => {
                     log::warn!(
-                        "[sync] sync's state saved here but not to the sync folder yet: {problem}"
+                        "[sync] sync's state was written here, but the disk hasn't confirmed it yet: {problem}"
                     );
                     return true;
                 }
@@ -2276,7 +2276,8 @@ impl SyncEngine {
     }
 
     pub fn send_tab(&self, tab: &ardia_state::TabId, device: &str) -> bool {
-        if self.status().state == SyncState::Locked {
+        let _remote_edits = self.remote_edits.lock();
+        if self.stopping() || self.status().state == SyncState::Locked {
             return false;
         }
         let queued = {
@@ -2303,8 +2304,16 @@ impl SyncEngine {
     }
 
     pub fn add_remote_profile(&self, sync_id: &str) -> Option<ProfileId> {
+        self.add_remote_profile_if(sync_id, || true)
+    }
+
+    pub fn add_remote_profile_if(
+        &self,
+        sync_id: &str,
+        still_wanted: impl FnOnce() -> bool,
+    ) -> Option<ProfileId> {
         let _remote_edits = self.remote_edits.lock();
-        if self.stopping() || !self.enabled() {
+        if self.stopping() || !self.enabled() || !still_wanted() {
             return None;
         }
         let added = {
@@ -2365,8 +2374,16 @@ impl SyncEngine {
     }
 
     pub fn remove_remote_profile_saved(&self, sync_id: &str) -> Option<bool> {
+        self.remove_remote_profile_saved_if(sync_id, || true)
+    }
+
+    pub fn remove_remote_profile_saved_if(
+        &self,
+        sync_id: &str,
+        still_wanted: impl FnOnce() -> bool,
+    ) -> Option<bool> {
         let _remote_edits = self.remote_edits.lock();
-        if self.stopping() || !self.enabled() {
+        if self.stopping() || !self.enabled() || !still_wanted() {
             return None;
         }
         let state = self.host.state();
@@ -2374,6 +2391,10 @@ impl SyncEngine {
     }
 
     pub fn remove_device(&self, id: &str) -> bool {
+        let _remote_edits = self.remote_edits.lock();
+        if self.stopping() {
+            return false;
+        }
         self.edit_doc(|doc, scopes| links::mark_device_removed(doc, scopes, id))
     }
 

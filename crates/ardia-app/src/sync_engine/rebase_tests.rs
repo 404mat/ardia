@@ -1116,3 +1116,38 @@ fn turning_sync_off_waits_for_a_profile_edit_from_another_device_already_under_w
         "no removal lands once sync is off"
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn an_add_queued_behind_another_profile_edit_checks_its_request_only_once_it_may_write() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = mac("remote-edit-queued-a");
+    let work = a.create_profile("Work");
+    turn_on(&a, &folder);
+    let work_sync = a.sync_id(&work).unwrap();
+    a.relaunch(without(&a.session(), &work), "remote-edit-queued-2");
+    a.cycle();
+    let wanted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let in_flight = a.engine.remote_edits.lock();
+    let engine = a.engine.clone();
+    let asked = wanted.clone();
+    let queued = std::thread::spawn(move || {
+        engine.add_remote_profile_if(&work_sync, move || asked.load(Ordering::Acquire))
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !queued.is_finished(),
+        "the add waits for the edit under way"
+    );
+    wanted.store(false, Ordering::Release);
+    drop(in_flight);
+    assert_eq!(
+        queued.join().unwrap(),
+        None,
+        "a request that ran out while it waited adds nothing"
+    );
+    assert!(
+        a.remote_names().contains(&"Work".to_owned()),
+        "Work is still offered"
+    );
+}

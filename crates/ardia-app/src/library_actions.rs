@@ -800,7 +800,13 @@ impl AppCoordinator {
         {
             let shown = self.confirm_alert(window, &question, "Cancel");
             self.spawn_under(crate::counted::token(), async move {
-                let _ = answer.send(shown.await.ok().map(|choice| choice.chose(0)));
+                let _ = answer.send(
+                    shown
+                        .await
+                        .ok()
+                        .filter(|choice| choice.shown)
+                        .map(|choice| choice.chose(0)),
+                );
             });
         }
         #[cfg(not(target_os = "macos"))]

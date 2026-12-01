@@ -568,14 +568,7 @@ fn remove_remote(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
         let gone = sync_id.clone();
         settled(&weak, move |_, s| offered(s, &gone).is_none()).await;
         let c = upgraded(&weak)?;
-        let remote: Vec<Value> = remote_profiles_of(&current(&c))
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| p["syncId"] != sync_id.as_str())
-            .cloned()
-            .collect();
-        Ok(json!({ "removed": true, "remoteProfiles": remote }))
+        Ok(json!({ "removed": true, "remoteProfiles": remote_profiles_of(&current(&c)) }))
     });
 }
 
