@@ -953,6 +953,18 @@ impl Client {
         });
     }
 
+    pub fn rescheduling(
+        &self,
+        first: Duration,
+        hook: impl Fn() -> Option<Duration> + Send + Sync + 'static,
+    ) {
+        let _ = self.tx.send(Msg::Timer {
+            first,
+            every: None,
+            hook: TimerHook::Rescheduling(Arc::new(hook)),
+        });
+    }
+
     pub fn every_with_local_reading(
         &self,
         first: Duration,

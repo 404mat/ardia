@@ -125,9 +125,7 @@ fn launch_events_later(
 
 pub fn schedule_hourly(client: &Client, first: Duration) {
     client.every(first, Some(HOUR), || emit_usage(consent_now().as_ref()));
-    client.every(JOURNEY_TICK, Some(JOURNEY_TICK), || {
-        journeys::settle(ids::now_ms())
-    });
+    journeys::arm_if_needed();
     client.every_with_local_reading(first, Some(HOUR), |reading, queue_bytes, consent| {
         if let Some(client) = crate::client() {
             local_store_report(&client, &reading, queue_bytes, consent.as_ref());

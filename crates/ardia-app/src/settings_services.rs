@@ -209,7 +209,7 @@ impl AppCoordinator {
                 | SettingsQuery::ControlApprovals
                 | SettingsQuery::HiddenElements(_) => return,
             };
-            ardia_profile::record_since(ardia_profile::Span::SettingsQuery, asked);
+            ardia_profile::record_latency_since(ardia_profile::Span::SettingsQuery, asked);
             {
                 let mut bridge = me.bridge.lock();
                 let services = &mut bridge.settings_services;
