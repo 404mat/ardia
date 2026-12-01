@@ -320,7 +320,7 @@ class LoginStoreTest {
     @Test
     fun aPassFromAnOlderConnectionSerialDoesNothingEvenWithTheSameId() {
         val rig = ready()
-        assertFalse(rig.store.session(null))
+        assertTrue(rig.store.session(null))
         assertFalse(rig.store.session(connection("s1", 2)))
         assertFalse(rig.store.session(connection("s1", 1)))
         rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse")), session = connection("s1", 1))

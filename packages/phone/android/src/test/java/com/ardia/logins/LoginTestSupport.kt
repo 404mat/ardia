@@ -188,8 +188,9 @@ object SharedFixtures {
 
     fun companionEscapedBytes(strings: List<String>): List<Int> {
         val logins = File(root, "packages/sync/src/companion/logins.ts")
-        val script = "import(process.argv[1]).then((m) => process.stdout.write(JSON.stringify(JSON.parse(process.argv[2]).map(m.escapedBytes))))"
-        val process = ProcessBuilder(listOf("node", "--experimental-strip-types", "--no-warnings", "-e", script, logins.toURI().toString(), asciiJson(strings))).start()
+        val script = "let input = ''; process.stdin.on('data', (d) => (input += d)); process.stdin.on('end', () => import(process.argv[1]).then((m) => process.stdout.write(JSON.stringify(JSON.parse(input).map(m.escapedBytes)))))"
+        val process = ProcessBuilder(listOf("node", "--experimental-strip-types", "--no-warnings", "-e", script, logins.toURI().toString())).start()
+        process.outputStream.use { it.write(asciiJson(strings).toByteArray(Charsets.US_ASCII)) }
         val text = process.inputStream.readBytes().toString(Charsets.UTF_8)
         check(process.waitFor(60, TimeUnit.SECONDS) && process.exitValue() == 0) { "node failed: " + process.errorStream.readBytes().toString(Charsets.UTF_8) }
         val array = JSONArray(text)

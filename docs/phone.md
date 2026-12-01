@@ -300,10 +300,14 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   (`noBackupFilesDir/Logins`, `LoginFiles`):
   - `index`: the eligible logins (record id, owner, profile name, origin, username and the sealed value as the
     desktop wrote it) with the activation and connection they belong to. It holds no password in the clear, and the
-    sync replica on the phone already stores the same seals. Read back bounded (32 MiB) and checked row by row as on
-    write: a canonical https origin, a username with no hidden or line-breaking characters and at most 512 UTF-8
-    bytes, a Base64 seal of at most 8,192 characters, at most 5,000 rows and 4 MiB of origin, username and seal.
-    These are the companion's rules (`logins.ts`).
+    sync replica on the phone already stores the same seals. Rows are charged as the companion charges them
+    (`logins.ts`): origin, username and seal by their JSON-escaped bytes (quote, backslash and slash 2; control
+    characters, U+2028/2029 and lone surrogates 6), at most 5,000 rows and 4 MiB, a username of at most 512 escaped
+    bytes and no hidden or line-breaking characters, a Base64 seal of at most 8,192 characters, a profile name of at
+    most 384 escaped bytes. The file is read back capped at the companion's `MOST_INDEX_BYTES` (4 MiB + 5,000 × 640 +
+    1,024), so any list the companion emits fits, and each row is checked again as on write
+    (`LoginStoreTest.theWorstCaseListTheCompanionCanEmitFitsTheIndexAndReadsBack`). Files are opened without
+    following links, must be regular files, and their size is taken from the open channel.
   - `key`: the sync core's `password-key` (the HKDF-derived key `SyncKeys` opens seals with), wrapped with RSA-OAEP
     (SHA-256, MGF1 with SHA-1, stated on both sides as `SyncKeys.KEY_WRAP_PARAMETERS`) by the public half of a Keystore
     key pair. The wrapped plaintext is the 32-byte key followed by a 32-byte binding (a hash of the activation and the
@@ -354,12 +358,21 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   returns. Checked: `SyncController.stopSyncing`, `connect`, `changeFolder` and `acknowledgeReset` (each revokes before
   `onSyncThread`), and in `SyncService` `start` (sync off or out of sync), `connect`, `changeFolder`, `acknowledgeReset`,
   `stopSyncing`, `startOver` and `resetFromElsewhere`. A pass or connection with an older serial does nothing. Every
-  pass captures the generation before it reads the view; a revoke moves it first.
+  pass captures the generation before it reads the view and is dropped if a revoke moved it meanwhile; the switch,
+  lock and key are read under the lock, never before. A sync cycle carries the login connection it started under,
+  and only a cycle of the current connection marks the view current; a cycle that brings no new view (the companion
+  sends one only when it changed) still makes the held view current, so Change Folder doesn't leave passwords off
+  until the desktop changes something. Stop Syncing asks the sync service to stop before it revokes, so a Start Over
+  already running on the sync thread can't start a new login connection.
 - **Revoke** runs under the lock: forget what is offered, delete every `Ardia Logins Key/…` alias (after which the
   wrapped key is useless whatever the files say), delete `state`, `key`, `index` and anything else in the directory,
-  fsync the directory. Every step's result is checked; an error is not taken for "missing". A revoke that can't finish
-  returns failure, is counted (`passwords_store_failed`) and Settings shows "Passwords are still on this phone" until
-  one succeeds; it is retried at app start, on returning to the foreground and on every pass.
+  fsync the directory; that also removes a stranded `.partial`, and every activation starts with a revoke. Every
+  step's result is checked; an error is not taken for "missing". A revoke that can't finish returns failure, is
+  counted (`passwords_store_failed`) and Settings shows "Passwords are still on this phone" until one succeeds; it is
+  retried at app start, on returning to the foreground and on every pass. A revoke that can't take the lock within
+  2 s (only a fill's final step holds it, and nothing inside that step waits) still denies at once, deleting the key
+  pairs and `state` and withdrawing every offer, and reports pending, never done; the next holder of the lock finishes
+  it, tells JS and runs a pass. Counts are sent after the lock is released, never inside it.
 - **Filling.** On tap, `BiometricPrompt` authorizes this activation's private key (outside the lock). Then, under the
   lock and inside one synchronous function that owns the key bytes from unwrap to wipe (`LoginStore.dispatch`): reread
   `state`, require the activation the offer was made in, require the picked row still in that activation's index,
