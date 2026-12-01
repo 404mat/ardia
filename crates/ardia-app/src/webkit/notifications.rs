@@ -455,11 +455,20 @@ fn percent_decode(text: &str) -> Vec<u8> {
 }
 
 pub fn icon_file(id: &str, icon: &str) -> Option<PathBuf> {
-    let (bytes, _) = icon_bytes(icon)?;
+    icon_file_or_failure(id, icon).0
+}
+
+fn icon_file_or_failure(id: &str, icon: &str) -> (Option<PathBuf>, Option<&'static str>) {
+    let Some((bytes, _)) = icon_bytes(icon) else {
+        return (None, None);
+    };
     if bytes.is_empty() || bytes.len() > super::notification_hub::MAX_ICON_BYTES {
-        return None;
+        return (None, None);
     }
-    write_icon_file(id, &icon_png(&bytes)?)
+    match icon_png(&bytes) {
+        Some(png) => (write_icon_file(id, &png), None),
+        None => (None, Some("undecodable")),
+    }
 }
 
 pub const WEB_NOTIFICATION_FAILED_EVENT: &str = "web_notification_failed";
@@ -1009,13 +1018,8 @@ impl AppCoordinator {
                         failure,
                     )
                 } else {
-                    let file = icon_file(&fetched_rich.id, &icon);
-                    let failure = local_icon_failure(&icon).or_else(|| {
-                        let decodable =
-                            icon_bytes(&icon).is_some_and(|(bytes, _)| icon_png(&bytes).is_some());
-                        (file.is_none() && !decodable).then_some("undecodable")
-                    });
-                    (file, failure)
+                    let (file, undecodable) = icon_file_or_failure(&fetched_rich.id, &icon);
+                    (file, local_icon_failure(&icon).or(undecodable))
                 };
                 if fetched_done.swap(true, Ordering::AcqRel) {
                     return;
@@ -1470,6 +1474,11 @@ mod tests {
         assert_eq!((made.width(), made.height()), (ICON_SIDE, ICON_SIDE));
         let _ = std::fs::remove_file(file);
         assert!(icon_file("web:z", "data:image/png;base64,iVBORw0KGgo=").is_none());
+        assert_eq!(
+            icon_file_or_failure("web:y", "data:image/png;base64,iVBORw0KGgo="),
+            (None, Some("undecodable")),
+            "an inline icon that doesn't decode says so once"
+        );
         assert!(icon_file("web:y", "javascript:alert(1)").is_none());
         assert_eq!(percent_decode("a%20b"), b"a b");
     }
