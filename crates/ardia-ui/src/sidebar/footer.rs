@@ -29,7 +29,6 @@ pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 pub const TOOLTIP_FADE: Duration = Duration::from_millis(100);
 pub const DOT_DRAG_START: f32 = 4.0;
 pub const DOT_SETTLE: Duration = Duration::from_millis(150);
-pub const SWITCHER_MIN_DOT_CELL: f32 = sidebar::SWITCHER_DOT + 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SwitcherLevels {
@@ -99,36 +98,7 @@ pub fn fitted_cells(icons: &[Option<String>], room: f32) -> Vec<f32> {
     if natural.iter().sum::<f32>() <= room || icons.iter().any(Option::is_some) {
         return natural;
     }
-    let cell = (room / icons.len() as f32).max(SWITCHER_MIN_DOT_CELL);
-    vec![cell; icons.len()]
-}
-
-pub fn dots_window(widths: &[f32], active: usize, room: f32) -> std::ops::Range<usize> {
-    let count = widths.len();
-    if widths.iter().sum::<f32>() <= room || count == 0 {
-        return 0..count;
-    }
-    let mut first = active.min(count - 1);
-    let mut end = first + 1;
-    let mut used = widths[first];
-    loop {
-        let right = widths.get(end).copied().filter(|w| used + w <= room);
-        if let Some(w) = right {
-            used += w;
-            end += 1;
-        }
-        let left = first
-            .checked_sub(1)
-            .map(|j| widths[j])
-            .filter(|w| used + w <= room);
-        if let Some(w) = left {
-            used += w;
-            first -= 1;
-        }
-        if right.is_none() && left.is_none() {
-            return first..end;
-        }
-    }
+    vec![room.max(0.0) / icons.len() as f32; icons.len()]
 }
 
 pub fn dots_row_left_inset(width: f32, row: f32, side_room: f32) -> f32 {
@@ -314,6 +284,7 @@ fn tooltip_above(c: &Chrome, name: SharedString, cell: f32, key: String) -> AnyE
 fn mark(
     host: &dyn crate::host::UiHost,
     icon: Option<&str>,
+    cell: f32,
     color: gpui::Hsla,
     opacity: f32,
 ) -> AnyElement {
@@ -342,7 +313,7 @@ fn mark(
             .child(SharedString::from(text.to_owned()))
             .into_any_element(),
         None => div()
-            .size(px(sidebar::SWITCHER_DOT))
+            .size(px(sidebar::SWITCHER_DOT.min(cell)))
             .rounded_full()
             .bg(color.opacity(opacity))
             .into_any_element(),
@@ -407,13 +378,7 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
         .collect();
     let icons = switcher_icons(saved, width - 2.0 * side_room);
     let widths = fitted_cells(&icons, dots_row_room(width, side_room));
-    let active = ids
-        .iter()
-        .position(|id| *id == c.window.profile_id)
-        .unwrap_or(0);
-    let visible = dots_window(&widths, active, dots_row_room(width, side_room));
-    let scroll: f32 = widths[..visible.start].iter().sum();
-    let row: f32 = widths[visible.clone()].iter().sum();
+    let row: f32 = widths.iter().sum();
     let now = crate::sidebar::motion_clock::now();
     let (reorder, hovered, pressed) = with_footer(&key, |s| {
         (s.reorder.clone(), s.hovered.clone(), s.pressed.clone())
@@ -546,7 +511,6 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
                 .flex_none()
                 .left(px(offsets.get(index).copied().unwrap_or(0.0)))
                 .when(lifted, |this| this.occlude())
-                .when(!visible.contains(&index), |this| this.invisible())
                 .w(px(cell))
                 .h(px(sidebar::SWITCHER_BAND_HEIGHT))
                 .flex()
@@ -628,7 +592,13 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
                         .when(pressed_here, |this| {
                             this.scale(crate::primitives::tokens::press_scale::ICON)
                         })
-                        .child(mark(c.host.as_ref(), icon.as_deref(), p.mark, opacity)),
+                        .child(mark(
+                            c.host.as_ref(),
+                            icon.as_deref(),
+                            cell,
+                            p.mark,
+                            opacity,
+                        )),
                 )
                 .into_any_element(),
         )
@@ -645,23 +615,15 @@ fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
         .child(
             div()
                 .mt(px(switcher_band_top()))
-                .w(px(row))
                 .h(px(sidebar::SWITCHER_BAND_HEIGHT))
+                .flex()
+                .flex_row()
                 .on_drag_move(drag_move)
                 .on_mouse_up(MouseButton::Left, move |_, window, cx| {
                     commit_up(window, cx)
                 })
                 .on_mouse_up_out(MouseButton::Left, move |_, window, cx| commit(window, cx))
-                .child(
-                    div()
-                        .relative()
-                        .left(px(-scroll))
-                        .flex_none()
-                        .h_full()
-                        .flex()
-                        .flex_row()
-                        .children(cells),
-                ),
+                .children(cells),
         )
         .into_any_element()
 }
