@@ -43,7 +43,10 @@ pub(crate) struct DirectXRenderer {
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
     direct_composition: Option<DirectComposition>,
+    disable_direct_composition: bool,
     font_info: &'static FontInfo,
+    pending_backdrop: Option<Vec<BackdropRegion>>,
+    target_generation: u64,
 
     width: u32,
     height: u32,
@@ -126,13 +129,25 @@ struct Backdrop {
     _target: IDCompositionTarget,
     root: IDCompositionVisual,
     tiles: Vec<BackdropTile>,
+    uncommitted: bool,
 }
 
 struct BackdropTile {
     visual: IDCompositionVisual,
     swap_chain: IDXGISwapChain1,
     color: [f32; 4],
-    bounds: [f32; 4],
+    shown_at: Option<[f32; 4]>,
+}
+
+impl BackdropTile {
+    fn shows(&self, region: &BackdropRegion) -> bool {
+        self.shown_at == Some(region.bounds) && self.color == region.color
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RenderedFrame {
+    generation: u64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -212,7 +227,10 @@ impl DirectXRenderer {
             globals,
             pipelines,
             direct_composition,
+            disable_direct_composition,
             font_info: Self::get_font_info(),
+            pending_backdrop: None,
+            target_generation: 0,
             width: 1,
             height: 1,
             skip_draws: false,
@@ -283,7 +301,7 @@ impl DirectXRenderer {
     }
 
     #[inline]
-    pub(crate) fn present(&mut self) -> Result<()> {
+    fn present(&mut self) -> Result<()> {
         let result = unsafe {
             self.resources
                 .as_ref()
@@ -302,7 +320,9 @@ impl DirectXRenderer {
     }
 
     fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
-        let disable_direct_composition = self.direct_composition.is_none();
+        let disable_direct_composition = self.disable_direct_composition;
+        self.target_generation = self.target_generation.wrapping_add(1);
+        self.pending_backdrop = None;
 
         unsafe {
             #[cfg(debug_assertions)]
@@ -374,26 +394,46 @@ impl DirectXRenderer {
         scene: &Scene,
         background_appearance: WindowBackgroundAppearance,
         shows_native_view: &dyn Fn(NativeViewId) -> bool,
-    ) -> Result<bool> {
+    ) -> Result<Option<RenderedFrame>> {
         if self.skip_draws {
             // skip drawing this frame, we just recovered from a device lost event
             // and so likely do not have the textures anymore that are required for drawing
+            return Ok(None);
+        }
+        self.render(scene, background_appearance, Some(shows_native_view))?;
+        Ok(Some(RenderedFrame {
+            generation: self.target_generation,
+        }))
+    }
+
+    pub(crate) fn present_frame(&mut self, frame: RenderedFrame) -> Result<bool> {
+        if frame.generation != self.target_generation {
             return Ok(false);
         }
-        self.render(scene, background_appearance, shows_native_view)?;
+        self.present()?;
+        if let Some(regions) = self.pending_backdrop.take()
+            && let (Some(direct_composition), Some(devices)) =
+                (self.direct_composition.as_mut(), self.devices.as_ref())
+        {
+            direct_composition
+                .settle_backdrop(devices, &regions)
+                .context("settling the backdrop behind pages")
+                .log_err();
+        }
         Ok(true)
     }
 
     /// Clear the render target for `background_appearance` and encode every
     /// primitive batch of `scene` into it, without presenting. Shared by
-    /// [`draw`](Self::draw) (which then presents) and
+    /// [`render_frame`](Self::render_frame) (whose frame
+    /// [`present_frame`](Self::present_frame) then presents) and
     /// [`render_to_image`](Self::render_to_image) (which reads the target back
     /// instead), so the two cannot drift.
     fn render(
         &mut self,
         scene: &Scene,
         background_appearance: WindowBackgroundAppearance,
-        shows_native_view: &dyn Fn(NativeViewId) -> bool,
+        shows_native_view: Option<&dyn Fn(NativeViewId) -> bool>,
     ) -> Result<()> {
         let depth_scale = quad_depth_scale(scene.quads.len());
         self.pre_draw(
@@ -506,7 +546,7 @@ impl DirectXRenderer {
             !self.skip_draws,
             "render_to_image unavailable while recovering from a lost device"
         );
-        self.render(scene, background_appearance, &|_| false)?;
+        self.render(scene, background_appearance, None)?;
 
         let devices = self.devices.as_ref().context("devices missing")?;
         let device = &devices.device;
@@ -604,6 +644,7 @@ impl DirectXRenderer {
         }
         self.width = width;
         self.height = height;
+        self.target_generation = self.target_generation.wrapping_add(1);
 
         // Clear the render target before resizing
         let devices = self.devices.as_ref().context("devices missing")?;
@@ -732,8 +773,11 @@ impl DirectXRenderer {
         &mut self,
         scene: &Scene,
         background_appearance: WindowBackgroundAppearance,
-        shows_native_view: &dyn Fn(NativeViewId) -> bool,
+        shows_native_view: Option<&dyn Fn(NativeViewId) -> bool>,
     ) -> Result<bool> {
+        let Some(shows_native_view) = shows_native_view else {
+            return Ok(false);
+        };
         let Some(direct_composition) = self.direct_composition.as_mut() else {
             return Ok(false);
         };
@@ -741,8 +785,9 @@ impl DirectXRenderer {
         let erases = native_view_erases(&scene.native_views, shows_native_view);
         let regions = backdrop_regions(&erases, &scene.native_views, background_appearance);
         direct_composition
-            .show_backdrop(devices, &regions)
+            .grow_backdrop(devices, &regions)
             .context("showing the backdrop behind pages")?;
+        self.pending_backdrop = Some(regions);
         if erases.iter().all(|erase| erase.opacity == 0.) {
             return Ok(false);
         }
@@ -1127,7 +1172,7 @@ impl DirectComposition {
         })
     }
 
-    fn show_backdrop(
+    fn grow_backdrop(
         &mut self,
         devices: &DirectXRendererDevices,
         regions: &[BackdropRegion],
@@ -1143,58 +1188,88 @@ impl DirectComposition {
                 _target: target,
                 root,
                 tiles: Vec::new(),
+                uncommitted: true,
             });
         }
         let backdrop = self.backdrop.as_mut().context("backdrop missing")?;
-        let mut changed = false;
-        while backdrop.tiles.len() > regions.len() {
-            let tile = backdrop.tiles.pop().context("backdrop tile missing")?;
-            unsafe { backdrop.root.RemoveVisual(&tile.visual) }?;
-            changed = true;
-        }
-        for (index, region) in regions.iter().enumerate() {
-            if index == backdrop.tiles.len() {
-                let visual = unsafe { self.comp_device.CreateVisual() }?;
-                let swap_chain = create_swap_chain_for_composition(
-                    &devices.dxgi_factory,
-                    &devices.device,
-                    1,
-                    1,
-                )?;
-                unsafe {
-                    visual.SetContent(&swap_chain)?;
-                    backdrop.root.AddVisual(&visual, true, None)?;
-                }
-                backdrop.tiles.push(BackdropTile {
-                    visual,
-                    swap_chain,
-                    color: [f32::NAN; 4],
-                    bounds: [f32::NAN; 4],
-                });
+        for region in regions {
+            if backdrop.tiles.iter().any(|tile| tile.shows(region)) {
+                continue;
             }
+            let index = match backdrop
+                .tiles
+                .iter()
+                .position(|tile| tile.shown_at.is_none())
+            {
+                Some(index) => index,
+                None => {
+                    let visual = unsafe { self.comp_device.CreateVisual() }?;
+                    let swap_chain = create_swap_chain_for_composition(
+                        &devices.dxgi_factory,
+                        &devices.device,
+                        1,
+                        1,
+                    )?;
+                    unsafe { visual.SetContent(&swap_chain) }?;
+                    place_backdrop_tile(&visual, None)?;
+                    unsafe { backdrop.root.AddVisual(&visual, true, None) }?;
+                    backdrop.uncommitted = true;
+                    backdrop.tiles.push(BackdropTile {
+                        visual,
+                        swap_chain,
+                        color: [f32::NAN; 4],
+                        shown_at: None,
+                    });
+                    backdrop.tiles.len() - 1
+                }
+            };
             let tile = &mut backdrop.tiles[index];
             if tile.color != region.color {
                 fill_swap_chain(devices, &tile.swap_chain, region.color)?;
                 tile.color = region.color;
-                changed = true;
             }
-            if tile.bounds != region.bounds {
-                let [x, y, width, height] = region.bounds;
-                let placement = windows_numerics::Matrix3x2 {
-                    M11: width,
-                    M12: 0.,
-                    M21: 0.,
-                    M22: height,
-                    M31: x,
-                    M32: y,
-                };
-                unsafe { tile.visual.SetTransform2(&placement) }?;
-                tile.bounds = region.bounds;
-                changed = true;
+            place_backdrop_tile(&tile.visual, Some(region.bounds))?;
+            tile.shown_at = Some(region.bounds);
+            backdrop.uncommitted = true;
+        }
+        self.commit_backdrop()
+    }
+
+    fn settle_backdrop(
+        &mut self,
+        devices: &DirectXRendererDevices,
+        regions: &[BackdropRegion],
+    ) -> Result<()> {
+        if self.backdrop.is_none() {
+            return Ok(());
+        }
+        self.grow_backdrop(devices, regions)?;
+        let backdrop = self.backdrop.as_mut().context("backdrop missing")?;
+        let mut kept = vec![false; backdrop.tiles.len()];
+        for region in regions {
+            if let Some(index) = (0..backdrop.tiles.len())
+                .find(|index| !kept[*index] && backdrop.tiles[*index].shows(region))
+            {
+                kept[index] = true;
             }
         }
-        if changed {
+        for (tile, kept) in backdrop.tiles.iter_mut().zip(kept) {
+            if !kept && tile.shown_at.is_some() {
+                place_backdrop_tile(&tile.visual, None)?;
+                tile.shown_at = None;
+                backdrop.uncommitted = true;
+            }
+        }
+        self.commit_backdrop()
+    }
+
+    fn commit_backdrop(&mut self) -> Result<()> {
+        let Some(backdrop) = self.backdrop.as_mut() else {
+            return Ok(());
+        };
+        if backdrop.uncommitted {
             unsafe { self.comp_device.Commit() }?;
+            backdrop.uncommitted = false;
         }
         Ok(())
     }
@@ -1207,6 +1282,20 @@ impl DirectComposition {
         }
         Ok(())
     }
+}
+
+fn place_backdrop_tile(visual: &IDCompositionVisual, bounds: Option<[f32; 4]>) -> Result<()> {
+    let [x, y, width, height] = bounds.unwrap_or([-16., -16., 1., 1.]);
+    let placement = windows_numerics::Matrix3x2 {
+        M11: width,
+        M12: 0.,
+        M21: 0.,
+        M22: height,
+        M31: x,
+        M32: y,
+    };
+    unsafe { visual.SetTransform2(&placement) }?;
+    Ok(())
 }
 
 fn fill_swap_chain(
@@ -1835,11 +1924,9 @@ fn create_blend_state_for_subpixel_rendering(device: &ID3D11Device) -> Result<ID
     desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
     desc.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC1_COLOR;
     desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC1_COLOR;
-    // It does not make sense to draw transparent subpixel-rendered text, since it cannot be meaningfully alpha-blended onto anything else.
-    desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-    desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
-    desc.RenderTarget[0].RenderTargetWriteMask =
-        D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8 & !D3D11_COLOR_WRITE_ENABLE_ALPHA.0 as u8;
+    desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_SRC1_ALPHA;
+    desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC1_ALPHA;
+    desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8;
 
     unsafe {
         let mut state = None;

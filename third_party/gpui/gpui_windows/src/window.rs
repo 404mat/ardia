@@ -1056,14 +1056,14 @@ impl PlatformWindow for WindowsWindow {
             .log_err();
         self.native_views.scene_drawn(scene);
         match rendered {
-            Some(true) => self
+            Some(Some(frame)) => self
                 .state
                 .renderer
                 .borrow_mut()
-                .present()
+                .present_frame(frame)
                 .log_err()
-                .is_some(),
-            Some(false) => true,
+                .unwrap_or(false),
+            Some(None) => true,
             None => false,
         }
     }

@@ -803,34 +803,52 @@ mod windows_host {
     struct Look {
         name: &'static str,
         geometry_scale: f32,
-        background: [u8; 3],
+        background: Option<[u8; 3]>,
         popover: [u8; 3],
     }
 
-    const LOOKS: [Look; 4] = [
+    #[derive(Clone, Copy)]
+    enum Expect {
+        Is([u8; 3]),
+        IsNot([u8; 3]),
+    }
+
+    const LOOKS: [Look; 6] = [
         Look {
             name: "light-100",
             geometry_scale: 1.,
-            background: [246, 246, 246],
+            background: Some([246, 246, 246]),
             popover: [200, 40, 200],
         },
         Look {
             name: "dark-100",
             geometry_scale: 1.,
-            background: [28, 28, 32],
+            background: Some([28, 28, 32]),
             popover: [120, 90, 250],
         },
         Look {
             name: "light-150",
             geometry_scale: 1.5,
-            background: [246, 246, 246],
+            background: Some([246, 246, 246]),
             popover: [200, 40, 200],
         },
         Look {
             name: "dark-150",
             geometry_scale: 1.5,
-            background: [28, 28, 32],
+            background: Some([28, 28, 32]),
             popover: [120, 90, 250],
+        },
+        Look {
+            name: "light-137",
+            geometry_scale: 1.37,
+            background: Some([246, 246, 246]),
+            popover: [200, 40, 200],
+        },
+        Look {
+            name: "clear-100",
+            geometry_scale: 1.,
+            background: None,
+            popover: [200, 40, 200],
         },
     ];
 
@@ -884,14 +902,17 @@ mod windows_host {
             PageKind::Gdi => (w!("GpuiAttachedTestGdiPage"), PAGE_COLOR),
             PageKind::Composition => (w!("GpuiAttachedTestCompositionPage"), [0, 0, 0]),
         };
-        let class = WNDCLASSW {
-            lpfnWndProc: Some(page_procedure),
-            hInstance: instance.into(),
-            hbrBackground: rgb_brush(color),
-            lpszClassName: class_name,
-            ..Default::default()
-        };
-        unsafe { RegisterClassW(&class) };
+        let mut registered = WNDCLASSW::default();
+        if unsafe { GetClassInfoW(Some(instance.into()), class_name, &mut registered) }.is_err() {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(page_procedure),
+                hInstance: instance.into(),
+                hbrBackground: rgb_brush(color),
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            unsafe { RegisterClassW(&class) };
+        }
         unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -940,7 +961,9 @@ mod windows_host {
             ),
         };
         let mut scene = Scene::default();
-        scene.insert_primitive(quad(window_bounds, look.background, 0.));
+        if let Some(background) = look.background {
+            scene.insert_primitive(quad(window_bounds, background, 0.));
+        }
         scene.insert_primitive(quad(scaled(UNDER_PAGE, scale), UNDER_PAGE_COLOR, 0.));
         scene.insert_primitive(PaintNativeView::new(
             id,
@@ -1205,8 +1228,16 @@ mod windows_host {
             .ok();
             SetForegroundWindow(hwnd).ok().ok();
         }
+        if look.background.is_none() {
+            window.set_background_appearance(gpui::WindowBackgroundAppearance::Transparent);
+        }
         let scale = window.scale_factor() * look.geometry_scale;
         let page_device = device(PAGE, scale);
+        let edge = |value: f32| (value * scale).round() as i32;
+        let page_left = edge(PAGE[0]);
+        let page_bottom = edge(PAGE[1] + PAGE[3]);
+        let page_middle_y = edge(PAGE[1] + PAGE[3] / 2.);
+        let page_middle_x = edge(PAGE[0] + PAGE[2] / 2.);
         let page = create_colored_page(kind);
         let composition = (kind == PageKind::Composition)
             .then(|| paint_with_composition(page, [page_device[2], page_device[3]], PAGE_COLOR));
@@ -1248,61 +1279,81 @@ mod windows_host {
             PageKind::Composition => PAGE_COLOR,
             PageKind::Gdi => PAGE_BACKGROUND,
         };
-        let mut checks = vec![
+        let outside = match look.background {
+            Some(background) => Expect::Is(background),
+            None => Expect::IsNot(PAGE_BACKGROUND),
+        };
+        let checks = [
             (
                 "uncovered page",
                 at_device(center([320., 300., 120., 60.], 1.), scale),
-                page_shows,
+                Expect::Is(page_shows),
             ),
             (
                 "GPUI drawn under the page",
                 at_device(center(UNDER_PAGE, 1.), scale),
-                page_shows,
+                Expect::Is(page_shows),
             ),
             (
                 "popover over the page",
                 at_device(center([110., 90., 160., 80.], 1.), scale),
-                look.popover,
+                Expect::Is(look.popover),
             ),
             (
                 "popover outside the page",
                 at_device([70, 70], scale),
-                look.popover,
+                Expect::Is(look.popover),
             ),
-            (
-                "window background",
-                at_device([40, 300], scale),
-                look.background,
-            ),
+            ("window background", at_device([40, 300], scale), outside),
             (
                 "window background right of the page",
                 at_device([520, 200], scale),
-                look.background,
+                outside,
+            ),
+            (
+                "page's first column",
+                [page_left, page_middle_y],
+                Expect::Is(page_shows),
+            ),
+            (
+                "column left of the page",
+                [page_left - 1, page_middle_y],
+                outside,
+            ),
+            (
+                "page's last row",
+                [page_middle_x, page_bottom - 1],
+                Expect::Is(page_shows),
+            ),
+            ("row below the page", [page_middle_x, page_bottom], outside),
+            (
+                "page corner inside",
+                [page_device[0] + 2, page_bottom - 3],
+                Expect::Is(page_shows),
+            ),
+            (
+                "page corner outside",
+                [page_left - 3, page_bottom + 2],
+                outside,
             ),
         ];
-        checks.push((
-            "page edge inside",
-            [page_device[0] + 2, page_device[1] + page_device[3] - 3],
-            page_shows,
-        ));
-        checks.push((
-            "page edge outside",
-            [page_device[0] - 3, page_device[1] + page_device[3] + 2],
-            look.background,
-        ));
         let mut failures = Vec::new();
         for (what, [x, y], expected) in checks {
             let actual = capture.rgb(x, y);
-            let verdict = if close_to(actual, expected) {
+            let (passed, wanted) = match expected {
+                Expect::Is(color) => (close_to(actual, color), format!("{color:?}")),
+                Expect::IsNot(color) => (!close_to(actual, color), format!("not {color:?}")),
+            };
+            let verdict = if passed {
                 "ok"
             } else {
                 failures.push(format!(
-                    "{name} ({source} capture, scale {scale}): {what} at ({x}, {y}) is {actual:?}, expected {expected:?}"
+                    "{name} ({source} capture, scale {scale}): {what} at ({x}, {y}) is {actual:?}, expected {wanted}"
                 ));
                 "WRONG"
             };
             eprintln!(
-                "attached_windows: {name}: {what} at ({x}, {y}) {actual:?} expected {expected:?}: {verdict}"
+                "attached_windows: {name}: {what} at ({x}, {y}) {actual:?} expected {wanted}: {verdict}"
             );
         }
         if failures.is_empty() {

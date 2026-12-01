@@ -50,8 +50,8 @@ impl NativeViewPlacement {
         Some(Self {
             container,
             view: [
-                x - container[0],
-                y - container[1],
+                x.saturating_sub(container[0]),
+                y.saturating_sub(container[1]),
                 width.max(1),
                 height.max(1),
             ],
@@ -72,7 +72,12 @@ fn device_rect(bounds: Bounds<ScaledPixels>) -> [i32; 4] {
     let top = bounds.origin.y.0.round() as i32;
     let right = (bounds.origin.x + bounds.size.width).0.round() as i32;
     let bottom = (bounds.origin.y + bounds.size.height).0.round() as i32;
-    [left, top, right - left, bottom - top]
+    [
+        left,
+        top,
+        right.saturating_sub(left),
+        bottom.saturating_sub(top),
+    ]
 }
 
 struct AttachedView {
