@@ -1,4 +1,4 @@
-export type PasswordsState = { supported: boolean; providerEnabled: boolean; count: number; needsScreenLock?: boolean; revokeFailed?: boolean };
+export type PasswordsState = { supported: boolean; providerEnabled: boolean; count: number; needsScreenLock?: boolean; leftOnPhone?: boolean; offNotSaved?: boolean };
 
 export const PASSWORDS_MIRRORED_BUCKETS = ["0", "1-10", "11-100", "101-1000", "1000+"] as const;
 
@@ -13,6 +13,16 @@ export function passwordsMirroredBucket(count: number): PasswordsMirroredBucket 
 }
 
 export const passwordsOffered = (state: PasswordsState | null, syncEnabled: boolean) => syncEnabled && state?.supported === true;
+
+export const passwordsStillOnPhone = (state: PasswordsState | null) => state?.leftOnPhone === true;
+
+export type PasswordsLeftCopy = { title: string; footer: string; action: string };
+
+export function passwordsLeftCopy(platform: "android" | "ios"): PasswordsLeftCopy {
+  return platform === "ios"
+    ? { title: "Passwords Are Still on This iPhone", footer: "Ardia couldn’t remove your Mac’s passwords from this iPhone. Try again to remove them.", action: "Remove Passwords" }
+    : { title: "Passwords Are Still on This Phone", footer: "Ardia couldn’t remove your desktop’s passwords from this phone. Try again to remove them.", action: "Remove Passwords" };
+}
 
 export type PasswordsCopy = { title: string; autofill: string; on: string; off: string; footerOff: string; footerOn: string };
 
@@ -30,7 +40,8 @@ export function passwordsCopy(platform: "android" | "ios"): PasswordsCopy {
 
 export function passwordsReadyLine(state: PasswordsState, platform: "android" | "ios" = "ios"): string {
   if (platform === "android") {
-    if (state.revokeFailed) return "Passwords are still on this phone. Turn this off again to try again.";
+    if (state.leftOnPhone) return "Passwords are still on this phone. Remove them below.";
+    if (state.offNotSaved) return "Ardia couldn’t save this setting. Passwords stay off, and Ardia keeps trying to save it.";
     if (state.needsScreenLock) return "Set a screen lock on this phone to fill passwords.";
     if (!state.providerEnabled) return "Fills only in Ardia’s own tabs.";
     if (state.count === 0) return "No passwords from your desktop yet.";

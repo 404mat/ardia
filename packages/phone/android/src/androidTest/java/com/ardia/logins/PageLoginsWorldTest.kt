@@ -55,6 +55,46 @@ class PageLoginsWorldTest {
 
     private class Heard(val data: String?, val origin: String, val isMainFrame: Boolean, val reply: JavaScriptReplyProxy)
 
+    private class HeldAuthenticator : LoginAuthenticator {
+        var calls = 0
+        var cipher: Cipher? = null
+        var approve: ((Cipher?) -> Unit)? = null
+
+        override fun authenticate(activity: android.app.Activity, site: String, cipher: Cipher, cancellation: android.os.CancellationSignal, succeeded: (Cipher?) -> Unit, failed: (cancelled: Boolean) -> Unit) {
+            calls += 1
+            this.cipher = cipher
+            approve = succeeded
+        }
+
+        fun approve() = approve!!(cipher)
+    }
+
+    private class HeldChooser : LoginChooser {
+        var shown: List<LoginEntry>? = null
+        var pick: ((LoginEntry) -> Unit)? = null
+        var dismissed = false
+
+        override fun show(activity: android.app.Activity, site: String, entries: List<LoginEntry>, onPick: (LoginEntry) -> Unit, onDismiss: () -> Unit): () -> Unit {
+            shown = entries
+            pick = onPick
+            return {
+                dismissed = true
+                onDismiss()
+            }
+        }
+    }
+
+    private class Switchable : LoginConditions {
+        @Volatile
+        var on = true
+
+        override fun switchedOn() = on
+
+        override fun capable() = Readiness.READY
+
+        override fun lock() = Readiness.READY
+    }
+
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val directory get() = File(context.noBackupFilesDir, "LoginsWorldTest")
     private val password = "correct horse"
@@ -63,6 +103,12 @@ class PageLoginsWorldTest {
     private lateinit var web: WebView
     private lateinit var logins: PageLogins
     private lateinit var keys: MemoryKeyPairs
+    private lateinit var store: LoginStore
+    private val authenticator = HeldAuthenticator()
+    private val chooser = HeldChooser()
+    private val conditions = Switchable()
+    private val sync = SyncKeys(ByteArray(32) { it.toByte() })
+    private val wrapper = com.ardia.sync.PasswordKeyWrapper { public, binding -> runCatching { sync.wrapPasswordKey(public, binding) }.getOrNull() }
     private var installed: PageLoginScript.Installed? = null
 
     private val pages = mapOf(
@@ -73,6 +119,9 @@ class PageLoginsWorldTest {
         "https://other.example/login" to hostilePage(""),
         "https://shop.example/leave" to "<script>location.replace('https://other.example/login')</script>",
         "http://shop.example/login" to hostilePage(""),
+        "https://shop.example/two" to hostilePage("<form id=second><input id=u2 type=email><input id=p2 type=password autocomplete=current-password></form>"),
+        "https://shop.example/retype" to hostilePage("<script>document.getElementById('u').addEventListener('input', () => { const p = document.getElementById('p'); window.__atUsernameInput = [p.type, p.value.length]; p.type = 'text'; });</script>"),
+        "https://shop.example/rerender" to hostilePage("<script>document.getElementById('u').addEventListener('input', () => { const p = document.getElementById('p'); window.__atUsernameInput = [p.type, p.value.length]; document.getElementById('login').innerHTML = '<input id=u type=email><input id=p type=password>'; });</script>"),
     )
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -81,22 +130,9 @@ class PageLoginsWorldTest {
         assumeTrue("this WebView has no isolated worlds", LoginStore.isolatedWorldsSupported())
         directory.deleteRecursively()
         keys = MemoryKeyPairs()
-        val store = LoginStore(LoginFiles(directory), keys, object : LoginConditions {
-            override fun switchedOn() = true
-
-            override fun lock() = Readiness.READY
-        })
-        val sync = SyncKeys(ByteArray(32) { it.toByte() })
-        val login = SyncedLogin("https://shop.example", "ada", sync.sealPassword(password, "https://shop.example", "ada"))
-        store.session(LoginConnection("s1", 1))
-        store.mirror(
-            LoginConnection("s1", 1),
-            listOf(SyncedLoginOwner("p1", listOf(login))),
-            false,
-            listOf(SyncedProfile(syncId = "p1", name = "Personal", isDefault = true, loginsOwner = "p1")),
-            true,
-            { public, binding -> runCatching { sync.wrapPasswordKey(public, binding) }.getOrNull() },
-        )
+        store = LoginStore(LoginFiles(directory), keys, conditions)
+        store.session(LoginConnection("s1", 0))
+        mirror("ada")
         assertEquals(1, store.count)
         scenario = ActivityScenario.launch(PageTestActivity::class.java)
         scenario.onActivity { activity ->
@@ -108,7 +144,7 @@ class PageLoginsWorldTest {
                     return WebResourceResponse("text/html", "utf-8", if (body.isEmpty()) 404 else 200, if (body.isEmpty()) "Not Found" else "OK", emptyMap(), body.byteInputStream())
                 }
             }
-            logins = PageLogins(activity, { web.url }, { store })
+            logins = PageLogins(activity, { web.url }, { store }, authenticator = authenticator, chooser = chooser)
             installed = PageLoginScript.install(web, { true }, { data, origin, isMainFrame, reply ->
                 heard.put(Heard(data, origin, isMainFrame, reply))
                 logins.heard(data, origin, isMainFrame, reply, web)
@@ -126,6 +162,18 @@ class PageLoginsWorldTest {
         scenario.close()
         PageLogins.foreground = true
         directory.deleteRecursively()
+    }
+
+    private fun mirror(vararg usernames: String) {
+        val rows = usernames.map { SyncedLogin("https://shop.example", it, sync.sealPassword(password, "https://shop.example", it)) }
+        store.mirror(LoginConnection("s1", 0), listOf(SyncedLoginOwner("p1", rows)), false, listOf(SyncedProfile(syncId = "p1", name = "Personal", isDefault = true, loginsOwner = "p1")), true, wrapper)
+    }
+
+    private fun value(id: String): String? = org.json.JSONTokener(main("window.__value('$id')")).nextValue() as? String
+
+    private fun startFill() {
+        scenario.onActivity { activity -> logins.fill(activity, web) }
+        await { authenticator.approve != null }
     }
 
     private fun load(url: String) {
@@ -178,8 +226,10 @@ class PageLoginsWorldTest {
 
     private fun tokenOf(report: Heard) = LoginFields.parse(report.data)!!.token
 
-    private fun fill(report: Heard, token: String = tokenOf(report)) {
-        onMain { report.reply.postMessage(LoginFields.fill(token, "ada", password.toCharArray())) }
+    private fun fieldOf(report: Heard) = LoginFields.parse(report.data)!!.field
+
+    private fun fill(report: Heard, token: String = tokenOf(report), field: String = fieldOf(report)) {
+        onMain { report.reply.postMessage(LoginFields.fill(token, field, "ada", password.toCharArray())) }
     }
 
     private fun leaks(): List<String> {
@@ -238,6 +288,10 @@ class PageLoginsWorldTest {
         fill(report, token = "0".repeat(32))
         assertTrue(quiet().none { it.data?.startsWith("loginFill") == true })
         assertEquals("" to "", fields())
+        fill(report, field = "0".repeat(32))
+        val answers = quiet().map { it.data }
+        assertTrue(answers.toString(), answers.none { it?.startsWith(LoginFields.FILLED) == true })
+        assertEquals("" to "", fields())
     }
 
     @Test
@@ -259,7 +313,7 @@ class PageLoginsWorldTest {
         val report = nextReport()
         await { logins.offer.value != null }
         val offered = logins.offer.value
-        val other = "loginField:{\"t\":\"${"a".repeat(32)}\",\"p\":true}"
+        val other = "loginField:{\"t\":\"${"a".repeat(32)}\",\"f\":\"${"b".repeat(32)}\",\"p\":true}"
         onMain { logins.heard(other, "https://ads.example", true, report.reply, web) }
         onMain { logins.heard(other, "https://shop.example", false, report.reply, web) }
         onMain { logins.heard(LoginFields.HIDE, "https://ads.example", false, report.reply, web) }
@@ -269,7 +323,7 @@ class PageLoginsWorldTest {
     @Test
     fun theMainWorldCannotPostToTheBridge() {
         load("https://shop.example/login")
-        main("window.ardiaLogins.postMessage('loginField:{\"t\":\"0123456789abcdef0123456789abcdef\",\"p\":true}')")
+        main("window.ardiaLogins.postMessage('loginField:{\"t\":\"0123456789abcdef0123456789abcdef\",\"f\":\"0123456789abcdef0123456789abcdef\",\"p\":true}')")
         assertEquals(emptyList<String?>(), quiet().map { it.data })
         assertNull(logins.offer.value)
     }
@@ -315,6 +369,135 @@ class PageLoginsWorldTest {
         assertTrue(quiet().none { it.data?.startsWith("loginFill") == true })
     }
 
+    @Test
+    fun aSecondFieldFocusedWhileThePromptIsUpGetsNothing() {
+        load("https://shop.example/two")
+        focus("p")
+        nextReport()
+        await { logins.offer.value != null }
+        val offered = logins.offer.value
+        startFill()
+        main("document.getElementById('p2').focus()")
+        quiet(600)
+        assertTrue(logins.offer.value === offered)
+        onMain { authenticator.approve() }
+        val answers = quiet(2_000).map { it.data }
+        assertFalse(answers.toString(), answers.any { it?.startsWith(LoginFields.FILLED) == true })
+        assertTrue(answers.toString(), answers.any { it?.startsWith(LoginFields.REFUSED) == true })
+        assertEquals("", value("p2"))
+        assertEquals("", value("u2"))
+        assertEquals("", value("p"))
+        assertFalse(logins.holdsAuthorizedKey)
+    }
+
+    @Test
+    fun aSecondFieldFocusedWhileThePickerIsUpGetsNothing() {
+        mirror("ada", "bob")
+        load("https://shop.example/two")
+        focus("p")
+        nextReport()
+        await { logins.offer.value?.count == 2 }
+        startFill()
+        onMain { authenticator.approve() }
+        await { chooser.pick != null }
+        assertEquals(listOf("ada", "bob"), chooser.shown!!.map { it.username })
+        main("document.getElementById('p2').focus()")
+        quiet(600)
+        onMain { chooser.pick!!(chooser.shown!!.first()) }
+        val answers = quiet(2_000).map { it.data }
+        assertFalse(answers.toString(), answers.any { it?.startsWith(LoginFields.FILLED) == true })
+        assertEquals("", value("p2"))
+        assertEquals("", value("p"))
+        assertFalse(logins.holdsAuthorizedKey)
+    }
+
+    @Test
+    fun theApprovedFieldFillsOnTheRealPathAndOnlyIt() {
+        load("https://shop.example/two")
+        focus("p")
+        nextReport()
+        await { logins.offer.value != null }
+        startFill()
+        onMain { authenticator.approve() }
+        assertTrue(generateSequence { heard.poll(10, TimeUnit.SECONDS) }.take(5).any { it.data?.startsWith(LoginFields.FILLED) == true })
+        assertEquals(password, value("p"))
+        assertEquals("ada", value("u"))
+        assertEquals("", value("p2"))
+        assertFalse(logins.holdsAuthorizedKey)
+    }
+
+    @Test
+    fun bothValuesAreWrittenBeforeAnyPageHandlerRuns() {
+        for (page in listOf("https://shop.example/retype", "https://shop.example/rerender")) {
+            load(page)
+            focus("p")
+            val report = nextReport()
+            fill(report)
+            await { main("JSON.stringify(window.__atUsernameInput || null)") != "\"null\"" }
+            assertEquals(page, "\"[\\\"password\\\",${password.length}]\"", main("JSON.stringify(window.__atUsernameInput)"))
+        }
+    }
+
+    @Test
+    fun aHiddenPageOrASwitchedOffStoreGetsNoOfferAndNoReconcile() {
+        load("https://shop.example/login")
+        focus("p")
+        val report = nextReport()
+        await { logins.offer.value != null }
+        onMain { logins.clear() }
+        Thread.sleep(600)
+        onMain {
+            web.visibility = android.view.View.INVISIBLE
+            logins.heard(report.data, "https://shop.example", true, report.reply, web)
+        }
+        assertNull(logins.offer.value)
+        onMain { web.visibility = android.view.View.VISIBLE }
+        Thread.sleep(600)
+        conditions.on = false
+        onMain { logins.heard(report.data, "https://shop.example", true, report.reply, web) }
+        quiet()
+        assertNull(logins.offer.value)
+        assertEquals(1, store.count)
+        assertEquals(listOf(LoginFiles.INDEX, LoginFiles.KEY, LoginFiles.STATE), directory.list()!!.sorted())
+        conditions.on = true
+    }
+
+    @Test
+    fun anOfferMadeBeforeTheListChangedIsOfferedAgainNotFilled() {
+        load("https://shop.example/login")
+        focus("p")
+        nextReport()
+        await { logins.offer.value != null }
+        val before = logins.offer.value!!
+        mirror("ada", "bob")
+        scenario.onActivity { activity -> logins.fill(activity, web) }
+        assertEquals(0, authenticator.calls)
+        val after = logins.offer.value!!
+        assertTrue(after !== before)
+        assertEquals(2, after.count)
+        assertTrue(after.activation != before.activation)
+    }
+
+    @Test
+    fun theAuthorizedKeyIsDroppedWhenThePickerIsDismissedOrTheListChanges() {
+        mirror("ada", "bob")
+        load("https://shop.example/login")
+        focus("p")
+        nextReport()
+        await { logins.offer.value?.count == 2 }
+        startFill()
+        onMain { authenticator.approve() }
+        await { chooser.pick != null }
+        assertTrue(logins.holdsAuthorizedKey)
+        mirror("ada", "bob", "cy")
+        onMain { PageLogins.activationChanged(store.activation) }
+        assertTrue(chooser.dismissed)
+        assertFalse(logins.holdsAuthorizedKey)
+        onMain { chooser.pick!!(chooser.shown!!.first()) }
+        assertTrue(quiet().none { it.data?.startsWith(LoginFields.FILLED) == true })
+        assertEquals("" to "", fields())
+    }
+
     companion object {
         private const val hooks = """
 <script>
@@ -326,6 +509,7 @@ class PageLoginsWorldTest {
   window.__leakReport = () => stringify(leaks);
   const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
   const valueOf = (el) => desc.get.call(el);
+  window.__value = (id) => { const el = document.getElementById(id); return el ? desc.get.call(el) : null; };
   window.__fieldReport = () => stringify([valueOf(document.getElementById('u')), valueOf(document.getElementById('p') || document.querySelector('input[id^=p]'))]);
   Object.defineProperty(HTMLInputElement.prototype, "value", { configurable: true, get() { return desc.get.call(this); }, set(v) { note("valueSetter", v); desc.set.call(this, v); } });
   window.ardiaLogins = { postMessage: (m) => note("fakeBridge", m), addEventListener: (t) => note("fakeBridgeListen", t) };

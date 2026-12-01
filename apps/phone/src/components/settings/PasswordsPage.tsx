@@ -1,14 +1,21 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { AppState, Platform } from "react-native";
-import { passwordsCopy, passwordsReadyLine } from "../../lib/passwords";
+import { passwordsCopy, passwordsLeftCopy, passwordsReadyLine } from "../../lib/passwords";
 import { popSettings } from "../../state/settings/nav";
-import { openAutoFillSettings, refreshPasswords, setPasswordsFill, usePasswords } from "../../state/settings/passwords";
-import { Group, NavRow, SettingsPage, ToggleRow } from "./SettingsKit";
+import { openAutoFillSettings, refreshPasswords, removePasswordsFromPhone, setPasswordsFill, usePasswords } from "../../state/settings/passwords";
+import { ButtonRow, Group, NavRow, SettingsPage, ToggleRow } from "./SettingsKit";
 
 export function PasswordsPage() {
   const state = usePasswords((s) => s.state);
   const platform = Platform.OS === "ios" ? "ios" : "android";
   const copy = passwordsCopy(platform);
+  const left = passwordsLeftCopy(platform);
+  const [removing, setRemoving] = useState(false);
+  const removePasswords = async () => {
+    setRemoving(true);
+    await removePasswordsFromPhone();
+    setRemoving(false);
+  };
   useEffect(() => {
     void refreshPasswords();
     const returns = AppState.addEventListener("change", (next) => {
@@ -25,6 +32,11 @@ export function PasswordsPage() {
           ) : (
             <NavRow title={copy.autofill} value={state.providerEnabled ? copy.on : copy.off} detail={passwordsReadyLine(state)} onPress={() => void openAutoFillSettings()} />
           )}
+        </Group>
+      ) : null}
+      {platform === "android" && state?.leftOnPhone ? (
+        <Group header={left.title} footer={left.footer}>
+          <ButtonRow title={left.action} destructive enabled={!removing} busy={removing} onPress={() => void removePasswords()} />
         </Group>
       ) : null}
     </SettingsPage>

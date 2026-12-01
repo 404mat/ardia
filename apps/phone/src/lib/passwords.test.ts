@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { passwordsCopy, passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsTelemetry, whenSettled } from "./passwords.ts";
+import { passwordsCopy, passwordsLeftCopy, passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsStillOnPhone, passwordsTelemetry, whenSettled } from "./passwords.ts";
 import { EVENT_FIELDS } from "./telemetrySchema.ts";
 
 test("the mirrored count is sent only as a coarse bucket", () => {
@@ -31,8 +31,19 @@ test("Android's switch says what it fills and asks for a screen lock when there 
   assert.match(passwordsCopy("android").footerOn, /never offers them to other apps/);
 });
 
-test("Android says when a switch-off could not remove what this phone holds", () => {
-  assert.equal(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0, revokeFailed: true }, "android"), "Passwords are still on this phone. Turn this off again to try again.");
+test("Android says when a switch-off could not remove what this phone holds, and offers the retry instead of turning on", () => {
+  assert.equal(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0, leftOnPhone: true }, "android"), "Passwords are still on this phone. Remove them below.");
+  assert.equal(passwordsStillOnPhone({ supported: true, providerEnabled: false, count: 0, leftOnPhone: true }), true);
+  assert.equal(passwordsStillOnPhone({ supported: false, providerEnabled: false, count: 0, leftOnPhone: true }), true, "after Stop Syncing the Passwords page is gone but the notice still shows on the Sync page");
+  assert.equal(passwordsStillOnPhone({ supported: true, providerEnabled: false, count: 0 }), false);
+  assert.equal(passwordsStillOnPhone(null), false);
+  const left = passwordsLeftCopy("android");
+  assert.equal(left.action, "Remove Passwords");
+  assert.doesNotMatch(left.footer + left.title, /Mac/);
+});
+
+test("Android says when turning off could not be saved", () => {
+  assert.match(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0, offNotSaved: true }, "android"), /couldn’t save this setting/);
 });
 
 test("a phone without the module sends no password fields, and one with AutoFill off sends an empty bucket", () => {

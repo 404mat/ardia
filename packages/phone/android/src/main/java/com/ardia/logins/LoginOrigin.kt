@@ -5,7 +5,6 @@ data class LoginOrigin(val host: String, val port: Int?) {
 
     companion object {
         private const val MOST_HOST = 253
-        private const val MOST_USERNAME = 256
         private const val MOST_PROFILE_NAME = 120
         private val HTTPS_ORIGIN = Regex("^https://([^/:@\\s]{1,253})(?::([1-9][0-9]{0,4}))?$")
         private val HOST_LABEL = Regex("^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$")
@@ -32,7 +31,21 @@ data class LoginOrigin(val host: String, val port: Int?) {
             return true
         }
 
-        fun isUsername(text: String): Boolean = text.length <= MOST_USERNAME && isShownText(text)
+        fun shown(text: String): String {
+            val out = StringBuilder(text.length)
+            var index = 0
+            while (index < text.length) {
+                val char = text[index]
+                if (Character.isHighSurrogate(char) && index + 1 < text.length && Character.isLowSurrogate(text[index + 1])) {
+                    out.append(char).append(text[index + 1])
+                    index += 2
+                    continue
+                }
+                out.append(if (Character.isSurrogate(char) || isHidden(char)) '\uFFFD' else char)
+                index++
+            }
+            return out.toString()
+        }
 
         fun isProfileName(text: String): Boolean = text.length <= MOST_PROFILE_NAME && isShownText(text)
 

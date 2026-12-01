@@ -1,6 +1,7 @@
 package com.ardia.sync
 
 import java.util.concurrent.Executor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
@@ -12,8 +13,19 @@ import org.junit.Test
 
 class SyncLoginsTest {
     private class RecordingSink(val calls: MutableList<String>) : LoginSink {
-        override fun session(connection: LoginConnection?): Boolean {
-            calls += "session ${connection?.id}"
+        @Volatile
+        private var transitions = 0L
+
+        override fun transition(): Long = transitions
+
+        override fun endConnection(after: Long?): Long? {
+            calls += "end"
+            transitions += 1
+            return transitions
+        }
+
+        override fun session(connection: LoginConnection): Boolean {
+            calls += "session ${connection.id}"
             return true
         }
 
@@ -54,50 +66,54 @@ class SyncLoginsTest {
     @Test
     fun stopSyncingEndsTheLoginSessionBeforeWaitingForTheSyncThread() = runBlocking {
         val (device, held, controller) = rig()
-        val stopping = launch { controller.stopSyncing() }
-        yield()
-        assertEquals(listOf("requestStop", "session null"), device.calls.toList())
+        val stopping = launch(Dispatchers.Default) { controller.stopSyncing() }
+        val deadline = System.currentTimeMillis() + 5_000
+        while (!device.calls.contains("end") && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertEquals(listOf("requestStop", "end"), device.calls.toList())
         assertFalse(stopping.isCompleted)
         held.runAll()
         stopping.join()
-        assertTrue(device.calls.indexOf("session null") < device.calls.indexOf("stop"))
+        assertTrue(device.calls.indexOf("end") < device.calls.indexOf("stop"))
     }
 
     @Test
-    fun connectingEndsTheOldSessionFirstAndNamesTheNewOneOnlyAfterTheEngineConnected() = runBlocking {
+    fun connectingLeavesTheSessionToTheSyncThreadAndNamesItOnlyAfterTheEngineConnected() = runBlocking {
         val (device, held, controller) = rig()
         val connecting = launch { controller.connect("words", SyncFolderPick.Tree("content://tree")) }
         yield()
-        assertEquals(listOf("session null"), device.calls.toList())
+        assertEquals(emptyList<String>(), device.calls.toList())
         held.runAll()
         connecting.join()
         val connected = device.calls.indexOfFirst { it.startsWith("connect") }
-        assertTrue(device.calls.toString(), connected > 0)
+        assertTrue(device.calls.toString(), connected >= 0)
+        assertFalse(device.calls.toString(), device.calls.contains("end"))
         assertTrue(device.calls.toString(), device.calls.indexOf("session connection-1") > connected)
     }
 
     @Test
-    fun changingTheFolderEndsTheLoginSessionFirstAndNamesANewOneAfter() = runBlocking {
+    fun changingTheFolderLeavesTheSessionToTheSyncThreadAndNamesItAfter() = runBlocking {
         val (device, held, controller) = rig()
         val changing = launch { controller.changeFolder(SyncFolderPick.Tree("content://other")) }
         yield()
-        assertEquals(listOf("session null"), device.calls.toList())
+        assertEquals(emptyList<String>(), device.calls.toList())
         held.runAll()
         changing.join()
         val changed = device.calls.indexOf("changeFolder")
-        assertTrue(device.calls.toString(), changed > 0)
+        assertTrue(device.calls.toString(), changed >= 0)
+        assertFalse(device.calls.toString(), device.calls.contains("end"))
         assertTrue(device.calls.toString(), device.calls.indexOf("session connection-1") > changed)
     }
 
     @Test
-    fun acknowledgingAResetEndsTheLoginSessionBeforeTheSyncThreadRuns() = runBlocking {
+    fun acknowledgingAResetLeavesTheSessionToTheSyncThread() = runBlocking {
         val (device, held, controller) = rig()
         val acknowledging = launch { controller.acknowledgeReset() }
         yield()
-        assertEquals(listOf("session null"), device.calls.toList())
+        assertEquals(emptyList<String>(), device.calls.toList())
         held.runAll()
         acknowledging.join()
-        assertTrue(device.calls.indexOf("session null") < device.calls.indexOf("acknowledgeReset"))
+        assertTrue(device.calls.toString(), device.calls.contains("acknowledgeReset"))
+        assertFalse(device.calls.toString(), device.calls.contains("end"))
     }
 
     @Test

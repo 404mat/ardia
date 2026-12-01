@@ -33,6 +33,8 @@ class KeystoreLoginsTest {
         LoginStore(LoginFiles(directory), keys, object : LoginConditions {
             override fun switchedOn() = false
 
+            override fun capable() = Readiness.READY
+
             override fun lock() = Readiness.READY
         }).revoke()
         directory.deleteRecursively()
@@ -42,10 +44,12 @@ class KeystoreLoginsTest {
         val store = LoginStore(LoginFiles(directory), keys, object : LoginConditions {
             override fun switchedOn() = true
 
+            override fun capable() = Readiness.READY
+
             override fun lock() = LoginStore.lock(context)
         })
-        store.session(LoginConnection("s1", 1))
-        store.mirror(LoginConnection("s1", 1), listOf(SyncedLoginOwner("p1", listOf(shop))), false, listOf(SyncedProfile(syncId = "p1", name = "Personal", isDefault = true, loginsOwner = "p1")), true, wrapper)
+        store.session(LoginConnection("s1", 0))
+        store.mirror(LoginConnection("s1", 0), listOf(SyncedLoginOwner("p1", listOf(shop))), false, listOf(SyncedProfile(syncId = "p1", name = "Personal", isDefault = true, loginsOwner = "p1")), true, wrapper)
         return store
     }
 

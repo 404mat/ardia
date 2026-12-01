@@ -12,10 +12,12 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 data class SyncState(
     val phase: SyncPhase = SyncPhase.Off,
@@ -206,7 +208,6 @@ class SyncController(
     suspend fun syncNow() = onSyncThread { cycle() }
 
     suspend fun connect(phrase: String, pick: SyncFolderPick): ConnectResult {
-        runCatching { logins.session(null) }
         return onSyncThread { current -> connected(current, phrase, pick) }
     }
 
@@ -223,7 +224,6 @@ class SyncController(
     }
 
     suspend fun changeFolder(pick: SyncFolderPick): ConnectResult {
-        runCatching { logins.session(null) }
         return onSyncThread { current -> folderChanged(current, pick) }
     }
 
@@ -240,7 +240,7 @@ class SyncController(
 
     suspend fun stopSyncing() {
         made?.requestStop()
-        runCatching { logins.session(null) }
+        withContext(Dispatchers.IO) { runCatching { logins.endConnection() } }
         stopLoop()
         cancelDebounce()
         onSyncThread { current ->
@@ -253,7 +253,6 @@ class SyncController(
     }
 
     suspend fun acknowledgeReset() {
-        runCatching { logins.session(null) }
         onSyncThread { current -> resetAcknowledged(current) }
     }
 

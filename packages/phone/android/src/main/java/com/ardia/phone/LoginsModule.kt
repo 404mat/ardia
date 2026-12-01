@@ -34,12 +34,25 @@ class LoginsModule : Module() {
             if (!LoginStore.supported(app)) return@AsyncFunction state(app)
             if (on) {
                 if (!LoginStore.lockReady(app)) return@AsyncFunction state(app) + ("needsScreenLock" to true)
-                LoginStore.switchOn(app, true)
+                if (!LoginStore.switchOn(app, true)) {
+                    lab("the switch couldn't be saved on")
+                    return@AsyncFunction state(app) + ("saveFailed" to true)
+                }
                 SyncController.active?.refreshLogins()
             } else {
-                LoginStore.switchOn(app, false)
+                val saved = LoginStore.switchOn(app, false)
+                if (!saved) lab("the switch couldn't be saved off; it reads off until a retry saves it")
                 store.revoke()
             }
+            state(app)
+        }
+
+        AsyncFunction("removeFromPhone") { ->
+            val app = context
+            LoginStore.retryUnsavedOff(app)
+            val ok = LoginStore.shared(app).revoke()
+            lab("remove from phone asked: ${if (ok) "nothing left" else "still something on this phone"}")
+            if (ok && LoginStore.switchedOn(app)) SyncController.active?.refreshLogins()
             state(app)
         }
 
@@ -61,6 +74,7 @@ class LoginsModule : Module() {
             PageLogins.foreground = true
             scope.launch {
                 val app = context
+                LoginStore.retryUnsavedOff(app)
                 LoginStore.shared(app).reconcile()
                 if (LoginStore.switchedOn(app)) SyncController.active?.refreshLogins()
             }
@@ -83,13 +97,15 @@ class LoginsModule : Module() {
         val store = LoginStore.shared(app)
         val supported = LoginStore.supported(app)
         val on = supported && LoginStore.switchedOn(app)
-        val ready = on && store.reconcile()
+        LoginStore.retryUnsavedOff(app)
+        val ready = store.reconcile() && on
         return buildMap {
             put("supported", supported)
             put("providerEnabled", on)
             put("count", if (ready) store.count else 0)
             if (on && !LoginStore.lockReady(app)) put("needsScreenLock", true)
-            if (store.revokeFailed) put("revokeFailed", true)
+            if (store.revokeFailed) put("leftOnPhone", true)
+            if (LoginStore.offUnsaved(app)) put("offNotSaved", true)
         }
     }
 }

@@ -137,6 +137,7 @@ class SyncService(
     @Synchronized
     override fun start() {
         if (engine != null) return
+        val begun = runCatching { logins.transition() }.getOrDefault(0L)
         meta = files.loadMeta()
         folderName = meta.folder?.name
         if (meta.retiringDeviceId != null) finishPendingRetire(giveUp = false)
@@ -169,7 +170,7 @@ class SyncService(
         phase = SyncPhase.Starting
         made.cachedSnapshot()?.let { if (snapshot == SyncSnapshot.empty) snapshot = it }
         viewIsCurrent = false
-        startLoginConnection(deviceId)
+        startLoginConnection(deviceId, begun)
     }
 
     @Synchronized
@@ -179,16 +180,17 @@ class SyncService(
         stopRequested = true
     }
 
-    private fun startLoginConnection(deviceId: String) {
+    private fun startLoginConnection(deviceId: String, transition: Long) {
         if (stopRequested) return
-        val next = LoginConnection(deviceId, loginSerials.incrementAndGet())
+        val next = LoginConnection(deviceId, transition)
         loginConnection = next
         runCatching { logins.session(next) }
     }
 
-    private fun endLoginConnection() {
-        loginConnection = null
-        runCatching { logins.session(null) }
+    private fun endLoginConnection(after: Long? = null): Long? {
+        val ended = runCatching { logins.endConnection(after) }.getOrNull()
+        if (after == null || ended != null) loginConnection = null
+        return ended
     }
 
     @Synchronized
@@ -209,9 +211,8 @@ class SyncService(
 
     @Synchronized
     override fun connect(phrase: String, pick: SyncFolderPick): ConnectResult {
-        if (stopping) return ConnectResult.Busy
-        stopRequested = false
-        endLoginConnection()
+        val seen = logins.transition()
+        if (stopping || stopRequested) return ConnectResult.Busy
         foreground = true
         val entropy = try {
             RecoveryPhrase.entropy(phrase)
@@ -227,6 +228,9 @@ class SyncService(
         }
         val previousLocation = meta.folder
         if (!folders.keep(grant.location)) return ConnectResult.FolderUnavailable
+        val begun = endLoginConnection(after = seen) ?: return ConnectResult.Busy.also {
+            folders.release(grant.location, keeping = previousLocation)
+        }
         val abandoned = finishPendingRetire(giveUp = true)
         engine?.retire()
         engine = null
@@ -263,7 +267,7 @@ class SyncService(
         missingSince = null
         viewIsCurrent = false
         makeEngine(deviceId, entropy, grant.storage) ?: return ConnectResult.Connected
-        startLoginConnection(deviceId)
+        startLoginConnection(deviceId, begun)
         isEnabled = true
         phase = SyncPhase.Starting
         visitsFetchedGeneration = -1
@@ -272,17 +276,8 @@ class SyncService(
 
     @Synchronized
     override fun changeFolder(pick: SyncFolderPick): ConnectResult {
-        endLoginConnection()
-        val result = moveFolder(pick)
-        val deviceId = meta.deviceId
-        if (isEnabled && engine != null && deviceId != null) {
-            viewIsCurrent = false
-            startLoginConnection(deviceId)
-        }
-        return result
-    }
-
-    private fun moveFolder(pick: SyncFolderPick): ConnectResult {
+        val seen = logins.transition()
+        if (stopping || stopRequested) return ConnectResult.Busy
         val deviceId = meta.deviceId
         val entropy = deviceId?.let(keyStore::load)
         if (!meta.enabled || meta.outOfSync || deviceId == null || entropy == null) return ConnectResult.KeyStoreFailed
@@ -293,6 +288,25 @@ class SyncService(
             FolderCheck.NO_SYNC_DATA -> return ConnectResult.NoSyncData
             FolderCheck.UNAVAILABLE -> return ConnectResult.FolderUnavailable
         }
+        val begun = endLoginConnection(after = seen) ?: return ConnectResult.Busy
+        val result = moveFolder(deviceId, entropy, grant)
+        val running = engine
+        when (afterFolderChange(result, isEnabled && running != null && meta.deviceId == deviceId)) {
+            FolderFollowUp.NOTHING -> Unit
+            FolderFollowUp.RESUME -> {
+                viewIsCurrent = false
+                startLoginConnection(deviceId, begun)
+            }
+            FolderFollowUp.RESTORE -> {
+                runCatching { running?.forgetView() }
+                viewIsCurrent = false
+                startLoginConnection(deviceId, begun)
+            }
+        }
+        return result
+    }
+
+    private fun moveFolder(deviceId: String, entropy: ByteArray, grant: SyncFolderGrant): ConnectResult {
         if (!folders.keep(grant.location)) return ConnectResult.FolderUnavailable
         val previous = meta.folder
         if (!savedMeta(meta.copy(folder = grant.location, chainSeen = false))) {
@@ -325,7 +339,6 @@ class SyncService(
         lastSynced = null
         isEnabled = false
         phase = SyncPhase.Off
-        endLoginConnection()
     }
 
     override fun localDidChange() {
@@ -376,6 +389,7 @@ class SyncService(
             }
             val dirty = localDirty.getAndSet(false)
             val startedWith = loginConnection
+            val begun = startedWith?.transition ?: runCatching { logins.transition() }.getOrDefault(0L)
             try {
                 val outcome = current.cycle(local)
                 if (local.visits != null && outcome.status == CycleOutcome.Status.OK) {
@@ -391,7 +405,7 @@ class SyncService(
                 restoreDirty(dirty)
             } catch (error: SyncError.StateUnreadable) {
                 restoreDirty(dirty)
-                if (startOver(current)) again = true
+                if (startOver(current, begun)) again = true
             } catch (error: SyncError.StateUnavailable) {
                 restoreDirty(dirty)
                 phase = SyncPhase.Stalled(UNAVAILABLE_MESSAGE)
@@ -552,7 +566,7 @@ class SyncService(
         }
     }
 
-    private fun startOver(broken: SyncEngine): Boolean {
+    private fun startOver(broken: SyncEngine, begun: Long): Boolean {
         if (stopRequested) return false
         val oldId = meta.deviceId
         val entropy = oldId?.let(keyStore::load)
@@ -561,7 +575,7 @@ class SyncService(
             phase = SyncPhase.Stalled(STALLED_MESSAGE)
             return false
         }
-        endLoginConnection()
+        val transition = endLoginConnection(after = begun) ?: return false
         val deviceId = SyncKeys.newFileId()
         if (!keyStore.save(entropy, deviceId)) {
             phase = SyncPhase.Stalled(STALLED_MESSAGE)
@@ -583,7 +597,7 @@ class SyncService(
         visitsFetchedGeneration = -1
         viewIsCurrent = false
         val made = makeEngine(deviceId, entropy, grant.storage) != null
-        if (made) startLoginConnection(deviceId)
+        if (made) startLoginConnection(deviceId, transition)
         return made
     }
 
@@ -596,7 +610,6 @@ class SyncService(
         snapshot = SyncSnapshot.empty
         isEnabled = false
         phase = SyncPhase.Reset
-        endLoginConnection()
     }
 
     private fun retireAsGhost(oldId: String) {
@@ -676,7 +689,13 @@ class SyncService(
     }
 
     companion object {
-        private val loginSerials = java.util.concurrent.atomic.AtomicLong()
+        enum class FolderFollowUp { NOTHING, RESUME, RESTORE }
+
+        fun afterFolderChange(result: ConnectResult, running: Boolean): FolderFollowUp = when {
+            !running -> FolderFollowUp.NOTHING
+            result == ConnectResult.Connected -> FolderFollowUp.RESUME
+            else -> FolderFollowUp.RESTORE
+        }
 
         fun viewIsCurrentAfter(cycleView: SyncSnapshot?, before: Boolean, sameConnection: Boolean): Boolean = when {
             !sameConnection -> before

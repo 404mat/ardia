@@ -55,7 +55,6 @@ object LoginRows {
     private val BASE64 = Regex("^[A-Za-z0-9+/]+={0,2}$")
     private val ACTIVATION = Regex("^[A-Za-z0-9_-]{22}$")
     private val ID = Regex("^[A-Za-z0-9_-]{22}$")
-    val OWNER = Regex("^[A-Za-z0-9_.:-]{1,128}$")
 
     fun isSeal(sealed: String): Boolean = sealed.length in 4..LONGEST_SEALED && sealed.length % 4 == 0 && BASE64.matches(sealed)
 
@@ -96,8 +95,8 @@ object LoginRows {
     fun valid(row: IndexRow): Boolean {
         val origin = LoginOrigin.parse(row.origin) ?: return false
         if (origin.serialized != row.origin) return false
-        if (!OWNER.matches(row.owner) || !ID.matches(row.id) || row.id != recordId(row.owner, row.origin, row.username)) return false
-        if (!LoginOrigin.isUsername(row.username) || escapedBytes(row.username) > LONGEST_USERNAME_BYTES) return false
+        if (!ID.matches(row.id) || row.id != recordId(row.owner, row.origin, row.username)) return false
+        if (escapedBytes(row.username) > LONGEST_USERNAME_BYTES) return false
         if (row.profile != null && !isProfile(row.profile)) return false
         return isSeal(row.sealed)
     }
@@ -108,7 +107,6 @@ object LoginRows {
         var bytes = 0L
         var truncated = truncatedUpstream
         for (owner in owners.distinctBy { it.owner }.sortedBy { it.owner }) {
-            if (!OWNER.matches(owner.owner)) continue
             val profile = profileName(owner.owner, profiles)
             for (login in owner.logins.sortedWith(compareBy({ it.origin }, { it.username }))) {
                 val row = IndexRow(recordId(owner.owner, login.origin, login.username), owner.owner, profile, login.origin, login.username, login.sealed)
@@ -171,7 +169,7 @@ open class LoginFiles(val directory: File) {
 
     fun writeKey(key: KeyFile): Boolean = write(KEY, json.encodeToString(KeyFile.serializer(), key))
 
-    fun writeIndex(index: IndexFile): Boolean = write(INDEX, json.encodeToString(IndexFile.serializer(), index))
+    fun writeIndex(index: IndexFile): Boolean = write(INDEX, escapeLoneSurrogates(json.encodeToString(IndexFile.serializer(), index)))
 
     fun leftovers(): Boolean? = try {
         val names = directory.list() ?: if (directory.exists()) null else emptyArray()
@@ -260,6 +258,23 @@ open class LoginFiles(val directory: File) {
     }
 
     companion object {
+        fun escapeLoneSurrogates(text: String): String {
+            if (text.none { Character.isSurrogate(it) }) return text
+            val out = StringBuilder(text.length + 16)
+            var i = 0
+            while (i < text.length) {
+                val char = text[i]
+                if (Character.isHighSurrogate(char) && i + 1 < text.length && Character.isLowSurrogate(text[i + 1])) {
+                    out.append(char).append(text[i + 1])
+                    i += 2
+                    continue
+                }
+                if (Character.isSurrogate(char)) out.append("\\u").append(String.format("%04x", char.code)) else out.append(char)
+                i += 1
+            }
+            return out.toString()
+        }
+
         const val STATE = "state"
         const val KEY = "key"
         const val INDEX = "index"

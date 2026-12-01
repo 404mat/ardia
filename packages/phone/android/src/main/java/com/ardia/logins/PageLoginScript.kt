@@ -44,16 +44,21 @@ object PageLoginScript {
 (() => {
   if (window !== window.top || location.protocol !== "https:" || globalThis.__ardiaLoginFields) return;
   const bridge = globalThis.$BRIDGE;
-  if (!bridge || typeof bridge.postMessage !== "function" || typeof bridge.addEventListener !== "function") return;
+  if (!bridge || typeof bridge.postMessage !== "function" || typeof bridge.addEventListener !== "function" || typeof WeakRef !== "function") return;
   globalThis.__ardiaLoginFields = true;
   const send = (message) => {
     try {
       bridge.postMessage(message);
     } catch (error) {}
   };
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  const token = Array.from(bytes, (b) => (b < 16 ? "0" : "") + b.toString(16)).join("");
+  const mint = () => {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => (b < 16 ? "0" : "") + b.toString(16)).join("");
+  };
+  const token = mint();
+  const page = document;
+  const valueOf = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
   const visible = (el) => !!el && el.isConnected && !el.disabled && !el.readOnly && el.getClientRects().length > 0;
   const isCurrentPassword = (el) => !!el && el.tagName === "INPUT" && el.type === "password" && (el.getAttribute("autocomplete") || "").toLowerCase() !== "new-password";
   const passwordIn = (root) => Array.from((root || document).querySelectorAll("input[type=password]")).find((el) => visible(el) && isCurrentPassword(el)) || null;
@@ -69,6 +74,25 @@ object PageLoginScript {
     if (!password) return null;
     return usernameFor(password) === el ? { password, username: el, form: password.form, focused: el } : null;
   };
+  const bound = new Map();
+  const MOST_BOUND = 32;
+  const weak = (el) => (el ? new WeakRef(el) : null);
+  const bind = (found) => {
+    const id = mint();
+    if (bound.size >= MOST_BOUND) bound.delete(bound.keys().next().value);
+    bound.set(id, { password: weak(found.password), username: weak(found.username), form: weak(found.form), focused: weak(found.focused), hasUsername: !!found.username, hasForm: !!found.form });
+    return id;
+  };
+  const resolve = (id) => {
+    const record = bound.get(id);
+    if (!record) return null;
+    const password = record.password.deref();
+    const username = record.username ? record.username.deref() : null;
+    const form = record.form ? record.form.deref() : null;
+    const focused = record.focused.deref();
+    if (!password || !focused || (record.hasUsername && !username) || (record.hasForm && !form)) return null;
+    return { password, username, form, focused };
+  };
   let active = null;
   let filling = false;
   const hide = () => {
@@ -80,27 +104,30 @@ object PageLoginScript {
     if (!e.isTrusted || filling) return;
     const found = loginField(e.target);
     if (!found) return hide();
-    active = found;
-    send("loginField:" + JSON.stringify({ t: token, p: e.target === found.password }));
+    const id = bind(found);
+    active = id;
+    send("loginField:" + JSON.stringify({ t: token, f: id, p: e.target === found.password }));
   }, true);
   addEventListener("focusout", (e) => {
-    if (!e.isTrusted || filling || !active || (e.target !== active.password && e.target !== active.username)) return;
+    if (!e.isTrusted || filling || !active) return;
+    const record = resolve(active);
+    if (record && e.target !== record.password && e.target !== record.username) return;
     setTimeout(() => {
       const now = document.activeElement;
-      if (active && now !== active.password && now !== active.username) hide();
+      const current = active && resolve(active);
+      if (active && (!current || (now !== current.password && now !== current.username))) hide();
     }, 0);
   }, true);
   addEventListener("pagehide", hide, true);
-  const stillTheReportedField = (found) => {
-    if (!found || !found.password.isConnected || !isCurrentPassword(found.password) || !visible(found.password)) return false;
-    if (found.password.form !== found.form) return false;
-    if (found.username && (!found.username.isConnected || found.username.form !== found.form || found.username.type === "password")) return false;
+  const stillTheBoundField = (found) => {
+    if (!found || document !== page) return false;
+    const { password, username, form, focused } = found;
+    if (!password.isConnected || password.ownerDocument !== page || !isCurrentPassword(password) || !visible(password) || password.form !== form) return false;
+    if (username && (!username.isConnected || username.ownerDocument !== page || username.form !== form || username.type === "password" || !visible(username))) return false;
     const now = document.activeElement;
-    return now === found.focused || now === found.password || now === found.username;
+    return now === focused || now === password || now === username;
   };
-  const put = (el, value) => {
-    el.focus();
-    el.value = value;
+  const announce = (el) => {
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
   };
@@ -113,21 +140,30 @@ object PageLoginScript {
     } catch (error) {
       return;
     }
-    if (!fill || fill.t !== token || typeof fill.p !== "string" || !fill.p || typeof fill.u !== "string") return;
-    const found = active;
-    if (!stillTheReportedField(found)) {
-      send("loginFillRefused:" + JSON.stringify({ t: token }));
+    if (!fill || fill.t !== token || typeof fill.f !== "string" || typeof fill.p !== "string" || !fill.p || typeof fill.u !== "string") return;
+    const id = fill.f;
+    const found = resolve(id);
+    bound.delete(id);
+    if (!stillTheBoundField(found)) {
+      fill.p = "";
+      send("loginFillRefused:" + JSON.stringify({ t: token, f: id }));
       return;
     }
+    const writeUsername = !!(found.username && fill.u);
     filling = true;
     try {
-      if (found.username && fill.u) put(found.username, fill.u);
-      put(found.password, fill.p);
+      if (writeUsername) valueOf.set.call(found.username, fill.u);
+      valueOf.set.call(found.password, fill.p);
     } finally {
-      filling = false;
       fill.p = "";
     }
-    send("loginFilled:" + JSON.stringify({ t: token }));
+    try {
+      if (writeUsername) announce(found.username);
+      announce(found.password);
+    } finally {
+      filling = false;
+    }
+    send("loginFilled:" + JSON.stringify({ t: token, f: id }));
   });
 })();
 """.trim()

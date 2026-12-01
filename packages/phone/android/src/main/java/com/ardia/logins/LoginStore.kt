@@ -4,6 +4,8 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.hardware.biometrics.BiometricManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import com.ardia.phone.PendingCounts
 import com.ardia.phone.SyncOffer
 import com.ardia.phone.UsageConsent
@@ -18,7 +20,6 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.Cipher
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,39 +29,88 @@ import kotlinx.coroutines.flow.asStateFlow
 interface LoginConditions {
     fun switchedOn(): Boolean
 
+    fun capable(): Readiness
+
     fun lock(): Readiness
+}
+
+class DeviceConditions(
+    private val switch: () -> Boolean,
+    private val offered: () -> Boolean,
+    private val worlds: () -> Boolean,
+    private val secure: () -> Boolean,
+    private val answer: () -> Int?,
+) : LoginConditions {
+    override fun switchedOn(): Boolean = switch()
+
+    override fun capable(): Readiness = try {
+        if (offered() && worlds()) Readiness.READY else Readiness.NOT_READY
+    } catch (error: Exception) {
+        Readiness.UNKNOWN
+    }
+
+    override fun lock(): Readiness = try {
+        LoginStore.readinessOf(secure(), answer())
+    } catch (error: Exception) {
+        Readiness.UNKNOWN
+    }
+}
+
+class LoginSwitch(private val read: () -> Boolean, private val write: (Boolean) -> Boolean) {
+    @Volatile
+    var offUnsaved: Boolean = false
+        private set
+
+    fun on(): Boolean = !offUnsaved && runCatching(read).getOrDefault(false)
+
+    fun set(on: Boolean): Boolean {
+        val saved = runCatching { write(on) }.getOrDefault(false)
+        if (on) {
+            if (saved) offUnsaved = false
+        } else {
+            offUnsaved = !saved
+        }
+        return saved
+    }
+
+    fun retry(): Boolean {
+        if (!offUnsaved) return true
+        if (runCatching { write(false) }.getOrDefault(false)) offUnsaved = false
+        return !offUnsaved
+    }
 }
 
 class LoginStore(
     val files: LoginFiles,
     val keys: LoginKeyPairs,
     private val conditions: LoginConditions,
-    private val counter: (field: String, by: Int) -> Unit = { _, _ -> },
+    private val counter: (field: String, window: Long?) -> Unit = { _, _ -> },
+    private val window: () -> Long? = { null },
     private val lab: (String) -> Unit = {},
     private val random: SecureRandom = SecureRandom(),
-    private val revokeWaitMillis: Long = 2_000,
-    private val owedRevokeDone: () -> Unit = {},
+    private val activationChanged: (String?) -> Unit = {},
 ) : LoginSink {
     private class Published(val activation: String, val connection: String, val rows: Map<String, IndexRow>, val byOrigin: Map<PageOrigin, List<LoginEntry>>)
 
-    private class Stored(val binding: StoredBinding, val state: StateFile?)
+    private class Stored(val binding: StoredBinding, val state: StateFile?, val rows: List<IndexRow>? = null)
 
     private class View(val eligible: EligibleLogins, val wrapper: PasswordKeyWrapper)
 
     private val lock = ReentrantLock()
     private var generation = 0L
-    private val queuedCounts = ArrayList<String>()
-    private var owedDone = false
+    private val queuedCounts = ArrayList<Pair<String, Long?>>()
+    private var announce = false
+    private var announced: String? = null
+    private var committed: Pair<StateFile, List<IndexRow>>? = null
 
     @Volatile
     private var session: LoginConnection? = null
 
     @Volatile
     private var confirmed = false
-    private var newestSerial = 0L
 
     @Volatile
-    private var owed = false
+    private var transitions = 0L
 
     @Volatile
     private var published: Published? = null
@@ -71,32 +121,43 @@ class LoginStore(
 
     val count: Int get() = published?.rows?.size ?: 0
 
-    val revokePending: Boolean get() = owed
-
     val lockHeld: Boolean get() = lock.isLocked
 
     val activation: String? get() = published?.activation
 
+    val connection: LoginConnection? get() = session
+
     fun offers(page: PageOrigin): List<LoginEntry> = published?.byOrigin?.get(page).orEmpty()
 
-    fun ready(): Boolean = runCatching { conditions.switchedOn() && conditions.lock() == Readiness.READY }.getOrDefault(false)
+    fun switchedOn(): Boolean = runCatching { conditions.switchedOn() }.getOrDefault(false)
 
-    override fun session(connection: LoginConnection?): Boolean {
-        if (connection == null) {
-            session = null
-            confirmed = true
-            return guardedRevoke("connection none")
+    fun ready(): Boolean = runCatching { conditions.switchedOn() && conditions.capable() == Readiness.READY && conditions.lock() == Readiness.READY }.getOrDefault(false)
+
+    override fun transition(): Long = transitions
+
+    override fun endConnection(after: Long?): Long? = locked {
+        if (after != null && after != transitions) {
+            lab("a transition begun before a newer one was refused")
+            return@locked null
         }
-        return locked {
-            if (connection.serial < newestSerial) return@locked false
-            newestSerial = connection.serial
-            session = connection
-            confirmed = true
-            settleLocked(null)
-        }
+        transitions += 1
+        session = null
+        confirmed = true
+        revokeLocked("connection none")
+        transitions
     }
 
-    override fun revoke(): Boolean = guardedRevoke("asked")
+    override fun session(connection: LoginConnection): Boolean = locked {
+        if (connection.transition != transitions) {
+            lab("session refused: a newer transition began")
+            return@locked false
+        }
+        session = connection
+        confirmed = true
+        settleLocked(null)
+    }
+
+    override fun revoke(): Boolean = locked { revokeLocked("asked") }
 
     fun reconcile(): Boolean = locked { settleLocked(null) }
 
@@ -117,7 +178,6 @@ class LoginStore(
     private inline fun <T> locked(body: () -> T): T {
         lock.lock()
         val result = try {
-            finishOwedLocked()
             body()
         } finally {
             release()
@@ -126,52 +186,25 @@ class LoginStore(
     }
 
     private fun release() {
+        if (lock.holdCount > 1) {
+            lock.unlock()
+            return
+        }
         val counts = ArrayList(queuedCounts)
         queuedCounts.clear()
-        val done = owedDone
-        owedDone = false
+        val now = published?.activation
+        val moved = now != announced
+        announced = now
+        val tell = announce || moved
+        announce = false
         lock.unlock()
-        for (field in counts) counter(field, 1)
-        if (done) {
-            changed()
-            owedRevokeDone()
-        }
+        for ((field, at) in counts) counter(field, at)
+        if (tell) changed()
+        if (moved) activationChanged(now)
     }
 
     private fun count(field: String) {
-        queuedCounts += field
-    }
-
-    private fun guardedRevoke(why: String): Boolean {
-        if (!lock.tryLock(revokeWaitMillis, TimeUnit.MILLISECONDS)) {
-            denyWithoutLock(why)
-            return false
-        }
-        return try {
-            finishOwedLocked()
-            revokeLocked(why)
-        } finally {
-            release()
-        }
-    }
-
-    private fun denyWithoutLock(why: String) {
-        owed = true
-        published = null
-        val activations = keys.activations()
-        for (activation in activations.orEmpty()) keys.delete(activation)
-        files.deleteState()
-        revokeFailed = true
-        lab("revoke ($why) couldn't take the lock: key pairs and state denied, the rest is owed")
-        changed()
-    }
-
-    private fun finishOwedLocked() {
-        if (!owed) return
-        if (revokeLocked("owed")) {
-            owed = false
-            owedDone = true
-        }
+        queuedCounts += field to runCatching(window).getOrNull()
     }
 
     fun <T> dispatch(entry: LoginEntry, authorized: Cipher, deliver: (CharArray) -> T?): T? = locked {
@@ -222,6 +255,8 @@ class LoginStore(
         var revoked = false
         repeat(3) {
             val stored = storedLocked()
+            val capable = runCatching { conditions.capable() }.getOrDefault(Readiness.UNKNOWN)
+            val lockReadiness = runCatching { conditions.lock() }.getOrDefault(Readiness.UNKNOWN)
             val decision = LoginRules.decide(
                 LoginInputs(
                     confirmed = confirmed,
@@ -229,7 +264,8 @@ class LoginStore(
                     stored = stored.binding,
                     leftovers = if (stored.binding == StoredBinding.NONE) leftoversLocked() else false,
                     switchOn = runCatching { conditions.switchedOn() }.getOrDefault(false),
-                    lock = runCatching { conditions.lock() }.getOrDefault(Readiness.UNKNOWN),
+                    capable = capable,
+                    lock = lockReadiness,
                     key = stored.state?.let { keys.state(it.activation) } ?: Readiness.UNKNOWN,
                     view = when {
                         view == null -> ViewState.UNREAD
@@ -240,11 +276,16 @@ class LoginStore(
             )
             when (decision) {
                 Decision.REVOKE -> {
-                    if (revoked || !revokeLocked(why(stored))) return false
+                    if (revoked || !revokeLocked(why(stored, capable, lockReadiness))) return false
                     revoked = true
                 }
                 Decision.HOLD -> {
-                    if (stored.binding == StoredBinding.BOUND_HERE && lockIsReady()) publishFromDiskLocked(stored.state!!) else published = null
+                    val rows = stored.rows
+                    if (stored.binding == StoredBinding.BOUND_HERE && rows != null && capable == Readiness.READY && lockReadiness == Readiness.READY) {
+                        publishFromDiskLocked(stored.state!!, rows)
+                    } else {
+                        published = null
+                    }
                     return published != null
                 }
                 Decision.ACTIVATE -> return view != null && activateLocked(view)
@@ -253,13 +294,13 @@ class LoginStore(
         return false
     }
 
-    private fun lockIsReady(): Boolean = runCatching { conditions.lock() }.getOrDefault(Readiness.UNKNOWN) == Readiness.READY
-
-    private fun why(stored: Stored): String = when {
+    private fun why(stored: Stored, capable: Readiness, lock: Readiness): String = when {
         session == null -> "connection none"
         stored.binding == StoredBinding.BOUND_ELSEWHERE -> "another connection"
+        stored.binding == StoredBinding.DAMAGED -> "the stored set is damaged"
         !runCatching { conditions.switchedOn() }.getOrDefault(false) -> "switch off"
-        runCatching { conditions.lock() }.getOrDefault(Readiness.UNKNOWN) == Readiness.NOT_READY -> "no screen lock"
+        capable == Readiness.NOT_READY -> "not supported"
+        lock == Readiness.NOT_READY -> "no screen lock"
         stored.binding == StoredBinding.BOUND_HERE -> "key gone"
         else -> "leftovers"
     }
@@ -280,25 +321,47 @@ class LoginStore(
                 when {
                     state.format != FORMAT || !LoginRows.isActivation(state.activation) -> Stored(StoredBinding.NONE, null)
                     state.connection != connection.id -> Stored(StoredBinding.BOUND_ELSEWHERE, state)
-                    else -> Stored(StoredBinding.BOUND_HERE, state)
+                    else -> committedLocked(state)
                 }
             }
         }
     }
 
-    private fun publishFromDiskLocked(state: StateFile) {
+    private fun committedLocked(state: StateFile): Stored {
+        committed?.let { (known, rows) -> if (known == state) return Stored(StoredBinding.BOUND_HERE, state, rows) }
+        val index = when (val read = files.readIndex()) {
+            is Read.Present -> read.value
+            Read.Unreadable -> return Stored(StoredBinding.UNREADABLE, state)
+            else -> null
+        }
+        val key = when (val read = files.readKey()) {
+            is Read.Present -> read.value
+            Read.Unreadable -> return Stored(StoredBinding.UNREADABLE, state)
+            else -> null
+        }
+        val problem = when {
+            index == null -> "the index is missing or malformed"
+            key == null -> "the key file is missing or malformed"
+            index.activation != state.activation || index.connection != state.connection -> "the index belongs to another activation"
+            key.activation != state.activation || key.connection != state.connection -> "the key file belongs to another activation"
+            !wellFormedWrap(key.wrapped) -> "the wrapped key is malformed"
+            !LoginRows.within(index.rows) || LoginRows.digest(index.rows) != state.digest -> "the index doesn't match its state"
+            else -> null
+        }
+        if (problem != null) {
+            lab("$problem; revoking so the next view activates again")
+            return Stored(StoredBinding.DAMAGED, state)
+        }
+        committed = state to index!!.rows
+        return Stored(StoredBinding.BOUND_HERE, state, index.rows)
+    }
+
+    private fun wellFormedWrap(wrapped: String): Boolean = runCatching { Base64.getDecoder().decode(wrapped).size == WRAPPED_BYTES }.getOrDefault(false)
+
+    private fun publishFromDiskLocked(state: StateFile, rows: List<IndexRow>) {
         val now = published
         if (now != null && now.activation == state.activation && now.connection == state.connection) return
-        val index = (files.readIndex() as? Read.Present)?.value
-        val key = (files.readKey() as? Read.Present)?.value
-        if (index == null || key == null || index.activation != state.activation || key.activation != state.activation || index.connection != state.connection ||
-            key.connection != state.connection || !LoginRows.within(index.rows) || LoginRows.digest(index.rows) != state.digest
-        ) {
-            published = null
-            lab("the stored index doesn't match its state; nothing offered until the next pass")
-            return
-        }
-        publishLocked(state.activation, state.connection, index.rows)
+        publishLocked(state.activation, state.connection, rows)
     }
 
     private fun publishLocked(activation: String, connection: String, rows: List<IndexRow>) {
@@ -308,7 +371,6 @@ class LoginStore(
             byOrigin.getOrPut(PageOrigin(origin.host, origin.port)) { ArrayList() } += LoginEntry(row.id, row.owner, origin, row.username, row.profile, activation)
         }
         published = Published(activation, connection, rows.associateBy { it.id }, byOrigin)
-        changed()
     }
 
     private fun activateLocked(view: View): Boolean {
@@ -326,7 +388,9 @@ class LoginStore(
         if (!files.writeKey(KeyFile(activation = activation, connection = connection.id, wrapped = Base64.getEncoder().encodeToString(wrapped)))) return failed("key file")
         val rows = view.eligible.rows
         if (!files.writeIndex(IndexFile(activation = activation, connection = connection.id, rows = rows))) return failed("index file")
-        if (!files.writeState(StateFile(activation = activation, connection = connection.id, serial = connection.serial, digest = view.eligible.digest))) return failed("state file")
+        val state = StateFile(activation = activation, connection = connection.id, serial = connection.transition, digest = view.eligible.digest)
+        if (!files.writeState(state)) return failed("state file")
+        committed = state to rows
         publishLocked(activation, connection.id, rows)
         lab("activated ${rows.size} login(s)${if (view.eligible.truncated) " (the view was truncated)" else ""}")
         return true
@@ -334,28 +398,28 @@ class LoginStore(
 
     private fun revokeLocked(why: String): Boolean {
         generation += 1
-        val wasOffering = published != null
+        committed = null
         published = null
         val activations = keys.activations()
         if (activations != null && activations.isEmpty() && files.leftovers() == false) {
-            val wasFailed = revokeFailed
+            if (revokeFailed) announce = true
             revokeFailed = false
-            if (wasOffering || wasFailed) changed()
             return true
         }
         var ok = activations != null
         for (activation in activations.orEmpty()) ok = keys.delete(activation) && ok
         ok = files.deleteAll() && ok
         revokeFailed = !ok
+        announce = true
         if (!ok) count(PendingCounts.PASSWORDS_STORE_FAILED)
         lab("revoked ($why): ${if (ok) "key pair and files gone" else "FAILED, something is still on this phone"}")
-        changed()
         return ok
     }
 
     private fun newActivation(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16).also(random::nextBytes))
 
     companion object {
+        private const val WRAPPED_BYTES = 256
         private val version = MutableStateFlow(0L)
 
         val changes: StateFlow<Long> = version.asStateFlow()
@@ -368,32 +432,43 @@ class LoginStore(
 
         private const val PREFERENCES = "ardia-logins"
         private const val SWITCH = "fill"
+        const val CLEANUP_FAILS_MARKER = "logins-cleanup-fails"
 
-        private fun preferences(context: Context) = (context.applicationContext ?: context).getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        @Volatile
+        private var switch: LoginSwitch? = null
 
-        fun switchedOn(context: Context): Boolean = preferences(context).getBoolean(SWITCH, false)
+        private fun switch(context: Context): LoginSwitch = switch ?: synchronized(this) {
+            switch ?: run {
+                val preferences = (context.applicationContext ?: context).getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                LoginSwitch({ preferences.getBoolean(SWITCH, false) }, { on -> preferences.edit().putBoolean(SWITCH, on).commit() }).also { switch = it }
+            }
+        }
 
-        fun switchOn(context: Context, on: Boolean): Boolean = preferences(context).edit().putBoolean(SWITCH, on).commit()
+        fun switchedOn(context: Context): Boolean = switch(context).on()
+
+        fun switchOn(context: Context, on: Boolean): Boolean = switch(context).set(on)
+
+        fun offUnsaved(context: Context): Boolean = switch(context).offUnsaved
+
+        fun retryUnsavedOff(context: Context): Boolean = switch(context).retry()
 
         fun deviceSecure(context: Context): Boolean =
             (context.applicationContext ?: context).getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
 
+        fun readinessOf(secure: Boolean, answer: Int?): Readiness = when {
+            !secure -> Readiness.NOT_READY
+            answer == BiometricManager.BIOMETRIC_SUCCESS -> Readiness.READY
+            answer == null || answer == BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> Readiness.UNKNOWN
+            else -> Readiness.NOT_READY
+        }
+
+        private fun biometricAnswer(context: Context): Int? {
+            val biometrics = (context.applicationContext ?: context).getSystemService(BiometricManager::class.java) ?: return null
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) biometrics.canAuthenticate(KeystoreLoginKeys.AUTHENTICATORS) else @Suppress("DEPRECATION") biometrics.canAuthenticate()
+        }
+
         fun lock(context: Context): Readiness = try {
-            if (!deviceSecure(context)) {
-                Readiness.NOT_READY
-            } else {
-                val biometrics = (context.applicationContext ?: context).getSystemService(BiometricManager::class.java)
-                val answer = when {
-                    biometrics == null -> null
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> biometrics.canAuthenticate(KeystoreLoginKeys.AUTHENTICATORS)
-                    else -> @Suppress("DEPRECATION") biometrics.canAuthenticate()
-                }
-                when (answer) {
-                    BiometricManager.BIOMETRIC_SUCCESS -> Readiness.READY
-                    BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE, null -> Readiness.UNKNOWN
-                    else -> Readiness.NOT_READY
-                }
-            }
+            readinessOf(deviceSecure(context), biometricAnswer(context))
         } catch (error: Exception) {
             Readiness.UNKNOWN
         }
@@ -403,8 +478,7 @@ class LoginStore(
         fun isolatedWorldsSupported(): Boolean =
             runCatching { androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD) }.getOrDefault(false)
 
-        fun supported(context: Context): Boolean =
-            SyncOffer.isOffered && isolatedWorldsSupported() && (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R || canProve(context))
+        fun supported(context: Context): Boolean = SyncOffer.isOffered && isolatedWorldsSupported()
 
         fun lockReady(context: Context): Boolean = canProve(context)
 
@@ -416,18 +490,30 @@ class LoginStore(
         fun shared(context: Context): LoginStore = shared ?: synchronized(this) {
             shared ?: run {
                 val app = context.applicationContext ?: context
-                val conditions = object : LoginConditions {
-                    override fun switchedOn(): Boolean = supported(app) && switchedOn(app)
-
-                    override fun lock(): Readiness = lock(app)
+                val main = Handler(Looper.getMainLooper())
+                val conditions = DeviceConditions(
+                    switch = { switchedOn(app) },
+                    offered = { SyncOffer.isOffered },
+                    worlds = ::isolatedWorldsSupported,
+                    secure = { deviceSecure(app) },
+                    answer = { biometricAnswer(app) },
+                )
+                val files = if (com.ardia.phone.PhoneLab.isOn) {
+                    val marker = File(app.getExternalFilesDir(null), CLEANUP_FAILS_MARKER)
+                    object : LoginFiles(directory(app)) {
+                        override fun delete(file: File): Boolean = if (marker.exists()) false else super.delete(file)
+                    }
+                } else {
+                    LoginFiles(directory(app))
                 }
                 LoginStore(
-                    LoginFiles(directory(app)),
+                    files,
                     KeystoreLoginKeys(),
                     conditions,
-                    counter = { field, by -> background.execute { PendingCounts.add(app, field, UsageConsent.window(app), by) } },
+                    counter = { field, window -> background.execute { PendingCounts.add(app, field, window) } },
+                    window = { UsageConsent.window(app) },
                     lab = { line -> if (com.ardia.phone.PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB logins $line") },
-                    owedRevokeDone = { com.ardia.sync.SyncController.active?.refreshLogins() },
+                    activationChanged = { activation -> main.post { PageLogins.activationChanged(activation) } },
                 ).also { shared = it }
             }
         }

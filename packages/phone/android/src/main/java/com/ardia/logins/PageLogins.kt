@@ -18,27 +18,73 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+interface LoginAuthenticator {
+    fun authenticate(activity: Activity, site: String, cipher: Cipher, cancellation: CancellationSignal, succeeded: (Cipher?) -> Unit, failed: (cancelled: Boolean) -> Unit)
+}
+
+fun interface LoginChooser {
+    fun show(activity: Activity, site: String, entries: List<LoginEntry>, onPick: (LoginEntry) -> Unit, onDismiss: () -> Unit): (() -> Unit)?
+}
+
+object SystemLoginAuthenticator : LoginAuthenticator {
+    private val cancelledCodes = setOf(BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED, BiometricPrompt.BIOMETRIC_ERROR_CANCELED)
+
+    override fun authenticate(activity: Activity, site: String, cipher: Cipher, cancellation: CancellationSignal, succeeded: (Cipher?) -> Unit, failed: (cancelled: Boolean) -> Unit) {
+        val prompt = BiometricPrompt.Builder(activity)
+            .setTitle(activity.getString(R.string.ardia_logins_prompt_title))
+            .setSubtitle(site)
+            .apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setAllowedAuthenticators(KeystoreLoginKeys.AUTHENTICATORS)
+                } else {
+                    setNegativeButton(activity.getString(android.R.string.cancel), activity.mainExecutor) { _, _ -> failed(true) }
+                }
+            }
+            .build()
+        val callback = object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = succeeded(result.cryptoObject?.cipher)
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) = failed(errorCode in cancelledCodes)
+        }
+        try {
+            prompt.authenticate(BiometricPrompt.CryptoObject(cipher), cancellation, activity.mainExecutor, callback)
+        } catch (error: Exception) {
+            failed(false)
+        }
+    }
+}
+
+val DialogLoginChooser = LoginChooser { activity, site, entries, onPick, onDismiss ->
+    LoginPicker.show(activity, site, entries, onPick, onDismiss)?.let { dialog -> { dialog.dismiss() } }
+}
+
 class PageLogins(
     private val context: Context,
     private val committedUrl: () -> String?,
     private val store: () -> LoginStore = { LoginStore.shared(context) },
     private val clock: () -> Long = SystemClock::uptimeMillis,
+    private val authenticator: LoginAuthenticator = SystemLoginAuthenticator,
+    private val chooser: LoginChooser = DialogLoginChooser,
 ) {
     class Offer internal constructor(
         val origin: PageOrigin,
         val count: Int,
+        val activation: String,
         internal val token: String,
+        internal val field: String,
         internal val reply: JavaScriptReplyProxy,
         internal val page: Long,
         internal val view: Any,
     )
 
-    private class Pending(val token: String, val via: String)
+    private class Pending(val token: String, val field: String, val via: String)
 
     private val mutableOffer = MutableStateFlow<Offer?>(null)
     val offer: StateFlow<Offer?> = mutableOffer.asStateFlow()
     private var page = 0L
     private var filling: CancellationSignal? = null
+    private var fillingActivation: String? = null
+    private var held: Cipher? = null
     private var pending: Pending? = null
     private var lastReport: Pair<String, Long>? = null
     private val reports = ArrayDeque<Long>()
@@ -54,11 +100,13 @@ class PageLogins(
         synchronized(live) { live[this] = Unit }
     }
 
+    val holdsAuthorizedKey: Boolean get() = held != null
+
     fun heard(data: String?, frameOrigin: String, isMainFrame: Boolean, reply: JavaScriptReplyProxy, view: Any): Boolean {
         if (!LoginFields.isReport(data)) return false
         if (!isMainFrame) return true
-        LoginFields.ack(data)?.let { (token, wrote) ->
-            acknowledged(token, wrote)
+        LoginFields.ack(data)?.let { ack ->
+            acknowledged(ack)
             return true
         }
         if (data == LoginFields.HIDE) {
@@ -66,20 +114,27 @@ class PageLogins(
             return true
         }
         val report = LoginFields.parse(data) ?: return true
-        if (!accepts(report)) return true
         val origin = LoginFields.pageOrigin(committedUrl(), frameOrigin) ?: return true
+        if (!visible(view)) return true
+        if (filling != null) {
+            lab("a field report during a fill was ignored")
+            return true
+        }
+        if (!accepts(report)) return true
         val logins = store()
         if (!logins.ready()) return true.also { notReady(logins) }
         val entries = logins.offers(origin)
         lab("field focused (password ${report.password}): ${entries.size} login(s) for this exact origin")
-        if (entries.isEmpty()) {
-            if (mutableOffer.value?.origin == origin && filling == null) mutableOffer.value = null
+        val activation = entries.firstOrNull()?.activation
+        if (activation == null) {
+            if (mutableOffer.value?.origin == origin) mutableOffer.value = null
             return true
         }
-        if (filling != null) return true
-        mutableOffer.value = Offer(origin, entries.size, report.token, reply, page, view)
+        mutableOffer.value = Offer(origin, entries.size, activation, report.token, report.field, reply, page, view)
         return true
     }
+
+    private fun visible(view: Any?): Boolean = shown && foreground && (view as? android.view.View)?.isShown == true
 
     private fun accepts(report: LoginFieldReport): Boolean {
         val now = clock()
@@ -95,7 +150,7 @@ class PageLogins(
 
     private fun notReady(logins: LoginStore) {
         clear()
-        Thread { logins.reconcile() }.start()
+        if (logins.switchedOn()) Thread { logins.reconcile() }.start()
     }
 
     fun navigated() {
@@ -106,12 +161,20 @@ class PageLogins(
     fun clear() {
         filling?.cancel()
         filling = null
+        fillingActivation = null
+        held = null
         mutableOffer.value = null
     }
 
+    private fun activationMoved(activation: String?) {
+        if (activation == null || (filling != null && fillingActivation != activation)) {
+            if (filling != null) lab("the logins changed during a fill; it was cancelled")
+            clear()
+        }
+    }
+
     private fun current(offer: Offer, view: Any?): Boolean =
-        shown && foreground && mutableOffer.value === offer && offer.page == page && view === offer.view && (view as? android.view.View)?.isShown == true &&
-            PageOrigin.ofUrl(committedUrl()) == offer.origin
+        visible(view) && mutableOffer.value === offer && offer.page == page && view === offer.view && PageOrigin.ofUrl(committedUrl()) == offer.origin
 
     fun fill(activity: Activity, view: Any?) {
         val offer = mutableOffer.value ?: return
@@ -121,6 +184,11 @@ class PageLogins(
         val entries = LoginFields.offered(offer.origin, logins.offers(offer.origin))
         val activation = entries.firstOrNull()?.activation ?: return clear()
         if (entries.any { it.activation != activation }) return clear()
+        if (activation != offer.activation || entries.size != offer.count) {
+            mutableOffer.value = Offer(offer.origin, entries.size, activation, offer.token, offer.field, offer.reply, offer.page, offer.view)
+            lab("the logins changed after this offer; offering the current list instead")
+            return
+        }
         val cipher = try {
             logins.keys.decrypter(activation)
         } catch (invalidated: KeyPermanentlyInvalidatedException) {
@@ -133,55 +201,45 @@ class PageLogins(
         }
         val cancellation = CancellationSignal()
         filling = cancellation
-        val prompt = BiometricPrompt.Builder(activity)
-            .setTitle(activity.getString(R.string.ardia_logins_prompt_title))
-            .setSubtitle(offer.origin.serialized)
-            .apply {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    setAllowedAuthenticators(KeystoreLoginKeys.AUTHENTICATORS)
-                } else {
-                    setNegativeButton(activity.getString(android.R.string.cancel), activity.mainExecutor) { _, _ -> ended(cancellation, PendingCounts.AUTOFILL_AUTH_CANCELLED) }
-                }
+        fillingActivation = activation
+        authenticator.authenticate(activity, offer.origin.serialized, cipher, cancellation, succeeded = { authorized ->
+            if (authorized == null || filling !== cancellation || cancellation.isCanceled || !current(offer, view)) {
+                ended(cancellation, null)
+            } else {
+                held = authorized
+                choose(activity, offer, view, entries, cancellation)
             }
-            .build()
-        val callback = object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                val authorized = result.cryptoObject?.cipher
-                if (authorized == null || filling !== cancellation || !current(offer, view)) return ended(cancellation, null)
-                choose(activity, offer, view, entries, authorized, cancellation)
-            }
-
-            override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) =
-                ended(cancellation, if (errorCode in CANCELLED_CODES) PendingCounts.AUTOFILL_AUTH_CANCELLED else PendingCounts.AUTOFILL_AUTH_FAILED)
-        }
-        try {
-            prompt.authenticate(BiometricPrompt.CryptoObject(cipher), cancellation, activity.mainExecutor, callback)
-        } catch (error: Exception) {
-            ended(cancellation, PendingCounts.AUTOFILL_AUTH_FAILED)
-        }
+        }, failed = { cancelled ->
+            ended(cancellation, if (cancelled) PendingCounts.AUTOFILL_AUTH_CANCELLED else PendingCounts.AUTOFILL_AUTH_FAILED)
+        })
     }
 
-    private fun choose(activity: Activity, offer: Offer, view: Any?, entries: List<LoginEntry>, authorized: Cipher, cancellation: CancellationSignal) {
-        if (entries.size == 1) return put(offer, view, entries[0], authorized, cancellation, PendingCounts.AUTOFILL_FILLS_SUGGESTION)
+    private fun choose(activity: Activity, offer: Offer, view: Any?, entries: List<LoginEntry>, cancellation: CancellationSignal) {
+        if (entries.size == 1) return put(offer, view, entries[0], cancellation, PendingCounts.AUTOFILL_FILLS_SUGGESTION)
         if (activity.isFinishing || activity.isDestroyed) return ended(cancellation, null)
-        val picker = LoginPicker.show(activity, offer.origin.serialized, entries, onPick = { entry ->
-            put(offer, view, entry, authorized, cancellation, PendingCounts.AUTOFILL_FILLS_LIST)
+        val dismiss = chooser.show(activity, offer.origin.serialized, entries, onPick = { entry ->
+            put(offer, view, entry, cancellation, PendingCounts.AUTOFILL_FILLS_LIST)
         }, onDismiss = {
             if (filling === cancellation) ended(cancellation, PendingCounts.AUTOFILL_AUTH_CANCELLED)
         })
-        cancellation.setOnCancelListener { picker?.dismiss() }
-        if (picker == null) ended(cancellation, null)
+        if (dismiss == null) return ended(cancellation, null)
+        cancellation.setOnCancelListener { dismiss() }
     }
 
-    private fun put(offer: Offer, view: Any?, entry: LoginEntry, authorized: Cipher, cancellation: CancellationSignal, via: String) {
-        if (filling !== cancellation || cancellation.isCanceled || !current(offer, view) || !offer.origin.admits(entry.origin)) return ended(cancellation, null)
-        val sent = store().dispatch(entry, authorized) { password ->
-            if (filling !== cancellation || !current(offer, view)) return@dispatch null
-            runCatching { offer.reply.postMessage(LoginFields.fill(offer.token, entry.username, password)) }.isSuccess.takeIf { it }
+    private fun put(offer: Offer, view: Any?, entry: LoginEntry, cancellation: CancellationSignal, via: String) {
+        val authorized = held
+        if (authorized == null || filling !== cancellation || cancellation.isCanceled || !current(offer, view) || !offer.origin.admits(entry.origin) || entry.activation != offer.activation) {
+            return ended(cancellation, null)
         }
+        val sent = store().dispatch(entry, authorized) { password ->
+            if (filling !== cancellation || cancellation.isCanceled || !current(offer, view)) return@dispatch null
+            runCatching { offer.reply.postMessage(LoginFields.fill(offer.token, offer.field, entry.username, password)) }.isSuccess.takeIf { it }
+        }
+        held = null
         if (sent == true) {
-            pending = Pending(offer.token, via)
+            pending = Pending(offer.token, offer.field, via)
             filling = null
+            fillingActivation = null
             mutableOffer.value = null
             lab("fill handed to the page's isolated world (${if (via == PendingCounts.AUTOFILL_FILLS_LIST) "picked" else "one login"})")
         } else {
@@ -189,17 +247,19 @@ class PageLogins(
         }
     }
 
-    private fun acknowledged(token: String, wrote: Boolean) {
+    private fun acknowledged(ack: LoginFillAck) {
         val waiting = pending ?: return
-        if (waiting.token != token) return
+        if (waiting.token != ack.token || waiting.field != ack.field) return
         pending = null
-        lab(if (wrote) "the isolated world wrote the fields" else "the isolated world refused: the field changed")
-        if (wrote) count(waiting.via)
+        lab(if (ack.wrote) "the isolated world wrote the fields" else "the isolated world refused: the field changed")
+        if (ack.wrote) count(waiting.via)
     }
 
     private fun ended(cancellation: CancellationSignal, counted: String?) {
         if (filling !== cancellation) return
         filling = null
+        fillingActivation = null
+        held = null
         counted?.let(::count)
     }
 
@@ -217,7 +277,6 @@ class PageLogins(
         private const val SAME_REPORT_MILLIS = 500L
         private const val WINDOW_MILLIS = 10_000L
         private const val MOST_REPORTS = 20
-        private val CANCELLED_CODES = setOf(BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED, BiometricPrompt.BIOMETRIC_ERROR_CANCELED)
         private val live = WeakHashMap<PageLogins, Unit>()
 
         @Volatile
@@ -230,6 +289,11 @@ class PageLogins(
         fun clearAll() {
             val all = synchronized(live) { live.keys.toList() }
             all.forEach { it.clear() }
+        }
+
+        fun activationChanged(activation: String?) {
+            val all = synchronized(live) { live.keys.toList() }
+            all.forEach { it.activationMoved(activation) }
         }
     }
 }

@@ -36,7 +36,7 @@ object LoginPicker {
                             Text(site, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
                             LazyColumn(Modifier.heightIn(max = 360.dp)) {
                                 items(entries) { entry ->
-                                    val name = entry.username.ifEmpty { activity.getString(R.string.ardia_logins_no_username) }
+                                    val name = LoginOrigin.shown(entry.username).ifEmpty { activity.getString(R.string.ardia_logins_no_username) }
                                     Column(
                                         Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button) {
                                             if (picked) return@clickable

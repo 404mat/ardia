@@ -78,8 +78,10 @@ class FaultyFiles(directory: File) : LoginFiles(directory) {
     override fun delete(file: File): Boolean = if (stuckDelete) false else super.delete(file)
 }
 
-class Conditions(var on: Boolean = true, var lock: Readiness = Readiness.READY) : LoginConditions {
+class Conditions(var on: Boolean = true, var lock: Readiness = Readiness.READY, var capable: Readiness = Readiness.READY) : LoginConditions {
     override fun switchedOn(): Boolean = on
+
+    override fun capable(): Readiness = capable
 
     override fun lock(): Readiness = lock
 }
@@ -94,7 +96,7 @@ class Replica(seed: Int = 0) {
 
 fun owner(id: String, vararg logins: SyncedLogin) = SyncedLoginOwner(id, logins.toList())
 
-fun connection(id: String, serial: Long = 1) = LoginConnection(id, serial)
+fun connection(id: String, transition: Long = 0) = LoginConnection(id, transition)
 
 fun profile(id: String, name: String, owner: String = id) = SyncedProfile(syncId = id, name = name, isDefault = id == "p1", loginsOwner = owner)
 
@@ -102,24 +104,32 @@ class Rig(
     val conditions: Conditions = Conditions(),
     val keys: SoftwareKeyPairs = SoftwareKeyPairs(),
     val directory: File = Files.createTempDirectory("logins").toFile(),
+    val device: LoginConditions? = null,
 ) {
     val counted = ArrayList<Pair<String, Int>>()
+    val windows = ArrayList<Pair<String, Long?>>()
+    var window: Long? = 1L
     var countedUnderLock = false
-    var owedDone = 0
     val lab = ArrayList<String>()
+    var onLab: (String) -> Unit = {}
+    val activations = ArrayList<String?>()
     val replica = Replica()
     val files = FaultyFiles(directory)
     val store: LoginStore = LoginStore(
         files,
         keys,
-        conditions,
-        { field, by ->
+        device ?: conditions,
+        counter = { field, at ->
             countedUnderLock = countedUnderLock || this.store.lockHeld
-            counted += field to by
+            counted += field to 1
+            windows += field to at
         },
-        { lab += it },
-        revokeWaitMillis = 200,
-        owedRevokeDone = { owedDone += 1 },
+        window = { window },
+        lab = {
+            lab += it
+            onLab(it)
+        },
+        activationChanged = { activations += it },
     )
     val profiles = listOf(profile("p1", "Personal"), profile("p2", "Work"))
 
@@ -135,7 +145,9 @@ class Rig(
 
     fun password(entry: LoginEntry, cipher: Cipher = authorize(entry)): String? = store.dispatch(entry, cipher) { String(it) }
 
-    fun fresh(): Rig = Rig(conditions, keys, directory)
+    fun fresh(): Rig = Rig(conditions, keys, directory, device)
+
+    fun connect(id: String = "s1"): LoginConnection = LoginConnection(id, store.transition()).also { store.session(it) }
 
     fun onDisk(): List<String> = directory.list()?.sorted().orEmpty()
 
@@ -195,6 +207,36 @@ object SharedFixtures {
         check(process.waitFor(60, TimeUnit.SECONDS) && process.exitValue() == 0) { "node failed: " + process.errorStream.readBytes().toString(Charsets.UTF_8) }
         val array = JSONArray(text)
         return (0 until array.length()).map { array.getInt(it) }
+    }
+
+    fun ascii(json: String): String = buildString {
+        for (char in json) if (char.code in 0x20..0x7e) append(char) else append("\\u%04x".format(char.code))
+    }
+
+    fun companionView(owners: List<String>, logins: Map<String, List<Triple<String, String, String>>>): Pair<List<SyncedLoginOwner>, Boolean> {
+        val input = org.json.JSONObject()
+        input.put("owners", JSONArray(owners))
+        val scopes = org.json.JSONObject()
+        for ((owner, list) in logins) {
+            val records = org.json.JSONObject()
+            for ((o, u, s) in list) records.put("pws:$o\n$u", org.json.JSONObject().put("v", org.json.JSONObject().put("o", o).put("u", u).put("s", s)))
+            scopes.put("p:$owner", org.json.JSONObject().put("records", records))
+        }
+        input.put("scopes", scopes)
+        val module = File(root, "packages/sync/src/companion/logins.ts")
+        val script = "let input = ''; process.stdin.on('data', (d) => (input += d)); process.stdin.on('end', () => import(process.argv[1]).then((m) => { const { owners, scopes } = JSON.parse(input); process.stdout.write(JSON.stringify(m.viewLogins(owners, scopes))); }))"
+        val process = ProcessBuilder(listOf("node", "--experimental-strip-types", "--no-warnings", "-e", script, module.toURI().toString())).start()
+        process.outputStream.use { it.write(ascii(input.toString()).toByteArray(Charsets.US_ASCII)) }
+        val text = process.inputStream.readBytes().toString(Charsets.UTF_8)
+        check(process.waitFor(60, TimeUnit.SECONDS) && process.exitValue() == 0) { "node failed: " + process.errorStream.readBytes().toString(Charsets.UTF_8) }
+        val view = org.json.JSONObject(text)
+        val listed = view.getJSONArray("owners")
+        val result = (0 until listed.length()).map { i ->
+            val entry = listed.getJSONObject(i)
+            val rows = entry.getJSONArray("logins")
+            SyncedLoginOwner(entry.getString("owner"), (0 until rows.length()).map { j -> rows.getJSONObject(j).let { SyncedLogin(it.getString("origin"), it.getString("username"), it.getString("sealed")) } })
+        }
+        return result to view.getBoolean("truncated")
     }
 
     val fineOrigins: List<String> get() = origins.first.also { check(it.size > 5) }
