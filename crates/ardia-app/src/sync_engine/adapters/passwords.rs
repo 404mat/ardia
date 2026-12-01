@@ -30,6 +30,7 @@ pub struct SealedLogin {
     pub username: String,
     pub sealed: Option<String>,
     pub created: i64,
+    receipt_only: bool,
 }
 
 type RevisionSecrets = IndexMap<String, String>;
@@ -109,6 +110,7 @@ fn read_logins(
             .map(|((origin, username), candidates)| {
                 let key = key_of(&origin, username);
                 let receipts = partial.get(&key);
+                let mut all_verified = true;
                 let mut visible: Vec<_> = Vec::with_capacity(candidates.len());
                 for candidate in candidates {
                     let secret = seal(candidate.password, &origin, username);
@@ -116,6 +118,7 @@ fn read_logins(
                         && let Some(written) = receipts.and_then(|receipts| receipts.get(revision))
                         && (secret.is_none() || secret.as_ref() == Some(written))
                     {
+                        all_verified &= secret.is_some();
                         retained
                             .entry(key.clone())
                             .or_default()
@@ -141,6 +144,7 @@ fn read_logins(
                     username: username.to_owned(),
                     sealed,
                     created: winner.map_or(0, |(candidate, _)| candidate.created as i64),
+                    receipt_only: visible.is_empty() && all_verified,
                 }
             })
             .collect();
@@ -194,6 +198,7 @@ fn password_value(value: Option<&Value>) -> Option<(String, String, String)> {
 struct LoginRead {
     local: IndexMap<String, Local>,
     blocked: HashSet<String>,
+    receipt_only: HashSet<String>,
     retained: PartialRevisions,
 }
 
@@ -283,6 +288,9 @@ impl PasswordsAdapter {
                     },
                 );
             } else {
+                if login.receipt_only {
+                    read.receipt_only.insert(key.clone());
+                }
                 read.blocked.insert(key);
             }
         }
@@ -377,21 +385,27 @@ impl PasswordsAdapter {
 }
 
 impl PasswordsAdapter {
-    fn remove(&self, have: &Local, revisions: Option<&RevisionSecrets>) -> bool {
+    fn remove(
+        &self,
+        origin: &str,
+        username: &str,
+        sealed: &str,
+        revisions: Option<&RevisionSecrets>,
+    ) -> bool {
         let Some(keys) = self.cx.keys.clone() else {
             return false;
         };
-        let Ok(expected) = keys.open_password(&have.sealed, &have.origin, &have.username) else {
+        let Ok(expected) = keys.open_password(sealed, origin, username) else {
             log::warn!("[sync] the saved password didn't open for its login; it stays");
             return false;
         };
-        let Some(revisions) = revision_args(&keys, revisions, &have.origin, &have.username) else {
+        let Some(revisions) = revision_args(&keys, revisions, origin, username) else {
             return false;
         };
         let args = json!({
             "partialRevisions": revisions,
-            "origin": have.origin,
-            "username": have.username,
+            "origin": origin,
+            "username": username,
             "expected": expected.as_str(),
         });
         data_engine::call_secret(&self.cx, &self.profile, "ac_passwords_remove_synced", args)
@@ -450,6 +464,7 @@ impl Adapter for PasswordsAdapter {
         let LoginRead {
             local,
             blocked,
+            receipt_only,
             retained: mut partial,
         } = read;
         let result = (|| {
@@ -459,19 +474,31 @@ impl Adapter for PasswordsAdapter {
                 if records.held() {
                     return false;
                 }
+                let base = password_value(records.base(key).as_ref());
                 if blocked.contains(key) {
-                    records.defer(key);
-                    deferred.insert(key);
+                    if receipt_only.contains(key)
+                        && records.record(key).is_some_and(|record| record.v.is_null())
+                        && let Some((origin, username, sealed)) = base.as_ref()
+                    {
+                        let deleted = self.remove(origin, username, sealed, partial.get(key));
+                        if deleted {
+                            records.landed(key);
+                        }
+                        ok = deleted && ok;
+                    } else {
+                        records.defer(key);
+                        deferred.insert(key);
+                    }
                     continue;
                 }
-                let known = password_value(records.base(key).as_ref()).map(|(_, _, s)| s);
+                let known = base.as_ref().map(|(_, _, secret)| secret);
                 let value = password_value(visible.get(key));
                 if visible.contains_key(key) && value.is_none() {
                     return false;
                 }
                 let have = local.get(key);
                 if let Some(have) = have
-                    && known.as_deref() != Some(have.sealed.as_str())
+                    && known != Some(&have.sealed)
                 {
                     if partial.contains_key(key) {
                         records.defer(key);
@@ -504,7 +531,12 @@ impl Adapter for PasswordsAdapter {
                         }
                     }
                     (None, Some(have)) => {
-                        let deleted = self.remove(have, partial.get(key));
+                        let deleted = self.remove(
+                            &have.origin,
+                            &have.username,
+                            &have.sealed,
+                            partial.get(key),
+                        );
                         if deleted {
                             records.landed(key);
                         }
@@ -513,10 +545,10 @@ impl Adapter for PasswordsAdapter {
                     (None, None) => {}
                 }
             }
-            let landed = |now: &IndexMap<String, Local>, key: &str| match visible.get(key) {
-                None => !now.contains_key(key),
+            let landed = |now: &LoginRead, key: &str| match visible.get(key) {
+                None => !now.local.contains_key(key) && !now.blocked.contains(key),
                 Some(value) => password_value(Some(value))
-                    .is_none_or(|(_, _, s)| now.get(key).is_some_and(|l| l.sealed == s)),
+                    .is_none_or(|(_, _, s)| now.local.get(key).is_some_and(|l| l.sealed == s)),
             };
             let mut settled = false;
             for attempt in 0..SETTLE_TRIES {
@@ -526,7 +558,7 @@ impl Adapter for PasswordsAdapter {
                 settled = self.read(records.state(), &partial).is_some_and(|now| {
                     changed
                         .iter()
-                        .all(|k| deferred.contains(k) || landed(&now.local, k))
+                        .all(|k| deferred.contains(k) || landed(&now, k))
                 });
                 if settled {
                     break;
@@ -676,10 +708,12 @@ mod tests {
                             "created": 1000, "modified": 1042, "revision": "p:1:1042",
                         }));
                     }
-                    logins.push(json!({
-                        "realm": origin, "username": username, "password": stored.1,
-                        "created": 1000, "modified": 1054, "revision": stored.2,
-                    }));
+                    if !stored.1.is_empty() {
+                        logins.push(json!({
+                            "realm": origin, "username": username, "password": stored.1,
+                            "created": 1000, "modified": 1054, "revision": stored.2,
+                        }));
+                    }
                     Some(json!({"logins": logins}))
                 }
                 "ac_passwords_replace" => {
@@ -697,6 +731,13 @@ mod tests {
                         }
                         _ => panic!("unexpected password write"),
                     }
+                }
+                "ac_passwords_remove_synced" => {
+                    assert!(stored.0.is_none());
+                    assert_eq!(args["expected"], "new download");
+                    assert_eq!(args["partialRevisions"], json!({"a:1:1054": "remote"}));
+                    stored.1.clear();
+                    Some(json!({"ok": true}))
                 }
                 _ => None,
             }
@@ -778,7 +819,31 @@ mod tests {
             2
         );
 
-        copies.lock().2 = "a:2:1054".into();
+        transport.inject_at(
+            "p:x",
+            "BBBB",
+            ardia_state::store::now_ms() + 200,
+            vec![(&key, Value::Null)],
+        );
+        apply(&mut state);
+        apply(&mut state);
+        assert!(state.records[&key].v.is_null());
+        assert!(state.unapplied.is_empty());
+        assert_eq!(
+            engine
+                .names()
+                .iter()
+                .filter(|name| *name == "ac_passwords_remove_synced")
+                .count(),
+            1
+        );
+        assert!(copies.lock().1.is_empty());
+
+        {
+            let mut stored = copies.lock();
+            stored.1 = "remote".into();
+            stored.2 = "a:2:1054".into();
+        }
         apply(&mut state);
         assert_eq!(state.records[&key].v["s"], remote);
     }

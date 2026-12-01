@@ -138,7 +138,7 @@ std::optional<PartialRevisions> ReadPartialRevisions(const Call& call) {
   if (!dict) {
     return std::nullopt;
   }
-  for (const auto& [revision, value] : *dict) {
+  for (auto [revision, value] : *dict) {
     const std::string* password = value.GetIfString();
     if (revision.empty() || !password || password->empty()) {
       return std::nullopt;
