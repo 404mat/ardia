@@ -1,4 +1,4 @@
-import { call, inputIdleSeconds, on, type BatterySaverMode, type ChildProcessCpu, type CursorRestore, type EngineTask, type HoverLostEpisode, type MemorySaverMode, type MemorySaverRequest, type PressLoopLongReport, type PopupProtectedMedia, type SystemState, type WindowUnpaintedRecord } from "@ardia/ardiacore";
+import { call, inputIdleSeconds, on, type BatterySaverMode, type ChildProcessCpu, type CursorRestore, type EngineTask, type EventData, type HoverLostEpisode, type MemorySaverMode, type MemorySaverRequest, type PressLoopLongReport, type PopupProtectedMedia, type SystemState, type WindowUnpaintedRecord } from "@ardia/ardiacore";
 
 export { inputIdleSeconds };
 export type { ChildProcessCpu, EngineTask, HoverLostEpisode, MemorySaverMode, PressLoopLongReport, PopupProtectedMedia, SystemState, WindowUnpaintedRecord };
@@ -10,7 +10,7 @@ export const onSystemState = (listener: (state: SystemState) => void) => on("eng
 export const onHoverLost = (listener: (episode: HoverLostEpisode) => void) => on("engine.hoverLost", listener);
 export const onPopupProtectedMedia = (listener: (media: PopupProtectedMedia) => void) => on("engine.popupProtectedMedia", listener);
 export const onDevToolsKeyKept = (listener: (kept: { epoch: string }) => void) => on("engine.devToolsKeyKept", listener);
-export const onPageDropTypesChanged = (listener: (changed: { change: "unregistered" | "reregistered"; epoch: string }) => void) => on("engine.pageDropTypesChanged", listener);
+export const onPageDropTypesChanged = (listener: (changed: EventData<"engine.pageDropTypesChanged">) => void) => on("engine.pageDropTypesChanged", listener);
 export const onCursorRestored = (listener: (restore: CursorRestore) => void) => on("engine.cursorRestored", listener);
 export const onWindowUnpainted = (listener: (record: WindowUnpaintedRecord) => void) => on("engine.windowUnpainted", listener);
 export const onPressLoopLong = (listener: (report: PressLoopLongReport) => void) => on("engine.pressLoopLong", listener);
