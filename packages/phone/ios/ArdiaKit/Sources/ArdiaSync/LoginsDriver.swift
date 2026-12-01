@@ -4,7 +4,7 @@ import Observation
 
 @MainActor
 public final class LoginsDriver {
-  public typealias Provider = @MainActor () async -> ProviderState
+  public typealias Provider = @MainActor (Int) async -> ProviderState
 
   public let service: SyncService
   public let publisher: LoginsPublisher
@@ -49,7 +49,7 @@ public final class LoginsDriver {
       repeat {
         again = false
         let begun = await publisher.currentEpoch
-        let state = await provider()
+        let state = await provider(begun)
         let inputs = LoginsInputs(provider: state, connection: service.loginsConnection, view: service.loginsView)
         let report = await publisher.run(inputs, key: key, since: begun)
         lastInputs = inputs

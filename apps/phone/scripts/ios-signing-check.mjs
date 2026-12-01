@@ -13,7 +13,8 @@ export const plutil = (document) => {
 };
 
 export function parsePlist(document, convert = plutil) {
-  if (typeof document !== "string" || !/<\/plist>\s*$/.test(document)) throw new Error("malformed plist");
+  const end = typeof document === "string" ? document.indexOf("</plist>") : -1;
+  if (end < 0 || document.slice(end + "</plist>".length).trim() !== "") throw new Error("malformed plist");
   const { status, stdout } = convert(document);
   if (status !== 0 || !stdout) throw new Error("malformed plist");
   return JSON.parse(stdout);

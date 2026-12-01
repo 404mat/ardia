@@ -45,9 +45,9 @@ final class PhoneLogins {
     _ = await currentState()
   }
 
-  func providerState() async -> ProviderState {
+  func providerState(epoch: Int) async -> ProviderState {
     if Self.assumesProvider { return .on }
-    let state = await lookup.state()
+    let state = await lookup.state(epoch: epoch)
     if state == .off, let publisher { _ = await publisher.providerTurnedOff() }
     return state
   }
@@ -60,7 +60,7 @@ final class PhoneLogins {
       Task { _ = await publisher.revoke() }
       return
     }
-    let next = LoginsDriver(service: service, publisher: publisher, provider: { [weak self] in await self?.providerState() ?? .unknown })
+    let next = LoginsDriver(service: service, publisher: publisher, provider: { [weak self] epoch in await self?.providerState(epoch: epoch) ?? .unknown })
     next.canRun = { UIApplication.shared.isProtectedDataAvailable }
     next.onReport = { [weak self] inputs, report in
       if PhoneTestBuild.isOn {
@@ -81,7 +81,7 @@ final class PhoneLogins {
 
   func currentState() async -> State {
     guard let publisher else { return state }
-    let status = await LoginsStatus.sample(publisher) { await self.providerState() }
+    let status = await LoginsStatus.sample(publisher) { epoch in await self.providerState(epoch: epoch) }
     let enabled: Bool
     switch status.provider {
     case .on: enabled = true
@@ -110,8 +110,8 @@ final class PhoneLogins {
   }
 
   func openProviderSettings() async {
-    guard publisher != nil else { return }
-    if await providerState() == .on {
+    guard let publisher else { return }
+    if await providerState(epoch: publisher.currentEpoch) == .on {
       try? await ASSettingsHelper.openCredentialProviderAppSettings()
       return
     }

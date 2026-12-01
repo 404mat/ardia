@@ -104,8 +104,8 @@ public struct LoginsStatus: Sendable, Equatable {
   }
 
   @MainActor
-  public static func sample(_ publisher: LoginsPublisher, provider: @MainActor () async -> ProviderState) async -> LoginsStatus {
-    let state = await provider()
+  public static func sample(_ publisher: LoginsPublisher, provider: @MainActor (Int) async -> ProviderState) async -> LoginsStatus {
+    let state = await provider(publisher.currentEpoch)
     let left = await publisher.leftOnPhone
     let count = state == .on ? await publisher.publishedCount() : 0
     return LoginsStatus(provider: state, leftOnPhone: left, count: count)

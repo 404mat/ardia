@@ -167,6 +167,10 @@ public final class PhoneSyncHost {
       let value = PhoneTestBuild.launchArguments[key]
       return ((value as? String).flatMap(Double.init) ?? (value as? Double)).flatMap { $0 > 0 ? $0 : nil }
     }
+    if let slow = seconds("ArdiaLabSlowFolderCheck") {
+      service.labFolderCheckDelay = .seconds(slow)
+      NSLog("PAGELAB lab folder checks wait %.0f s", slow)
+    }
     if let after = seconds("ArdiaLabStopSyncingAfter") {
       DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
         Task { @MainActor [weak self] in

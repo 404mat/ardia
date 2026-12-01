@@ -6140,7 +6140,9 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   Keychain read error never deletes anything. Seeing the provider off (in a pass or in `PhoneLogins.currentState()`)
   revokes on the actor at once. Revoke moves an epoch, and `LoginsDriver` reads it before its provider lookup starts
   and hands it to the pass: a pass whose epoch is no longer current neither activates nor replaces (an answer that
-  was already on its way when another lookup saw the provider off is dropped), and the driver asks again.
+  was already on its way when another lookup saw the provider off is dropped), and the driver asks again. Each native
+  provider read is tagged with the epoch it began in, and its answer goes only to callers that captured that epoch; a
+  caller of a newer epoch waits for the older read to end and reads again.
 - **Revoke** always takes the app-group lock (`VaultLock`, an advisory `flock` on `logins.lock` in the app group,
   waiting up to 3 s on a monotonic clock). Holding it, without releasing between steps: one `SecItemDelete` of every
   item in the logins group; if that fails, delete the `state` item alone or overwrite it with a denial (a deny read
@@ -6165,9 +6167,17 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   flag in the sync metadata keeps the cached view from counting, across relaunches too). Each sync cycle carries the
   folder generation (the connection serial) it started with, and only a cycle of the current generation clears that
   flag or provides a view; a cycle that read the old folder and finishes after Change Folder runs again instead.
-  Start-over, a reset from elsewhere, connect and Change Folder each capture the engine generation at entry and check
-  it after every await before they touch sync metadata; one that lost a race with Stop Syncing does nothing further,
-  so Stop never records the retirement of a device id recovery saved behind it. Demo mode revokes.
+  Every sync transition (connect, Stop Syncing, start-over, a reset from elsewhere, acknowledging a reset, Change
+  Folder, finishing a pending retirement, and closing the service, which is how demo mode starts) runs through one
+  serial queue in `SyncService`: a second transition starts only when the first has returned, so none can interleave.
+  Each one revokes first, then cancels and waits out a sync cycle in flight before it switches anything, and no cycle
+  starts until it returns (one asked for meanwhile runs right after). A cycle that hits unreadable state or a missing
+  chain queues start-over or the reset instead of running it inline. Each transition has a deadline (120 s); one
+  whose await never ends gives up, its engine generation moves so its later steps do nothing, and the queue moves on,
+  so Stop Syncing can't be starved. The entry-generation checks stay as a second guard. Change Folder and every
+  connection change drop the in-memory snapshot, and the engine makes the companion forget the view it last emitted
+  (`companionForgetView`), so the first cycle on the new folder always sends one; the folder wait is cleared only by a
+  cycle that started after the transition settled and delivered a snapshot. Demo mode revokes.
 - **Activation** (only while there is no state): a new activation id and `indexKey`; under the lock, delete what a
   previous activation left, add the `key` item, write the index, and add the `state` item last. If any step fails,
   the same locked section revokes before releasing: a failed publish means no passwords until the next successful
@@ -6200,8 +6210,10 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   reference is this code, and it needs no new C ABI, no xcframework in the extension and no key export across FFI.
 - **Keyboard-bar suggestions** aren't offered: nothing registers credential identities, and suggestions are a
   separate issue for when a device run exists. The only use of `ASCredentialIdentityStore` is reading its state for
-  the On/Off row (`ProviderLookup`, 5 s, `unknown` on timeout). One native lookup runs at a time and later callers
-  share it, so a call that never returns can't pile up more; a caller that times out leaves nothing waiting.
+  the On/Off row (`ProviderLookup`, 5 s, `unknown` on timeout). A native read is shared only by callers of the epoch it
+  began in. A read that passes a caller's deadline is set aside as the one abandoned read, and later callers start a
+  fresh one; at most one abandoned read and one running read exist at a time, and a caller that times out leaves
+  nothing waiting.
 - **The extension** holds no sync key, replica or JavaScript engine. A password goes only to a request whose `.URL`
   service identifiers all canonicalize (`RequestedOrigin`: https, no userinfo, no percent-encoded or non-ASCII host,
   lowercase, a written port only as 1 to 65535 with no leading zero, the default port dropped) to one origin that
@@ -6217,8 +6229,8 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   happen outside the lock. There is no save or update flow.
 - **Counts** (daily, through `takePendingCounts`): `autofill_fills_suggestion`, `autofill_fills_list` and
   `autofill_auth_cancelled` from the extension, as files in the app group's `AutoFillCounts` folder named by the
-  consent window read when the event happened (before authentication starts for a cancel there, and just before the
-  handoff for a fill or anything that happens during it);
+  consent window read when the event happened (before authentication starts for a cancel there, and for a fill inside
+  the locked section, right after the final checks and before the handoff; the count itself is written after);
   none are written while sharing is off. The app changes the window and collects the files under one lock
   (`UsageConsent.lock`), and keeps only files from its current window. The extension also counts
   `passwords_open_failed` (a seal that wouldn't open at fill time); `passwords_store_failed` comes from the app's
@@ -6246,7 +6258,8 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   simulator's keychain doesn't enforce item ACLs, which is why the extension asks for the device owner itself. Face ID:
   `simctl spawn <udid> notifyutil -p com.apple.BiometricKit_Sim.pearl.match` (or `.nomatch`) while the sheet is up.
   Test builds take `-ArdiaLabStopSyncingAfter <s>` and `-ArdiaLabSyncNowAfter <s>` (launch arguments only) to stop
-  syncing or run a cycle on a timer while an AutoFill sheet is up, and log `PAGELAB logins …` per pass (its inputs'
+  syncing or run a cycle on a timer while an AutoFill sheet is up, and `-ArdiaLabSlowFolderCheck <s>` to make every
+  folder check wait that long first (so Stop Syncing can be asked for while a connect is under way), and log `PAGELAB logins …` per pass (its inputs'
   kinds, the decision and counts, never a site) and `PAGELAB autofill request …` per list request (the
   identifier types and whether they carry a port and a path, never the site). Keychain rows can be counted read-only in
   `data/Library/Keychains/keychain-2-debug.db` (`genp`, `agrp`, `pdmn`).
@@ -6260,11 +6273,17 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   Round 6 added: a revoke that can't take the lock denying at once and staying pending until a locked pass, the
   status read after the lookup, stranded temp files, counts outside the lock, one outstanding provider lookup, a stale
   provider answer, a cycle that read the old folder finishing after Change Folder, start-over against Stop Syncing in
-  both orders, the worst index at the limits, and the native numbers against the companion's.
+  both orders, the worst index at the limits, and the native numbers against the companion's. Round 7 added: Connect
+  paused before it forgets a retired engine while Stop and a second Connect are asked for (they wait, and the second
+  Connect's state survives), Stop asked for during a slow Connect, a transition whose await never ends releasing the
+  queue, no cycle during Change Folder, a deletion seen by a discarded old-folder cycle still showing after Change
+  Folder to a copy, a lookup from an older epoch, a native read that never answers, and a driver pass that never
+  pairs an older lookup's answer with its epoch.
   `apps/phone/src/dev/autofillEntitlements.test.ts` holds the keychain groups to the app and the extension, and
   `apps/phone/scripts/ios-signing-check.test.mjs` the signed-archive checks `release-ios` runs. That script reads the
   entitlements through `plutil -convert json` (macOS, where `release-ios` runs) and requires a dictionary root and a
-  document that ends at `</plist>`; its malformed-input tests run where `plutil` exists and are skipped on Linux.
+  document with nothing after its first `</plist>`; its malformed-input tests run where `plutil` exists and are skipped
+  on Linux, and the check that nothing follows the first `</plist>` runs everywhere.
 
 - **Folder.** iCloud Drive › Ardia Sync, the Mac's default. iOS gives an app no path into iCloud Drive without a
   container entitlement, and the Mac writes there without one, so the iPhone asks for the folder once with the system

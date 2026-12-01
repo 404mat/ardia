@@ -123,8 +123,9 @@ public actor SyncEngine {
     coordination.cancelAll()
   }
 
-  public func changeFolder(_ grant: SyncFolderGrant) throws {
+  public func changeFolder(_ grant: SyncFolderGrant, forgetView: Bool = true) throws {
     try checkLive()
+    if forgetView { _ = try script.call(.sync, "companionForgetView") }
     host.use(grant)
   }
 

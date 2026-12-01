@@ -78,6 +78,22 @@ test("round 6: an unclosed <true> and a closing </dict/> are refused", needsPlut
   }
 });
 
+const afterFirstPlist = () => {
+  const body = plist({ "keychain-access-groups": [LOGINS] });
+  return [body.replace("</plist>", "</plist>trailing</plist>"), body.replace("</plist>", "</plist></plist>"), body.replace("</plist>", "</plist>\n<!-- -->")];
+};
+
+test("round 7: a second </plist>, or anything after the first, is refused before any converter runs", () => {
+  for (const stdout of afterFirstPlist()) {
+    assert.throws(() => parsePlist(stdout, () => { throw new Error("the converter ran"); }), /malformed plist/, stdout);
+  }
+});
+
+test("round 7: plutil never gets to read past the first </plist>", needsPlutil, () => {
+  for (const stdout of afterFirstPlist()) assert.throws(() => parsePlist(stdout), undefined, stdout);
+  assert.doesNotThrow(() => parsePlist(plist({ "keychain-access-groups": [LOGINS] })));
+});
+
 test("the check reads the converter's JSON and requires a dictionary root on every host", () => {
   converted.set("<plist><array/></plist>", "[]");
   converted.set("<plist><true/></plist>", "true");

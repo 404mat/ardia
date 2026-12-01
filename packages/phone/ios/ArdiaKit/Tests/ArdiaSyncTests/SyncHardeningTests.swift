@@ -213,9 +213,10 @@ import Testing
     j.service.holdFolderCheck = { await gate.wait() }
     let change = Task { await j.service.changeFolder(j.sandbox.root) }
     while gate.arrived == 0 { await Task.yield() }
-    await j.service.stopSyncing()
+    let stop = Task { await j.service.stopSyncing() }
     gate.open()
-    #expect(await change.value != .connected)
+    #expect(await change.value == .connected, "Change Folder finishes before Stop starts")
+    await stop.value
     for _ in 0..<200 { await Task.yield() }
     expectOffAndReady(j.service)
   }
@@ -228,9 +229,10 @@ import Testing
     let words = RecoveryPhrase.words(for: j.entropy).joined(separator: " ")
     let connect = Task { await j.service.connect(phrase: words, folder: j.sandbox.root) }
     while gate.arrived == 0 { await Task.yield() }
-    await j.service.stopSyncing()
+    let stop = Task { await j.service.stopSyncing() }
     gate.open()
-    #expect(await connect.value != .connected)
+    #expect(await connect.value == .connected, "the phrase finishes connecting before Stop starts")
+    await stop.value
     for _ in 0..<200 { await Task.yield() }
     expectOffAndReady(j.service)
   }
@@ -308,7 +310,7 @@ import Testing
     #expect(j.service.phase == .reset)
     #expect(!j.sandbox.contents(j.sandbox.keys).isEmpty)
     #expect(j.sandbox.contents(j.sandbox.state).contains { $0.hasPrefix("sync-state.") && $0 != "sync-state.nns" })
-    j.service.acknowledgeReset()
+    await j.service.acknowledgeReset()
     #expect(j.service.phase == .off)
     #expect(j.sandbox.contents(j.sandbox.keys).isEmpty)
   }
@@ -345,6 +347,7 @@ import Testing
     let j = try await joined()
     defer { j.sandbox.remove() }
     #expect(await j.service.changeFolder(j.sandbox.root) == .connected)
+    await j.service.syncNow()
     #expect(await j.service.addBookmark(url: URL(string: "https://moved.example/")!, title: "Moved") == .pinned)
     j.source.tabs.append(LocalTabRecord(url: "https://second.example/", title: "Second", lastActive: .now, profileSyncId: nil))
     j.service.localDidChange()
@@ -379,7 +382,7 @@ import Testing
     j.clock.advance(61)
     await j.service.syncNow()
     #expect(j.service.phase == .reset)
-    j.service.acknowledgeReset()
+    await j.service.acknowledgeReset()
 
     let mac = try SyncEndToEndTests().seededMac(j.sandbox, entropy: j.entropy)
     #expect(await j.service.connect(phrase: RecoveryPhrase.words(for: j.entropy).joined(separator: " "), folder: j.sandbox.root) == .connected)
@@ -461,14 +464,15 @@ import Testing
     await relaunched.stopSyncing()
   }
 
-  @Test func connectingWhileAStopIsRunningIsRefused() async throws {
+  @Test func aConnectAndAStopAskedForTogetherRunOneAfterTheOtherAndTheStopWins() async throws {
     let j = try await joined()
     defer { j.sandbox.remove() }
     let service = j.service
+    let connecting = Task { await service.connect(phrase: RecoveryPhrase.words(for: j.entropy).joined(separator: " "), folder: j.sandbox.root) }
+    for _ in 0..<50 { await Task.yield() }
     let stopped = Task { await service.stopSyncing() }
-    let result = await service.connect(phrase: RecoveryPhrase.words(for: j.entropy).joined(separator: " "), folder: j.sandbox.root)
+    #expect(await connecting.value == .connected)
     await stopped.value
-    #expect(result == .busy)
     #expect(j.service.phase == .off)
     #expect(j.sandbox.contents(j.sandbox.keys).isEmpty)
   }
