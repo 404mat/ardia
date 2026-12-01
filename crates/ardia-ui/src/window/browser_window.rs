@@ -3113,6 +3113,7 @@ impl BrowserWindowView {
     fn remove_in_full_screen(&self, window: &Window) -> (bool, bool) {
         let id = self.window_id.as_str();
         if !window.is_fullscreen()
+            || !self.state.settings.page_frame_zero_in_full_screen
             || self.full_screen_page().is_some()
             || self.state.page_frame_inset_in(id, false) <= 0.0
             || self.state.page_frame_inset_in(id, true) > 0.0
