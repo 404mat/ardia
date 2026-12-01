@@ -21,6 +21,7 @@ pub fn hero_shown(state: &BrowserState, window: &str) -> Option<TabId> {
     }
     let tab = state.active_tab(window)?;
     (is_new_tab_page(Some(tab))
+        && !crate::site::prompts::asks_to_open_an_app(tab)
         && !crate::window::page_overlays::shows_empty_card(state, tab)
         && state.split_of(tab.id.as_str()).is_none())
     .then(|| tab.id.clone())

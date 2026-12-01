@@ -988,6 +988,18 @@ pub fn device_chooser(
     )
 }
 
+pub fn asks_to_open_an_app(tab: &Tab) -> bool {
+    tab.live.prompts.iter().any(|prompt| {
+        matches!(
+            prompt,
+            ardia_state::tabs::SitePrompt::Permission {
+                kind: ardia_state::tabs::PermissionKind::ExternalApp,
+                ..
+            }
+        )
+    })
+}
+
 pub fn page_prompts(
     c: &Chrome,
     ui: &SiteUi,
@@ -1010,7 +1022,9 @@ pub fn page_prompts(
     if let Some(ask) = &page.verification {
         layers.push(verification_prompt(c, ui, place, &tab.id, ask));
     }
-    if let Some(ask) = &page.external_app {
+    if let Some(ask) = &page.external_app
+        && (!place.new_tab_shown || !c.host.new_tab_shown(&tab.id))
+    {
         layers.push(external_app_prompt(c, ui, place, &tab.id, ask));
     }
     if !place.new_tab_shown {
