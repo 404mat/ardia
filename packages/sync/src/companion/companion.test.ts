@@ -6,7 +6,7 @@ import { compact, syncScope, visible } from "../scope.ts";
 import { emptyScope, type Adapter, type SyncRecord, type Listing, type LogFile, type ScopeState, type Transport } from "../scopeState.ts";
 import { companionAcknowledge, companionAddBookmark, companionRemoveBookmark, companionRemovalsDone, companionSend, runCompanionCycle, type CycleInput } from "./cycle.ts";
 import { companionLoad, companionUnload, type CompanionState, type Host } from "./state.ts";
-import { fillableOrigin } from "./logins.ts";
+import { fillableOrigin, LONGEST_SEALED, MOST_ELIGIBLE_LOGINS, MOST_PRESENT_LOGINS } from "./logins.ts";
 import { buildView, type ViewBookmark } from "./view.ts";
 import type { LocalTab, LocalVisit } from "./adapters.ts";
 
@@ -1243,7 +1243,7 @@ test("a 20,000-deep folder chain, and folders named like the roots, give the pho
   assert.ok(performance.now() - started < 5_000, `${Math.round(performance.now() - started)} ms`);
 });
 
-test("the view hands each profile its sealed logins, sorted, and drops a record that isn't a well-formed login", async () => {
+test("the view lists each owner's logins once: every present login, and the sealed ones a phone may open", async () => {
   const app = emptyScope();
   app.records[`prof:${P1}`] = { h: "a", v: { n: "Personal", c: "blue", i: null, d: true }, o: ["x", 1] };
   const scope = emptyScope();
@@ -1251,29 +1251,56 @@ test("the view hands each profile its sealed logins, sorted, and drops a record 
   put("pws:https://shop.example\nzed", { o: "https://shop.example", u: "zed", s: "sealed-zed" });
   put("pws:https://shop.example\nada", { o: "https://shop.example", u: "ada", s: "sealed-ada" });
   put("pws:https://bank.example:8443\n", { o: "https://bank.example:8443", u: "", s: "sealed-blank-user" });
+  put("pws:https://big.example\nada", { o: "https://big.example", u: "ada", s: "s".repeat(LONGEST_SEALED + 1) });
+  put("pws:https://empty.example\nada", { o: "https://empty.example", u: "ada", s: "" });
   put("pws:http://plain.example\nada", { o: "http://plain.example", u: "ada", s: "sealed-plain" });
   put("pws:https://moved.example\nada", { o: "https://other.example", u: "ada", s: "sealed-moved" });
   put("pws:https://path.example/login\nada", { o: "https://path.example/login", u: "ada", s: "sealed-path" });
   put("pws:javascript:alert(1)\nada", { o: "javascript:alert(1)", u: "ada", s: "sealed-script" });
-  put("pws:https://empty.example\nada", { o: "https://empty.example", u: "ada", s: "" });
   put("pws:https://shape.example\nada", { o: "https://shape.example", u: 7, s: "sealed-shape" });
   put("pws:https://text.example\nada", "sealed-text");
   put("pws:https://gone.example\nada", null);
   put("pw:https://old.example\nada", { o: "https://old.example", u: "ada", p: "plain" });
   const view = buildView({ app, [`p:${P1}`]: scope }, PHONE);
-  assert.deepEqual(view.profiles[0]!.logins, [
-    { origin: "https://bank.example:8443", username: "", sealed: "sealed-blank-user" },
-    { origin: "https://shop.example", username: "ada", sealed: "sealed-ada" },
-    { origin: "https://shop.example", username: "zed", sealed: "sealed-zed" },
+  assert.equal(view.profiles[0]!.loginsOwner, P1);
+  assert.equal("logins" in view.profiles[0]!, false, "logins sit once per owner, not on each profile");
+  assert.deepEqual(view.logins, [
+    {
+      owner: P1,
+      complete: true,
+      present: [
+        { origin: "https://bank.example:8443", username: "" },
+        { origin: "https://big.example", username: "ada" },
+        { origin: "https://empty.example", username: "ada" },
+        { origin: "https://shop.example", username: "ada" },
+        { origin: "https://shop.example", username: "zed" },
+      ],
+      logins: [
+        { origin: "https://bank.example:8443", username: "", sealed: "sealed-blank-user" },
+        { origin: "https://shop.example", username: "ada", sealed: "sealed-ada" },
+        { origin: "https://shop.example", username: "zed", sealed: "sealed-zed" },
+      ],
+    },
   ]);
   assert.equal(JSON.stringify(view).includes("plain"), false, "a legacy pw: record never reaches the view");
   const { phone } = await joined();
   let synced: ReturnType<typeof buildView> | undefined;
-  for (let i = 0; i < 10 && !synced?.profiles.some((p) => p.logins.length); i++) synced = (await phone.cycle()).view ?? synced;
-  assert.deepEqual(synced?.profiles.find((p) => p.syncId === P1)?.logins, [{ origin: "https://bank.example", username: "luke", sealed: "sealed-login" }]);
+  for (let i = 0; i < 10 && !synced?.logins.some((o) => o.logins.length); i++) synced = (await phone.cycle()).view ?? synced;
+  assert.deepEqual(synced?.logins.find((o) => o.owner === P1)?.logins, [{ origin: "https://bank.example", username: "luke", sealed: "sealed-login" }]);
 });
 
-test("a linked profile shows its owner's logins and names the owner, so a phone mirrors them once", () => {
+test("past the caps an owner's presence is marked incomplete and its eligible logins stop, so nothing reads as deleted", () => {
+  const app = emptyScope();
+  app.records[`prof:${P1}`] = { h: "a", v: { n: "Personal", c: "blue", i: null, d: true }, o: ["x", 1] };
+  const scope = emptyScope();
+  for (let i = 0; i < MOST_PRESENT_LOGINS + 1; i++) scope.records[`pws:https://site${i}.example\nu`] = { h: "a", v: { o: `https://site${i}.example`, u: "u", s: `sealed-${i}` }, o: ["x", 1] };
+  const owner = buildView({ app, [`p:${P1}`]: scope }, PHONE).logins[0]!;
+  assert.equal(owner.complete, false);
+  assert.deepEqual(owner.present, []);
+  assert.equal(owner.logins.length, MOST_ELIGIBLE_LOGINS);
+});
+
+test("a linked profile names its owner, and the owner's logins appear once", () => {
   const app = emptyScope();
   const put = (scope: ScopeState, key: string, v: unknown) => (scope.records[key] = { h: "a", v, o: ["x", 1] });
   put(app, `prof:${P1}`, { n: "Personal", c: "blue", i: null, d: true });
@@ -1283,13 +1310,20 @@ test("a linked profile shows its owner's logins and names the owner, so a phone 
   put(owner, "pws:https://shop.example\nada", { o: "https://shop.example", u: "ada", s: "sealed-ada" });
   const view = buildView({ app, [`p:${P1}`]: owner, [`p:${P2}`]: emptyScope() }, PHONE);
   const byId = new Map(view.profiles.map((p) => [p.syncId, p]));
-  assert.deepEqual(byId.get(P2)?.logins, byId.get(P1)?.logins);
   assert.equal(byId.get(P1)?.loginsOwner, P1);
   assert.equal(byId.get(P2)?.loginsOwner, P1);
+  assert.deepEqual(view.logins.map((o) => [o.owner, o.logins.length]), [[P1, 1]]);
+});
+
+test("an owner with no logins left is listed empty and complete, which is how a phone learns the last one went", () => {
+  const app = emptyScope();
+  app.records[`prof:${P1}`] = { h: "a", v: { n: "Personal", c: "blue", i: null, d: true }, o: ["x", 1] };
+  assert.deepEqual(buildView({ app, [`p:${P1}`]: emptyScope() }, PHONE).logins, [{ owner: P1, complete: true, present: [], logins: [] }]);
+  assert.deepEqual(buildView({ app }, PHONE).logins, [{ owner: P1, complete: true, present: [], logins: [] }]);
 });
 
 test("only an origin a browser would write back unchanged, over https, can be filled", () => {
-  const fine = ["https://shop.example", "https://shop.example:8443", "https://a.b-c.shop.example", "https://xn--bcher-kva.example", "https://my_host.example", "https://shop.example.", "https://192.168.1.10", "https://192.168.1.10:8443", "https://localhost"];
+  const fine = ["https://shop.example", "https://shop.example:8443", "https://a.b-c.shop.example", "https://xn--bcher-kva.example", "https://my_host.example", "https://shop.example.", "https://192.168.1.10", "https://192.168.1.10:8443", "https://localhost", "https://shop.0xg", "https://0xcafe.example", "https://a.0x-ray"];
   const refused = [
     "http://shop.example",
     "https://shop.example/",
@@ -1313,6 +1347,9 @@ test("only an origin a browser would write back unchanged, over https, can be fi
     "https://[::1]",
     "https://2130706433",
     "https://0x7f.0.0.1",
+    "https://a.0x",
+    "https://a.0x1f",
+    "https://a.0XFF",
     "https://127.1",
     "https://127.0.0.01",
     "https://256.1.1.1",

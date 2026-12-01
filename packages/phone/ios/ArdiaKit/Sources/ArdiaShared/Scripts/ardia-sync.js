@@ -2142,7 +2142,7 @@ const { visible } = __require("packages/sync/src/scope.ts");
 const { fromLegacy } = __require("packages/sync/src/companion/legacy.ts");
 const { folderChildren } = __require("packages/sync/src/folders.ts");
 const { lastVisitOf } = __require("packages/sync/src/companion/adapters.ts");
-const { sealedLogins } = __require("packages/sync/src/companion/logins.ts");
+const { ownerLogins } = __require("packages/sync/src/companion/logins.ts");
 const { themeOf } = __require("packages/sync/src/companion/theme.ts");
 
                                             
@@ -2174,11 +2174,10 @@ const MAX_BOOKMARK_DEPTH = 100;
                             
                          
                       
-                      
   
                                                                                                                                               
                                                                                                              
-                                                                                                                        
+                                                                                                                                                  
 
 const str = (v         , fallback = "") => (typeof v === "string" ? v : fallback);
 const optStr = (v         ) => (typeof v === "string" && v ? v : null);
@@ -2473,7 +2472,7 @@ function spaceOrder(app            , me        )           {
 
 function buildView(scopes                            , me        )       {
   const app = scopes.app;
-  if (!app) return { devices: [], profiles: [], search: null, look: null };
+  if (!app) return { devices: [], profiles: [], logins: [], search: null, look: null };
   const lastSeen = new Map                ();
   for (const scope of Object.values(scopes)) {
     for (const [device, at] of Object.entries(scope.seen)) lastSeen.set(device, Math.max(at, lastSeen.get(device) ?? 0));
@@ -2509,14 +2508,15 @@ function buildView(scopes                            , me        )       {
       pinned: pinnedArea(own),
       bookmarks: bookmarkTree(data),
       history: historyList(data),
-      logins: sealedLogins(data),
       loginsOwner: dataOwner(app, syncId),
     };
   });
   const rank = new Map(spaceOrder(app, me).map((id, i) => [id, i]));
   const placed = (p             ) => rank.get(p.syncId) ?? rank.size;
   profileList.sort((a, z) => placed(a) - placed(z) || Number(z.isDefault) - Number(a.isDefault) || a.name.localeCompare(z.name) || (a.syncId < z.syncId ? -1 : 1));
-  return { devices: deviceList, profiles: profileList, search: searchOf(app), look: lookOf(app) };
+  const owners = [...new Set(profileList.map((p) => p.loginsOwner))].sort();
+  const logins = owners.map((owner) => ownerLogins(owner, scopes[`p:${owner}`]));
+  return { devices: deviceList, profiles: profileList, logins, search: searchOf(app), look: lookOf(app) };
 }
 
 });
@@ -2551,12 +2551,21 @@ function folderChildren(parentOf                     , keys          , fallback 
 
 });
 __define("packages/sync/src/companion/logins.ts", function (exports, __require) {
+  __export(exports, "LONGEST_SEALED", () => LONGEST_SEALED);
+  __export(exports, "MOST_ELIGIBLE_LOGINS", () => MOST_ELIGIBLE_LOGINS);
+  __export(exports, "MOST_PRESENT_LOGINS", () => MOST_PRESENT_LOGINS);
   __export(exports, "fillableOrigin", () => fillableOrigin);
-  __export(exports, "sealedLogins", () => sealedLogins);
+  __export(exports, "ownerLogins", () => ownerLogins);
 const { visible } = __require("packages/sync/src/scope.ts");
                                                    
 
                                                                              
+                                                                
+                                                                                                                
+
+const LONGEST_SEALED = 8192;
+const MOST_ELIGIBLE_LOGINS = 5000;
+const MOST_PRESENT_LOGINS = 20000;
 
 const HOST_LABEL = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/;
 const DOTTED_QUAD = /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/;
@@ -2569,20 +2578,25 @@ function fillableOrigin(origin        )          {
   if (port !== undefined && (Number(port) > 65535 || port === "443")) return false;
   const labels = (host.endsWith(".") ? host.slice(0, -1) : host).split(".");
   if (!labels.every((label) => HOST_LABEL.test(label))) return false;
-  if (/^\d+$/.test(labels[labels.length - 1] ) || /^0x/.test(labels[labels.length - 1] )) return DOTTED_QUAD.test(host) && labels.every((label) => Number(label) <= 255);
+  if (/^\d+$/.test(labels[labels.length - 1] ) || /^0x[0-9a-f]*$/.test(labels[labels.length - 1] )) return DOTTED_QUAD.test(host) && labels.every((label) => Number(label) <= 255);
   return true;
 }
 
-function sealedLogins(scope                        )              {
-  if (!scope) return [];
-  const out              = [];
-  for (const [k, v] of visible(scope, "pws:")) {
+const byKey = (a              , z              ) => (a.origin < z.origin ? -1 : a.origin > z.origin ? 1 : a.username < z.username ? -1 : a.username > z.username ? 1 : 0);
+
+function ownerLogins(owner        , scope                        )                 {
+  const present                 = [];
+  const sealed              = [];
+  let complete = true;
+  for (const [k, v] of scope ? visible(scope, "pws:") : []) {
     const { o, u, s } = (v && typeof v === "object" ? v : {})                                             ;
-    if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string" || !s) continue;
+    if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string") continue;
     if (k !== `pws:${o}\n${u}` || !fillableOrigin(o)) continue;
-    out.push({ origin: o, username: u, sealed: s });
+    if (present.length >= MOST_PRESENT_LOGINS) complete = false;
+    else present.push({ origin: o, username: u });
+    if (s && s.length <= LONGEST_SEALED) sealed.push({ origin: o, username: u, sealed: s });
   }
-  return out.sort((a, z) => (a.origin < z.origin ? -1 : a.origin > z.origin ? 1 : a.username < z.username ? -1 : a.username > z.username ? 1 : 0));
+  return { owner, complete, present: complete ? present.sort(byKey) : [], logins: sealed.sort(byKey).slice(0, MOST_ELIGIBLE_LOGINS) };
 }
 
 });
