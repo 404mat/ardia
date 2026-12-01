@@ -23,8 +23,10 @@ __define("packages/sync/src/companion/index.ts", function (exports, __require) {
   __export(exports, "buildView", () => __require("packages/sync/src/companion/view.ts")["buildView"]);
   __export(exports, "fillableOrigin", () => __require("packages/sync/src/companion/logins.ts")["fillableOrigin"]);
   __export(exports, "LONGEST_SEALED", () => __require("packages/sync/src/companion/logins.ts")["LONGEST_SEALED"]);
-  __export(exports, "MOST_ELIGIBLE_LOGINS", () => __require("packages/sync/src/companion/logins.ts")["MOST_ELIGIBLE_LOGINS"]);
-  __export(exports, "MOST_PRESENT_LOGINS", () => __require("packages/sync/src/companion/logins.ts")["MOST_PRESENT_LOGINS"]);
+  __export(exports, "LONGEST_USERNAME", () => __require("packages/sync/src/companion/logins.ts")["LONGEST_USERNAME"]);
+  __export(exports, "MOST_LOGIN_BYTES", () => __require("packages/sync/src/companion/logins.ts")["MOST_LOGIN_BYTES"]);
+  __export(exports, "MOST_LOGINS", () => __require("packages/sync/src/companion/logins.ts")["MOST_LOGINS"]);
+  __export(exports, "utf8Bytes", () => __require("packages/sync/src/companion/logins.ts")["utf8Bytes"]);
 
 
 
@@ -2147,7 +2149,7 @@ const { visible } = __require("packages/sync/src/scope.ts");
 const { fromLegacy } = __require("packages/sync/src/companion/legacy.ts");
 const { folderChildren } = __require("packages/sync/src/folders.ts");
 const { lastVisitOf } = __require("packages/sync/src/companion/adapters.ts");
-const { ownerLogins } = __require("packages/sync/src/companion/logins.ts");
+const { viewLogins } = __require("packages/sync/src/companion/logins.ts");
 const { themeOf } = __require("packages/sync/src/companion/theme.ts");
 
                                             
@@ -2182,7 +2184,7 @@ const MAX_BOOKMARK_DEPTH = 100;
   
                                                                                                                                               
                                                                                                              
-                                                                                                                                                  
+                                                                                                                                                                            
 
 const str = (v         , fallback = "") => (typeof v === "string" ? v : fallback);
 const optStr = (v         ) => (typeof v === "string" && v ? v : null);
@@ -2477,7 +2479,7 @@ function spaceOrder(app            , me        )           {
 
 function buildView(scopes                            , me        )       {
   const app = scopes.app;
-  if (!app) return { devices: [], profiles: [], logins: [], search: null, look: null };
+  if (!app) return { devices: [], profiles: [], logins: [], loginsTruncated: false, search: null, look: null };
   const lastSeen = new Map                ();
   for (const scope of Object.values(scopes)) {
     for (const [device, at] of Object.entries(scope.seen)) lastSeen.set(device, Math.max(at, lastSeen.get(device) ?? 0));
@@ -2519,9 +2521,8 @@ function buildView(scopes                            , me        )       {
   const rank = new Map(spaceOrder(app, me).map((id, i) => [id, i]));
   const placed = (p             ) => rank.get(p.syncId) ?? rank.size;
   profileList.sort((a, z) => placed(a) - placed(z) || Number(z.isDefault) - Number(a.isDefault) || a.name.localeCompare(z.name) || (a.syncId < z.syncId ? -1 : 1));
-  const owners = [...new Set(profileList.map((p) => p.loginsOwner))].sort();
-  const logins = owners.map((owner) => ownerLogins(owner, scopes[`p:${owner}`]));
-  return { devices: deviceList, profiles: profileList, logins, search: searchOf(app), look: lookOf(app) };
+  const logins = viewLogins(profileList.map((p) => p.loginsOwner), scopes);
+  return { devices: deviceList, profiles: profileList, logins: logins.owners, loginsTruncated: logins.truncated, search: searchOf(app), look: lookOf(app) };
 }
 
 });
@@ -2557,20 +2558,36 @@ function folderChildren(parentOf                     , keys          , fallback 
 });
 __define("packages/sync/src/companion/logins.ts", function (exports, __require) {
   __export(exports, "LONGEST_SEALED", () => LONGEST_SEALED);
-  __export(exports, "MOST_ELIGIBLE_LOGINS", () => MOST_ELIGIBLE_LOGINS);
-  __export(exports, "MOST_PRESENT_LOGINS", () => MOST_PRESENT_LOGINS);
+  __export(exports, "LONGEST_USERNAME", () => LONGEST_USERNAME);
+  __export(exports, "MOST_LOGINS", () => MOST_LOGINS);
+  __export(exports, "MOST_LOGIN_BYTES", () => MOST_LOGIN_BYTES);
+  __export(exports, "utf8Bytes", () => utf8Bytes);
   __export(exports, "fillableOrigin", () => fillableOrigin);
-  __export(exports, "ownerLogins", () => ownerLogins);
+  __export(exports, "viewLogins", () => viewLogins);
 const { visible } = __require("packages/sync/src/scope.ts");
                                                    
 
                                                                              
-                                                                
-                                                                                                                
+                                                                    
+                                                                          
 
 const LONGEST_SEALED = 8192;
-const MOST_ELIGIBLE_LOGINS = 5000;
-const MOST_PRESENT_LOGINS = 20000;
+const LONGEST_USERNAME = 512;
+const MOST_LOGINS = 5000;
+const MOST_LOGIN_BYTES = 4 * 1024 * 1024;
+
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+function utf8Bytes(text        )         {
+  let bytes = 0;
+  for (const char of text) {
+    const point = char.codePointAt(0) ;
+    bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
+const isSeal = (s        ) => s.length >= 4 && s.length <= LONGEST_SEALED && s.length % 4 === 0 && BASE64.test(s);
 
 const HOST_LABEL = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/;
 const DOTTED_QUAD = /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/;
@@ -2587,21 +2604,38 @@ function fillableOrigin(origin        )          {
   return true;
 }
 
-const byKey = (a              , z              ) => (a.origin < z.origin ? -1 : a.origin > z.origin ? 1 : a.username < z.username ? -1 : a.username > z.username ? 1 : 0);
+const byKey = (a           , z           ) => (a.origin < z.origin ? -1 : a.origin > z.origin ? 1 : a.username < z.username ? -1 : a.username > z.username ? 1 : 0);
 
-function ownerLogins(owner        , scope                        )                 {
-  const present                 = [];
+function ownerLogins(scope                        )              {
   const sealed              = [];
-  let complete = true;
   for (const [k, v] of scope ? visible(scope, "pws:") : []) {
     const { o, u, s } = (v && typeof v === "object" ? v : {})                                             ;
-    if (typeof o !== "string" || typeof u !== "string") continue;
-    if (k !== `pws:${o}\n${u}` || !fillableOrigin(o)) continue;
-    if (present.length >= MOST_PRESENT_LOGINS) complete = false;
-    else present.push({ origin: o, username: u });
-    if (typeof s === "string" && s && s.length <= LONGEST_SEALED) sealed.push({ origin: o, username: u, sealed: s });
+    if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string" || !isSeal(s)) continue;
+    if (k !== `pws:${o}\n${u}` || !fillableOrigin(o) || utf8Bytes(u) > LONGEST_USERNAME) continue;
+    sealed.push({ origin: o, username: u, sealed: s });
   }
-  return { owner, complete, present: complete ? present.sort(byKey) : [], logins: sealed.sort(byKey).slice(0, MOST_ELIGIBLE_LOGINS) };
+  return sealed.sort(byKey);
+}
+
+function viewLogins(owners          , scopes                            )             {
+  let count = 0;
+  let bytes = 0;
+  let truncated = false;
+  const listed = [...new Set(owners)].sort().map((owner) => {
+    const logins              = [];
+    for (const login of ownerLogins(scopes[`p:${owner}`])) {
+      const charge = utf8Bytes(login.origin) + utf8Bytes(login.username) + login.sealed.length;
+      if (count >= MOST_LOGINS || bytes + charge > MOST_LOGIN_BYTES) {
+        truncated = true;
+        continue;
+      }
+      count += 1;
+      bytes += charge;
+      logins.push(login);
+    }
+    return { owner, logins };
+  });
+  return { owners: listed, truncated };
 }
 
 });

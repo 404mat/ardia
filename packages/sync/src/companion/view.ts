@@ -3,7 +3,7 @@ import type { ScopeState } from "../scopeState.ts";
 import { fromLegacy } from "./legacy.ts";
 import { folderChildren } from "../folders.ts";
 import { lastVisitOf, type BookmarkValue, type DeviceTabs, type DeviceValue, type HistoryValue } from "./adapters.ts";
-import { ownerLogins, type ViewLoginOwner } from "./logins.ts";
+import { viewLogins, type ViewLoginOwner } from "./logins.ts";
 import { themeOf, type ViewTheme } from "./theme.ts";
 
 export type { ViewTheme } from "./theme.ts";
@@ -38,7 +38,7 @@ type ViewProfile = {
 };
 type ViewSearch = { engineId: string; customURL: string | null; customEngines: { id: string; name: string; keyword: string; url: string }[] };
 type ViewLook = { interfaceStyle: "glass" | "classic" | null; appearance: "auto" | "light" | "dark" | null };
-export type View = { devices: ViewDevice[]; profiles: ViewProfile[]; logins: ViewLoginOwner[]; search: ViewSearch | null; look: ViewLook | null };
+export type View = { devices: ViewDevice[]; profiles: ViewProfile[]; logins: ViewLoginOwner[]; loginsTruncated: boolean; search: ViewSearch | null; look: ViewLook | null };
 
 const str = (v: unknown, fallback = "") => (typeof v === "string" ? v : fallback);
 const optStr = (v: unknown) => (typeof v === "string" && v ? v : null);
@@ -333,7 +333,7 @@ function spaceOrder(app: ScopeState, me: string): string[] {
 
 export function buildView(scopes: Record<string, ScopeState>, me: string): View {
   const app = scopes.app;
-  if (!app) return { devices: [], profiles: [], logins: [], search: null, look: null };
+  if (!app) return { devices: [], profiles: [], logins: [], loginsTruncated: false, search: null, look: null };
   const lastSeen = new Map<string, number>();
   for (const scope of Object.values(scopes)) {
     for (const [device, at] of Object.entries(scope.seen)) lastSeen.set(device, Math.max(at, lastSeen.get(device) ?? 0));
@@ -375,7 +375,6 @@ export function buildView(scopes: Record<string, ScopeState>, me: string): View 
   const rank = new Map(spaceOrder(app, me).map((id, i) => [id, i]));
   const placed = (p: ViewProfile) => rank.get(p.syncId) ?? rank.size;
   profileList.sort((a, z) => placed(a) - placed(z) || Number(z.isDefault) - Number(a.isDefault) || a.name.localeCompare(z.name) || (a.syncId < z.syncId ? -1 : 1));
-  const owners = [...new Set(profileList.map((p) => p.loginsOwner))].sort();
-  const logins = owners.map((owner) => ownerLogins(owner, scopes[`p:${owner}`]));
-  return { devices: deviceList, profiles: profileList, logins, search: searchOf(app), look: lookOf(app) };
+  const logins = viewLogins(profileList.map((p) => p.loginsOwner), scopes);
+  return { devices: deviceList, profiles: profileList, logins: logins.owners, loginsTruncated: logins.truncated, search: searchOf(app), look: lookOf(app) };
 }
