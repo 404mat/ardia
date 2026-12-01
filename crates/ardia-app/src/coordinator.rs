@@ -731,6 +731,7 @@ impl AppCoordinator {
         crate::webkit::content_rules::start(self.config.data_dir.as_deref(), None);
         self.install_webkit_services();
         crate::mouse_shortcuts::install(self.weak());
+        crate::mouse_gestures::install(self.weak());
         crate::scroll_zoom::install(self.weak());
         crate::peek_links::watch_mouse();
         crate::content_blocker::menu_pick::watch_menu_picks(self.weak());

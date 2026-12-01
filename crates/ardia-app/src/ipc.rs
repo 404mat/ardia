@@ -390,7 +390,7 @@ impl AppCoordinator {
             .and_then(|w| state.active_tab(w.as_str()))
             .map(|t| t.id.to_string());
         let live = self.bridge.lock().tabs.len();
-        json!({
+        let mut status = json!({
             "version": env!("CARGO_PKG_VERSION"),
             "engine": format!("{:?}", self.backend()).to_lowercase(),
             "started": self.is_started(),
@@ -401,7 +401,11 @@ impl AppCoordinator {
             "profiles": state.profiles.len(),
             "focusedWindow": focused.map(|w| w.to_string()),
             "activeTab": active,
-        })
+        });
+        if crate::synthetic_input::enabled() {
+            status["mouseGesture"] = crate::mouse_gestures::test_report();
+        }
+        status
     }
 
     fn control_tabs(&self) -> Value {
