@@ -293,8 +293,13 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   worlds (`JS_INJECTION_IN_FRAME_AND_WORLD`); without one the row says the feature isn't supported and nothing is
   kept. Turning it on needs a screen lock the device check can prove (Android 11+: `BIOMETRIC_STRONG |
   DEVICE_CREDENTIAL`; Android 10: a strong biometric); without one the switch stays off and the row asks for one.
-  `ArdiaLogins.setEnabled(on)` is Android's; `openProviderSettings` does nothing there. When turning it off can't
-  delete the files or the key pair, the row says the passwords are still on this phone and to try again.
+  `ArdiaLogins.setEnabled(on)` is Android's; `openProviderSettings` does nothing there. The switch is the saved
+  preference and nothing else (`LoginSwitch`): whether this phone can fill at all is its own input. Both `commit()`
+  results are checked. An off that can't be saved still reads off in this process (`offNotSaved`), revokes, tells JS,
+  and is saved again on every state read and on returning to the foreground; an on that can't be saved stays off and
+  says so. When cleanup can't delete the files or the key pair (`leftOnPhone`), Settings › Passwords shows "Passwords
+  Are Still on This Phone" with a Remove Passwords row that retries the cleanup (`ArdiaLogins.removeFromPhone`), and
+  after Stop Syncing, when the Passwords page is gone, the Sync page shows the same notice and row.
 - **What the phone keeps.** Nothing is decrypted or copied ahead of time. The phone keeps the sealed records the
   current view lists, plus one way to open them, in one directory of credential-encrypted storage
   (`noBackupFilesDir/Logins`, `LoginFiles`):
@@ -305,7 +310,12 @@ from every other app. The user's own autofill service keeps working in Ardia's p
     characters, U+2028/2029 and lone surrogates 6), at most 5,000 rows and 4 MiB, a username of at most 512 escaped
     bytes and no hidden or line-breaking characters, a Base64 seal of at most 8,192 characters, a profile name of at
     most 384 escaped bytes. The file is read back capped at the companion's `MOST_INDEX_BYTES` (4 MiB + 5,000 × 640 +
-    1,024), so any list the companion emits fits, and each row is checked again as on write
+    1,024), so any list the companion emits fits, and each row is checked again as on write. A row is eligible exactly
+    when the companion would emit it: any owner, any username of at most 512 escaped bytes (hidden characters
+    included; the picker shows them as U+FFFD), so no row the companion budgeted is dropped
+    (`LoginIndexTest.aMixedListIsEligibleExactlyAsTheCompanionEmitsIt` runs one list through the companion's own
+    `viewLogins` and then through Kotlin). Lone surrogates are written as `\u` escapes, which cost the 6 bytes they are
+    charged
     (`LoginStoreTest.theWorstCaseListTheCompanionCanEmitFitsTheIndexAndReadsBack`). Files are opened without
     following links, must be regular files, and their size is taken from the open channel.
   - `key`: the sync core's `password-key` (the HKDF-derived key `SyncKeys` opens seals with), wrapped with RSA-OAEP
@@ -313,8 +323,12 @@ from every other app. The user's own autofill service keeps working in Ardia's p
     key pair. The wrapped plaintext is the 32-byte key followed by a 32-byte binding (a hash of the activation and the
     connection id), and a fill refuses anything that isn't exactly that. `SyncKeys.wrapPasswordKey` is the only place
     that sees the raw key on the way in; callers get the wrapped bytes.
-  - `state`: the activation (a random id), the connection (id and serial) and the digest of the index content. It is
-    written last. Missing, unreadable or malformed means no offers and no fills.
+  - `state`: the activation (a random id), the connection (id and transition) and the digest of the index content. It
+    is written last. Missing, unreadable or malformed means no offers and no fills. A good `state` is trusted only
+    after the set it commits checks out, once per process: `index` parses, belongs to this activation and connection
+    and matches the digest, and `key` is well formed (a 256-byte wrap) and belongs to the same activation and
+    connection. A damaged set is revoked, and the next view activates again
+    (`LoginStoreTest.aDamagedIndexOrKeyFileUnderAGoodStateIsRevokedAndTheSameViewActivatesAgain`).
 
   The Keystore key pair (`KeystoreLoginKeys`, alias `Ardia Logins Key/<activation>`, RSA-2048) needs the user for
   every use of its private key: Android 11+ `BIOMETRIC_STRONG | DEVICE_CREDENTIAL` through a `BiometricPrompt`
@@ -330,23 +344,26 @@ from every other app. The user's own autofill service keeps working in Ardia's p
 - **Who decides.** One owner, `LoginStore`, makes every decision under one in-process lock, by one rule table
   (`LoginRules.decide`, tested row by row in `LoginStoreTest.theRuleTableDecidesEveryInput`), the same shape as the
   iPhone's:
-  - switch: `on` or `off`;
+  - switch: `on` or `off`, the saved preference only;
+  - capability: `ready` (sync offered and a WebView with isolated worlds), `notReady`, or `unknown` when the check
+    throws;
   - lock and key: `ready`, `notReady` or `unknown` (a screen lock the device check can prove, and this activation's
-    key pair present and not invalidated; a read that throws is `unknown`);
+    key pair present and not invalidated; a read that throws, and `BIOMETRIC_ERROR_HW_UNAVAILABLE`, are `unknown`;
+    `DeviceConditions` maps the platform's answers and is tested as built, not with injected readiness);
   - connection: unconfirmed at launch until the sync service names one, then the current sync connection's id (the
-    device id) with a serial (`LoginConnection`, from `SyncService`), or none while sync is off, stopping, resetting
-    or switching;
+    device id) with a transition (`LoginConnection`), or none while sync is off, stopping, resetting or switching;
   - view: `unread` (no current view from this connection yet, including the startup cache) or `current`;
-  - the store: `none` (no `state`, or a malformed one), `unreadable`, or bound to the connection id in `state`.
+  - the store: `none` (no `state`, or a malformed one), `unreadable`, `damaged` (its committed set doesn't check
+    out), or bound to the connection id in `state`.
 
   | Connection | Store | Switch | Lock and key | View | Decision |
   | --- | --- | --- | --- | --- | --- |
   | unconfirmed | any | any | any | any | hold: offer nothing, delete nothing |
   | none | any | any | any | any | revoke |
-  | set | bound to another connection | any | any | any | revoke |
+  | set | bound to another connection, or damaged | any | any | any | revoke |
   | set | any | off | any | any | revoke |
-  | set | any | on | notReady | any | revoke |
-  | set | unreadable, or lock or key unknown | on | unknown | any | hold: change nothing |
+  | set | any | on | capability or lock or key notReady | any | revoke |
+  | set | unreadable, or capability, lock or key unknown | on | unknown | any | hold: change nothing |
   | set | none, with leftovers (files or key pairs) | on | ready | any | revoke |
   | set | none, or bound to it | on | ready | unread | hold |
   | set | bound to it, same digest | on | ready | current | hold |
@@ -354,29 +371,45 @@ from every other app. The user's own autofill service keeps working in Ardia's p
 
   After a revoke the same pass decides again, so a new connection with a current view activates at once. The
   observation itself revokes: a pass, a foreground check or a report that finds the switch off or the lock gone
-  revokes there, it doesn't wait for another sample. A transient read error never deletes. Stop Syncing, a reset from
-  elsewhere, acknowledging a reset, Start Over, connecting and Change Folder end the connection (revoke) first, before
-  sync's own metadata is saved or the sync thread is awaited; the new connection is recorded only after that revoke
-  returns. Checked: `SyncController.stopSyncing`, `connect`, `changeFolder` and `acknowledgeReset` (each revokes before
-  `onSyncThread`), and in `SyncService` `start` (sync off or out of sync), `connect`, `changeFolder`, `acknowledgeReset`,
-  `stopSyncing`, `startOver` and `resetFromElsewhere`. A pass or connection with an older serial does nothing. Every
+  revokes there, it doesn't wait for another sample. A transient read error never deletes. Going to hold with nothing
+  published tells JS once, so Settings never keeps an old count.
+
+  **Transitions.** Every change of where sync reads from goes through the store's transition counter, under the
+  store's lock. Ending a connection (`endConnection`) bumps it and revokes in one step; naming a connection
+  (`session`) is accepted only if it carries the current transition. Stop Syncing asks the sync service to stop and
+  then ends the connection at once, off the main thread, before it waits for the sync thread; it runs beside the
+  sync queue on purpose, so a long cycle can't delay the revoke, and it is safe there because every later publish is
+  checked against the counter in the same locked step. Connect, Change Folder and Start Over read the counter before
+  they read the stop flag, and end the connection only if the counter hasn't moved (`endConnection(after = seen)`);
+  otherwise they stop and change nothing. App start names its connection with the counter it read first. So a task
+  that began before a Stop can neither revoke a newer session nor publish its own
+  (`LoginStoreTest.aSessionNamedBeforeAStopIsRefusedEvenWithTheSameId`,
+  `SyncServiceLoginsTest.aStopThatLandsAfterConnectReadTheStopFlagRefusesConnectsRevokeAndItsSession`). Connect and
+  Change Folder check the phrase and the folder before anything ends: a folder without this sync, or with another
+  one, leaves the working logins offered (`SyncServiceLoginsTest.aFolderThatIsntThisSyncLeavesTheWorkingLoginsOffered`).
+  If Change Folder fails after its revoke, the old engine keeps its storage, forgets the view it last sent
+  (`companionForgetView`) and gets a new connection, so its next cycle re-emits and re-activates
+  (`SyncService.afterFolderChange`). Checked in `SyncService`: `start`, `connect`, `changeFolder`, `acknowledgeReset`,
+  `stopSyncing`, `startOver` and `resetFromElsewhere`. Every
   pass captures the generation before it reads the view and is dropped if a revoke moved it meanwhile; the switch,
   lock and key are read under the lock, never before. A sync cycle carries the login connection it started under,
   and only a cycle of the current connection that delivered a view ends the wait for one. The companion sends a view
   only when it differs from the last it sent, so Change Folder (same engine, new storage) makes it forget the last one
   (`companionForgetView`) before the first cycle on the new storage, and that cycle always sends a view; a new engine
   (connect, Start Over, app start) starts with empty memory. Every sync
-  transition and every cycle run one at a time on the sync thread, so no cycle is in flight across a transition. Stop Syncing asks the sync service to stop before it revokes, so a Start Over
-  already running on the sync thread can't start a new login connection.
+  transition and every cycle run one at a time on the sync thread, so no cycle is in flight across a transition.
 - **Revoke** runs under the lock: forget what is offered, delete every `Ardia Logins Key/…` alias (after which the
   wrapped key is useless whatever the files say), delete `state`, `key`, `index` and anything else in the directory,
   fsync the directory; that also removes a stranded `.partial`, and every activation starts with a revoke. Every
   step's result is checked; an error is not taken for "missing". A revoke that can't finish returns failure, is
-  counted (`passwords_store_failed`) and Settings shows "Passwords are still on this phone" until one succeeds; it is
-  retried at app start, on returning to the foreground and on every pass. A revoke that can't take the lock within
-  2 s (only a fill's final step holds it, and nothing inside that step waits) still denies at once, deleting the key
-  pairs and `state` and withdrawing every offer, and reports pending, never done; the next holder of the lock finishes
-  it, tells JS and runs a pass. Counts are sent after the lock is released, never inside it. A revoke that finds no
+  counted (`passwords_store_failed`) and Settings shows "Passwords Are Still on This Phone" with its retry until one
+  succeeds; it is also retried at app start, on returning to the foreground and on every pass. Revoke waits for the
+  lock, however long, and never times out: there is one process, so it returns only after a fill or an activation in
+  flight has finished or been refused, and nothing fills or publishes after it returns
+  (`aRevokeWaitsForAFillInFlightHowEverLongAndTheFillIsRefusedAfterIt`, `anActivationInFlightCantPublishAfterRevokeReturns`).
+  It is never called on the main thread. What holds the lock is short and waits on nothing: a fill's final step (read,
+  unwrap, open, post to the WebView) and an activation (key pair, wrap, three writes). Counts are queued with the
+  consent window of the moment they happened and sent after the lock is released, never inside it. A revoke that finds no
   alias and no file changes nothing and tells JS nothing, unless it ends an offer or a failure: Settings reads the
   state on every change and that read reconciles, so a revoke that always announced itself fed itself (found on the
   emulator after Stop Syncing: a thousand revokes in ten seconds).
@@ -392,18 +425,29 @@ from every other app. The user's own autofill service keeps working in Ardia's p
 - **Filling.** The fill script (`PageLoginScript`) and its `ardiaLogins` bridge live in an isolated JavaScript world,
   so the page's scripts can't see the bridge, replace the prototypes it uses or read its messages. It runs only in the
   main frame of an https page; native also drops a report whose `isMainFrame` is false. A focused login field is
-  reported as `loginField:{"t":<the document's random token>,"p":<password field>}`, deduplicated and rate-limited; a
-  report that doesn't match the tab's committed origin changes nothing. Native takes the origin itself: the tab's
+  reported as `loginField:{"t":<the document's random token>,"f":<a fresh field id>,"p":<password field>}`. The field
+  id is minted in the isolated world for each report and bound there, weakly, to that password field, its username
+  field and form; a later report never rebinds an id. The offer, the prompt, the picker and the fill message all carry
+  it, and the world fills only the elements bound to it. Native checks the main frame, the committed origin and that
+  the page is shown and in front before a report is charged to the rate budget; a report from a hidden or background
+  page, or any report while a fill is in progress, is ignored, and with the switch off a report starts no
+  reconciliation. Native takes the origin itself: the tab's
   committed URL parsed with the storage rule (`PageOrigin.ofUrl`). When the published index holds logins for exactly that
   origin, the page view shows a native **Fill password** chip (a button, 48 dp) with no username. Navigation start,
   redirect, commit and error, a tab switch, detaching the view and leaving the app clear the chip and cancel a running
   device check. On tap: `BiometricPrompt` (its subtitle is the serialized origin, port included), then a picker
   (username · profile) in the app's dialog style when there are several; the page identity, its visibility and the
-  committed origin are checked again before the picker and before the hand-off. In the isolated world the values are
-  written only if the reported field is still connected, still a current-password field in the same form and still
-  focused, and the world answers `loginFilled` or `loginFillRefused`; only `loginFilled` counts as a fill.
-  `PageLoginsWorldTest` proves this in a real WebView against a hostile page. There is no save or update prompt; the
-  phone never writes a `pws:` record.
+  committed origin are checked again before the picker and before the hand-off. The offer carries the activation it
+  was made in; if the list changed before the tap, the chip is offered again with the current list instead of
+  prompting. The authorized key is dropped when the picker is dismissed and when the activation changes, which also
+  cancels a fill in progress. In the isolated world the values are written only if the bound fields are still
+  connected, in the same document and form, still a current-password field (and a username field), visible and still
+  focused; both values are set first and only then are `input` and `change` dispatched, so no page handler runs
+  between the check and the last write. The world answers `loginFilled` or `loginFillRefused`; only `loginFilled`
+  counts as a fill. `PageLoginsWorldTest` proves this in a real WebView against hostile pages, on the real fill path
+  (the prompt and picker stubbed): a second password field focused by the page during the prompt or the picker gets
+  nothing, and a page that retypes or rerenders the form on the username's `input` event sees both values already
+  written. There is no save or update prompt; the phone never writes a `pws:` record.
 - **Permission.** The device check needs `USE_BIOMETRIC` (declared in `packages/phone`'s manifest,
   `LoginsManifestTest`); without it `BiometricManager.canAuthenticate` throws, so the check fails closed.
 - **Telemetry.** `passwords_mirrored_bucket` (the index length, bucketed) and `autofill_provider_enabled` (the

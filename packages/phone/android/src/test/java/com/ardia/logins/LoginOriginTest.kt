@@ -44,12 +44,18 @@ class LoginOriginTest {
     }
 
     @Test
-    fun hostileUsernamesAreRefusedWhenTheyHideOrBreakText() {
+    fun hostileUsernamesAreShownWithoutAnythingThatHidesOrBreaksText() {
         val hidden = SharedFixtures.hostile.filter { (id, _) -> id.startsWith("lineBreak.") || id.startsWith("control.") || id.startsWith("smuggle.") }
         assertTrue(hidden.size > 20)
-        for ((id, value) in hidden) assertTrue(id, !LoginOrigin.isUsername("ada$value"))
-        assertTrue(LoginOrigin.isUsername("ada@shop.example"))
-        assertTrue(LoginOrigin.isUsername(""))
+        for ((id, value) in hidden) {
+            val shown = LoginOrigin.shown("ada$value")
+            assertTrue(id, shown.startsWith("ada"))
+            assertTrue(id, shown.none { it.code < 0x20 || it.code in 0x7f..0x9f || it.code in 0x200b..0x200f || it.code in 0x2028..0x202e || it.code in 0x2060..0x2069 || it.code == 0xfeff || it.code == 0xad })
+        }
+        assertTrue(LoginOrigin.shown("x\ud800y\udc00").none { Character.isSurrogate(it) })
+        assertTrue(LoginOrigin.shown("😀") == "😀")
+        assertTrue(LoginOrigin.shown("ada@shop.example") == "ada@shop.example")
+        assertTrue(LoginOrigin.shown("") == "")
     }
 
     @Test

@@ -688,9 +688,9 @@ class SyncService(
         runCatching { files.saveMeta(meta) }
     }
 
-    companion object {
-        enum class FolderFollowUp { NOTHING, RESUME, RESTORE }
+    enum class FolderFollowUp { NOTHING, RESUME, RESTORE }
 
+    companion object {
         fun afterFolderChange(result: ConnectResult, running: Boolean): FolderFollowUp = when {
             !running -> FolderFollowUp.NOTHING
             result == ConnectResult.Connected -> FolderFollowUp.RESUME
