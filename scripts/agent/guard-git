@@ -1020,7 +1020,7 @@ def records_cover(top, inputs, commit, measures, offline=False):
                 continue
             if recorded_base and not contains_base(top, sha, recorded_base):
                 continue
-            run_base = recorded_base or base_of(sha)
+            run_base = recorded_base if recorded_base and contains_base(top, commit, recorded_base) else base_of(sha)
             if not run_base or not contains_base(top, commit, run_base):
                 continue
             try:
