@@ -403,6 +403,7 @@ impl AppCoordinator {
         engine: &Arc<dyn BrowserEngine>,
     ) {
         self.note_shown_tab_closing(engine_tab);
+        self.drop_tab_held_prompts(engine_tab);
         self.unbind_tab(tab);
         let confirmed = {
             let mut bridge = self.bridge.lock();
@@ -1088,17 +1089,18 @@ impl AppCoordinator {
             }
             engine_tab
         };
-        if let Some(engine_tab) = engine_tab
-            && let Some(side) = self.side()
-        {
-            let (view, devtools) = {
-                let mut side = side.borrow_mut();
-                (
-                    side.views.remove(&engine_tab),
-                    side.devtools.remove(&engine_tab),
-                )
-            };
-            drop((view, devtools));
+        if let Some(engine_tab) = engine_tab {
+            self.drop_tab_held_prompts(engine_tab);
+            if let Some(side) = self.side() {
+                let (view, devtools) = {
+                    let mut side = side.borrow_mut();
+                    (
+                        side.views.remove(&engine_tab),
+                        side.devtools.remove(&engine_tab),
+                    )
+                };
+                drop((view, devtools));
+            }
         }
         if engine_tab.is_some() && self.store().snapshot().tab(tab.as_str()).is_some() {
             self.dispatch_quietly(Action::UpdatePage {

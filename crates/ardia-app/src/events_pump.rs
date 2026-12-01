@@ -585,6 +585,7 @@ impl AppCoordinator {
                     if let Some(window) = window {
                         self.touch(window);
                     }
+                    self.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
                 }
             }
             EngineEvent::FullscreenChanged {
@@ -734,6 +735,22 @@ impl AppCoordinator {
                 tab,
                 ref prompt,
             } => {
+                if let Some(source) = tab
+                    && self
+                        .state_tab(source)
+                        .and_then(|t| self.window_of(&t))
+                        .is_none()
+                {
+                    if let Some(engine) = self.engine()
+                        && let Err(problem) =
+                            engine.resolve_extension_install(&prompt.request_id, false)
+                    {
+                        log::debug!(
+                            "the late extension install prompt was already gone: {problem}"
+                        );
+                    }
+                    return;
+                }
                 ardia_telemetry::counts::count("extension_install_prompts");
                 self.note_password_app_prompt(profile, tab, prompt);
                 self.bridge.lock().prompts.hold(event);
@@ -1842,6 +1859,7 @@ impl AppCoordinator {
     fn on_tab_will_close(&self, tab: EngineTabId) {
         self.note_shown_tab_closing(tab);
         self.forget_page_notes_of(tab);
+        self.drop_tab_held_prompts(tab);
         if self.is_popup_tab(tab) {
             self.popup_tab_gone(tab);
             return;
