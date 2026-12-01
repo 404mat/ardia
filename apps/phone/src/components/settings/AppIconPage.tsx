@@ -70,17 +70,17 @@ function StyleSwitch(props: { styles: AppIconStyle[]; shown: AppIconStyle; onSho
 
 function ClassicStyleSwitch({ styles, shown, onShow }: { styles: AppIconStyle[]; shown: AppIconStyle; onShow: (style: AppIconStyle) => void }) {
   const theme = useTheme();
+  const thumb = theme.dark ? theme.tileFill : theme.groupFill;
   return (
-    <View accessibilityRole="tablist" style={[classic.track, { backgroundColor: theme.fieldFill }]}>
+    <View accessibilityRole="tablist" style={[classic.track, { backgroundColor: theme.tertiaryFill }]}>
       {styles.map((style) => {
         const selected = style === shown;
         return (
           <Pressable key={style} accessibilityRole="tab" accessibilityLabel={APP_ICON_STYLE_NAMES[style]} accessibilityState={{ selected }} hitSlop={{ top: CLASSIC_SLOP, bottom: CLASSIC_SLOP }} onPress={() => onShow(style)} style={classic.slot}>
-            <View style={[classic.segment, selected ? { backgroundColor: theme.groupFill } : null]}>
-              <Text style={[font.subheadline, selected ? classic.selectedLabel : null, { color: selected ? theme.label : theme.secondaryLabel }]} numberOfLines={1}>
-                {APP_ICON_STYLE_NAMES[style]}
-              </Text>
-            </View>
+            {selected ? <View key="thumb" testID="appIconStyleThumb" style={[StyleSheet.absoluteFill, classic.thumb, { backgroundColor: thumb }]} /> : null}
+            <Text style={[font.subheadline, selected ? classic.selectedLabel : null, { color: selected ? theme.label : theme.secondaryLabel }]} numberOfLines={1}>
+              {APP_ICON_STYLE_NAMES[style]}
+            </Text>
           </Pressable>
         );
       })}
@@ -160,8 +160,8 @@ const grid = StyleSheet.create({
 
 const classic = StyleSheet.create({
   track: { flexDirection: "row", marginHorizontal: settingsLayout.rowInset, marginTop: space.m, padding: space.tight, borderRadius: capsule(appIconPickerLayout.segmentHeight) },
-  slot: { flex: 1, height: CLASSIC_SEGMENT },
-  segment: { flex: 1, alignItems: "center", justifyContent: "center", borderRadius: capsule(concentricRadius(appIconPickerLayout.segmentHeight, space.tight * 2)) },
+  slot: { flex: 1, height: CLASSIC_SEGMENT, alignItems: "center", justifyContent: "center" },
+  thumb: { borderRadius: capsule(concentricRadius(appIconPickerLayout.segmentHeight, space.tight * 2)) },
   selectedLabel: { fontWeight: "600" },
 });
 
