@@ -900,10 +900,14 @@ impl AppCoordinator {
             return;
         };
         let now = ardia_state::store::now_ms();
-        let (message, icon) = if on {
-            ("Battery Saver Mode Activated", "battery.25")
+        let (message, icon, action) = if on {
+            (
+                "Battery Saver Mode Activated\nBusy background tabs are paused.",
+                "battery.25",
+                Some(ardia_ui::popovers::toast::open_settings_action("advanced")),
+            )
         } else {
-            ("Battery Saver Mode Deactivated", "battery.100.bolt")
+            ("Battery Saver Mode Deactivated", "battery.100.bolt", None)
         };
         self.dispatch_quietly(Action::PushToast {
             window,
@@ -911,7 +915,7 @@ impl AppCoordinator {
                 id: now.max(0) as u64,
                 kind: ToastKind::Info,
                 message: message.to_owned(),
-                action: None,
+                action,
                 icon: Some(icon.to_owned()),
                 created_at: now,
                 expires_at: Some(now + 6_000),
