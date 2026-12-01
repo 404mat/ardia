@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use ardia_state::{Action, GroupId, NewTab, TabId};
 use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px};
 
-use super::support::Browser;
+use super::support::{Browser, creep, release};
 use crate::UiHost;
 use crate::sidebar::drag::{DropSpot, with_drag};
 use crate::sidebar::drag_motion::group_row_key;
@@ -212,31 +212,19 @@ fn a_row_let_go_on_the_upper_half_of_the_second_groups_header_lands_between_the_
             .expect("the row is on screen")
     };
     let from = row(cx, &tabs[5]).center();
-    let stop = row(cx, &tabs[2]).center().y;
-    let head = DropSpot::BeforeRow(group_row_key(&two));
+    let one_ends = row(cx, &tabs[2]).bottom();
+    let two_starts = row(cx, &tabs[3]).top();
+    let header = point(from.x, two_starts - (two_starts - one_ends) * 0.6);
     let window = browser.window.as_str().to_owned();
     let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
     visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-    let mut at = from;
-    let mut aimed = Vec::new();
-    while at.y > stop {
-        at.y -= px(1.);
-        visual.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
-        visual.run_until_parked();
-        let spot = with_drag(&window, |s| s.spot.clone());
-        if aimed.last() != Some(&spot) {
-            aimed.push(spot.clone());
-        }
-        if spot.as_ref() == Some(&head) {
-            break;
-        }
-    }
-    visual.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
-    visual.run_until_parked();
+    creep(&mut visual, from, header);
+    let aimed = with_drag(&window, |s| s.spot.clone());
+    release(&mut visual, header);
     assert_eq!(
-        aimed.last(),
-        Some(&Some(head)),
-        "the header's upper half aims a slot outside both groups, aimed {aimed:?}"
+        aimed,
+        Some(DropSpot::BeforeRow(group_row_key(&two))),
+        "the upper half of Two's header aims a slot outside both groups"
     );
     let state = browser.state();
     assert!(

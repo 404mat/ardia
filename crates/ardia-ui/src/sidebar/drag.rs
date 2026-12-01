@@ -910,6 +910,7 @@ fn lift(window: &str, s: &mut DragState) {
     let rows: Vec<_> = placed
         .into_iter()
         .filter(|(id, ..)| !in_block(id))
+        .filter(|(id, ..)| s.folder.is_none() || lanes.3.get(id).is_none_or(|head| !head.open))
         .filter(|(id, top, ..)| {
             folded_group_id(id).is_none()
                 || block_top.is_none_or(|block| *top < block || *top >= block + height)
@@ -2091,6 +2092,20 @@ impl DropContext {
         let mut splits = HashMap::new();
         let mut heads = HashMap::new();
         let order = sections.ordered_tabs();
+        let window_order: HashMap<&TabId, usize> = order
+            .first()
+            .and_then(|lead| state.tab(lead.as_str()))
+            .and_then(|lead| state.window(lead.window_id.as_str()))
+            .map(|window| {
+                window
+                    .tab_ids
+                    .iter()
+                    .enumerate()
+                    .map(|(i, id)| (id, i))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let rank = |id: &TabId| window_order.get(id).copied().unwrap_or(usize::MAX);
         for id in &order {
             if let Some(tab) = state.tab(id.as_str()) {
                 pins.insert(id.clone(), tab.pin.clone());
@@ -2098,7 +2113,14 @@ impl DropContext {
             for (group, parent) in shown_heads(state, id.as_str()) {
                 let key = drag_motion::group_row_key(&group);
                 match heads.get_mut(&key) {
-                    Some(GroupHead { last, .. }) => *last = id.clone(),
+                    Some(GroupHead { first, last, .. }) => {
+                        if rank(id) < rank(first) {
+                            *first = id.clone();
+                        }
+                        if rank(id) >= rank(last) {
+                            *last = id.clone();
+                        }
+                    }
                     None => {
                         let shown = state.groups.get(group.as_str());
                         let pinned = parent.is_none() && shown.is_some_and(|g| g.pinned);
@@ -2397,7 +2419,6 @@ impl DropContext {
             return self.group_messages(group, &spot, &state.group_members);
         }
         if let Some((_, members)) = state.folder.clone() {
-            let spot = self.head_rows(spot);
             return folder_drop_messages(&self.tiles, &self.order, &self.pins, &spot, &members);
         }
         let moving: Vec<TabId> = match spot {
@@ -2681,11 +2702,18 @@ fn note_drop_counts(state: &DragState, messages: &[Msg], heads: &HashMap<TabId, 
     let made = |made: fn(&Msg) -> bool| messages.iter().any(made);
     match &state.spot {
         Some(DropSpot::Group(_)) => ardia_telemetry::counts::count("tab_hold_groups_made"),
-        Some(DropSpot::BeforeRow(key) | DropSpot::AfterRow(key)) if !messages.is_empty() => {
+        Some(spot @ (DropSpot::BeforeRow(key) | DropSpot::AfterRow(key)))
+            if !messages.is_empty() =>
+        {
+            let tab_before = matches!(spot, DropSpot::BeforeRow(_))
+                && state.group.is_none()
+                && state.folder.is_none();
             match heads.get(key).map(|head| head.open) {
-                Some(true) => ardia_telemetry::counts::count("tab_drops_before_open_group"),
                 Some(false) => ardia_telemetry::counts::count("tab_drops_beside_folded_group"),
-                None => {}
+                Some(true) if tab_before => {
+                    ardia_telemetry::counts::count("tab_drops_before_open_group")
+                }
+                _ => {}
             }
         }
         Some(DropSpot::Split(..))
