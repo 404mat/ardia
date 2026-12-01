@@ -79,8 +79,6 @@ internal class WebViewPage(
     private var filterHandler: ScriptHandler? = null
     private var desktopViewportHandler: ScriptHandler? = null
     private var nightShadeHandler: ScriptHandler? = null
-    private var pageZoomHandler: ScriptHandler? = null
-    private var pageZoomSource: String? = null
     private var nightShadeSource: String? = null
     private var nightShadeUrl: String? = null
     private var desktopRewritesShown = 0
@@ -154,7 +152,7 @@ internal class WebViewPage(
         mutableView.value = web
         viewMoved()
         val zoom = engine.sitePreferences.pageZoom(mutableState.value.host, isPrivate) ?: 1.0
-        web.settings.textZoom = textZoomPercent(zoom)
+        applyZoomLayout(web, zoom)
         update { it.copy(isLive = true, pageZoom = zoom, isDesktopSite = desktopSite) }
         processRecovery.reloadStarted()
         val popup = popup
@@ -626,8 +624,6 @@ internal class WebViewPage(
         desktopViewportHandler = null
         nightShadeHandler = null
         nightShadeSource = null
-        pageZoomHandler = null
-        pageZoomSource = null
         nightShadeUrl = null
         blobs.reset()
         installedStart = null
@@ -649,20 +645,9 @@ internal class WebViewPage(
 
     internal fun prepareNavigation(web: WebView, url: String) {
         filterPageUrl = url
+        applyZoomLayout(web, engine.sitePreferences.pageZoom(BrowserUrl.host(url), isPrivate) ?: 1.0)
         installNightShade(web, url)
-        installPageZoom(web, url)
         installFilterScripts(web, url)
-    }
-
-    @SuppressLint("RequiresFeature")
-    private fun installPageZoom(web: WebView, url: String?) {
-        if (!engine.supportsDocumentStartScripts) return
-        val host = url?.let(BrowserUrl::host)
-        val source = PageScripts.pageZoomAtStart(engine.scripts.pageZoom, host, engine.sitePreferences.pageZoom(host, isPrivate) ?: 1.0)
-        if (source == pageZoomSource) return
-        pageZoomSource = source
-        pageZoomHandler?.remove()
-        pageZoomHandler = WebViewCompat.addDocumentStartJavaScript(web, source, setOf("*"))
     }
 
     @SuppressLint("RequiresFeature")
@@ -721,7 +706,6 @@ internal class WebViewPage(
         desktopFinishedWidth = null
         if (desktopSite) traceDesktop("start ${viewNumbers(web)}")
         installNightShade(web, url)
-        installPageZoom(web, url)
         val changed = installFilterScripts(web, url)
         if (!engine.supportsDocumentStartScripts) {
             nightShadeSource?.let { web.evaluateJavascript(it, null) }
@@ -746,7 +730,7 @@ internal class WebViewPage(
         }
         scrollSource = ROOT_SCROLLER
         val zoom = engine.sitePreferences.pageZoom(host, isPrivate) ?: 1.0
-        web.settings.textZoom = textZoomPercent(zoom)
+        applyZoomLayout(web, zoom)
         val keepsFailure = failedUrl != null && BrowserUrl.withoutFragment(failedUrl!!) == BrowserUrl.withoutFragment(url)
         if (!keepsFailure) failedUrl = null
         update {
@@ -772,7 +756,7 @@ internal class WebViewPage(
     internal fun pageFinished(web: WebView, url: String) {
         if (web !== webView) return
         processRecovery.loadFinished(SystemClock.elapsedRealtime())?.let { mutableEvents.tryEmit(PageEvent.ProcessEnded(it)) }
-        web.evaluateJavascript(PageScripts.pageZoomCall(engine.sitePreferences.pageZoom(BrowserUrl.host(url), isPrivate) ?: 1.0), null)
+        engine.mainHandler.postDelayed({ zoomSpikeLog(web, "finished+1.5s") }, 1500)
         progressThrottle.reset()
         answeredSignIns.clear()
         if (isNavigatingHistory) {
@@ -1197,16 +1181,23 @@ internal class WebViewPage(
         if (lost) web.scrollTo(web.scrollX, atDiscard)
     }
 
-    private fun textZoomPercent(zoom: Double): Int = if (engine.supportsDocumentStartScripts && !desktopSite) 100 else (zoom * 100).roundToInt()
+    private fun applyZoomLayout(web: WebView, zoom: Double) {
+        val layout = PageZoomLayout.of(zoom, desktopSite, web.resources.displayMetrics.density)
+        web.settings.useWideViewPort = layout.usesWideViewPort
+        web.setInitialScale(layout.initialScalePercent)
+        web.settings.textZoom = layout.textZoomPercent
+    }
 
     private fun applyZoom(zoom: Double) {
-        webView?.let { web ->
-            web.settings.textZoom = textZoomPercent(zoom)
-            installPageZoom(web, web.url)
-            web.evaluateJavascript(PageScripts.pageZoomCall(zoom), null)
-        }
+        webView?.let { applyZoomLayout(it, zoom) }
         viewMoved()
         if (mutableState.value.pageZoom != zoom) update { it.copy(pageZoom = zoom) }
+    }
+
+    internal fun zoomSpikeLog(web: WebView, what: String) {
+        if (web !== webView) return
+        val line = "$what host=${mutableState.value.host} wide=${web.settings.useWideViewPort} textZoom=${web.settings.textZoom} scale=${web.scale} canScrollRight=${web.canScrollHorizontally(1)} view=${web.width}x${web.height}"
+        web.evaluateJavascript("innerWidth+' '+document.documentElement.scrollWidth+' '+screen.width+' '+(visualViewport?visualViewport.scale:0)") { Log.i("ArdiaZoomSpike", "$line js=$it") }
     }
 
     private fun applyNightShade(web: WebView, mode: NightShadeMode) {

@@ -70,7 +70,10 @@ internal class WebViewPageClient(private val page: WebViewPage) : WebViewClient(
 
     override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) = page.historyUpdated(view, url, isReload)
 
-    override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) = page.scaleChanged(view)
+    override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) {
+        page.scaleChanged(view)
+        page.zoomSpikeLog(view, "scale $oldScale->$newScale")
+    }
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
         if (!request.isForMainFrame) return

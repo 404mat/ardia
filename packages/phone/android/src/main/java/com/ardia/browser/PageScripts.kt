@@ -72,13 +72,6 @@ object PageScripts {
         return mainFrameOnly("(${script.trim()})($baked);")
     }
 
-    fun pageZoomAtStart(script: String, host: String?, zoom: Double): String {
-        val baked = "{\"host\":${host?.let(org.json.JSONObject::quote) ?: "null"},\"zoom\":${PageZoom.clamp(zoom)}}"
-        return mainFrameOnly("(${script.trim()})($baked);")
-    }
-
-    fun pageZoomCall(zoom: Double): String = "window.__ardiaPageZoom && window.__ardiaPageZoom(${PageZoom.clamp(zoom)})"
-
     fun nightShadeVerdict(message: String?): NightShadeVerdict? =
         message?.takeIf { it.startsWith(NIGHT_SHADE_VERDICT_MESSAGE) }?.let { NightShadeVerdict.of(it.removePrefix(NIGHT_SHADE_VERDICT_MESSAGE)) }
 
@@ -96,12 +89,10 @@ internal class PageScriptSources(private val assets: AssetManager) {
     val nightShade: String by lazy { read("night-shade.js") }
     val reader: String by lazy { read("readable-content.js") }
     val pageLook: String by lazy { read("page-look.js") }
-    val pageZoom: String by lazy { read("page-zoom.js") }
 
     fun preload() {
         nightShade
         pageLook
-        pageZoom
         reader
     }
 

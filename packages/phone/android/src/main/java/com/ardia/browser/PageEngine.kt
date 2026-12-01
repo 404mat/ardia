@@ -79,7 +79,6 @@ interface PageEngine {
     val name: String
     val isDevelopmentOnly: Boolean
     val separatesPrivatePages: Boolean
-    val pageZoomScalesPage: Boolean get() = false
     val livePageIds: List<String>
     var filter: PageFilter?
     var privateFilter: PageFilter?
