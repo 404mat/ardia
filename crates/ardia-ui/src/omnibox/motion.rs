@@ -86,6 +86,9 @@ pub fn surface_of(variant: Variant) -> Surface {
 }
 
 pub fn spec_of(variant: Variant) -> Spec {
+    if variant == Variant::Floating {
+        return CURRENT;
+    }
     let spec = spec_for(surface_of(variant));
     if variant.hero() {
         Spec {
@@ -571,6 +574,11 @@ mod tests {
             last = v;
         }
         assert_eq!(f.value(mid + Duration::from_millis(400)), 120.0);
+    }
+
+    #[test]
+    fn the_floating_command_bar_opens_at_full_size() {
+        assert_eq!(spec_of(Variant::Floating), CURRENT);
     }
 
     #[test]

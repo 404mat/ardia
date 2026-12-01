@@ -6,7 +6,7 @@ use gpui::{Bounds, Pixels, Quad, TestAppContext, VisualTestContext};
 
 use super::support::Browser;
 use crate::omnibox::Variant;
-use crate::omnibox::motion::{self, Drive, MORPH, Spec};
+use crate::omnibox::motion::{self, CURRENT, Drive, MORPH, Spec};
 use crate::primitives::tokens::Curve;
 use crate::sidebar::motion_clock;
 
@@ -22,6 +22,8 @@ pub struct Painted {
     pub top: f32,
     pub width: f32,
     pub height: f32,
+    visible_width: f32,
+    visible_height: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -74,9 +76,9 @@ pub struct SearchCase {
 
 pub const SEARCH_CASES: &[SearchCase] = &[
     SearchCase {
-        name: "command bar B morph",
+        name: "instant centered command bar",
         opener: Opener::CentredBar,
-        spec: MORPH,
+        spec: CURRENT,
     },
     SearchCase {
         name: "toolbar field B morph",
@@ -110,6 +112,7 @@ fn painted_panel(quads: &[Quad], layout: Bounds<Pixels>, scale: f32) -> Option<P
             let centred =
                 (left + width / 2.0 - cx).abs() < 2.0 && (top + height / 2.0 - cy).abs() < 2.0;
             let sized = width >= lw * 0.9 && width <= lw + 1.0;
+            let visible = quad.bounds.intersect(&quad.content_mask.bounds);
             (alpha > 0.0 && quad.corner_radii.top_left.0 > 0.0 && centred && sized).then_some(
                 Painted {
                     alpha,
@@ -117,6 +120,8 @@ fn painted_panel(quads: &[Quad], layout: Bounds<Pixels>, scale: f32) -> Option<P
                     top,
                     width,
                     height,
+                    visible_width: visible.size.width.0 / scale,
+                    visible_height: visible.size.height.0 / scale,
                 },
             )
         })
@@ -452,6 +457,18 @@ pub fn violations(case: &SearchCase, script: &Script) -> Vec<String> {
             script.open.shots.last().map(|s| s.variant)
         ));
     }
+    if case.opener == Opener::CentredBar {
+        let first = script.open.shots.iter().find_map(|shot| shot.painted);
+        let settled = script.open.shots.last().and_then(|shot| shot.painted);
+        if !first.zip(settled).is_some_and(|(first, settled)| {
+            (first.visible_width - settled.visible_width).abs() <= PT
+                && (first.visible_height - settled.visible_height).abs() <= PT
+        }) {
+            out.push(format!(
+                "[{name}] first visible panel {first:?} differed from the settled panel {settled:?}"
+            ));
+        }
+    }
     let open_budget = budget(spec.open);
     let close_budget = budget(spec.close);
     let presence: &[&Film] = if hero {
@@ -749,7 +766,7 @@ macro_rules! search_cases {
 }
 
 search_cases! {
-    the_command_bar_b_morph_moves_cleanly => "command bar B morph",
+    the_centered_command_bar_opens_and_closes_in_one_frame => "instant centered command bar",
     the_toolbar_field_b_morph_moves_cleanly => "toolbar field B morph",
     the_new_tab_bar_b_morph_moves_cleanly => "new tab bar B morph",
     the_sidebar_field_b_morph_moves_cleanly => "sidebar field B morph",

@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use ardia_engine::{
-    Adoption, BrowserEngine, EngineError, EngineEvent, EngineProfileId, EngineTabId,
-    EngineWindowId, OpenTab, Rect, Reply,
+    Adoption, BrowserEngine, EngineBackend, EngineError, EngineEvent, EngineProfileId, EngineTabId,
+    EngineWindowId, OpenTab, Rect, Reply, Rgba, TabCommand,
 };
 use ardia_state::actions::{Action, PageUpdate};
 use ardia_state::model::PageKind;
@@ -24,6 +24,24 @@ pub(crate) enum ExpectedProfile {
         original_engine: EngineProfileId,
         expected_folder: String,
     },
+}
+
+fn contents_background(state: &BrowserState, window: &WindowId, system_dark: bool) -> Rgba {
+    let treatment = state.theme(window.as_str(), system_dark, false).treatment();
+    let base = if treatment.dark {
+        ardia_theme::RgbaColor::rgb8(36, 36, 36)
+    } else {
+        ardia_theme::RgbaColor::WHITE
+    };
+    let color = treatment
+        .content_fill
+        .over(treatment.composite(0.5, 0.5, base));
+    Rgba {
+        r: f64::from(color.r),
+        g: f64::from(color.g),
+        b: f64::from(color.b),
+        a: 1.0,
+    }
 }
 
 fn frame_rect(window: &BrowserWindow, fallback: Rect) -> Rect {
@@ -1203,6 +1221,7 @@ impl AppCoordinator {
         window: &WindowId,
         known_profile: Option<EngineProfileId>,
     ) {
+        let state = self.store().snapshot();
         let profile = known_profile
             .or_else(|| {
                 self.engine()
@@ -1210,12 +1229,8 @@ impl AppCoordinator {
                     .and_then(|info| info.profile)
             })
             .or_else(|| {
-                let listed_profile = self
-                    .store()
-                    .snapshot()
-                    .tab(tab.as_str())
-                    .map(|listed| listed.profile_id.clone())?;
-                self.bridge.lock().profiles.engine_of(&listed_profile)
+                let listed_profile = &state.tab(tab.as_str())?.profile_id;
+                self.bridge.lock().profiles.engine_of(listed_profile)
             });
         let replaced = {
             let mut bridge = self.bridge.lock();
@@ -1234,10 +1249,19 @@ impl AppCoordinator {
             self.end_upload_arms_for_unbound_tab(tab);
         }
         if let Some(engine) = self.engine() {
-            let _ = engine.tab_command(
-                engine_tab,
-                ardia_engine::TabCommand::DeliverHeldPageMessages,
-            );
+            if self.backend() == EngineBackend::Mac
+                && engine
+                    .tab_command(
+                        engine_tab,
+                        TabCommand::SetContentsBackgroundColor {
+                            color: Some(contents_background(&state, window, self.system_dark())),
+                        },
+                    )
+                    .is_ok()
+            {
+                ardia_telemetry::counts::count("tab_loading_backdrops_applied");
+            }
+            let _ = engine.tab_command(engine_tab, TabCommand::DeliverHeldPageMessages);
         }
         self.note_tab_had_page(tab);
         self.dispatch_quietly(Action::UpdatePage {
