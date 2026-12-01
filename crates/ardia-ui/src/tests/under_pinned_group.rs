@@ -222,8 +222,15 @@ fn a_small_wiggle_down_from_a_pinned_row_above_a_pinned_group_leaves_it_in_place
     let (browser, t) = (&world.browser, &world.t);
     let before = order(browser);
     let from = row(browser, cx, &t[0]).center();
-    let aimed = drop_at(&world, cx, &t[0], from + point(px(0.), px(14.)));
+    let under = from + point(px(0.), px(14.));
+    let mut visual = press(browser, cx, from);
+    creep(&mut visual, from, under);
+    to(&mut visual, under);
+    let lifted = with_drag(browser.window.as_str(), |s| s.lifted);
+    let aimed = spot(browser);
+    release(&mut visual, under);
     let state = browser.state();
+    assert!(lifted, "the wiggle lifts the row");
     assert_eq!(aimed, None, "no slot while over its own place");
     assert_eq!(state.group_of(t[0].as_str()).map(|g| g.id.clone()), None);
     assert_eq!(

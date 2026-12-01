@@ -1255,7 +1255,11 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                     if s.kind == Some(DragKind::Group) {
                         y < list_top
                     } else {
-                        over_pins(y, list_top, pins_a_row(&frames, s.spot.as_ref()))
+                        let held = match s.spot.as_ref() {
+                            None => source.as_ref().is_some_and(|f| f.lane.pinned),
+                            spot => pins_a_row(&frames, spot),
+                        };
+                        over_pins(y, list_top, held)
                     }
                 });
                 home = s.kind == Some(DragKind::Row)
