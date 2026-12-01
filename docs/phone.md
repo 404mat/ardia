@@ -87,6 +87,24 @@ every `##+js()` line. Watch `usage_counts.scriptlet_pages`.
   recreation or a JS reload is asked again: the first answer wins, and one granted in the meantime skips the dialog.
   An unanswered request is sent again when JS reopens a page it was already watching (07fca2a67).
 
+**Page Zoom on Android** (#5711). WebView has no `pageZoom`, and `textZoom` grows text alone, so `page-zoom.js` does
+what WebKit's page zoom does: it narrows the layout viewport by the zoom. Added with `addDocumentStartJavaScript` in the
+main frame, with the host's level baked in as Night Shade's state is (re-added in `prepareNavigation`, `onPageStarted`
+and on a change), it rewrites each viewport `<meta>` from the page's own declaration: `width` becomes the device width
+(or the declared width) over the zoom, `maximum-scale` is multiplied by it, and `initial-scale` and `minimum-scale`
+are dropped, so the overview fits the page: Chromium widens the layout for content wider than the narrowed width, and
+a pinned scale cut that page off on the right (Wikipedia's Cat article at 150%). A page with no viewport gets one at
+980 over the zoom. The page lays out narrower and is drawn larger, so text, images
+and layout grow, media queries see the narrower width, and pinch zoom still works on top. A level change is applied
+live with `window.__ardiaPageZoom`, and at 100% the page's declaration is given back unchanged. The level is never
+read from the page: a level baked for another host is ignored and `onPageFinished` sets the right one. Desktop Site,
+whose own script pins the viewport, and a WebView without `DOCUMENT_START_SCRIPT` keep `textZoom`, and the second
+reports `pageZoomScalesTextOnly`. Tests: `androidPageZoom.test.ts` (the rewrite), `PageScriptsTest` (the baked script).
+Checked on a Pixel 9 emulator (Android 35, 2026-12-01) at 100% and 150% on a responsive article, a fixed header, a page
+with no viewport and one with an iframe, through a live change, reload, a link, Back, Forward and a relaunch, with no
+frame of the unzoomed page and pinch zoom on top. A page wider than the narrowed layout gets less than the full level
+(Wikipedia's Cat article drew at about 1.3× at 150%). Use is counted by `site_settings_zoom_changed`, as on iPhone.
+
 **Night Shade's timing on Android.** `night-shade.js` is added with `addDocumentStartJavaScript`, with the state for the
 page's host baked in: `WebViewPage` removes the old script and adds one carrying the host, the mode and the site's
 cached verdict (`light`: shade it, `dark`: it has its own dark look, or `unknown`) before each main-frame navigation
@@ -2299,7 +2317,7 @@ The same action, card and menu row, with a choice of writer in Settings › Expe
   `com.ardia.browsing` (`PagePinchTest`, `PagePinchWatcherTest`): the iPhone's span rules, plus a latched `WebView.scale`
   at the second finger that must still hold when the viewport is measured and at the end (a pinch the WebView zoomed
   never opens the card), and a viewport check (`visualViewport.width` against the root's `clientWidth`, which also
-  holds for a desktop page shown in overview) at the start and the end. Text zoom (`pageZoom`) plays no part. The
+  holds for a desktop page shown in overview) at the start and the end. Page Zoom (`pageZoom`) plays no part: it narrows the layout viewport, and the page still sits at its overview scale. The
   one-finger swipe that was waiting to claim a drag is dropped when a second finger lands (`PageGestures`).
 - **The document.** `PageDocument` counts a new address, a same-document navigation, a load starting (a same-URL
   reload) and a new WebView (a discard or a renderer crash). A summary or a pinch from an older document is dropped.
