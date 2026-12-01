@@ -4,6 +4,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
@@ -25,14 +26,14 @@ class EventTarget {
   addEventListener(type, listener) { this.listeners = this.listeners || {}; (this.listeners[type] = this.listeners[type] || []).push(listener); }
 }
 class HTMLMediaElement extends EventTarget {
-  constructor(attached) { super(); this.attached = attached; this.paused = true; this.ended = false; this.muted = false; this.volume = 1; this.listeners = {}; }
+  constructor(attached) { super(); this.attached = attached; this.paused = true; this.ended = false; this.muted = false; this.volume = 1; this.error = null; this.pauses = 0; this.plays = 0; this.listeners = {}; }
   fire(type) {
     const event = { type, target: this };
     if (this.attached) for (const listener of documentListeners[type] || []) listener(event);
     for (const listener of this.listeners[type] || []) listener(event);
   }
-  play() { this.paused = false; this.fire("play"); this.fire("playing"); return Promise.resolve(); }
-  pause() { this.paused = true; this.fire("pause"); }
+  play() { this.plays++; this.paused = false; this.fire("play"); this.fire("playing"); return Promise.resolve(); }
+  pause() { this.pauses++; this.paused = true; this.fire("pause"); }
 }
 const context = {
   ardiaPage: { postMessage: (text) => posted.push(text), addEventListener: (type, listener) => bridgeListeners.push(listener) },
@@ -87,6 +88,32 @@ context.HTMLMediaElement.prototype.play.call(page);
 windowListeners.pagehide();
 seen.hideSaid = posted[posted.length - 1];
 seen.total = posted.length;
+const song = new HTMLMediaElement(true);
+context.HTMLMediaElement.prototype.play.call(song);
+tell("sound:pause");
+seen.pausedSongSaid = posted[posted.length - 1];
+context.HTMLMediaElement.prototype.play.call(song);
+song.paused = true;
+song.ended = true;
+song.fire("pause");
+song.fire("ended");
+seen.songEndedSaid = posted[posted.length - 1];
+tell("sound:play");
+seen.endedSongRestarted = !song.paused;
+const broken = new HTMLMediaElement(true);
+context.HTMLMediaElement.prototype.play.call(broken);
+broken.error = { code: 3 };
+broken.fire("error");
+seen.brokenSaid = posted[posted.length - 1];
+const finished = new HTMLMediaElement(true);
+context.HTMLMediaElement.prototype.play.call(finished);
+finished.ended = true;
+tell("sound:pause");
+seen.finishedPauses = finished.pauses;
+seen.finishedSaid = posted[posted.length - 1];
+const finishedPlays = finished.plays;
+tell("sound:play");
+seen.finishedRestarted = finished.plays > finishedPlays;
 console.log(JSON.stringify(seen));
 """.trimIndent()
 
@@ -127,9 +154,28 @@ console.log(JSON.stringify(seen));
     }
 
     @Test
-    fun nativePausesWhatPlaysAndHearsItStop() {
+    fun nativePausesWhatPlaysAndSaysItCanResume() {
         assertTrue(seen.getBoolean("pausedByNative"))
-        assertEquals("sound:0", seen.getString("afterNativePause"))
+        assertEquals("sound:resumable", seen.getString("afterNativePause"))
+    }
+
+    @Test
+    fun aPausedPlayerThatThePageRestartsIsNoLongerResumable() {
+        assertEquals("sound:resumable", seen.getString("pausedSongSaid"))
+        assertEquals("sound:0", seen.getString("songEndedSaid"))
+        assertFalse(seen.getBoolean("endedSongRestarted"))
+    }
+
+    @Test
+    fun aPlayerThatFailedIsNotSound() {
+        assertEquals("sound:0", seen.getString("brokenSaid"))
+    }
+
+    @Test
+    fun aPlayerThatJustEndedIsNeitherPausedNorResumed() {
+        assertEquals(0, seen.getInt("finishedPauses"))
+        assertEquals("sound:0", seen.getString("finishedSaid"))
+        assertFalse(seen.getBoolean("finishedRestarted"))
     }
 
     @Test

@@ -11,11 +11,16 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
     fun heard(data: String?, frame: F): Boolean {
         if (data == null || !data.startsWith(PREFIX)) return false
         val before = isSounding
+        val couldResume = canResume
         when (data.removePrefix(PREFIX)) {
             SOUNDING -> if (frame in soundingFrames || soundingFrames.size < MOST_FRAMES) soundingFrames.add(frame)
-            QUIET -> soundingFrames.remove(frame)
+            RESUMABLE -> soundingFrames.remove(frame)
+            QUIET -> {
+                soundingFrames.remove(frame)
+                pausedFrames.remove(frame)
+            }
         }
-        if (isSounding != before) changed()
+        if (isSounding != before || canResume != couldResume) changed()
         return true
     }
 
@@ -51,6 +56,7 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
         const val MOST_FRAMES = 64
         private const val SOUNDING = "1"
         private const val QUIET = "0"
+        private const val RESUMABLE = "resumable"
         private const val PAUSE = "pause"
         private const val PLAY = "play"
         private const val RECHECK_MILLIS = 5_000
@@ -67,25 +73,30 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
   const watched = new WeakSet();
   const sounding = new Set();
   const resumable = new Set();
-  let said = false;
+  let said = "$QUIET";
   let recheck = 0;
-  const audible = (media) => !media.paused && !media.ended && !media.muted && media.volume > 0;
+  const audible = (media) => !media.paused && !media.ended && !media.muted && media.volume > 0 && !media.error;
+  const state = () => sounding.size > 0 ? "$SOUNDING" : resumable.size > 0 ? "$RESUMABLE" : "$QUIET";
   const say = (always) => {
     for (const media of Array.from(sounding)) if (!audible(media)) sounding.delete(media);
-    const now = sounding.size > 0;
-    if (now && !recheck) recheck = setInterval(() => say(true), $RECHECK_MILLIS);
-    if (!now && recheck) { clearInterval(recheck); recheck = 0; }
+    const now = state();
+    const playing = now === "$SOUNDING";
+    if (playing && !recheck) recheck = setInterval(() => say(true), $RECHECK_MILLIS);
+    if (!playing && recheck) { clearInterval(recheck); recheck = 0; }
     if (now === said && always !== true) return;
     said = now;
-    try { bridge.postMessage(prefix + (now ? "$SOUNDING" : "$QUIET")); } catch (error) {}
+    try { bridge.postMessage(prefix + now); } catch (error) {}
   };
   const heard = (event) => {
     const media = event.target;
     if (!(media instanceof HTMLMediaElement)) return;
-    if (audible(media)) sounding.add(media);
+    if (audible(media)) {
+      sounding.add(media);
+      resumable.delete(media);
+    }
     say();
   };
-  const names = ["play", "playing", "pause", "ended", "emptied", "volumechange"];
+  const names = ["play", "playing", "pause", "ended", "emptied", "volumechange", "error"];
   const watch = (media) => {
     if (watched.has(media)) return;
     watched.add(media);
@@ -96,11 +107,16 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
   bridge.addEventListener("message", (event) => {
     if (event.data === prefix + "$PAUSE") {
       resumable.clear();
-      for (const media of Array.from(sounding)) { try { pause.call(media); resumable.add(media); } catch (error) {} }
+      for (const media of Array.from(sounding)) {
+        if (!audible(media)) continue;
+        resumable.add(media);
+        try { pause.call(media); } catch (error) { resumable.delete(media); }
+      }
       say(true);
     } else if (event.data === prefix + "$PLAY") {
       for (const media of Array.from(resumable)) { try { play.call(media).catch(() => {}); } catch (error) {} }
       resumable.clear();
+      say();
     }
   });
   addEventListener("pagehide", () => { sounding.clear(); resumable.clear(); say(); });

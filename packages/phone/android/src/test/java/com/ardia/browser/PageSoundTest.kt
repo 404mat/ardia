@@ -58,6 +58,46 @@ class PageSoundTest {
     }
 
     @Test
+    fun aPauseThePageUndoesItselfIsNotOfferedAgain() {
+        sound.heard("sound:1", "top")
+        sound.pause()
+        sound.heard("sound:resumable", "top")
+        assertTrue(sound.canResume)
+        sound.heard("sound:1", "top")
+        sound.heard("sound:0", "top")
+        assertFalse(sound.canResume)
+        sound.play()
+        assertEquals(listOf("top" to "sound:pause"), told)
+    }
+
+    @Test
+    fun aReportSentBeforeThePauseLandedKeepsItResumable() {
+        sound.heard("sound:1", "top")
+        sound.pause()
+        sound.heard("sound:1", "top")
+        sound.heard("sound:resumable", "top")
+        assertFalse(sound.isSounding)
+        assertTrue(sound.canResume)
+    }
+
+    @Test
+    fun aFrameCannotOfferPlayForAPauseItWasNeverSent() {
+        sound.heard("sound:resumable", "top")
+        assertFalse(sound.canResume)
+        assertEquals(0, changes)
+    }
+
+    @Test
+    fun losingWhatCanResumeIsAChange() {
+        sound.heard("sound:1", "top")
+        sound.pause()
+        sound.heard("sound:resumable", "top")
+        val before = changes
+        sound.heard("sound:0", "top")
+        assertEquals(before + 1, changes)
+    }
+
+    @Test
     fun framesBeyondTheCapAreNotKept() {
         for (index in 0 until PageSound.MOST_FRAMES + 10) sound.heard("sound:1", "frame$index")
         for (index in 0 until PageSound.MOST_FRAMES) sound.heard("sound:0", "frame$index")

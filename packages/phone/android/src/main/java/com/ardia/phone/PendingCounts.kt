@@ -97,6 +97,10 @@ object PendingCounts {
     fun blockerEnginesInstalled(app: Context, write: (() -> Unit) -> Unit = offMain): () -> Unit = counter(app, BLOCKER_ENGINES_INSTALLED, write)
     fun glassPlatesPulled(app: Context, write: (() -> Unit) -> Unit = offMain): () -> Unit = counter(app, GLASS_PLATES_PULLED, write)
 
+    fun mediaKeptPlaying(app: Context, write: (() -> Unit) -> Unit = offMain): () -> Unit = counter(app, MEDIA_KEPT_PLAYING_BACKGROUND, write)
+
+    fun nightShadeVerdicts(app: Context, write: (() -> Unit) -> Unit = offMain): (NightShadeVerdictUse) -> Unit = { use -> counter(app, nightShadeField(use), write)() }
+
     fun peek(context: Context): Map<String, Int> = synchronized(this) { store(context).all() }
 
     fun take(context: Context): Map<String, Int> = synchronized(this) {
