@@ -393,7 +393,7 @@ pub fn is_remote_icon(icon: &str) -> bool {
 }
 
 pub fn icon_png(bytes: &[u8]) -> Option<Vec<u8>> {
-    let source = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let source = ardia_ui::primitives::web_image::thumbnail(bytes, ICON_SIDE)?;
     let (width, height) = source.dimensions();
     let longest = width.max(height);
     if longest == 0 {
@@ -456,11 +456,20 @@ fn percent_decode(text: &str) -> Vec<u8> {
 }
 
 pub fn icon_file(id: &str, icon: &str) -> Option<PathBuf> {
-    let (bytes, _) = icon_bytes(icon)?;
+    icon_file_or_failure(id, icon).0
+}
+
+fn icon_file_or_failure(id: &str, icon: &str) -> (Option<PathBuf>, Option<&'static str>) {
+    let Some((bytes, _)) = icon_bytes(icon) else {
+        return (None, None);
+    };
     if bytes.is_empty() || bytes.len() > super::notification_hub::MAX_ICON_BYTES {
-        return None;
+        return (None, None);
     }
-    write_icon_file(id, &icon_png(&bytes)?)
+    match icon_png(&bytes) {
+        Some(png) => (write_icon_file(id, &png), None),
+        None => (None, Some("undecodable")),
+    }
 }
 
 pub const WEB_NOTIFICATION_FAILED_EVENT: &str = "web_notification_failed";
@@ -1004,12 +1013,19 @@ impl AppCoordinator {
                 let (file, failure) = if is_remote_icon(&icon) {
                     let bytes = bytes_arrived.recv_timeout(ICON_TIMEOUT).ok().flatten();
                     let failure = fetched_icon_failure(bytes.as_deref());
-                    (fetched_icon_file(&fetched_rich.id, bytes), failure)
-                } else {
+                    let png = if failure.is_none() {
+                        bytes.as_deref().and_then(icon_png)
+                    } else {
+                        None
+                    };
+                    let failure = failure.or_else(|| png.is_none().then_some("undecodable"));
                     (
-                        icon_file(&fetched_rich.id, &icon),
-                        local_icon_failure(&icon),
+                        png.and_then(|png| write_icon_file(&fetched_rich.id, &png)),
+                        failure,
                     )
+                } else {
+                    let (file, undecodable) = icon_file_or_failure(&fetched_rich.id, &icon);
+                    (file, local_icon_failure(&icon).or(undecodable))
                 };
                 if fetched_done.swap(true, Ordering::AcqRel) {
                     return;
@@ -1492,6 +1508,11 @@ mod tests {
         assert_eq!((made.width(), made.height()), (ICON_SIDE, ICON_SIDE));
         let _ = std::fs::remove_file(file);
         assert!(icon_file("web:z", "data:image/png;base64,iVBORw0KGgo=").is_none());
+        assert_eq!(
+            icon_file_or_failure("web:y", "data:image/png;base64,iVBORw0KGgo="),
+            (None, Some("undecodable")),
+            "an inline icon that doesn't decode says so once"
+        );
         assert!(icon_file("web:y", "javascript:alert(1)").is_none());
         assert_eq!(percent_decode("a%20b"), b"a b");
     }
@@ -1515,6 +1536,10 @@ mod tests {
         assert_eq!(tall.get_pixel(0, 32)[3], 0);
         assert_eq!(tall.get_pixel(32, 32)[3], 255);
         assert!(icon_png(b"not an image").is_none());
+        assert!(
+            icon_png(&png_of(4097, 1)).is_none(),
+            "an icon past its decode budget is refused before it is decoded"
+        );
         assert!(fetched_icon_file("web:a", None).is_none());
         assert!(fetched_icon_file("web:b", Some(Vec::new())).is_none());
         assert!(fetched_icon_file("web:c", Some(vec![0; MAX_FETCHED_ICON_BYTES + 1])).is_none());

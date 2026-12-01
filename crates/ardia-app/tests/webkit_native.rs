@@ -921,6 +921,32 @@ mod macos {
             }),
         );
 
+        page::load(&tab, &format!("{base}/media"));
+        let media_ready = wait(10, titled(&seen, "media"));
+        let call_actions = serde_json::json!(["togglemicrophone", "togglecamera", "hangup"]);
+        services::run(
+            &tab,
+            None,
+            r#"navigator.mediaSession.playbackState = "playing";
+const audio = document.querySelector("audio");
+audio.dispatchEvent(new Event("play", { bubbles: true }));
+document.dispatchEvent(new CustomEvent("ardia:media-session", {
+  detail: JSON.stringify({ actions: ["togglemicrophone", "togglecamera", "hangup", "unsupported"] }),
+}));
+true"#,
+            None,
+        );
+        run.check(
+            "the WebKit media reporter forwards only known call actions",
+            media_ready
+                && wait(5, || {
+                    any(&seen, |e| {
+                        matches!(e, WebKitEvent::Message(m)
+                        if m.kind == "nowPlaying" && m.data.get("actions") == Some(&call_actions))
+                    })
+                }),
+        );
+
         for _ in 0..3 {
             let before = seen.lock().map(|e| e.len()).unwrap_or(0);
             page::load(&tab, &format!("{base}/media"));
