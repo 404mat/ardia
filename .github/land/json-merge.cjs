@@ -3,7 +3,6 @@ const fs = require("node:fs");
 const { isDeepStrictEqual } = require("node:util");
 
 const MERGED_FILES = [
-  "crates/ardia-telemetry/port-fields.json",
   "crates/ardia-ui/src/settings/whats_sent.json",
   "apps/browser/src/boundaries.json",
 ];
