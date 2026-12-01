@@ -24,6 +24,7 @@ import {
   type ProfileLook,
 } from "../../lib/profileLook";
 import { Backdrop } from "./Backdrop";
+import { nativePlateShown, plateLatchAfter, plateLatchAfterFade } from "./fadePlate";
 import type { ChromeStyle } from "../../lib/appearance";
 import { useChromeStyle, useGlassClarity } from "../../state/settings/appearance";
 import { useBrowsingPrivately } from "../../state/tabs/hooks";
@@ -373,7 +374,9 @@ export function ChromeSurface({
   const source = useContext(GlassSourceContext);
   const branch = useContext(GlassBranchContext);
   const [box, setBox] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
-  const [plateLanded, setPlateLanded] = useState(shown !== false);
+  const [plateLatched, setPlateLatched] = useState(shown !== false);
+  const plateLatchedNow = plateLatchAfter(plateLatched, shown);
+  if (plateLatchedNow !== plateLatched) setPlateLatched(plateLatchedNow);
   const laidOut = ({ nativeEvent: { layout } }: LayoutChangeEvent) => setBox((was) => (was && was.x === layout.x && was.y === layout.y && was.width === layout.width && was.height === layout.height ? was : layout));
   const nativeGlass = glassIsNative();
   const asked = plateIsDark({ requested: dark, incognitoLook: nativeGlass && incognito, themeDark: theme.dark, os: Platform.OS }) || (dark === undefined && incognito);
@@ -381,10 +384,10 @@ export function ChromeSurface({
     const shade = asked;
     const fadesTogether = carriesContent && shown !== undefined && Platform.OS !== "ios";
     const fadeLanded = (event: { nativeEvent: { shown: boolean } }) => {
-      setPlateLanded(event.nativeEvent.shown);
+      setPlateLatched(plateLatchAfterFade(event.nativeEvent.shown));
       onShownEnd?.(event);
     };
-    const glassProps = { source, name: testID, shape, cornerRadius, tint: incognito ? undefined : lookGlassTint(look), interactive, tinted, surface, barShadow, shown: fadesTogether ? shown || plateLanded : shown, shownMs: fadesTogether ? 0 : shownMs, fadesWithReduceMotion, carriesContent, tellsTone, shownTravel, onShownEnd: fadesTogether ? undefined : onShownEnd, sampleHold, privately: privately || incognito || privateContext || browsingPrivately, classicChrome: nativeClassicChrome, clarity, ...lookColors(look, incognito, shade), dark: shade };
+    const glassProps = { source, name: testID, shape, cornerRadius, tint: incognito ? undefined : lookGlassTint(look), interactive, tinted, surface, barShadow, shown: fadesTogether ? nativePlateShown(shown, plateLatchedNow) : shown, shownMs: fadesTogether ? 0 : shownMs, fadesWithReduceMotion, carriesContent, tellsTone, shownTravel, onShownEnd: fadesTogether ? undefined : onShownEnd, sampleHold, privately: privately || incognito || privateContext || browsingPrivately, classicChrome: nativeClassicChrome, clarity, ...lookColors(look, incognito, shade), dark: shade };
     const split = splitsGlassFromFace(Platform.OS, true, branch);
     const glass = split ? (
       <View testID={testID ? `${testID}Face` : undefined} collapsable={false} style={[style, { borderRadius: cornerRadius }]} onLayout={underlay ? laidOut : undefined}>
