@@ -18,7 +18,7 @@ object ResearchAddressPolicy {
     }
 
     fun allowsHost(rawHost: String): Boolean {
-        val host = rawHost.lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").removeSuffix(".")
+        val host = rawHost.lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").trimEnd('.')
         if (host.isEmpty()) return false
         literalAddress(host)?.let { return isPublic(it) }
         if (host.contains(':') || host.contains('%') || endsInNumber(host)) return false
@@ -33,7 +33,7 @@ object ResearchAddressPolicy {
             if (!bare.all { it in '0'..'9' || it in 'a'..'f' || it == ':' || it == '.' }) return null
             return runCatching { InetAddress.getByName(bare).address }.getOrNull()
         }
-        return ipv4(host.removeSuffix("."))
+        return ipv4(host.trimEnd('.'))
     }
 
     fun isPublic(address: InetAddress): Boolean = isPublic(address.address)
@@ -45,7 +45,7 @@ object ResearchAddressPolicy {
     }
 
     private fun endsInNumber(host: String): Boolean {
-        val last = host.removeSuffix(".").substringAfterLast('.')
+        val last = host.trimEnd('.').substringAfterLast('.')
         if (last.isEmpty()) return false
         if (last.all { it in '0'..'9' }) return true
         return last.startsWith("0x") && last.drop(2).all { it in '0'..'9' || it in 'a'..'f' }
@@ -87,6 +87,7 @@ object ResearchAddressPolicy {
             a == 192 && b == 168 -> false
             a == 192 && b == 0 && c == 0 -> (address[3].toInt() and 0xff) in 9..10
             a == 192 && b == 0 && c == 2 -> false
+            a == 192 && b == 88 && c == 99 -> false
             a == 198 && (b == 18 || b == 19) -> false
             a == 198 && b == 51 && c == 100 -> false
             a == 203 && b == 0 && c == 113 -> false
@@ -104,10 +105,13 @@ object ResearchAddressPolicy {
             byte(0) == 0x00 && byte(1) == 0x64 && byte(2) == 0xff && byte(3) == 0x9b && (4 until 12).all { byte(it) == 0 } -> isPublicV4(embedded(12))
             (byte(0) and 0xe0) != 0x20 -> false
             byte(0) == 0x20 && byte(1) == 0x02 -> isPublicV4(embedded(2))
-            byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x00 && byte(3) == 0x00 -> false
+            byte(0) == 0x20 && byte(1) == 0x01 && (byte(2) and 0xfe) == 0x00 -> when {
+                byte(2) == 0x00 && byte(3) == 0x03 -> true
+                byte(2) == 0x00 && byte(3) == 0x04 && byte(4) == 0x01 && byte(5) == 0x12 -> true
+                byte(2) == 0x00 && byte(3) == 0x01 && (4 until 15).all { byte(it) == 0 } && byte(15) in 1..3 -> true
+                else -> false
+            }
             byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x0d && byte(3) == 0xb8 -> false
-            byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x00 && byte(3) == 0x02 && byte(4) == 0 && byte(5) == 0 -> false
-            byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x00 && ((byte(3) and 0xf0) == 0x10 || (byte(3) and 0xf0) == 0x20) -> false
             byte(0) == 0x3f && byte(1) == 0xff && (byte(2) and 0xf0) == 0x00 -> false
             else -> true
         }

@@ -145,8 +145,19 @@ final class FakeWeb: @unchecked Sendable {
 
   private func answer(_ connection: NWConnection) {
     connection.start(queue: queue)
-    connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
-      guard let self, let data, let head = String(data: data, encoding: .utf8) else { return connection.cancel() }
+    readHead(connection, buffer: Data())
+  }
+
+  private func readHead(_ connection: NWConnection, buffer: Data) {
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, complete, _ in
+      guard let self else { return connection.cancel() }
+      var next = buffer
+      if let data { next.append(data) }
+      if next.count > 65536 { return connection.cancel() }
+      if next.range(of: Data("\r\n\r\n".utf8)) == nil && !complete {
+        return self.readHead(connection, buffer: next)
+      }
+      guard let head = String(data: next, encoding: .utf8) else { return connection.cancel() }
       let lines = head.components(separatedBy: "\r\n")
       let path = lines.first?.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
       let host = lines.first { $0.lowercased().hasPrefix("host:") }.map { String($0.dropFirst(5)).trimmingCharacters(in: .whitespaces) } ?? ""
@@ -175,6 +186,7 @@ final class FakeWeb: @unchecked Sendable {
       let content = await loader.read(ResearchLink(url: URL(string: "http://public.example/hop\(index)")!, title: "Hop"))
       #expect(content == nil || !(content?.text.contains("Private service") ?? false), "\(targets[index])")
       #expect(content == nil, "\(targets[index])")
+      #expect(web.requested.contains("public.example/hop\(index)"), "\(targets[index])")
     }
     #expect(loader.refusedPrivateAddress)
     #expect(web.requested.allSatisfy { $0.hasPrefix("public.example/") }, "\(web.requested)")

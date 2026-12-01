@@ -126,11 +126,17 @@ private final class InertPageWaiter: NSObject, WKNavigationDelegate {
       self?.finish(false)
     }
     defer { timer.cancel() }
-    return await withCheckedContinuation { continuation in
-      if let finished {
-        continuation.resume(returning: finished)
-      } else {
-        self.continuation = continuation
+    return await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        if let finished {
+          continuation.resume(returning: finished)
+        } else {
+          self.continuation = continuation
+        }
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        self?.finish(false)
       }
     }
   }

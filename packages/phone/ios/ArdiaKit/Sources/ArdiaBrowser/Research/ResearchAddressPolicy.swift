@@ -96,6 +96,7 @@ public enum ResearchAddressPolicy {
     case (192, 168, _): return false
     case (192, 0, 0): return address[3] == 9 || address[3] == 10
     case (192, 0, 2): return false
+    case (192, 88, 99): return false
     case (198, 18...19, _): return false
     case (198, 51, 100), (203, 0, 113): return false
     case (224..., _, _): return false
@@ -112,9 +113,13 @@ public enum ResearchAddressPolicy {
     }
     guard address[0] & 0xe0 == 0x20 else { return false }
     if address[0] == 0x20, address[1] == 0x02 { return isPublicV4(embedded(2)) }
-    if address[0...3] == [0x20, 0x01, 0x00, 0x00] || address[0...3] == [0x20, 0x01, 0x0d, 0xb8] { return false }
-    if address[0...5] == [0x20, 0x01, 0x00, 0x02, 0x00, 0x00] { return false }
-    if address[0...2] == [0x20, 0x01, 0x00], address[3] & 0xf0 == 0x10 || address[3] & 0xf0 == 0x20 { return false }
+    if address[0] == 0x20, address[1] == 0x01, address[2] & 0xfe == 0x00 {
+      if address[2] == 0x00, address[3] == 0x03 { return true }
+      if address[2] == 0x00, address[3] == 0x04, address[4] == 0x01, address[5] == 0x12 { return true }
+      if address[2] == 0x00, address[3] == 0x01, address[4..<15].allSatisfy({ $0 == 0 }), (1...3).contains(address[15]) { return true }
+      return false
+    }
+    if address[0...3] == [0x20, 0x01, 0x0d, 0xb8] { return false }
     if address[0] == 0x3f, address[1] == 0xff, address[2] & 0xf0 == 0x00 { return false }
     return true
   }

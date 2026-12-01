@@ -29,6 +29,7 @@ final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @unchecked Se
   private let lock = NSLock()
   private var running: RunningRoute?
   private var starting: Task<RunningRoute?, Never>?
+  private var generation: UInt64 = 0
 
   init(makeProxy: @escaping @Sendable () -> ResearchProxy, onRefused: @escaping @Sendable () -> Void) {
     self.makeProxy = makeProxy
@@ -37,6 +38,7 @@ final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @unchecked Se
 
   func stop() {
     let (route, pending) = lock.withLock {
+      self.generation &+= 1
       defer { self.running = nil; self.starting = nil }
       return (self.running, self.starting)
     }
@@ -193,24 +195,40 @@ final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @unchecked Se
   }
 
   private static func parseHTTPResponse(_ raw: Data) -> RawResponse? {
-    guard let split = raw.range(of: Data("\r\n\r\n".utf8)) else { return nil }
-    guard let headText = String(data: raw[..<split.lowerBound], encoding: .isoLatin1) else { return nil }
-    let lines = headText.components(separatedBy: "\r\n")
-    guard let statusLine = lines.first else { return nil }
-    let statusParts = statusLine.split(separator: " ", maxSplits: 2)
-    guard statusParts.count >= 2, statusParts[0].hasPrefix("HTTP/1."), let statusCode = Int(statusParts[1]) else { return nil }
+    let delimiter = Data("\r\n\r\n".utf8)
+    var offset = raw.startIndex
+    var statusCode = 0
     var headers: [String: String] = [:]
-    for line in lines.dropFirst() {
-      guard let colon = line.firstIndex(of: ":") else { continue }
-      let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-      let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-      if headers[name] == nil { headers[name] = value }
+    var bodyStart = raw.startIndex
+    for _ in 0..<8 {
+      guard let split = raw[offset...].range(of: delimiter) else { return nil }
+      guard let headText = String(data: raw[offset..<split.lowerBound], encoding: .isoLatin1) else { return nil }
+      let lines = headText.components(separatedBy: "\r\n")
+      guard let statusLine = lines.first else { return nil }
+      let statusParts = statusLine.split(separator: " ", maxSplits: 2)
+      guard statusParts.count >= 2, statusParts[0].hasPrefix("HTTP/1."), let code = Int(statusParts[1]) else { return nil }
+      statusCode = code
+      bodyStart = split.upperBound
+      if (100...199).contains(code) {
+        offset = split.upperBound
+        continue
+      }
+      headers = [:]
+      for line in lines.dropFirst() {
+        guard let colon = line.firstIndex(of: ":") else { continue }
+        let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+        let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        if headers[name] == nil { headers[name] = value }
+      }
+      break
     }
-    let bodyData = Data(raw[split.upperBound...])
+    if (100...199).contains(statusCode) { return nil }
+    let bodyData = Data(raw[bodyStart...])
     let body: Data
     if headers["transfer-encoding"]?.lowercased().contains("chunked") == true {
       body = decodeChunked(bodyData, limit: Self.maximumBytes)
     } else if let lengthText = headers["content-length"], let length = Int(lengthText), length >= 0 {
+      if length <= Self.maximumBytes && bodyData.count < length { return nil }
       body = Data(bodyData.prefix(min(length, Self.maximumBytes)))
     } else {
       body = Data(bodyData.prefix(Self.maximumBytes))
@@ -241,12 +259,16 @@ final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @unchecked Se
   private func routedSession() async -> RunningRoute? {
     let task: Task<RunningRoute?, Never> = lock.withLock {
       if let starting { return starting }
+      let myGeneration = generation
       let makeProxy = makeProxy
       let made = Task { [weak self] () -> RunningRoute? in
         let proxy = makeProxy()
         let endpoint = try? await proxy.start(timeout: Self.proxyStartTimeout)
         guard let endpoint, let self, !Task.isCancelled else {
           proxy.stop()
+          self?.lock.withLock {
+            if self?.generation == myGeneration { self?.starting = nil }
+          }
           return nil
         }
         let configuration = URLSessionConfiguration.ephemeral
@@ -263,7 +285,7 @@ final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @unchecked Se
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
         let running = RunningRoute(proxy: proxy, endpoint: endpoint, session: session)
         let kept = self.lock.withLock { () -> Bool in
-          guard self.starting != nil else { return false }
+          guard self.generation == myGeneration, self.starting != nil else { return false }
           self.running = running
           return true
         }
