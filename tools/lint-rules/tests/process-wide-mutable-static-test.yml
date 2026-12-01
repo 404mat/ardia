@@ -47,6 +47,18 @@ valid:
     fn recorded() {
         static RECORDED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     }
+  - |
+    static COMMA_GATE: Mutex<(),> = Mutex::new(());
+  - |
+    static LAZY_COMMA_GATE: OnceLock<Mutex<()>,> = OnceLock::new();
+  - |
+    #[cfg(all(target_os = "macos", test))]
+    mod checks {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    }
+  - |
+    #[cfg(all(unix, test))]
+    static UNIX_SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 invalid:
   - |
     static MOUSE: Mutex<MouseUp> = Mutex::new(MouseUp::new());
@@ -77,3 +89,8 @@ invalid:
     }
   - |
     static SHARED: LazyLock<Mutex<Vec<()>>> = LazyLock::new(Default::default);
+  - |
+    #[cfg(all(not(test), unix))]
+    static LIVE_UNIX: Mutex<Vec<String>> = Mutex::new(Vec::new());
+  - |
+    static NOT_A_GATE: Mutex<((),)> = Mutex::new(((),));

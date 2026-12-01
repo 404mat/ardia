@@ -12,7 +12,7 @@ rule:
                 - kind: attribute_item
                 - kind: line_comment
           kind: attribute_item
-          regex: ^#\[cfg\((all\()?test\b
+          regex: ^#\[cfg\((test\b|all\(([^()]*,\s*)?test\b)
     - inside:
         stopBy: end
         kind: function_item
