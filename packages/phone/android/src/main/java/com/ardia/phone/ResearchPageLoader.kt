@@ -19,25 +19,32 @@ import com.ardia.browser.PageFilter
 import com.ardia.browser.PageScripts
 import com.ardia.browser.ReadableContent
 import com.ardia.browser.WebViewTimerHolds
+import com.ardia.research.ResearchAddressPolicy
+import com.ardia.research.ResearchAddressRefused
+import com.ardia.research.ResearchFetch
 import com.ardia.research.ResearchLink
 import com.ardia.research.ResearchSearch
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.CookieJar
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 
-internal class ResearchPageLoader(context: Context, private val filter: PageFilter?) {
+internal class ResearchPageLoader(context: Context, private val filter: PageFilter?, private val fetch: ResearchFetch = ResearchFetch()) {
     private val app = context.applicationContext
-    private val separatesProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+    private val separatesProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+    private val refused = AtomicBoolean(false)
+    val refusedPrivateAddress: Boolean get() = refused.get()
+    private val proxy = ResearchRequestProxy(fetch, PAGE_TIMEOUT_MS, onRefused = { refused.set(true) }) { url, isForMainFrame ->
+        runCatching { filter?.blocks(url, if (isForMainFrame) url else null, isForMainFrame) == true }.getOrDefault(false)
+    }
     private val profileName = PROFILE_PREFIX + UUID.randomUUID()
     private var profileMade = false
     private val live = mutableSetOf<WebView>()
@@ -54,14 +61,20 @@ internal class ResearchPageLoader(context: Context, private val filter: PageFilt
             .header("User-Agent", userAgent)
             .header("Accept-Language", acceptLanguage())
             .build()
-        return http(SEARCH_TIMEOUT_SECONDS).exchange(request) { response ->
-            if (response.code != 200) return@exchange emptyList()
-            ResearchSearch.links(response.boundedText(MAXIMUM_PAGE_BYTES).orEmpty())
+        return guarded {
+            fetch.exchange(request, SEARCH_TIMEOUT_MS) { response ->
+                if (response.code != 200) return@exchange emptyList()
+                ResearchSearch.links(response.boundedText(MAXIMUM_PAGE_BYTES).orEmpty())
+            }
         }
     }
 
     suspend fun read(link: ResearchLink): ReadableContent? = runCatching {
         if (filter?.blocks(link.url, link.url, true) == true) return@runCatching null
+        if (!ResearchAddressPolicy.allowsUrl(link.url)) {
+            refused.set(true)
+            return@runCatching null
+        }
         if (separatesProfile) readRendered(link) else readInert(link)
     }.getOrElse { if (it is kotlin.coroutines.cancellation.CancellationException) throw it else null }
 
@@ -70,11 +83,14 @@ internal class ResearchPageLoader(context: Context, private val filter: PageFilt
         val web = makeWebView(isolated = true)
         try {
             val loaded = CompletableDeferred<Boolean>()
-            web.webViewClient = RenderedClient(loaded)
+            val client = RenderedClient(loaded)
+            web.webViewClient = client
+            WebViewCompat.addDocumentStartJavaScript(web, ResearchRequestProxy.PAGE_GUARD, setOf("*"))
             web.loadUrl(link.url)
             val finished = withTimeoutOrNull(PAGE_TIMEOUT_MS) { loaded.await() }
-            if (finished == false) return@withContext null
+            if (finished == false || client.mainFrameRefused) return@withContext null
             delay(SETTLE_MS)
+            if (client.mainFrameRefused) return@withContext null
             extract(web, PageScripts.readerCall(reader))
         } finally {
             release(web)
@@ -83,13 +99,13 @@ internal class ResearchPageLoader(context: Context, private val filter: PageFilt
 
     private suspend fun readInert(link: ResearchLink): ReadableContent? {
         val request = Request.Builder().url(link.url).header("User-Agent", userAgent).header("Accept-Language", acceptLanguage()).header("Accept", "text/html,application/xhtml+xml").build()
-        val page = http(PAGE_TIMEOUT_MS / 1000).exchange(request) { response ->
+        val page = guarded { fetch.exchange(request, PAGE_TIMEOUT_MS) { response ->
             val type = response.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
             if (!response.isSuccessful || !(type.contains("html") || type.isEmpty())) return@exchange null
             val finalUrl = response.request.url.toString()
             if (filter?.blocks(finalUrl, finalUrl, true) == true) return@exchange null
             response.boundedText(MAXIMUM_PAGE_BYTES)?.let { finalUrl to it }
-        } ?: return null
+        } } ?: return null
         return withContext(Dispatchers.Main.immediate) {
             val web = makeWebView(isolated = false)
             try {
@@ -102,6 +118,15 @@ internal class ResearchPageLoader(context: Context, private val filter: PageFilt
                 release(web)
             }
         }
+    }
+
+    private suspend fun <T> guarded(block: suspend () -> T): T = try {
+        block()
+    } catch (_: ResearchAddressRefused) {
+        refused.set(true)
+        throw HttpUnreachable()
+    } catch (_: IOException) {
+        throw HttpUnreachable()
     }
 
     private fun inertReaderCall(html: String, url: String): String =
@@ -130,6 +155,7 @@ internal class ResearchPageLoader(context: Context, private val filter: PageFilt
             javaScriptEnabled = true
             domStorageEnabled = isolated
             blockNetworkLoads = !isolated
+            blockNetworkImage = true
             allowFileAccess = false
             allowContentAccess = false
             mediaPlaybackRequiresUserGesture = true
@@ -170,9 +196,15 @@ internal class ResearchPageLoader(context: Context, private val filter: PageFilt
     }
 
     private inner class RenderedClient(private val loaded: CompletableDeferred<Boolean>) : WebViewClient() {
+        @Volatile var mainFrameRefused = false
+
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val scheme = request.url.scheme?.lowercase(Locale.ROOT)
-            return scheme != "https" && scheme != "http"
+            if (scheme != "https" && scheme != "http") return true
+            if (ResearchAddressPolicy.allowsUrl(request.url.toString())) return false
+            refused.set(true)
+            if (request.isForMainFrame) mainFrameRefused = true
+            return true
         }
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -180,7 +212,15 @@ internal class ResearchPageLoader(context: Context, private val filter: PageFilt
             if (scheme != "https" && scheme != "http") return blocked()
             val url = request.url.toString()
             val blocks = runCatching { filter?.blocks(url, if (request.isForMainFrame) url else null, request.isForMainFrame) == true }.getOrDefault(false)
-            return if (blocks) blocked() else null
+            if (blocks) return blocked()
+            return when (val decision = proxy.intercept(request.method, url, request.requestHeaders.orEmpty(), request.isForMainFrame)) {
+                is ResearchRequestProxy.Decision.Respond -> decision.response
+                ResearchRequestProxy.Decision.PassThrough -> null
+                ResearchRequestProxy.Decision.Refused -> {
+                    if (request.isForMainFrame) mainFrameRefused = true
+                    blocked()
+                }
+            }
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) = Unit
@@ -206,7 +246,7 @@ internal class ResearchPageLoader(context: Context, private val filter: PageFilt
 
     companion object {
         private const val PROFILE_PREFIX = "ardia-research-"
-        private const val SEARCH_TIMEOUT_SECONDS = 10L
+        private const val SEARCH_TIMEOUT_MS = 10_000L
         private const val PAGE_TIMEOUT_MS = 8_000L
         private const val SETTLE_MS = 350L
         private const val EXTRACT_TIMEOUT_MS = 5_000L
@@ -214,12 +254,6 @@ internal class ResearchPageLoader(context: Context, private val filter: PageFilt
         private const val PAGE_WIDTH_DP = 390
         private const val PAGE_HEIGHT_DP = 844
         private var swept = false
-
-        private val base: OkHttpClient by lazy {
-            OkHttpClient.Builder().cookieJar(CookieJar.NO_COOKIES).cache(null).followRedirects(true).followSslRedirects(true).build()
-        }
-
-        private fun http(timeoutSeconds: Long): OkHttpClient = base.newBuilder().callTimeout(timeoutSeconds, TimeUnit.SECONDS).build()
 
         private fun blocked() = WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
 

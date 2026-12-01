@@ -41,6 +41,7 @@ final class ResearchSession: Identifiable {
   private(set) var answer = ""
   private(set) var writer: Writer?
   private(set) var chatGPTFellBack = false
+  var refusedPrivateAddress: Bool { loader.refusedPrivateAddress }
   var onSettled: ((ResearchSession) -> Void)?
 
   @ObservationIgnored private var task: Task<Void, Never>?

@@ -61,6 +61,7 @@ internal class ResearchSession(context: Context, val query: String, val forcesEx
         private set
     var isWritingWithChatGPT = false
         private set
+    val refusedPrivateAddress: Boolean get() = loader.refusedPrivateAddress
     var onSettled: ((ResearchSession) -> Unit)? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
