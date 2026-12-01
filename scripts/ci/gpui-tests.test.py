@@ -60,6 +60,10 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(gpui.owner("ardia-ui", "ardia_ui", macos), "macos")
         self.assertEqual(gpui.owner("ardia-ui", "ardia_ui", portable), "ui")
 
+    def test_image_io_case_is_preserved_on_macos(self):
+        test = "primitives::web_image::platform::tests::a_null_from_image_io_is_never_released"
+        self.assertEqual(gpui.owner("ardia-ui", "ardia_ui", test), "macos")
+
     def test_linux_must_run_tests_skipped_on_macos(self):
         self.write("state", [], [])
         with contextlib.redirect_stdout(io.StringIO()):

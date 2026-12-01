@@ -50,6 +50,7 @@ MACOS_CASES = {
         "primitives::text_input::tests::undo_puts_the_caret_after_the_text_it_restores",
         "primitives::text_input::tests::undoing_a_decomposing_delete_puts_the_caret_after_the_character",
         "primitives::text_input::tests::undoing_a_word_delete_puts_the_caret_after_the_word",
+        "primitives::web_image::platform::tests::a_null_from_image_io_is_never_released",
         "tests::a11y_coverage::old_labels_in_peek",
         "tests::a11y_coverage::old_labels_in_shortcuts_settings",
         "tests::a11y_coverage::old_labels_in_the_sidebar",
