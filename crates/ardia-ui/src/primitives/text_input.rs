@@ -420,6 +420,7 @@ pub struct TextInput {
     drop_caret: Option<usize>,
     substitutions: Substitutions,
     free_scroll: bool,
+    steps_back_on_shift_tab: bool,
     words: Option<std::sync::Arc<dyn editing::TextFieldServices>>,
 }
 
@@ -853,6 +854,7 @@ impl TextInput {
                 .map(|services| services.substitution_defaults())
                 .unwrap_or_default(),
             free_scroll: false,
+            steps_back_on_shift_tab: false,
             words: TextServices::get(cx),
         }
     }
@@ -1092,6 +1094,10 @@ impl TextInput {
 
     pub fn set_folds_pasted_lines(&mut self, folds: bool) {
         self.folds_pasted_lines = folds;
+    }
+
+    pub fn set_steps_back_on_shift_tab(&mut self, steps: bool) {
+        self.steps_back_on_shift_tab = steps;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -2390,6 +2396,10 @@ impl TextInput {
     }
 
     fn back_tab(&mut self, _: &BackTab, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.steps_back_on_shift_tab {
+            cx.propagate();
+            return;
+        }
         cx.emit(InputEvent::BackTab);
     }
 

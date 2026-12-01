@@ -1726,6 +1726,7 @@ fn new_field(
     input.update(cx, |input, cx| {
         input.set_style(style, cx);
         input.set_text(text, false, cx);
+        input.set_steps_back_on_shift_tab(true);
     });
     view.sub.subscriptions.push(cx.subscribe_in(
         &input,
@@ -1768,9 +1769,7 @@ fn step_sheet_field(
         return;
     }
     let step = if back { fields.len() - 1 } else { 1 };
-    let Some(next) = fields.get((at + step) % fields.len()).cloned() else {
-        return;
-    };
+    let next = fields[(at + step) % fields.len()].clone();
     next.update(cx, |input, cx| input.select_all_text(cx));
     focus_input(&next, window, cx);
     ardia_telemetry::counts::count("settings_sheet_tab_steps");

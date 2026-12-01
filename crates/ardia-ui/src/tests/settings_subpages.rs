@@ -366,6 +366,36 @@ fn custom_search_engines_add_validate_and_delete(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn tab_and_shift_tab_move_between_the_engine_sheet_fields(cx: &mut TestAppContext) {
+    let (_host, handle) = settings(cx);
+    click(cx, handle.into(), "settings-pane:Profiles");
+    send(cx, handle, crate::settings::subpages::OPEN_OTHER_ENGINES);
+    send(cx, handle, "settings:sub:engine:new");
+    {
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        visual.simulate_input("Docs");
+        visual.simulate_keystrokes("tab");
+        visual.simulate_input("d");
+        visual.simulate_keystrokes("tab shift-tab shift-tab");
+        visual.simulate_input("x");
+        visual.simulate_keystrokes("shift-tab");
+        visual.simulate_input("u");
+        visual.run_until_parked();
+    }
+    let texts = handle
+        .read_with(cx, |view, cx| {
+            view.sub
+                .fields
+                .iter()
+                .map(|field| field.read(cx).text().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .expect("open");
+    assert_eq!(texts, ["x", "d", "u"]);
+}
+
+#[gpui::test]
 fn addresses_save_through_the_sheet(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
     let profile = profile(&host);
