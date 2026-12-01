@@ -107,6 +107,7 @@ impl BackdropKey {
 pub struct BackdropCache {
     ready: HashMap<BackdropKey, Arc<Image>>,
     pending: HashSet<BackdropKey>,
+    failed: HashSet<BackdropKey>,
 }
 
 impl BackdropCache {
@@ -115,16 +116,24 @@ impl BackdropCache {
     }
 
     pub fn begin(&mut self, key: BackdropKey) -> bool {
-        !self.ready.contains_key(&key) && self.pending.insert(key)
+        !self.ready.contains_key(&key) && !self.failed.contains(&key) && self.pending.insert(key)
     }
 
     pub fn finish(&mut self, key: BackdropKey, image: Option<Arc<Image>>) {
         self.pending.remove(&key);
-        if let Some(image) = image {
-            if self.ready.len() >= MAX_BACKDROPS {
-                self.ready.clear();
+        match image {
+            Some(image) => {
+                if self.ready.len() >= MAX_BACKDROPS {
+                    self.ready.clear();
+                }
+                self.ready.insert(key, image);
             }
-            self.ready.insert(key, image);
+            None => {
+                if self.failed.len() >= MAX_BACKDROPS {
+                    self.failed.clear();
+                }
+                self.failed.insert(key);
+            }
         }
     }
 }
@@ -447,7 +456,11 @@ impl AppCoordinator {
     }
 
     fn backdrop_ready(&self, key: BackdropKey, image: Option<Arc<Image>>) {
+        let drawn = image.is_some();
         self.bridge.lock().backdrops.finish(key, image);
+        if !drawn {
+            return;
+        }
         for window in self.store.snapshot().window_order.iter() {
             self.touch(window.clone());
         }
@@ -626,6 +639,14 @@ mod tests {
             wide.into_inner(),
         )));
         assert!(source.raster().is_none());
+        let key = BackdropKey::new(&source, &look(true));
+        let mut cache = BackdropCache::default();
+        assert!(cache.begin(key));
+        cache.finish(key, None);
+        assert!(
+            !cache.begin(key),
+            "a backdrop that couldn't be drawn isn't tried again on every redraw"
+        );
     }
 
     #[test]

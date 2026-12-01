@@ -3706,12 +3706,16 @@ pub(crate) fn decode_static_image_from_decoder(
     Ok(SmallVec::from_elem(Frame::new(data), 1))
 }
 
+const MAX_ANIMATION_FRAMES: usize = 2048;
+
 fn frames_within(canvas: (u32, u32), budget: u64) -> usize {
     let frame_bytes = u64::from(canvas.0) * u64::from(canvas.1) * 4;
     if frame_bytes == 0 {
         return 0;
     }
-    usize::try_from(budget / frame_bytes).unwrap_or(usize::MAX)
+    usize::try_from(budget / frame_bytes)
+        .unwrap_or(usize::MAX)
+        .min(MAX_ANIMATION_FRAMES)
 }
 
 fn decode_animated_frames<'a>(
@@ -3998,6 +4002,11 @@ mod image_tests {
         );
         assert_eq!(frames_within((8192, 8192), MAX_DECODED_BYTES), 1);
         assert_eq!(frames_within((8193, 8192), MAX_DECODED_BYTES), 0);
+        assert_eq!(
+            frames_within((1, 1), MAX_DECODED_BYTES),
+            MAX_ANIMATION_FRAMES,
+            "tiny frames are capped by count as well as by bytes"
+        );
     }
 
     #[test]

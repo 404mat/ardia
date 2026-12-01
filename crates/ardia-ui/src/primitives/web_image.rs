@@ -218,7 +218,7 @@ mod platform {
         };
         unsafe { CGContextDrawImage(context.0, rect, image.0) };
         drop(context);
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             let alpha = u32::from(pixel[3]);
             if alpha != 0 && alpha != 255 {
                 for channel in &mut pixel[..3] {
