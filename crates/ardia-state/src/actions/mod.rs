@@ -665,7 +665,7 @@ impl<'a> Tx<'a> {
                 .create_profile(&name, color, icon, Some(&id))
                 .map(|_| ()),
             Action::RememberFolderLooks { looks } => {
-                self.remember_folder_looks(looks);
+                self.remember_folder_looks(looks, true);
                 Ok(())
             }
             Action::ForgetFolderLooks { engine, folders } => {

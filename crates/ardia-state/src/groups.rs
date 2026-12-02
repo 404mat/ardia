@@ -36,7 +36,7 @@ pub(crate) fn bounded_folder_looks(table: &Value) -> Option<Value> {
         .iter()
         .filter(|(folder, _)| !folder.is_empty() && folder.len() <= MAX_FOLDER_LOOK_TEXT)
         .filter_map(|(folder, row)| Some((folder.clone(), bounded_folder_look(row)?)))
-        .take(MAX_FOLDER_LOOKS)
+        .take(2 * MAX_FOLDER_LOOKS)
         .collect();
     (!rows.is_empty()).then_some(Value::Object(rows))
 }

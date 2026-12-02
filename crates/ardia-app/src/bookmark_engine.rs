@@ -599,7 +599,6 @@ pub struct BookmarkSync {
 }
 
 static READ: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-const LOOK_PROBES_PER_READ: usize = 64;
 
 pub fn engine_read(engine: &str) -> bool {
     READ.lock()
@@ -794,22 +793,25 @@ impl AppCoordinator {
                 adopt(&me, &engine, &merged);
                 mark_read(&engine);
                 if edits.is_empty() {
+                    let mut left = me.looks_missing_from(&engine, &merged);
                     let mut gone = Vec::new();
-                    for folder in me
-                        .looks_missing_from(&engine, &merged)
-                        .into_iter()
-                        .take(LOOK_PROBES_PER_READ)
-                    {
-                        let probe = Services::new(apply_core.as_ref(), &dir)
+                    while !left.is_empty() {
+                        let probes = left
+                            .iter()
+                            .map(|folder| json!({ "op": "update", "id": folder.as_str() }))
+                            .collect();
+                        let reply = Services::new(apply_core.as_ref(), &dir)
                             .bookmarks()
-                            .apply(json!([{ "op": "update", "id": folder.as_str() }]));
-                        let missing = probe
-                            .await
-                            .ok()
-                            .is_some_and(|r| r.get("skipped").and_then(Value::as_u64) == Some(1));
-                        if missing {
-                            gone.push(folder);
-                        }
+                            .apply(Value::Array(probes))
+                            .await;
+                        let Some(first_missing) = reply.ok().and_then(|r| first_missing(&r)) else {
+                            break;
+                        };
+                        let Some(folder) = left.get(first_missing).cloned() else {
+                            break;
+                        };
+                        gone.push(folder);
+                        left.drain(..=first_missing);
                     }
                     me.forget_folder_looks(&engine, gone, consent);
                     me.finish_bookmark_work(&engine, false);
@@ -942,6 +944,16 @@ impl AppCoordinator {
             });
         }
     }
+}
+
+fn first_missing(reply: &Value) -> Option<usize> {
+    let invalid = reply
+        .get("invalid")
+        .and_then(Value::as_array)
+        .is_some_and(|i| !i.is_empty());
+    let skipped = reply.get("skipped").and_then(Value::as_u64)?;
+    let applied = reply.get("applied").and_then(Value::as_u64)?;
+    (!invalid && skipped > 0).then_some(applied as usize)
 }
 
 fn applied_cleanly(reply: &Value) -> bool {

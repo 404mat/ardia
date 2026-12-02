@@ -53,7 +53,11 @@ impl BrowserState {
 }
 
 impl Tx<'_> {
-    pub(super) fn remember_folder_looks(&mut self, looks: Vec<(BookmarkId, FolderLook)>) {
+    pub(super) fn remember_folder_looks(
+        &mut self,
+        looks: Vec<(BookmarkId, FolderLook)>,
+        within_cap: bool,
+    ) {
         let looks: Vec<_> = looks
             .into_iter()
             .filter_map(|(folder, look)| {
@@ -75,7 +79,8 @@ impl Tx<'_> {
             return;
         };
         for (folder, look, engine) in looks {
-            if table.len() >= MAX_FOLDER_LOOKS && !table.contains_key(folder.as_str()) {
+            if within_cap && table.len() >= MAX_FOLDER_LOOKS && !table.contains_key(folder.as_str())
+            {
                 continue;
             }
             let mut row = Map::new();
