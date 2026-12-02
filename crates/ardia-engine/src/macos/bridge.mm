@@ -1515,6 +1515,19 @@ bool Listening() {
 }
 
 - (BOOL)window:(ArdiaCoreWindow *)window handleKeyEvent:(NSEvent *)event {
+  const NSEventModifierFlags chord = event.modifierFlags &
+      (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption);
+  if (chord == NSEventModifierFlagCommand) {
+    NSString *key = event.charactersIgnoringModifiers;
+    if (key.length == 1) {
+      const unichar character = [key characterAtIndex:0];
+      if (character == NSLeftArrowFunctionKey || character == NSRightArrowFunctionKey) {
+        NSResponder *responder = window.window.firstResponder;
+        if ([responder isKindOfClass:NSText.class] ||
+            [PageViewClass() isEditingText:(NSView *)responder]) return YES;
+      }
+    }
+  }
   return Decide(WithKeyEvent(@{@"question" : @"handleKey", @"window" : @(WindowIdent(window))}, event), false);
 }
 
@@ -3510,6 +3523,13 @@ void ApplyShortcut(NSMenuItem *item, NSDictionary *spec) {
   if (!key.length) {
     if (Flag(spec, @"alternate") && modifiers) item.keyEquivalentModifierMask = modifiers;
     return;
+  }
+  if (modifiers & NSEventModifierFlagShift && key.length == 1) {
+    const unichar character = [key characterAtIndex:0];
+    if (character >= 'a' && character <= 'z') {
+      key = key.uppercaseString;
+      modifiers &= ~NSEventModifierFlagShift;
+    }
   }
   item.keyEquivalent = key;
   item.keyEquivalentModifierMask = modifiers;

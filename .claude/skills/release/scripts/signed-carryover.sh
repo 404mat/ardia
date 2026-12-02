@@ -87,7 +87,11 @@ rm -rf "$data"
 mkdir -p "$data" "$work/www"
 printf '{"version":1,"completedAt":1,"introMusicMuted":true}' > "$data/onboarding.json"
 python3 -I -u - "$work/www/requests.log" > "$work/server.port" 2>"$work/server.err" <<'PY' &
-import http.server, sys
+import http.server, socketserver, sys
+class LocalServer(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 log = open(sys.argv[1], "a", buffering=1)
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -107,14 +111,14 @@ class Page(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"<!doctype html><title>signed carry</title>ok" + seen)
     def log_message(self, *args):
         pass
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+server = LocalServer(("127.0.0.1", 0), Page)
 print(server.server_port, flush=True)
 server.serve_forever()
 PY
 server=$!
 for _ in $(seq 1 50); do [ -s "$work/server.port" ] && break; sleep 0.1; done
 port="$(head -1 "$work/server.port")"
-[ -n "$port" ] || { echo "error: the local server didn't start" >&2; exit 1; }
+[ -n "$port" ] || { [ -s "$work/server.err" ] && cat "$work/server.err" >&2; echo "error: the local server didn't start" >&2; exit 1; }
 feed="http://127.0.0.1:$port/appcast.xml"
 
 started=$(date +%s)

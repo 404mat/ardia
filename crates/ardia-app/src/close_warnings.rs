@@ -549,12 +549,29 @@ impl AppCoordinator {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (sheet_only, dismissable_as);
-            log::warn!(
-                "{:?} has no dialog on this platform, so nothing changes",
-                warning.kind
-            );
-            let _ = answer.send(WarningAnswer::default());
+            let _ = dismissable_as;
+            if warning.kind == WarningKind::Quitting && !sheet_only {
+                let confirmed = self.ask_confirm_with(
+                    warning.window.clone(),
+                    warning.title.clone(),
+                    warning.message.clone(),
+                    warning.confirm.clone(),
+                    CANCEL,
+                );
+                self.spawn(async move {
+                    let _ = answer.send(WarningAnswer {
+                        confirmed: confirmed.await.unwrap_or_default(),
+                        suppressed: false,
+                        dismissed: false,
+                    });
+                });
+            } else {
+                log::warn!(
+                    "{:?} has no dialog on this platform, so nothing changes",
+                    warning.kind
+                );
+                let _ = answer.send(WarningAnswer::default());
+            }
         }
         (reply, ask)
     }

@@ -379,6 +379,7 @@ pub fn sidebar_address_field(c: &Chrome) -> AnyElement {
 fn address_field(c: &Chrome) -> AnyElement {
     let p = *c.p;
     let empty = c.active.is_none_or(|tab| tab.url.is_empty());
+    let field_hovered = crate::window::hover_hold::address_field_hovered(c);
     div()
         .id("arc-address")
         .debug_selector(|| "arc-address".into())
@@ -392,20 +393,34 @@ fn address_field(c: &Chrome) -> AnyElement {
         .mb(px(ARC_FIELD_GAP))
         .relative()
         .rounded(px(FIELD_RADIUS))
+        .child(crate::window::hover_hold::sidebar_field_probe(
+            c.window.id.as_str().to_owned(),
+        ))
         .map(|this| {
             if c.look.glass {
+                let states = if field_hovered {
+                    crate::primitives::glass_states::GlassStates::held(
+                        crate::primitives::glass::GlassState::Lit,
+                    )
+                } else {
+                    crate::primitives::glass_states::GlassStates::HOVER_ONLY
+                };
                 this.group(crate::primitives::glass_states::GLASS_CONTROL_GROUP)
                     .child(crate::primitives::glass_states::stateful_glass(
                         c.look,
                         FIELD_RADIUS,
-                        crate::primitives::glass_states::GlassStates::HOVER_ONLY,
+                        states,
                         crate::primitives::glass_states::GlassBacking::Native,
                     ))
             } else {
-                this.bg(p.pinned_resting)
-                    .border(px(FIELD_BORDER))
-                    .border_color(p.pinned_resting_stroke)
-                    .hover(move |style| style.bg(p.tab_hover))
+                this.bg(if field_hovered {
+                    p.tab_hover
+                } else {
+                    p.pinned_resting
+                })
+                .border(px(FIELD_BORDER))
+                .border_color(p.pinned_resting_stroke)
+                .hover(move |style| style.bg(p.tab_hover))
             }
         })
         .when_some(c.active.filter(|_| !empty), |this, tab| {
@@ -439,7 +454,7 @@ fn address_field(c: &Chrome) -> AnyElement {
                     .children(
                         field_accessories(
                             c,
-                            c.ui.url_hover,
+                            field_hovered,
                             None,
                             Some("empty_tab_sidebar_extension_presses"),
                         )
@@ -560,6 +575,7 @@ fn field_control(
 ) -> AnyElement {
     let p = c.p;
     crate::primitives::controls::IconButton::new(id, glyph, p)
+        .selector(id)
         .square(FIELD_CONTROL_BOX, FIELD_RADIUS - FIELD_CONTROL_INSET)
         .glyph(13.0)
         .toggled(active.then_some(p.toolbar_pressed))
@@ -590,7 +606,7 @@ fn field_page(c: &Chrome) -> Vec<AnyElement> {
         c.window.chrome.popover,
         Some(ardia_state::windows::Popover::SiteControls)
     );
-    let hovered = c.ui.url_hover || site_open;
+    let hovered = crate::window::hover_hold::address_field_hovered(c);
     let insecure = matches!(
         tab.live.security,
         ardia_state::tabs::SecurityState::Insecure | ardia_state::tabs::SecurityState::Dangerous
@@ -658,6 +674,9 @@ fn field_page(c: &Chrome) -> Vec<AnyElement> {
                     .ml(px(-2.0))
                     .h(px(18.0))
                     .flex()
+                    .when(!trail.is_empty(), |this| {
+                        this.debug_selector(|| "url-trail-shown".into())
+                    })
                     .child(
                         crate::primitives::fade_label::fade_label(trail, p.text_secondary, 13.0)
                             .fade_width(FIELD_TRAIL_FADE),
@@ -1940,7 +1959,12 @@ pub fn docked_sidebar(c: &Chrome, rect: Rect) -> AnyElement {
 pub const PEEK_SHADOW_Y: f32 = 6.0;
 pub const PEEK_SHADOW_RADIUS: f32 = 20.0;
 
-pub fn floating_sidebar(c: &Chrome, rect: Rect, window_active: bool) -> AnyElement {
+pub fn floating_sidebar(
+    c: &Chrome,
+    rect: Rect,
+    window_active: bool,
+    keep_vibrancy_active: bool,
+) -> AnyElement {
     drag::note_sidebar(c.window.id.as_str(), Some((rect.x, rect.w)));
     let radius = c.layout.frame.peek.radius;
     let emit = c.emit.clone();
@@ -1954,6 +1978,11 @@ pub fn floating_sidebar(c: &Chrome, rect: Rect, window_active: bool) -> AnyEleme
     );
     let fades = !c.layout.sidebar_shows_address();
     let shown = c.layout.peek_shown();
+    let vibrancy_state = if keep_vibrancy_active {
+        gpui::VisualEffectState::Active
+    } else {
+        gpui::VisualEffectState::FollowsWindowActiveState
+    };
     div()
         .id("peek-sidebar")
         .debug_selector(|| "peek-sidebar".into())
@@ -1978,6 +2007,7 @@ pub fn floating_sidebar(c: &Chrome, rect: Rect, window_active: bool) -> AnyEleme
                 .absolute()
                 .inset_0()
                 .rounded(px(radius))
+                .state(vibrancy_state)
                 .emphasized(true)
                 .appearance(backdrop.appearance)
                 .layers(backdrop.layers)
