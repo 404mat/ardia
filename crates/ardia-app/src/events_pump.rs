@@ -1464,11 +1464,17 @@ impl AppCoordinator {
         if let Some(known) = self.state_tab(tab) {
             let state = self.store.snapshot();
             if let Some(listed) = state.tab(known.as_str()) {
-                self.bridge
-                    .lock()
-                    .stale_profile_recoveries
-                    .remove(&listed.profile_id);
+                let mut bridge = self.bridge.lock();
+                let current_profile = bridge.profiles.engine_of(&listed.profile_id);
+                let tab_profile = bridge.tab_profiles.get(&known).copied();
+                let is_shown = state
+                    .window(listed.window_id.as_str())
+                    .is_some_and(|w| crate::reconcile::shown_tabs(&state, w).contains(&known));
+                if is_shown && current_profile.is_some() && current_profile == tab_profile {
+                    bridge.stale_profile_recoveries.remove(&listed.profile_id);
+                }
             }
+            self.flush_hard_reload(&known, tab, false);
             let moved = state
                 .tab(known.as_str())
                 .is_some_and(|t| t.window_id != state_window);
@@ -2093,16 +2099,23 @@ impl AppCoordinator {
             let check_profile = bound_engine_profile
                 .map(|(engine_profile, _)| engine_profile)
                 .or(current_profile);
-            if let Some(engine_profile) = check_profile
-                && !crate::reconcile::engine_profile_live(engine.as_ref(), engine_profile)
-            {
-                if current_profile == Some(engine_profile) {
-                    self.recover_stale_engine_profile(engine_profile, &listed.profile_id);
-                    let _ = self.resolve_profile(&listed.profile_id);
-                } else {
-                    self.mark_dirty();
+            if let Some(engine_profile) = check_profile {
+                match crate::reconcile::engine_profile_status(engine.as_ref(), engine_profile) {
+                    crate::reconcile::ProfileStatus::Live => {}
+                    crate::reconcile::ProfileStatus::Gone => {
+                        if current_profile == Some(engine_profile) {
+                            self.recover_stale_engine_profile(engine_profile, &listed.profile_id);
+                            let _ = self.resolve_profile(&listed.profile_id);
+                        } else {
+                            self.mark_dirty();
+                        }
+                        return;
+                    }
+                    crate::reconcile::ProfileStatus::Indeterminate => {
+                        self.mark_dirty();
+                        return;
+                    }
                 }
-                return;
             }
         }
         let single = state

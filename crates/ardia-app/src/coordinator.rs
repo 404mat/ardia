@@ -209,6 +209,7 @@ pub struct Bridge {
     pub profile_failures: HashMap<ProfileId, u32>,
     pub pending_restores: HashMap<TabId, u64>,
     pub next_restore: u64,
+    pub hard_reload_on_bind: HashSet<TabId>,
     pub launch_cards: HashSet<TabId>,
     pub placeholders: HashMap<WindowId, TabId>,
     pub(crate) pending_links:
@@ -925,6 +926,7 @@ impl AppCoordinator {
         };
         match self.store.dispatch(action) {
             Ok(outcome) => {
+                self.prune_hard_reloads();
                 self.cancel_ended_downloads(&outcome);
                 self.retire_unloaded(&closing.unloaded);
                 self.follow_through(intent, &outcome);
@@ -1034,6 +1036,7 @@ impl AppCoordinator {
         let retry_hint = self.profile_retried_by(&action);
         let counted = dispatched_counts(&action);
         let outcome = self.store.dispatch(action)?;
+        self.prune_hard_reloads();
         let retry_profile = self.resolved_retry_profile(retry_hint, &outcome);
         if let Some(profile) = retry_profile {
             self.clear_profile_failures(&profile);
@@ -1578,6 +1581,22 @@ impl AppCoordinator {
         None
     }
 
+    fn prune_hard_reloads(&self) {
+        if self.bridge.lock().hard_reload_on_bind.is_empty() {
+            return;
+        }
+        let state = self.store.snapshot();
+        self.bridge.lock().hard_reload_on_bind.retain(|tab| {
+            state.tab(tab.as_str()).is_some_and(|listed| {
+                !listed.page.is_asleep()
+                    && !matches!(
+                        listed.page.kind,
+                        ardia_state::model::PageKind::Frozen { .. }
+                    )
+            })
+        });
+    }
+
     fn retire_unloaded(&self, tabs: &[TabId]) {
         if tabs.is_empty() {
             return;
@@ -1588,7 +1607,11 @@ impl AppCoordinator {
             .iter()
             .filter(|tab| state.tab(tab.as_str()).is_some_and(|t| t.is_unloaded()))
         {
-            self.bridge.lock().pending_restores.remove(tab);
+            {
+                let mut bridge = self.bridge.lock();
+                bridge.pending_restores.remove(tab);
+                bridge.hard_reload_on_bind.remove(tab);
+            }
             let chromium = engine.as_ref().zip(self.engine_tab(tab));
             let webkit = self.is_webkit_page(tab);
             if let Some((engine, engine_tab)) = chromium {
@@ -3489,16 +3512,58 @@ impl UiHost for AppCoordinator {
         if self.webkit_reload(&tab, ignore_cache) {
             return;
         }
-        self.with_engine_tab(&tab, "reload", |engine, id| {
-            if ignore_cache {
-                engine.reload_ignoring_cache(id)
-            } else {
-                engine.reload(id)
+        let Some(engine_tab) = self.engine_tab(&tab) else {
+            self.retry_unmaterialized_tab(&tab, ignore_cache);
+            return;
+        };
+        let Some(engine) = self.engine() else {
+            log::debug!("{tab} has no page yet to reload");
+            return;
+        };
+        let result = if ignore_cache {
+            engine.reload_ignoring_cache(engine_tab)
+        } else {
+            engine.reload(engine_tab)
+        };
+        match result {
+            Ok(()) => {
+                self.bridge.lock().hard_reload_on_bind.remove(&tab);
             }
-        });
+            Err(ardia_engine::EngineError::Failed(message))
+                if message.contains("still opening") =>
+            {
+                let mut bridge = self.bridge.lock();
+                if ignore_cache {
+                    bridge.hard_reload_on_bind.insert(tab);
+                } else {
+                    bridge.hard_reload_on_bind.remove(&tab);
+                }
+            }
+            Err(problem) if problem.is_gone() => {
+                let eligible = self.store.read(|state| {
+                    state.tab(tab.as_str()).is_some_and(|listed| {
+                        !listed.page.is_asleep()
+                            && !matches!(
+                                listed.page.kind,
+                                ardia_state::model::PageKind::Frozen { .. }
+                            )
+                    })
+                });
+                let mut bridge = self.bridge.lock();
+                if ignore_cache && eligible {
+                    bridge.hard_reload_on_bind.insert(tab);
+                } else {
+                    bridge.hard_reload_on_bind.remove(&tab);
+                }
+            }
+            Err(problem) => {
+                log::warn!("{tab} couldn't reload: {problem}");
+            }
+        }
     }
 
     fn stop_loading(&self, tab: TabId) {
+        self.bridge.lock().hard_reload_on_bind.remove(&tab);
         if self.internal_page_of(&tab).is_some()
             || self.shows_plugin_page(&tab)
             || self.webkit_stop(&tab)
