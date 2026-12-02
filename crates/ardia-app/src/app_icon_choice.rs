@@ -292,7 +292,6 @@ pub fn set(id: &str, apply: bool) {
     invalidate_current_cache();
     let _ = load_current_index();
     if apply {
-        platform::new_pick();
         platform::apply(shown(), Some(canonical));
     }
     platform::announce(canonical);
@@ -522,10 +521,7 @@ mod platform {
             let key = NSString::from_str(&crate::bundle_icon::chosen_key(&self.path));
             let value: Option<Retained<NSString>> =
                 unsafe { msg_send![&*defaults, stringForKey: &*key] };
-            crate::bundle_icon::pending_pick(
-                value.map(|value| value.to_string()).as_deref(),
-                pick_serial(&defaults) as i64,
-            )
+            value.map(|value| value.to_string())
         }
 
         fn choose(&self, id: Option<&str>) {
@@ -535,10 +531,7 @@ mod platform {
             let key = NSString::from_str(&crate::bundle_icon::chosen_key(&self.path));
             match id {
                 Some(id) => {
-                    let value = NSString::from_str(&crate::bundle_icon::pending_pick_value(
-                        id,
-                        pick_serial(&defaults) as i64,
-                    ));
+                    let value = NSString::from_str(id);
                     let _: () = unsafe { msg_send![&*defaults, setObject: &*value, forKey: &*key] };
                 }
                 None => {
@@ -726,20 +719,6 @@ mod platform {
         }
     }
 
-    fn pick_serial(defaults: &AnyObject) -> isize {
-        let key = NSString::from_str(crate::bundle_icon::PICK_SERIAL_KEY);
-        unsafe { msg_send![defaults, integerForKey: &*key] }
-    }
-
-    pub fn new_pick() {
-        let Some(defaults) = defaults() else {
-            return;
-        };
-        let key = NSString::from_str(crate::bundle_icon::PICK_SERIAL_KEY);
-        let next = pick_serial(&defaults).wrapping_add(1);
-        let _: () = unsafe { msg_send![&*defaults, setInteger: next, forKey: &*key] };
-    }
-
     pub fn apply(id: &str, picked: Option<&str>) {
         if id == "default" {
             let restored = LAUNCHED_WITH_CUSTOM_ICON
@@ -848,8 +827,6 @@ mod platform {
     }
 
     pub fn apply(_id: &str, _picked: Option<&str>) {}
-
-    pub fn new_pick() {}
 
     pub fn note_launch() {}
 
