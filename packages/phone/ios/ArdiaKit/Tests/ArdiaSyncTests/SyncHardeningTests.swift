@@ -17,21 +17,22 @@ import Testing
     let device: String
   }
 
-  func makeService(_ sandbox: Sandbox, source: FakeSource, clock: TestClock, timeout: TimeInterval = 20) -> SyncService {
+  func makeService(_ sandbox: Sandbox, source: FakeSource, clock: TestClock, timeout: TimeInterval = 20, schedule: SyncCoordination.Schedule? = nil) -> SyncService {
     let service = SyncService(directory: sandbox.state, keyStore: FileKeyStore(directory: sandbox.keys), coordinationTimeout: timeout, now: { clock.now })
+    service.coordinationSchedule = schedule
     service.withoutWallClockDeadline()
     service.source = source
     return service
   }
 
-  func joined(timeout: TimeInterval = 20) async throws -> Joined {
+  func joined(timeout: TimeInterval = 20, schedule: SyncCoordination.Schedule? = nil) async throws -> Joined {
     let sandbox = try Sandbox()
     let entropy = RecoveryPhrase.generateEntropy()
     let mac = try SyncEndToEndTests().seededMac(sandbox, entropy: entropy)
     let source = FakeSource()
     source.tabs = [LocalTabRecord(url: "https://phone.example/", title: "Phone", lastActive: .now, profileSyncId: nil)]
     let clock = TestClock()
-    let service = makeService(sandbox, source: source, clock: clock, timeout: timeout)
+    let service = makeService(sandbox, source: source, clock: clock, timeout: timeout, schedule: schedule)
     let result = await service.connect(phrase: RecoveryPhrase.words(for: entropy).joined(separator: " "), folder: sandbox.root)
     try #require(result == .connected)
     await service.syncNow()
@@ -326,8 +327,47 @@ import Testing
     #expect(j.sandbox.contents(j.sandbox.keys).isEmpty)
   }
 
+  @Test func review3_aMissingResultFromTheOldFolderNeverResetsTheFolderChangedTo() async throws {
+    let j = try await joined()
+    defer { j.sandbox.remove() }
+    let second = try Sandbox()
+    defer { second.remove() }
+    try FileManager.default.removeItem(at: second.folder)
+    try FileManager.default.copyItem(at: j.sandbox.folder, to: second.folder)
+    try FileManager.default.removeItem(at: j.mac.vault.chainURL)
+    try FileManager.default.createDirectory(at: j.sandbox.folder.appendingPathComponent(String(repeating: "b", count: 26)), withIntermediateDirectories: true)
+    await j.service.syncNow()
+    #expect(j.service.phase != .reset)
+    j.clock.advance(65)
+    let confirming = Gate()
+    defer { confirming.open() }
+    let cycles = Counter()
+    j.service.cycleReturned = {
+      if cycles.next() == 0 { await confirming.wait() }
+    }
+    let cycle = Task { await j.service.syncNow() }
+    try #require(await Checkpoint.reached("the confirming cycle returned from the old folder") { confirming.arrived == 1 })
+    let checking = Gate()
+    defer { checking.open() }
+    j.service.holdFolderCheck = { await checking.wait() }
+    let asked = j.service.transitionsAskedFor
+    let changing = Task { await j.service.changeFolder(second.root) }
+    try #require(await Checkpoint.reached("Change Folder is checking the new folder") { checking.arrived == 1 })
+    confirming.open()
+    try #require(await Checkpoint.reached("the old folder's missing result queued a reset behind Change Folder") { j.service.transitionsAskedFor == asked + 2 })
+    checking.open()
+    #expect(await changing.value == .connected)
+    await cycle.value
+    await j.service.transitionsSettled()
+    #expect(j.service.phase != .reset && j.service.isEnabled, "\(j.service.phase)")
+    await j.service.syncNow()
+    #expect(j.service.phase == .updated, "\(j.service.phase)")
+    await j.service.stopSyncing()
+  }
+
   @Test func aCoordinatedReadThatNeverFinishesEndsTheCycleAsOffline() async throws {
-    let j = try await joined(timeout: 0.3)
+    let timers = CoordinationTimers()
+    let j = try await joined(timeout: 0.3, schedule: timers.schedule)
     defer { j.sandbox.remove() }
     let scopeFolder = j.mac.scopeFolder(Self.scope)
     let held = DispatchSemaphore(value: 0)
@@ -337,7 +377,7 @@ import Testing
     Thread.detachNewThread {
       NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: scopeFolder, options: .forReplacing, error: nil) { _ in
         held.signal()
-        _ = release.wait(timeout: .now() + 600)
+        _ = release.wait(timeout: .now() + 60)
         _ = holderLetGo.next()
       }
     }
@@ -347,7 +387,10 @@ import Testing
         continuation.resume()
       }
     }
+    timers.forget()
     await j.service.syncNow()
+    let armed = timers.delays
+    #expect(!armed.isEmpty && armed.allSatisfy { $0 == 0.3 }, "the cycle's reads gave up on the service's own 0.3 s timeout: \(armed)")
     #expect(holderLetGo.value == 0, "the cycle ended while the coordinated write still held the folder")
     #expect(j.service.phase == .offline)
     release.signal()

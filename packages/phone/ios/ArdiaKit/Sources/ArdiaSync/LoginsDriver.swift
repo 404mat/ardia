@@ -21,6 +21,7 @@ public final class LoginsDriver {
   private var wakeObserver: NSObjectProtocol?
   public var onReport: ((LoginsInputs, PublishReport) -> Void)?
   public private(set) var lastInputs: LoginsInputs?
+  public private(set) var isActive = false
   public private(set) var lastReport = PublishReport()
 
   public init(service: SyncService, publisher: LoginsPublisher, provider: @escaping Provider, key: LoginsPublisher.KeySource? = nil) {
@@ -32,6 +33,7 @@ public final class LoginsDriver {
 
   public func start() {
     generation += 1
+    isActive = true
     service.loginsRevoker = { [publisher] serial in await publisher.revoke(serial: serial) == .removed }
     if let wakeOn, wakeObserver == nil {
       wakeObserver = NotificationCenter.default.addObserver(forName: wakeOn, object: nil, queue: nil) { [weak self] _ in
@@ -44,6 +46,7 @@ public final class LoginsDriver {
 
   public func stop() {
     generation += 1
+    isActive = false
     retry?.cancel()
     retry = nil
     if let wakeObserver { NotificationCenter.default.removeObserver(wakeObserver) }
@@ -52,7 +55,7 @@ public final class LoginsDriver {
   }
 
   public func refresh() {
-    guard canRun(), service.isStarted else { return }
+    guard isActive, canRun(), service.isStarted else { return }
     if running {
       again = true
       return
@@ -91,6 +94,7 @@ public final class LoginsDriver {
       let done = waiters
       waiters = []
       for waiter in done { waiter.resume() }
+      if isActive, generation != owner { refresh() }
     }
   }
 

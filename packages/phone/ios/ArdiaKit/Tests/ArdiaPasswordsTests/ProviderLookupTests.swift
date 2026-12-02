@@ -96,15 +96,26 @@ import Testing
   @Test func round5_finding7_noIdentityRegistrySymbolsRemain() throws {
     let roots = ["packages/phone/ios", "apps/phone/ios/AutoFill"].map { RepoFiles.root.appending(path: $0) }
     var found: [String] = []
+    var unreadable: [String] = []
+    var scanned = 0
     for root in roots {
-      let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
-      while let url = walker?.nextObject() as? URL {
-        guard url.pathExtension == "swift", !url.path.contains("/Tests/"), let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+      var isDirectory: ObjCBool = false
+      try #require(FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory) && isDirectory.boolValue, "\(root.path) is a folder")
+      let walker = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) { url, error in
+        unreadable.append("\(url.path): \(error)")
+        return true
+      })
+      while let url = walker.nextObject() as? URL {
+        guard url.pathExtension == "swift", !url.path.contains("/Tests/") else { continue }
+        let text = try String(contentsOf: url, encoding: .utf8)
+        scanned += 1
         for symbol in ["IdentityRegistry", "replaceCredentialIdentities", "removeAllCredentialIdentities", "removeCredentialIdentities", "ArdiaLoginsRegisterIdentities", "ASPasswordCredentialIdentity("] where text.contains(symbol) {
           found.append("\(url.lastPathComponent): \(symbol)")
         }
       }
     }
+    #expect(unreadable == [])
+    #expect(scanned > 20, "the scan read the production sources")
     #expect(found == [])
   }
 }

@@ -72,6 +72,7 @@ public actor SyncEngine {
     folder: SyncFolderGrant,
     chainSeen: Bool = false,
     coordinationTimeout: TimeInterval = SyncFolderAccess.defaultTimeout,
+    coordinationSchedule: SyncCoordination.Schedule? = nil,
     now: @escaping @Sendable () -> Date = Date.init
   ) throws {
     let token = UUID()
@@ -82,7 +83,7 @@ public actor SyncEngine {
     }) else { throw SyncError.engineAlreadyRunning }
     do {
       let keys = SyncKeys(entropy: entropy)
-      let coordination = SyncCoordination(timeout: coordinationTimeout)
+      let coordination = SyncCoordination(timeout: coordinationTimeout, schedule: coordinationSchedule ?? SyncCoordination.afterDelay)
       let host = SyncHost(device: deviceId, files: SyncFiles(directory: directory), keys: keys, grant: folder, coordination: coordination)
       host.chainSeen = chainSeen
       let script = try ScriptEngine(scripts: [.sync])

@@ -125,22 +125,20 @@ import Testing
       if revokes.next() == 0 { await revoking.wait() }
       return await publisher.revoke(serial: serial) == .removed
     }
-    let cycles = Counter()
-    service.cycleReturned = { _ = cycles.next() }
+    let starts = Counter()
+    service.cycleStarted = { _ = starts.next() }
     let changing = Task { @MainActor in await service.changeFolder(second.root) }
     try #require(await revoking.untilWaiting())
     await service.untilIdle()
-    let before = cycles.value
+    let startsBefore = starts.value
     let asked = service.transitionsAskedFor
     service.appBecameActive()
     for _ in 0..<2000 { await Task.yield() }
-    #expect(cycles.value == before, "no cycle starts while Change Folder waits on its revoke")
+    #expect(starts.value == startsBefore, "no cycle starts while Change Folder waits on its revoke")
     #expect(service.transitionsAskedFor == asked, "and nothing else entered the queue")
     revoking.release()
     #expect(await changing.value == .connected)
-    let since = ContinuousClock.now
-    while cycles.value == 0, ContinuousClock.now - since < .seconds(30) { await Task.yield() }
-    try #require(cycles.value >= 1, "the cycle asked for while Change Folder ran came after it")
+    try #require(await Checkpoint.reached("the cycle asked for while Change Folder ran started after it") { starts.value > startsBefore })
     await service.untilIdle()
     await settle(driver)
     #expect(!service.awaitsFolderRead && service.loginsViewIsCurrent && kit.filled().count == 4)
@@ -284,7 +282,8 @@ import Testing
     #expect(service.deviceIdNow == oldId)
     stopRevoke.release()
     _ = await stop.value
-    #expect(keys.saved == [] && service.deviceIdNow == nil && !service.isEnabled)
+    await service.transitionsSettled()
+    #expect(keys.saved == [] && service.deviceIdNow == nil && !service.isEnabled, "the start-over queued behind Stop did nothing: \(keys.saved)")
   }
 
   @Test func round6_blocker5_aResetFromElsewhereThenAStopEndsWithSyncOff() async throws {
@@ -452,8 +451,12 @@ import Testing
     let never = Gate()
     defer { never.release() }
     let revokes = Counter()
+    let resumed = Counter()
     service.loginsRevoker = { serial in
-      if revokes.next() == 0 { await never.wait() }
+      if revokes.next() == 0 {
+        await never.wait()
+        _ = resumed.next()
+      }
       return await publisher.revoke(serial: serial) == .removed
     }
     var published: [Int] = []
@@ -466,9 +469,12 @@ import Testing
     oldCycle.release()
     await cycling.value
     never.release()
-    let since = ContinuousClock.now
-    while service.loginsConnection.id == nil, ContinuousClock.now - since < .seconds(30) { await Task.yield() }
-    try #require(service.loginsConnection.id != nil, "the aborted Change Folder handed the connection back")
+    try #require(await Checkpoint.reached("the aborted Change Folder's revoke returned") { resumed.value == 1 })
+    await service.untilIdle()
+    await service.syncNow()
+    await settle(driver)
+    #expect(service.loginsConnection.id == nil && kit.shelf == nil, "an aborted Change Folder leaves AutoFill disconnected")
+    #expect(await service.changeFolder(sandbox.root) == .connected)
     await service.syncNow()
     await settle(driver)
     #expect(service.loginsViewIsCurrent)
@@ -489,7 +495,7 @@ import Testing
     defer { firstDeadline.release() }
     let retiring = Gate()
     defer { retiring.release() }
-    service.startOverWillRetire = { await retiring.wait() }
+    service.afterEngineRetired = { await retiring.wait() }
     service.start()
     try #require(await retiring.untilWaiting())
     firstDeadline.release()
@@ -534,6 +540,76 @@ import Testing
     let arrived = log.lastIndex { $0.hasPrefix("add state") && !$0.contains(firstConnection) } ?? -1
     #expect(removed < arrived, "\(log)")
     #expect(kit.filled() == ["https://second.example bo Home": "second-secret"])
+    await service.stopSyncing()
+  }
+
+  @Test func review3_aConnectThatTimesOutAfterRetiringTheEngineOpensItAgain() async throws {
+    let sandbox = try Sandbox()
+    defer { sandbox.remove() }
+    let entropy = RecoveryPhrase.generateEntropy()
+    _ = try seeded(sandbox, entropy: entropy)
+    let service = try await joined(sandbox, entropy: entropy)
+    let syncedBefore = try #require(service.lastSynced)
+    let firstDeadline = firstTransitionTimesOutOn(service)
+    defer { firstDeadline.release() }
+    let retired = Gate()
+    defer { retired.release() }
+    service.afterEngineRetired = { await retired.wait() }
+    let words = RecoveryPhrase.words(for: entropy).joined(separator: " ")
+    let connecting = Task { @MainActor in await service.connect(phrase: words, folder: sandbox.root) }
+    try #require(await retired.untilWaiting())
+    firstDeadline.release()
+    #expect(await connecting.value == .busy, "Connect gave up at its deadline after the old engine retired")
+    retired.release()
+    let reopened = await Checkpoint.reached("a working engine synced again") {
+      await service.syncNow()
+      return (service.lastSynced ?? .distantPast) > syncedBefore
+    }
+    #expect(reopened, "the retired engine was detached and the service opened a new one")
+    await service.stopSyncing()
+  }
+
+  @Test func review3_aTimedOutChangeFolderNeverReconnectsWhileANewerOneRevokes() async throws {
+    let sandbox = try Sandbox()
+    defer { sandbox.remove() }
+    let entropy = RecoveryPhrase.generateEntropy()
+    _ = try seeded(sandbox, entropy: entropy)
+    let service = try await joined(sandbox, entropy: entropy)
+    let firstDeadline = firstTransitionTimesOutOn(service)
+    defer { firstDeadline.release() }
+    let timedOut = Gate()
+    defer { timedOut.release() }
+    let newer = Gate()
+    defer { newer.release() }
+    let revokes = Counter()
+    let resumed = Counter()
+    service.loginsRevoker = { _ in
+      switch revokes.next() {
+      case 0:
+        await timedOut.wait()
+        _ = resumed.next()
+      case 1:
+        await newer.wait()
+      default:
+        break
+      }
+      return true
+    }
+    let changeA = Task { @MainActor in await service.changeFolder(sandbox.root) }
+    try #require(await timedOut.untilWaiting())
+    firstDeadline.release()
+    #expect(await changeA.value == .busy)
+    let changeB = Task { @MainActor in await service.changeFolder(sandbox.root) }
+    try #require(await newer.untilWaiting())
+    try #require(service.loginsConnection.id == nil)
+    timedOut.release()
+    try #require(await Checkpoint.reached("the timed-out Change Folder resumed") { resumed.value == 1 })
+    await service.untilIdle()
+    for _ in 0..<2000 { await Task.yield() }
+    #expect(service.loginsConnection.id == nil, "the timed-out Change Folder never handed the connection back during the newer revoke")
+    newer.release()
+    #expect(await changeB.value == .connected)
+    #expect(service.loginsConnection.id != nil)
     await service.stopSyncing()
   }
 }

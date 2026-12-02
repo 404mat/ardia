@@ -46,7 +46,7 @@ extension SyncLoginsFixture {
     let service = SyncService(directory: sandbox.state, keyStore: FileKeyStore(directory: sandbox.keys))
     service.withoutWallClockDeadline()
     service.source = FakeSource()
-    #expect(await service.connect(phrase: RecoveryPhrase.words(for: entropy).joined(separator: " "), folder: sandbox.root) == .connected)
+    try #require(await service.connect(phrase: RecoveryPhrase.words(for: entropy).joined(separator: " "), folder: sandbox.root) == .connected)
     await service.syncNow()
     return service
   }
@@ -70,11 +70,14 @@ extension SyncLoginsFixture {
     return deadline
   }
 
-  func settle(_ driver: LoginsDriver) async {
-    for _ in 0..<20 {
+  func settle(_ driver: LoginsDriver, sourceLocation: SourceLocation = #_sourceLocation) async {
+    await Checkpoint.reached("the driver caught up with the service", sourceLocation: sourceLocation) {
       await driver.idle()
-      await Task.yield()
+      guard driver.isActive, driver.canRun(), driver.service.isStarted else { return true }
+      guard let last = driver.lastInputs else { return false }
+      return last.view == driver.service.loginsView && last.connection == driver.service.loginsConnection
     }
+    await driver.idle()
   }
 
   func startingOver(_ sandbox: Sandbox, entropy: Data) async throws -> (SyncService, RecordingKeys) {

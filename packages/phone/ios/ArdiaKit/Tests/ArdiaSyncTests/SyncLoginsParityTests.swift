@@ -60,10 +60,13 @@ import Testing
       if written > LoginRecords.escapedBytes(sample) { disagreements.append("\(sample.debugDescription) writes \(written) bytes") }
     }
     #expect(disagreements == [])
-    let source = try String(contentsOf: Self.repoRoot.appending(path: "packages/sync/src/companion/logins.ts"), encoding: .utf8)
+    let shipped = try String(contentsOf: Self.repoRoot.appending(path: "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-sync.js"), encoding: .utf8)
     let context = JSContext()!
-    for line in source.split(separator: "\n") where line.hasPrefix("export const ") && !line.contains("=>") {
-      context.evaluateScript(String(line.dropFirst("export ".count)).replacingOccurrences(of: "const ", with: "var "))
+    let limits = ["LONGEST_SEALED", "LONGEST_USERNAME", "LONGEST_PROFILE_ESCAPED_BYTES", "MOST_LOGINS", "MOST_LOGIN_BYTES", "ROW_OVERHEAD", "INDEX_HEADER_BYTES", "MOST_INDEX_BYTES"]
+    for line in shipped.split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }) {
+      guard let name = limits.first(where: { line.hasPrefix("const \($0) = ") }) else { continue }
+      #expect(context.objectForKeyedSubscript(name)?.isUndefined != false, "\(name) is declared once in the shipped bundle")
+      context.evaluateScript(line.replacingOccurrences(of: "const ", with: "var "))
     }
     let shared: [String: Int] = [
       "LONGEST_SEALED": LoginRecords.longestSealed, "LONGEST_USERNAME": LoginRecords.longestUsername, "LONGEST_PROFILE_ESCAPED_BYTES": LoginRecords.longestProfileEscapedBytes,
@@ -71,7 +74,8 @@ import Testing
       "INDEX_HEADER_BYTES": LoginRecords.indexHeaderBytes, "MOST_INDEX_BYTES": LoginIndex.mostFileBytes,
     ]
     for (name, native) in shared {
-      #expect(context.evaluateScript(name)?.toInt32() == Int32(native), "\(name)")
+      let value = context.objectForKeyedSubscript(name)
+      #expect(value?.isUndefined == false && value?.toInt32() == Int32(native), "\(name) in the shipped bundle")
     }
   }
 

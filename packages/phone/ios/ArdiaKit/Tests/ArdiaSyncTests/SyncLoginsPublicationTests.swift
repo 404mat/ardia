@@ -325,4 +325,52 @@ import Testing
     let older = try JSONDecoder().decode(SyncSnapshot.self, from: Data(#"{"devices":[],"profiles":[],"logins":[{"owner":"p1","complete":true,"present":[],"logins":[]}]}"#.utf8))
     #expect(SyncService.loginsView(in: older) == .current(OfferedLogins(entries: [], truncated: false)), "a round-3 cache still reads")
   }
+
+  @Test func review3_aWakeQueuedBeforeStopNeverRunsAPass() async throws {
+    let sandbox = try Sandbox()
+    defer { sandbox.remove() }
+    let entropy = RecoveryPhrase.generateEntropy()
+    _ = try seeded(sandbox, entropy: entropy)
+    let service = try await joined(sandbox, entropy: entropy)
+    let kit = LoginsKit()
+    let wake = Notification.Name("review3.wake.\(UUID().uuidString)")
+    let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { _ in .on })
+    driver.wakeOn = wake
+    driver.start()
+    await settle(driver)
+    try #require(kit.filled().count == 4)
+    let reports = Counter()
+    driver.onReport = { _, _ in _ = reports.next() }
+    NotificationCenter.default.post(name: wake, object: nil)
+    driver.stop()
+    for _ in 0..<2000 { await Task.yield() }
+    await driver.idle()
+    #expect(reports.value == 0, "a wake queued before stop never ran a pass")
+    await service.stopSyncing()
+  }
+
+  @Test func review3_aDriverRestartedWhileItsPassWaitsStillRunsTheNewGenerationsPass() async throws {
+    let sandbox = try Sandbox()
+    defer { sandbox.remove() }
+    let entropy = RecoveryPhrase.generateEntropy()
+    _ = try seeded(sandbox, entropy: entropy)
+    let service = try await joined(sandbox, entropy: entropy)
+    let kit = LoginsKit()
+    let firstRead = Gate()
+    defer { firstRead.release() }
+    let reads = Counter()
+    let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { _ in
+      if reads.next() == 0 { await firstRead.wait() }
+      return .on
+    })
+    driver.start()
+    try #require(await firstRead.untilWaiting())
+    driver.stop()
+    driver.start()
+    firstRead.release()
+    #expect(await Checkpoint.reached("the restarted driver published") { kit.shelf != nil })
+    #expect(kit.filled().count == 4)
+    driver.stop()
+    await service.stopSyncing()
+  }
 }
