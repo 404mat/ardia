@@ -1465,6 +1465,52 @@ impl BrowserEngine for MacEngine {
         .map(|_| ())
     }
 
+    fn capture_frame(&self, tab: EngineTabId) -> Reply<Option<crate::CaptureFrame>> {
+        self.tab_async(tab, &json!({ "op": "captureFrame" }), |completion| {
+            let bgra = completion.bytes.clone().unwrap_or_default();
+            let reply = payload(completion)?;
+            if !field::<bool>(&reply, "taken")? {
+                return Ok(None);
+            }
+            let frame = crate::CaptureFrame {
+                frame: field(&reply, "frame")?,
+                width: field(&reply, "width")?,
+                height: field(&reply, "height")?,
+                points_width: field(&reply, "pointsWidth")?,
+                points_height: field(&reply, "pointsHeight")?,
+                bgra,
+            };
+            if frame.is_whole() {
+                Ok(Some(frame))
+            } else {
+                Err(EngineError::BadReply(
+                    "the frame's pixels don't fill it".into(),
+                ))
+            }
+        })
+    }
+
+    fn copy_capture(&self, frame: u64, area: crate::CaptureArea) -> Reply<crate::CapturedImage> {
+        submit_async(
+            |json, id| unsafe { ffi::ardia_bridge_capture_copy(frame, json, id) },
+            &area,
+            |completion| {
+                let png = completion.bytes.clone().unwrap_or_default();
+                let reply = payload(completion)?;
+                Ok(crate::CapturedImage {
+                    width: field(&reply, "width")?,
+                    height: field(&reply, "height")?,
+                    png,
+                })
+            },
+            || EngineError::BadReply("the capture's frame is gone".into()),
+        )
+    }
+
+    fn release_capture(&self, frame: u64) {
+        let _ = unsafe { ffi::ardia_bridge_capture_release(frame) };
+    }
+
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool> {
         self.tab_async(tab, &json!({ "op": "askBeforeLeaving" }), |c| {
             field(&payload(c)?, "leave")

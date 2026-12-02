@@ -769,6 +769,22 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn remember_tab_picture(&self, _tab_id: &TabId) {}
 
+    fn capture_shown(&self, _window_id: &WindowId) -> Option<crate::window::capture::CaptureShown> {
+        None
+    }
+
+    fn start_capture(&self, _window_id: &WindowId, _tab_id: &TabId) -> bool {
+        false
+    }
+
+    fn end_capture(&self, _window_id: &WindowId) {}
+
+    fn capture_area(&self, _window_id: &WindowId, _area: crate::window::capture::CaptureRect) {}
+
+    fn capture_scrolled(&self, _window_id: &WindowId) {}
+
+    fn refresh_capture(&self, _window_id: &WindowId) {}
+
     fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {
         true
     }

@@ -1,0 +1,272 @@
+use std::sync::Arc;
+
+use ardia_state::Action;
+use gpui::{
+    Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px,
+};
+
+use super::support::Browser;
+use crate::mock::HostCall;
+use crate::window::capture::{CaptureRect, CaptureShown};
+
+fn picture() -> Arc<gpui::RenderImage> {
+    Arc::new(gpui::RenderImage::new([image::Frame::new(
+        image::RgbaImage::new(8, 6),
+    )]))
+}
+
+fn capture_calls(browser: &Browser) -> Vec<HostCall> {
+    browser
+        .host
+        .take_calls()
+        .into_iter()
+        .filter(|call| {
+            matches!(
+                call,
+                HostCall::StartCapture { .. }
+                    | HostCall::EndCapture(_)
+                    | HostCall::CaptureArea { .. }
+                    | HostCall::CaptureScrolled(_)
+                    | HostCall::RefreshCapture(_)
+            )
+        })
+        .collect()
+}
+
+fn show(browser: &Browser, cx: &mut TestAppContext, picture_points: (f32, f32)) {
+    browser.host.set_capture_shown(Some(CaptureShown {
+        tab: browser.active(),
+        picture: Some(picture()),
+        picture_points,
+    }));
+    browser.redraw(cx);
+}
+
+fn overlay(browser: &Browser, cx: &mut TestAppContext) -> Option<Bounds<Pixels>> {
+    browser.redraw(cx);
+    browser.bounds(cx, "capture-overlay")
+}
+
+fn capture_up(browser: &Browser, cx: &mut TestAppContext) -> Bounds<Pixels> {
+    show(browser, cx, (1.0, 1.0));
+    let pane = overlay(browser, cx).expect("the capture overlay is up");
+    show(
+        browser,
+        cx,
+        (f32::from(pane.size.width), f32::from(pane.size.height)),
+    );
+    capture_calls(browser);
+    pane
+}
+
+fn visual(browser: &Browser, cx: &mut TestAppContext) -> VisualTestContext {
+    VisualTestContext::from_window(browser.handle.into(), cx)
+}
+
+fn drag(browser: &Browser, cx: &mut TestAppContext, from: Point<Pixels>, to: Point<Pixels>) {
+    let mut visual = visual(browser, cx);
+    visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    let halfway = point((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
+    visual.simulate_mouse_move(halfway, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+}
+
+fn holds_keys(browser: &Browser, cx: &mut TestAppContext) -> bool {
+    browser
+        .handle
+        .update(cx, |view, window, _| {
+            view.capture.focus().is_focused(window)
+        })
+        .expect("the window is open")
+}
+
+#[gpui::test]
+fn the_capture_shortcut_asks_to_start_on_the_active_tab(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    capture_calls(&browser);
+    browser.keys(cx, "shift-cmd-2");
+    assert_eq!(
+        capture_calls(&browser),
+        vec![HostCall::StartCapture {
+            window: browser.window.clone(),
+            tab,
+        }]
+    );
+}
+
+#[gpui::test]
+fn a_drag_over_the_page_copies_that_area_in_page_points(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let pane = capture_up(&browser, cx);
+    assert!(browser.bounds(cx, "capture-hint").is_some());
+    let from = pane.origin + point(px(100.0), px(80.0));
+    let to = from + point(px(200.0), px(100.0));
+    let mut visual = visual(&browser, cx);
+    visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    let selection = browser
+        .bounds(cx, "capture-selection")
+        .expect("the dragged area is drawn");
+    assert_eq!(selection.size, gpui::size(px(200.0), px(100.0)));
+    assert!(browser.bounds(cx, "capture-size").is_some());
+    visual.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(
+        capture_calls(&browser),
+        vec![HostCall::CaptureArea {
+            window: browser.window.clone(),
+            area: CaptureRect {
+                x: 100.0,
+                y: 80.0,
+                w: 200.0,
+                h: 100.0,
+            },
+        }]
+    );
+    assert_eq!(overlay(&browser, cx), None);
+}
+
+#[gpui::test]
+fn a_drag_that_ends_outside_the_page_is_clamped_to_it(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let pane = capture_up(&browser, cx);
+    let from = pane.origin + point(pane.size.width - px(150.0), px(40.0));
+    let to = pane.origin + point(pane.size.width + px(60.0), px(140.0));
+    drag(&browser, cx, from, to);
+    assert_eq!(
+        capture_calls(&browser),
+        vec![HostCall::CaptureArea {
+            window: browser.window.clone(),
+            area: CaptureRect {
+                x: f32::from(pane.size.width) - 150.0,
+                y: 40.0,
+                w: 150.0,
+                h: 100.0,
+            },
+        }]
+    );
+}
+
+#[gpui::test]
+fn a_short_drag_copies_nothing_and_capture_stays_up(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let pane = capture_up(&browser, cx);
+    let from = pane.origin + point(px(100.0), px(100.0));
+    drag(&browser, cx, from, from + point(px(20.0), px(20.0)));
+    assert_eq!(capture_calls(&browser), Vec::<HostCall>::new());
+    assert_eq!(overlay(&browser, cx), Some(pane));
+    assert_eq!(browser.bounds(cx, "capture-selection"), None);
+}
+
+#[gpui::test]
+fn escape_ends_capture_and_gives_the_keys_back(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    capture_up(&browser, cx);
+    assert!(holds_keys(&browser, cx));
+    browser.keys(cx, "escape");
+    assert_eq!(
+        capture_calls(&browser),
+        vec![HostCall::EndCapture(browser.window.clone())]
+    );
+    assert_eq!(overlay(&browser, cx), None);
+    assert!(!holds_keys(&browser, cx));
+}
+
+#[gpui::test]
+fn the_capture_shortcut_again_ends_capture(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    capture_up(&browser, cx);
+    browser.keys(cx, "shift-cmd-2");
+    assert_eq!(
+        capture_calls(&browser),
+        vec![HostCall::EndCapture(browser.window.clone())]
+    );
+}
+
+#[gpui::test]
+fn a_right_click_ends_capture(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let pane = capture_up(&browser, cx);
+    let mut visual = visual(&browser, cx);
+    visual.simulate_mouse_down(pane.center(), MouseButton::Right, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(
+        capture_calls(&browser),
+        vec![HostCall::EndCapture(browser.window.clone())]
+    );
+}
+
+#[gpui::test]
+fn a_scroll_is_forwarded_and_the_drag_survives_it(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let pane = capture_up(&browser, cx);
+    let from = pane.origin + point(px(50.0), px(60.0));
+    let to = from + point(px(120.0), px(90.0));
+    let mut visual = visual(&browser, cx);
+    visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    visual.simulate_event(gpui::ScrollEvent {
+        position: to,
+        delta: gpui::ScrollDelta::Lines(point(0.0, -3.0)),
+        touch_phase: gpui::TouchPhase::Moved,
+        ..gpui::ScrollEvent::default()
+    });
+    assert_eq!(
+        capture_calls(&browser),
+        vec![HostCall::CaptureScrolled(browser.window.clone())]
+    );
+    visual.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(
+        capture_calls(&browser),
+        vec![HostCall::CaptureArea {
+            window: browser.window.clone(),
+            area: CaptureRect {
+                x: 50.0,
+                y: 60.0,
+                w: 120.0,
+                h: 90.0,
+            },
+        }]
+    );
+}
+
+#[gpui::test]
+fn switching_tabs_ends_capture(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    let second = browser.new_tab(cx, "https://example.com/other");
+    browser.act(cx, Action::ActivateTab { tab: first });
+    capture_up(&browser, cx);
+    browser.act(cx, Action::ActivateTab { tab: second });
+    browser.redraw(cx);
+    assert_eq!(
+        capture_calls(&browser),
+        vec![HostCall::EndCapture(browser.window.clone())]
+    );
+    assert_eq!(overlay(&browser, cx), None);
+}
+
+#[gpui::test]
+fn a_frame_that_no_longer_fits_the_page_is_retaken_once(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let pane = capture_up(&browser, cx);
+    show(
+        &browser,
+        cx,
+        (
+            f32::from(pane.size.width) + 40.0,
+            f32::from(pane.size.height),
+        ),
+    );
+    browser.redraw(cx);
+    browser.redraw(cx);
+    assert_eq!(
+        capture_calls(&browser),
+        vec![HostCall::RefreshCapture(browser.window.clone())]
+    );
+    assert_eq!(overlay(&browser, cx), Some(pane));
+}

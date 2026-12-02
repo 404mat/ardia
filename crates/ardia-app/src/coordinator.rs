@@ -322,6 +322,7 @@ pub struct Bridge {
     pub replace_notes: HashMap<TabId, ardia_ui::host::ReplaceNote>,
     pub pin_handoffs: crate::pin_handoff::Handoffs,
     pub tab_pictures: crate::tab_pictures::TabPictures,
+    pub capture: crate::capture::Captures,
     pub webkit: crate::webkit::tabs::WebKitBook,
     pub lifecycle: crate::tab_lifecycle::LifecycleBook,
     pub typed_redirects: crate::typed_redirects::TypedRedirectWatch,
@@ -3967,6 +3968,7 @@ impl UiHost for AppCoordinator {
             || self.password_app_toast_command(command)
             || self.busy_toast_command(command)
             || self.quote_link_command(command)
+            || self.capture_toast_command(command)
     }
 
     fn toast_copied_url(&self, tab: TabId, message: String) -> bool {
@@ -4918,6 +4920,33 @@ impl UiHost for AppCoordinator {
 
     fn remember_tab_picture(&self, tab_id: &TabId) {
         self.remember_picture(tab_id);
+    }
+
+    fn capture_shown(
+        &self,
+        window_id: &WindowId,
+    ) -> Option<ardia_ui::window::capture::CaptureShown> {
+        self.capture_shown_in(window_id)
+    }
+
+    fn start_capture(&self, window_id: &WindowId, tab_id: &TabId) -> bool {
+        self.start_capture_in(window_id, tab_id)
+    }
+
+    fn end_capture(&self, window_id: &WindowId) {
+        self.end_capture_in(window_id);
+    }
+
+    fn capture_area(&self, window_id: &WindowId, area: ardia_ui::window::capture::CaptureRect) {
+        self.capture_area_in(window_id, area);
+    }
+
+    fn capture_scrolled(&self, window_id: &WindowId) {
+        self.capture_scrolled_in(window_id);
+    }
+
+    fn refresh_capture(&self, window_id: &WindowId) {
+        self.refresh_capture_in(window_id);
     }
 
     fn switcher_keys_held(&self, binding: ardia_state::shortcuts::Modifiers) -> bool {

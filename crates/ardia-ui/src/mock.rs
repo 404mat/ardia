@@ -224,6 +224,17 @@ pub enum HostCall {
     Sharing(bool),
     ProfileSynced(ProfileId, bool),
     ProfileTabsSynced(ProfileId, bool),
+    StartCapture {
+        window: WindowId,
+        tab: TabId,
+    },
+    EndCapture(WindowId),
+    CaptureArea {
+        window: WindowId,
+        area: crate::window::capture::CaptureRect,
+    },
+    CaptureScrolled(WindowId),
+    RefreshCapture(WindowId),
 }
 
 type PopupRecord = (String, String, usize, (f32, f32), bool);
@@ -327,6 +338,7 @@ struct Recorded {
     suggestion_asks: Vec<SuggestionAsk>,
     downloads: Option<crate::host::DownloadSettings>,
     live_pointer: Option<gpui::Point<gpui::Pixels>>,
+    capture_shown: Option<crate::window::capture::CaptureShown>,
     #[cfg(test)]
     scrolled_down: std::collections::HashSet<TabId>,
 }
@@ -356,6 +368,20 @@ impl MockUiHost {
             .tab_pictures
             .insert(tab.clone(), picture);
         self.signal.emit(HostTopics::PICTURES);
+    }
+
+    pub fn set_capture_shown(&self, shown: Option<crate::window::capture::CaptureShown>) {
+        self.recorded.lock().capture_shown = shown;
+        self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
+    }
+
+    fn close_capture(&self, call: HostCall) {
+        {
+            let mut recorded = self.recorded.lock();
+            recorded.capture_shown = None;
+            recorded.calls.push(call);
+        }
+        self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
     }
 
     pub fn remembered_pictures(&self) -> Vec<TabId> {
@@ -947,6 +973,37 @@ impl UiHost for MockUiHost {
             .lock()
             .remembered_pictures
             .push(tab_id.clone());
+    }
+
+    fn capture_shown(&self, _window_id: &WindowId) -> Option<crate::window::capture::CaptureShown> {
+        self.recorded.lock().capture_shown.clone()
+    }
+
+    fn start_capture(&self, window_id: &WindowId, tab_id: &TabId) -> bool {
+        self.record(HostCall::StartCapture {
+            window: window_id.clone(),
+            tab: tab_id.clone(),
+        });
+        true
+    }
+
+    fn end_capture(&self, window_id: &WindowId) {
+        self.close_capture(HostCall::EndCapture(window_id.clone()));
+    }
+
+    fn capture_area(&self, window_id: &WindowId, area: crate::window::capture::CaptureRect) {
+        self.close_capture(HostCall::CaptureArea {
+            window: window_id.clone(),
+            area,
+        });
+    }
+
+    fn capture_scrolled(&self, window_id: &WindowId) {
+        self.record(HostCall::CaptureScrolled(window_id.clone()));
+    }
+
+    fn refresh_capture(&self, window_id: &WindowId) {
+        self.record(HostCall::RefreshCapture(window_id.clone()));
     }
 
     fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {

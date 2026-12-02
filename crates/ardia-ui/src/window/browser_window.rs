@@ -113,6 +113,7 @@ pub struct BrowserWindowView {
     pub(crate) dock: Motion,
     pub(crate) peek: Motion,
     pub(crate) peek_motion: crate::content::peek_motion::PeekDriver,
+    pub(crate) capture: crate::window::capture::CaptureUi,
     pub(crate) sidebar_edge: crate::window::sidebar_peek::SidebarEdge,
     pub(crate) profile_switch: Option<(Instant, f32)>,
     pub(crate) shown_profile: ProfileId,
@@ -359,6 +360,7 @@ impl BrowserWindowView {
             dock: Motion::rest(if shown { 1.0 } else { 0.0 }),
             peek: Motion::rest(0.0),
             peek_motion: Default::default(),
+            capture: crate::window::capture::CaptureUi::new(cx.focus_handle()),
             sidebar_edge,
             profile_switch: None,
             shown_profile: profile,
@@ -1254,6 +1256,7 @@ impl BrowserWindowView {
                 pin,
             } => self.drop_tab(tab, before, group, pin, window, cx),
             Msg::Find(find) => self.find(find, window, cx),
+            Msg::Capture(capture) => self.capture(capture, window, cx),
             Msg::FindIn(tab, find) => self.find_in(tab, find, window, cx),
             Msg::MoveTabsToWindow {
                 tabs,
@@ -3905,6 +3908,7 @@ impl BrowserWindowView {
             .and_then(|tab| state.tab(tab.as_str()))
             .filter(|tab| !crate::window::frozen_page::is_frozen(tab))
             .and_then(|_| self.host.frozen_picture(&self.window_id));
+        let capture_scene = self.sync_capture(layout.page(), window, cx);
         if fading
             || sliding
             || overlay_motion
@@ -4288,6 +4292,7 @@ impl BrowserWindowView {
                     crate::window::frozen_page::bridge_layer(&chrome, page, picture)
                 }),
             )
+            .children(capture_scene.map(|scene| self.capture_layer(&chrome, scene, cx)))
             .when_some(collapsed_toolbar, |this, height| {
                 this.child(crate::content::toolbar::toolbar(
                     &chrome,

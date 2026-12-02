@@ -1,0 +1,188 @@
+use std::sync::Arc;
+
+use ardia_state::TabId;
+
+pub const SMALLEST_DRAG: f32 = 30.0;
+pub const DRAG_SLOP: f32 = 4.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CaptureMsg {
+    Toggle,
+    Cancel,
+}
+
+#[derive(Clone)]
+pub struct CaptureShown {
+    pub tab: TabId,
+    pub picture: Option<Arc<gpui::RenderImage>>,
+    pub picture_points: (f32, f32),
+}
+
+impl CaptureShown {
+    pub fn is_up(&self) -> bool {
+        self.picture.is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CaptureRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl CaptureRect {
+    pub fn spanning(from: (f32, f32), to: (f32, f32), bounds: (f32, f32)) -> CaptureRect {
+        let left = from.0.min(to.0).clamp(0.0, bounds.0);
+        let top = from.1.min(to.1).clamp(0.0, bounds.1);
+        let right = from.0.max(to.0).clamp(0.0, bounds.0);
+        let bottom = from.1.max(to.1).clamp(0.0, bounds.1);
+        CaptureRect {
+            x: left,
+            y: top,
+            w: right - left,
+            h: bottom - top,
+        }
+    }
+
+    pub fn copies(&self) -> bool {
+        self.w > SMALLEST_DRAG && self.h > SMALLEST_DRAG
+    }
+}
+
+pub fn frame_fits(pane: (f32, f32), picture_points: (f32, f32)) -> bool {
+    (pane.0 - picture_points.0).abs() <= 1.0 && (pane.1 - picture_points.1).abs() <= 1.0
+}
+
+pub fn size_label(rect: CaptureRect, pixels_wide: f32, points_wide: f32) -> String {
+    let scale = if pixels_wide > 0.0 && points_wide > 0.0 {
+        pixels_wide / points_wide
+    } else {
+        1.0
+    };
+    format!(
+        "{} \u{d7} {}",
+        (rect.w * scale).round(),
+        (rect.h * scale).round()
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CapturePress {
+    pub from: (f32, f32),
+    pub to: (f32, f32),
+    pub bounds: (f32, f32),
+    pub dragging: bool,
+}
+
+impl CapturePress {
+    pub fn at(from: (f32, f32), bounds: (f32, f32)) -> CapturePress {
+        CapturePress {
+            from,
+            to: from,
+            bounds,
+            dragging: false,
+        }
+    }
+
+    pub fn move_to(&mut self, to: (f32, f32)) {
+        self.to = to;
+        let (dx, dy) = (to.0 - self.from.0, to.1 - self.from.1);
+        if dx.hypot(dy) >= DRAG_SLOP {
+            self.dragging = true;
+        }
+    }
+
+    pub fn rect(&self) -> Option<CaptureRect> {
+        self.dragging
+            .then(|| CaptureRect::spanning(self.from, self.to, self.bounds))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drag_spans_its_two_corners_inside_the_page() {
+        let rect = CaptureRect::spanning((300.0, 200.0), (-20.0, 50.0), (800.0, 600.0));
+        assert_eq!(
+            rect,
+            CaptureRect {
+                x: 0.0,
+                y: 50.0,
+                w: 300.0,
+                h: 150.0
+            }
+        );
+    }
+
+    #[test]
+    fn only_a_drag_over_thirty_points_on_both_sides_copies() {
+        assert!(
+            CaptureRect {
+                x: 0.0,
+                y: 0.0,
+                w: 31.0,
+                h: 31.0
+            }
+            .copies()
+        );
+        assert!(
+            !CaptureRect {
+                x: 0.0,
+                y: 0.0,
+                w: 30.0,
+                h: 200.0
+            }
+            .copies()
+        );
+        assert!(
+            !CaptureRect {
+                x: 0.0,
+                y: 0.0,
+                w: 200.0,
+                h: 30.0
+            }
+            .copies()
+        );
+    }
+
+    #[test]
+    fn a_press_becomes_a_drag_only_past_the_slop() {
+        let mut press = CapturePress::at((100.0, 100.0), (800.0, 600.0));
+        press.move_to((102.0, 102.0));
+        assert_eq!(press.rect(), None);
+        press.move_to((300.0, 200.0));
+        assert_eq!(
+            press.rect(),
+            Some(CaptureRect {
+                x: 100.0,
+                y: 100.0,
+                w: 200.0,
+                h: 100.0
+            })
+        );
+        press.move_to((101.0, 101.0));
+        assert!(press.rect().is_some());
+    }
+
+    #[test]
+    fn the_size_reads_in_pixels_of_the_frame() {
+        let rect = CaptureRect {
+            x: 10.0,
+            y: 10.0,
+            w: 200.0,
+            h: 100.5,
+        };
+        assert_eq!(size_label(rect, 1600.0, 800.0), "400 \u{d7} 201");
+        assert_eq!(size_label(rect, 0.0, 800.0), "200 \u{d7} 101");
+    }
+
+    #[test]
+    fn a_frame_fits_a_pane_within_a_point() {
+        assert!(frame_fits((800.0, 600.0), (800.5, 599.2)));
+        assert!(!frame_fits((800.0, 600.0), (800.0, 640.0)));
+    }
+}

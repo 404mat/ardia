@@ -1,0 +1,347 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use ardia_engine::CaptureArea;
+use ardia_state::{TabId, WindowId};
+use ardia_ui::window::capture::{CaptureRect, CaptureShown};
+use gpui::RenderImage;
+
+use crate::counted::Token;
+
+pub(crate) type Taken = (Arc<RenderImage>, (u32, u32), (f32, f32), u64);
+
+#[derive(Default)]
+pub struct Captures {
+    sessions: HashMap<WindowId, Session>,
+    next_attempt: u64,
+    pub(crate) kept: super::save::Kept,
+}
+
+struct Session {
+    tab: TabId,
+    consent: Token,
+    attempt: u64,
+    taking: bool,
+    take_again: bool,
+    scrolls: u64,
+    shown: Option<Shown>,
+}
+
+struct Shown {
+    frame: u64,
+    picture: Arc<RenderImage>,
+    pixels: (u32, u32),
+    points: (f32, f32),
+}
+
+pub struct Ended {
+    pub tab: TabId,
+    pub consent: Token,
+    pub frame: Option<u64>,
+    pixels: (u32, u32),
+    points: (f32, f32),
+}
+
+impl Ended {
+    pub fn area(&self, rect: CaptureRect) -> Option<CaptureArea> {
+        self.frame?;
+        pixel_area(rect, self.pixels, self.points)
+    }
+}
+
+#[derive(Default)]
+pub struct Arrival {
+    pub released: Vec<u64>,
+    pub failed: Option<Token>,
+    pub again: bool,
+}
+
+pub fn pixel_area(
+    rect: CaptureRect,
+    pixels: (u32, u32),
+    points: (f32, f32),
+) -> Option<CaptureArea> {
+    if points.0 <= 0.0 || points.1 <= 0.0 || rect.w <= 0.0 || rect.h <= 0.0 {
+        return None;
+    }
+    let across = f64::from(pixels.0) / f64::from(points.0);
+    let down = f64::from(pixels.1) / f64::from(points.1);
+    Some(CaptureArea {
+        x: (f64::from(rect.x) * across).round(),
+        y: (f64::from(rect.y) * down).round(),
+        width: (f64::from(rect.w) * across).round(),
+        height: (f64::from(rect.h) * down).round(),
+        points_width: f64::from(rect.w),
+        points_height: f64::from(rect.h),
+    })
+}
+
+impl Captures {
+    pub fn begin(&mut self, window: &WindowId, tab: &TabId, consent: Token) -> bool {
+        if self.sessions.contains_key(window) {
+            return false;
+        }
+        self.sessions.insert(
+            window.clone(),
+            Session {
+                tab: tab.clone(),
+                consent,
+                attempt: 0,
+                taking: false,
+                take_again: false,
+                scrolls: 0,
+                shown: None,
+            },
+        );
+        true
+    }
+
+    pub fn shown(&self, window: &WindowId) -> Option<CaptureShown> {
+        let session = self.sessions.get(window)?;
+        Some(CaptureShown {
+            tab: session.tab.clone(),
+            picture: session
+                .shown
+                .as_ref()
+                .map(|shown| Arc::clone(&shown.picture)),
+            picture_points: session
+                .shown
+                .as_ref()
+                .map_or((0.0, 0.0), |shown| shown.points),
+        })
+    }
+
+    pub fn tab_of(&self, window: &WindowId) -> Option<TabId> {
+        self.sessions.get(window).map(|session| session.tab.clone())
+    }
+
+    pub fn windows_of(&self, tab: &TabId) -> Vec<WindowId> {
+        self.sessions
+            .iter()
+            .filter(|(_, session)| &session.tab == tab)
+            .map(|(window, _)| window.clone())
+            .collect()
+    }
+
+    pub fn ask_frame(&mut self, window: &WindowId) -> Option<(TabId, u64)> {
+        self.next_attempt += 1;
+        let attempt = self.next_attempt;
+        let session = self.sessions.get_mut(window)?;
+        if session.taking {
+            session.take_again = true;
+            return None;
+        }
+        session.taking = true;
+        session.attempt = attempt;
+        Some((session.tab.clone(), attempt))
+    }
+
+    pub fn frame_arrived(
+        &mut self,
+        window: &WindowId,
+        attempt: u64,
+        taken: Option<Taken>,
+    ) -> Arrival {
+        let mut arrival = Arrival::default();
+        let Some(session) = self
+            .sessions
+            .get_mut(window)
+            .filter(|s| s.attempt == attempt && s.taking)
+        else {
+            if let Some((_, _, _, frame)) = taken {
+                arrival.released.push(frame);
+            }
+            return arrival;
+        };
+        session.taking = false;
+        arrival.again = std::mem::take(&mut session.take_again);
+        match taken {
+            Some((picture, pixels, points, frame)) => {
+                if let Some(old) = session.shown.replace(Shown {
+                    frame,
+                    picture,
+                    pixels,
+                    points,
+                }) {
+                    arrival.released.push(old.frame);
+                }
+            }
+            None if session.shown.is_none() => {
+                if let Some(ended) = self.sessions.remove(window) {
+                    arrival.failed = Some(ended.consent);
+                }
+                arrival.again = false;
+            }
+            None => {}
+        }
+        arrival
+    }
+
+    pub fn note_scroll(&mut self, window: &WindowId) -> u64 {
+        self.sessions.get_mut(window).map_or(0, |session| {
+            session.scrolls += 1;
+            session.scrolls
+        })
+    }
+
+    pub fn is_latest_scroll(&self, window: &WindowId, scroll: u64) -> bool {
+        self.sessions
+            .get(window)
+            .is_some_and(|session| session.scrolls == scroll)
+    }
+
+    pub fn end(&mut self, window: &WindowId) -> Option<Ended> {
+        let session = self.sessions.remove(window)?;
+        let (frame, pixels, points) = session.shown.map_or((None, (0, 0), (0.0, 0.0)), |shown| {
+            (Some(shown.frame), shown.pixels, shown.points)
+        });
+        Some(Ended {
+            tab: session.tab,
+            consent: session.consent,
+            frame,
+            pixels,
+            points,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture() -> Arc<RenderImage> {
+        Arc::new(RenderImage::new([image::Frame::new(
+            image::RgbaImage::new(2, 2),
+        )]))
+    }
+
+    fn window() -> WindowId {
+        WindowId::new("w1")
+    }
+
+    fn tab() -> TabId {
+        TabId::new("t1")
+    }
+
+    fn taken(frame: u64) -> Option<Taken> {
+        Some((picture(), (1600, 1200), (800.0, 600.0), frame))
+    }
+
+    #[test]
+    fn an_area_in_points_maps_to_the_frames_pixels() {
+        let area = pixel_area(
+            CaptureRect {
+                x: 10.0,
+                y: 20.0,
+                w: 90.0,
+                h: 170.0,
+            },
+            (1600, 1200),
+            (800.0, 600.0),
+        )
+        .unwrap();
+        assert_eq!(
+            (area.x, area.y, area.width, area.height),
+            (20.0, 40.0, 180.0, 340.0)
+        );
+        assert_eq!((area.points_width, area.points_height), (90.0, 170.0));
+        assert!(
+            pixel_area(
+                CaptureRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 10.0,
+                    h: 10.0
+                },
+                (10, 10),
+                (0.0, 0.0)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn one_capture_per_window_and_its_frame_shows_once_taken() {
+        let mut captures = Captures::default();
+        assert!(captures.begin(&window(), &tab(), None));
+        assert!(!captures.begin(&window(), &tab(), None));
+        assert!(!captures.shown(&window()).unwrap().is_up());
+        let (_, attempt) = captures.ask_frame(&window()).unwrap();
+        let arrival = captures.frame_arrived(&window(), attempt, taken(7));
+        assert!(arrival.released.is_empty() && arrival.failed.is_none());
+        let shown = captures.shown(&window()).unwrap();
+        assert!(shown.is_up());
+        assert_eq!(shown.picture_points, (800.0, 600.0));
+    }
+
+    #[test]
+    fn a_frame_asked_while_one_is_coming_is_taken_again_after_it() {
+        let mut captures = Captures::default();
+        captures.begin(&window(), &tab(), None);
+        let (_, first) = captures.ask_frame(&window()).unwrap();
+        assert!(captures.ask_frame(&window()).is_none());
+        let arrival = captures.frame_arrived(&window(), first, taken(1));
+        assert!(arrival.again);
+        let (_, second) = captures.ask_frame(&window()).unwrap();
+        let arrival = captures.frame_arrived(&window(), second, taken(2));
+        assert_eq!(arrival.released, vec![1]);
+    }
+
+    #[test]
+    fn a_frame_that_arrives_after_the_capture_ended_is_released() {
+        let mut captures = Captures::default();
+        captures.begin(&window(), &tab(), None);
+        let (_, attempt) = captures.ask_frame(&window()).unwrap();
+        let ended = captures.end(&window()).unwrap();
+        assert_eq!(ended.frame, None);
+        assert_eq!(
+            captures
+                .frame_arrived(&window(), attempt, taken(9))
+                .released,
+            vec![9]
+        );
+    }
+
+    #[test]
+    fn no_first_frame_fails_the_capture_but_a_missed_refresh_keeps_it() {
+        let mut captures = Captures::default();
+        captures.begin(&window(), &tab(), None);
+        let (_, attempt) = captures.ask_frame(&window()).unwrap();
+        assert!(
+            captures
+                .frame_arrived(&window(), attempt, None)
+                .failed
+                .is_some()
+        );
+        assert!(captures.shown(&window()).is_none());
+        captures.begin(&window(), &tab(), None);
+        let (_, first) = captures.ask_frame(&window()).unwrap();
+        captures.frame_arrived(&window(), first, taken(3));
+        let (_, refresh) = captures.ask_frame(&window()).unwrap();
+        assert!(
+            captures
+                .frame_arrived(&window(), refresh, None)
+                .failed
+                .is_none()
+        );
+        assert!(captures.shown(&window()).unwrap().is_up());
+    }
+
+    #[test]
+    fn a_new_document_in_the_captured_tab_names_its_window() {
+        let mut captures = Captures::default();
+        captures.begin(&window(), &tab(), None);
+        assert_eq!(captures.windows_of(&tab()), vec![window()]);
+        assert!(captures.windows_of(&TabId::new("other")).is_empty());
+    }
+
+    #[test]
+    fn only_the_latest_scroll_settles() {
+        let mut captures = Captures::default();
+        captures.begin(&window(), &tab(), None);
+        let first = captures.note_scroll(&window());
+        let second = captures.note_scroll(&window());
+        assert!(!captures.is_latest_scroll(&window(), first));
+        assert!(captures.is_latest_scroll(&window(), second));
+    }
+}
