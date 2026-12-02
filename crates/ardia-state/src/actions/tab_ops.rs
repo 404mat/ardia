@@ -1171,7 +1171,7 @@ impl Tx<'_> {
         let active = w.active_tab().cloned();
         let eligible = |t: &Tab| {
             Some(&t.id) == active.as_ref()
-                || (!t.page.is_asleep() && !crate::pin_share::is_page_unloaded(self.s, &t.id))
+                || (!t.page.is_asleep() && !crate::pin_share::is_unloaded_pin(self.s, &t.id))
         };
         let rows: Vec<TabId> = self
             .numbered_tabs(window, &eligible)

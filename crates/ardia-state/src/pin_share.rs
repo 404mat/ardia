@@ -209,6 +209,10 @@ pub fn is_page_unloaded(s: &BrowserState, id: &TabId) -> bool {
     !live || holder_of(s, id).is_none()
 }
 
+pub fn is_unloaded_pin(s: &BrowserState, id: &TabId) -> bool {
+    s.in_pinned_container(id.as_str()) && is_page_unloaded(s, id)
+}
+
 type LivePinKeys = Arc<HashSet<String>>;
 
 thread_local! {

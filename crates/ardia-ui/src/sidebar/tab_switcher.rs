@@ -166,7 +166,7 @@ fn switchable(state: &BrowserState, window: &BrowserWindow, tab: &Tab) -> bool {
     tab.window_id == window.id
         && tab.profile_id == window.profile_id
         && !tab.page.is_asleep()
-        && !ardia_state::pin_share::is_page_unloaded(state, &tab.id)
+        && !ardia_state::pin_share::is_unloaded_pin(state, &tab.id)
         && super::model::has_sidebar_row(state, tab)
 }
 

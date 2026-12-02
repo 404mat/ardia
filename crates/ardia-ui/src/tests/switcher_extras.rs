@@ -169,17 +169,17 @@ fn nightly3_one_destination_waits_for_control_up_without_showing_a_panel(cx: &mu
 }
 
 #[gpui::test]
-fn nightly3_hidden_and_holderless_pages_are_left_out_of_both_switcher_orders(
+fn restored_tabs_stay_in_both_switcher_orders_but_unloaded_pins_and_hidden_items_do_not(
     cx: &mut TestAppContext,
 ) {
     let browser = Browser::open(cx);
     let first = browser.active();
-    let unloaded = browser.new_tab(cx, "https://unloaded.example/");
+    let restored = browser.new_tab(cx, "https://restored.example/");
     let item = browser.new_tab(cx, "https://item.example/");
     browser.act(
         cx,
         ardia_state::Action::SetTabLiveItem {
-            tab: item,
+            tab: item.clone(),
             live_item: Some(ardia_state::model::LiveItem {
                 folder_id: "lf".into(),
                 item_id: "1".into(),
@@ -192,16 +192,35 @@ fn nightly3_hidden_and_holderless_pages_are_left_out_of_both_switcher_orders(
     browser.act(
         cx,
         ardia_state::Action::ForgetPages {
-            tabs: vec![unloaded],
+            tabs: vec![restored.clone()],
         },
     );
-    for order in ["recent", "inOrder"] {
-        setting(&browser, cx, "tabSwitcherOrder", order);
-        assert!(matches!(
-            step_from_snapshot(&browser),
-            tab_switcher::Step::Nothing
-        ));
-        assert_eq!(browser.active(), first);
+    let candidates = |browser: &Browser| {
+        let state = browser.state();
+        let window = browser.window.as_str();
+        let now = state.tabs[&first].last_active_at;
+        [
+            tab_switcher::recent_tab_ids(&state, window, now),
+            tab_switcher::in_order_tab_ids(&state, window),
+        ]
+    };
+    assert!(ardia_state::pin_share::is_page_unloaded(
+        &browser.state(),
+        &restored
+    ));
+    for ids in candidates(&browser) {
+        assert!(ids.contains(&first) && ids.contains(&restored), "{ids:?}");
+        assert!(!ids.contains(&item), "{ids:?}");
+    }
+    browser.act(
+        cx,
+        ardia_state::Action::SetPin {
+            tab: restored.clone(),
+            pin: Some(ardia_state::model::TabPin::Row),
+        },
+    );
+    for ids in candidates(&browser) {
+        assert!(!ids.contains(&restored), "{ids:?}");
     }
 }
 
