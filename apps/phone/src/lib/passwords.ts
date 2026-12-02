@@ -14,7 +14,14 @@ export function passwordsMirroredBucket(count: number): PasswordsMirroredBucket 
 
 export const passwordsOffered = (state: PasswordsState | null, syncEnabled: boolean) => syncEnabled && state?.supported === true;
 
-export const passwordsStillOnPhone = (state: PasswordsState | null) => state?.leftOnPhone === true;
+export const passwordsLeftAfterStop = (removed: unknown) => removed === false;
+
+export const passwordsLeftByStopAfter = (leftByStop: boolean, state: PasswordsState | null) => leftByStop && (state === null || state.leftOnPhone === true);
+
+export const passwordsAfterRefresh = <State extends PasswordsState>(previous: { state: State | null; leftByStop: boolean }, read: State | null) =>
+  read ? { state: read, leftByStop: passwordsLeftByStopAfter(previous.leftByStop, read) } : previous;
+
+export const passwordsStillOnPhone = (state: PasswordsState | null, leftByStop = false) => leftByStop || state?.leftOnPhone === true;
 
 export type PasswordsLeftCopy = { title: string; footer: string; action: string };
 
@@ -29,7 +36,7 @@ export type PasswordsCopy = { title: string; autofill: string; on: string; off: 
 export function passwordsCopy(platform: "android" | "ios"): PasswordsCopy {
   const common = { title: "Passwords", autofill: "AutoFill Passwords", on: "On", off: "Off" };
   return platform === "ios"
-    ? { ...common, footerOff: "Turn on Ardia in Settings › General › AutoFill & Passwords to fill passwords from your Mac in Ardia, Safari and other apps.", footerOn: "Passwords from your Mac fill in Ardia, Safari and other apps after Face ID or your passcode." }
+    ? { ...common, footerOff: "Turn on Ardia in Settings › General › AutoFill & Passwords to fill passwords from your Mac in Ardia, Safari and other apps. Passwords from every profile you sync become fillable on this iPhone.", footerOn: "Passwords from every profile you sync fill in Ardia, Safari and other apps on this iPhone after Face ID or your passcode." }
     : {
         ...common,
         autofill: "Fill Passwords from Your Desktop",
