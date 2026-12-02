@@ -1,3 +1,4 @@
+import { withSidebarMove } from "../pins/sidebarOrderEdits";
 import { noteForegroundLink } from "./detours";
 import { withEntry } from "../browser/changes";
 import type { StateCreator } from "zustand";
@@ -22,7 +23,7 @@ import type { ClosedTab, Tab, TabLive } from "../browser/types";
 import { activated, apply, closingTabs, removeTabs, withNewTab, type CloseOptions, type NewTabOptions } from "./tabs";
 import { splitOf } from "../splits/splits";
 import { hasPage, loadedPage, navigationOf, renavigated, wakeOf, withWake } from "./pageSession";
-import { cancelOpening, gateOpening, isGatedUrl, openingSignal, settleOpening } from "./openingGate";
+import { cancelOpening, gateOpening, isGatedUrl, settleOpening } from "./openingGate";
 import { drainLive, setLive, stageLive } from "./tabLive";
 import { steppedTabId } from "./switchOrder";
 
@@ -80,20 +81,20 @@ export const createTabsSlice: StateCreator<BrowserState, [], [], TabsSlice> = (s
       }
       return get().newTab(main, { ...options, profileId, index: undefined });
     }
-    const resolved = options?.url && !options.adoptId ? resolveTyped(get().settings, options.url) : "";
-    if (resolved && !options?.enginePage && openOutsideTab(get(), resolved, windowId)) return "";
-    if (options?.url && resolved && !options.gated && isGatedUrl(resolved)) {
+    if (options?.url && !options.adoptId && !options.enginePage && openOutsideTab(get(), resolveTyped(get().settings, options.url), windowId)) return "";
+    if (options?.url && !options.adoptId && !options.gated && isGatedUrl(options.url)) {
       const profileId = options.profileId ?? get().windows[windowId]?.profileId ?? null;
-      const gated = gateOpening(resolved, { tabId: null, windowId, profileId, via: "newTab" }, null);
+      const gated = gateOpening(options.url, { tabId: null, windowId, profileId, via: "newTab" }, null);
       if ("verdict" in gated) {
         if (gated.verdict && "cancel" in gated.verdict) return "";
-        return get().newTab(windowId, { ...options, url: gated.verdict?.url ?? resolved, gated: true, replaced: !!gated.verdict });
+        return get().newTab(windowId, { ...options, url: gated.verdict?.url ?? options.url, gated: true, replaced: !!gated.verdict });
       }
-      const id = get().newTab(windowId, { ...options, url: undefined, gated: true });
+      const { url, ...blank } = options;
+      const id = get().newTab(windowId, { ...blank, gated: true });
       settleOpening(gated, null, (verdict) => {
-        if (!id || !get().tabs[id] || navigationOf(get().tabs[id]) || openingSignal(`tab:${id}`)) return;
+        if (!id || !get().tabs[id] || navigationOf(get().tabs[id])) return;
         if (verdict && "cancel" in verdict) return get().closeTab(id);
-        get().navigate(id, verdict?.url ?? resolved, { userInitiated: !verdict, gated: true });
+        get().navigate(id, verdict?.url ?? url, { userInitiated: !verdict, gated: true });
       });
       return id;
     }
@@ -260,7 +261,7 @@ export const createTabsSlice: StateCreator<BrowserState, [], [], TabsSlice> = (s
       let k = 0;
       const tabIds = w.tabIds.map((t) => (inSection.has(t) ? moved[k++]! : t));
       const window = { ...w, tabIds };
-      return { windows: { ...s.windows, [w.id]: window }, groups: syncGroupOrder(s.groups, window) };
+      return { ...withSidebarMove(s, w.tabIds, tabIds, [id]), windows: { ...s.windows, [w.id]: window }, groups: syncGroupOrder(s.groups, window) };
     });
   },
 

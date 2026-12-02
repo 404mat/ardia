@@ -34,11 +34,159 @@ pub fn panel_surface(p: &Palette, corner: f32, level: ShadowLevel) -> gpui::Div 
 
 struct DialogMotion {
     appear: Tween,
-    focus: Option<FocusHandle>,
-    focused_once: bool,
 }
 
-type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+enum SheetEscape {
+    FromSheet(DismissHandler),
+    WhenUnfocused(DismissHandler),
+}
+
+type SheetDismiss = Rc<std::cell::RefCell<Option<SheetEscape>>>;
+
+struct SheetScope {
+    surface: FocusHandle,
+    restore: Option<FocusHandle>,
+    dismiss: SheetDismiss,
+    _keys: gpui::Subscription,
+}
+
+pub fn sheet_tab_back(keystroke: &gpui::Keystroke) -> Option<bool> {
+    let m = keystroke.modifiers;
+    (keystroke.key == "tab" && !(m.platform || m.control || m.alt || m.function)).then_some(m.shift)
+}
+
+fn sheet_keys(
+    scope: FocusHandle,
+    own: gpui::AnyWindowHandle,
+    dismiss: SheetDismiss,
+    cx: &mut App,
+) -> gpui::Subscription {
+    cx.intercept_keystrokes(move |event, window, cx| {
+        if window.window_handle() != own || !scope.is_rendered(window) {
+            return;
+        }
+        let lost = window
+            .focused(cx)
+            .is_none_or(|focused| !focused.is_rendered(window));
+        if !lost && !scope.contains_focused(window, cx) {
+            return;
+        }
+        if let Some(back) = sheet_tab_back(&event.keystroke) {
+            cx.stop_propagation();
+            ardia_telemetry::counts::count("sheet_tab_moves");
+            if back {
+                window.focus_prev_in(&scope, cx);
+            } else {
+                window.focus_next_in(&scope, cx);
+            }
+        } else if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+            let handler = match &*dismiss.borrow() {
+                Some(SheetEscape::FromSheet(handler)) => Some(handler.clone()),
+                Some(SheetEscape::WhenUnfocused(handler)) if lost => Some(handler.clone()),
+                _ => None,
+            };
+            if let Some(handler) = handler {
+                cx.stop_propagation();
+                handler(window, cx);
+            }
+        }
+    })
+}
+
+pub fn sheet_focus(
+    id: &ElementId,
+    owned: Option<&FocusHandle>,
+    dismiss: Option<DismissHandler>,
+    window: &mut Window,
+    cx: &mut App,
+) -> FocusHandle {
+    sheet_focus_with_escape(id, owned, dismiss.map(SheetEscape::FromSheet), window, cx)
+}
+
+fn sheet_focus_with_escape(
+    id: &ElementId,
+    owned: Option<&FocusHandle>,
+    dismiss: Option<SheetEscape>,
+    window: &mut Window,
+    cx: &mut App,
+) -> FocusHandle {
+    let key = ElementId::NamedChild(std::sync::Arc::new(id.clone()), "sheet-focus".into());
+    let mut opened = false;
+    let scope = window.use_keyed_state(key, cx, |window, cx| {
+        opened = true;
+        let surface = owned.cloned().unwrap_or_else(|| cx.focus_handle());
+        let own = window.window_handle();
+        cx.on_release(move |scope: &mut SheetScope, cx| {
+            let Some(restore) = scope.restore.take() else {
+                return;
+            };
+            cx.defer(move |cx| {
+                let _ = own.update(cx, |_, window, cx| {
+                    let lost = window
+                        .focused(cx)
+                        .is_none_or(|focused| !focused.is_rendered(window));
+                    if lost && restore.is_rendered(window) {
+                        window.focus(&restore, cx);
+                    }
+                });
+            });
+        })
+        .detach();
+        let dismiss = SheetDismiss::default();
+        SheetScope {
+            _keys: sheet_keys(surface.clone(), own, dismiss.clone(), cx),
+            restore: window.focused(cx).filter(|focused| focused != &surface),
+            dismiss,
+            surface,
+        }
+    });
+    let surface = scope.read(cx).surface.clone();
+    *scope.read(cx).dismiss.borrow_mut() = dismiss;
+    if opened {
+        let take = surface.clone();
+        window.defer(cx, move |window, cx| {
+            if !take.contains_focused(window, cx) {
+                window.focus(&take, cx);
+            }
+        });
+    }
+    surface
+}
+
+#[derive(IntoElement)]
+pub struct SheetFocus {
+    id: ElementId,
+    surface: gpui::Stateful<gpui::Div>,
+    dismiss: Option<DismissHandler>,
+}
+
+impl SheetFocus {
+    pub fn new(id: impl Into<ElementId>, surface: gpui::Stateful<gpui::Div>) -> Self {
+        SheetFocus {
+            id: id.into(),
+            surface,
+            dismiss: None,
+        }
+    }
+
+    pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.dismiss = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for SheetFocus {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = sheet_focus(&self.id, None, self.dismiss, window, cx);
+        self.surface
+            .track_focus(&focus)
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default()
+            })
+    }
+}
+
+pub(crate) type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct Dialog {
@@ -120,35 +268,27 @@ impl RenderOnce for Dialog {
         let now = Instant::now();
         let p = self.p;
         let animated = self.animated;
-        let keyed = self.on_submit.is_some();
-        let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| {
             let mut appear = Tween::at(if animated { 0.0 } else { 1.0 });
             if animated {
                 appear.retarget(1.0, duration::BASE, Curve::Enter, now);
             }
-            DialogMotion {
-                appear,
-                focus: keyed.then(|| cx.focus_handle()),
-                focused_once: false,
-            }
+            DialogMotion { appear }
         });
-        let (appear, running, focus, focus_now) = state.update(cx, |motion, _| {
-            let focus_now = !motion.focused_once && motion.focus.is_some();
-            motion.focused_once = true;
-            (
-                motion.appear.value(now),
-                motion.appear.running(now),
-                motion.focus.clone(),
-                focus_now,
-            )
+        let (appear, running) = state.update(cx, |motion, _| {
+            (motion.appear.value(now), motion.appear.running(now))
         });
         if running {
             window.request_animation_frame();
         }
-        if focus_now && let Some(focus) = &focus {
-            window.focus(focus, cx);
-        }
         let dismiss = self.on_dismiss.clone();
+        let focus = sheet_focus_with_escape(
+            &self.id,
+            None,
+            dismiss.clone().map(SheetEscape::WhenUnfocused),
+            window,
+            cx,
+        );
         let closes = dialog_backdrop_closes(animated, self.backdrop_closes);
         let key_dismiss = self.on_dismiss;
         let submit = self.on_submit;
@@ -168,29 +308,26 @@ impl RenderOnce for Dialog {
             .text_size(px(type_size::body()))
             .opacity(appear)
             .when(appear < 1.0, |this| this.scale(dialog_scale(appear)))
-            .when_some(focus, |this, focus| {
-                this.track_focus(&focus)
-                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        match event.keystroke.key.as_str() {
-                            "escape" => {
-                                if let Some(dismiss) = &key_dismiss {
-                                    cx.stop_propagation();
-                                    dismiss(window, cx);
-                                }
-                            }
-                            "enter"
-                                if key_focus
-                                    .as_ref()
-                                    .is_some_and(|focus| focus.is_focused(window)) =>
-                            {
-                                if let Some(submit) = &submit {
-                                    cx.stop_propagation();
-                                    submit(window, cx);
-                                }
-                            }
-                            _ => {}
+            .track_focus(&focus)
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default()
+            })
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => {
+                        if let Some(dismiss) = &key_dismiss {
+                            cx.stop_propagation();
+                            dismiss(window, cx);
                         }
-                    })
+                    }
+                    "enter" if key_focus.is_focused(window) => {
+                        if let Some(submit) = &submit {
+                            cx.stop_propagation();
+                            submit(window, cx);
+                        }
+                    }
+                    _ => {}
+                }
             })
             .children(self.children);
         div()
@@ -293,6 +430,20 @@ pub fn toast_width(room: Option<f32>, two_actions: bool) -> f32 {
     }
 }
 
+pub fn toast_tint(p: &Palette) -> gpui::Div {
+    div()
+        .debug_selector(|| "toast-tint".into())
+        .absolute()
+        .top(px(-HAIRLINE))
+        .left(px(-HAIRLINE))
+        .right(px(-HAIRLINE))
+        .bottom(px(-HAIRLINE))
+        .rounded(px(radius::panel()))
+        .bg(p.toast_fill)
+        .border(px(HAIRLINE))
+        .border_color(p.popover_border)
+}
+
 pub fn toast_card(
     p: &Palette,
     title: impl Into<SharedString>,
@@ -319,12 +470,12 @@ pub fn toast_card_lines(
         .px(px(space::XL))
         .py(px(space::ML))
         .rounded(px(radius::panel()))
-        .bg(p.toast_fill)
         .border(px(HAIRLINE))
-        .border_color(p.popover_border)
+        .border_color(gpui::transparent_black())
         .shadow(shadows(&shadow::CARD, p.dark))
         .relative()
         .child(material_layer(TOAST_MATERIAL, radius::panel(), HAIRLINE))
+        .child(toast_tint(p))
         .flex()
         .flex_row()
         .items_center()
@@ -447,6 +598,101 @@ pub fn is_press_key(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct ToastProbe {
+        p: Palette,
+    }
+
+    impl gpui::Render for ToastProbe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            div().size_full().p(px(40.)).child(toast_card(
+                &self.p,
+                "Copied Current URL",
+                None,
+                Some(Icon::Link),
+                None,
+                Vec::new(),
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn a_toast_paints_its_fill_and_border_over_its_material_in_light_and_dark(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use ardia_state::BrowserState;
+        use ardia_state::persistence::session::{LoadOptions, SessionData};
+        let state = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 0);
+        for appearance in [gpui::WindowAppearance::Dark, gpui::WindowAppearance::Light] {
+            let p = crate::look::Look::new(&state, "missing", appearance).p;
+            let window = cx.add_window(move |_, _| ToastProbe { p });
+            gpui::VisualTestContext::from_window(window.into(), cx)
+                .set_composites_visual_effects(true);
+            let (material, fill, border, edges) = cx
+                .update_window(window.into(), |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let scale = window.scale_factor();
+                    let scene = window.rendered_scene();
+                    let mut edges: Vec<[f32; 7]> = scene
+                        .quads
+                        .iter()
+                        .filter(|quad| quad.border_color == p.popover_border)
+                        .map(|quad| {
+                            let widths = quad.border_widths;
+                            let radii = quad.corner_radii;
+                            let b = quad.bounds;
+                            [
+                                widths.top.0.max(widths.left.0) / scale,
+                                widths.top.0.min(widths.right.0).min(widths.bottom.0) / scale,
+                                radii.top_left.0.min(radii.bottom_right.0) / scale,
+                                b.origin.x.0,
+                                b.origin.y.0,
+                                b.size.width.0,
+                                b.size.height.0,
+                            ]
+                        })
+                        .collect();
+                    edges.dedup();
+                    let edges: Vec<(f32, f32, f32)> =
+                        edges.iter().map(|e| (e[0], e[1], e[2])).collect();
+                    let material = scene
+                        .visual_effect_regions
+                        .first()
+                        .map(|region| region.order)
+                        .expect("the toast's material");
+                    let fill = scene
+                        .quads
+                        .iter()
+                        .filter(|quad| quad.background.as_solid() == Some(p.toast_fill))
+                        .map(|quad| quad.order)
+                        .max()
+                        .expect("the toast's fill");
+                    let border = scene
+                        .quads
+                        .iter()
+                        .filter(|quad| quad.border_color == p.popover_border)
+                        .map(|quad| quad.order)
+                        .max()
+                        .expect("the toast's border");
+                    (material, fill, border, edges)
+                })
+                .expect("the probe window is open");
+            assert!(
+                fill > material && border > material,
+                "{appearance:?}: the toast's tint and edge sit on its blur (material {material}, fill {fill}, border {border})"
+            );
+            assert_eq!(
+                edges,
+                vec![(HAIRLINE, HAIRLINE, radius::panel())],
+                "{appearance:?}: one even hairline at the panel radius, as the old Panel drew it, never a second edge thickening the corners"
+            );
+        }
+    }
 
     #[test]
     fn toasts_fit_the_room_left_by_the_edges() {

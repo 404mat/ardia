@@ -720,7 +720,7 @@ fn data_left_by_a_removal_is_deleted_on_the_next_rescan() {
 
 #[test]
 fn a_fetch_that_times_out_after_sharing_restarts_is_not_counted_in_the_new_period() {
-    let started = crate::telemetry::test_client::start(true);
+    let started = crate::telemetry::test_client::start_shared(true);
     let dir = tempfile::tempdir().unwrap();
     write_plugin(
         dir.path(),
@@ -2216,7 +2216,7 @@ mod official_installs {
 
     #[test]
     fn a_download_that_doesnt_match_counts_its_cause() {
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_shared(true);
         let dir = tempfile::tempdir().unwrap();
         let archive = good_archive("kit");
         let (service, _env) = official_service(dir.path(), &archive);
@@ -2416,7 +2416,7 @@ mod official_updates_flow {
 
     #[test]
     fn an_update_download_that_cant_be_unpacked_counts_its_cause() {
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_shared(true);
         let dir = tempfile::tempdir().unwrap();
         let next = b"not a gzip file at all".to_vec();
         let (service, _) = installed_then_pinned(dir.path(), &next);
@@ -2497,9 +2497,7 @@ mod official_updates_flow {
             true
         ));
         drop(rx);
-        wait_for(|| {
-            service.official_store().active_sha("kit").as_deref() == Some(next_sha.as_str())
-        });
+        wait_for_switch(&service, &next_sha);
         assert_eq!(service.official_plugins()[0].update, None);
         assert!(
             read_records(&service.folders().data_dir)["kit"]
@@ -2507,6 +2505,99 @@ mod official_updates_flow {
                 .is_none()
         );
         service.stop_all();
+    }
+
+    fn wait_for_switch(service: &PluginService, sha: &str) {
+        let expected = crate::plugins::official::folder_id(sha);
+        wait_for(|| {
+            let state = service.state.lock();
+            state
+                .listings
+                .get("kit")
+                .is_some_and(|listing| listing.folder_id == expected)
+                && state.active("kit").is_some()
+        });
+    }
+
+    fn approve_as_bundled(service: &PluginService, text: &str) -> String {
+        let data = &service.folders().data_dir;
+        let mut records = read_records(data);
+        let bundled = crate::plugins::records::approval_hash(
+            text,
+            crate::plugins::folders::BUNDLED_FOLDER_ID,
+        );
+        let record = records.get_mut("kit").expect("kit's record");
+        record.approved = Some(bundled.clone());
+        record.previous = None;
+        crate::plugins::records::write_records(data, &records).unwrap();
+        bundled
+    }
+
+    fn migrations() -> u64 {
+        ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
+            .get("official_migrations_kept")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn an_approval_of_the_bundled_copy_keeps_an_update_that_asks_for_more() {
+        let _started = crate::telemetry::test_client::start_shared(true);
+        let dir = tempfile::tempdir().unwrap();
+        let next = archive("1.1.0", r#","permissions":{"storage":true}"#);
+        let (service, next_sha) = installed_then_pinned(dir.path(), &next);
+        let bundled = approve_as_bundled(
+            &service,
+            &manifest("kit", "1.1.0", r#","permissions":{"storage":true}"#),
+        );
+        migrations();
+        service.start();
+        wait_for_switch(&service, &next_sha);
+        assert!(
+            PluginHost::consent(service.as_ref()).is_none(),
+            "no review asked"
+        );
+        let record = read_records(&service.folders().data_dir)["kit"].clone();
+        assert_eq!(
+            record.approved,
+            Some(crate::plugins::records::approval_hash(
+                &manifest("kit", "1.1.0", r#","permissions":{"storage":true}"#),
+                &crate::plugins::official::folder_id(&next_sha),
+            ))
+        );
+        assert_eq!(record.previous, Some(bundled));
+        assert_eq!(migrations(), 1);
+        assert!(service.settings_detail("kit").unwrap().active);
+        service.stop_all();
+    }
+
+    #[test]
+    fn an_approval_of_the_bundled_copy_turns_the_same_installed_copy_on() {
+        let _started = crate::telemetry::test_client::start(true);
+        let dir = tempfile::tempdir().unwrap();
+        let first = archive("1.0.0", "");
+        let (service, _) = installed_then_pinned(dir.path(), &first);
+        approve_as_bundled(&service, &manifest("kit", "1.0.0", ""));
+        migrations();
+        service.start();
+        wait_for(|| service.settings_detail("kit").is_some_and(|d| d.active));
+        assert_eq!(migrations(), 1);
+        let other = approve_as_bundled(&service, &manifest("kit", "0.9.0", ""));
+        service.stop_all();
+        let again = PluginService::new(service.folders().clone(), Arc::new(FakeEnv::default()));
+        migrations();
+        again.start();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !again.settings_detail("kit").unwrap().active,
+            "another text's approval"
+        );
+        assert_eq!(
+            read_records(&again.folders().data_dir)["kit"].approved,
+            Some(other)
+        );
+        assert_eq!(migrations(), 0);
+        again.stop_all();
     }
 }
 
@@ -2605,7 +2696,7 @@ mod program_links {
 
     #[test]
     fn a_conflict_can_be_cleared_and_relinked() {
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_shared(true);
         let dir = tempfile::tempdir().unwrap();
         let (service, data) = linked_service(dir.path(), true);
         std::fs::create_dir_all(data.join("bin")).unwrap();
@@ -3203,6 +3294,7 @@ fn a_plugin_page_tab_keeps_its_address_and_never_reaches_the_engine() {
 
 #[test]
 fn config_json_themes_from_files_and_plugins_become_the_base_palette() {
+    let _base_theme_lock = crate::config_theme::isolated_base_theme();
     use ardia_theme::theme_file::base_roles;
     use ardia_theme::{RgbaColor, tokens};
     let dir = tempfile::tempdir().unwrap();

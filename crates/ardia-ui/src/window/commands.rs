@@ -13,7 +13,7 @@ use crate::host::{DevToolsPanel, PageCommand, UtilityWindowKind};
 use crate::msg::{FindMsg, Msg, RenameTarget};
 use crate::pages::{OpenPlan, PageKind, plan_open};
 use crate::popovers::menu_items::link_text;
-use crate::settings::rows::Pane;
+use crate::settings::SettingsDestination;
 use crate::window::browser_window::BrowserWindowView;
 
 fn is_web_page(url: &str) -> bool {
@@ -67,6 +67,12 @@ impl BrowserWindowView {
             window,
             cx,
         );
+    }
+
+    fn window_profile(&self) -> Option<ProfileId> {
+        self.state
+            .window(self.window_id.as_str())
+            .map(|w| w.profile_id.clone())
     }
 
     fn profile_step(&self, delta: i32) -> Option<ProfileId> {
@@ -192,14 +198,32 @@ impl BrowserWindowView {
             .unwrap_or_default()
     }
 
-    fn copy_url(&mut self, markdown: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn command_page(&self, command: Command) -> Option<Arc<Tab>> {
+        if command.acts_on_peek()
+            && let Some(peek) = self.state.shown_peek(self.window_id.as_str())
+            && let Some(page) = self.state.tab(peek.tab_id.as_str())
+        {
+            ardia_telemetry::counts::count("peek_page_commands");
+            return Some(page.clone());
+        }
+        self.active_tab()
+    }
+
+    fn copy_url(
+        &mut self,
+        markdown: bool,
+        page: Option<Arc<Tab>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let selected: Vec<Arc<Tab>> = self
             .selected_tabs()
             .iter()
             .filter_map(|id| self.state.tab(id.as_str()).cloned())
             .filter(|t| !t.url.is_empty())
             .collect();
-        if selected.len() > 1 {
+        let peek_shown = self.state.shown_peek(self.window_id.as_str()).is_some();
+        if selected.len() > 1 && !peek_shown {
             let refs: Vec<&Tab> = selected.iter().map(|t| t.as_ref()).collect();
             if let Some(text) = link_text(&refs, markdown) {
                 ardia_telemetry::counts::count("url_copies");
@@ -209,7 +233,7 @@ impl BrowserWindowView {
             }
             return;
         }
-        let Some(tab) = self.active_tab().filter(|t| !t.url.is_empty()) else {
+        let Some(tab) = page.filter(|t| !t.url.is_empty()) else {
             return;
         };
         let Some(text) = link_text(&[tab.as_ref()], markdown) else {
@@ -414,11 +438,18 @@ impl BrowserWindowView {
                     .filter(|c| c.parent_id.as_ref() == Some(&at.id))
                     .cloned()
                     .collect();
-                let mut filed = Vec::new();
+                let mut child_by_tab: std::collections::HashMap<&TabId, usize> =
+                    std::collections::HashMap::new();
+                for (ix, child) in children.iter().enumerate() {
+                    for tab in &child.tab_ids {
+                        child_by_tab.entry(tab).or_insert(ix);
+                    }
+                }
+                let mut filed = std::collections::HashSet::new();
                 for tab in &at.tab_ids {
-                    if let Some(child) = children.iter().find(|c| c.tab_ids.contains(tab)) {
-                        if !filed.contains(&child.id) {
-                            filed.push(child.id.clone());
+                    if let Some(&ix) = child_by_tab.get(tab) {
+                        let child = &children[ix];
+                        if filed.insert(child.id.clone()) {
                             stack.push((Arc::clone(child), Some(folder.clone())));
                         }
                         continue;
@@ -463,56 +494,44 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(profile) = tabs
-            .first()
-            .and_then(|t| self.state.tab(t.as_str()))
-            .map(|t| t.profile_id.clone())
-        else {
+        match target {
+            Some(target) => {
+                for tab in tabs {
+                    self.host.dispatch(Action::MoveTab {
+                        tab,
+                        window: target.clone(),
+                        index: usize::MAX,
+                    });
+                }
+            }
+            None => {
+                self.host
+                    .dispatch(Action::TearOffTabs { tabs, frame: None });
+            }
+        }
+        self.on_store(ardia_state::Topics::ALL, window, cx);
+    }
+
+    pub(crate) fn tear_off(
+        &mut self,
+        tabs: Vec<TabId>,
+        at: (f32, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.state.window(self.window_id.as_str()) else {
             return;
         };
-        let fresh = target.is_none();
-        let target = match target {
-            Some(target) => Some(target),
-            None => self
-                .host
-                .store()
-                .dispatch(Action::OpenWindow {
-                    kind: WindowKind::Main,
-                    profile: Some(profile),
-                    url: None,
-                    frame: None,
-                })
-                .ok()
-                .and_then(|outcome| outcome.window),
-        };
-        let Some(target) = target else {
+        if source.kind != WindowKind::Main
+            || tabs.is_empty()
+            || source.tab_ids.iter().all(|t| tabs.contains(t))
+        {
             return;
-        };
-        let blank: Vec<TabId> = if fresh {
-            self.host
-                .store()
-                .snapshot()
-                .view_tabs(target.as_str(), None)
-                .into_iter()
-                .filter(|t| t.url.is_empty() && !t.is_pinned() && !tabs.contains(&t.id))
-                .map(|t| t.id.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        for tab in tabs {
-            self.host.dispatch(Action::MoveTab {
-                tab,
-                window: target.clone(),
-                index: usize::MAX,
-            });
         }
-        if !blank.is_empty() {
-            self.host.dispatch(Action::CloseTabs {
-                tabs: blank,
-                last_closes_window: false,
-            });
-        }
+        let frame = source
+            .frame
+            .map(|frame| torn_off_frame(frame, at, crate::scale::current()));
+        self.host.dispatch(Action::TearOffTabs { tabs, frame });
         self.on_store(ardia_state::Topics::ALL, window, cx);
     }
 
@@ -583,11 +602,12 @@ impl BrowserWindowView {
     pub(crate) fn run_pressed_command(
         &mut self,
         id: &str,
+        shortcut_modifiers: Option<ardia_state::shortcuts::Modifiers>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.press_shown_tab_number(id, window, cx) {
-            self.run_command(id, window, cx);
+            self.run_command_with_modifiers(id, shortcut_modifiers, window, cx);
         }
     }
 
@@ -620,6 +640,16 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_command_with_modifiers(id, None, window, cx);
+    }
+
+    fn run_command_with_modifiers(
+        &mut self,
+        id: &str,
+        shortcut_modifiers: Option<ardia_state::shortcuts::Modifiers>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if id == crate::sidebar::strip_modes::STRIP_LIST_COMMAND {
             ardia_telemetry::counts::count("tab_strip_list_opens_from_count");
             crate::sidebar::search_tabs::open(self, window, cx);
@@ -765,6 +795,14 @@ impl BrowserWindowView {
             }));
             return;
         }
+        if id == crate::sidebar::tab_switcher::KEY_ID {
+            return;
+        }
+        if id == crate::sidebar::tab_switcher::CLOSE_ROW_ID {
+            self.close_switcher_row(window, cx);
+            cx.notify();
+            return;
+        }
         if id == crate::sidebar::tab_switcher::COMMIT_ID {
             if let Some(msg) = crate::sidebar::tab_switcher::commit_message(
                 &self.state,
@@ -780,12 +818,21 @@ impl BrowserWindowView {
             log::debug!("unknown command {id}");
             return;
         };
+        if command == Command::CloseTab
+            && crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
+        {
+            if window.last_key_down_held() != Some(true) {
+                self.close_switcher_row(window, cx);
+            }
+            cx.notify();
+            return;
+        }
         let _span = ardia_profile::command(command.id());
         if self.blocked_here(command) || self.setting_command(command, arg, window, cx) {
             return;
         }
         let window_id = self.window_id.clone();
-        let active = self.active_tab();
+        let active = self.command_page(command);
         let tab = active.as_ref().map(|t| t.id.clone());
         let send = |this: &mut Self, msg: Msg, window: &mut Window, cx: &mut Context<Self>| {
             this.handle(msg, window, cx)
@@ -843,6 +890,12 @@ impl BrowserWindowView {
             }
             Command::CloseTab if arg.is_none() && self.panel.is_open() && !self.panel.is_hero() => {
                 self.close_panel(window, cx)
+            }
+            Command::CloseTab
+                if arg.is_none() && self.state.shown_peek(window_id.as_str()).is_some() =>
+            {
+                ardia_telemetry::counts::count("close_tab_closed_peek");
+                self.dispatch(Action::ClosePeek { window: window_id }, window, cx)
             }
             Command::CloseTab if self.selected_tabs().len() > 1 => {
                 let tabs = self.selected_tabs();
@@ -905,8 +958,8 @@ impl BrowserWindowView {
             Command::UndoClearTabs => {
                 self.dispatch(Action::UndoClear { window: window_id }, window, cx)
             }
-            Command::CopyUrl => self.copy_url(false, window, cx),
-            Command::CopyUrlAsMarkdown => self.copy_url(true, window, cx),
+            Command::CopyUrl => self.copy_url(false, active, window, cx),
+            Command::CopyUrlAsMarkdown => self.copy_url(true, active, window, cx),
             Command::FindInPage | Command::FindAndReplace if arg.is_some() => {
                 let find = if matches!(command, Command::FindInPage) {
                     FindMsg::Open
@@ -962,8 +1015,16 @@ impl BrowserWindowView {
                         Command::ZoomOut => -1,
                         _ => 0,
                     };
-                    send(self, Msg::Zoom { tab, step }, window, cx);
-                    self.site_msg(crate::site::SiteMsg::ZoomChanged, window, cx);
+                    send(
+                        self,
+                        Msg::Zoom {
+                            tab: tab.clone(),
+                            step,
+                        },
+                        window,
+                        cx,
+                    );
+                    self.site_msg(crate::site::SiteMsg::ZoomChanged(tab), window, cx);
                 }
             }
             Command::DevTools
@@ -981,19 +1042,8 @@ impl BrowserWindowView {
             }
             Command::ViewSource => {
                 if let Some(page) = active.as_ref().filter(|t| is_web_page(&t.url)) {
-                    self.dispatch(
-                        Action::NewTab {
-                            window: window_id,
-                            tab: NewTab {
-                                url: Some(format!("view-source:{}", page.url)),
-                                opener: Some(page.id.clone()),
-                                profile: Some(page.profile_id.clone()),
-                                ..NewTab::default()
-                            },
-                        },
-                        window,
-                        cx,
-                    );
+                    self.host
+                        .page_command(page.id.clone(), PageCommand::ViewSource);
                 }
             }
             Command::NextTab => self.dispatch(
@@ -1021,6 +1071,40 @@ impl BrowserWindowView {
                 ) {
                     crate::sidebar::tab_switcher::Step::Activate(tab) => {
                         self.dispatch(Action::ActivateTab { tab }, window, cx)
+                    }
+                    crate::sidebar::tab_switcher::Step::Opened => {
+                        use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
+                        use ardia_state::shortcuts::{Modifiers, Platform};
+
+                        let binding = if arg == Some("backward") {
+                            SWITCHER_BACKWARD
+                        } else {
+                            SWITCHER_FORWARD
+                        };
+                        self.switcher_modifiers = shortcut_modifiers.unwrap_or_else(|| {
+                            self.state
+                                .shortcut_map(Platform::current())
+                                .primary(binding)
+                                .map_or(Modifiers::NONE, |shortcut| shortcut.modifiers)
+                        });
+                        let modifiers = self.switcher_modifiers;
+                        let can_track_release =
+                            shortcut_modifiers.is_none() || window.is_window_active();
+                        if !can_track_release
+                            || !(modifiers.control || modifiers.command || modifiers.option)
+                            || !self.host.switcher_keys_held(modifiers)
+                        {
+                            self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
+                            return;
+                        }
+                        if self.state.settings.tab_switcher_view
+                            == ardia_state::settings::TabSwitcherView::Thumbnails
+                            && let Some(tab) = &tab
+                        {
+                            self.host.remember_tab_picture(tab);
+                        }
+                        self.take_keyboard_for_switcher(window, cx);
+                        cx.notify()
                     }
                     _ => cx.notify(),
                 }
@@ -1154,16 +1238,23 @@ impl BrowserWindowView {
                 window,
                 cx,
             ),
-            Command::OpenSettings => {
-                send(self, Msg::Utility(UtilityWindowKind::Settings), window, cx)
+            Command::OpenSettings
+            | Command::ManagePlugins
+            | Command::ManageExtensions
+            | Command::Autofill
+            | Command::KeyboardShortcuts => {
+                let msg =
+                    match SettingsDestination::from_command(command, arg, self.window_profile()) {
+                        Some(Some(destination)) => Msg::SettingsTo(destination),
+                        _ => Msg::Utility(UtilityWindowKind::Settings),
+                    };
+                send(self, msg, window, cx)
             }
             Command::ClearBrowsingData => {
                 crate::pages::history::request_clear_data(&window_id);
                 self.open_internal(PageKind::History, window, cx);
                 cx.notify();
             }
-            Command::ManagePlugins => send(self, Msg::SettingsAt(Pane::Plugins), window, cx),
-            Command::ManageExtensions => send(self, Msg::SettingsAt(Pane::Extensions), window, cx),
             Command::PinExtensions => send(self, Msg::PinDialog(true), window, cx),
             Command::AddExtension => send(
                 self,
@@ -1190,8 +1281,6 @@ impl BrowserWindowView {
                     );
                 }
             }
-            Command::Autofill => send(self, Msg::SettingsAt(Pane::Autofill), window, cx),
-            Command::KeyboardShortcuts => send(self, Msg::SettingsAt(Pane::Shortcuts), window, cx),
             Command::ImportBrowserData => {
                 send(self, Msg::Utility(UtilityWindowKind::Import), window, cx)
             }
@@ -1569,11 +1658,75 @@ impl BrowserWindowView {
 }
 
 impl BrowserWindowView {
+    fn close_switcher_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = crate::sidebar::tab_switcher::row_to_close(
+            self.window_id.as_str(),
+            std::time::Instant::now(),
+        ) else {
+            return;
+        };
+        if self.state.split_of(tab.as_str()).is_some() {
+            ardia_telemetry::counts::count("split_pane_closes");
+        }
+        let leaves_empty = self.state.leaves_empty_window(&tab);
+        self.dispatch(
+            Action::CloseTabs {
+                tabs: vec![tab.clone()],
+                last_closes_window: !leaves_empty,
+            },
+            window,
+            cx,
+        );
+        crate::sidebar::tab_switcher::note_row_closed(&self.state, self.window_id.as_str(), &tab);
+    }
+
     fn open_internal(&mut self, kind: PageKind, window: &mut Window, cx: &mut Context<Self>) {
         match plan_open(&self.state, &self.window_id, kind) {
             OpenPlan::Activate(tab) => self.dispatch(Action::ActivateTab { tab }, window, cx),
             OpenPlan::NavigateIn(_) => self.open_input(kind.page().url(), false, window, cx),
             OpenPlan::NewTab => self.open_input(kind.page().url(), true, window, cx),
         }
+    }
+}
+
+pub const TORN_OFF_GRAB: (f64, f64) = (90.0, 70.0);
+
+pub fn torn_off_frame(
+    from: ardia_state::model::Frame,
+    at: (f32, f32),
+    scale: f32,
+) -> ardia_state::model::Frame {
+    let scale = f64::from(scale);
+    let x = from.x + f64::from(at.0) * scale;
+    let y = from.y + from.height - f64::from(at.1) * scale;
+    ardia_state::model::Frame::new(
+        (x - TORN_OFF_GRAB.0 * scale).round(),
+        (y - from.height + TORN_OFF_GRAB.1 * scale).round(),
+        from.width,
+        from.height,
+    )
+}
+
+#[cfg(test)]
+mod torn_off_tests {
+    use super::*;
+    use ardia_state::model::Frame;
+
+    #[test]
+    fn a_tab_dropped_outside_opens_a_window_whose_grab_offsets_are_root_points_at_the_scale() {
+        let from = Frame::new(5000.0, 0.0, 1000.0, 800.0);
+        assert_eq!(
+            torn_off_frame(from, (700.0, 100.0), 1.5),
+            Frame::new(
+                5000.0 + 1050.0 - 135.0,
+                800.0 - 150.0 - 800.0 + 105.0,
+                1000.0,
+                800.0
+            )
+        );
+        assert_eq!(
+            torn_off_frame(Frame::new(100.0, 200.0, 1000.0, 800.0), (40.0, 60.0), 1.0),
+            Frame::new(50.0, 210.0, 1000.0, 800.0)
+        );
     }
 }

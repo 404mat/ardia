@@ -1,3 +1,4 @@
+export { appIcon } from "./appIcon";
 export { blocking } from "./blocking";
 export { browseForMe, BrowseForMeSettings, type BrowseForMeEvent, type BrowseForMeOutcome, type ChatGPTAccountState, type ChatGPTModelChoice } from "./browseForMe";
 export { defaultBrowser, type DefaultBrowserStatus } from "./defaultBrowser";
@@ -40,6 +41,7 @@ export { scanLab, scanner, ScanView, type ScanError, type ScanPermission, type S
 export { clipboard, type ClipboardOffer } from "./clipboard";
 export {
   DeckBackdrop,
+  DeckPark,
   FilmGrain,
   Frost,
   FrostSource,

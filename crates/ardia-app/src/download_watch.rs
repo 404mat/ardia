@@ -8,9 +8,30 @@ use ardia_state::{BrowserState, WindowId};
 use serde_json::Value;
 
 use crate::coordinator::AppCoordinator;
+use crate::counted::Counted;
 use crate::events_pump::state_download;
 
 pub const SCRATCH_DOWNLOADS: &str = "Downloads";
+
+pub fn unreached_new_download(
+    seen_before: bool,
+    download: &ardia_state::downloads::Download,
+    state: &ardia_state::BrowserState,
+) -> Option<&'static str> {
+    if seen_before || download.state != ardia_state::downloads::DownloadState::Downloading {
+        return None;
+    }
+    let Some(listed) = state.downloads.get(download.id.as_str()) else {
+        return download
+            .is_private()
+            .then_some("private_downloads_dropped_at_start");
+    };
+    let shown = state
+        .windows
+        .keys()
+        .any(|window| ardia_state::downloads::download_visible_in(state, listed, window));
+    (!shown).then_some("downloads_started_in_no_window")
+}
 
 pub fn scratch_download_folder(
     scratch: bool,
@@ -111,11 +132,18 @@ impl AppCoordinator {
         let item = self.note_download_item(item);
         let mut download = state_download(profile, &item);
         self.open_if_done(&download);
-        let shown = self.store().snapshot().downloads.get(&item.id).cloned();
+        let before = self.store().snapshot();
+        let shown = before.downloads.get(&item.id).cloned();
+        let seen_before = shown.is_some() || before.downloads.has_ended(&item.id);
         self.note_downloaded_file(shown.as_ref(), &mut download);
         self.dispatch_quietly(Action::UpsertDownload {
             download: Box::new(download.clone()),
         });
+        if let Some(counter) =
+            unreached_new_download(seen_before, &download, &self.store().snapshot())
+        {
+            ardia_telemetry::counts::count(counter);
+        }
         if !listed {
             self.open_downloads_panel_for(shown.as_ref(), &download);
         }
@@ -151,36 +179,78 @@ impl AppCoordinator {
             else {
                 continue;
             };
-            if !self.bridge.lock().downloads_watched.insert(dir.clone()) {
-                continue;
+            let retry = self.bridge.lock().downloads_relist_pending.remove(&dir);
+            if let Some(retry) = retry {
+                retry.run(|()| self.list_engine_downloads(engine, dir, false));
+            } else if self.bridge.lock().downloads_watched.insert(dir.clone()) {
+                self.list_engine_downloads(engine, dir, true);
             }
-            let scratch = self.config().scratch;
-            let data_dir = self.config().data_dir.clone();
-            let me = self.weak();
-            self.spawn(async move {
-                if scratch {
-                    keep_downloads_in(engine.as_ref(), &dir, data_dir.as_deref()).await;
-                }
-                let answer = Services::new(engine.as_ref(), &dir)
-                    .downloads()
-                    .list()
-                    .await;
-                let Some(me) = me.upgrade() else {
-                    return;
-                };
-                match answer {
-                    Ok(answer) => {
-                        for item in listed_items(&answer) {
+        }
+    }
+
+    pub(crate) fn relist_engine_downloads(&self) {
+        let mut bridge = self.bridge.lock();
+        let watched = bridge.downloads_watched.clone();
+        bridge
+            .downloads_relist_pending
+            .extend(watched.into_iter().map(|dir| (dir, Counted::new(()))));
+    }
+
+    fn list_engine_downloads(
+        &self,
+        engine: std::sync::Arc<dyn ardia_engine::BrowserEngine>,
+        dir: String,
+        first: bool,
+    ) {
+        let scratch = first && self.config().scratch;
+        let data_dir = self.config().data_dir.clone();
+        let me = self.weak();
+        self.spawn(async move {
+            if scratch {
+                keep_downloads_in(engine.as_ref(), &dir, data_dir.as_deref()).await;
+            }
+            let answer = Services::new(engine.as_ref(), &dir)
+                .downloads()
+                .list()
+                .await;
+            let Some(me) = me.upgrade() else {
+                return;
+            };
+            match answer {
+                Ok(answer) => {
+                    for item in listed_items(&answer).into_iter().rev() {
+                        if first || relisted_still_applies(&me.store().snapshot().downloads, &item)
+                        {
                             me.engine_download_listed(Some(dir.clone()), item);
                         }
                     }
-                    Err(problem) => {
-                        log::warn!("the engine's downloads weren't listed: {problem}");
-                        me.bridge.lock().downloads_watched.remove(&dir);
+                }
+                Err(problem) => {
+                    log::warn!("the engine's downloads weren't listed: {problem}");
+                    let mut bridge = me.bridge.lock();
+                    if first {
+                        bridge.downloads_watched.remove(&dir);
+                    } else {
+                        bridge
+                            .downloads_relist_pending
+                            .entry(dir)
+                            .or_insert_with(|| Counted::new(()));
                     }
                 }
-            });
-        }
+            }
+        });
+    }
+}
+
+fn relisted_still_applies(
+    downloads: &ardia_state::downloads::DownloadList,
+    item: &DownloadItem,
+) -> bool {
+    let listed_active = ardia_state::downloads::DownloadState::from_key(&item.state)
+        == Some(ardia_state::downloads::DownloadState::Downloading);
+    match downloads.get(&item.id) {
+        Some(row) => row.is_active() || !listed_active,
+        None => !downloads.was_removed(&item.id) && !downloads.has_ended(&item.id),
     }
 }
 

@@ -130,7 +130,12 @@ pub fn sidebar_tokens(dark: bool, high_contrast: bool) -> SidebarTokens {
 }
 
 pub fn tokens_of(c: &Chrome) -> SidebarTokens {
-    sidebar_tokens(c.p.dark, c.look.theme.high_contrast_text)
+    let mut tokens = sidebar_tokens(c.p.dark, c.look.theme.high_contrast_text);
+    if c.look.theme.adaptive_ink && c.look.theme.custom.is_some() {
+        tokens.new_tab_label = c.p.text_secondary;
+        tokens.new_tab_icon = c.p.icon;
+    }
+    tokens
 }
 
 pub fn quiet(c: &Chrome) -> bool {
@@ -175,7 +180,7 @@ pub fn close_radius() -> f32 {
 pub struct RowMarks {
     pub faded: bool,
     pub sleeping: bool,
-    pub struck: bool,
+    pub dim_title: bool,
 }
 
 impl RowMarks {
@@ -194,11 +199,11 @@ pub fn row_marks(state: &BrowserState, tab: &Tab) -> RowMarks {
     let unloaded = ardia_state::pin_share::is_page_unloaded(state, &tab.id);
     let faded = (state.settings.fade_unloaded_tabs && unloaded) || closed_top_app(state, tab);
     let sleeping = tab.page.is_asleep();
-    let struck = state.settings.strike_sleeping_tabs && (sleeping || faded);
+    let dim_title = state.settings.strike_sleeping_tabs && (sleeping || faded);
     RowMarks {
         faded,
         sleeping,
-        struck,
+        dim_title,
     }
 }
 
@@ -409,7 +414,7 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
 
 pub fn hover_fade(window_key: &str, item: &str) -> (f32, bool) {
     let shown = is_hovered(window_key, item);
-    let now = std::time::Instant::now();
+    let now = crate::sidebar::motion_clock::now();
     FADES.with(|cell| {
         let mut fades = cell.borrow_mut();
         let key = (window_key.to_owned(), item.to_owned());
@@ -487,7 +492,10 @@ thread_local! {
 }
 
 pub fn marked_engine(c: &Chrome, tab: &Tab, size: f32) -> Option<ardia_state::model::PageEngine> {
-    if size < ENGINE_MARK_MIN_ICON || !c.host.offers_engine_choice() {
+    if size < ENGINE_MARK_MIN_ICON
+        || !c.host.offers_engine_choice()
+        || c.host.tab_capture(&tab.id).is_some()
+    {
         return None;
     }
     ENGINE_MARKS.with(|cell| {

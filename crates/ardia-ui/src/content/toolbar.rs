@@ -265,6 +265,13 @@ struct Bar<'a> {
     c: &'a Chrome<'a>,
     ink: ToolbarInk,
     row: &'static toolbar::ToolbarRow,
+    pressed: Option<&'static str>,
+}
+
+fn note_press(pressed: Option<&'static str>) {
+    if let Some(field) = pressed {
+        ardia_telemetry::counts::count(field);
+    }
 }
 
 impl Bar<'_> {
@@ -968,14 +975,21 @@ fn action_button(
             &c.window.id,
             &action.id,
         ))
-        .on_click(c.emit.click(if action.open {
-            Msg::CloseExtensionPopup
-        } else {
-            Msg::Extension {
-                tab: tab.clone(),
-                extension: action.id.clone(),
+        .on_click({
+            let send = c.emit.click(if action.open {
+                Msg::CloseExtensionPopup
+            } else {
+                Msg::Extension {
+                    tab: tab.clone(),
+                    extension: action.id.clone(),
+                }
+            });
+            let pressed = bar.pressed;
+            move |event, window, cx| {
+                note_press(pressed);
+                send(event, window, cx)
             }
-        }))
+        })
         .child(glyph)
         .when_some(action.badge.clone(), |this, badge| {
             this.child(
@@ -1005,15 +1019,85 @@ fn trailing(
     items: TrailingItems,
     layout: Trailing,
 ) -> AnyElement {
+    let row = bar.row;
+    trailing_row(bar, tab, actions, items, "toolbar-trailing")
+        .absolute()
+        .right(px(layout.items_right))
+        .top(px(row.center - row.extension_button / 2.0))
+        .into_any_element()
+}
+
+pub const SIDEBAR_FIELD_ROW: toolbar::ToolbarRow = toolbar::ToolbarRow {
+    field_button: crate::sidebar::FIELD_CONTROL_BOX,
+    field_button_radius: crate::sidebar::FIELD_RADIUS - crate::sidebar::FIELD_CONTROL_INSET,
+    extension_button: crate::sidebar::FIELD_CONTROL_BOX,
+    ..toolbar::REGULAR
+};
+pub fn sidebar_field_extensions_shown(c: &Chrome, hovered: bool) -> bool {
+    c.state.settings.address_bar_buttons == AddressBarButtons::Always
+        || hovered
+        || c.host.extension_popup(&c.window.id).is_some()
+        || crate::content::toolbar_extensions::drag_of(&c.window.id).is_some()
+}
+
+pub fn sidebar_field_accessories(
+    c: &Chrome,
+    shown: bool,
+    room: f32,
+    pressed: Option<&'static str>,
+) -> (Option<AnyElement>, Option<AnyElement>) {
+    let tab = c.active.filter(|_| shown);
+    let feed = tab.map(|tab| {
+        crate::content::toolbar_extensions::feed_from_host(
+            c.host.as_ref(),
+            &c.window.id,
+            Some(&tab.id),
+        )
+    });
+    let actions = feed
+        .as_ref()
+        .map_or(&[][..], |feed| feed.actions_of(&c.window.profile_id));
+    let casting = feed
+        .as_ref()
+        .zip(tab)
+        .is_some_and(|(feed, tab)| feed.casting.contains(&tab.id));
+    let row = &SIDEBAR_FIELD_ROW;
+    let reserved_slots =
+        (usize::from(casting) + usize::from(!actions.is_empty())).min(items_fitting(row, room));
+    let reserved = reserved_slots as f32 * (row.extension_button + toolbar::ITEM_GAP);
+    let plugins = crate::plugins::toolbar_items::mount_sidebar(c, shown, room - reserved);
+    let occupied = plugins
+        .as_ref()
+        .map_or(0.0, |(_, width)| width + toolbar::ITEM_GAP);
+    let limit = items_fitting(row, room - occupied);
+    let items = trailing_items(casting && limit > 0, actions.len(), limit);
+    let extensions = tab.filter(|_| items.count() > 0).map(|tab| {
+        let bar = Bar {
+            c,
+            ink: ink_for(c, None),
+            row,
+            pressed,
+        };
+        trailing_row(&bar, tab, actions, items, "sidebar-field-extensions")
+            .flex_none()
+            .into_any_element()
+    });
+    (plugins.map(|(element, _)| element), extensions)
+}
+
+fn trailing_row(
+    bar: &Bar,
+    tab: &Tab,
+    actions: &[ToolbarAction],
+    items: TrailingItems,
+    id: &'static str,
+) -> gpui::Stateful<gpui::Div> {
     let c = bar.c;
     let row = bar.row;
     let ink = bar.ink;
     div()
-        .id("toolbar-trailing")
-        .debug_selector(|| "toolbar-trailing".into())
-        .absolute()
-        .right(px(layout.items_right))
-        .top(px(row.center - row.extension_button / 2.0))
+        .id(id)
+        .debug_selector(move || id.into())
         .h(px(row.extension_button))
         .flex()
         .items_center()
@@ -1042,7 +1126,10 @@ fn trailing(
                             .glyph(EXTENSION_GLYPH)
                             .color(c.p.accent)
                             .fills(ink.hover, ink.pressed)
-                            .toggled(popover_is(c, &Popover::Cast).then_some(ink.pressed))
+                            .toggled(
+                                matches!(&c.window.chrome.popover, Some(Popover::Cast(owner, _)) if *owner == tab.id)
+                                    .then_some(ink.pressed),
+                            )
                             .tooltip(
                                 crate::host_data::cast_routes_tooltip(
                                     &c.host.cast_routes(&c.window.id),
@@ -1094,7 +1181,9 @@ fn trailing(
                     .tooltip("Extensions", c.p)
                     .on_click({
                         let emit = c.emit.clone();
+                        let pressed = bar.pressed;
                         move |event, window, cx| {
+                            note_press(pressed);
                             emit.send(
                                 Msg::Menu(Some((
                                     crate::msg::MenuTarget::Extensions,
@@ -1107,7 +1196,6 @@ fn trailing(
                     }),
             )
         })
-        .into_any_element()
 }
 
 pub struct ToolbarPlan {
@@ -1342,7 +1430,12 @@ pub struct PaneBar<'a> {
 fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
     let row = toolbar::row(c.state.settings.compact_toolbar);
     let ink = ink_for(c, pane.tab.map(|t| t.as_ref()));
-    let bar = Bar { c, ink, row };
+    let bar = Bar {
+        c,
+        ink,
+        row,
+        pressed: None,
+    };
     let tab = pane.tab.map(|t| t.as_ref());
     let sidebar_toggle = pane.leading && c.state.settings.show_sidebar_button;
     let centers = icon_centers(sidebar_toggle);
@@ -1469,6 +1562,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
         }
     }
     controls = controls.child(crate::content::nav_buttons::ReloadButton {
+        id: "toolbar-reload",
         tab: pane.tab.cloned(),
         loading: tab.is_some_and(|t| t.live.loading),
         place: crate::content::nav_buttons::NavPlace::centered(centers[3], row),
@@ -1696,7 +1790,39 @@ pub fn lower_pane(c: &Chrome, tab: &TabId, rect: Rect, content: AnyElement) -> A
         .into_any_element()
 }
 
-pub fn toolbar(c: &Chrome, card: Rect, _sidebar_toggle: bool, feed: &ToolbarFeed) -> AnyElement {
+pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElement {
+    let feed = || {
+        crate::content::toolbar_extensions::feed_from_host(
+            c.host.as_ref(),
+            &c.window.id,
+            c.active.map(|tab| &tab.id),
+        )
+    };
+    if let Some((height, active)) = collapsed_height.zip(c.active) {
+        let row = toolbar::row(c.state.settings.compact_toolbar);
+        return crate::content::auto_hide::collapsed_bar(
+            c,
+            active,
+            card,
+            height,
+            row.height,
+            || {
+                pane_bar(
+                    c,
+                    PaneBar {
+                        tab: Some(active),
+                        left: 0.0,
+                        width: card.w,
+                        leading: true,
+                        in_split: false,
+                        focused: true,
+                    },
+                    &feed(),
+                )
+            },
+        );
+    }
+    let feed = feed();
     let Some(active) = c.active else {
         return pane_bar(
             c,
@@ -1708,25 +1834,9 @@ pub fn toolbar(c: &Chrome, card: Rect, _sidebar_toggle: bool, feed: &ToolbarFeed
                 in_split: false,
                 focused: true,
             },
-            feed,
+            &feed,
         );
     };
-    let row = toolbar::row(c.state.settings.compact_toolbar);
-    if c.layout.toolbar < row.height - 0.5 {
-        let full = pane_bar(
-            c,
-            PaneBar {
-                tab: Some(active),
-                left: 0.0,
-                width: card.w,
-                leading: true,
-                in_split: false,
-                focused: true,
-            },
-            feed,
-        );
-        return crate::content::auto_hide::collapsed_bar(c, active, card.w, row.height, full);
-    }
     let Some(split) = c.state.split_of(active.id.as_str()) else {
         return pane_bar(
             c,
@@ -1738,7 +1848,7 @@ pub fn toolbar(c: &Chrome, card: Rect, _sidebar_toggle: bool, feed: &ToolbarFeed
                 in_split: false,
                 focused: true,
             },
-            feed,
+            &feed,
         );
     };
     let page = c.layout.page();
@@ -1764,7 +1874,7 @@ pub fn toolbar(c: &Chrome, card: Rect, _sidebar_toggle: bool, feed: &ToolbarFeed
                             in_split: true,
                             focused: c.is_active(&id),
                         },
-                        feed,
+                        &feed,
                     ))
                 }),
         )

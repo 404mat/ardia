@@ -16,7 +16,8 @@
 #   --ci             go straight to CI.
 #   --artifact PATH  a repository-relative file or folder the command makes; a CI run sends it back to the same path.
 #   --timeout SECS   how long to wait for the CI run (default 5400). Run this with run_in_background.
-# The run is checked once after 60 s and then every 30 s (AC_RUN_FIRST_POLL, AC_RUN_POLL), 60 s after an API error:
+# The wait reads this Mac's shared CI status cache (scripts/agent/ci-status), so it costs no GitHub calls of its own;
+# only when the cache can't answer does it ask GitHub, after 60 s and then every 30 s (AC_RUN_FIRST_POLL, AC_RUN_POLL):
 # every agent shares one GitHub API budget of 5,000 calls an hour.
 # A passing `scripts/gpui-checks.sh` run on CI that includes fmt and clippy is recorded in the git dir's
 # gpui-checks-ci; scripts/agent/guard-git checks that record against GitHub (the run, its workflow, its commit's Rust
@@ -35,6 +36,8 @@ usage() {
 say() { printf 'run: %s\n' "$*" >&2; }
 
 here="$(cd "$(dirname "$0")" && pwd -P)"
+. "$here/../lib/current-copy.sh"
+refuse_old_copy "$0"
 check=0 wait="" as="${AC_LOCKED_AS:-}" mode=auto artifact="" runner=macos timeout=5400
 while [[ $# -gt 0 && "$1" != "--" ]]; do
   case "$1" in
@@ -105,12 +108,79 @@ top=$(git rev-parse --show-toplevel 2>/dev/null) || { say "CI needs a git checko
 cd "$top" || exit 75
 say "$blocked; sending it to CI"
 
+validate_crates_list() {
+  local raw="$1"
+  local parts=()
+  local token
+  case "$raw" in
+    *$'\n'* | *$'\r'* | "") return 1 ;;
+    all | none) return 0 ;;
+    ,* | *, | *,,*) return 1 ;;
+  esac
+  IFS=, read -r -a parts <<<"$raw"
+  ((${#parts[@]} > 0)) || return 1
+  for token in "${parts[@]}"; do
+    if [[ "$token" == all || "$token" == none || ! "$token" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]; then
+      return 1
+    fi
+  done
+  return 0
+}
+
 [[ "$1" == "$top/"* ]] && set -- "${1#"$top/"}" "${@:2}"
 if [[ "$(basename "$1")" == gpui-checks.sh ]]; then
   args=()
-  for arg in "$@"; do
-    if [[ $arg == --touched ]]; then
-      args+=(--crates "$("$top/scripts/gpui-checks.sh" --print-touched)")
+  skip_next=0
+  for ((i = 1; i <= $#; i++)); do
+    arg="${!i}"
+    if ((skip_next == 1)); then
+      skip_next=0
+      continue
+    fi
+    if [[ "$arg" == --touched ]]; then
+      touched_status=0
+      touched_raw=$("$top/scripts/gpui-checks.sh" --print-touched; rc=$?; printf x; exit "$rc") || touched_status=$?
+      if ((touched_status != 0)); then
+        say "couldn't resolve --touched crates via scripts/gpui-checks.sh --print-touched"
+        exit 1
+      fi
+      touched="${touched_raw%x}"
+      touched="${touched%$'\n'}"
+      if ! validate_crates_list "$touched"; then
+        say "scripts/gpui-checks.sh --print-touched returned an invalid crate list: '$touched'"
+        exit 1
+      fi
+      if [[ "$touched" == none ]]; then
+        if ! dirty_crates=$(git -C "$top" status --porcelain -- crates); then
+          say "couldn't check crates/ status to verify --touched result 'none'"
+          exit 1
+        fi
+        if [[ -n "$dirty_crates" ]]; then
+          say "scripts/gpui-checks.sh --print-touched returned 'none' while crates/ has local changes"
+          exit 1
+        fi
+      fi
+      args+=(--crates "$touched")
+    elif [[ "$arg" == --crates ]]; then
+      next_i=$((i + 1))
+      if ((next_i > $#)); then
+        say "scripts/gpui-checks.sh --crates needs a crate list"
+        exit 64
+      fi
+      next_val="${!next_i}"
+      if ! validate_crates_list "$next_val"; then
+        say "scripts/gpui-checks.sh --crates has an invalid crate list: '$next_val'"
+        exit 64
+      fi
+      args+=(--crates "$next_val")
+      skip_next=1
+    elif [[ "$arg" == --crates=* ]]; then
+      next_val="${arg#--crates=}"
+      if ! validate_crates_list "$next_val"; then
+        say "scripts/gpui-checks.sh --crates has an invalid crate list: '$next_val'"
+        exit 64
+      fi
+      args+=("$arg")
     else
       args+=("$arg")
     fi
@@ -126,9 +196,35 @@ trap cleanup_index EXIT
 cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || true
 GIT_INDEX_FILE="$index" git add -u >/dev/null 2>&1
 skipped=()
-while IFS= read -r -d '' path; do
+untracked=()
+while IFS= read -r -d '' path; do untracked+=("$path"); done < <(git ls-files -z -o --exclude-standard)
+cache_dirs=()
+for path in ${untracked[@]+"${untracked[@]}"}; do
+  case "$path" in
+    CACHEDIR.TAG) cache_dirs+=("") ;;
+    */CACHEDIR.TAG) cache_dirs+=("${path%/CACHEDIR.TAG}/") ;;
+  esac
+done
+for dir in ${cache_dirs[@]+"${cache_dirs[@]}"}; do skipped+=("${dir:-./} (a build cache, CACHEDIR.TAG)"); done
+in_cache_dir() {
+  local dir
+  for dir in ${cache_dirs[@]+"${cache_dirs[@]}"}; do
+    [ -z "$dir" ] && return 0
+    case "$1" in "$dir"*) return 0 ;; esac
+  done
+  return 1
+}
+for path in ${untracked[@]+"${untracked[@]}"}; do
+  in_cache_dir "$path" && continue
   name=${path##*/}
-  size=$(stat -f %z "$path" 2>/dev/null || stat -c %s "$path" 2>/dev/null || echo 0)
+  if [[ -L "$path" ]]; then
+    target=$(readlink -- "$path")
+    size=${#target}
+  elif [[ -f "$path" ]]; then
+    size=$(wc -c < "$path" 2>/dev/null || echo 0)
+  else
+    size=0
+  fi
   case "$name" in
     .env | .env.* | *.pem | *.p12 | *.p8 | *.key | *.mobileprovision | *credential* | *secret* | id_rsa* | id_ed25519*)
       skipped+=("$path (secret-like name)")
@@ -140,7 +236,7 @@ while IFS= read -r -d '' path; do
     continue
   fi
   GIT_INDEX_FILE="$index" git add -- "$path" >/dev/null 2>&1
-done < <(git ls-files -z -o --exclude-standard)
+done
 for path in ${skipped[@]+"${skipped[@]}"}; do say "left out of the snapshot: $path"; done
 tree=$(GIT_INDEX_FILE="$index" git write-tree) || { say "couldn't snapshot the working tree"; exit 75; }
 head=$(git rev-parse HEAD)
@@ -153,8 +249,9 @@ fi
 who=$(printf '%s' "${as:-agent}" | tr -c 'A-Za-z0-9._-' - | cut -c1-24)
 nonce="$who-$(date +%s)-$RANDOM"
 branch="agent-check/$nonce"
-if ! git push -q --no-verify origin "$commit:refs/heads/$branch" 2>/dev/null; then
-  say "couldn't push $branch to origin; CI can't take it"
+push_snapshot() { git push -q --no-verify origin "$commit:refs/heads/$branch" 2>&1; }
+if ! push_error=$(push_snapshot) && ! push_error=$(push_snapshot); then
+  say "couldn't push $branch to origin after two tries; CI can't take it. git said: ${push_error:-nothing}"
   exit 75
 fi
 delete_branch() { git push -q --no-verify origin --delete "$branch" >/dev/null 2>&1 || true; }
@@ -181,19 +278,43 @@ url=$(printf '%s' "$dispatch" | sed -n 's/.*"html_url":[[:space:]]*"\(https:[^"]
 say "CI run $url (commit ${commit:0:12}, $command_line)"
 
 deadline=$(($(date +%s) + timeout))
-state=""
-pause=${AC_RUN_FIRST_POLL:-60}
-while :; do
-  sleep "$pause"
-  pause=${AC_RUN_POLL:-30}
-  state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null) || { state=""; pause=60; }
-  [[ "$state" == completed* ]] && break
-  if (($(date +%s) >= deadline)); then
-    say "the CI run is still ${state%% *} after ${timeout}s; it keeps going at $url"
-    exit 75
-  fi
-done
-conclusion=${state#completed }
+conclusion=""
+if [[ -x "$here/ci-status" ]]; then
+  waited=$(mktemp "${TMPDIR:-/tmp}/agent-run-wait.XXXXXX") || exit 1
+  "$here/ci-status" --run "$run_id" --wait --deadline "$timeout" --json >"$waited" 2>/dev/null
+  case $? in
+    0 | 1) conclusion=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("conclusion") or "")' "$waited" 2>/dev/null) ;;
+    124)
+      rm -f "$waited"
+      say "the CI run is still going after ${timeout}s; it keeps going at $url"
+      exit 75
+      ;;
+  esac
+  rm -f "$waited"
+fi
+limit_pause() {
+  local reset now_s
+  reset=$(gh api rate_limit --jq '[.resources.core, .resources.graphql] | map(select(.remaining == 0) | .reset) | max // 0' 2>/dev/null)
+  now_s=$(date +%s)
+  if [[ "$reset" =~ ^[0-9]+$ ]] && ((reset > now_s)); then echo $((reset - now_s + 5)); else echo 60; fi
+}
+if [[ -z "$conclusion" ]]; then
+  state=""
+  pause=${AC_RUN_FIRST_POLL:-60}
+  while :; do
+    sleep "$pause"
+    pause=${AC_RUN_POLL:-30}
+    state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null) || { state=""; pause=$(limit_pause); }
+    left=$((deadline - $(date +%s)))
+    ((pause > left)) && pause=$((left > 1 ? left : 1))
+    [[ "$state" == completed* ]] && break
+    if (($(date +%s) >= deadline)); then
+      say "the CI run is still ${state%% *} after ${timeout}s; it keeps going at $url"
+      exit 75
+    fi
+  done
+  conclusion=${state#completed }
+fi
 delete_branch
 
 gh run view "$run_id" --log 2>/dev/null |
@@ -222,7 +343,7 @@ fi
 if [[ "$(basename "$1")" == gpui-checks.sh ]]; then
   steps=" $* "
   named=0
-  for arg in "$@"; do case "$arg" in fmt | clippy | test | schema | bundle) named=1 ;; esac; done
+  for arg in "$@"; do case "$arg" in fmt | check | lint | clippy | test | schema | bundle) named=1 ;; esac; done
   if [[ "$steps" == *" fmt "* && "$steps" == *" clippy "* ]] || [[ $named == 0 ]]; then
     echo "run $run_id" >>"$(git rev-parse --path-format=absolute --git-dir)/gpui-checks-ci"
     say "recorded CI run $run_id for the push guard"
