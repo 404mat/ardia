@@ -12,6 +12,7 @@
   "update": "a release manifest, its signature and the package the browser downloaded for the self-updater, trusted only once the release key's signature verifies",
   "extension": "a Chrome extension the user installed, through its manifest read from its install folder",
   "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed",
+  "voice-files": "the Talk to Me voice files a lab build names with ArdiaTalkToMeModels (the checked download later), copied into the app's private store before Phonon's Rust parsers read them",
   "filter-list": "a filter list the phone downloaded from its publisher's address (uBlock Origin's own lists, the other catalog lists, or one the user added) or read back from its compiled cache, which a mistaken or compromised publisher could fill with any text"
  },
  "customEvents": {
@@ -3044,6 +3045,25 @@
    ],
    "findings": [
     "D3"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-talk:voiceFolder",
+   "source": "voice-files",
+   "guard": "Android's Talk to Me never loads a voice folder in place. TalkVoiceFolder.installFrom takes a source folder only inside the app's own files or external files folder (canonical path) holding exactly the pinned files and folders at their pinned sizes, with no links and nothing else (TalkVoiceFolder.check), then, holding the store's lock, copies each pinned file, opened from the canonical folder that passed the check without following links, into a new incoming folder in the app's private store, hashing exactly the bytes it writes and refusing any file that is longer, shorter or hashes differently from config.json, tokenizer.json, model.q8.gguf and the six voices of iPhone's voices.tsv (TalkVoiceFolder.install); only a complete copy is moved into place, by one rename, with a marker naming the pinned set. Phonon.load itself takes any folder; its one caller, TalkLab (and the download after it), loads only the folder of the lease install or use returns, which no cleanup removes while it is open, so nothing that changes the source after the hash reaches the parsers. A staged copy is reused only when its marker matches the pinned set and its layout and sizes still do (TalkVoiceFolder.staged). Voice names are taken only from that list (TalkVoiceFolder.voiceName); text, paths and names reach the native shim as UTF-8 with NUL replaced (Phonon.plain), and the shim refuses a NUL, overlapping or re-entrant calls, and a callback on another thread. The shared hostile list runs through the folder check, the install and the voice names in TalkVoiceFolderTest",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun check",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun install",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun installFrom",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun staged",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun use",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun voiceName",
+    "packages/phone/android/src/main/java/com/ardia/talk/Phonon.kt#fun plain",
+    "packages/phone/android/src/main/cpp/ardia_talk.cpp#onFrame",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceFolderTest.kt#everySharedHostileValueIsRefusedAsAFolderAndAVoice",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceFolderTest.kt#theStagedCopyHoldsTheBytesThatWereHashedAndALaterLoadReadsNothing",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceFolderTest.kt#bytesThatDifferFromThePinsAreRefusedAndLeaveNothingStaged"
    ],
    "detected": false
   }

@@ -2236,6 +2236,92 @@ phone. The owner chose Phonon over Apple's voices and Kokoro, and the model must
   earpiece route, the microphone prompt, the sound with the silent switch on, ducking under music, a call
   interrupting it, and the Neural Engine's speed.
 
+#### Talk to Me on Android: the engine (#5792)
+
+The engine only, with no setting or listen bar yet: the voice download and the UI come in later layers, and the
+answer text and raise-to-ear rules were ported on their own (#5852). It is the same Phonon 31M, on the CPU, through
+xn-ptts' C library `libptts_ffi.so`.
+
+- **The library is built from source**, at the revision `Package.resolved` pins, by
+  `apps/phone/scripts/build-phonon-android` (Rust 1.99.1, NDK 27.1.12297006, API 29, upstream's `android/build.sh`
+  flags without cargo-ndk): the generic arm64 build only, which runs on every arm64 phone and gives the same audio
+  as the dotprod and fp16 build (the spike measured both; see #5792), plus x86_64 when a build asks for that ABI.
+  It refuses a library that isn't 16 KB aligned or that needs more than libc, libdl and libm, and a revision whose
+  `ptts.h` differs from the one the shim declares. The result is cached in `~/.cache/ardia-phonon/<revision>-<hash of
+  the three scripts>` with each file's SHA-256 in `hashes.sha256`; every later run checks those hashes and the ELF
+  rules (`apps/phone/scripts/phonon-check.py`: the ABI's machine, 16 KB LOAD alignment, no needed library beyond libc,
+  libdl and libm) and rebuilds an entry that fails, so a corrupt cache never reaches an APK, and `build-apk` and
+  `check-release-apk` run the same checks on the APK. corex's first build took about 3 minutes for both ABIs. Two
+  builds give the same bytes.
+- **Where it runs.** `build-apk` calls it and hands Gradle `-PardiaPhononDir`; `packages/phone/android/build.gradle`
+  (`StagePhonon`) stages only the build's ABIs into `jniLibs` and the notices into `assets/phonon/`. A `--store`
+  build refuses to go without it, a lab build without it says so in its stamp (`talk to me engine:`), and
+  `ARDIA_PHONON=skip` leaves it out. On CI `.github/actions/phonon-android` builds or restores it before the Android
+  workflows' builds: only main's own runs save the cache main and release builds restore, other runs restore it
+  read-only and save under a key scoped to their ref (`scripts/ci/phonon-trust.test.mjs`).
+- **Third-party notices.** `apps/phone/scripts/phonon-notices.py` writes the licence of each of the crates `cargo tree`
+  says the library links (118 at this revision) into `assets/phonon/THIRD_PARTY_NOTICES.txt`, each distinct text
+  once, and fails on a licence outside its list. `check-release-apk` checks the library, the shim and the notices are
+  in the APK, and that every native library is 16 KB aligned in its ELF segments and in the zip.
+- **The shim, `ardia_talk.cpp` (`libardiatalk.so`), not JNA.** It opens `libptts_ffi.so` with `dlopen`, so a build
+  without the library still builds and `Phonon.problem` says why the engine is missing. `Phonon.kt` holds the
+  handle: every call goes through one lock, text, paths and names cross as UTF-8 with NUL replaced, and the shim
+  refuses overlapping calls, a call from inside the audio callback, a callback on another thread and a NUL. A
+  Kotlin exception thrown in the callback stops generation and is rethrown from `speak`. `close()` during `speak`
+  stops it at the next piece of audio and frees afterwards; from inside the callback it frees when `speak` returns.
+- **`TalkSpeaker.kt`** is `TalkSpeaker.swift`'s counterpart with the same names: `load`, `play(blocks, from)`,
+  `pause`, `resume`, `stop`, `setVoice`, `rate` (0.5 to 2), `record`, and the callbacks. One worker thread runs
+  Phonon, a block at a time, two Rayon threads (`RAYON_NUM_THREADS`, set once before the first load); each play has
+  its own float `AudioTrack` (24 kHz mono, media, speech) whose `PlaybackParams` set the speed with pitch kept. It
+  starts after 100 ms of audio is queued, so 1.5× keeps ahead (below Android 12, which can't lower the start
+  threshold, a short answer is followed by silence up to the track's buffer size so playback always begins), writes without blocking so pause and stop never wait
+  on the track, and follows the block being heard from the playback head. A track whose write reports a dead
+  object (the final padding included) or that stops consuming queued audio for 3 s of unpaused time is replaced,
+  restarting at the block its playback head last reached; the third time in one answer it gives up with `onFailure`. Any other write error ends the answer
+  with `onFailure` at once, without a retry. A voice change is queued with its own callback and
+  applied before the next block, or once generation ends when it comes during the last one; a later change cancels
+  an earlier one still waiting. A track that can't be made or a recording that can't be opened is reported, never
+  thrown, and a recording that failed while writing is reported through `onRecordingFailed` when the next one
+  replaces it. Its seams (engine, track, worker and main scheduling, clock) are injected, and `TalkSpeakerTest` drives
+  these interleavings on the JVM. After loading it speaks a short warm-up line nobody hears, which removes the slow
+  first sentence.
+- **Measured** on the Pixel 9 emulator (arm64, 4 cores, on an Apple M6 Mac, much faster than most phones), lab R8
+  build, 2026-12-01: the voice folder checks in 64 to 376 ms (SHA-256 of 66 MB); loading takes 0.1 to 0.3 s, or 0.8
+  to 1.9 s with the warm-up; first audio comes 57 to 199 ms after `play` with the warm-up and 533 to 720 ms without.
+  A four-block, 63-word answer (19.4 s of audio) finishes 19.6 to 20.7 s after `play` at 1×, and 13.2 s at 1.5×.
+  `stop` frees the worker 2 ms later, since generation waits on the track. The app's PSS goes from 188 MB to 346 to
+  374 MB while it speaks. The APK grows by the 7.69 MB library and the 19 KB shim, stored, and 18 KB of compressed
+  notices.
+- **The voice is loaded from a private copy** (`TalkVoiceFolder`). The pinned files are `config.json`,
+  `tokenizer.json` and `model.q8.gguf` from `gradium/phonon-31m-en` at the commit xn-ptts pins, and iPhone's six voice
+  files from `voices.tsv`, which the CPU engine reads as they are (`TalkVoiceFolderTest` keeps the two lists equal).
+  `install` copies each into `filesDir/talk-to-me/incoming-<uuid>/`, hashing the bytes it writes, refuses any file
+  that differs from its pin, and moves a complete copy into `voice-<key>` (the key hashes the pinned list) with a
+  `voice.sha256` marker; Phonon loads only that copy, and a later load reuses it without reading the source. One
+  rule owns the store, and the download reuses it: every install holds the store's lock (in-process and a file
+  lock), checks for a staged copy again inside it, reclaims `incoming-*` folders an interrupted copy left behind,
+  refuses to start without room for the files and 16 MB, then copies, hashes and publishes with one rename. A load
+  reads through a lease (`use` or `install` returns one), and no cleanup removes a `voice-*` folder while a lease on
+  it is open, so a newer install never deletes a copy that is still being loaded. The lab
+  folder must sit in the app's own storage with exactly the pinned layout (`installFrom`). The download will hand
+  `install` its archive's entries the same way. That is its row in `boundaries.json`.
+- **Testing** (lab and debug builds). `ArdiaTalkToMeModels <folder>` loads a voice folder pushed to the app's
+  external files folder, and reads `ArdiaTalkToMeSay` (blocks split by ` | `, else a sample line) aloud;
+  `ArdiaTalkToMeRecord <name.wav>` records the PCM Phonon generated, as it was generated: it is written before the
+  `AudioTrack` takes it, so a failed track write can leave samples that never played, and it leaves out the track's
+  final padding. It is not proof of what played. `<name.wav>.txt` lists each block. The name is a plain file name
+  (letters, digits, `.`, `_` and `-`, ending in `.wav`), and both files go only into the lab's own folder,
+  `talk-lab` in the app's external files folder (`/sdcard/Android/data/<package>/files/talk-lab/`). A link, a folder
+  or a pair that is one file under two names is refused and nothing is written, so no launch can point the recorder
+  at another of the app's files; an earlier recording of the same name is replaced. The list is written only for a
+  session whose recording opened;
+  `ArdiaTalkToMeVoice`, `ArdiaTalkToMeSpeed`, `ArdiaTalkToMeWarmUp false` and `ArdiaTalkToMeStopAfter <s>`, and `ArdiaTalkToMeSwitchVoice <name>` with `ArdiaTalkToMeSwitchAfter <s>`, and `ArdiaTalkToMePauseAfter <s>` with `ArdiaTalkToMePauseFor <s>` set the
+  rest. The log has `TALKTOME` lines: loaded, first audio (when the track first accepts audio), utterance,
+  progress, finished, stopped. `TalkLabSessions` owns the lab's lifecycle, one session at a time: a newer launch
+  ends the older one, and a session's one end (finished, failed, stopped or replaced) finishes its recording and
+  block list and closes its speaker; a voice that finishes loading after a newer launch is closed without playing.
+  `TalkLabSessionsTest` covers it.
+
 ## Pinch to Summarize
 
 Pinch to Summarize is a standalone iPhone page action inspired by Arc Search. The card summarizes the open page
