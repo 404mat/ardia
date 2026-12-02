@@ -404,7 +404,7 @@
   const playingOrLeaving = () => {
     const element = pick();
     if (isPlaying(element)) return true;
-    return !!(leaving && leaving.element === element && !leaving.resumed && Date.now() < leaving.until);
+    return !!(leaving && leaving.element === element && !leaving.resumed && Date.now() < leaving.until && !isEnded(element));
   };
   const onVisibility = (event) => {
     if (event.target !== document) return;

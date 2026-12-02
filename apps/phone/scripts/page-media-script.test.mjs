@@ -710,6 +710,21 @@ test("a video that ends on its own inside the leave window is not started again 
   assert.equal(one.sent.some((body) => body.type === "left" && body.outcome !== "held"), false);
 });
 
+test("a video that ends inside the leave window is not kept looking visible when the page is hidden", async () => {
+  const one = keptPlaying();
+  one.show();
+  one.command("leave", 0);
+  one.wait(1000);
+  one.video.finished = true;
+  one.video.time = one.video.duration;
+  one.pausedByWebKit();
+  one.video.dispatchEvent(new one.Event("ended"));
+  one.flush(0);
+  one.hide();
+  one.flush(0);
+  assert.equal(one.sent.some((body) => body.type === "left" && body.outcome === "held"), false);
+});
+
 test("a refused resume is not tried again once the leave window has closed", async () => {
   const one = keptPlaying();
   one.command("leave", 0);
