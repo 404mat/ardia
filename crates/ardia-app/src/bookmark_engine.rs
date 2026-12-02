@@ -332,6 +332,19 @@ impl Places {
 }
 
 pub fn bookmark_ops(from: &Flat, to: &Flat, engine: &str) -> Vec<Value> {
+    bookmark_ops_inner(from, to, engine, true)
+}
+
+fn rebase_ops(from: &Flat, to: &Flat, engine: &str) -> Vec<Value> {
+    bookmark_ops_inner(from, to, engine, false)
+}
+
+fn bookmark_ops_inner(
+    from: &Flat,
+    to: &Flat,
+    engine: &str,
+    recreate_on_key_change: bool,
+) -> Vec<Value> {
     let (bar, other) = roots_for(engine);
     let mut parent_of: HashMap<String, Option<String>> = from
         .nodes
@@ -353,7 +366,7 @@ pub fn bookmark_ops(from: &Flat, to: &Flat, engine: &str) -> Vec<Value> {
             if parent_of.contains_key(id)
                 && let Some(was) = from.nodes.get(id)
                 && was.parent.is_some()
-                && (was.key != node.key || was.folder != node.folder)
+                && (was.folder != node.folder || (recreate_on_key_change && was.key != node.key))
             {
                 recreate.push(id.clone());
             }
@@ -421,7 +434,8 @@ pub fn bookmark_ops(from: &Flat, to: &Flat, engine: &str) -> Vec<Value> {
                 if let Some(was) = was {
                     let title_changed = was.title != node.title;
                     let url_changed = !node.folder && node.url.is_some() && was.url != node.url;
-                    if title_changed || url_changed {
+                    let key_changed = !recreate_on_key_change && was.key != node.key;
+                    if title_changed || url_changed || key_changed {
                         let mut op = Map::new();
                         op.insert("op".into(), "update".into());
                         op.insert("id".into(), id.clone().into());
@@ -430,6 +444,12 @@ pub fn bookmark_ops(from: &Flat, to: &Flat, engine: &str) -> Vec<Value> {
                         }
                         if url_changed && let Some(url) = &node.url {
                             op.insert("u".into(), url.clone().into());
+                        }
+                        if key_changed {
+                            op.insert(
+                                "key".into(),
+                                node.key.clone().map_or(Value::Null, Value::String),
+                            );
                         }
                         ops.push(Value::Object(op));
                     }
@@ -459,41 +479,155 @@ pub fn bookmark_ops(from: &Flat, to: &Flat, engine: &str) -> Vec<Value> {
     ops
 }
 
-fn keeps_url_inner(url: &str, depth: u8) -> bool {
-    const MAX_URL_BYTES: usize = 2 * 1024 * 1024;
-    if depth > 4 || url.len() > MAX_URL_BYTES {
+const MAX_URL_BYTES: usize = 2 * 1024 * 1024;
+
+fn is_chromium_standard_scheme(scheme: &str) -> bool {
+    matches!(
+        scheme,
+        "http"
+            | "https"
+            | "ws"
+            | "wss"
+            | "ftp"
+            | "chrome"
+            | "chrome-extension"
+            | "chrome-untrusted"
+            | "chrome-search"
+            | "chrome-native"
+            | "chrome-distiller"
+            | "chrome-error"
+            | "chrome-guest"
+            | "devtools"
+            | "isolated-app"
+            | "ardia"
+    )
+}
+
+fn has_valid_filesystem_type(raw_path: &str) -> bool {
+    let Some(first) = raw_path.as_bytes().first().copied() else {
+        return false;
+    };
+    if first != b'/' && first != b'\\' {
         return false;
     }
-    let trimmed = url.trim();
+    let first_seg = raw_path[1..].split(['/', '\\']).next().unwrap_or("");
+    !first_seg.is_empty()
+        && !first_seg.eq_ignore_ascii_case(".")
+        && !first_seg.eq_ignore_ascii_case("..")
+        && !first_seg.eq_ignore_ascii_case("%2e")
+        && !first_seg.eq_ignore_ascii_case("%2e%2e")
+        && !first_seg.eq_ignore_ascii_case(".%2e")
+        && !first_seg.eq_ignore_ascii_case("%2e.")
+}
+
+fn keeps_filesystem_url(rest: &str, max_bytes: usize) -> bool {
+    let trimmed = rest.trim_matches(|c: char| c <= ' ');
+    let Some((raw_scheme, after_colon)) = trimmed.split_once(':') else {
+        return false;
+    };
+    let inner_scheme = raw_scheme.to_ascii_lowercase();
+    if inner_scheme == "file" {
+        let Ok(inner) = url::Url::parse(trimmed) else {
+            return false;
+        };
+        if "filesystem:".len() + inner.as_str().len() > max_bytes {
+            return false;
+        }
+        let without_qf = after_colon.split(['?', '#']).next().unwrap_or("");
+        let raw_path = if let Some(after_two) = without_qf
+            .strip_prefix("//")
+            .or_else(|| without_qf.strip_prefix("\\\\"))
+            .or_else(|| without_qf.strip_prefix("/\\"))
+            .or_else(|| without_qf.strip_prefix("\\/"))
+        {
+            if after_two.starts_with(['/', '\\']) {
+                after_two
+            } else if let Some(idx) = after_two.find(['/', '\\']) {
+                &after_two[idx..]
+            } else {
+                ""
+            }
+        } else {
+            without_qf
+        };
+        return has_valid_filesystem_type(raw_path);
+    }
+    if !is_chromium_standard_scheme(&inner_scheme) {
+        return false;
+    }
+    let after_slashes = after_colon.trim_start_matches(['/', '\\']);
+    let Ok(as_standard) = url::Url::parse(&format!("https://{after_slashes}")) else {
+        return false;
+    };
+    if !as_standard.host_str().is_some_and(|h| !h.is_empty()) {
+        return false;
+    }
+    let canonical_len = "filesystem:".len()
+        + inner_scheme.len()
+        + "://".len()
+        + as_standard.as_str().len().saturating_sub("https://".len());
+    if canonical_len > max_bytes {
+        return false;
+    }
+    let without_qf = after_slashes.split(['?', '#']).next().unwrap_or("");
+    let Some(slash_pos) = without_qf.find(['/', '\\']) else {
+        return false;
+    };
+    has_valid_filesystem_type(&without_qf[slash_pos..])
+}
+
+fn keeps_url_inner(url: &str, depth: u8, max_bytes: usize) -> bool {
+    if depth > 4 || url.len() > max_bytes {
+        return false;
+    }
+    let trimmed = url.trim_matches(|c: char| c <= ' ');
     let Ok(parsed) = url::Url::parse(trimmed) else {
         return false;
     };
+    if parsed.as_str().len() > max_bytes {
+        return false;
+    }
     let scheme = parsed.scheme();
-    if scheme == "view-source" || scheme == "filesystem" {
+    if scheme == "filesystem" {
         return trimmed
             .split_once(':')
             .map(|(_, rest)| rest)
-            .is_some_and(|rest| !rest.is_empty() && keeps_url_inner(rest, depth + 1));
+            .is_some_and(|rest| keeps_filesystem_url(rest, max_bytes));
+    }
+    if scheme == "view-source" {
+        return trimmed
+            .split_once(':')
+            .map(|(_, rest)| rest)
+            .is_some_and(|rest| {
+                !rest.is_empty()
+                    && keeps_url_inner(
+                        rest,
+                        depth + 1,
+                        max_bytes.saturating_sub("view-source:".len()),
+                    )
+            });
     }
     match scheme {
         "http" | "https" | "ws" | "wss" | "ftp" => parsed.host_str().is_some_and(|h| !h.is_empty()),
         "chrome" | "chrome-extension" | "chrome-untrusted" | "chrome-search" | "chrome-native"
         | "chrome-distiller" | "chrome-error" | "chrome-guest" | "devtools" | "isolated-app"
         | "ardia" => {
-            if !parsed.host_str().is_some_and(|h| !h.is_empty()) {
+            let after_colon = trimmed.split_once(':').map(|(_, rest)| rest).unwrap_or("");
+            let after_slashes = after_colon.trim_start_matches(['/', '\\']);
+            let Ok(as_standard) = url::Url::parse(&format!("https://{after_slashes}")) else {
                 return false;
-            }
-            trimmed
-                .split_once("://")
-                .map(|(_, rest)| rest)
-                .is_some_and(|rest| url::Url::parse(&format!("https://{rest}")).is_ok())
+            };
+            let canonical_len = scheme.len()
+                + "://".len()
+                + as_standard.as_str().len().saturating_sub("https://".len());
+            canonical_len <= max_bytes && as_standard.host_str().is_some_and(|h| !h.is_empty())
         }
         _ => true,
     }
 }
 
 fn keeps_url(url: &str) -> bool {
-    keeps_url_inner(url, 0)
+    keeps_url_inner(url, 0, MAX_URL_BYTES)
 }
 
 pub fn apply_ops(tree: &Flat, ops: &[Value], engine: &str) -> Flat {
@@ -556,6 +690,12 @@ pub fn apply_ops(tree: &Flat, ops: &[Value], engine: &str) -> Flat {
                 }
                 if let Some(u) = text(op, "u").filter(|u| !node.folder && keeps_url(u)) {
                     node.url = Some(u);
+                }
+                if let Some(key_val) = op.get("key") {
+                    node.key = key_val
+                        .as_str()
+                        .filter(|k| !k.is_empty())
+                        .map(str::to_owned);
                 }
                 flat.nodes.insert(id, node);
             }
@@ -1383,8 +1523,8 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
                 let desired_clean = flat_without_rejected(desired_flat, Some(base), &rejected_urls);
                 if let Some(attempt) = pending_attempt.as_deref() {
                     let attempt_clean = flat_without_rejected(attempt, Some(base), &rejected_urls);
-                    let pre_edits = bookmark_ops(base, &attempt_clean, &engine);
-                    let post_edits = bookmark_ops(&attempt_clean, &desired_clean, &engine);
+                    let pre_edits = rebase_ops(base, &attempt_clean, &engine);
+                    let post_edits = rebase_ops(&attempt_clean, &desired_clean, &engine);
                     let after_pre = if pre_edits.is_empty() {
                         (*fetched).clone()
                     } else {
@@ -1396,7 +1536,7 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
                         apply_ops(&after_pre, &post_edits, &engine)
                     }
                 } else {
-                    let edits = bookmark_ops(base, &desired_clean, &engine);
+                    let edits = rebase_ops(base, &desired_clean, &engine);
                     if edits.is_empty() {
                         (*fetched).clone()
                     } else {
@@ -5605,38 +5745,188 @@ mod tests {
             "not a url",
             "https://",
             "http://:80/path",
+            "chrome:",
             "chrome://",
             "chrome:///",
-            "chrome:///settings",
             "chrome://:80",
             "chrome://bad host/",
             "chrome://[bad/",
             "chrome-extension://",
             "devtools://",
+            "ardia:",
             "ardia://",
             "view-source:",
             "view-source:chrome://",
             "filesystem:https://",
+            "filesystem:http://www.foo.com",
+            "filesystem:http://www.foo.com/",
+            "filesystem:http://www.foo.com//",
+            "filesystem:http://www.foo.com/./a",
+            "filesystem:http://www.foo.com/../a",
+            "filesystem:mailto:person@example.com",
+            "filesystem:filesystem:http://www.foo.com/temporary",
+            "filesystem:file:///",
+            "filesystem:file:////foo",
         ] {
             assert!(!keeps_url(invalid), "expected invalid URL: {invalid}");
         }
+        let encoded_overflow = format!("https://example.test/{}", "é".repeat(400_000));
+        assert!(encoded_overflow.len() < MAX_URL_BYTES);
+        assert!(!keeps_url(&encoded_overflow));
+        let chrome_overflow = format!("chrome://settings/{}", "é".repeat(400_000));
+        assert!(!keeps_url(&chrome_overflow));
+        let fs_overflow = format!(
+            "filesystem:https://example.test/temporary/{}",
+            "é".repeat(400_000)
+        );
+        assert!(!keeps_url(&fs_overflow));
+
         for valid in [
             "https://example.com/",
             "http://localhost:8080/a",
+            "chrome:settings",
+            "chrome:/settings",
+            "chrome:///settings",
             "chrome://settings",
             "chrome://extensions/?id=abc",
             "chrome-extension://abcdefghijklmnop/popup.html",
             "devtools://devtools/bundled/inspector.html",
+            "ardia:settings",
             "ardia://settings",
             "file:///tmp/bookmarks.html",
             "about:blank",
             "data:text/html,hello",
             "mailto:user@example.com",
             "view-source:https://example.com/",
+            "filesystem:http://www.foo.com/temporary",
             "filesystem:https://example.com/temporary/file.txt",
+            "filesystem:file:///temporary/file.txt",
+            "filesystem:chrome://settings/temporary",
         ] {
             assert!(keeps_url(valid), "expected valid URL: {valid}");
         }
+    }
+
+    #[test]
+    fn folder_key_change_recovery_preserves_concurrent_chrome_child() {
+        let (bar, other) = roots_for("");
+        let folder_id = bookmark_uuid_for("folder-key-recovery");
+        let existing_child = bookmark_uuid_for("existing-child");
+        let concurrent_child = bookmark_uuid_for("concurrent-chrome-child");
+
+        let base = Arc::new(
+            flat_from_engine(
+                &json!({
+                    "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                        { "id": folder_id, "k": "f", "t": "Shared Folder", "a": 2, "key": "old-key", "c": [
+                            { "id": existing_child, "k": "u", "t": "Existing", "u": "https://existing.example/", "a": 3 }
+                        ] }
+                    ] },
+                    "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+                }),
+                "",
+            )
+            .unwrap(),
+        );
+        let attempt = Arc::new(
+            flat_from_engine(
+                &json!({
+                    "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                        { "id": folder_id, "k": "f", "t": "Shared Folder", "a": 2, "key": "new-key", "c": [
+                            { "id": existing_child, "k": "u", "t": "Existing", "u": "https://existing.example/", "a": 3 }
+                        ] }
+                    ] },
+                    "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+                }),
+                "",
+            )
+            .unwrap(),
+        );
+        let current = Arc::new(tree_from_flat(&attempt, "", None, 10));
+
+        let fetched_already_applied = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": folder_id, "k": "f", "t": "Shared Folder", "a": 2, "key": "new-key", "c": [
+                    { "id": existing_child, "k": "u", "t": "Existing", "u": "https://existing.example/", "a": 3 },
+                    { "id": concurrent_child, "k": "u", "t": "Concurrent Chrome", "u": "https://concurrent.example/", "a": 4 }
+                ] }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let ReadWork::Apply {
+            next_tree, to_send, ..
+        } = prepare_read_work(ReadInputs {
+            engine: String::new(),
+            answer: fetched_already_applied,
+            shadow: Some(Arc::clone(&base)),
+            pending_attempt: Some(Arc::clone(&attempt)),
+            shown_tree: None,
+            synced_tree: None,
+            current_tree: Some(Arc::clone(&current)),
+            rejected_urls: HashMap::new(),
+            now: 20,
+        })
+        .expect("read work")
+        else {
+            panic!("expected ReadWork::Apply");
+        };
+        assert!(
+            to_send.is_empty(),
+            "recovery replay must not delete concurrent Chrome child when folder key already applied"
+        );
+        assert_eq!(
+            next_tree.children(&folder_id),
+            &[
+                BookmarkId::new(existing_child.as_str()),
+                BookmarkId::new(concurrent_child.as_str())
+            ]
+        );
+
+        let fetched_still_old_key = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": folder_id, "k": "f", "t": "Shared Folder", "a": 2, "key": "old-key", "c": [
+                    { "id": existing_child, "k": "u", "t": "Existing", "u": "https://existing.example/", "a": 3 },
+                    { "id": concurrent_child, "k": "u", "t": "Concurrent Chrome", "u": "https://concurrent.example/", "a": 4 }
+                ] }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let fetched_old_flat = flat_from_engine(&fetched_still_old_key, "").unwrap();
+        let ReadWork::Apply {
+            next_tree: next_tree_old,
+            to_send: to_send_old,
+            ..
+        } = prepare_read_work(ReadInputs {
+            engine: String::new(),
+            answer: fetched_still_old_key,
+            shadow: Some(base),
+            pending_attempt: Some(attempt),
+            shown_tree: None,
+            synced_tree: None,
+            current_tree: Some(current),
+            rejected_urls: HashMap::new(),
+            now: 21,
+        })
+        .expect("read work old key")
+        else {
+            panic!("expected ReadWork::Apply");
+        };
+        let mut simulated = fetched_old_flat;
+        let reply = strict_chrome_apply(&mut simulated, &to_send_old, "");
+        assert_eq!(reply["skipped"], 0);
+        assert_eq!(reply["invalid"], json!([]));
+        assert_eq!(simulated.nodes[&folder_id].key.as_deref(), Some("new-key"));
+        assert_eq!(
+            simulated.children[&folder_id],
+            vec![existing_child.clone(), concurrent_child.clone()]
+        );
+        assert_eq!(
+            next_tree_old.children(&folder_id),
+            &[
+                BookmarkId::new(existing_child.as_str()),
+                BookmarkId::new(concurrent_child.as_str())
+            ]
+        );
     }
 
     #[test]
