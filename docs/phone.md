@@ -2262,10 +2262,12 @@ rules are the ported `SpokenAnswer` and `EarListening` (#5852).
   it once a read passes its pinned size, and hashes it against its pin. Any failure leaves no archive and no staged voice, and Cancel stops the transfer and
   the copy (`TalkVoiceDownloadTest`, which also runs the shared hostile strings as entry names). Nothing downloads
   before the switch. The voice counts as in only when the staged copy's marker matches the pinned set, so pinning a
-  new voice treats the old copy as absent and deletes it (`TalkVoiceFolder.removeOutdated`). A copy that Remove or a
-  new pin wants gone while a voice is still loading from it stops counting as in at once and is deleted when that
-  load lets go; downloading the same voice again before then keeps it. An archive a killed download left behind is
-  reclaimed on the next check and on Remove. With the switch on and no voice (turned on while the check runs, or at
+  new voice treats the old copy as absent and deletes it (`TalkVoiceFolder.reclaim`). Remove and a new pin delete a
+  copy's marker first, under the store's lock that also decides whether a load holds it, so it stops counting as in
+  at once and stays out after the app dies; the files go then if nothing reads them, else when the last load lets go,
+  and every check deletes any copy that has no marker and no load, which covers a process that died in between.
+  Downloading the same voice again before then makes a fresh copy beside it. An archive a killed download left
+  behind is reclaimed on the next check and on Remove. With the switch on and no voice (turned on while the check runs, or at
   startup after a pin change or a killed download) the download starts once the check finds the voice missing, as
   iPhone's `refresh()` does. Disk work runs on a worker, never the main thread (`TalkToMeVoice`,
   `TalkToMeVoiceTest`).
@@ -2298,7 +2300,8 @@ rules are the ported `SpokenAnswer` and `EarListening` (#5852).
   prompt) included, or `ACTION_AUDIO_BECOMING_NOISY` (headphones unplugged) pauses it, and getting focus back never
   resumes it. A route that fails gives back everything it took: the focus, the call mode, the communication device
   and the unplug watch (`TalkAudioRoute`, `TalkAudioRouteTest`). Ardia leaving the foreground (its last activity
-  stopping, counted app-wide by `TalkForeground`) pauses a reading, stops a voice sample and turns the sensor off; a
+  stopping, counted app-wide by `TalkForeground` from `Application.onCreate` through `AppForeground`, so activities
+  that started before Talk to Me first ran still count) pauses a reading, stops a voice sample and turns the sensor off; a
   new search, opening a source, Search the Web or closing the page stop it and turn the sensor off. The language comes from
   the platform's `TextClassifier.detectLanguage` (part of Android since API 29, on the phone, with no Google Play
   services and no download), taking its top locale at a confidence of 0.5 or more; an answer under 40 letters, or

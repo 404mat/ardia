@@ -51,7 +51,7 @@ class TalkToMeVoice(
         seams.work {
             scratch?.let { TalkVoiceDownload.reclaimArchives(it) }
             val staged = runCatching { TalkVoiceFolder.staged(store, files) }.getOrNull()
-            if (staged == null) runCatching { TalkVoiceFolder.removeOutdated(store, files) }
+            runCatching { TalkVoiceFolder.reclaim(store, files) }
             seams.main {
                 if (check != checks || running != null || state is State.Failed) return@main
                 state = if (staged != null) State.Ready(files.sumOf { it.bytes }) else State.Absent(downloadBytes)
