@@ -714,6 +714,23 @@ pub fn render_panels(
         let probe = CoverProbe::default();
         let link_probe = probe.clone();
         let marker = probe.marker();
+        if !*fading && (line_slot.is_some() || into.as_ref().is_some_and(|id| ids.contains(id))) {
+            let watcher = ctx.clone();
+            let watched_probe = probe.clone();
+            let watched_spot = spot.clone();
+            let level = panel.level + 1;
+            window.on_next_frame(move |window, cx| {
+                if watcher.ui.read(cx).spot != watched_spot {
+                    return;
+                }
+                if !cx.has_active_drag()
+                    || !watched_probe.uncovered_at(window.mouse_position(), window)
+                {
+                    let dragged = watcher.ui.read(cx).dragging.clone();
+                    super::set_spot(&watcher, None, dragged, level, cx);
+                }
+            });
+        }
         let menu_key = format!("menu:{}", panel.level);
         let selector = format!("bookmark-folder-menu:{}", panel.level);
         let tail_line = line_slot.is_some() && line_row.is_none() && !ids.is_empty();
