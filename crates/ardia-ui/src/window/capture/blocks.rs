@@ -122,9 +122,11 @@ impl Blocks {
         if !opened {
             return Outcome::default();
         }
+        self.hover = pointer;
         if let Some(point) = pointer {
-            self.hover = Some(point);
             self.last_pointer = Some(point);
+        } else {
+            self.left(None);
         }
         Outcome::asking(self.pump())
     }
@@ -542,12 +544,12 @@ mod tests {
     }
 
     #[test]
-    fn return_copies_nothing_once_the_pointer_left() {
+    fn return_copies_nothing_when_the_page_moves_away_from_the_pointer() {
         let mut blocks = ready();
         let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
         blocks.answer(&answer(first, nested(), Some(0)), false);
         assert!(blocks.step(true));
-        blocks.left(Some((900.0, 110.0)));
+        assert_eq!(blocks.sync(MOVED, true, None), Outcome::default());
         assert_eq!(blocks.confirm(), Outcome::default());
     }
 }

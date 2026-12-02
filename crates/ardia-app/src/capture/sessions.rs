@@ -215,13 +215,15 @@ impl Captures {
                     arrival.released.push(old.frame);
                 }
             }
-            None if session.shown.is_none() => {
+            None => {
                 if let Some(ended) = self.sessions.remove(window) {
+                    if let Some(shown) = ended.shown {
+                        arrival.released.push(shown.frame);
+                    }
                     arrival.failed = Some(ended.consent);
                 }
                 arrival.again = false;
             }
-            None => {}
         }
         arrival
     }
@@ -363,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn no_first_frame_fails_the_capture_but_a_missed_refresh_keeps_it() {
+    fn a_missing_frame_ends_capture_and_releases_any_shown_frame() {
         let mut captures = Captures::default();
         captures.begin(&window(), &tab(), None);
         let (_, attempt) = captures.ask_frame(&window()).unwrap();
@@ -378,13 +380,10 @@ mod tests {
         let (_, first) = captures.ask_frame(&window()).unwrap();
         captures.frame_arrived(&window(), first, taken(3));
         let (_, refresh) = captures.ask_frame(&window()).unwrap();
-        assert!(
-            captures
-                .frame_arrived(&window(), refresh, None)
-                .failed
-                .is_none()
-        );
-        assert!(captures.shown(&window()).unwrap().is_up());
+        let arrival = captures.frame_arrived(&window(), refresh, None);
+        assert!(arrival.failed.is_some());
+        assert_eq!(arrival.released, vec![3]);
+        assert!(captures.shown(&window()).is_none());
     }
 
     #[test]
