@@ -80,6 +80,8 @@
   let holdVersion = 0;
   let holdWhy = "";
   let leaving = null;
+  let fullscreenArm = null;
+  const FULLSCREEN_ARM_MS = 1500;
   let departed = null;
   const ASKED_PAUSE_MS = 1000;
   const CAUGHT_PAUSE_MS = 2000;
@@ -184,6 +186,19 @@
     }
   };
 
+  const fullscreenHolds = (element) => {
+    try {
+      const shown = document.fullscreenElement;
+      return !!shown && (shown === element || (typeof shown.contains === "function" && shown.contains(element)));
+    } catch (_) { return false; }
+  };
+  const aspectOf = (element) => {
+    try {
+      const width = Number(element.videoWidth);
+      const height = Number(element.videoHeight);
+      return width > 0 && height > 0 && isFinite(width / height) ? width / height : 0;
+    } catch (_) { return 0; }
+  };
   const inPictureInPicture = (element) => {
     try {
       if (element.webkitPresentationMode === "picture-in-picture") return true;
@@ -218,7 +233,8 @@
       body.canNext = actions.has("nexttrack");
       body.canPictureInPicture = canPictureInPicture(element);
       body.inPictureInPicture = inPictureInPicture(element);
-      body.isFullscreen = element.webkitDisplayingFullscreen === true;
+      body.isFullscreen = element.webkitDisplayingFullscreen === true || fullscreenHolds(element);
+      if (body.hasVideo) body.aspect = aspectOf(element);
       body.ended = isEnded(element);
     }
     const rounded = body.position;
@@ -426,6 +442,23 @@
   };
   window.addEventListener("visibilitychange", onVisibility, true);
   window.addEventListener("pagehide", () => { unhold(); leaving = null; departed = null; autoFloat = null; lastSent = ""; send({ type: "media", token, state: "none", plays, keepsPlaying }); send({ type: "gone", token }); }, true);
+  const onArmedKey = (event) => {
+    const arm = fullscreenArm;
+    if (!arm || !event || event.isTrusted !== true) return;
+    if (Date.now() > arm.until) { fullscreenArm = null; return; }
+    event.stopImmediatePropagation();
+    if (event.cancelable) event.preventDefault();
+    if (event.type === "keydown" && !arm.asked) {
+      arm.asked = true;
+      try {
+        const asked = arm.element.requestFullscreen();
+        if (asked && typeof asked.catch === "function") asked.catch(() => schedule());
+      } catch (_) {}
+    }
+    if (event.type === "keyup") fullscreenArm = null;
+  };
+  ["keydown", "keypress", "keyup"].forEach((name) => window.addEventListener(name, onArmedKey, true));
+  document.addEventListener("fullscreenchange", () => schedule(), true);
   window.addEventListener("pageshow", (event) => { if (event.persisted) { send({ type: "hello", token, keepsPlaying }); schedule(); } }, true);
   window.addEventListener("webkitvisibilitychange", (event) => { if (held) event.stopImmediatePropagation(); }, true);
 
@@ -490,7 +523,7 @@
         let paused = 0;
         everyOne.forEach((one) => {
           if (!isPlaying(one)) { playingNow.delete(one); return; }
-          if (one === spared || inPictureInPicture(one) || (flags & 2 && one.webkitDisplayingFullscreen === true)) return;
+          if (one === spared || inPictureInPicture(one) || (flags & 2 && (one.webkitDisplayingFullscreen === true || fullscreenHolds(one)))) return;
           try { originalPause.call(one); paused += 1; departed.elements.set(one, ranAt); } catch (_) {}
         });
         leaving = null;
@@ -539,10 +572,18 @@
         } catch (_) { return false; }
         return true;
       }
+      case "fullscreen": {
+        if (!element || typeof HTMLVideoElement === "undefined" || !(element instanceof HTMLVideoElement) || typeof element.requestFullscreen !== "function") return false;
+        if (fullscreenHolds(element)) return true;
+        fullscreenArm = { element, until: Date.now() + FULLSCREEN_ARM_MS, asked: false };
+        if (window !== window.top) { try { element.focus({ preventScroll: true }); } catch (_) {} }
+        return true;
+      }
       case "leavePictureInPicture":
         try {
           if (element.webkitPresentationMode === "picture-in-picture") element.webkitSetPresentationMode("inline");
           else if (document.pictureInPictureElement && typeof document.exitPictureInPicture === "function") document.exitPictureInPicture().catch(() => {});
+          else if (fullscreenHolds(element) && typeof document.exitFullscreen === "function") document.exitFullscreen().catch(() => {});
         } catch (_) {}
         return true;
     }

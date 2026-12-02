@@ -23,6 +23,8 @@ data class PageMediaReport(
     val canNext: Boolean = false,
     val plays: Int = 0,
     val ended: Boolean = false,
+    val aspect: Double = 0.0,
+    val isFullscreen: Boolean = false,
 )
 
 enum class PageMediaLeaveOutcome(val wire: String) {
@@ -56,6 +58,8 @@ sealed interface PageMediaMessage {
         const val FASTEST_RATE = 16.0
         const val MOST_PLAYS = 1_000_000
         const val MOST_COUNTED = 1_000
+        const val NARROWEST_ASPECT = 0.01
+        const val WIDEST_ASPECT = 100.0
 
         private const val FIRST_REPORT_HEAD = PageMediaScript.PREFIX + "{\"type\":\"media\",\"token\":\""
         private const val SHORTEST_TOKEN = 6
@@ -131,6 +135,8 @@ sealed interface PageMediaMessage {
                 canNext = flag(fields.opt("canNext")),
                 plays = (finite(fields.opt("plays")) ?: 0.0).coerceIn(0.0, MOST_PLAYS.toDouble()).toInt(),
                 ended = state == PageMediaState.Paused && flag(fields.opt("ended")),
+                aspect = (finite(fields.opt("aspect")) ?: 0.0).takeIf { it >= NARROWEST_ASPECT && it <= WIDEST_ASPECT } ?: 0.0,
+                isFullscreen = flag(fields.opt("isFullscreen")),
             )
         }
 

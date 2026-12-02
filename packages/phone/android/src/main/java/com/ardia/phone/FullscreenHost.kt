@@ -69,5 +69,21 @@ class FullscreenHost {
 
     fun owns(video: FullscreenVideo?): Boolean = video != null && shown === video
 
+    fun contentRect(aspect: Double): android.graphics.Rect? {
+        val holder = frame ?: return null
+        val shownAt = android.graphics.Rect()
+        if (!holder.getGlobalVisibleRect(shownAt) || shownAt.isEmpty) return null
+        if (!aspect.isFinite() || aspect <= 0.0) return shownAt
+        val width = shownAt.width()
+        val height = shownAt.height()
+        return if (width.toDouble() / height > aspect) {
+            val fitted = (height * aspect).toInt()
+            android.graphics.Rect(shownAt.left + (width - fitted) / 2, shownAt.top, shownAt.left + (width + fitted) / 2, shownAt.bottom)
+        } else {
+            val fitted = (width / aspect).toInt()
+            android.graphics.Rect(shownAt.left, shownAt.top + (height - fitted) / 2, shownAt.right, shownAt.top + (height + fitted) / 2)
+        }
+    }
+
     private fun bars(activity: Activity, view: View) = WindowCompat.getInsetsController(activity.window, view)
 }

@@ -208,6 +208,31 @@ class PageMediaAwayTest {
     }
 
     @Test
+    fun aFullscreenArmGoesToTheVideoFrameAndIsAnsweredOnlyByThatFrameAndAskNeverAsADeparture() {
+        val bench = Bench(keepsPlaying = false)
+        val answers = ArrayList<Boolean>()
+        bench.hear("song", PageMediaScript.PREFIX + JSONObject().put("type", "media").put("token", "ssssssss").put("state", "playing").put("plays", 1).put("hasVideo", false))
+        assertEquals(false, bench.page.armFullscreen { answers += it })
+        bench.hear("player", report("pppppppp"))
+        assertTrue(bench.page.armFullscreen { answers += it })
+        val order = bench.sent("fullscreen").single()
+        assertEquals("player", order.first)
+        val asked = order.second.getInt("answer")
+        assertTrue(asked > PageMediaPublisher.FULLSCREEN_ASK_BASE)
+        bench.hear("intruder", hello("iiiiiiii"))
+        bench.hear("intruder", answer("pppppppp", asked, 1))
+        bench.hear("player", answer("pppppppp", asked + 1, 1))
+        assertTrue(answers.isEmpty())
+        bench.hear("player", answer("pppppppp", asked, 1))
+        bench.hear("player", answer("pppppppp", asked, 0))
+        assertEquals(listOf(true), answers)
+        bench.page.leave(departure = 1, keepsPlaying = false)
+        bench.hear("player", answer("pppppppp", bench.sent("depart").single { it.first == "player" }.second.getInt("answer"), 1))
+        assertEquals(listOf("pausedOnLeaving"), bench.outcomes)
+        assertEquals(listOf(true), answers)
+    }
+
+    @Test
     fun aMessageNamingAnotherFramesTokenIsIgnored() {
         val bench = Bench(keepsPlaying = false)
         bench.hear("player", report("pppppppp"))

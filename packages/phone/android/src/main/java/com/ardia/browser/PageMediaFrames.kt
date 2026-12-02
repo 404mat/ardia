@@ -129,10 +129,12 @@ class PageMediaFrames<R : Any> {
         }
     }
 
-    fun best(): Frame<R>? = frames.values.maxWithOrNull(
-        compareBy<Frame<R>> { it.report.state == PageMediaState.Playing }
-            .thenBy { if (it.report.state == PageMediaState.Playing) it.startedAt else it.updatedAt },
-    )
+    fun best(): Frame<R>? = frames.values.maxWithOrNull(FRONT)
+
+    fun bestVideo(): Frame<R>? = frames.values.filter { it.report.hasVideo }.maxWithOrNull(FRONT)
+
+    private val FRONT = compareBy<Frame<R>> { it.report.state == PageMediaState.Playing }
+        .thenBy { if (it.report.state == PageMediaState.Playing) it.startedAt else it.updatedAt }
 
     fun order(command: String, seconds: Double?): Order<R>? {
         val frame = best() ?: return null
@@ -142,6 +144,7 @@ class PageMediaFrames<R : Any> {
             "skip" -> skipSeconds(seconds) != null
             "previous" -> report.canPrevious
             "next" -> report.canNext
+            "leavePictureInPicture" -> report.hasVideo
             else -> false
         }
         if (!accepted) return null

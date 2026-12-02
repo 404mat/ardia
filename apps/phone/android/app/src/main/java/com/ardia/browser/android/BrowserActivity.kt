@@ -3,6 +3,7 @@ package com.ardia.browser.android
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
+import androidx.lifecycle.Lifecycle
 import com.ardia.phone.AppIcons
 import com.ardia.phone.FirstScreenDrawn
 import com.ardia.phone.InsetHold
@@ -10,6 +11,7 @@ import com.ardia.phone.InsetsLab
 import com.ardia.phone.JsProfiler
 import com.ardia.phone.LookBudget
 import com.ardia.phone.PhoneSystemLinks
+import com.ardia.phone.PictureInPicture
 import com.ardia.phone.ReactBack
 import com.ardia.phone.RestorableState
 import com.ardia.phone.SystemBars
@@ -60,8 +62,19 @@ class BrowserActivity : ReactActivity() {
     override fun onStop() {
         super.onStop()
         if (isChangingConfigurations) return
+        PictureInPicture.stopped(isInPictureInPictureMode)
         away = true
         AppIcons.applyWanted(this) { away }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        PictureInPicture.userLeaving()
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        PictureInPicture.modeChanged(isInPictureInPictureMode, closed = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

@@ -4951,6 +4951,29 @@ titles and phrases that post links instead.
       no notification permission, so there is no prompt. Chromium in the WebView already takes audio focus and pauses
       on losing it (Chrome playing took the focus and the page paused), so Ardia adds no focus code; a memory warning
       keeps the newest playing page (`RUNNING_LOW` to `COMPLETE`: still playing).
+    - **Picture in Picture** (#5791). Android floats a window, not an element, so a video floats from full screen:
+      the mini player's Picture in Picture button (shown for a page with video when the phone allows it:
+      `FEATURE_PICTURE_IN_PICTURE` and the `OPSTR_PICTURE_IN_PICTURE` app op) takes the video full screen through the
+      page and then calls `enterPictureInPictureMode`, and the hosted full-screen view (`FullscreenHost`) fills the
+      window. Chromium allows `requestFullscreen()` only with the page's own activation, which a tap on Ardia's controls
+      doesn't give, so native sends the page `fullscreen` (answered like `depart`), and once the frame answers it is
+      armed, native focuses that WebView and sends it one F24 key. Measured on System WebView 124: F24 gives the page
+      activation, Shift and Control don't, and a tap would land wherever the page put something. The armed script
+      swallows that key in a capture listener before the page sees it, asks for full screen on its key down and drops
+      the arm on key up or after 1.5 s (`PageMediaFloat`, `PageFullscreenKey`). A video already full screen floats at
+      once.
+      - **Automatic entry.** With Automatic Picture in Picture on (Settings › Picture in Picture, Android only, on), a
+        video playing full screen floats when Ardia is left: from Android 12 by `setAutoEnterEnabled`, kept true only
+        while such a video plays, and below 12 from `onUserLeaveHint`.
+      - **The window.** Its aspect is the video's, held inside Android's 1:2.39 to 2.39:1, with the video's place in the
+        full-screen view as the source rect hint. Play, pause and skip come from the media session when Keep playing is
+        on. Expanding the window leaves full screen and goes back to the tab, still playing; closing it pauses the video.
+        The floating video leaving full screen (its tab closed or navigated, its renderer gone) closes the window.
+      - **With Keep playing.** Entering counts as leaving Ardia for the other pages (`PageMediaBackground.left(sparing)`),
+        and the floating page's `depart` spares its full-screen video (bit 2, which now also reads element full screen).
+      - **Counts:** iPhone's names: `web_videos_floated` each time a video floats, `auto_pip_started` when it floated by
+        itself, `auto_pip_refused` when Android didn't float one it was offered (below 12, `enterPictureInPictureMode`
+        said no; from 12, Ardia stopped without floating), `pip_returned_to_tab`, and the `auto_pip` launch field.
     - **Not built:** playback resumption after Ardia's process dies (no media button receiver and no
       `onPlaybackResumption`), so a Bluetooth play after that does nothing.
     - **Not shown on the emulator:** OEM battery managers, streaming during deep Doze, unplugging headphones,

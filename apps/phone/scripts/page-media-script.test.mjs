@@ -64,6 +64,11 @@ function page({ keepsPlaying = true, android = false } = {}) {
     get baseURI() {
       return "https://media.example/";
     }
+    exitFullscreen() {
+      this.fullscreenElement = null;
+      this.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    }
   }
   class Media extends Target {
     constructor(duration = 120) {
@@ -131,9 +136,18 @@ function page({ keepsPlaying = true, android = false } = {}) {
       this.dispatchEvent(new Event("pause"));
     }
   }
-  class Video extends Media {}
+  class Video extends Media {
+    requestFullscreen() {
+      this.fullscreenAsks = (this.fullscreenAsks ?? 0) + 1;
+      document.fullscreenElement = this;
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    }
+  }
   const document = new Document();
+  document.fullscreenElement = null;
   const window = new Target();
+  window.top = window;
   class MediaSession {
     constructor() {
       this.handlers = new Map();
@@ -189,7 +203,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
   const leave = () => {
     window.dispatchEvent(new Event("pagehide"));
   };
-  return { Media, Video, Event, flush, sent, posted, deliver, command, now: () => clock, wait, mediaSession, show, hide, leave };
+  return { Media, Video, Event, flush, sent, posted, deliver, command, now: () => clock, wait, mediaSession, show, hide, leave, window };
 }
 
 async function retained(refs) {
@@ -845,4 +859,64 @@ test("iPhone's report parser reads fields by name, so the ended field reaches iP
   const parser = readFileSync(join(repository, "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaReport.swift"), "utf8");
   assert.match(parser, /guard let fields = body as\? \[String: Any\]/);
   assert.equal(/"ended"/.test(parser), false);
+});
+
+const key = (type, trusted = true) => { const event = { type, isTrusted: trusted, cancelable: true, prevented: false, preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; } }; return event; };
+
+test("on Android a fullscreen order arms the playing video, and only the next trusted key takes it full screen, unseen by the page", () => {
+  const { Video, Event, flush, sent, deliver, window } = page({ android: true });
+  const token = sent.find((one) => one.type === "hello").token;
+  const video = new Video(90);
+  video.videoWidth = 1280;
+  video.videoHeight = 720;
+  video.audioTracks = { length: 1 };
+  video.play();
+  flush();
+  const seen = [];
+  window.addEventListener("keydown", (event) => seen.push(event.type));
+  window.addEventListener("keyup", (event) => seen.push(event.type));
+  deliver({ token, name: "fullscreen", answer: 3 });
+  assert.deepEqual(sent.filter((one) => one.type === "answer").at(-1), { type: "answer", token, answer: 3, value: 1 });
+  window.dispatchEvent(key("keydown", false));
+  assert.equal(video.fullscreenAsks ?? 0, 0);
+  const down = key("keydown");
+  window.dispatchEvent(down);
+  window.dispatchEvent(key("keyup"));
+  assert.equal(video.fullscreenAsks, 1);
+  assert.equal(down.prevented, true);
+  assert.deepEqual(seen, ["keydown"]);
+  flush();
+  const report = sent.filter((one) => one.type === "media").at(-1);
+  assert.equal(report.isFullscreen, true);
+  assert.equal(report.aspect, 1280 / 720);
+  window.dispatchEvent(key("keydown"));
+  assert.equal(video.fullscreenAsks, 1);
+  assert.deepEqual(seen, ["keydown", "keydown"]);
+  deliver({ token, name: "leavePictureInPicture" });
+  flush();
+  assert.equal(sent.filter((one) => one.type === "media").at(-1).isFullscreen, false);
+  void Event;
+});
+
+test("on Android an armed fullscreen expires after 1.5 s, and a page with only audio is not armed", () => {
+  const { Media, Video, flush, sent, deliver, wait, window } = page({ android: true });
+  const token = sent.find((one) => one.type === "hello").token;
+  const video = new Video(90);
+  video.audioTracks = { length: 1 };
+  video.play();
+  flush();
+  deliver({ token, name: "fullscreen", answer: 4 });
+  assert.equal(sent.filter((one) => one.type === "answer").at(-1).value, 1);
+  wait(1600);
+  window.dispatchEvent(key("keydown"));
+  assert.equal(video.fullscreenAsks ?? 0, 0);
+  const other = page({ android: true });
+  const otherToken = other.sent.find((one) => one.type === "hello").token;
+  const song = new other.Media(90);
+  song.audioTracks = { length: 1 };
+  song.play();
+  other.flush();
+  other.deliver({ token: otherToken, name: "fullscreen", answer: 5 });
+  assert.deepEqual(other.sent.filter((one) => one.type === "answer").at(-1), { type: "answer", token: otherToken, answer: 5, value: 0 });
+  void Media;
 });

@@ -18,6 +18,10 @@ class PageMediaPublisher<R : Any>(
     private val events = PageMediaEvents<Map<String, Any?>>()
     private var generation = 0
     private var shownState: Any? = PageMediaState.None.wire
+    private var fullscreenAsk: FullscreenAsk<R>? = null
+    private var fullscreenAsks = 0
+
+    private class FullscreenAsk<R>(val owner: R, val token: String, val asked: Int, val answered: (Boolean) -> Unit)
 
     val currentGeneration: Int get() = generation
 
@@ -74,6 +78,25 @@ class PageMediaPublisher<R : Any>(
         return post(order.reply, order.message)
     }
 
+    fun armFullscreen(answered: (Boolean) -> Unit): Boolean {
+        val frame = intake.frames.bestVideo() ?: return false
+        fullscreenAsks = if (fullscreenAsks >= FULLSCREEN_ASK_SPAN) 1 else fullscreenAsks + 1
+        val asked = FULLSCREEN_ASK_BASE + fullscreenAsks
+        fullscreenAsk = FullscreenAsk(frame.reply, frame.report.token, asked, answered)
+        val order = PageMediaFrames.order(frame.reply, frame.report.token, FULLSCREEN_COMMAND, asked = asked)
+        if (post(order.reply, order.message)) return true
+        fullscreenAsk = null
+        return false
+    }
+
+    private fun fullscreenAnswered(owner: R, answer: PageMediaMessage.Answer): Boolean {
+        val pending = fullscreenAsk ?: return false
+        if (pending.owner != owner || pending.token != answer.token || pending.asked != answer.asked) return false
+        fullscreenAsk = null
+        pending.answered(answer.value > 0)
+        return true
+    }
+
     fun refresh(): Boolean {
         val order = intake.frames.refreshOrder() ?: return false
         return post(order.reply, order.message)
@@ -81,6 +104,7 @@ class PageMediaPublisher<R : Any>(
 
     fun ended() {
         generation += 1
+        fullscreenAsk = null
         away.forget()
         events.clear()
         for (timer in Timer.values()) timers(timer, null)
@@ -99,7 +123,9 @@ class PageMediaPublisher<R : Any>(
         result ?: return
         result.message?.let { message ->
             val owner = intake.frames.ownerOf(message.token)
-            if (owner != null) run(if (message is PageMediaMessage.Answer) away.answered(owner, message) else away.heard(owner, message, keepsPlaying(), clock()))
+            if (owner != null && !(message is PageMediaMessage.Answer && fullscreenAnswered(owner, message))) {
+                run(if (message is PageMediaMessage.Answer) away.answered(owner, message) else away.heard(owner, message, keepsPlaying(), clock()))
+            }
         }
         if (!result.publish && !result.renewed) return
         heardBy(pageId, result)
@@ -118,6 +144,9 @@ class PageMediaPublisher<R : Any>(
         const val WEB_VIDEO_EVENT = "pages.webVideo"
         const val ANSWER_WINDOW_MS = 3_000L
         const val TRANSFER_MS = 600L
+        const val FULLSCREEN_COMMAND = "fullscreen"
+        const val FULLSCREEN_ASK_BASE = 1_000_000_000
+        const val FULLSCREEN_ASK_SPAN = 1_000_000_000
 
         fun payload(pageId: String, isPrivate: Boolean, frame: PageMediaFrames.Frame<*>?): Map<String, Any?> {
             val report = frame?.report ?: return mapOf("name" to EVENT, "pageId" to pageId, "state" to PageMediaState.None.wire, "isPrivate" to isPrivate)
@@ -139,6 +168,8 @@ class PageMediaPublisher<R : Any>(
                 "canNext" to report.canNext,
                 "canPictureInPicture" to false,
                 "inPictureInPicture" to false,
+                "isFullscreen" to report.isFullscreen,
+                "aspect" to report.aspect,
             )
         }
     }

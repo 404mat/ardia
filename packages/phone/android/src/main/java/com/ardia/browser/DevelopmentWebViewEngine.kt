@@ -325,6 +325,16 @@ class DevelopmentWebViewEngine(
         return sent
     }
 
+    fun armFullscreen(pageId: String, answered: (Boolean) -> Unit): Boolean = roster.page(pageId)?.media?.armFullscreen(answered) ?: false
+
+    fun pressFullscreenKey(pageId: String): Boolean = roster.page(pageId)?.webViewOrNull?.let(PageFullscreenKey::press) ?: false
+
+    fun floatStarted(pageId: String) = mediaAway.left(sparing = pageId)
+
+    fun floatReturned() = mediaAway.cameBack()
+
+    fun mediaAutomaticPictureInPicture(): Boolean = mediaSettings.current.automaticPictureInPicture
+
     override fun close(id: String) {
         mediaKeeper.forget(id)
         mediaAway.forgot(id)

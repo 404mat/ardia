@@ -103,7 +103,7 @@ object PhonePages {
         made.onPrivateBrowsingEnded = ::privateBrowsingEnded
         made.addPrivateSessionEndListener { session -> downloadNotices(context).endPrivateSession(session) }
         made.onPageNightChange = { night -> pageSink?.invoke(mapOf("name" to "pages.dark", "dark" to night)) }
-        made.onPageMedia = { payload -> pageSink?.invoke(payload) }
+        made.onPageMedia = { payload -> pageSink?.invoke(PictureInPicture.media(payload)) }
         made.onScriptletPage = { isPrivate -> pageSink?.invoke(mapOf("name" to "pages.scriptlets", "isPrivate" to isPrivate)) }
         made.pageNight = sitePreferences.pageNight
         made.onNightShadeVerdict = { use -> scope.launch(Dispatchers.IO) { PendingCounts.add(context, PendingCounts.nightShadeField(use), UsageConsent.window(context)) } }
@@ -114,6 +114,7 @@ object PhonePages {
             }
         }
         shared = made
+        PictureInPicture.bind({ shared }, { host?.get() }, { payload -> pageSink?.invoke(payload) }, fullscreen)
         made.show(shownPageId)
         downloads = SystemDownloads(context, made)
         host?.get()?.let { activity -> actAsOldWebView(made, activity) }
@@ -219,7 +220,7 @@ object PhonePages {
 
     private var shownPageId: String? = null
 
-    fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean = shared?.mediaCommand(pageId, command, seconds) ?: false
+    fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean = PictureInPicture.command(pageId, command) ?: shared?.mediaCommand(pageId, command, seconds) ?: false
 
     fun setMediaSettings(context: android.content.Context, settings: Map<String, Any?>) {
         val next = com.ardia.browser.PageMediaSettings.of(settings["keepsPlaying"], settings["skipSeconds"], settings["automaticPictureInPicture"])
@@ -383,6 +384,7 @@ object PhonePages {
         popups.entries.removeAll { it.value.openerId == pageId }
         if (::snapshots.isInitialized && page != null) snapshots.close(pageId, page)
         shared?.close(pageId)
+        PictureInPicture.forget(pageId)
         if (::snapshots.isInitialized) {
             val files = snapshots.files(pageId)
             val dropped = ImageMemory.forgetAll(files)
@@ -487,9 +489,11 @@ object PhonePages {
                     if (video != null) {
                         fullscreen.show(host?.get(), video)
                         shown = video
+                        PictureInPicture.fullscreenChanged(id, true)
                     } else if (fullscreen.owns(shown)) {
                         fullscreen.hide("the page left fullscreen")
                     }
+                    if (video == null) PictureInPicture.fullscreenChanged(id, false)
                     send(id, "page.fullscreen", "isFullscreen" to (video != null))
                 }
             }
