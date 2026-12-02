@@ -139,14 +139,14 @@ class DevelopmentWebViewEngine(
     private val shownPage = ShownPage()
     private val audio: AudioManager? = appContext.getSystemService(AudioManager::class.java)
     private val soundIsPlaying: Boolean get() = audio?.activePlaybackConfigurations?.isNotEmpty() == true
-    private val sound = PageSoundWatch(mainHandler, { roster.allPages }, { soundIsPlaying }, { PageMediaSessionHub.serviceState().foreground }) {
+    private val sound: PageSoundWatch = PageSoundWatch(mainHandler, { roster.allPages }, { soundIsPlaying }, { PageMediaSessionHub.serviceState().foreground }) {
         mediaAway.soundChanged()
         webViewLifecycle.holdsChanged()
     }
 
     var onSoundKeptPlaying by sound::onKeptPlaying
 
-    private val webViewLifecycle = WebViewLifecyclePause(
+    private val webViewLifecycle: WebViewLifecyclePause = WebViewLifecyclePause(
         live = { roster.allPages.mapNotNull { it.webViewOrNull } },
         pauseView = WebView::onPause,
         resumeView = WebView::onResume,

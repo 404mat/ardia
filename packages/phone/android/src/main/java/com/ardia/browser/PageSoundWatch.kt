@@ -5,7 +5,7 @@ import android.os.SystemClock
 
 internal class PageSoundWatch(
     private val handler: Handler,
-    private val pages: () -> List<WebViewPage>,
+    private val pages: () -> Collection<WebViewPage>,
     private val devicePlays: () -> Boolean,
     private val keepingAlive: () -> Boolean,
     private val changed: () -> Unit,
