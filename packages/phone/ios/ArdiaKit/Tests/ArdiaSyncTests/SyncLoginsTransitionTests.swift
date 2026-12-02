@@ -27,6 +27,7 @@ import Testing
     #expect(kit.shelf == nil && kit.store.state == nil && !kit.store.hasKey, "an extension launched now finds nothing to fill")
     #expect(kit.store.log.suffix(1) == ["delete all"])
     let relaunched = SyncService(directory: sandbox.state, keyStore: FileKeyStore(directory: sandbox.keys))
+    relaunched.withoutWallClockDeadline()
     relaunched.start()
     #expect(!relaunched.isEnabled && relaunched.loginsConnection.id == nil, "a relaunch never adopts the old connection")
     #expect(relaunched.hasPendingRetirement, "and finishes retiring this device")
@@ -86,6 +87,7 @@ import Testing
     await service.close()
     for name in try FileManager.default.contentsOfDirectory(atPath: second.folder.path) { try FileManager.default.removeItem(at: second.folder.appending(path: name)) }
     let relaunched = SyncService(directory: first.state, keyStore: FileKeyStore(directory: first.keys))
+    relaunched.withoutWallClockDeadline()
     relaunched.source = FakeSource()
     relaunched.start()
     for _ in 0..<200 where !relaunched.hasReadCache {
@@ -127,9 +129,13 @@ import Testing
     service.cycleReturned = { _ = cycles.next() }
     let changing = Task { @MainActor in await service.changeFolder(second.root) }
     try #require(await revoking.untilWaiting())
+    await service.untilIdle()
+    let before = cycles.value
+    let asked = service.transitionsAskedFor
     service.appBecameActive()
     for _ in 0..<2000 { await Task.yield() }
-    #expect(cycles.value == 0, "no cycle starts while Change Folder waits on its revoke")
+    #expect(cycles.value == before, "no cycle starts while Change Folder waits on its revoke")
+    #expect(service.transitionsAskedFor == asked, "and nothing else entered the queue")
     revoking.release()
     #expect(await changing.value == .connected)
     let since = ContinuousClock.now
@@ -257,6 +263,7 @@ import Testing
     let failedCycle = Gate()
     defer { failedCycle.release() }
     let stopRevoke = Gate()
+    defer { stopRevoke.release() }
     let cycles = Counter()
     service.cycleReturned = {
       if cycles.next() == 0 { await failedCycle.wait() }
@@ -270,8 +277,9 @@ import Testing
     try #require(await failedCycle.untilWaiting())
     let stop = Task { @MainActor in await service.stopSyncing() }
     try #require(await stopRevoke.untilWaiting())
+    let asked = service.transitionsAskedFor
     failedCycle.release()
-    for _ in 0..<500 { await Task.yield() }
+    try #require(await Checkpoint.reached("the failed cycle queued its start-over behind Stop") { service.transitionsAskedFor == asked + 1 })
     #expect(keys.saved == [], "start-over did nothing while Stop waited")
     #expect(service.deviceIdNow == oldId)
     stopRevoke.release()
@@ -305,6 +313,7 @@ import Testing
     _ = await stop.value
     #expect(j.service.phase == .off && !j.service.isEnabled, "\(j.service.phase)")
     let relaunched = SyncService(directory: j.sandbox.state, keyStore: FileKeyStore(directory: j.sandbox.keys))
+    relaunched.withoutWallClockDeadline()
     relaunched.start()
     #expect(relaunched.phase == .off && !relaunched.isEnabled, "Stop, queued after the reset, wins: \(relaunched.phase)")
   }
@@ -324,6 +333,7 @@ import Testing
     try files.saveMeta(meta)
     try Data(repeating: 7, count: 512).write(to: sandbox.state.appendingPathComponent("sync-state.nns"))
     let service = SyncService(directory: sandbox.state, keyStore: FileKeyStore(directory: sandbox.keys))
+    service.withoutWallClockDeadline()
     service.source = FakeSource()
     let beforeForget = Gate()
     defer { beforeForget.release() }
@@ -350,6 +360,7 @@ import Testing
     #expect(service.phase == .updated && service.deviceIdNow == deviceB, "B's state survived: \(service.phase)")
     await service.close()
     let relaunched = SyncService(directory: sandbox.state, keyStore: FileKeyStore(directory: sandbox.keys))
+    relaunched.withoutWallClockDeadline()
     relaunched.source = FakeSource()
     relaunched.start()
     await relaunched.syncNow()
@@ -364,6 +375,7 @@ import Testing
     _ = try seeded(sandbox, entropy: entropy)
     let keys = RecordingKeys(FileKeyStore(directory: sandbox.keys))
     let service = SyncService(directory: sandbox.state, keyStore: keys)
+    service.withoutWallClockDeadline()
     service.source = FakeSource()
     let slowFolder = Gate()
     defer { slowFolder.release() }

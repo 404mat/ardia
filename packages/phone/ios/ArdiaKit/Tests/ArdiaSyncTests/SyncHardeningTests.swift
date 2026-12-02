@@ -19,6 +19,7 @@ import Testing
 
   func makeService(_ sandbox: Sandbox, source: FakeSource, clock: TestClock, timeout: TimeInterval = 20) -> SyncService {
     let service = SyncService(directory: sandbox.state, keyStore: FileKeyStore(directory: sandbox.keys), coordinationTimeout: timeout, now: { clock.now })
+    service.withoutWallClockDeadline()
     service.source = source
     return service
   }

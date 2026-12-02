@@ -44,6 +44,7 @@ extension SyncLoginsFixture {
 
   func joined(_ sandbox: Sandbox, entropy: Data) async throws -> SyncService {
     let service = SyncService(directory: sandbox.state, keyStore: FileKeyStore(directory: sandbox.keys))
+    service.withoutWallClockDeadline()
     service.source = FakeSource()
     #expect(await service.connect(phrase: RecoveryPhrase.words(for: entropy).joined(separator: " "), folder: sandbox.root) == .connected)
     await service.syncNow()
@@ -82,6 +83,7 @@ extension SyncLoginsFixture {
     try Data(repeating: 7, count: 512).write(to: sandbox.state.appendingPathComponent("sync-state.nns"))
     let keys = RecordingKeys(FileKeyStore(directory: sandbox.keys))
     let relaunched = SyncService(directory: sandbox.state, keyStore: keys)
+    relaunched.withoutWallClockDeadline()
     relaunched.source = FakeSource()
     return (relaunched, keys)
   }

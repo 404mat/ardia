@@ -32,6 +32,7 @@ import Testing
 
   func service(_ sandbox: Sandbox, source: FakeSource) -> SyncService {
     let service = SyncService(directory: sandbox.state, keyStore: FileKeyStore(directory: sandbox.keys))
+    service.withoutWallClockDeadline()
     service.source = source
     return service
   }

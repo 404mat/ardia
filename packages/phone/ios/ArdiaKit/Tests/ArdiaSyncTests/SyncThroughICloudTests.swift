@@ -32,6 +32,7 @@ import Testing
     try mac.sync(["app", Self.scope])
     let source = FakeSource()
     let service = SyncService(directory: sandbox.state, keyStore: FileKeyStore(directory: sandbox.keys), now: { clock.now })
+    service.withoutWallClockDeadline()
     service.source = source
     return Pair(sandbox: sandbox, cloud: cloud, mac: mac, source: source, service: service, phrase: RecoveryPhrase.words(for: entropy).joined(separator: " "), clock: clock)
   }
