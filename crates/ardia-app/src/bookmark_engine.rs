@@ -4622,7 +4622,7 @@ mod tests {
 
         app.dispatch_action(Action::SwitchProfile {
             window,
-            profile: prof_b.clone(),
+            profile: prof_b,
         })
         .unwrap();
         poll_once(app, &tasks, &waker);
@@ -4865,7 +4865,7 @@ mod tests {
         let b_id = app
             .dispatch_action(Action::AddBookmarkAt {
                 profile: ProfileId::default_profile(),
-                parent: Some(bar_id.clone()),
+                parent: Some(bar_id),
                 index: Some(1),
                 title: "B".into(),
                 url: "https://b.example/".into(),
