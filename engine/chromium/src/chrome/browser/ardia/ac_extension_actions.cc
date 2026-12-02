@@ -17,6 +17,7 @@
 #include "extensions/browser/extension_action.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_registry_observer.h"
+#include "extensions/browser/unloaded_extension_reason.h"
 #include "extensions/common/extension.h"
 
 namespace ardia {
@@ -102,7 +103,18 @@ class ActionWatch : public ProfileState,
   void OnExtensionUnloaded(content::BrowserContext* browser_context,
                            const extensions::Extension* extension,
                            extensions::UnloadedExtensionReason reason) override {
+    if (reason != extensions::UnloadedExtensionReason::PROFILE_SHUTDOWN) {
+      const bool updating =
+          reason == extensions::UnloadedExtensionReason::UPDATE;
+      InvalidateInstallNotice(extension->id(), updating ? "update" : "unload");
+    }
     Changed(extension->id(), "registry");
+  }
+
+  void OnExtensionUninstalled(content::BrowserContext* browser_context,
+                              const extensions::Extension* extension,
+                              extensions::UninstallReason reason) override {
+    InvalidateInstallNotice(extension->id(), "uninstall");
   }
 
   void OnShutdown(extensions::ExtensionRegistry* registry) override {
@@ -119,6 +131,12 @@ class ActionWatch : public ProfileState,
 
   void OnToolbarActionsModelShutdown() override {
     toolbar_observation_.Reset();
+  }
+
+  void InvalidateInstallNotice(const extensions::ExtensionId& extension_id,
+                               const char* reason) {
+    ardia::Emit("extensionInstallInvalidated", profile(),
+                base::DictValue().Set("id", extension_id).Set("reason", reason));
   }
 
   void Changed(const extensions::ExtensionId& extension_id, const char* kind) {
@@ -144,9 +162,14 @@ class ActionWatch : public ProfileState,
 };
 
 }
+
+void WatchExtensionActions(Profile* profile) {
+  StateFor<ActionWatch>(profile);
+}
+
 }
 
 AC_PROFILE_CALL(ac_extensions_watch_actions) {
-  ardia::StateFor<ardia::ActionWatch>(call.profile());
+  ardia::WatchExtensionActions(call.profile());
   call.TakeReply().Ok();
 }

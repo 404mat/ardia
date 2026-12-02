@@ -229,6 +229,20 @@ impl Tx<'_> {
             .map_or(w.tab_ids.len(), |i| i + 1)
     }
 
+    pub(super) fn after_panes_in_section(&self, w: &BrowserWindow, tab: &TabId) -> usize {
+        let rank = self.lane_of(tab);
+        let panes = self
+            .s
+            .split_of(tab.as_str())
+            .map_or_else(|| vec![tab.clone()], |s| s.tab_ids());
+        panes
+            .iter()
+            .filter(|p| self.lane_of(p) == rank)
+            .filter_map(|p| w.tab_ids.iter().position(|t| t == p))
+            .max()
+            .map_or(w.tab_ids.len(), |i| i + 1)
+    }
+
     pub(super) fn insertion_index(&self, w: &BrowserWindow, tab: &Tab, background: bool) -> usize {
         let opener = tab
             .opener_id
@@ -331,6 +345,7 @@ impl Tx<'_> {
         &mut self,
         window: &WindowId,
         tabs: &[TabId],
+        moved: Vec<TabId>,
     ) -> Result<(), ActionError> {
         let w = self.require_window(window)?;
         let wanted: HashSet<&TabId> = tabs.iter().collect();
@@ -355,6 +370,8 @@ impl Tx<'_> {
         if let Some(w) = self.window_mut(window) {
             w.tab_ids = arranged;
         }
+        self.sidebar_moves
+            .extend(moved.into_iter().filter(|t| wanted.contains(t)));
         self.reorder_window(window);
         Ok(())
     }

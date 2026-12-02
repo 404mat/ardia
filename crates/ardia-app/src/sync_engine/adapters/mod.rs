@@ -8,7 +8,7 @@ pub mod pinned;
 pub mod settings;
 pub mod tabs;
 #[cfg(test)]
-mod tests_support;
+pub(crate) mod tests_support;
 
 use std::any::Any;
 use std::collections::HashMap;

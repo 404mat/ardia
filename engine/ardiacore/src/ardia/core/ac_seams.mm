@@ -7,6 +7,7 @@
 #include "base/functional/callback.h"
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -90,7 +91,8 @@ bool IsHiddenFromExtensions(const BrowserWindowInterface* browser) {
 
 bool KeepsWindowWithoutTabs(const BrowserWindowInterface* browser) {
   WindowHost* host = WindowHost::ForBrowser(browser);
-  return host && !host->closing() && !browser_shutdown::IsTryingToQuit();
+  return host && browser->GetProfile()->IsOffTheRecord() && !host->closing() &&
+         !browser_shutdown::IsTryingToQuit();
 }
 
 std::unique_ptr<BrowserWebContentsDelegate> CreateWebContentsDelegate(

@@ -27,6 +27,7 @@ pub const SECRET_SERVICES: &[&str] = &[
     "ac_passwords_reveal",
     "ac_passwords_update",
 ];
+pub const DESKTOP_SECRET_SERVICES: &[&str] = &["ac_tab_resolve_password"];
 pub const SECRET_REPLY_ERRORS: &[&str] = &[
     "Chrome didn't save the change",
     "Could not change the password",
@@ -85,6 +86,7 @@ impl ServiceName {
 
     pub fn is_secret(&self) -> bool {
         SECRET_SERVICES.contains(&self.0.as_str())
+            || DESKTOP_SECRET_SERVICES.contains(&self.0.as_str())
     }
 
     pub fn is_registered(&self) -> bool {
@@ -716,13 +718,6 @@ impl<E: BrowserEngine + ?Sized> ContentBlocker<'_, E> {
         self.0.call(
             "ac_extension_dnr_update_static_rules",
             json!({ "id": extension_id, "options": options }),
-        )
-    }
-
-    pub fn watch(&self, extension_id: &str, on: bool) -> Reply<Value> {
-        self.0.call(
-            "ac_extension_dnr_watch",
-            json!({ "id": extension_id, "on": on }),
         )
     }
 }

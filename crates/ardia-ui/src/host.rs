@@ -1412,6 +1412,7 @@ pub enum PageCommand {
     Print,
     PrintWithSystemDialog,
     SavePage,
+    ViewSource,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1427,6 +1428,20 @@ pub enum UtilityWindowKind {
     Import,
     Onboarding,
     Intro,
+}
+
+impl UtilityWindowKind {
+    pub fn from_app_url(url: &str) -> Option<Self> {
+        let page = url
+            .strip_prefix("ardia://")?
+            .split(['/', '?', '#'])
+            .next()?;
+        match page {
+            "import" => Some(Self::Import),
+            "onboarding" | "welcome" => Some(Self::Onboarding),
+            _ => None,
+        }
+    }
 }
 
 pub fn bind_global_keybindings(cx: &mut App) {

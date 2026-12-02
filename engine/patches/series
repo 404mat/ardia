@@ -1,6 +1,4 @@
 # The order Ardia's changes go into the Chromium tree (docs/engine-build.md › "The patch series").
-# The tree is Chromium with Helium's series (minus 03-helium.py's skip list), its domain and name substitution and our
-# branding. Nothing of CEF's is left but chromium-cef-carryover.patch, the few CEF patches ArdiaCore relies on.
 #
 #   chromium <patch>  a patch to chromium/src, after Helium's series and substitutions (step 4)
 #   layer <dir>       our own files, copied in by <dir>/apply.sh (engine/<layer>/src mirrors chromium/src)
@@ -11,8 +9,10 @@
 chromium chromium-helium-branding.patch
 chromium chromium-helium-branding-mac.patch mac
 chromium chromium-helium-branding-linux.patch linux
-# CEF's patches to Chrome whose behaviour ArdiaCore relies on (each hunk's origin is in the patch's header).
-chromium chromium-cef-carryover.patch
+chromium chromium-browser-tests-without-background-mode-mac.patch mac
+chromium chromium-browser-tests-without-background-mode-linux-win.patch linux
+chromium chromium-private-profile-browser-lifetime.patch
+chromium chromium-tab-strip-colors-without-active-tab.patch
 chromium chromium-cef-carryover-mac.patch mac
 chromium chromium-autofill-address-bubble-window.patch
 chromium chromium-device-chooser-hook.patch
@@ -32,6 +32,7 @@ chromium chromium-drag-start-event-id.patch
 chromium chromium-devtools-control-token.patch
 chromium chromium-drag-always-ends.patch
 chromium chromium-capture-wake-lock-awake-only.patch
+chromium chromium-fullscreen-ignores-own-capture.patch
 chromium chromium-device-emulation-size-reset.patch
 chromium chromium-devtools-find-detach-keeps-selection.patch
 chromium chromium-extension-install-prompt-hook.patch
@@ -48,7 +49,6 @@ chromium chromium-extension-sync-installer-hook.patch
 chromium chromium-unpacked-load-path-hook.patch
 chromium chromium-extension-window-hidden.patch
 chromium chromium-active-web-contents-without-active-tab.patch
-chromium chromium-extension-state-mirror-hooks.patch
 chromium chromium-tpm-metrics-off.patch
 chromium chromium-component-extension-restricted-urls.patch
 chromium chromium-component-extension-disk-messages.patch

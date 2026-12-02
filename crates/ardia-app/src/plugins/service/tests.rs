@@ -9,6 +9,7 @@ use super::*;
 struct FakeEnv {
     notified: Mutex<usize>,
     opened: Mutex<Vec<(WindowId, String)>>,
+    opened_after: Mutex<Vec<(WindowId, String, Option<TabId>)>>,
     toasts: Mutex<Vec<String>>,
     urls: Mutex<HashMap<TabId, String>>,
     browser: Mutex<Option<Arc<ardia_state::BrowserState>>>,
@@ -45,6 +46,20 @@ impl PluginEnv for FakeEnv {
     fn open_url(&self, window: &WindowId, url: &str, _: bool) -> Option<TabId> {
         self.opened.lock().push((window.clone(), url.to_owned()));
         Some(TabId::new("new-tab"))
+    }
+    fn open_url_after(
+        &self,
+        window: &WindowId,
+        url: &str,
+        activate: bool,
+        after: Option<&TabId>,
+    ) -> Option<TabId> {
+        let mut opened_after = self.opened_after.lock();
+        let id = TabId::new(format!("new-tab-{}", opened_after.len() + 1));
+        opened_after.push((window.clone(), url.to_owned(), after.cloned()));
+        drop(opened_after);
+        let _ = self.open_url(window, url, activate);
+        Some(id)
     }
     fn toast(&self, _: &WindowId, title: &str, _: Option<&str>) {
         self.toasts.lock().push(title.to_owned());
@@ -2497,9 +2512,7 @@ mod official_updates_flow {
             true
         ));
         drop(rx);
-        wait_for(|| {
-            service.official_store().active_sha("kit").as_deref() == Some(next_sha.as_str())
-        });
+        wait_for_switch(&service, &next_sha);
         assert_eq!(service.official_plugins()[0].update, None);
         assert!(
             read_records(&service.folders().data_dir)["kit"]
@@ -2507,6 +2520,18 @@ mod official_updates_flow {
                 .is_none()
         );
         service.stop_all();
+    }
+
+    fn wait_for_switch(service: &PluginService, sha: &str) {
+        let expected = crate::plugins::official::folder_id(sha);
+        wait_for(|| {
+            let state = service.state.lock();
+            state
+                .listings
+                .get("kit")
+                .is_some_and(|listing| listing.folder_id == expected)
+                && state.active("kit").is_some()
+        });
     }
 
     fn approve_as_bundled(service: &PluginService, text: &str) -> String {
@@ -2542,9 +2567,7 @@ mod official_updates_flow {
         );
         migrations();
         service.start();
-        wait_for(|| {
-            service.official_store().active_sha("kit").as_deref() == Some(next_sha.as_str())
-        });
+        wait_for_switch(&service, &next_sha);
         assert!(
             PluginHost::consent(service.as_ref()).is_none(),
             "no review asked"
@@ -3286,6 +3309,7 @@ fn a_plugin_page_tab_keeps_its_address_and_never_reaches_the_engine() {
 
 #[test]
 fn config_json_themes_from_files_and_plugins_become_the_base_palette() {
+    let _base_theme_lock = crate::config_theme::isolated_base_theme();
     use ardia_theme::theme_file::base_roles;
     use ardia_theme::{RgbaColor, tokens};
     let dir = tempfile::tempdir().unwrap();
@@ -3538,4 +3562,52 @@ fn turning_a_plugin_on_and_off_never_waits_on_a_config_json_that_is_not_a_file()
     );
     std::fs::write(&config, r#"{"settings":{"readerFont":"serif"}}"#).unwrap();
     assert!(crate::plugins::defaults::file_keys(config.parent().unwrap()).contains("readerFont"));
+}
+
+#[test]
+fn plugin_open_chains_after_anchor_across_multiple_urls() {
+    let dir = tempfile::tempdir().unwrap();
+    write_plugin(
+        dir.path(),
+        "opener",
+        r#"{"manifest":2,"name":"opener","title":"Opener","permissions":{"commands":true}}"#,
+        &[],
+    );
+    let (service, env) = service(dir.path());
+    service.start();
+    let manifest = {
+        let state = service.state.lock();
+        state.listings["opener"]
+            .read
+            .manifest
+            .clone()
+            .expect("manifest")
+    };
+    let params: Map<String, Value> = serde_json::from_value(json!({
+        "urls": [
+            "https://one.example/",
+            "https://two.example/",
+            "https://three.example/"
+        ]
+    }))
+    .unwrap();
+    let reply = service.open_tabs("opener", &manifest, &params);
+    assert_eq!(reply.pointer("/result/ok"), Some(&Value::Bool(true)));
+    let recorded = env.opened_after.lock().clone();
+    assert_eq!(
+        recorded,
+        vec![
+            (WindowId::new("w1"), "https://one.example/".into(), None),
+            (
+                WindowId::new("w1"),
+                "https://two.example/".into(),
+                Some(TabId::new("new-tab-1")),
+            ),
+            (
+                WindowId::new("w1"),
+                "https://three.example/".into(),
+                Some(TabId::new("new-tab-2")),
+            ),
+        ]
+    );
 }

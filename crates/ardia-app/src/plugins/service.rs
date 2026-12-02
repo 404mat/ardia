@@ -47,6 +47,16 @@ pub trait PluginEnv: Send + Sync {
     fn window_eligible(&self, window: &WindowId) -> bool;
     fn focused_window(&self) -> Option<WindowId>;
     fn open_url(&self, window: &WindowId, url: &str, activate: bool) -> Option<TabId>;
+    fn open_url_after(
+        &self,
+        window: &WindowId,
+        url: &str,
+        activate: bool,
+        after: Option<&TabId>,
+    ) -> Option<TabId> {
+        let _ = after;
+        self.open_url(window, url, activate)
+    }
     fn toast(&self, window: &WindowId, title: &str, message: Option<&str>);
     fn toast_with_icon(
         &self,
@@ -211,6 +221,21 @@ struct Call {
 }
 
 #[derive(Default)]
+struct Popovers {
+    next_generation: u64,
+    by_window: HashMap<WindowId, (u64, PluginPopover)>,
+}
+
+impl Popovers {
+    fn insert(&mut self, window: WindowId, popover: PluginPopover) -> u64 {
+        self.next_generation = self.next_generation.wrapping_add(1);
+        let token = self.next_generation;
+        self.by_window.insert(window, (token, popover));
+        token
+    }
+}
+
+#[derive(Default)]
 struct State {
     listings: BTreeMap<String, Listing>,
     records: BTreeMap<String, PluginRecord>,
@@ -220,7 +245,6 @@ struct State {
     toolbar_state: HashMap<(String, String), ToolbarUpdate>,
     side_panels: HashMap<WindowId, SidePanel>,
     retained: HashMap<WindowId, Vec<SidePanel>>,
-    popovers: HashMap<WindowId, PluginPopover>,
     command_views: HashMap<WindowId, CommandView>,
     quick_pick: Option<(QuickPickRequest, Prompt)>,
     input_box: Option<(InputBoxRequest, Prompt)>,
@@ -282,6 +306,7 @@ pub struct PluginService {
     env: Arc<dyn PluginEnv>,
     secrets: PluginSecrets,
     state: Mutex<State>,
+    popovers: Mutex<Popovers>,
     storage_ops: Mutex<()>,
     scanning: Mutex<()>,
 }
@@ -432,6 +457,7 @@ impl PluginService {
             env,
             secrets,
             state: Mutex::new(State::default()),
+            popovers: Mutex::new(Popovers::default()),
             storage_ops: Mutex::new(()),
             scanning: Mutex::new(()),
         });
@@ -1478,15 +1504,13 @@ impl PluginService {
                 state.command_views.remove(&w);
                 closed += 1;
             }
-            let windows: Vec<WindowId> = state
-                .popovers
-                .iter()
-                .filter(|(_, p)| p.plugin == name && matches_view(&p.view))
-                .map(|(w, _)| w.clone())
-                .collect();
-            for w in windows {
-                state.popovers.remove(&w);
-                closed += 1;
+            {
+                let mut popovers = self.popovers.lock();
+                let before = popovers.by_window.len();
+                popovers
+                    .by_window
+                    .retain(|_, (_, p)| !(p.plugin == name && matches_view(&p.view)));
+                closed += before - popovers.by_window.len();
             }
             let panel_ids: Vec<(WindowId, String)> = state
                 .side_panels
@@ -1860,12 +1884,17 @@ impl PluginService {
             return failure("no_window", "No window to open the tabs in.");
         };
         let activate = params.get("activate") == Some(&Value::Bool(true));
-        let tabs: Vec<Value> = checked
-            .iter()
-            .enumerate()
-            .filter_map(|(i, url)| self.env.open_url(&window, url, activate && i == 0))
-            .map(|t| Value::String(t.to_string()))
-            .collect();
+        let mut tabs = Vec::with_capacity(checked.len());
+        let mut after = None;
+        for (i, url) in checked.iter().enumerate() {
+            if let Some(tab) =
+                self.env
+                    .open_url_after(&window, url, activate && i == 0, after.as_ref())
+            {
+                after = Some(tab.clone());
+                tabs.push(Value::String(tab.to_string()));
+            }
+        }
         let _ = name;
         ok(json!({ "ok": true, "tabs": tabs }))
     }
@@ -3431,7 +3460,10 @@ impl PluginService {
                 .retained
                 .values_mut()
                 .for_each(|r| r.retain(|p| p.plugin != name));
-            state.popovers.retain(|_, p| p.plugin != name);
+            self.popovers
+                .lock()
+                .by_window
+                .retain(|_, (_, p)| p.plugin != name);
             state.command_views.retain(|_, v| v.plugin != name);
             patch
         };
@@ -3583,6 +3615,62 @@ pub fn sanitized_rows(result: &Value) -> Vec<ardia_state::omnibox::providers::Pr
         });
     }
     rows
+}
+
+impl PluginService {
+    pub(crate) fn popover_token(&self, window: &WindowId) -> Option<u64> {
+        self.popovers
+            .lock()
+            .by_window
+            .get(window)
+            .map(|(token, _)| *token)
+    }
+
+    pub(crate) fn close_popover_in(&self, window: &WindowId) -> bool {
+        let removed = self.popovers.lock().by_window.remove(window).is_some();
+        if removed {
+            self.env.notify();
+        }
+        removed
+    }
+
+    pub(crate) fn close_popover_if(&self, window: &WindowId, expected: u64) -> bool {
+        let removed = {
+            let mut popovers = self.popovers.lock();
+            if popovers
+                .by_window
+                .get(window)
+                .is_some_and(|(token, _)| *token == expected)
+            {
+                popovers.by_window.remove(window).is_some()
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.env.notify();
+        }
+        removed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_popover(&self, window: WindowId) -> u64 {
+        self.popovers.lock().insert(
+            window,
+            PluginPopover {
+                plugin: "test-plugin".into(),
+                item: "test-item".into(),
+                view: "panel".into(),
+                anchor: ardia_ui::plugins::model::Anchor::default(),
+            },
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_state_locked<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _guard = self.state.lock();
+        f()
+    }
 }
 
 impl PluginHost for PluginService {
@@ -3787,13 +3875,15 @@ impl PluginHost for PluginService {
     }
 
     fn popover(&self, window: &WindowId) -> Option<PluginPopover> {
-        self.state.lock().popovers.get(window).cloned()
+        self.popovers
+            .lock()
+            .by_window
+            .get(window)
+            .map(|(_, popover)| popover.clone())
     }
 
     fn close_popover(&self, window: &WindowId) {
-        if self.state.lock().popovers.remove(window).is_some() {
-            self.env.notify();
-        }
+        let _ = self.close_popover_in(window);
     }
 
     fn toolbar_items(&self) -> Vec<ToolbarEntry> {
@@ -3842,15 +3932,17 @@ impl PluginHost for PluginService {
             return;
         }
         {
-            let mut state = self.state.lock();
-            let open = state
-                .popovers
+            let state = self.state.lock();
+            let still_active = state.active(plugin).is_some();
+            let mut popovers = self.popovers.lock();
+            let open = popovers
+                .by_window
                 .get(window)
-                .is_some_and(|p| p.plugin == plugin && p.item == item);
+                .is_some_and(|(_, p)| p.plugin == plugin && p.item == item);
             if open {
-                state.popovers.remove(window);
-            } else if let Some(view) = spec.view {
-                state.popovers.insert(
+                popovers.by_window.remove(window);
+            } else if still_active && let Some(view) = spec.view {
+                popovers.insert(
                     window.clone(),
                     PluginPopover {
                         plugin: plugin.to_owned(),

@@ -271,6 +271,11 @@ impl crate::coordinator::AppCoordinator {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn activate_other_app(app: &objc2::runtime::AnyObject) -> bool {
+    mac::activate(app)
+}
+
+#[cfg(target_os = "macos")]
 mod mac {
     use std::cell::{Cell, RefCell};
     use std::ptr::NonNull;
@@ -565,7 +570,7 @@ mod mac {
         ardia_telemetry::counts::add_for(consent.as_ref(), "little_ardia_returns_to_app", 1);
     }
 
-    fn activate(app: &AnyObject) -> bool {
+    pub(super) fn activate(app: &AnyObject) -> bool {
         let current = current_app();
         let cooperative = current.as_ref().is_some_and(|current| unsafe {
             msg_send![&**current, respondsToSelector: sel!(activateFromApplication:options:)]
