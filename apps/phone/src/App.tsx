@@ -33,7 +33,8 @@ import { startSync } from "./state/sync/actions";
 import { setSpacesDesign } from "./state/sync/store";
 import { setAppearanceDesign, useDarkScheme } from "./state/settings/appearance";
 import { useSettingsNav } from "./state/settings/hooks";
-import { offerBrowseForMePage, offerPageSummaryPage, offerSyncPages } from "./state/settings/nav";
+import { offerBrowseForMePage, offerPageSummaryPage, offerSyncPages, offerTalkToMeNotices } from "./state/settings/nav";
+import { talkToMeOffered } from "./state/browseForMe/talkToMe";
 import { useOnboarding } from "./state/onboarding/hooks";
 import { bootApp, useBoot } from "./state/app/boot";
 import { startLinks } from "./state/links/links";
@@ -83,6 +84,7 @@ export default function App() {
     bootApp(() => {
       offerSyncPages(syncOffered);
       offerBrowseForMePage(browseForMeOffered);
+      offerTalkToMeNotices(talkToMeOffered);
       offerPageSummaryPage(pageSummaryChoiceOffered);
       followDesign(applyDesign);
       startTelemetry();

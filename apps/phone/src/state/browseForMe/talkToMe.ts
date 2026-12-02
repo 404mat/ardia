@@ -41,4 +41,6 @@ export function setTalkToMeSpeed(speed: number) {
   return changeThen(() => browseForMe.talkToMe.setSpeed(speed));
 }
 
+export const talkToMeNotices = () => settled(() => browseForMe.talkToMe.notices(), null);
+
 export const sampleTalkToMeVoice = (name: string) => changeThen(() => browseForMe.talkToMe.sample(name));

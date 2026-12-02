@@ -2,10 +2,11 @@ import { useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { actionWords } from "../../lib/sharedWords";
 import { talkToMeFooter, talkToMeSize, talkToMeSpeedLabel } from "../../state/browseForMe/copy";
-import { cancelTalkToMeVoice, downloadTalkToMeVoice, refreshTalkToMe, removeTalkToMeVoice, sampleTalkToMeVoice, setTalkToMeOn, setTalkToMeSpeed, useTalkToMeState } from "../../state/browseForMe/talkToMe";
+import { cancelTalkToMeVoice, downloadTalkToMeVoice, refreshTalkToMe, removeTalkToMeVoice, sampleTalkToMeVoice, setTalkToMeOn, setTalkToMeSpeed, talkToMeNotices, useTalkToMeState } from "../../state/browseForMe/talkToMe";
+import { popSettings } from "../../state/settings/nav";
 import type { TalkToMeDownload } from "../../platform/browseForMe";
 import { ConfirmDialog, font, space, useTheme } from "../ui";
-import { ButtonRow, Group, NavRow, PickerRow, ToggleRow, ValueRow } from "./SettingsKit";
+import { ButtonRow, Group, NavRow, PickerRow, SettingsPage, ToggleRow, ValueRow } from "./SettingsKit";
 
 export function TalkToMeSettings() {
   const state = useTalkToMeState();
@@ -62,6 +63,35 @@ export function TalkToMeSettings() {
   );
 }
 
+export function TalkToMeNoticesPage() {
+  const theme = useTheme();
+  const [notices, setNotices] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    let current = true;
+    void talkToMeNotices().then((text) => {
+      if (current) setNotices(text);
+    });
+    return () => {
+      current = false;
+    };
+  }, []);
+  const parts = notices ? notices.split(/\n{2,}/).filter((part) => part.trim()) : [];
+  return (
+    <SettingsPage title="Talk to Me’s Engine" onBack={popSettings}>
+      <View style={styles.notices}>
+        <Text style={[font.subheadline, { color: theme.secondaryLabel }]}>
+          {notices === undefined ? "Loading the licenses…" : notices === null ? "This build of Ardia doesn’t include Talk to Me’s engine." : "Phonon’s engine is built from xn-ptts and the Rust crates it links. Each crate’s license follows, each distinct text once."}
+        </Text>
+        {parts.map((part, index) => (
+          <Text key={index} style={[font.footnote, { color: theme.label }]} selectable>
+            {part}
+          </Text>
+        ))}
+      </View>
+    </SettingsPage>
+  );
+}
+
 function DownloadRows({ download }: { download: TalkToMeDownload }) {
   const theme = useTheme();
   switch (download.kind) {
@@ -113,4 +143,5 @@ const styles = StyleSheet.create({
   digits: { fontVariant: ["tabular-nums"] },
   track: { height: 4, borderRadius: 2, overflow: "hidden" },
   bar: { height: 4, borderRadius: 2 },
+  notices: { gap: space.m, paddingHorizontal: space.l, paddingBottom: space.xl },
 });

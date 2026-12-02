@@ -61,6 +61,7 @@ type BrowseForMeNative = {
   removeTalkToMeVoice?(): Promise<void>;
   setTalkToMeSpeed?(speed: number): Promise<void>;
   sampleTalkToMeVoice?(name: string): Promise<void>;
+  talkToMeNotices?(): Promise<string | null>;
   addListener(eventName: "onBrowseForMe", listener: (event: BrowseForMeEvent) => void): Subscription;
 };
 
@@ -114,6 +115,7 @@ export const browseForMe = {
     sample: async (name: string): Promise<void> => {
       await native()?.sampleTalkToMeVoice?.(name);
     },
+    notices: async (): Promise<string | null> => (await native()?.talkToMeNotices?.()) ?? null,
   },
 };
 

@@ -86,5 +86,7 @@ class BrowseForMeModule : Module() {
         AsyncFunction("setTalkToMeSpeed") { speed: Double -> host.talk.talk.setSpeed(speed) }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("sampleTalkToMeVoice") { name: String -> host.talk.talk.sample(name) }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("talkToMeNotices") { -> runCatching { context.assets.open("phonon/THIRD_PARTY_NOTICES.txt").use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull() }
     }
 }
