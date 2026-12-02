@@ -768,7 +768,25 @@ fn a_synced_profile_from_another_device_is_added_and_removed_through_the_socket(
     delete(&mut rig, &work);
     let sync_id = rig.until("Work to be offered", offered);
 
-    let added = rig.result("sync.addRemoteProfile", json!({ "syncId": sync_id }));
+    rig.writer.set_read_timeout(None).expect("no read timeout");
+    let asked = Instant::now();
+    rig.next_id += 1;
+    let line = json!({ "id": rig.next_id, "method": "sync.addRemoteProfile", "params": { "syncId": sync_id } });
+    writeln!(rig.writer, "{line}").expect("write");
+    let reply = rig.until("sync.addRemoteProfile's reply", |rig| {
+        rig.lines.try_recv().ok()
+    });
+    let took = asked.elapsed();
+    let reply = reply.unwrap_or_else(|| panic!("the socket closed after {took:?}"));
+    assert!(
+        took < Duration::from_secs(10),
+        "sync.addRemoteProfile took {took:?}: {reply}"
+    );
+    assert!(
+        reply.get("error").is_none(),
+        "sync.addRemoteProfile failed after {took:?}: {reply}"
+    );
+    let added = reply["result"].clone();
     let profile = added["profile"]
         .as_str()
         .expect("the new profile's id")
