@@ -20,7 +20,7 @@ internal class RuleSet(val block: RuleIndex, val important: RuleIndex, val excep
             else -> block.add(filter, categoryBit)
         }
 
-        val regexOverBudget: Int get() = block.regexOverBudget + important.regexOverBudget + exception.regexOverBudget
+        val regexOverBudget: Set<String> get() = block.regexOverBudget + important.regexOverBudget + exception.regexOverBudget
 
         fun build() = RuleSet(block.build(), important.build(), exception.build())
     }
@@ -125,7 +125,7 @@ class FilterEngine internal constructor(
                 source.list.genericHideAllows.forEach { genericHideAllows.add(HostHash.of(it)) }
                 for (filter in source.list.cosmetic) cosmetic.add(filter, bit, source.isOwner)
             }
-            val overBudget = lists.regexOverBudget + owner.regexOverBudget + sources.sumOf { it.list.skipped[SkipReason.REGEX_OVER_BUDGET] ?: 0 }
+            val overBudget = (lists.regexOverBudget + owner.regexOverBudget + sources.flatMap { it.list.regexOverBudget }).size
             return FilterEngine(lists.build(), owner.build(), documentAllows, elemhideAllows, genericHideAllows, cosmetic.build(), overCap, scriptlets, overBudget)
         }
     }

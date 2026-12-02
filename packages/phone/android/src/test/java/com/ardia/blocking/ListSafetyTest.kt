@@ -78,6 +78,37 @@ class ListSafetyTest {
     }
 
     @Test
+    fun aCacheWrittenUnderAnotherRegexPolicyIsParsedAgain() {
+        val parsed = FilterParser.parse("/^https?:\\/\\/ad\\.example\\/[a-z]{2,40}\$/", "easylist")
+        val cache = java.nio.file.Files.createTempFile("policy", ".bin").toFile()
+        try {
+            CompiledListFile.write(cache, parsed, 10, 20, regexPolicy = ListRegex.POLICY + 1)
+            assertNull("a cache from an older regex policy isn't reused", CompiledListFile.read(cache, "easylist", 10, 20))
+            CompiledListFile.write(cache, parsed, 10, 20)
+            assertEquals(1, CompiledListFile.read(cache, "easylist", 10, 20)!!.network.size)
+        } finally {
+            cache.delete()
+        }
+    }
+
+    @Test
+    fun theSameRuleOverBudgetIsCountedOnceAcrossLinesListsAndTheCache() {
+        val deep = "/x[a-z]{0,1000}y/"
+        val first = FilterParser.parse("$deep\n$deep\n||ads.example^", "easylist")
+        val second = FilterParser.parse(deep, "easyprivacy")
+        assertEquals("each line is still a skipped line", 2, first.skipped[SkipReason.REGEX_OVER_BUDGET])
+        val cache = java.nio.file.Files.createTempFile("distinct", ".bin").toFile()
+        try {
+            CompiledListFile.write(cache, first, 1, 2)
+            val restored = CompiledListFile.read(cache, "easylist", 1, 2)!!
+            val engine = FilterEngine.build(listOf(EngineSource(restored, BlockingCategory.ADS), EngineSource(second, BlockingCategory.TRACKERS)))
+            assertEquals(1, engine.stats.regexRulesOverBudget)
+        } finally {
+            cache.delete()
+        }
+    }
+
+    @Test
     fun anInterruptedCallerStillGetsEveryRule() {
         val rules = (1..50).joinToString("\n") { "/^https?:\\/\\/ad$it\\.example\\/[a-z]{2,40}\$/" }
         val counts = onThread(1L shl 20) {

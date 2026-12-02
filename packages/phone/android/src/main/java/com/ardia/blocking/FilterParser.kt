@@ -87,6 +87,7 @@ class ParsedFilterList internal constructor(
     internal val ruleUnits: Int = 0,
     internal val textChars: Long = 0,
     internal val scriptlets: ScriptletTable = ScriptletTable(),
+    internal val regexOverBudget: Set<String> = emptySet(),
 ) {
     val networkRuleCount: Int get() = network.size
     val cosmeticRuleCount: Int get() = cosmetic.size
@@ -154,6 +155,7 @@ object FilterParser {
         val genericHideAllows = ArrayList<String>()
         val reasons = HashMap<SkipReason, Int>()
         val seenNetwork = HashSet<String>()
+        val regexOverBudget = HashSet<String>()
         val seenGeneric = HashSet<String>()
         val scriptlets = ScriptletTable()
         val trustsScriptlets = ScriptletTable.trusts(id)
@@ -221,7 +223,10 @@ object FilterParser {
                 }
             }
             when (val result = parseNetwork(line)) {
-                is NetworkParse.Skip -> skip(result.reason)
+                is NetworkParse.Skip -> {
+                    skip(result.reason)
+                    if (result.reason == SkipReason.REGEX_OVER_BUDGET && result.key != null && regexOverBudget.add(result.key)) spend(result.key.length)
+                }
                 is NetworkParse.Badfilter -> {
                     converted++
                     if (badfilters.add(result.key)) spend(result.key.length)
@@ -276,7 +281,7 @@ object FilterParser {
         }
 
         fun build() = ParsedFilterList(
-            id, converted, skipped, network, cosmetic, badfilters, documentAllows, elemhideAllows, genericHideAllows, reasons, units, chars, scriptlets,
+            id, converted, skipped, network, cosmetic, badfilters, documentAllows, elemhideAllows, genericHideAllows, reasons, units, chars, scriptlets, regexOverBudget,
         )
     }
 
@@ -337,7 +342,7 @@ object FilterParser {
 
         class Badfilter(val key: String) : NetworkParse()
 
-        class Skip(val reason: SkipReason) : NetworkParse()
+        class Skip(val reason: SkipReason, val key: String? = null) : NetworkParse()
     }
 
     private fun skip(reason: SkipReason) = NetworkParse.Skip(reason)
@@ -432,7 +437,7 @@ object FilterParser {
             when (ListRegex.check(body.substring(1, body.length - 1), matchCase)) {
                 is ListRegex.Checked.Ready -> Unit
                 ListRegex.Checked.Unsupported -> return skip(SkipReason.UNSUPPORTED_REGEX)
-                ListRegex.Checked.OverBudget -> return skip(SkipReason.REGEX_OVER_BUDGET)
+                ListRegex.Checked.OverBudget -> return NetworkParse.Skip(SkipReason.REGEX_OVER_BUDGET, key)
             }
         }
         val shape = patternShape(body, matchCase) ?: return skip(SkipReason.UNSUPPORTED_PATTERN)

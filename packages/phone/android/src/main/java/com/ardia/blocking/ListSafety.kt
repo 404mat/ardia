@@ -26,6 +26,8 @@ internal object ListRegex {
     fun stepsFor(length: Int): Int = BASE_STEPS + STEPS_PER_CHARACTER * minOf(length, MAX_INPUT_LENGTH)
     const val MAX_TREE_DEPTH = 1_536L
     const val MAX_EXPANSION = 16_384L
+    private const val CHECK_VERSION = 2L
+    val POLICY: Int = listOf(CHECK_VERSION, MAX_SOURCE_LENGTH.toLong(), MAX_PROGRAM_SIZE.toLong(), MAX_TREE_DEPTH, MAX_EXPANSION).hashCode()
     private val budgetSkips = java.util.concurrent.atomic.AtomicLong()
 
     val rulesSkippedForBudget: Long get() = budgetSkips.get()

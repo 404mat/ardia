@@ -290,7 +290,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["bar_load_washes"],
       },
       {
-        text: "In the same daily counts, on Android: how often the content blocker built and installed its rule engine, and for each engine, how many list regex rules it left out as too costly to build. Counts only, never which lists, rules or sites",
+        text: "In the same daily counts, on Android: how often the content blocker built and installed its rule engine, and for each engine, how many distinct list regex rules it left out as too costly to build or because building one ran out of room. Counts only, never which lists, rules or sites",
         fields: ["blocker_engines_installed", "blocker_regex_rules_over_budget"],
       },
       {

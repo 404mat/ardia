@@ -281,8 +281,7 @@ internal class RuleIndex private constructor(
         private val filters = ArrayList<NetworkFilter>()
         private val categories = ArrayList<Int>()
         private val regexes = ArrayList<MeteredRegex?>()
-        var regexOverBudget = 0
-            private set
+        val regexOverBudget = HashSet<String>()
 
         fun add(filter: NetworkFilter, categoryBit: Int) {
             val regex = if (filter.isRegex) {
@@ -290,7 +289,7 @@ internal class RuleIndex private constructor(
                     is ListRegex.Checked.Ready -> MeteredRegex(checked.pattern)
                     ListRegex.Checked.Unsupported -> return
                     ListRegex.Checked.OverBudget -> {
-                        regexOverBudget++
+                        regexOverBudget += filter.key
                         return
                     }
                 }

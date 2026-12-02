@@ -14,6 +14,7 @@ class RegexEquivalenceTest {
         val honoured = ArrayList<Rule>()
         val refused = ArrayList<String>()
         lostPatterns.clear()
+        overBudget.clear()
         for (raw in resource("default-list-regex-rules.txt").lineSequence()) {
             val line = raw.trim()
             if (line.isEmpty()) continue
@@ -22,6 +23,7 @@ class RegexEquivalenceTest {
                 is FilterParser.NetworkParse.Skip -> {
                     if (result.reason == SkipReason.UNSUPPORTED_REGEX) refused += line
                     if (result.reason == SkipReason.UNSUPPORTED_PATTERN) lostPatterns += line
+                    if (result.reason == SkipReason.REGEX_OVER_BUDGET) overBudget += line
                 }
                 else -> Unit
             }
@@ -40,6 +42,7 @@ class RegexEquivalenceTest {
     }
 
     private val lostPatterns = ArrayList<String>()
+    private val overBudget = ArrayList<String>()
 
     private fun needsBacktracking(line: String): Boolean {
         val body = line.removePrefix("@@")
@@ -55,6 +58,7 @@ class RegexEquivalenceTest {
         refused.forEach { println("ArdiaBlockingRegex refused (needs lookaround, backreference or a repeat over 1000): ${it.take(150)}") }
         assertEquals(emptyList<String>(), refused.filterNot { needsBacktracking(it) || it.contains("\$xhr,script,domain=dogdrip.net,replace=") })
         assertEquals(emptyList<String>(), lostPatterns.toList())
+        assertEquals("no default-list rule is over a budget", emptyList<String>(), overBudget.toList())
         val sizes = honoured.map { MeteredRegex(ListRegex.compile(it.source, it.matchCase)!!).size }.sorted()
         println(
             "ArdiaBlockingRegex default lists program size: median=%d p90=%d p99=%d max=%d, cap=%d"
