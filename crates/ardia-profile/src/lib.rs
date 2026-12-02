@@ -168,6 +168,14 @@ pub fn stop() {
     write_trace(trace::finish);
 }
 
+#[cfg(test)]
+pub(crate) fn reset_telemetry_for_tests() {
+    STOPPING.store(false, Ordering::Relaxed);
+    if let Ok(mut slot) = TELEMETRY.lock() {
+        *slot = None;
+    }
+}
+
 fn report_loop(mode: Mode, started: Instant) {
     let mut telemetry = report::Telemetry::new(started);
     let mut last_summary: Option<report::Totals> = None;
@@ -1069,6 +1077,68 @@ pub(crate) mod tests {
         assert!(text.contains("input to present main scroll"), "{text}");
         assert!(text.contains("1 late"), "{text}");
         assert!(text.contains("session.restore"), "{text}");
+    }
+
+    #[test]
+    fn reset_for_tests_clears_culprit_and_other_leaked_globals() {
+        let _guard = lock();
+        record::reset_for_tests();
+        mark_main_thread();
+        record::main_busy_began(now_ns());
+        let slow = span(Span::SessionSave);
+        slow.end_after(Duration::from_millis(450));
+        keystroke_began();
+        keystroke_handled(Some("leaked::Action"));
+        keystroke_began();
+        let leaked_open = window_opening(FrameSlot::Main);
+        leaked_open.opened(99);
+        std::mem::forget(span(Span::SyncCycle));
+        assert!(record::has_culprit());
+
+        record::reset_for_tests();
+
+        assert!(!record::has_culprit());
+        assert_eq!(current_span(), None);
+        assert_eq!(main_busy_for(), None);
+        assert!(actions().is_empty());
+        assert!(!record::on_main());
+        keystroke_handled(Some("after::Reset"));
+        assert_eq!(report::totals().spans[Span::KeyAction as usize].count, 0);
+        frame(FrameSlot::Main, 99, Instant::now(), [1, 1, 1]);
+        assert_eq!(
+            report::totals().spans[Span::FirstFrameMain as usize].count,
+            0
+        );
+
+        mark_main_thread();
+        record::main_busy_began(now_ns());
+        record(Span::SessionSave, Duration::from_millis(30));
+        record(Span::OmniboxQuery, Duration::from_millis(300));
+        record::main_busy_ended(now_ns() + 450_000_000);
+        let hangs = recent_hangs();
+        assert_eq!(hangs.len(), 1);
+        assert_eq!(hangs[0].culprit, "omnibox.query");
+    }
+
+    #[test]
+    fn a_slow_span_before_reset_never_leaks_its_culprit_into_the_next_turn() {
+        let _guard = lock();
+        record::reset_for_tests();
+        mark_main_thread();
+        let slow = span(Span::SessionSave);
+        slow.end_after(Duration::from_millis(450));
+        assert!(record::has_culprit());
+
+        record::reset_for_tests();
+        assert!(!record::has_culprit());
+        mark_main_thread();
+        record::main_busy_began(now_ns());
+        record(Span::SessionSave, Duration::from_millis(30));
+        record(Span::OmniboxQuery, Duration::from_millis(300));
+        record::main_busy_ended(now_ns() + 450_000_000);
+        let hangs = recent_hangs();
+        assert_eq!(hangs.len(), 1);
+        assert_eq!(hangs[0].culprit, "omnibox.query");
     }
 }
 

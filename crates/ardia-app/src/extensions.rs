@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ardia_engine::{EngineTabId, ExtensionActionStates, ExtensionViewKind, Services, TabCommand};
+use ardia_state::extension_rules::ExtensionInstallSource;
 use ardia_state::{ProfileId, TabId, WindowId};
 use ardia_ui::host_data::{ExtensionItem, ExtensionList, ExtensionPopupView, HostTopics};
 use ardia_ui::primitives::favicon::decode_data_uri;
@@ -480,7 +481,8 @@ pub fn parse_list(reply: &Value, private: bool) -> Vec<ExtensionItem> {
                 action_enabled: true,
                 may_modify: flag(row, "mayModify"),
                 options_url: Some(text(row, "optionsUrl")).filter(|url| !url.is_empty()),
-                from_web_store: flag(row, "fromWebStore"),
+                from_web_store: ExtensionInstallSource::from_engine_row(row)
+                    == ExtensionInstallSource::WebStore,
                 side_panel: !text(row, "sidePanel").is_empty(),
             })
         })
@@ -533,7 +535,11 @@ enum ExtensionLoadStage {
 }
 
 impl crate::coordinator::Bridge {
-    fn begin_extension_load(&mut self, profile: &ProfileId, refresh: bool) -> Option<Arc<()>> {
+    pub(crate) fn begin_extension_load(
+        &mut self,
+        profile: &ProfileId,
+        refresh: bool,
+    ) -> Option<Arc<()>> {
         if let Some(load) = self.extension_loads.get_mut(profile) {
             match &mut load.stage {
                 ExtensionLoadStage::Listing { refresh: again } => {
@@ -802,6 +808,9 @@ impl AppCoordinator {
         let default_profile =
             self.store().snapshot().settings.default_profile_id == profile.as_str();
         let consent = crate::counted::token();
+        let expected_folder =
+            crate::reconcile::canonical_profile_folder(&self.store().snapshot(), profile);
+        let expected_gen = self.bridge.lock().profile_generation(profile);
         let reply = services.extensions().list();
         let me = self.weak();
         let profile = profile.clone();
@@ -828,10 +837,15 @@ impl AppCoordinator {
             let Some(me) = me.upgrade() else {
                 return;
             };
-            if !me
-                .bridge
-                .lock()
-                .is_latest_extension_load(&profile, &request)
+            let current_state = me.store().snapshot();
+            if !current_state.profiles.contains_key(&profile)
+                || crate::reconcile::canonical_profile_folder(&current_state, &profile)
+                    != expected_folder
+                || me.bridge.lock().profile_generation(&profile) != expected_gen
+                || !me
+                    .bridge
+                    .lock()
+                    .is_latest_extension_load(&profile, &request)
             {
                 return;
             }
@@ -1101,7 +1115,7 @@ impl AppCoordinator {
                 },
             );
         }
-        if self.backend() == ardia_engine::EngineBackend::Mac
+        if self.hands_out_page_views()
             && let (Some(side), Ok(view)) = (self.side(), engine.native_view_handle(opened))
         {
             side.borrow_mut().views.insert(opened, view);
@@ -1443,7 +1457,7 @@ impl AppCoordinator {
                 ExtensionViewKind::SidePanel,
             ) {
                 Ok(Some(opened)) => {
-                    if self.backend() == ardia_engine::EngineBackend::Mac
+                    if self.hands_out_page_views()
                         && let (Some(side), Ok(view)) =
                             (self.side(), engine.native_view_handle(opened))
                     {

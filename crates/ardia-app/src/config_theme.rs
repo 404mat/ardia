@@ -354,6 +354,8 @@ impl ConfigTheme {
             return false;
         }
         self.tell_problems(&problems);
+        #[cfg(test)]
+        let _base_theme_lock = lock_base_theme();
         let look = roles.as_ref().and_then(|r| r.look.clone());
         let width_before = ardia_theme::theme_look::active_look().and_then(|l| l.sidebar_width);
         let restyled = theme_file::set_base_theme(roles);
@@ -632,6 +634,12 @@ pub fn stop() {
     if let Some(theme) = current {
         theme.stop();
     }
+}
+
+#[cfg(test)]
+pub(crate) fn lock_base_theme() -> parking_lot::ReentrantMutexGuard<'static, ()> {
+    static LOCK: parking_lot::ReentrantMutex<()> = parking_lot::ReentrantMutex::new(());
+    LOCK.lock()
 }
 
 #[cfg(test)]

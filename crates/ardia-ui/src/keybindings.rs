@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use ardia_state::BrowserState;
 use ardia_state::commands::Command;
+use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
 use ardia_state::shortcuts::{
     Key, Modifiers, Platform, Shortcut, ShortcutMap, ShortcutSource, default_sources,
 };
@@ -52,6 +53,30 @@ const RESERVED: &[&str] = &[
     "previousProfile",
     "openSettings",
     "std:closeWindow:",
+];
+
+pub const MENU_RESERVED: &[&str] = &[
+    "newTab",
+    "newWindow",
+    "newIncognitoWindow",
+    "newLittleArdia",
+    "closeTab",
+    "closeWindow",
+    "reopenClosedTab",
+    "quit",
+    "focusCommandBar",
+    "nextTab",
+    "previousTab",
+    "selectTab",
+    "selectLastTab",
+    "toggleSidebar",
+    "tabSwitcher",
+    "nextProfile",
+    "previousProfile",
+    "searchTabs",
+    "copyUrl",
+    "devTools",
+    "toggleDevTools",
 ];
 
 const LEFT_TO_THE_PLATFORM: &[&str] = &[
@@ -206,8 +231,19 @@ pub fn keystroke(shortcut: &Shortcut) -> Option<String> {
 }
 
 pub fn is_reserved(id: &str) -> bool {
+    is_reserved_on(Platform::current(), id)
+}
+
+pub fn is_reserved_on(platform: Platform, id: &str) -> bool {
     let base = id.split_once(':').map_or(id, |(base, _)| base);
-    RESERVED.contains(&id) || RESERVED.contains(&base)
+    if RESERVED.contains(&id) || RESERVED.contains(&base) {
+        return true;
+    }
+    let menu_name = id
+        .strip_prefix("std:")
+        .and_then(|rest| rest.strip_suffix(':'))
+        .unwrap_or(base);
+    !platform.is_mac() && MENU_RESERVED.contains(&menu_name)
 }
 
 pub fn handled_by_platform(id: &str) -> bool {
@@ -284,16 +320,29 @@ pub fn command_bindings(
                 continue;
             };
             let page_scoped = *name != APP_CONTEXT;
-            let reserved = is_reserved(&source.id);
+            let switcher = matches!(source.id.as_str(), SWITCHER_FORWARD | SWITCHER_BACKWARD);
             let over_full_page = RESERVED_OVER_A_FULL_SCREEN_PAGE.contains(&source.id.as_str());
             for shortcut in map.bindings(&source.id) {
                 let Some(keys) = keystroke(shortcut) else {
                     continue;
                 };
+                let modifiers = shortcut.modifiers;
+                let reserved = is_reserved(&source.id)
+                    || (cfg!(target_os = "macos")
+                        && switcher
+                        && (modifiers.option
+                            || modifiers.control
+                            || modifiers.command
+                            || modifiers.function));
+                let modified_text = cfg!(target_os = "macos")
+                    && switcher
+                    && shortcut.modifiers.option
+                    && matches!(shortcut.key, Key::Char(c) if !c.is_ascii());
                 let load = |action: Box<dyn Action>,
                             predicate: Rc<KeyBindingContextPredicate>,
                             into: &mut Vec<KeyBinding>| {
                     match KeyBinding::load(&keys, action, Some(predicate), false, None, cx) {
+                        Ok(binding) if modified_text => into.push(binding.with_modified_text_key()),
                         Ok(binding) => into.push(binding),
                         Err(error) => {
                             log::debug!("skipped shortcut {keys} for {}: {error}", source.id)
@@ -303,7 +352,11 @@ pub fn command_bindings(
                 match (page_scoped && reserved, page_scoped && over_full_page) {
                     (true, _) => {
                         if let Some(clear) = scoped(name, false) {
-                            load(action_for(&source.id), clear, &mut out);
+                            load(
+                                Box::new(RunReservedCommand::new(source.id.clone())),
+                                clear,
+                                &mut out,
+                            );
                         }
                         if let Some(full) = scoped(name, true) {
                             load(Box::new(RunCommand::new(source.id.clone())), full, &mut out);
@@ -593,9 +646,40 @@ mod tests {
         assert!(is_reserved("selectTab:3"));
         assert!(is_reserved("switchProfile:p-1"));
         assert!(!is_reserved("back"));
-        assert!(!is_reserved("toggleSidebar"));
+        assert!(!is_reserved_on(Platform::Mac, "toggleSidebar"));
         assert!(handled_by_platform("std:copy:"));
         assert!(!handled_by_platform("std:closeWindow:"));
+    }
+
+    #[test]
+    fn without_a_menu_bar_a_page_never_takes_the_macs_menu_reserved_shortcuts() {
+        for platform in [Platform::Windows, Platform::Linux] {
+            for id in [
+                "toggleSidebar",
+                "tabSwitcher:forward",
+                "tabSwitcher:backward",
+                "searchTabs",
+                "copyUrl",
+                "devTools",
+                "toggleDevTools",
+                "std:closeWindow:",
+                "selectTab:3",
+                "newTab",
+            ] {
+                assert!(is_reserved_on(platform, id), "{id} on {platform:?}");
+            }
+            for id in ["back", "reload", "findInPage", "zoomIn", "std:copy:"] {
+                assert!(!is_reserved_on(platform, id), "{id} on {platform:?}");
+            }
+        }
+        for id in [
+            "toggleSidebar",
+            "copyUrl",
+            "devTools",
+            "tabSwitcher:forward",
+        ] {
+            assert!(!is_reserved_on(Platform::Mac, id), "{id} on the Mac");
+        }
     }
 
     #[test]

@@ -2275,7 +2275,9 @@ impl DropContext {
             return self.pane_messages(tab, pane, state);
         }
         let mut out = self.placed_messages(tab, state);
-        if let Some(block) = self.split_block(tab, state) {
+        if !matches!(out.as_slice(), [Msg::Store(Action::DropPinnedRows { .. })])
+            && let Some(block) = self.split_block(tab, state)
+        {
             out.push(Msg::Store(block));
         }
         out
@@ -2491,7 +2493,7 @@ impl DropContext {
                     pin: Some(false),
                 })
                 .collect(),
-            DropSpot::PinnedEnd => pinned_end_messages(&moving, &self.pins),
+            DropSpot::PinnedEnd => pinned_row_messages(&moving, None),
             DropSpot::Group(_) | DropSpot::Pane(..) => Vec::new(),
             DropSpot::BeforeRow(target) | DropSpot::AfterRow(target) => {
                 let (before, group, target_pin) = match beside_fold {
@@ -2506,6 +2508,9 @@ impl DropContext {
                         self.pins.get(&target).cloned().flatten(),
                     ),
                 };
+                if group.is_none() && matches!(target_pin, Some(TabPin::Row)) {
+                    return pinned_row_messages(&moving, before);
+                }
                 let leaves_groups =
                     group.is_none() && before.as_ref().is_some_and(|b| self.groups.contains_key(b));
                 let placed_before = before.clone();
@@ -2665,23 +2670,11 @@ fn note_drop_counts(state: &DragState, messages: &[Msg]) {
     }
 }
 
-fn pinned_end_messages(moving: &[TabId], pins: &HashMap<TabId, Option<TabPin>>) -> Vec<Msg> {
-    let mut out = Vec::new();
-    for tab in moving {
-        if !matches!(pins.get(tab), Some(Some(TabPin::Row))) {
-            out.push(Msg::Store(Action::PinTabs {
-                tabs: vec![tab.clone()],
-                pin: Some(TabPin::Row),
-            }));
-        }
-        out.push(Msg::DropTab {
-            tab: tab.clone(),
-            before: None,
-            group: None,
-            pin: None,
-        });
-    }
-    out
+fn pinned_row_messages(moving: &[TabId], before: Option<TabId>) -> Vec<Msg> {
+    vec![Msg::Store(Action::DropPinnedRows {
+        tabs: moving.to_vec(),
+        before,
+    })]
 }
 
 pub fn folder_drop_messages(
@@ -2713,7 +2706,7 @@ pub fn folder_drop_messages(
             Some(false),
         ),
         DropSpot::RowsEnd => (None, Some(false)),
-        DropSpot::PinnedEnd => return pinned_end_messages(members, &HashMap::new()),
+        DropSpot::PinnedEnd => return pinned_row_messages(members, None),
         DropSpot::Folder(..) | DropSpot::Split(..) | DropSpot::Group(_) | DropSpot::Pane(..) => {
             return Vec::new();
         }
@@ -4201,6 +4194,16 @@ mod tests {
             splits: true,
             panes: 1,
         }
+    }
+
+    #[test]
+    fn dropping_pinned_rows_at_the_end_sends_one_store_action() {
+        use super::*;
+        let tabs = [TabId::from("a"), TabId::from("mail")];
+        assert!(matches!(
+            pinned_row_messages(&tabs, None).as_slice(),
+            [Msg::Store(Action::DropPinnedRows { tabs: moved, before: None })] if moved == &tabs
+        ));
     }
 
     #[test]

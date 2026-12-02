@@ -412,13 +412,18 @@ fn closing_and_reopening_tabs_from_the_keyboard(cx: &mut TestAppContext) {
     assert_eq!(browser.tab_count(), 2);
     browser.keys(cx, "shift-cmd-t");
     assert_eq!(browser.tab_count(), 3);
-    assert!(
-        browser
-            .state()
-            .active_tab(browser.window.as_str())
-            .expect("active")
-            .url
-            .contains("two.example")
+    let state = browser.state();
+    let reopened = state.active_tab(browser.window.as_str()).expect("active");
+    assert!(reopened.url.contains("two.example"));
+    browser.act(
+        cx,
+        Action::UpdatePage {
+            tab: reopened.id.clone(),
+            update: ardia_state::actions::PageUpdate {
+                url: Some(reopened.url.clone()),
+                ..Default::default()
+            },
+        },
     );
     browser.keys(cx, "cmd-1");
     assert!(

@@ -1170,7 +1170,7 @@ fn tile_grid(c: &Chrome, profile: &ProfileId, inner: f32, floor: f32) -> AnyElem
     let profile = profile.clone();
     let group = crate::primitives::glass::pinned_grid_glass_group(profile.as_str());
     let deps = ((u64::from(inner.to_bits()) << 32) | u64::from(floor.to_bits())) ^ group;
-    crate::window::parts::part(
+    crate::window::parts::sidebar_part(
         c,
         "pinned-grid",
         deps,

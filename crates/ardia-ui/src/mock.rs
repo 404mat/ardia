@@ -326,6 +326,8 @@ struct Recorded {
     suggestion_asks: Vec<SuggestionAsk>,
     downloads: Option<crate::host::DownloadSettings>,
     live_pointer: Option<gpui::Point<gpui::Pixels>>,
+    #[cfg(test)]
+    scrolled_down: std::collections::HashSet<TabId>,
 }
 
 pub struct MockUiHost {
@@ -372,6 +374,12 @@ impl MockUiHost {
             .filter_map(|window| state.active_tab(window.as_str()))
             .map(|tab| tab.id.clone())
             .collect();
+    }
+
+    #[cfg(test)]
+    pub fn scroll_toolbar_down(&self, tab: &TabId) {
+        self.recorded.lock().scrolled_down.insert(tab.clone());
+        self.signal.emit(HostTopics::PAGE);
     }
 
     pub fn set_live_pointer(&self, at: Option<gpui::Point<gpui::Pixels>>) {
@@ -1303,6 +1311,16 @@ impl UiHost for MockUiHost {
 
     fn share_tab(&self, tab: TabId) {
         self.record(HostCall::Share(tab));
+    }
+
+    #[cfg(test)]
+    fn scrolled_down(&self, tab_id: &TabId) -> bool {
+        self.recorded.lock().scrolled_down.contains(tab_id)
+    }
+
+    #[cfg(test)]
+    fn reveal_toolbar(&self, tab_id: &TabId) {
+        self.recorded.lock().scrolled_down.remove(tab_id);
     }
 
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView> {
