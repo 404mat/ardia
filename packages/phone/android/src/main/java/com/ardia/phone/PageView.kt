@@ -70,7 +70,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         set(value) {
             if (field == value) return
             field = value
-            if (summaryLayer?.visibility == View.VISIBLE) layOutChildren()
+            if (summaryLayer?.visibility == View.VISIBLE || loginChip?.visibility == View.VISIBLE) layOutChildren()
         }
     private var appliedObscuredInsets: Pair<Double, Double> = 0.0 to 0.0
     private val insetSettlement = PageInsetSettlement()
@@ -621,12 +621,20 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             loginChip?.visibility = View.GONE
             return
         }
+        offerLoginChip {
+            val activity = appContext.currentActivity ?: return@offerLoginChip
+            logins.fill(activity, (page as? com.ardia.browser.WebViewPage)?.webViewOrNull)
+        }
+    }
+
+    internal fun offerLoginChip(onTap: () -> Unit) {
         val chip = loginChip ?: android.widget.TextView(context).also { made ->
             val density = resources.displayMetrics.density
             made.text = context.getString(com.ardia.browser.R.string.ardia_logins_fill)
             made.contentDescription = made.text
             made.isClickable = true
-            made.isFocusable = false
+            made.isFocusable = true
+            made.isFocusableInTouchMode = false
             made.minWidth = (LOGIN_CHIP_MIN_WIDTH_DP * density).roundToInt()
             androidx.core.view.ViewCompat.setAccessibilityDelegate(made, object : androidx.core.view.AccessibilityDelegateCompat() {
                 override fun onInitializeAccessibilityNodeInfo(host: View, info: androidx.core.view.accessibility.AccessibilityNodeInfoCompat) {
@@ -648,10 +656,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             addView(made, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             loginChip = made
         }
-        chip.setOnClickListener {
-            val activity = appContext.currentActivity ?: return@setOnClickListener
-            logins.fill(activity, (page as? com.ardia.browser.WebViewPage)?.webViewOrNull)
-        }
+        chip.setOnClickListener { onTap() }
         chip.visibility = View.VISIBLE
         chip.bringToFront()
         layOutChildren()
