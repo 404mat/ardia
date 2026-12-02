@@ -53,8 +53,7 @@ class Host : public TabStripModelObserver,
             HWND window,
             Reply reply);
   bool Keeps(const BrowserWindowInterface* browser) const;
-  int BrowsersOf(Profile* profile) const;
-  int CloseBrowsersOf(Profile* profile);
+  void CloseBrowsersOf(Profile* profile);
   void ForgetProfile(Profile* profile);
   bool Shows(const std::string& key) const;
   bool OpensLivePage(const content::WebContents* contents) const;

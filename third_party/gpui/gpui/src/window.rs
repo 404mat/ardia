@@ -8845,6 +8845,15 @@ impl Window {
         self.platform_window.activate();
     }
 
+    #[allow(missing_docs)]
+    pub fn activate_window_with_token(&self, token: Option<&str>) {
+        if let Some(token) = token {
+            self.platform_window.activate_with_token(token);
+        } else {
+            self.activate_window();
+        }
+    }
+
     /// Requests that the operating system draw attention to this window.
     pub fn request_attention(&self) {
         self.platform_window.request_attention();
@@ -8943,6 +8952,25 @@ impl Window {
     /// [`App::set_prompt_builder`]), not for platform-native prompt dialogs.
     pub fn has_active_prompt(&self) -> bool {
         self.prompt.is_some()
+    }
+
+    #[allow(missing_docs)]
+    pub fn active_prompt_id(&self) -> Option<EntityId> {
+        self.prompt
+            .as_ref()
+            .map(|prompt| prompt.view.any_view().entity_id())
+    }
+
+    #[allow(missing_docs)]
+    pub fn dismiss_prompt(&mut self, id: EntityId, cx: &mut App) {
+        if self.active_prompt_id() == Some(id)
+            && let Some(prompt) = self.prompt.take()
+        {
+            if let Some(previous) = prompt.previous_focus {
+                self.focus(&previous, cx);
+            }
+            self.refresh();
+        }
     }
 
     /// Returns the current context stack.
@@ -10184,6 +10212,45 @@ mod tests {
         UnderlineStyle, Window, WindowAppearance, WindowOptions, canvas, div, hsla, point, px,
         size,
     };
+
+    #[gpui::test]
+    fn fallback_prompts_dismiss_by_identity_and_escape_selects_cancel(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_prompt_builder(crate::fallback_prompt_renderer));
+        let handle = cx.add_window(|_, _| Empty);
+        let mut answer = cx
+            .update_window(handle.into(), |_, window, cx| {
+                let buttons = [
+                    crate::PromptButton::new("Allow"),
+                    crate::PromptButton::cancel("Cancel"),
+                ];
+                let _old = window.prompt(crate::PromptLevel::Warning, "old", None, &buttons, cx);
+                let old_id = window.active_prompt_id().unwrap();
+                let answer = window.prompt(crate::PromptLevel::Warning, "new", None, &buttons, cx);
+                let new_id = window.active_prompt_id().unwrap();
+                window.dismiss_prompt(old_id, cx);
+                assert_eq!(window.active_prompt_id(), Some(new_id));
+                window.draw(cx).clear(cx);
+                answer
+            })
+            .unwrap();
+
+        cx.simulate_keystrokes(handle.into(), "escape");
+        assert_eq!(answer.try_recv().unwrap(), Some(1));
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert!(!window.has_active_prompt());
+            let _answer = window.prompt(
+                crate::PromptLevel::Warning,
+                "dismiss",
+                None,
+                &[crate::PromptButton::cancel("Cancel")],
+                cx,
+            );
+            let id = window.active_prompt_id().unwrap();
+            window.dismiss_prompt(id, cx);
+            assert!(!window.has_active_prompt());
+        })
+        .unwrap();
+    }
 
     #[gpui::test]
     async fn test_focus_handle_release(cx: &mut TestAppContext) {

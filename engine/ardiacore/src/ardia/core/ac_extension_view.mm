@@ -349,7 +349,9 @@ std::optional<bool> OpenActionPopup(BrowserWindowInterface& browser,
 content::WebContents* OpenExtensionView(Browser* browser,
                                         const GURL& url,
                                         ExtensionViewKind kind) {
-  if (!browser || !url.SchemeIs(extensions::kExtensionScheme)) {
+  if (!browser || browser->IsDeleteScheduled() ||
+      !browser->GetActiveTabInterface() ||
+      !url.SchemeIs(extensions::kExtensionScheme)) {
     return nullptr;
   }
   Profile* profile = browser->GetProfile();

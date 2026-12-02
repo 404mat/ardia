@@ -1496,3 +1496,605 @@ fn switch_profile_counts_adopted_parked_pins() {
     assert_eq!(count_of(&second), 0);
     check_invariants(&w.state);
 }
+
+#[test]
+fn adopt_parked_pins_preserves_folder_and_row_order_across_relaunch_and_positions() {
+    for position in ["top", "nextToCurrent", "bottom"] {
+        let mut w = World::new();
+        w.act(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("newTabPosition", serde_json::json!(position))
+                .set("restoreSession", serde_json::json!(false)),
+            from_sync: false,
+        });
+        let win = w.open();
+        let t1 = w.open_tab(&win, "https://t1.example/");
+        let t2 = w.open_tab(&win, "https://t2.example/");
+        let r1 = w.open_tab(&win, "https://r1.example/");
+        let f1_a = w.open_tab(&win, "https://f1-a.example/");
+        let f1_b = w.open_tab(&win, "https://f1-b.example/");
+        let f1_c = w.open_tab(&win, "https://f1-c.example/");
+        let r2 = w.open_tab(&win, "https://r2.example/");
+        let f2_a = w.open_tab(&win, "https://f2-a.example/");
+        let f2_b = w.open_tab(&win, "https://f2-b.example/");
+        let o1 = w.open_tab(&win, "https://o1.example/");
+        let i1 = w.open_tab(&win, "https://i1.example/");
+        let i2 = w.open_tab(&win, "https://i2.example/");
+        let o2 = w.open_tab(&win, "https://o2.example/");
+        let r3 = w.open_tab(&win, "https://r3.example/");
+
+        for t in [&t1, &t2] {
+            w.act(Action::SetPin {
+                tab: t.clone(),
+                pin: Some(TabPin::TILE),
+            });
+        }
+        for r in [&r1, &r2, &r3] {
+            w.act(Action::SetPin {
+                tab: r.clone(),
+                pin: Some(TabPin::Row),
+            });
+        }
+        let g1 = folder(&mut w, &[&f1_a, &f1_b, &f1_c], "Folder 1");
+        let g2 = folder(&mut w, &[&f2_a, &f2_b], "Folder 2");
+        let outer = folder(&mut w, &[&o1, &i1, &i2, &o2], "Outer");
+        let inner = w
+            .act(Action::CreateGroup {
+                tabs: vec![i1.clone(), i2.clone()],
+                name: "Inner".into(),
+            })
+            .group
+            .expect("inner folder");
+
+        let desired = vec![
+            t1, t2, r1, f1_a, f1_b, f1_c, r2, f2_a, f2_b, o1, i1, i2, o2, r3,
+        ];
+        w.act(Action::ArrangeTabs {
+            window: win,
+            tabs: desired.clone(),
+            moved: desired,
+        });
+        assert_eq!(
+            hosts(&w, &w.state.groups[&g1].tab_ids),
+            vec!["f1-a.example", "f1-b.example", "f1-c.example"]
+        );
+        assert_eq!(
+            hosts(&w, &w.state.groups[&g2].tab_ids),
+            vec!["f2-a.example", "f2-b.example"]
+        );
+        assert_eq!(
+            hosts(&w, &w.state.groups[&outer].tab_ids),
+            vec!["o1.example", "i1.example", "i2.example", "o2.example"]
+        );
+        assert_eq!(
+            hosts(&w, &w.state.groups[&inner].tab_ids),
+            vec!["i1.example", "i2.example"]
+        );
+
+        let expected_pinned = vec![
+            "t1.example",
+            "t2.example",
+            "r1.example",
+            "f1-a.example",
+            "f1-b.example",
+            "f1-c.example",
+            "r2.example",
+            "f2-a.example",
+            "f2-b.example",
+            "o1.example",
+            "i1.example",
+            "i2.example",
+            "o2.example",
+            "r3.example",
+        ];
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = ardia_state::persistence::DataDir::new(dir.path());
+        data_dir
+            .write_atomic("session.json", w.state.session_json().as_bytes())
+            .expect("write session");
+        let loaded = ardia_state::persistence::session::load(
+            &data_dir,
+            ardia_state::persistence::session::LoadOptions::default(),
+            w.now + 1000,
+            |data| ardia_state::BrowserState::hydrate(data, w.now + 1000),
+        );
+        let mut relaunched = World {
+            state: loaded.value,
+            ids: ardia_state::IdGen::with_launch("relaunch"),
+            now: w.now + 2000,
+        };
+        let next = relaunched.open();
+        let actual_pinned: Vec<String> = relaunched.state.windows[&next]
+            .tab_ids
+            .iter()
+            .filter(|id| relaunched.state.in_pinned_container(id.as_str()))
+            .map(|id| {
+                relaunched.state.tabs[id]
+                    .url
+                    .trim_start_matches("https://")
+                    .trim_end_matches('/')
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            actual_pinned, expected_pinned,
+            "pinned tabs and folders must keep exact order across relaunch with newTabPosition={position}"
+        );
+        assert_eq!(
+            hosts(
+                &relaunched,
+                &group_named(&relaunched, &next, "Folder 1").tab_ids
+            ),
+            vec!["f1-a.example", "f1-b.example", "f1-c.example"],
+            "Folder 1 order with newTabPosition={position}"
+        );
+        assert_eq!(
+            hosts(
+                &relaunched,
+                &group_named(&relaunched, &next, "Folder 2").tab_ids
+            ),
+            vec!["f2-a.example", "f2-b.example"],
+            "Folder 2 order with newTabPosition={position}"
+        );
+        assert_eq!(
+            hosts(
+                &relaunched,
+                &group_named(&relaunched, &next, "Outer").tab_ids
+            ),
+            vec!["o1.example", "i1.example", "i2.example", "o2.example"],
+            "Outer order with newTabPosition={position}"
+        );
+        assert_eq!(
+            hosts(
+                &relaunched,
+                &group_named(&relaunched, &next, "Inner").tab_ids
+            ),
+            vec!["i1.example", "i2.example"],
+            "Inner order with newTabPosition={position}"
+        );
+        check_invariants(&relaunched.state);
+    }
+}
+
+#[test]
+fn adopt_parked_pins_preserves_order_when_held_pin_comes_after_parked_pin() {
+    let mut w = World::new();
+    w.act(Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new()
+            .set("newTabPosition", serde_json::json!("top")),
+        from_sync: false,
+    });
+    let work = w
+        .act(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .profile
+        .expect("work profile");
+    let win = w.open();
+    w.act(Action::SwitchProfile {
+        window: win.clone(),
+        profile: work.clone(),
+    });
+    let held_tile = w.open_tab(&win, "https://t2.work/");
+    let held_row = w.open_tab(&win, "https://r2.work/");
+    w.act(Action::SetPin {
+        tab: held_tile.clone(),
+        pin: Some(TabPin::TILE),
+    });
+    w.act(Action::SetPin {
+        tab: held_row.clone(),
+        pin: Some(TabPin::Row),
+    });
+    std::sync::Arc::make_mut(&mut w.state.tabs)
+        .get_mut(&held_tile)
+        .map(std::sync::Arc::make_mut)
+        .unwrap()
+        .pin_key = Some("t2".into());
+    std::sync::Arc::make_mut(&mut w.state.tabs)
+        .get_mut(&held_row)
+        .map(std::sync::Arc::make_mut)
+        .unwrap()
+        .pin_key = Some("r2".into());
+
+    let park: ardia_state::closed::ParkedPins = serde_json::from_value(serde_json::json!({
+        "tabs": [
+            {"id": "t1", "url": "https://t1.work/", "pinnedUrl": "https://t1.work/", "profileId": work.as_str(), "pin": {"as": "tile"}, "groupId": null},
+            {"id": "t2", "url": "https://t2.work/", "pinnedUrl": "https://t2.work/", "profileId": work.as_str(), "pin": {"as": "tile"}, "groupId": null},
+            {"id": "r1", "url": "https://r1.work/", "pinnedUrl": "https://r1.work/", "profileId": work.as_str(), "pin": {"as": "row"}, "groupId": null},
+            {"id": "r2", "url": "https://r2.work/", "pinnedUrl": "https://r2.work/", "profileId": work.as_str(), "pin": {"as": "row"}, "groupId": null}
+        ],
+        "groups": []
+    }))
+    .unwrap();
+    std::sync::Arc::make_mut(&mut w.state.persisted)
+        .parked_pins
+        .insert(work.clone(), park);
+
+    w.act(Action::SwitchProfile {
+        window: win.clone(),
+        profile: work.clone(),
+    });
+
+    let ordered: Vec<&str> = w.state.windows[&win]
+        .tab_ids
+        .iter()
+        .map(|id| &w.state.tabs[id])
+        .filter(|t| t.profile_id == work && t.is_pinned())
+        .map(|t| t.url.as_str())
+        .collect();
+    assert_eq!(
+        ordered,
+        vec![
+            "https://t1.work/",
+            "https://t2.work/",
+            "https://r1.work/",
+            "https://r2.work/",
+        ]
+    );
+    check_invariants(&w.state);
+}
+
+#[test]
+fn restore_group_and_duplicate_group_preserve_member_order() {
+    let mut w = World::new();
+    w.act(Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new()
+            .set("newTabPosition", serde_json::json!("top")),
+        from_sync: false,
+    });
+    let win1 = w.open();
+    let a = w.open_tab(&win1, "https://a.example/");
+    let b = w.open_tab(&win1, "https://b.example/");
+    let c = w.open_tab(&win1, "https://c.example/");
+    let d = w.open_tab(&win1, "https://d.example/");
+    let e = w.open_tab(&win1, "https://e.example/");
+    let g1 = folder(&mut w, &[&a, &b, &c], "First");
+    let g2 = folder(&mut w, &[&d, &e], "Second");
+    w.act(Action::ArrangeTabs {
+        window: win1.clone(),
+        tabs: vec![a.clone(), b.clone(), c.clone(), d.clone(), e.clone()],
+        moved: vec![a, b, c, d, e],
+    });
+    assert_eq!(
+        hosts(&w, &w.state.groups[&g1].tab_ids),
+        vec!["a.example", "b.example", "c.example"]
+    );
+    assert_eq!(
+        hosts(&w, &w.state.groups[&g2].tab_ids),
+        vec!["d.example", "e.example"]
+    );
+
+    let copy = w
+        .act(Action::DuplicateGroup { group: g1.clone() })
+        .group
+        .expect("duplicated group");
+    assert_eq!(
+        hosts(&w, &w.state.groups[&copy].tab_ids),
+        vec!["a.example", "b.example", "c.example"],
+        "duplicating a pinned folder ahead of another pinned folder must keep its tab order"
+    );
+
+    w.act(Action::CloseGroup { group: copy });
+    w.act(Action::ReopenClosed {
+        window: Some(win1.clone()),
+    });
+    let reopened = w
+        .state
+        .groups
+        .values()
+        .find(|g| g.window_id == win1 && g.id != g1 && g.name == "First")
+        .cloned()
+        .expect("reopened group in same window");
+    assert_eq!(
+        hosts(&w, &reopened.tab_ids),
+        vec!["a.example", "b.example", "c.example"],
+        "reopening a pinned folder ahead of another pinned folder must keep its tab order"
+    );
+
+    let u1 = w.open_tab(&win1, "https://u1.example/");
+    let u2 = w.open_tab(&win1, "https://u2.example/");
+    let u3 = w.open_tab(&win1, "https://u3.example/");
+    let ug = w
+        .act(Action::GroupTabs {
+            tabs: vec![u1.clone(), u2.clone(), u3.clone()],
+            name: "Loose".into(),
+            pinned: false,
+        })
+        .group
+        .expect("unpinned group");
+    w.act(Action::ArrangeTabs {
+        window: win1.clone(),
+        tabs: vec![u1.clone(), u2.clone(), u3.clone()],
+        moved: vec![u1, u2, u3],
+    });
+    assert_eq!(
+        hosts(&w, &w.state.groups[&ug].tab_ids),
+        vec!["u1.example", "u2.example", "u3.example"]
+    );
+    w.act(Action::CloseGroup { group: ug });
+    let closed_entry = w
+        .state
+        .closed
+        .groups
+        .last()
+        .expect("closed group")
+        .id
+        .clone();
+    let win2 = w.open();
+    w.act(Action::CloseWindow { window: win1 });
+    w.act(Action::RestoreClosed {
+        id: closed_entry,
+        window: Some(win2.clone()),
+    });
+    let restored_elsewhere = group_named(&w, &win2, "Loose");
+    assert_eq!(
+        hosts(&w, &restored_elsewhere.tab_ids),
+        vec!["u1.example", "u2.example", "u3.example"],
+        "restoring a closed folder into another window with newTabPosition=top must keep its tab order"
+    );
+    check_invariants(&w.state);
+}
+
+#[test]
+fn adopt_parked_pins_preserves_held_split_order_when_parked_starts_with_second_pane() {
+    let mut w = World::new();
+    let work = w
+        .act(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .profile
+        .expect("work profile");
+    let win = w.open();
+    w.act(Action::SwitchProfile {
+        window: win.clone(),
+        profile: work.clone(),
+    });
+    let tab_a = w.open_tab(&win, "https://a.work/");
+    let tab_b = w.open_tab(&win, "https://b.work/");
+    w.act(Action::SetPin {
+        tab: tab_a.clone(),
+        pin: Some(TabPin::Row),
+    });
+    w.act(Action::SetPin {
+        tab: tab_b.clone(),
+        pin: Some(TabPin::Row),
+    });
+    w.act(Action::SplitTabs {
+        tabs: vec![tab_a.clone(), tab_b.clone()],
+        orientation: Orientation::Horizontal,
+    });
+    std::sync::Arc::make_mut(&mut w.state.tabs)
+        .get_mut(&tab_a)
+        .map(std::sync::Arc::make_mut)
+        .unwrap()
+        .pin_key = Some("pin-a".into());
+    std::sync::Arc::make_mut(&mut w.state.tabs)
+        .get_mut(&tab_b)
+        .map(std::sync::Arc::make_mut)
+        .unwrap()
+        .pin_key = Some("pin-b".into());
+
+    let park: ardia_state::closed::ParkedPins = serde_json::from_value(serde_json::json!({
+        "tabs": [
+            {"id": "pin-b", "url": "https://b.work/", "pinnedUrl": "https://b.work/", "profileId": work.as_str(), "pin": {"as": "row"}, "groupId": null},
+            {"id": "pin-c", "url": "https://c.work/", "pinnedUrl": "https://c.work/", "profileId": work.as_str(), "pin": {"as": "row"}, "groupId": null}
+        ],
+        "groups": []
+    }))
+    .unwrap();
+    std::sync::Arc::make_mut(&mut w.state.persisted)
+        .parked_pins
+        .insert(work.clone(), park);
+
+    w.act(Action::SwitchProfile {
+        window: win.clone(),
+        profile: work.clone(),
+    });
+
+    let rows: Vec<&str> = w.state.windows[&win]
+        .tab_ids
+        .iter()
+        .map(|id| &w.state.tabs[id])
+        .filter(|t| t.profile_id == work && t.pin == Some(TabPin::Row))
+        .map(|t| t.url.as_str())
+        .collect();
+    assert_eq!(
+        rows,
+        vec!["https://a.work/", "https://b.work/", "https://c.work/"],
+        "adopting parked rows starting with split pane B must preserve held split order [A, B]"
+    );
+    let split = w.state.split_of(tab_a.as_str()).expect("split preserved");
+    assert_eq!(split.tab_ids(), vec![tab_a, tab_b]);
+    check_invariants(&w.state);
+}
+
+#[test]
+fn adopt_parked_pins_preserves_held_split_order_when_nesting_folder_under_new_parent() {
+    let mut w = World::new();
+    let work = w
+        .act(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .profile
+        .expect("work profile");
+    let win = w.open();
+    w.act(Action::SwitchProfile {
+        window: win.clone(),
+        profile: work.clone(),
+    });
+    let tab_a = w.open_tab(&win, "https://a.work/");
+    let tab_b = w.open_tab(&win, "https://b.work/");
+    let group_c = folder(&mut w, &[&tab_a, &tab_b], "Child");
+    w.act(Action::SplitTabs {
+        tabs: vec![tab_a.clone(), tab_b.clone()],
+        orientation: Orientation::Horizontal,
+    });
+    std::sync::Arc::make_mut(&mut w.state.tabs)
+        .get_mut(&tab_a)
+        .map(std::sync::Arc::make_mut)
+        .unwrap()
+        .pin_key = Some("pin-a".into());
+    std::sync::Arc::make_mut(&mut w.state.tabs)
+        .get_mut(&tab_b)
+        .map(std::sync::Arc::make_mut)
+        .unwrap()
+        .pin_key = Some("pin-b".into());
+    std::sync::Arc::make_mut(&mut w.state.groups)
+        .get_mut(&group_c)
+        .map(std::sync::Arc::make_mut)
+        .unwrap()
+        .pin_key = Some("group-c".into());
+
+    let park: ardia_state::closed::ParkedPins = serde_json::from_value(serde_json::json!({
+        "tabs": [
+            {"id": "pin-b", "url": "https://b.work/", "pinnedUrl": "https://b.work/", "profileId": work.as_str(), "pin": null, "groupId": "group-c"}
+        ],
+        "groups": [
+            {"id": "group-p", "name": "Parent", "icon": null, "color": null, "collapsed": false, "parentId": null},
+            {"id": "group-c", "name": "Child", "icon": null, "color": null, "collapsed": false, "parentId": "group-p"}
+        ]
+    }))
+    .unwrap();
+    std::sync::Arc::make_mut(&mut w.state.persisted)
+        .parked_pins
+        .insert(work.clone(), park);
+
+    w.act(Action::SwitchProfile {
+        window: win.clone(),
+        profile: work,
+    });
+
+    let parent = group_named(&w, &win, "Parent").id.clone();
+    assert_eq!(w.state.groups[&group_c].parent_id.as_ref(), Some(&parent));
+    assert_eq!(
+        hosts(&w, &w.state.groups[&group_c].tab_ids),
+        vec!["a.work", "b.work"],
+        "nesting folder C under new parent must preserve held split order [A, B]"
+    );
+    assert_eq!(
+        hosts(&w, &w.state.groups[&parent].tab_ids),
+        vec!["a.work", "b.work"]
+    );
+    let split = w.state.split_of(tab_a.as_str()).expect("split preserved");
+    assert_eq!(split.tab_ids(), vec![tab_a, tab_b]);
+    check_invariants(&w.state);
+}
+
+#[test]
+fn new_tab_after_enforces_profile_and_section_with_cross_section_split() {
+    let mut w = World::new();
+    let other = w
+        .act(Action::CreateProfile {
+            name: "Other".into(),
+            color: None,
+            icon: None,
+        })
+        .profile
+        .expect("other profile");
+    w.act(Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new()
+            .set("newTabPosition", serde_json::json!("top")),
+        from_sync: false,
+    });
+    let win = w.open();
+    let main_profile = w.state.windows[&win].profile_id.clone();
+    let row_a = w.open_tab(&win, "https://row-a.example/");
+    let row_b = w.open_tab(&win, "https://row-b.example/");
+    let unpinned_x = w.open_tab(&win, "https://unpinned-x.example/");
+    w.act(Action::SetPin {
+        tab: row_a.clone(),
+        pin: Some(TabPin::Row),
+    });
+    w.act(Action::SetPin {
+        tab: row_b,
+        pin: Some(TabPin::Row),
+    });
+    let split = ardia_state::splits::SplitView::new(
+        ardia_state::ids::SplitId::new("sp-cross"),
+        win.clone(),
+        Orientation::Horizontal,
+        vec![
+            ardia_state::splits::SplitSlot::Pane {
+                size: 0.5,
+                tab_id: row_a.clone(),
+            },
+            ardia_state::splits::SplitSlot::Pane {
+                size: 0.5,
+                tab_id: unpinned_x,
+            },
+        ],
+    );
+    std::sync::Arc::make_mut(&mut w.state.splits)
+        .insert(split.id.clone(), std::sync::Arc::new(split));
+
+    w.act(Action::NewTab {
+        window: win.clone(),
+        tab: ardia_state::actions::NewTab {
+            url: Some("https://row-c.example/".into()),
+            profile: Some(main_profile.clone()),
+            pin: Some(TabPin::Row),
+            after: Some(row_a),
+            background: true,
+            ..Default::default()
+        },
+    });
+    let rows: Vec<&str> = w.state.windows[&win]
+        .tab_ids
+        .iter()
+        .map(|id| &w.state.tabs[id])
+        .filter(|t| t.profile_id == main_profile && t.pin == Some(TabPin::Row))
+        .map(|t| t.url.as_str())
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            "https://row-a.example/",
+            "https://row-c.example/",
+            "https://row-b.example/",
+        ],
+        "cross-section split partner in unpinned lane must not push row-c past row-b"
+    );
+
+    let other_anchor = w
+        .act(Action::NewTab {
+            window: win.clone(),
+            tab: ardia_state::actions::NewTab {
+                url: Some("https://other.example/".into()),
+                profile: Some(other),
+                background: true,
+                ..Default::default()
+            },
+        })
+        .tab
+        .expect("other tab");
+    w.act(Action::NewTab {
+        window: win.clone(),
+        tab: ardia_state::actions::NewTab {
+            url: Some("https://main-top.example/".into()),
+            profile: Some(main_profile.clone()),
+            after: Some(other_anchor),
+            background: true,
+            ..Default::default()
+        },
+    });
+    let main_unpinned: Vec<&str> = w.state.windows[&win]
+        .tab_ids
+        .iter()
+        .map(|id| &w.state.tabs[id])
+        .filter(|t| t.profile_id == main_profile && !t.url.is_empty() && t.pin.is_none())
+        .map(|t| t.url.as_str())
+        .collect();
+    assert_eq!(
+        main_unpinned,
+        vec!["https://main-top.example/", "https://unpinned-x.example/"],
+        "after anchor from another profile must be ignored and fall back to newTabPosition=top"
+    );
+    check_invariants(&w.state);
+}

@@ -21,9 +21,11 @@ import android.webkit.MimeTypeMap
 import android.webkit.URLUtil
 import android.webkit.WebSettings
 import android.webkit.WebView
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.ScriptHandler
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.util.concurrent.atomic.AtomicBoolean
@@ -97,6 +99,14 @@ internal class WebViewPage(
     private var isNavigatingHistory = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val blobs = PageBlobs({ mainHandler.post(it) })
+    internal val media = PageMedia(id, isPrivate, mainHandler, engine::mediaHeard, engine::mediaEvent)
+    private val sound = PageSound<JavaScriptReplyProxy>({ frame, text -> frame.postMessage(text) }, SystemClock::elapsedRealtime) { engine.soundChanged() }
+
+    internal val isSounding: Boolean get() = sound.isSounding
+
+    internal fun pauseSound() = sound.pause()
+
+    internal fun forgetSilentSound() = sound.forgetSilentFrames()
     private val clearHistoryNavigationRunnable = Runnable {
         isNavigatingHistory = false
         webView?.let {
@@ -531,12 +541,21 @@ internal class WebViewPage(
         if (engine.supportsDocumentStartScripts && engine.supportsMessageListener) {
             WebViewCompat.addDocumentStartJavaScript(web, TouchScrollers.script, setOf("*"))
             WebViewCompat.addDocumentStartJavaScript(web, PageBlobs.script, setOf("*"))
+            PageMediaScript.load(engine.appContext.assets)?.let { WebViewCompat.addDocumentStartJavaScript(web, it, setOf("*")) }
+            WebViewCompat.addDocumentStartJavaScript(web, PageSound.script, setOf("*"))
+            PageMediaParking.watch(web) {
+                media.transferring()
+                engine.mediaSettleSoon()
+            }
         }
         if (engine.supportsMessageListener) {
+            val mediaGeneration = media.generation
             WebViewCompat.addWebMessageListener(web, PageScripts.BRIDGE_NAME, setOf("*")) { _, message, origin, isMainFrame, reply ->
-                val data = message.data
+                val data = if (message.type == WebMessageCompat.TYPE_STRING) message.data else null
                 when {
                     blobs.heard(data, origin.toString(), isMainFrame, reply) { reply.postMessage(it) } -> Unit
+                    media.heard(data, reply, mediaGeneration) -> Unit
+                    sound.heard(data, reply) -> Unit
                     data == PageScripts.NIGHT_SHADE_MESSAGE -> {
                         val host = BrowserUrl.host(origin.toString())
                         val sites = engine.sitePreferences
@@ -616,6 +635,7 @@ internal class WebViewPage(
     }
 
     private fun tearDown(web: WebView) {
+        media.ended()
         mutableRequest.value?.dismiss()
         mutableRequest.value = null
         mutableFullscreen.value?.exit()
@@ -629,6 +649,7 @@ internal class WebViewPage(
         nightShadeSource = null
         nightShadeUrl = null
         blobs.reset()
+        sound.reset()
         installedStart = null
         installedEnd = null
         installedBundle = null
