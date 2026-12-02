@@ -72,11 +72,15 @@ $http.Prefixes.Add("http://127.0.0.1:$httpPort/")
 $http.Start()
 $httpTask = $http.GetContextAsync()
 $smokeUrl = "http://127.0.0.1:$httpPort/smoke"
+$smokeHits = 0
 
 function Pump-Http {
-  if ($script:httpTask -and $script:httpTask.IsCompleted) {
+  while ($script:httpTask -and $script:httpTask.IsCompleted) {
     try {
       $ctx = $script:httpTask.GetAwaiter().GetResult()
+      if ($ctx.Request.Url.AbsolutePath -eq "/smoke") {
+        $script:smokeHits += 1
+      }
       $body = [System.Text.Encoding]::UTF8.GetBytes("<!doctype html><html><head><title>Ardia GPUI Smoke</title></head><body>ok</body></html>")
       $ctx.Response.StatusCode = 200
       $ctx.Response.ContentType = "text/html; charset=utf-8"
@@ -86,6 +90,8 @@ function Pump-Http {
     } catch {}
     if ($script:http.IsListening) {
       $script:httpTask = $script:http.GetContextAsync()
+    } else {
+      $script:httpTask = $null
     }
   }
 }
@@ -190,11 +196,29 @@ try {
 
   $opened = Invoke-PipeRequest $writer $reader 3 "new_tab" @{ url = $smokeUrl }
   if (-not $opened.tab) { throw "new_tab returned no tab id" }
-  $tabs = @(Invoke-PipeRequest $writer $reader 4 "list_tabs" @{})
-  if (-not ($tabs | Where-Object { $_.id -eq $opened.tab })) { throw "list_tabs did not include opened tab $($opened.tab)" }
-  $results.Add("PASS  new_tab + list_tabs -> opened $($opened.tab) ($smokeUrl), total tabs=$($tabs.Count)")
+  $loadDeadline = (Get-Date).AddSeconds(30)
+  $loadedTab = $null
+  $tabs = @()
+  $reqId = 4
+  while ((Get-Date) -lt $loadDeadline) {
+    Pump-Http
+    if ($proc.HasExited) { throw "Ardia.exe exited early with code $($proc.ExitCode) while waiting for $smokeUrl to load" }
+    $tabs = @(Invoke-PipeRequest $writer $reader $reqId "list_tabs" @{})
+    $reqId += 1
+    $tab = $tabs | Where-Object { $_.id -eq $opened.tab } | Select-Object -First 1
+    if ($tab -and $script:smokeHits -ge 1 -and $tab.title -eq "Ardia GPUI Smoke" -and -not $tab.loading) {
+      $loadedTab = $tab
+      break
+    }
+    Start-Sleep -Milliseconds 150
+  }
+  if (-not $loadedTab) {
+    $lastTab = if ($tabs.Count) { ($tabs | Where-Object { $_.id -eq $opened.tab } | Select-Object -First 1) | ConvertTo-Json -Compress } else { "none" }
+    throw "tab $($opened.tab) did not finish loading $smokeUrl (hits=$($script:smokeHits), tab=$lastTab)"
+  }
+  $results.Add("PASS  new_tab + list_tabs -> loaded $($loadedTab.id) ($($loadedTab.url), title='$($loadedTab.title)', hits=$($script:smokeHits), total tabs=$($tabs.Count))")
 
-  $quit = Invoke-PipeRequest $writer $reader 5 "quit" @{}
+  $quit = Invoke-PipeRequest $writer $reader $reqId "quit" @{}
   if (-not $quit.quitting) { throw "quit did not return quitting=true" }
   $exitDeadline = (Get-Date).AddSeconds(30)
   while (-not $proc.HasExited -and (Get-Date) -lt $exitDeadline) {

@@ -1215,6 +1215,7 @@ mod launch_session_counts {
             program: "ardia".into(),
             data_dir: data_dir.to_path_buf(),
             scratch: true,
+            data_dir_from_env: false,
             engine: crate::cli::EngineChoice::Mock,
             background: true,
             allow_audio: false,

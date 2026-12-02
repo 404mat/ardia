@@ -460,7 +460,6 @@ begin
   try
     for I := 0 to GetArrayLength(Current) - 1 do
       Kept.Add(Trim(Current[I]));
-    ReadKeptFiles(Kept);
     for I := 0 to GetArrayLength(PreviousOwn) - 1 do
     begin
       Entry := Trim(PreviousOwn[I]);
