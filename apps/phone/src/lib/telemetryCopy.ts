@@ -114,8 +114,8 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["passkey_entitled"],
       },
       {
-        text: "In the same daily counts: how often you opened Browse for Me, how many of its answers ChatGPT wrote, the phone’s own model wrote (Apple Intelligence on iPhone, Gemini Nano on Android) or were the pages’ own lines, how many it couldn’t write, and how often ChatGPT couldn’t answer so the phone did. Counts only, never what you searched for or what the answer said",
-        fields: ["browse_for_me_opened", "browse_answers_chatgpt", "browse_answers_on_device", "browse_answers_excerpts", "browse_answers_failed", "browse_chatgpt_fallbacks"],
+        text: "In the same daily counts: how often you opened Browse for Me, how many of its answers ChatGPT wrote, the phone’s own model wrote (Apple Intelligence on iPhone, Gemini Nano on Android) or were the pages’ own lines, how many it couldn’t write, how often ChatGPT couldn’t answer so the phone did, and how many searches skipped a page that pointed at your own network or device. Counts only, never what you searched for, which page or what the answer said",
+        fields: ["browse_for_me_opened", "browse_answers_chatgpt", "browse_answers_on_device", "browse_answers_excerpts", "browse_answers_failed", "browse_chatgpt_fallbacks", "browse_pages_refused"],
       },
       {
         text: "In the same daily counts, on iPhone: how many Browse for Me answers Talk to Me read aloud and how many of those you started by holding the phone to your ear, how often its voice finished downloading or failed to, and how often it couldn’t speak. Counts only, never what it read",
@@ -226,7 +226,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["mini_player_shown", "mini_player_returned", "mini_player_closed", "mini_player_controls_used", "media_kept_playing_background", "media_resumes_refused", "media_paused_on_leaving", "media_departure_answers_late", "media_departures_undone", "media_departure_undo_refused", "auto_pip_started", "auto_pip_refused", "pip_returned_to_tab", "page_blanks_recovered"],
       },
       {
-        text: "In the same daily counts, on iPhone: how many pages you opened on a site your filter lists have a fix for that stops it putting its ads back. Counts only, never which page or site, and never while browsing privately",
+        text: "In the same daily counts: how many pages you opened on a site your filter lists have a fix for that stops it putting its ads back. Counts only, never which page or site, and never while browsing privately",
         fields: ["scriptlet_pages"],
       },
       {

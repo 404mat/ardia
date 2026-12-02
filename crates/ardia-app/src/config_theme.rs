@@ -75,11 +75,11 @@ pub enum Read {
 }
 
 pub fn read_regular(path: &Path) -> Read {
+    use crate::fs_modes::OpenFlags;
     use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt;
     let file = match std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .open_flags(crate::fs_modes::NO_WAIT)
         .open(path)
     {
         Ok(file) => file,
@@ -354,6 +354,8 @@ impl ConfigTheme {
             return false;
         }
         self.tell_problems(&problems);
+        #[cfg(test)]
+        let _base_theme_lock = lock_base_theme();
         let look = roles.as_ref().and_then(|r| r.look.clone());
         let width_before = ardia_theme::theme_look::active_look().and_then(|l| l.sidebar_width);
         let restyled = theme_file::set_base_theme(roles);
@@ -513,16 +515,26 @@ pub fn start(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) {
         old.stop();
     }
     let carried = crate::counted::carried();
-    std::thread::Builder::new()
+    let reader = Arc::downgrade(coordinator);
+    let spawned = std::thread::Builder::new()
         .name("config-theme".into())
         .spawn(move || {
             let _counting = carried.enter();
-            theme.reconcile();
+            read_at_launch(&theme, &reader);
             theme.watch();
             theme.reconcile();
-        })
-        .map(drop)
-        .unwrap_or_else(|error| log::warn!("[config] the theme reader didn't start: {error}"));
+        });
+    if let Err(error) = spawned {
+        log::warn!("[config] the theme reader didn't start: {error}");
+        coordinator.post(AppCoordinator::end_launch_config_read);
+    }
+}
+
+pub(crate) fn read_at_launch(theme: &ConfigTheme, coordinator: &Weak<AppCoordinator>) {
+    theme.reconcile();
+    if let Some(c) = coordinator.upgrade() {
+        c.post(AppCoordinator::end_launch_config_read);
+    }
 }
 
 pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<ConfigTheme> {
@@ -622,6 +634,12 @@ pub fn stop() {
     if let Some(theme) = current {
         theme.stop();
     }
+}
+
+#[cfg(test)]
+pub(crate) fn lock_base_theme() -> parking_lot::ReentrantMutexGuard<'static, ()> {
+    static LOCK: parking_lot::ReentrantMutex<()> = parking_lot::ReentrantMutex::new(());
+    LOCK.lock()
 }
 
 #[cfg(test)]

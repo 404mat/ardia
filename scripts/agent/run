@@ -129,7 +129,26 @@ trap cleanup_index EXIT
 cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || true
 GIT_INDEX_FILE="$index" git add -u >/dev/null 2>&1
 skipped=()
-while IFS= read -r -d '' path; do
+untracked=()
+while IFS= read -r -d '' path; do untracked+=("$path"); done < <(git ls-files -z -o --exclude-standard)
+cache_dirs=()
+for path in ${untracked[@]+"${untracked[@]}"}; do
+  case "$path" in
+    CACHEDIR.TAG) cache_dirs+=("") ;;
+    */CACHEDIR.TAG) cache_dirs+=("${path%/CACHEDIR.TAG}/") ;;
+  esac
+done
+for dir in ${cache_dirs[@]+"${cache_dirs[@]}"}; do skipped+=("${dir:-./} (a build cache, CACHEDIR.TAG)"); done
+in_cache_dir() {
+  local dir
+  for dir in ${cache_dirs[@]+"${cache_dirs[@]}"}; do
+    [ -z "$dir" ] && return 0
+    case "$1" in "$dir"*) return 0 ;; esac
+  done
+  return 1
+}
+for path in ${untracked[@]+"${untracked[@]}"}; do
+  in_cache_dir "$path" && continue
   name=${path##*/}
   if [[ -L "$path" ]]; then
     target=$(readlink -- "$path")
@@ -150,7 +169,7 @@ while IFS= read -r -d '' path; do
     continue
   fi
   GIT_INDEX_FILE="$index" git add -- "$path" >/dev/null 2>&1
-done < <(git ls-files -z -o --exclude-standard)
+done
 for path in ${skipped[@]+"${skipped[@]}"}; do say "left out of the snapshot: $path"; done
 tree=$(GIT_INDEX_FILE="$index" git write-tree) || { say "couldn't snapshot the working tree"; exit 75; }
 head=$(git rev-parse HEAD)
@@ -163,8 +182,9 @@ fi
 who=$(printf '%s' "${as:-agent}" | tr -c 'A-Za-z0-9._-' - | cut -c1-24)
 nonce="$who-$(date +%s)-$RANDOM"
 branch="agent-check/$nonce"
-if ! git push -q --no-verify origin "$commit:refs/heads/$branch" 2>/dev/null; then
-  say "couldn't push $branch to origin; CI can't take it"
+push_snapshot() { git push -q --no-verify origin "$commit:refs/heads/$branch" 2>&1; }
+if ! push_error=$(push_snapshot) && ! push_error=$(push_snapshot); then
+  say "couldn't push $branch to origin after two tries; CI can't take it. git said: ${push_error:-nothing}"
   exit 75
 fi
 delete_branch() { git push -q --no-verify origin --delete "$branch" >/dev/null 2>&1 || true; }
@@ -256,7 +276,7 @@ fi
 if [[ "$(basename "$1")" == gpui-checks.sh ]]; then
   steps=" $* "
   named=0
-  for arg in "$@"; do case "$arg" in fmt | clippy | test | schema | bundle) named=1 ;; esac; done
+  for arg in "$@"; do case "$arg" in fmt | check | lint | clippy | test | schema | bundle) named=1 ;; esac; done
   if [[ "$steps" == *" fmt "* && "$steps" == *" clippy "* ]] || [[ $named == 0 ]]; then
     echo "run $run_id" >>"$(git rev-parse --path-format=absolute --git-dir)/gpui-checks-ci"
     say "recorded CI run $run_id for the push guard"
