@@ -113,7 +113,7 @@ pub struct Shell {
     coordinator: Arc<AppCoordinator>,
     mode: ShellMode,
     utility: HashMap<UtilityWindowKind, AnyWindowHandle>,
-    menu_signature: Option<u64>,
+    menu_signature: Option<(u64, Option<u64>)>,
     presented_browser: bool,
     opened_browser: bool,
     onboarding_waits: Option<UtilityWindowKind>,
@@ -808,10 +808,12 @@ impl Shell {
             .wrapping_add(u64::from(on_top))
             .wrapping_add(native::marks_signature(&marks))
             .wrapping_add(availability);
+        let shortcuts = (!draws_its_own_menus).then(|| ardia_ui::keybindings::signature(&state));
+        let signature = (signature, shortcuts);
         if self.menu_signature == Some(signature) {
             return;
         }
-        self.menu_signature = Some(signature);
+        let shortcuts_changed = self.menu_signature.is_none_or(|(_, old)| old != shortcuts);
         let mut bar = initial_bar.unwrap_or_else(|| native::menu_bar(&context));
         native::retitle(&mut bar, &titles);
         crate::app_commands::native::check_command(&mut bar, "toggleKeepOnTop", on_top);
@@ -819,6 +821,11 @@ impl Shell {
         native::apply_marks(&mut bar, &marks);
         if draws_its_own_menus {
             native::apply_availability(&mut bar, &available);
+        } else {
+            native::apply_shortcuts(
+                &mut bar,
+                &state.shortcut_map(ardia_state::shortcuts::Platform::Mac),
+            );
         }
         if routes_undo {
             native::route_undo(&mut bar);
@@ -828,6 +835,13 @@ impl Shell {
             ShellMode::Hosted => {
                 if let Err(problem) = bar.install() {
                     log::warn!("the menu bar didn't install: {problem}");
+                    return;
+                }
+                if shortcuts_changed && let Some(engine) = self.coordinator.engine() {
+                    engine.set_policy(std::sync::Arc::new(crate::policy::AppPolicy::new(
+                        self.coordinator.weak(),
+                        crate::policy::reserved_chords(&bar),
+                    )));
                 }
                 if let Err(problem) = ardia_engine::macos::dock_menu::install_dock_menu(&dock) {
                     log::warn!("the Dock menu didn't install: {problem}");
@@ -838,6 +852,7 @@ impl Shell {
                 cx.set_dock_menu(gpui_dock_menu(&dock));
             }
         }
+        self.menu_signature = Some(signature);
     }
 
     #[cfg(not(target_os = "macos"))]
