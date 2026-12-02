@@ -1769,10 +1769,16 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
 - **Native messaging hosts.** Ardia looks for `<name>.json` in this order:
   1. `<Ardia data dir>/NativeMessagingHosts` (by default `~/.config/ardia/NativeMessagingHosts`);
   2. `~/.config/google-chrome/NativeMessagingHosts` (Helium's base patch; honours `CHROME_CONFIG_HOME`);
-  3. `~/.config/chromium/NativeMessagingHosts` (`chromium-linux-native-messaging-hosts.patch`; honours
-     `CHROME_CONFIG_HOME`, then `XDG_CONFIG_HOME`);
+  3. `~/.config/chromium/NativeMessagingHosts` for direct Chromium launches;
   4. `/etc/chromium/native-messaging-hosts`;
   5. `/etc/opt/chrome/native-messaging-hosts`.
+
+  At GPUI launch, Ardia syncs usable manifests from `~/.config/chromium/NativeMessagingHosts` into its own
+  user-data directory and watches both browser source directories for changes. The source honors absolute
+  `CHROME_CONFIG_HOME` and `XDG_CONFIG_HOME` overrides, in that order. Ardia keeps
+  manually installed manifests and lets the Chrome user directory win over the Chromium user directory.
+  A temporarily unreadable source manifest keeps its previously synced copy.
+  Chromium handles system manifests directly and applies its native messaging policies.
 
   Hosts installed for Chrome or Chromium, such as Bitwarden and KeePassXC, are found without changes, because Web
   Store installs keep their Chrome ids for `allowed_origins`. Two exceptions:

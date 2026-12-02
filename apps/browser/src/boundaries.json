@@ -2168,6 +2168,38 @@
    "count": 1
   },
   {
+   "id": "extension-event:extensionInstalled",
+   "detected": false,
+   "source": "extension",
+   "guard": "The engine reports installation, unload and removal for the original profile. GPUI checks the Chromium extension ID, filters control characters and caps the name at 128 characters, then shows it as text in a regular window for that profile. Delayed confirmations require an enabled-extension reply for the current notice. An in-place update retains the notice and invalidates any pending lookup. Other unloads, removals and reinstalls cancel the older notice.",
+   "checks": [
+    "engine/ardiacore/src/ardia/core/ac_installed_bubble.mm#ExtensionInstalled",
+    "engine/chromium/src/chrome/browser/ardia/ac_extension_actions.cc#InvalidateInstallNotice",
+    "crates/ardia-app/src/extensions.rs#extension_install_event_shows_a_toast_only_for_its_regular_profile",
+    "crates/ardia-app/src/extensions.rs#queued_extension_confirmation_is_discarded_if_disabled_or_removed",
+    "crates/ardia-app/src/extensions.rs#queued_extension_confirmation_ignores_an_enabled_snapshot_after_invalidation",
+    "crates/ardia-app/src/extensions.rs#a_reinstall_supersedes_a_queued_or_in_flight_confirmation",
+    "crates/ardia-app/src/extensions.rs#extension_update_preserves_queued_confirmation",
+    "crates/ardia-app/src/extensions.rs#extension_update_rechecks_an_in_flight_confirmation"
+   ]
+  },
+  {
+   "id": "native-messaging:linux-chromium-manifests",
+   "detected": false,
+   "source": "other-app",
+   "guard": "Linux launch sync checks host filenames, checks that each source is a capped regular JSON manifest for the same host with an absolute executable path, keeps existing manual Ardia registrations and leaves runtime authorization to Chromium. Linux opens each destination component without following symlinks and holds the private directory descriptor during writes.",
+   "checks": [
+    "crates/ardia-app/src/native_messaging.rs#fn sync_linux_hosts",
+    "crates/ardia-app/src/native_messaging/tests.rs#linux_sync_preserves_precedence_and_prunes_only_its_own_manifests",
+    "crates/ardia-app/src/native_messaging/tests.rs#private_native_messaging_directory_refuses_writable_modes_and_symlink_ancestors",
+    "crates/ardia-app/src/native_messaging/tests.rs#unreadable_linux_manifest_keeps_its_managed_copy_until_the_source_is_removed",
+    "crates/ardia-app/src/native_messaging/tests.rs#missing_linux_config_root_preserves_managed_manifests",
+    "crates/ardia-app/src/native_messaging/tests.rs#dangling_linux_manifest_link_preserves_its_copy_until_the_link_is_removed",
+    "crates/ardia-app/src/native_messaging/tests.rs#dangling_linux_host_directory_link_preserves_managed_manifests",
+    "crates/ardia-app/src/native_messaging/tests.rs#a_valid_chromium_symlink_allows_pruning_removed_hosts"
+   ]
+  },
+  {
    "id": "rust-external-drop:ardia-ui/src/window/browser_window.rs",
    "source": "other-app",
    "guard": "Files dropped on a regular window or on a page owned by a regular profile: crx_paths installs only when every dropped path is an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window; on a worker thread stage_dropped_crx opens each file once, checks that descriptor is a regular file of at most 1 GiB and copies from it into a new folder made relative to the DroppedExtensions folder's descriptor, which must be ours, 0700 and not a link; leftovers are reclaimed at launch, and only that staged copy reaches the engine's CrxInstaller, which always shows its install prompt",

@@ -1023,6 +1023,12 @@ impl AppCoordinator {
                     self.password_app_extension_changed(&service);
                     self.extensions_changed();
                 }
+                ardia_engine::ServiceTopic::ExtensionInstalled => {
+                    self.extension_installed(&service);
+                }
+                ardia_engine::ServiceTopic::ExtensionInstallInvalidated => {
+                    self.extension_install_invalidated(&service);
+                }
                 ardia_engine::ServiceTopic::ExtensionsAction => {
                     if service
                         .payload
@@ -2609,11 +2615,15 @@ impl AppCoordinator {
         else {
             return;
         };
+        self.notify_window(window, kind, message);
+    }
+
+    pub(crate) fn notify_window(&self, window: WindowId, kind: ToastKind, message: String) {
         let now = ardia_state::store::now_ms();
         self.dispatch_quietly(Action::PushToast {
             window,
             toast: Toast {
-                id: now.max(0) as u64,
+                id: ardia_ui::popovers::toast::next_toast_id(),
                 kind,
                 message,
                 action: None,

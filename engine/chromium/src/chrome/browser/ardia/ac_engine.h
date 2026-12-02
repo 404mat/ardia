@@ -185,6 +185,7 @@ T& StateFor(Profile* profile) {
 }
 
 void Emit(std::string_view topic, Profile* profile, base::DictValue payload);
+void WatchExtensionActions(Profile* profile);
 
 }
 
