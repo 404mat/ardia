@@ -86,15 +86,12 @@ fn kept_empty_tabs_survive_session_duplicate_close_reopen_and_navigation() {
     assert_kept(&world, &kept);
     let mut world = World::from_state(common::reloaded(&world.state, world.now));
     assert_kept(&world, &kept);
-    let duplicate = world
-        .act(Action::DuplicateTab { tab: kept.clone() })
-        .tab
-        .unwrap();
+    let duplicate = world.act(Action::DuplicateTab { tab: kept }).tab.unwrap();
     assert_kept(&world, &duplicate);
     world.close(&[&duplicate]);
     let reopened = world
         .act(Action::ReopenClosed {
-            window: Some(window.clone()),
+            window: Some(window),
         })
         .tab
         .unwrap();
