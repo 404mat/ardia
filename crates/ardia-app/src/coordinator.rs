@@ -352,9 +352,25 @@ pub const QUIT_HOLDS_FOR_UPDATES_TIMED_OUT: &str = "quit_holds_for_rejected_upda
 
 const RECENTLY_OPENED_RECORDS: usize = 256;
 
-struct PendingUrl {
-    url: String,
-    batch: Batch,
+enum PendingUrl {
+    Incoming {
+        url: String,
+        batch: Batch,
+    },
+    AfterOpening {
+        url: String,
+        source: ardia_state::air_traffic::LinkSource,
+        batch: Batch,
+        return_to: Option<crate::little_handoff::LinkReturn>,
+        verdict: Option<crate::control_decide::Opening>,
+    },
+    AfterRoute {
+        url: String,
+        source: ardia_state::air_traffic::LinkSource,
+        batch: Batch,
+        return_to: Option<crate::little_handoff::LinkReturn>,
+        verdict: Option<crate::control_decide::LinkVerdict>,
+    },
 }
 
 struct QueuedLinkRef {
@@ -1106,7 +1122,7 @@ impl AppCoordinator {
         self.pending_urls
             .lock()
             .extend(urls.into_iter().enumerate().map(|(index, url)| {
-                crate::counted::Counted::new(PendingUrl {
+                crate::counted::Counted::new(PendingUrl::Incoming {
                     url,
                     batch: Batch { index, len, id },
                 })
@@ -1292,7 +1308,29 @@ impl AppCoordinator {
                     *pending = remaining;
                     break;
                 }
-                url.run(|pending| self.open_url_at(&pending.url, pending.batch));
+                url.run(|pending| match pending {
+                    PendingUrl::Incoming { url, batch } => {
+                        self.open_url_at(&url, batch);
+                    }
+                    PendingUrl::AfterOpening {
+                        url,
+                        source,
+                        batch,
+                        return_to,
+                        verdict,
+                    } => {
+                        self.finish_external_opening(url, source, batch, return_to, verdict);
+                    }
+                    PendingUrl::AfterRoute {
+                        url,
+                        source,
+                        batch,
+                        return_to,
+                        verdict,
+                    } => {
+                        self.finish_external_route(url, source, batch, return_to, verdict);
+                    }
+                });
             }
             if self.is_started() {
                 self.reconcile_showing_windows_first();
@@ -2285,48 +2323,55 @@ impl AppCoordinator {
             profile: None,
         };
         self.decide_opening_then(ask, move |me, verdict| {
-            if me.defer_if_shutting_down(&url, batch) {
+            if me.is_shutting_down() {
+                me.pending_urls.lock().push(crate::counted::Counted::new(
+                    PendingUrl::AfterOpening {
+                        url,
+                        source,
+                        batch,
+                        return_to,
+                        verdict,
+                    },
+                ));
                 return;
             }
-            let url = match verdict {
-                Some(crate::control_decide::Opening::Cancel) => return me.settle_link(batch, None),
-                Some(crate::control_decide::Opening::Url(target)) if target != url => {
-                    match admit_incoming_url(&target) {
-                        Some(target) => target,
-                        None => {
-                            ardia_telemetry::counts::count("incoming_links_refused");
-                            log::info!("refused a rewritten link Ardia doesn't open");
-                            return me.settle_link(batch, None);
-                        }
-                    }
-                }
-                Some(crate::control_decide::Opening::Url(_)) | None => url,
-            };
-            if let Some(AppLinkAction::Settings(destination)) = app_link_action(&url) {
-                return me.settle_link(
-                    batch,
-                    Some(Box::new(move |me: &AppCoordinator, _| {
-                        ardia_telemetry::counts::count("incoming_links_settings");
-                        me.open_settings_effect(destination, batch.id, batch.index);
-                    })),
-                );
-            }
-            me.route_external_link(url, source, batch, return_to);
+            me.finish_external_opening(url, source, batch, return_to, verdict);
         });
         true
     }
 
-    fn defer_if_shutting_down(&self, url: &str, batch: Batch) -> bool {
-        if !self.is_shutting_down() {
-            return false;
-        }
-        self.pending_urls
-            .lock()
-            .push(crate::counted::Counted::new(PendingUrl {
-                url: url.to_owned(),
+    fn finish_external_opening(
+        &self,
+        url: String,
+        source: ardia_state::air_traffic::LinkSource,
+        batch: Batch,
+        return_to: Option<crate::little_handoff::LinkReturn>,
+        verdict: Option<crate::control_decide::Opening>,
+    ) {
+        let url = match verdict {
+            Some(crate::control_decide::Opening::Cancel) => return self.settle_link(batch, None),
+            Some(crate::control_decide::Opening::Url(target)) if target != url => {
+                match admit_incoming_url(&target) {
+                    Some(target) => target,
+                    None => {
+                        ardia_telemetry::counts::count("incoming_links_refused");
+                        log::info!("refused a rewritten link Ardia doesn't open");
+                        return self.settle_link(batch, None);
+                    }
+                }
+            }
+            Some(crate::control_decide::Opening::Url(_)) | None => url,
+        };
+        if let Some(AppLinkAction::Settings(destination)) = app_link_action(&url) {
+            return self.settle_link(
                 batch,
-            }));
-        true
+                Some(Box::new(move |me: &AppCoordinator, _| {
+                    ardia_telemetry::counts::count("incoming_links_settings");
+                    me.open_settings_effect(destination, batch.id, batch.index);
+                })),
+            );
+        }
+        self.route_external_link(url, source, batch, return_to);
     }
 
     fn route_external_link(
@@ -2347,25 +2392,43 @@ impl AppCoordinator {
         let routed_source = source.clone();
         let link = url.clone();
         self.decide_link_then(link, routed_source, move |me, verdict| {
-            if me.defer_if_shutting_down(&url, batch) {
+            if me.is_shutting_down() {
+                me.pending_urls
+                    .lock()
+                    .push(crate::counted::Counted::new(PendingUrl::AfterRoute {
+                        url,
+                        source,
+                        batch,
+                        return_to,
+                        verdict,
+                    }));
                 return;
             }
-            let state = me.store.snapshot();
-            let plan = match verdict {
-                Some(crate::control_decide::LinkVerdict::Drop) => {
-                    return me.settle_link(batch, None);
-                }
-                Some(crate::control_decide::LinkVerdict::Route {
-                    profile,
-                    open,
-                    window,
-                }) => {
-                    crate::control_decide::plan_routed(&state, profile, open, window, &url, batch)
-                }
-                None => plan_link(&state, &url, &source, batch),
-            };
-            me.settle_planned_link(url, plan, batch, return_to);
+            me.finish_external_route(url, source, batch, return_to, verdict);
         });
+    }
+
+    fn finish_external_route(
+        &self,
+        url: String,
+        source: ardia_state::air_traffic::LinkSource,
+        batch: Batch,
+        return_to: Option<crate::little_handoff::LinkReturn>,
+        verdict: Option<crate::control_decide::LinkVerdict>,
+    ) {
+        let state = self.store.snapshot();
+        let plan = match verdict {
+            Some(crate::control_decide::LinkVerdict::Drop) => {
+                return self.settle_link(batch, None);
+            }
+            Some(crate::control_decide::LinkVerdict::Route {
+                profile,
+                open,
+                window,
+            }) => crate::control_decide::plan_routed(&state, profile, open, window, &url, batch),
+            None => plan_link(&state, &url, &source, batch),
+        };
+        self.settle_planned_link(url, plan, batch, return_to);
     }
 
     fn settle_planned_link(

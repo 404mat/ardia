@@ -3596,7 +3596,10 @@ mod tests {
         app.hold_for_quit();
         crate::control_decide::answer(
             connection,
-            &serde_json::json!({"decide": decide_id, "answer": {}}),
+            &serde_json::json!({
+                "decide": decide_id,
+                "answer": {"url": "https://rewritten.example/deferred-quit"}
+            }),
         )
         .unwrap();
         for _ in 0..8 {
@@ -3609,7 +3612,8 @@ mod tests {
             "hook continuation resolved during shutdown"
         );
         assert!(
-            !tab_urls(&app).contains(&"https://ask.test/deferred-quit".to_owned()),
+            !tab_urls(&app).contains(&"https://ask.test/deferred-quit".to_owned())
+                && !tab_urls(&app).contains(&"https://rewritten.example/deferred-quit".to_owned()),
             "hook resolving during shutdown does not open tab"
         );
         assert_eq!(
@@ -3625,7 +3629,10 @@ mod tests {
             app.pump();
         }
         assert!(app.store().flush(Duration::from_secs(30)));
-        assert!(tab_urls(&app).contains(&"https://ask.test/deferred-quit".to_owned()));
+        assert!(
+            tab_urls(&app).contains(&"https://rewritten.example/deferred-quit".to_owned()),
+            "deferred continuation keeps hook verdict after quit is cancelled"
+        );
         assert!(queued_record_names(&queue).is_empty());
     }
 
