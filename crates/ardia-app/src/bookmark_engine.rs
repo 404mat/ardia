@@ -799,6 +799,7 @@ impl AppCoordinator {
                     .bookmarks()
                     .apply(Value::Array(edits));
                 let sent = reply.await.ok().is_some_and(|r| applied_cleanly(&r));
+                note_refused_write(sent);
                 if let Some(entry) = me.bridge.lock().bookmark_sync.engines.get_mut(&engine) {
                     if sent {
                         entry.shadow = Some(merged);
@@ -842,6 +843,7 @@ impl AppCoordinator {
             .apply(Value::Array(ops));
         self.spawn(async move {
             let sent = reply.await.ok().is_some_and(|r| applied_cleanly(&r));
+            note_refused_write(sent);
             let Some(me) = me.upgrade() else { return };
             if let Some(entry) = me.bridge.lock().bookmark_sync.engines.get_mut(&engine) {
                 if sent {
@@ -874,6 +876,12 @@ impl AppCoordinator {
                 }
             });
         }
+    }
+}
+
+fn note_refused_write(sent: bool) {
+    if !sent {
+        ardia_telemetry::counts::add("bookmark_writes_refused", 1);
     }
 }
 

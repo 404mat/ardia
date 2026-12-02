@@ -196,6 +196,10 @@ impl IdGen {
         format!("{prefix}-{}-{}", self.launch, to_base36(n))
     }
 
+    pub fn bookmark(&self) -> BookmarkId {
+        BookmarkId::from(uuid::Uuid::new_v4().to_string())
+    }
+
     pub fn tab(&self) -> TabId {
         TabId::from(self.next("tab"))
     }

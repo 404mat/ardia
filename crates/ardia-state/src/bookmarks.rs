@@ -227,7 +227,7 @@ impl BookmarkTree {
         url: &str,
         now: Millis,
     ) -> Result<BookmarkId, BookmarkError> {
-        let id = BookmarkId::from(ids.next("bm"));
+        let id = ids.bookmark();
         self.insert_child(
             parent,
             index,
@@ -251,7 +251,7 @@ impl BookmarkTree {
         title: &str,
         now: Millis,
     ) -> Result<BookmarkId, BookmarkError> {
-        let id = BookmarkId::from(ids.next("bf"));
+        let id = ids.bookmark();
         self.insert_child(
             parent,
             index,
@@ -656,6 +656,22 @@ mod tests {
         ]))
         .unwrap();
         BookmarkTree::from_nodes("", nodes, 0)
+    }
+
+    #[test]
+    fn added_links_and_folders_get_ids_chromium_accepts() {
+        let ids = IdGen::with_launch("mx5azt932huf");
+        let mut tree = BookmarkTree::new("p", 0);
+        let bar = tree.bar();
+        let folder = tree.add_folder(&ids, &bar, None, "Work", 0).unwrap();
+        let link = tree
+            .add_url(&ids, &folder, None, "A", "https://a.example/", 0)
+            .unwrap();
+        for id in [&folder, &link] {
+            let parsed = uuid::Uuid::parse_str(id.as_str()).map(|u| u.to_string());
+            assert_eq!(parsed.as_deref(), Ok(id.as_str()), "{id}");
+        }
+        assert_ne!(folder, link);
     }
 
     #[test]
