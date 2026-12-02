@@ -142,11 +142,96 @@ function expressionAt(source, start) {
   return "";
 }
 
+function splitUseBranches(text) {
+  const out = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "{") depth++;
+    else if (text[i] === "}") depth--;
+    else if (text[i] === "," && depth === 0) {
+      const part = text.slice(start, i).trim();
+      if (part) out.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = text.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function walkUseTree(tree, prefix, out) {
+  const trimmed = tree.trim();
+  if (!trimmed) return;
+  const open = trimmed.indexOf("{");
+  const close = trimmed.lastIndexOf("}");
+  if (open !== -1 && close > open) {
+    const head = trimmed.slice(0, open).trim().replace(/::\s*$/, "");
+    const nextPrefix = [...prefix, ...head.split("::").map((s) => s.trim()).filter(Boolean)];
+    for (const branch of splitUseBranches(trimmed.slice(open + 1, close))) {
+      walkUseTree(branch, nextPrefix, out);
+    }
+    return;
+  }
+  const asMatch = trimmed.match(/^([\s\S]+?)\s+as\s+([A-Za-z_]\w*)$/);
+  const pathPart = (asMatch ? asMatch[1] : trimmed).trim();
+  const alias = asMatch ? asMatch[2] : null;
+  if (alias === "_") return;
+  const full = [...prefix];
+  for (const rawSeg of pathPart.split("::")) {
+    const seg = rawSeg.trim();
+    if (!seg) continue;
+    if (seg === "self" && full.length > 0) continue;
+    full.push(seg);
+  }
+  if (full.length === 2 && full[0] === "std" && full[1] === "thread" && alias) {
+    out.threadModules.add(alias);
+  } else if (full.length === 3 && full[0] === "std" && full[1] === "thread") {
+    if (full[2] === "spawn") out.spawnNames.add(alias ?? "spawn");
+    else if (full[2] === "Builder") out.builderNames.add(alias ?? "Builder");
+    else if (full[2] === "sleep") out.sleepNames.add(alias ?? "sleep");
+    else if (full[2] === "*") {
+      out.spawnNames.add("spawn");
+      out.builderNames.add("Builder");
+      out.sleepNames.add("sleep");
+    }
+  }
+}
+
+function threadImports(code) {
+  const out = {
+    threadModules: new Set(["thread"]),
+    spawnNames: new Set(),
+    builderNames: new Set(),
+    sleepNames: new Set(),
+  };
+  for (const [, stmt] of code.matchAll(/\buse\b([\s\S]*?);/g)) {
+    walkUseTree(stmt, [], out);
+  }
+  return {
+    threadModules: [...out.threadModules],
+    spawnNames: [...out.spawnNames],
+    builderNames: [...out.builderNames],
+    sleepNames: [...out.sleepNames],
+  };
+}
+
 function threadTimers(source) {
   const code = production(source).replace(/"(?:\\.|[^"\\])*"/g, '""');
-  return [...code.matchAll(/\b(?:thread\s*::\s*spawn|(?:Builder::new\(\)[^;]*?|\bthread_builder)\s*\.\s*spawn)\s*\(/g)].flatMap((m) => {
+  const { threadModules, spawnNames, builderNames, sleepNames } = threadImports(code);
+  const mods = threadModules.join("|");
+  const builders = ["Builder", ...builderNames].join("|");
+  const spawnAlts = [
+    String.raw`(?:${mods})\s*::\s*spawn`,
+    String.raw`(?:(?:${builders})::new\(\)[^;]*?|\bthread_builder)\s*\.\s*spawn`,
+    ...spawnNames.map((name) => String.raw`(?<![.:])\b${name}`),
+  ];
+  const spawnRe = new RegExp(String.raw`\b(?:${spawnAlts.join("|")})\s*\(`, "g");
+  const sleepAlts = ["sleep", "park_timeout", "recv_timeout", ...sleepNames];
+  const bodyRe = new RegExp(String.raw`\b(?:${sleepAlts.join("|")})\s*\(|\b(?:loop\s*\{|while\b)`);
+  return [...code.matchAll(spawnRe)].flatMap((m) => {
     const body = expressionAt(code, m.index + m[0].length - 1);
-    if (!/\b(?:sleep|park_timeout|recv_timeout)\s*\(|\b(?:loop\s*\{|while\b)/.test(body)) return [];
+    if (!bodyRe.test(body)) return [];
     const before = code.slice(0, m.index);
     const owner = matches(before, /\bfn\s+(\w+)\s*(?=[(<])/g).at(-1) ?? "<module>";
     return [{ owner, line: before.split("\n").length }];
@@ -163,12 +248,9 @@ test("app and UI timers and loops never add a dedicated worker thread", () => {
     "control_events.rs#start_idle_thread": 1,
     "control_holds.rs#keep_refreshing_cli_holds": 1,
     "control_signals.rs#watch_user_idle": 1,
-    "control_workspace.rs#sample_usage": 1,
     "counted.rs#start": 1,
-    "import_run.rs#import_tick": 1,
     "intro_music.rs#play": 1,
     "native_messaging.rs#resync_after_activation": 1,
-    "net.rs#timer": 1,
     "plugins/official.rs#download": 1,
     "plugins/service.rs#call_plugin_from": 1,
     "plugins/service.rs#process_exited": 1,
@@ -184,10 +266,7 @@ test("app and UI timers and loops never add a dedicated worker thread", () => {
     "shutdown_watchdog.rs#arm": 1,
     "symbols.rs#warm_from_last_launch": 1,
     "tab_lifecycle.rs#start_tab_lifecycle": 1,
-    "telemetry_events.rs#list_tasks": 1,
-    "translate/mod.rs#sleep": 1,
-    "webkit/notifications.rs#show_web_notification": 2,
-    "webkit/tabs.rs#pause": 1,
+    "webkit/notifications.rs#show_web_notification": 1,
   };
   const found = new Map();
   for (const path of [...rust(app), ...rust(ui)]) {
@@ -323,6 +402,26 @@ test("a worker with an ordinary while condition is detected", () => {
   assert.deepEqual(threadTimers("thread::spawn(move || { while running.load(Ordering::Relaxed) { poll_once(); } });"),
     [{ owner: "<module>", line: 1 }]);
   assert.deepEqual(threadTimers("thread::spawn(move || dispatch_once());"), []);
+  assert.deepEqual(
+    threadTimers("use std::{thread::sleep as pause, thread::spawn as start};\nfn f() { start(move || { pause(t); }); }"),
+    [{ owner: "f", line: 2 }],
+  );
+  assert.deepEqual(
+    threadTimers("use {crate::Settings, std::thread::{sleep as pause, spawn as start}};\nfn f() { start(move || { pause(t); }); }"),
+    [{ owner: "f", line: 2 }],
+  );
+  assert.deepEqual(
+    threadTimers("use {std::time::Duration, crate::thread::{sleep as pause, spawn as start}};\nfn f() { start(move || { pause(Duration::from_millis(1)); }); }"),
+    [],
+  );
+  assert.deepEqual(
+    threadTimers("use self::std::thread::{sleep as pause, spawn as start};\nfn f() { start(move || { pause(t); }); }"),
+    [],
+  );
+  assert.deepEqual(
+    threadTimers("use std::thread::{self as worker};\nfn f() { worker::spawn(move || { worker::sleep(t); }); }"),
+    [{ owner: "f", line: 2 }],
+  );
 });
 
 test("JavaScript open calls are checked across line boundaries", () => {

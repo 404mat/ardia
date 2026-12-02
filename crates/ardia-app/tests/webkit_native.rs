@@ -1189,8 +1189,23 @@ true"#,
         page::stop(&tab);
 
         page::flush_history();
+        let retired_generation = page::generation(&tab);
         page::close(&tab);
-        run.check("close releases the page", !page::has(&tab));
+        let command_rejected = std::rc::Rc::new(std::cell::Cell::new(false));
+        let reply = command_rejected.clone();
+        services::run(
+            &tab,
+            None,
+            "document.querySelector('audio')?.pause(); true",
+            Some(Box::new(move |value| reply.set(value.is_none()))),
+        );
+        run.check(
+            "close retires the native media page and its command target",
+            retired_generation.is_some()
+                && !page::has(&tab)
+                && page::generation(&tab).is_none()
+                && command_rejected.get(),
+        );
         let history = scratch.join("Chromium").join("WebKit Tab History");
         run.check(
             "history is saved on close",
@@ -1214,6 +1229,12 @@ true"#,
                         |e| matches!(e, WebKitEvent::Navigation(n) if n.can_go_back),
                     )
                 }),
+        );
+        run.check(
+            "reopening a retired WebKit page uses a fresh generation",
+            page::generation(&tab)
+                .zip(retired_generation)
+                .is_some_and(|(current, retired)| current != retired),
         );
         page::close(&tab);
 
@@ -1458,7 +1479,7 @@ true"#,
             let windows_before = app_windows();
             let held = page::is_held_in_fullscreen(&hit_tab);
             let exited = page::exit_fullscreen(&hit_tab);
-            let focused = page::focus_fullscreen_window(&hit_tab, None);
+            let focused = page::focus_fullscreen_window(&hit_tab, None, None);
             let waited = page::when_fullscreen_exits(&hit_tab, || {});
             let windows_after = app_windows();
             page::close(&hit_tab);

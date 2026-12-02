@@ -2497,9 +2497,7 @@ mod official_updates_flow {
             true
         ));
         drop(rx);
-        wait_for(|| {
-            service.official_store().active_sha("kit").as_deref() == Some(next_sha.as_str())
-        });
+        wait_for_switch(&service, &next_sha);
         assert_eq!(service.official_plugins()[0].update, None);
         assert!(
             read_records(&service.folders().data_dir)["kit"]
@@ -2507,6 +2505,18 @@ mod official_updates_flow {
                 .is_none()
         );
         service.stop_all();
+    }
+
+    fn wait_for_switch(service: &PluginService, sha: &str) {
+        let expected = crate::plugins::official::folder_id(sha);
+        wait_for(|| {
+            let state = service.state.lock();
+            state
+                .listings
+                .get("kit")
+                .is_some_and(|listing| listing.folder_id == expected)
+                && state.active("kit").is_some()
+        });
     }
 
     fn approve_as_bundled(service: &PluginService, text: &str) -> String {
@@ -2542,9 +2552,7 @@ mod official_updates_flow {
         );
         migrations();
         service.start();
-        wait_for(|| {
-            service.official_store().active_sha("kit").as_deref() == Some(next_sha.as_str())
-        });
+        wait_for_switch(&service, &next_sha);
         assert!(
             PluginHost::consent(service.as_ref()).is_none(),
             "no review asked"
@@ -3286,6 +3294,7 @@ fn a_plugin_page_tab_keeps_its_address_and_never_reaches_the_engine() {
 
 #[test]
 fn config_json_themes_from_files_and_plugins_become_the_base_palette() {
+    let _base_theme_lock = crate::config_theme::isolated_base_theme();
     use ardia_theme::theme_file::base_roles;
     use ardia_theme::{RgbaColor, tokens};
     let dir = tempfile::tempdir().unwrap();

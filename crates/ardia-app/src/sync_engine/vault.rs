@@ -226,6 +226,7 @@ thread_local! {
     pub static RENAME_UNSUPPORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub static BEFORE_PLACE: std::cell::RefCell<Option<BeforePlace>> =
         const { std::cell::RefCell::new(None) };
+    pub static FAIL_WRITES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -424,6 +425,13 @@ impl Vault {
         }
         let destination = directory.join(vault::file_name(id));
         let place = |root: &Path| -> std::io::Result<()> {
+            #[cfg(test)]
+            if FAIL_WRITES.with(std::cell::Cell::get) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "vault write refused",
+                ));
+            }
             #[cfg(test)]
             BEFORE_PLACE.with(|hook| {
                 if let Some(hook) = hook.borrow().as_ref() {

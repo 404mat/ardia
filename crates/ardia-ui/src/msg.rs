@@ -232,6 +232,10 @@ pub enum Msg {
     Find(FindMsg),
     FindIn(TabId, FindMsg),
     SettingsPane(usize),
+    OpenSettingsUrl {
+        url: String,
+        profile: Option<ProfileId>,
+    },
     Recording(Option<SharedString>),
     PaneOverlay(crate::window::page_overlays::PaneOverlayMsg),
     People(crate::profiles::layer::PeopleMsg),

@@ -1311,9 +1311,11 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                 .px(px(6.))
                 .flex()
                 .items_end()
+                .gap(px(12.))
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .child(
@@ -1334,7 +1336,7 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                                 ),
                         ),
                 )
-                .child({
+                .child(div().flex_none().child({
                     let emit = view.emit.clone();
                     let host = view.host.clone();
                     let profile = profile_id.clone();
@@ -1349,7 +1351,7 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                             )
                         },
                     )
-                }),
+                })),
         )
         .child(group(&p, vec![swatch_row, editor]))
         .into_any_element()
@@ -2474,6 +2476,13 @@ pub(crate) fn open_page_owned(_view: &SettingsWindowView, url: String) -> Msg {
     Msg::Command(SharedString::from(format!("{OPEN_URL_COMMAND}{url}")))
 }
 
+pub(crate) fn open_page_in_profile(profile: &ProfileId, url: String) -> Msg {
+    Msg::OpenSettingsUrl {
+        url,
+        profile: Some(profile.clone()),
+    }
+}
+
 pub const APP_ICON_SIZE: f32 = 56.0;
 pub const APP_ICON_CARD: f32 = 70.0;
 pub const APP_ICON_COLUMN: f32 = 72.0;
@@ -2487,7 +2496,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
         .flex_wrap()
         .gap_x(px(6.))
         .gap_y(px(10.))
-        .children(view.host.app_icons().into_iter().map(|choice| {
+        .children(view.app_icons().iter().map(|choice| {
             let selected = current.as_deref() == Some(choice.id.as_str());
             let label = SharedString::from(if choice.flat {
                 format!("{}, flat", choice.name)
@@ -2517,7 +2526,6 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                     div()
                         .size(px(APP_ICON_CARD))
                         .rounded(px(16.))
-                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -2533,6 +2541,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                         .children(
                             choice
                                 .preview
+                                .clone()
                                 .map(|image| gpui::img(image).size(px(APP_ICON_SIZE))),
                         ),
                 )
@@ -2549,7 +2558,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                                 .text_size(px(crate::primitives::tokens::type_size::small()))
                                 .text_color(if selected { p.text } else { p.text_secondary })
                                 .truncate()
-                                .child(choice.name),
+                                .child(choice.name.clone()),
                         ),
                 )
         }))
@@ -2564,6 +2573,10 @@ fn open_page(view: &SettingsWindowView, url: &'static str) -> Msg {
 fn act(view: &SettingsWindowView, act: Act) -> Msg {
     match act {
         Act::Url(url) => open_page(view, url),
+        Act::ProfileUrl(url) => match selected_profile(view) {
+            Some(profile) => open_page_in_profile(&profile, url.to_owned()),
+            None => open_page(view, url),
+        },
         Act::Utility(kind) => Msg::Utility(kind),
         Act::Command(command) => Msg::Command(SharedString::new_static(command)),
         Act::DeleteProfile => Msg::Command(SharedString::new_static("settings:deleteProfile")),
@@ -3284,13 +3297,16 @@ fn inline_row(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
             let destructive = matches!(action, Act::DeleteProfile);
             let disabled = destructive && view.state.profile_order.len() <= 1;
             let primary = row.id == "general.defaultBrowser";
-            let button =
-                PushButton::new(SharedString::from(format!("button:{}", row.id)), label, p)
-                    .when(destructive, |button| button.kind(ButtonKind::Destructive))
-                    .when(primary, |button| button.kind(ButtonKind::Primary))
-                    .disabled(disabled)
-                    .on_click(view.emit.click(act(view, action)))
-                    .into_any_element();
+            let button = div()
+                .debug_selector(move || format!("button:{}", row.id))
+                .child(
+                    PushButton::new(SharedString::from(format!("button:{}", row.id)), label, p)
+                        .when(destructive, |button| button.kind(ButtonKind::Destructive))
+                        .when(primary, |button| button.kind(ButtonKind::Primary))
+                        .disabled(disabled)
+                        .on_click(view.emit.click(act(view, action))),
+                )
+                .into_any_element();
             row_shell(view, row, Some(button), None, None)
         }
         Control::Link(action) => row_shell(view, row, None, None, Some(act(view, action))),
