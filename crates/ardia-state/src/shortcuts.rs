@@ -174,7 +174,7 @@ impl Key {
         }
     }
 
-    fn appkit(self) -> String {
+    pub fn appkit(self) -> String {
         let code = match self {
             Key::Char(c) => return c.to_string(),
             Key::Up => 0xF700,
@@ -522,7 +522,11 @@ impl ShortcutMap {
     }
 
     pub fn bindings(&self, id: &str) -> &[Shortcut] {
-        self.bindings.get(id).map_or(&[], Vec::as_slice)
+        self.bindings_for(id).unwrap_or_default()
+    }
+
+    pub fn bindings_for(&self, id: &str) -> Option<&[Shortcut]> {
+        self.bindings.get(id).map(Vec::as_slice)
     }
 
     pub fn primary(&self, id: &str) -> Option<&Shortcut> {

@@ -1554,6 +1554,11 @@ impl SettingsWindowView {
                 let Some(shortcut) = shortcut_of(&keystroke) else {
                     return;
                 };
+                let shortcut = keybindings::desktop_quit_modifiers(
+                    ardia_state::shortcuts::Platform::current(),
+                    &id,
+                    shortcut,
+                );
                 cx.stop_propagation();
                 let _ = view.update(cx, |view, cx| {
                     let before = view.hide_tabs_keys_here(&id);
