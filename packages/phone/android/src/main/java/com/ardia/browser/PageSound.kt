@@ -54,9 +54,6 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
         private const val QUIET = "0"
         private const val PAUSE = "pause"
         private const val RECHECK_MILLIS = 5_000
-        private const val STALLED_AFTER_MILLIS = 30_000
-        private const val REPEAT = "repeat"
-        private const val ALWAYS = "always"
         const val SILENT_AFTER_MILLIS = 90_000L
         const val GRACE_MILLIS = 10_000L
 
@@ -70,39 +67,24 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
   const pause = HTMLMediaElement.prototype.pause;
   const listen = EventTarget.prototype.addEventListener;
   const watched = new WeakSet();
-  const unpaused = new Set();
-  const lastMoved = new WeakMap();
+  const sounding = new Set();
   let said = "$QUIET";
   let recheck = 0;
-  const stillPlays = (media) => !media.paused && !media.ended && !media.error;
-  const loud = (media) => !media.muted && media.volume > 0;
-  const moving = (media) => {
-    const now = performance.now();
-    const last = lastMoved.get(media);
-    if (!last || last.position !== media.currentTime) {
-      lastMoved.set(media, { position: media.currentTime, at: now });
-      return true;
-    }
-    return now - last.at < $STALLED_AFTER_MILLIS;
-  };
-  const say = (answer) => {
-    let sounding = false;
-    for (const media of Array.from(unpaused)) {
-      if (!stillPlays(media)) { unpaused.delete(media); lastMoved.delete(media); continue; }
-      if (moving(media) && loud(media)) sounding = true;
-    }
-    if (unpaused.size > 0 && !recheck) recheck = setInterval(() => say("$REPEAT"), $RECHECK_MILLIS);
-    if (unpaused.size === 0 && recheck) { clearInterval(recheck); recheck = 0; }
-    const now = sounding ? "$SOUNDING" : "$QUIET";
-    if (now === said && answer !== "$ALWAYS" && !(answer === "$REPEAT" && sounding)) return;
+  const audible = (media) => !media.paused && !media.ended && !media.muted && media.volume > 0 && !media.error;
+  const say = (always) => {
+    for (const media of Array.from(sounding)) if (!audible(media)) sounding.delete(media);
+    const playing = sounding.size > 0;
+    const now = playing ? "$SOUNDING" : "$QUIET";
+    if (playing && !recheck) recheck = setInterval(() => say(true), $RECHECK_MILLIS);
+    if (!playing && recheck) { clearInterval(recheck); recheck = 0; }
+    if (now === said && always !== true) return;
     said = now;
     try { bridge.postMessage(prefix + now); } catch (error) {}
   };
   const heard = (event) => {
     const media = event.target;
     if (!(media instanceof HTMLMediaElement)) return;
-    if (event.type === "play") lastMoved.delete(media);
-    if (stillPlays(media)) unpaused.add(media);
+    if (audible(media)) sounding.add(media);
     say();
   };
   const names = ["play", "playing", "pause", "ended", "emptied", "volumechange", "error"];
@@ -111,18 +93,25 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
     watched.add(media);
     for (const name of names) listen.call(media, name, heard);
   };
-  for (const name of names) listen.call(document, name, heard, true);
+  const listenIn = (tree) => { for (const name of names) listen.call(tree, name, heard, true); };
+  listenIn(document);
+  const attachShadow = typeof Element === "undefined" ? undefined : Element.prototype.attachShadow;
+  if (attachShadow) Element.prototype.attachShadow = function () {
+    const tree = attachShadow.apply(this, arguments);
+    try { listenIn(tree); } catch (error) {}
+    return tree;
+  };
   HTMLMediaElement.prototype.play = function () { try { watch(this); } catch (error) {} return play.apply(this, arguments); };
   bridge.addEventListener("message", (event) => {
     if (event.data !== prefix + "$PAUSE") return;
-    for (const media of Array.from(unpaused)) {
-      if (!stillPlays(media) || !loud(media)) continue;
+    for (const media of Array.from(sounding)) {
+      if (!audible(media)) continue;
       try { pause.call(media); } catch (error) {}
     }
-    say("$ALWAYS");
+    say(true);
   });
-  addEventListener("pagehide", () => { unpaused.clear(); say(); });
-  addEventListener("pageshow", (event) => { if (event.persisted) say("$ALWAYS"); });
+  addEventListener("pagehide", () => { sounding.clear(); say(); });
+  addEventListener("pageshow", (event) => { if (event.persisted) say(true); });
 })();
 """.trim()
     }

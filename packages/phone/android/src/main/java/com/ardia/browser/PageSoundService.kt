@@ -146,13 +146,14 @@ internal class PageSoundService : Service() {
         val isKeepingAppAlive: Boolean get() = running?.promoted == true && sounding
 
         fun playing(context: Context, from: String?, pause: () -> Unit, refused: () -> Unit) {
+            val shownAlready = requested && sounding && source == from
             onPause = pause
             onRefused = refused
             source = from
             requested = true
             sounding = true
             running?.takeIf { it.promoted }?.let {
-                it.refresh()
+                if (!shownAlready) it.refresh()
                 return
             }
             if (starting) return
