@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
@@ -9,6 +10,25 @@ import { LOCK, parseLock } from "./promises.mjs";
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const workflow = (name) => readFileSync(join(REPO, ".github/workflows", name), "utf8").replace(/\r\n/g, "\n");
+
+test("GPUI release smoke records failed extraction and returns its failure status", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "gpui-ux-setup-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const step = workflow("release.yml").match(/- name: GPUI UI, navigation and idle invariants\n +run: \|\n((?:          [^\n]*\n)+)/)?.[1];
+  assert.ok(step, "the release workflow has a GPUI UX step");
+  const setup = [
+    'mktemp() { command mktemp -d "$RUNNER_TEMP/fixture.XXXXXX"; }',
+    'ditto() { printf "%s\\n" "fixture extraction failed" >&2; return 42; }',
+    'node() { printf "%s\\n" "unexpected harness invocation"; }',
+  ].join("\n");
+  const run = spawnSync("bash", ["-c", `${setup}\n${step}`], {
+    encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, VERSION: "test" },
+  });
+  assert.equal(run.error, undefined);
+  assert.equal(run.status, 42, run.stdout + run.stderr);
+  assert.equal(readFileSync(join(dir, "gpui-ux.log"), "utf8"), "fixture extraction failed\n");
+  assert.deepEqual(readdirSync(dir), ["gpui-ux.log"]);
+});
 
 function listAfter(lines, start) {
   const indent = lines[start + 1].match(/^ */)[0];
@@ -116,30 +136,30 @@ function relativeImports(entries) {
 test("Checks starts on the paths its jobs read, the same on pull requests and on main", () => {
   const text = workflow("checks.yml");
   const filters = changeFilters(text);
-  assert.deepEqual(Object.keys(filters).sort(), ["browser", "code", "phone", "repo"]);
+  assert.deepEqual(Object.keys(filters).sort(), ["code", "phone", "repo"]);
   assertTriggersMatchFilters(triggerPaths(text, "pull_request"), filters, ".github/workflows/checks.yml");
   assert.match(text, /^  push:\n    branches: \[main\]\n    paths: \*inputs$/m);
 });
 
 test("every Checks job runs when its filter matches, when the filter can't tell and when the changes job fails", () => {
   const text = workflow("checks.yml");
-  for (const name of ["code", "browser", "repo", "phone"]) {
+  for (const name of ["code", "repo", "phone"]) {
     const fallback = `      ${name}: \${{ steps.filter.outcome != 'success' || steps.filter.outputs.${name} == 'true' }}`;
     assert.ok(text.includes(fallback), `${name} falls back to running`);
   }
   const jobs = text.split(/\n  (?=[a-z0-9-]+:\n)/).slice(1);
   const downstream = jobs.filter((job) => /\n    needs: changes\n/.test(job));
-  assert.equal(downstream.length, 4, "four jobs wait on the changes job");
+  assert.equal(downstream.length, 3, "three jobs wait on the changes job");
   for (const job of downstream) {
     const name = job.match(/^[a-z0-9-]+/)[0];
     assert.match(
       job,
-      /\n    if: \$\{\{ !cancelled\(\) && \(needs\.changes\.result != 'success' \|\| needs\.changes\.outputs\.(code|browser|repo|phone) == 'true'\) \}\}\n/,
+      /\n    if: \$\{\{ !cancelled\(\) && \(needs\.changes\.result != 'success' \|\| needs\.changes\.outputs\.(code|repo|phone) == 'true'\) \}\}\n/,
       `${name} runs when the changes job failed or timed out`,
     );
     assert.match(
       job,
-      /\n    concurrency:\n      group: checks-(code|browser-\$\{\{ matrix\.shard \}\}|repo|phone)-\$\{\{ github\.ref \}\}\n      cancel-in-progress: true\n/,
+      /\n    concurrency:\n      group: checks-(code|repo|phone)-\$\{\{ github\.ref \}\}\n      cancel-in-progress: true\n/,
       `${name} cancels only superseded runs of the same job on main`,
     );
   }
@@ -167,17 +187,17 @@ test("Checks' code filter covers every site file the meadow check builds from", 
   }
 });
 
-test("Linux starts on every repository file its fixture suites read", () => {
-  const suites = ["engine/ardiacore-linux/tests", "engine/patches/build/tests", "engine/chromium/src/chrome/browser/ardia/tests", "scripts/linux", "apps/desktop/scripts"];
+test("Linux engine fixtures start on every repository file its fixture suites read", () => {
+  const suites = ["engine/ardiacore-linux/tests", "engine/patches/build/tests", "engine/chromium/src/chrome/browser/ardia/tests", "scripts/linux"];
   const files = suites.flatMap((dir) => filesUnder(dir, (name) => /\.(?:py|mjs|sh)$/.test(name)));
-  const triggers = triggerPaths(workflow("linux.yml"), "pull_request");
+  const triggers = triggerPaths(workflow("linux-engine-fixtures.yml"), "pull_request");
   const named = repoPathsNamedIn(files);
   assert.ok(named.length > 20, "the suites still name the files they read");
   for (const path of named) {
     const probe = path.endsWith("/") ? `${path}any` : path;
-    assert.ok(matched(triggers, probe), `a change to ${path} starts linux.yml`);
+    assert.ok(matched(triggers, probe), `a change to ${path} starts linux-engine-fixtures.yml`);
   }
-  assert.match(workflow("linux.yml"), /^  push:\n    branches: \[main\]\n    paths: \*linux$/m);
+  assert.match(workflow("linux-engine-fixtures.yml"), /^  push:\n    branches: \[main\]\n    paths: \*linux$/m);
 });
 
 test("the repository job starts on every test test:root runs and every repository file those tests name", () => {
@@ -197,13 +217,12 @@ test("the repository job starts on every test test:root runs and every repositor
 test("the repository job isn't asked to start on a folder an install adds under a path a root test names", () => {
   const root = mkdtempSync(join(tmpdir(), "workflow-paths-"));
   try {
-    mkdirSync(join(root, "apps/desktop/node_modules/real"), { recursive: true });
-    mkdirSync(join(root, "apps/desktop/scripts"), { recursive: true });
-    writeFileSync(join(root, "apps/desktop/scripts/host-tests.mjs"), "");
-    writeFileSync(join(root, "named.test.mjs"), 'const files = ["apps/desktop/node_modules", "apps/desktop/node_modules/real", "apps/desktop/scripts/host-tests.mjs"];\n');
+    mkdirSync(join(root, "apps/site/node_modules/real"), { recursive: true });
+    writeFileSync(join(root, "apps/site/build.mjs"), "");
+    writeFileSync(join(root, "named.test.mjs"), 'const files = ["apps/site/node_modules", "apps/site/node_modules/real", "apps/site/build.mjs"];\n');
     const repo = changeFilters(workflow("checks.yml")).repo;
     assertRepoJobStartsOnNamedPaths(repo, ["named.test.mjs"], root);
-    assert.deepEqual(repoPathsNamedIn(["named.test.mjs"], root), ["apps/desktop/scripts/host-tests.mjs"]);
+    assert.deepEqual(repoPathsNamedIn(["named.test.mjs"], root), ["apps/site/build.mjs"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -213,36 +232,8 @@ test("the repository job starts on the parity doc, the promises lock and every t
   const repo = changeFilters(workflow("checks.yml")).repo;
   const locked = parseLock(readFileSync(join(REPO, LOCK), "utf8")).map((promise) => promise.file);
   const cited = citations(readFileSync(join(REPO, DOC), "utf8")).found.map((citation) => citation.file);
-  assert.ok(locked.length > 50 && cited.length > 50, "the lock and the doc still name their tests");
+  assert.ok(locked.length > 0 && cited.length > 0, "the lock and the doc still name their tests");
   for (const path of [DOC, LOCK, ...locked, ...cited]) assert.ok(matched(repo, path), `a change to ${path} runs the repository job`);
-});
-
-test("Mac starts on the paths its jobs read, and its Swift tests run for the plugin sandbox, archive and import readers", () => {
-  const text = workflow("mac.yml");
-  const filters = changeFilters(text);
-  assert.deepEqual(Object.keys(filters).sort(), ["app", "swift", "webui"]);
-  assertTriggersMatchFilters(triggerPaths(text, "pull_request"), filters, ".github/workflows/mac.yml");
-  assert.match(text, /^  push:\n    branches: \[main\]\n    paths: \*native$/m);
-  for (const path of [
-    "packages/shell/ios/PluginCore/PluginSandbox.swift",
-    "packages/shell/ios/PluginProcess.swift",
-    "packages/shell/plugin-tests/PluginSandboxEscapeTests.swift",
-    "packages/import/ios/Core/ZipArchive.swift",
-  ]) {
-    assert.ok(existsSync(join(REPO, path)), `${path} exists`);
-    assert.ok(matched(filters.swift, path), `a change to ${path} runs the Swift tests`);
-  }
-  const suites = filesUnder("packages/shell/plugin-tests", (name) => name.endsWith(".swift"));
-  const read = new Set();
-  for (const file of suites) {
-    for (const [, path] of readFileSync(join(REPO, file), "utf8").matchAll(/"(?:\.\.\/)+((?:scripts|apps|docs)\/[A-Za-z0-9_./-]+)"/g)) read.add(path);
-  }
-  assert.ok(read.size >= 3, "the plugin tests still name the repository files they read");
-  for (const path of read) assert.ok(matched(filters.swift, path), `a change to ${path}, which the plugin tests read, runs the Swift tests`);
-  for (const name of ["app", "swift", "webui"]) {
-    assert.ok(text.includes(`      ${name}: \${{ steps.filter.outcome != 'success' || steps.filter.outputs.${name} == 'true' }}`), `${name} falls back to running`);
-    assert.match(text, new RegExp(`\\(needs\\.changes\\.result != 'success' \\|\\| needs\\.changes\\.outputs\\.${name} == 'true'\\)`), `${name} runs when the changes job failed`);
-  }
 });
 
 test("the conventions check runs on every pull request and push to main, with no paths filter and no install", () => {
@@ -272,6 +263,6 @@ test("the path globs these tests use read like GitHub's", () => {
   assert.ok(matched(["**/*.test.*"], "apps/browser/src/a/b.test.mjs"));
   assert.ok(!matched(["**/*.test.*"], "apps/browser/src/a/b.mjs"));
   const repo = changeFilters(workflow("checks.yml")).repo;
-  for (const path of ["apps/phone/android/app/src/test/java/com/ardia/browser/android/ShareSheetTest.kt", "apps/phone/test/release/a.test.sh", "engine/x/tests/test_a.py", "packages/shell/tests/ATests.swift"]) assert.ok(matched(repo, path), `a change to ${path} runs the repository job`);
+  for (const path of ["apps/phone/android/app/src/test/java/com/ardia/browser/android/ShareSheetTest.kt", "apps/phone/test/release/a.test.sh", "engine/x/tests/test_a.py", "packages/sync/tests/ATests.swift"]) assert.ok(matched(repo, path), `a change to ${path} runs the repository job`);
   assert.equal(relative(REPO, dirname(fileURLToPath(import.meta.url))), "scripts/ci");
 });

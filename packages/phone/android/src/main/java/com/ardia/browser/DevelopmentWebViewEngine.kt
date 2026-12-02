@@ -41,7 +41,9 @@ class DevelopmentWebViewEngine(
     internal val appContext: Context = context.applicationContext
     internal val mainHandler = Handler(Looper.getMainLooper())
     internal val scripts = PageScriptSources(appContext.assets)
-    private val roster = LivePageRoster<WebViewPage>(liveLimit)
+    private val mediaKeeper = PageMediaKeeper()
+    private val roster = LivePageRoster<WebViewPage>(liveLimit) { mediaKeeper.kept(android.os.SystemClock.uptimeMillis()) }
+    var onPageMedia: ((Map<String, Any?>) -> Unit)? = null
     private val contextWrappers = WeakHashMap<MutableContextWrapper, Unit>()
     private var hostActivity: Context? = null
     private var pageContext: PageThemeContext? = null
@@ -90,6 +92,8 @@ class DevelopmentWebViewEngine(
 
     var onNightShadeVerdict: ((NightShadeVerdictUse) -> Unit)? = null
 
+    var onScriptletPage: ((Boolean) -> Unit)? = null
+
     override var isInspectable: Boolean = false
         set(value) {
             if (field == value) return
@@ -102,6 +106,12 @@ class DevelopmentWebViewEngine(
     private val multiProfileFeature: Boolean by lazy { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }
 
     override val separatesPrivatePages: Boolean get() = multiProfileSupported ?: multiProfileFeature
+
+    internal var passkeysSupported: Boolean? = null
+
+    private val passkeysFeature: Boolean by lazy { PagePasskeys.featureSupported() }
+
+    private var passkeysNoted: Boolean? = null
 
     var captureUploads: UploadLocation = UploadLocation("${appContext.packageName}.browsing.captures", "/captures/")
 
@@ -214,7 +224,58 @@ class DevelopmentWebViewEngine(
 
     override fun existing(id: String): Page? = roster.page(id)
 
+    private val mediaParking = PageMediaParking({ hostActivity() }, { pageSize })
+
+    private val mediaSettle: Runnable = Runnable { mediaSettler.settle() }
+
+    private val mediaSettler: PageMediaSettler = PageMediaSettler(
+        keeper = mediaKeeper,
+        roster = roster,
+        clock = android.os.SystemClock::uptimeMillis,
+        scheduleAt = { at ->
+            mainHandler.removeCallbacks(mediaSettle)
+            if (at != null) mainHandler.postAtTime(mediaSettle, at)
+        },
+        parkAll = { now -> for (page in roster.allPages) settleParking(page, now) },
+        refresh = { id -> roster.page(id)?.media?.refresh() },
+    )
+
+    internal fun mediaHeard(pageId: String, heard: PageMediaIntake.Heard<*>) {
+        if (mediaKeeper.take(pageId, heard, android.os.SystemClock.uptimeMillis())) mediaSettleSoon()
+    }
+
+    internal fun mediaEvent(payload: Map<String, Any?>) {
+        onPageMedia?.invoke(payload)
+    }
+
+    internal fun mediaSettleSoon() {
+        mainHandler.removeCallbacks(mediaSettle)
+        mainHandler.post(mediaSettle)
+    }
+
+    private fun settleParking(page: WebViewPage, now: Long) {
+        val web = page.webViewOrNull ?: return
+        if (mediaKeeper.parks(page.id, now)) mediaParking.park(web)
+        else if (mediaParking.holds(web)) mediaParking.release(web)
+    }
+
+    fun parksMedia(view: android.view.View): Boolean = mediaParking.holds(view)
+
+    fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean {
+        val page = roster.page(pageId) ?: return false
+        val now = android.os.SystemClock.uptimeMillis()
+        if (command == "play") {
+            mediaKeeper.playAsked(pageId, now)
+            settleParking(page, now)
+        }
+        val sent = page.media.command(command, seconds)
+        if (!sent && command == "play") mediaKeeper.playRefused(pageId)
+        mediaSettleSoon()
+        return sent
+    }
+
     override fun close(id: String) {
+        mediaKeeper.forget(id)
         val page = roster.remove(id) ?: return
         page.release()
         if (page.isPrivate && roster.allPages.none { it.isPrivate }) endPrivateBrowsing()
@@ -222,6 +283,10 @@ class DevelopmentWebViewEngine(
 
     override fun discardBackgroundPages() {
         roster.discardAll(except = roster.mostRecent)
+    }
+
+    fun refreshScriptlets() {
+        for (page in roster.allPages) page.refreshScriptlets()
     }
 
     override fun refreshSitePreferences() {
@@ -234,6 +299,7 @@ class DevelopmentWebViewEngine(
     }
 
     override fun detach(activity: Context) {
+        mediaParking.leave(activity)
         if (hostActivity !== activity) return
         hostActivity = null
         applyPageNight()
@@ -295,6 +361,11 @@ class DevelopmentWebViewEngine(
         contextWrappers[wrapper] = Unit
         val webView = WebView(wrapper)
         if (isPrivate) WebViewCompat.setProfile(webView, privateProfile())
+        val passkeys = PagePasskeys.allowForAnySite(webView.settings, passkeysSupported ?: passkeysFeature)
+        if (passkeys != passkeysNoted) {
+            passkeysNoted = passkeys
+            PagePasskeys.noteEntitled(appContext, passkeys)
+        }
         webViewLifecycle.viewReady(webView)
         return webView
     }
