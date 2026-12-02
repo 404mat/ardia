@@ -260,8 +260,10 @@ fn track(
     let (down, moved, up) = (on_change.clone(), on_change.clone(), on_change);
     let down_bounds = Rc::clone(&bounds);
     let up_bounds = Rc::clone(&bounds);
+    let debug_id = id.clone();
     div()
         .id(id)
+        .debug_selector(move || debug_id.to_string())
         .px(px(THUMB / 2.))
         .child(
             div()

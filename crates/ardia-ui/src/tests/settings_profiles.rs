@@ -318,3 +318,155 @@ fn profile_settings_from_a_profile_menu_shows_that_profile(cx: &mut TestAppConte
     cx.run_until_parked();
     assert_eq!(shown(cx), Some(work), "Settings showed another profile");
 }
+
+#[gpui::test]
+fn dragging_the_settings_noise_slider_keeps_full_grain_on_the_inactive_browser_sidebar(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let profile = browser.state().profile_order[0].clone();
+    let shared: Arc<dyn UiHost> = browser.host.clone();
+    let settings_handle = cx
+        .update(|cx| open_settings_window(shared, cx))
+        .expect("settings open")
+        .downcast::<SettingsWindowView>()
+        .expect("a settings window");
+    VisualTestContext::from_window(browser.handle.into(), cx).deactivate_window();
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(settings_handle.into(), cx);
+    visual.update(|window, _| window.activate_window());
+    let pane = visual
+        .debug_bounds("settings-pane:Profiles")
+        .expect("the Profiles pane is listed");
+    visual.simulate_click(pane.center(), Modifiers::none());
+    visual.run_until_parked();
+
+    let content = visual
+        .debug_bounds("settings-card")
+        .expect("the settings card");
+    visual.simulate_event(ScrollEvent {
+        position: content.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-450.))),
+        ..ScrollEvent::default()
+    });
+    visual.run_until_parked();
+
+    let slider = visual
+        .debug_bounds("settings-theme-noise")
+        .expect("the Noise slider in Settings");
+    let start = point(slider.left() + px(8.), slider.center().y);
+    let end = point(slider.right() - px(2.), slider.center().y);
+    visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    browser.redraw(cx);
+
+    let stored_grain = browser
+        .state()
+        .profile(profile.as_str())
+        .and_then(|p| p.theme.as_deref())
+        .map_or(0.0, |t| t.look.grain);
+    assert!(
+        stored_grain > 0.9,
+        "dragging Noise right sets stored grain near 1.0, got {stored_grain}"
+    );
+    let full_intensity = browser.view(cx, |view| {
+        view.backdrop
+            .shown()
+            .map_or(0.0, |spec| spec.grain_intensity)
+    });
+    assert!(
+        full_intensity > 0.7,
+        "browser sidebar holds full grain intensity while Settings Profiles is active, got {full_intensity}"
+    );
+
+    let general = visual
+        .debug_bounds("settings-pane:General")
+        .expect("the General pane is listed");
+    visual.simulate_click(general.center(), Modifiers::none());
+    visual.run_until_parked();
+    browser.redraw(cx);
+
+    let inactive_intensity = browser.view(cx, |view| {
+        view.backdrop
+            .shown()
+            .map_or(0.0, |spec| spec.grain_intensity)
+    });
+    if !crate::window::keeps_key_look() {
+        assert!(
+            inactive_intensity < full_intensity * 0.5,
+            "leaving Profiles releases the key-look hold: {inactive_intensity} vs {full_intensity}"
+        );
+    }
+}
+
+#[gpui::test]
+fn personalize_noise_slider_updates_active_dark_look_on_dual_look_themes(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, |host| {
+        host.dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("appearance", "dark")
+                .set("spacesFollowAppearance", false),
+            from_sync: false,
+        });
+        let profile = host.store().snapshot().profile_order[0].clone();
+        let dual: ardia_theme::ProfileTheme = serde_json::from_value(serde_json::json!({
+            "mode": "dark",
+            "intensity": 0.7, "grain": 0.0, "texture": "grain", "translucency": 0.0,
+            "stops": [{"color": {"r": 0.7, "g": 0.8, "b": 0.9, "a": 1}, "x": 0.5, "y": 0.5}],
+            "dark": {
+                "intensity": 0.7, "grain": 0.0, "texture": "grain", "translucency": 0.0,
+                "stops": [{"color": {"r": 0.15, "g": 0.18, "b": 0.28, "a": 1}, "x": 0.5, "y": 0.5}]
+            }
+        }))
+        .expect("dual-look theme");
+        host.dispatch(Action::UpdateProfile {
+            profile,
+            patch: ProfilePatch {
+                theme: Some(Some(Arc::new(dual))),
+                ..Default::default()
+            },
+        });
+    });
+    browser.keys(cx, "cmd-t");
+    browser.redraw(cx);
+
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let button = visual
+        .debug_bounds("ntp-customize")
+        .expect("Personalize button on New Tab page");
+    visual.simulate_click(button.center(), Modifiers::none());
+    visual.run_until_parked();
+
+    let noise_id: &'static str =
+        Box::leak(format!("personalize-theme:{}-noise", browser.window.as_str()).into_boxed_str());
+    let slider = visual
+        .debug_bounds(noise_id)
+        .expect("Personalize Noise slider");
+    let end = point(slider.right() - px(2.), slider.center().y);
+    visual.simulate_click(end, Modifiers::none());
+    visual.run_until_parked();
+    browser.redraw(cx);
+
+    let profile = browser.state().profile_order[0].clone();
+    let dark_grain = browser
+        .state()
+        .profile(profile.as_str())
+        .and_then(|p| p.theme.as_deref())
+        .and_then(|t| t.dark.as_ref())
+        .map_or(0.0, |d| d.grain);
+    assert!(
+        dark_grain > 0.9,
+        "Personalize updates the active dark look grain, got {dark_grain}"
+    );
+    let shown_grain = browser.view(cx, |view| {
+        view.backdrop
+            .shown()
+            .map_or(0.0, |spec| spec.grain_intensity)
+    });
+    assert!(
+        shown_grain > 0.7,
+        "sidebar backdrop reflects updated dark-look grain, got {shown_grain}"
+    );
+}

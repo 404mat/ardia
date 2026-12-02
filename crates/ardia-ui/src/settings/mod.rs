@@ -220,6 +220,8 @@ pub struct SettingsWindowView {
     pub(crate) scroll: gpui::ScrollHandle,
     restoring_scroll: Option<(gpui::Pixels, Option<ardia_telemetry::Consent>)>,
     backdrop: BackdropDriver,
+    window_active: bool,
+    holding_theme_key_look: bool,
     interceptor: Option<Subscription>,
     _store: StoreLink,
     _host: HostLink,
@@ -277,7 +279,10 @@ impl SettingsWindowView {
             cx.on_blur(&new_tab_focus, window, |this, _, _| {
                 this.save_new_tab_edit()
             }),
-            cx.on_release(|this, cx| this.save_edits(cx)),
+            cx.on_release(|this, cx| {
+                this.save_edits(cx);
+                crate::window::set_theme_key_look_hold(false, &mut this.holding_theme_key_look, cx);
+            }),
             cx.subscribe_in(&search, window, Self::on_search),
             cx.subscribe_in(&shortcut_search, window, Self::on_shortcut_search),
             cx.subscribe_in(&profile_name, window, Self::on_profile_name),
@@ -289,6 +294,8 @@ impl SettingsWindowView {
                 this.sync(Topics::ALL, window, cx)
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                this.window_active = crate::window::looks_active(window);
+                this.sync_theme_key_look(cx);
                 if !window.is_window_active() {
                     this.stop_recording(cx);
                 } else {
@@ -385,6 +392,8 @@ impl SettingsWindowView {
             scroll: gpui::ScrollHandle::new(),
             restoring_scroll: None,
             backdrop: BackdropDriver::default(),
+            window_active: crate::window::looks_active(window),
+            holding_theme_key_look: false,
             interceptor: None,
             _store: store,
             _host: host_link,
@@ -406,7 +415,13 @@ impl SettingsWindowView {
         if let Some(destination) = requested {
             view.land(destination, window, cx);
         }
+        view.sync_theme_key_look(cx);
         view
+    }
+
+    fn sync_theme_key_look(&mut self, cx: &mut Context<Self>) {
+        let active = self.window_active && self.pane == Pane::Profiles && self.sub.detail.is_none();
+        crate::window::set_theme_key_look_hold(active, &mut self.holding_theme_key_look, cx);
     }
 
     fn arrive(
@@ -462,6 +477,7 @@ impl SettingsWindowView {
         if let Some(row) = destination.reveal {
             self.reveal(row, cx);
         }
+        self.sync_theme_key_look(cx);
         cx.notify();
     }
 
@@ -477,6 +493,7 @@ impl SettingsWindowView {
         if let Some(row) = destination.reveal {
             self.reveal(row, cx);
         }
+        self.sync_theme_key_look(cx);
         cx.notify();
     }
 
@@ -540,6 +557,7 @@ impl SettingsWindowView {
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         }
         self.pane = pane;
+        self.sync_theme_key_look(cx);
         cx.notify();
     }
 
@@ -578,6 +596,7 @@ impl SettingsWindowView {
             self.restoring_scroll =
                 (scroll.y != px(0.)).then(|| (scroll.y, ardia_telemetry::consent_now()));
             self.scroll.set_offset(scroll);
+            self.sync_theme_key_look(cx);
             cx.notify();
         }
     }
@@ -616,6 +635,7 @@ impl SettingsWindowView {
         self.sub.detail = detail;
         self.menu = None;
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.sync_theme_key_look(cx);
         cx.notify();
     }
 
@@ -624,6 +644,7 @@ impl SettingsWindowView {
             self.history.back.retain(|stop| stop.place.detail.is_none());
             self.history.forward.clear();
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.sync_theme_key_look(cx);
             cx.notify();
         }
     }
@@ -866,6 +887,7 @@ impl SettingsWindowView {
         }
         self.backdrop.apply(window, std::time::Instant::now());
         keybindings::sync(&self.state, cx);
+        self.sync_theme_key_look(cx);
         cx.notify();
     }
 
