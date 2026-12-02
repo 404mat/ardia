@@ -127,6 +127,18 @@
    ]
   },
   {
+   "id": "desktop-notification:response",
+   "source": "native",
+   "guard": "Linux accepts notification signals from the current D-Bus service owner and invalidates old records on name handoff. The expected native ID and action identify the displayed post. A bounded Wayland activation token comes from its desktop signal or the portal click. Windows WinRT responses match a retained toast generation, and Action Center COM activations must name Ardia and provide a live per-toast UUID. Site responses can activate a tab only while the current, unremoved post owns the matching engine ID and post token.",
+   "checks": [
+    "crates/ardia-app/src/notifications_freedesktop.rs#fn parse_signal",
+    "crates/ardia-app/src/notifications_toast.rs#fn worker",
+    "crates/ardia-app/src/webkit/notifications.rs#an_old_or_removed_notification_cannot_focus_its_tab",
+    "third_party/gpui/gpui_linux/src/linux/wayland/window.rs#fn activate_with_token"
+   ],
+   "detected": false
+  },
+  {
    "id": "chromium-page-message:notification",
    "source": "frame",
    "guard": "Browser-verified origin; shown only when that origin's permission is allow",
