@@ -93,6 +93,7 @@ sys.exit(1 if failed or crash or total == 0 else 0)
 INSTRUMENTED
   ) || status=$?
   echo "tests took $(( $(date +%s) - started )) s"
+  [ "$status" = 0 ] || { trap - EXIT; echo "full instrumentation output: $raw" >&2; }
   exit "$status"
 fi
 branch="${ARDIA_BUILD_BRANCH:-main}"
