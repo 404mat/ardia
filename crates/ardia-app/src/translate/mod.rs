@@ -972,14 +972,6 @@ impl AppCoordinator {
     }
 
     async fn detect(self: &Arc<Self>, tab: &TabId, generation: u64) {
-        if self
-            .store
-            .snapshot()
-            .tab(tab.as_str())
-            .is_some_and(|tab| tab.live.loading)
-        {
-            return;
-        }
         let url = self
             .store
             .snapshot()
@@ -1356,10 +1348,12 @@ impl AppCoordinator {
                 && translatable_host(&other.url) == host
         });
         if !never {
-            for other in others {
+            for other in others.filter(|other| !other.live.loading) {
                 self.detect_page_language(other.id.clone());
             }
-            self.detect_page_language(tab.clone());
+            if !current.live.loading {
+                self.detect_page_language(tab.clone());
+            }
             return;
         }
         for other in others {
