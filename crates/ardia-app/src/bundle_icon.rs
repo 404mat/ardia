@@ -387,15 +387,40 @@ pub fn chosen_key(bundle: &Path) -> String {
     format!("{CHOSEN_KEY}:{}", bundle.display())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pick {
+    pub id: String,
+    pub replaces: Option<Option<String>>,
+}
+
+pub fn encode_pick(pick: &Pick) -> String {
+    match &pick.replaces {
+        None => pick.id.clone(),
+        Some(over) => format!("{}\t{}", pick.id, over.as_deref().unwrap_or("")),
+    }
+}
+
+pub fn decode_pick(stored: &str) -> Option<Pick> {
+    let (id, replaces) = match stored.split_once('\t') {
+        None => (stored, None),
+        Some((id, "")) => (id, Some(None)),
+        Some((id, over)) => (id, Some(Some(over.to_owned()))),
+    };
+    (!id.is_empty()).then(|| Pick {
+        id: id.to_owned(),
+        replaces,
+    })
+}
+
 #[derive(Default)]
 struct Queue {
     latest: u64,
     picks: u64,
-    pick: Option<String>,
+    pick: Option<Pick>,
 }
 
 struct Claim {
-    pick: Option<String>,
+    pick: Option<Pick>,
     serial: u64,
 }
 
@@ -534,7 +559,7 @@ impl SyncQueue {
 
 impl BundleIconWriter {
     pub fn new(disk: Arc<dyn IconDisk>) -> Arc<Self> {
-        let pick = disk.chosen();
+        let pick = disk.chosen().as_deref().and_then(decode_pick);
         Arc::new(BundleIconWriter {
             disk,
             queue: Mutex::new(Queue {
@@ -558,9 +583,13 @@ impl BundleIconWriter {
         let mut queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
         queue.latest += 1;
         if let Some(id) = picked {
+            let pick = Pick {
+                id: id.to_owned(),
+                replaces: None,
+            };
             queue.picks += 1;
-            queue.pick = Some(id.to_owned());
-            self.disk.choose(Some(id));
+            self.disk.choose(Some(&encode_pick(&pick)));
+            queue.pick = Some(pick);
         }
         queue.latest
     }
@@ -573,19 +602,44 @@ impl BundleIconWriter {
         })
     }
 
-    fn landed(&self, claim: &Claim) {
+    fn store_pick(&self, claim: &Claim, held: &Pick, next: Option<Pick>) {
         let mut queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
-        if queue.picks == claim.serial && queue.pick == claim.pick {
-            queue.pick = None;
-            self.disk.choose(None);
+        if queue.picks == claim.serial && queue.pick.as_ref() == Some(held) {
+            self.disk.choose(next.as_ref().map(encode_pick).as_deref());
+            queue.pick = next;
         }
+    }
+
+    fn landed(&self, claim: &Claim, held: &Pick) {
+        self.store_pick(claim, held, None);
+    }
+
+    fn bound(&self, claim: &Claim, current: &Option<String>) -> Option<Pick> {
+        let pick = claim.pick.clone()?;
+        if pick.replaces.is_some() {
+            return Some(pick);
+        }
+        let bound = Pick {
+            replaces: Some(current.clone()),
+            ..pick.clone()
+        };
+        self.store_pick(claim, &pick, Some(bound.clone()));
+        Some(bound)
     }
 
     pub fn sync_now(&self, ticket: u64, shown: &str) -> Option<Synced> {
         let _turn = self.work.lock().unwrap_or_else(|p| p.into_inner());
         let claim = self.claim(ticket)?;
-        let chosen = claim.pick.as_deref() == Some(shown);
-        let disk = self.disk_now();
+        let probe = self.disk.probe();
+        let current = match &probe {
+            IconProbe::Valid(fingerprint) => Some(fingerprint.clone()),
+            _ => None,
+        };
+        let pick = self.bound(&claim, &current);
+        let chosen = pick
+            .as_ref()
+            .is_some_and(|pick| pick.id == shown && pick.replaces.as_ref() == Some(&current));
+        let disk = disk_of_probe(&probe, &self.disk.written());
         let step = step(shown, &disk, chosen);
         let can_write = step == Step::Keep || self.disk.writable();
         let mut cleared_damaged = false;
@@ -634,8 +688,23 @@ impl BundleIconWriter {
                 );
             }
         }
-        if ok && chosen {
-            self.landed(&claim);
+        if let Some(pick) = pick.as_ref().filter(|pick| pick.id == shown) {
+            let claimed = Claim {
+                pick: Some(pick.clone()),
+                serial: claim.serial,
+            };
+            if chosen && unrecorded {
+                self.store_pick(
+                    &claimed,
+                    pick,
+                    Some(Pick {
+                        replaces: None,
+                        ..pick.clone()
+                    }),
+                );
+            } else if ok || !chosen {
+                self.landed(&claimed, pick);
+            }
         }
         Some(Synced { step, ok })
     }
@@ -815,18 +884,59 @@ mod tests {
     }
 
     #[test]
+    fn a_finder_icon_set_while_a_pick_waits_stays_the_users() {
+        let disk = fake(Some("mine"), true);
+        let writer = BundleIconWriter::new(disk.clone());
+        let t = writer.ticket(Some("plum"));
+        assert_eq!(
+            writer.sync_now(t, "default").map(|s| s.step),
+            Some(Step::Keep)
+        );
+        *disk.icon.lock().unwrap() = Some("set while the pick waited".into());
+        let relaunched = BundleIconWriter::new(disk.clone());
+        let t = relaunched.ticket(None);
+        assert_eq!(
+            relaunched.sync_now(t, "plum").map(|s| s.step),
+            Some(Step::Keep)
+        );
+        assert_eq!(relaunched.state_now("plum"), "other");
+        assert_eq!(*disk.chosen.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn a_pick_is_stored_with_the_icon_it_may_replace() {
+        let unbound = Pick {
+            id: "plum".into(),
+            replaces: None,
+        };
+        let over_nothing = Pick {
+            id: "plum".into(),
+            replaces: Some(None),
+        };
+        let over_mine = Pick {
+            id: "plum".into(),
+            replaces: Some(Some("fp-mine".into())),
+        };
+        for pick in [&unbound, &over_nothing, &over_mine] {
+            assert_eq!(decode_pick(&encode_pick(pick)).as_ref(), Some(pick));
+        }
+        assert_eq!(decode_pick(""), None);
+        assert_eq!(decode_pick("\tfp"), None);
+    }
+
+    #[test]
     fn a_pick_that_landed_is_retired_even_when_a_refresh_is_already_queued() {
         let disk = fake(None, true);
         let writer = BundleIconWriter::new(disk.clone());
         let pick = writer.ticket(Some("plum"));
         let claim = writer.claim(pick).expect("the pick is the latest");
         let _restyle_to_tinted = writer.ticket(None);
-        writer.landed(&claim);
+        writer.landed(&claim, claim.pick.as_ref().unwrap());
         assert_eq!(*disk.chosen.lock().unwrap(), None);
         let first = writer.ticket(Some("plum"));
         let claim = writer.claim(first).expect("the pick is the latest");
         let _again = writer.ticket(Some("plum"));
-        writer.landed(&claim);
+        writer.landed(&claim, claim.pick.as_ref().unwrap());
         assert_eq!(
             disk.chosen.lock().unwrap().as_deref(),
             Some("plum"),
