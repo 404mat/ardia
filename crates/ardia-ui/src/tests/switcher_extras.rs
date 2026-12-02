@@ -188,29 +188,30 @@ fn restored_tabs_stay_in_both_switcher_orders_but_unloaded_pins_and_hidden_items
             home: None,
         },
     );
-    browser.act(cx, ardia_state::Action::ActivateTab { tab: first.clone() });
-    browser.act(
-        cx,
-        ardia_state::Action::ForgetPages {
-            tabs: vec![restored.clone()],
-        },
-    );
-    let candidates = |browser: &Browser| {
-        let state = browser.state();
-        let window = browser.window.as_str();
-        let now = state.tabs[&first].last_active_at;
-        [
-            tab_switcher::recent_tab_ids(&state, window, now),
-            tab_switcher::in_order_tab_ids(&state, window),
-        ]
+    setting(&browser, cx, "tabSwitcherView", "thumbnails");
+    let unload_and_leave = |browser: &Browser, cx: &mut TestAppContext| {
+        browser.act(cx, ardia_state::Action::ActivateTab { tab: first.clone() });
+        browser.act(
+            cx,
+            ardia_state::Action::ForgetPages {
+                tabs: vec![restored.clone()],
+            },
+        );
+        assert!(ardia_state::pin_share::is_page_unloaded(
+            &browser.state(),
+            &restored
+        ));
     };
-    assert!(ardia_state::pin_share::is_page_unloaded(
-        &browser.state(),
-        &restored
-    ));
-    for ids in candidates(&browser) {
-        assert!(ids.contains(&first) && ids.contains(&restored), "{ids:?}");
-        assert!(!ids.contains(&item), "{ids:?}");
+    for order in ["recent", "inOrder"] {
+        setting(&browser, cx, "tabSwitcherOrder", order);
+        unload_and_leave(&browser, cx);
+        start_switching(&browser, cx);
+        let ids = open_now(&browser).expect("the switcher opens").ids;
+        assert!(ids.contains(&restored) && !ids.contains(&item), "{ids:?}");
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_modifiers_change(gpui::Modifiers::none());
+        visual.run_until_parked();
+        assert_eq!(browser.active(), restored, "{order}");
     }
     browser.act(
         cx,
@@ -219,8 +220,14 @@ fn restored_tabs_stay_in_both_switcher_orders_but_unloaded_pins_and_hidden_items
             pin: Some(ardia_state::model::TabPin::Row),
         },
     );
-    for ids in candidates(&browser) {
-        assert!(!ids.contains(&restored), "{ids:?}");
+    for order in ["recent", "inOrder"] {
+        setting(&browser, cx, "tabSwitcherOrder", order);
+        unload_and_leave(&browser, cx);
+        assert!(matches!(
+            step_from_snapshot(&browser),
+            tab_switcher::Step::Nothing
+        ));
+        assert_eq!(browser.active(), first, "{order}");
     }
 }
 
