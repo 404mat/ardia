@@ -43,6 +43,15 @@ sealed interface PageMediaMessage {
         const val FASTEST_RATE = 16.0
         const val MOST_PLAYS = 1_000_000
 
+        private const val FIRST_REPORT_HEAD = PageMediaScript.PREFIX + "{\"type\":\"media\",\"token\":\""
+        private const val LONGEST_TOKEN = 16
+
+        fun firstReportToken(data: String): String? {
+            if (!data.startsWith(FIRST_REPORT_HEAD)) return null
+            val window = data.substring(FIRST_REPORT_HEAD.length, minOf(data.length, FIRST_REPORT_HEAD.length + LONGEST_TOKEN + 1))
+            return token(window.substringBefore('"', missingDelimiterValue = ""))
+        }
+
         fun parse(data: String?): PageMediaMessage? {
             if (data == null || !data.startsWith(PageMediaScript.PREFIX) || data.length > LONGEST_MESSAGE + PageMediaScript.PREFIX.length) return null
             val fields = runCatching { JSONObject(data.substring(PageMediaScript.PREFIX.length)) }.getOrNull() ?: return null

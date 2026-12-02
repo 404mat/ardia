@@ -539,11 +539,12 @@ internal class WebViewPage(
             }
         }
         if (engine.supportsMessageListener) {
+            val mediaGeneration = media.generation
             WebViewCompat.addWebMessageListener(web, PageScripts.BRIDGE_NAME, setOf("*")) { _, message, origin, isMainFrame, reply ->
                 val data = message.data
                 when {
                     blobs.heard(data, origin.toString(), isMainFrame, reply) { reply.postMessage(it) } -> Unit
-                    media.heard(data, reply) -> Unit
+                    media.heard(data, reply, mediaGeneration) -> Unit
                     data == PageScripts.NIGHT_SHADE_MESSAGE -> {
                         val host = BrowserUrl.host(origin.toString())
                         val sites = engine.sitePreferences

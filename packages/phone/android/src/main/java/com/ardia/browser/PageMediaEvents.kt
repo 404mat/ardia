@@ -23,6 +23,10 @@ class PageMediaEvents<E : Any>(private val intervalMs: Long = INTERVAL_MS) {
         return event
     }
 
+    fun clear() {
+        pending = null
+    }
+
     companion object {
         const val INTERVAL_MS = 100L
         const val MOST_PER_SECOND = (1_000 / INTERVAL_MS).toInt()

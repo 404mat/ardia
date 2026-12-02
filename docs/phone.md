@@ -4720,10 +4720,16 @@ titles and phrases that post links instead.
   `JavaScriptReplyProxy`, so a cross-origin iframe player is controlled where it plays. Each frame holds one current
   token and can't speak for another frame's. Each message is applied on arrival, never held back, within a per-page
   budget (`PageMediaBudget`): each of the 8 frames holding media may send 20 in any second, all frames holding none
-  share another 20, and a message over budget is dropped before it is parsed, so a page costs at most 180 parses a
-  second and an idle flood never touches a player's budget; a media frame that lost a message is asked to report
-  again (`report`) once its budget frees. Only the `pages.media` event is coalesced (`PageMediaEvents`): at most ten a
-  second per page, the latest payload, with a trailing send so the last state always arrives. `mediaCommand` takes play,
+  share another 20, a frame's first media report has 10 of its own that a hello can't use (told apart before parsing
+  by the script's fixed `{"type":"media","token":"…"` head, reading at most 17 characters for the token), and a frame
+  asked to report again answers on a single-use ticket, 2 a second; a message over budget is dropped before it is
+  parsed, so a page costs at most 192 parses a second. A media frame that lost a message is asked to report again
+  (`report`) once its budget frees, and so are up to 16 frames whose first report was refused, by the token the peek
+  read, at most 2 asks a second. Only the `pages.media` event is coalesced (`PageMediaEvents`): at most ten a second
+  per page, the latest payload, with a trailing send so the last state always arrives. When a page's WebView is torn
+  down (`PageMediaPublisher.ended`), its clear is sent at once, its pending event and timers are cancelled, and
+  messages from that WebView carry an old generation and are dropped, so a page replaced under the same id is never
+  cleared by its predecessor. The timers run behind an injected scheduler, so the tests drive them. `mediaCommand` takes play,
   pause, skip, previous and next; Picture in Picture is reported unavailable (#5791). The script runs with Keep
   playing off, so a page hidden by a tab switch decides for itself whether to pause, and there is no Settings page
   yet (#5790). What a page says keeps it live only within bounds (`PageMediaKeeper`, `LivePageRoster`): the newest two
@@ -4743,9 +4749,9 @@ titles and phrases that post links instead.
     frame within 600 ms keeps that session whatever was reported in between, so a closed mini player stays closed and
     `mini_player_shown` isn't counted again. A pause still standing when the 600 ms end ends the session. A real pause
     and play inside those 600 ms also counts as the same session; that is accepted. Since nothing is held back,
-    native's picture of every frame is current when a timed step (the move window's end, a claim's lapse, the
-    keeper's settle, a trim) reads the clock, so each decides from its one reading of the clock and the state as it
-    is. Every
+    native's picture of every frame is current whenever a timed step (the move window's end, a claim's lapse, the
+    keeper's settle, a trim) reads the clock. The settler reads it once for its own checks; the roster reads it again
+    when it asks which pages are kept, which can only see the same state or later. Every
     other background page stays detached and hidden as before, and leaving Ardia still pauses every WebView (#5571).
   - The System WebView has no Media Session API, so the mini player shows the tab's title and host, and no track
     buttons. Its buttons draw Material Symbols Rounded (`materialMiniPlayerGlyph`); Material has no 15 s skip glyph,

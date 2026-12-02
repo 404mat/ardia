@@ -58,7 +58,7 @@ class PageMediaIntakeTest {
             heard ?: return
             if (!heard.publish && !heard.renewed) return
             if (keeper.take(id, heard, now)) settler.settle()
-            if (heard.publish) events.getValue(id).offer(PageMedia.payload(id, false, heard.frame), now)?.let { send(id, it) }
+            if (heard.publish) events.getValue(id).offer(PageMediaPublisher.payload(id, false, heard.frame), now)?.let { send(id, it) }
         }
 
         private fun send(id: String, event: Map<String, Any?>) {
@@ -306,9 +306,14 @@ class PageMediaIntakeTest {
         for (now in 8L until 3_000L) {
             for (index in 0 until 8) intake.offer("f$index", report("playing", 1, now.toInt(), "frame00$index"), now, now.toDouble())?.let { parses += now }
             for (index in 0 until 30) intake.offer("ad$index", hello("ad${index.toString().padStart(6, '0')}"), now, now.toDouble())?.let { parses += now }
+            for (index in 0 until 30) intake.offer("first$index", report("none", 1, 0, "first${index.toString().padStart(3, '0')}"), now, now.toDouble())?.let { parses += now }
+            for (order in intake.owedOrders(now)) {
+                val token = org.json.JSONObject(order.message.removePrefix(PageMediaScript.PREFIX)).getString("token")
+                intake.offer(order.reply, report("none", 1, 0, token), now, now.toDouble())?.let { parses += now }
+            }
         }
         assertEquals(PageMediaBudget.MOST_PER_SECOND, perSecond(parses))
-        assertEquals(180, PageMediaBudget.MOST_PER_SECOND)
+        assertEquals(192, PageMediaBudget.MOST_PER_SECOND)
     }
 
     @Test
@@ -326,11 +331,11 @@ class PageMediaIntakeTest {
         val intake = PageMediaIntake<String>()
         val events = PageMediaEvents<Map<String, Any?>>()
         val first = intake.offer("top", report("playing", 1, position = 5), 0, 1_000.0)!!
-        assertNotNull(events.offer(PageMedia.payload("page", false, first.frame), 0))
+        assertNotNull(events.offer(PageMediaPublisher.payload("page", false, first.frame), 0))
         val second = intake.offer("top", report("playing", 1, position = 7), 20, 1_020.0)!!
-        assertNull(events.offer(PageMedia.payload("page", false, second.frame), 20))
+        assertNull(events.offer(PageMediaPublisher.payload("page", false, second.frame), 20))
         val third = intake.offer("top", report("playing", 1, position = 9), 40, 1_040.0)!!
-        assertNull(events.offer(PageMedia.payload("page", false, third.frame), 40))
+        assertNull(events.offer(PageMediaPublisher.payload("page", false, third.frame), 40))
         assertEquals(100L, events.dueAt)
         assertNull(events.due(99))
         val trailing = events.due(100)!!

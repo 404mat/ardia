@@ -6,26 +6,36 @@ class PageMediaIntake<R : Any> {
     val frames = PageMediaFrames<R>()
     private val budget = PageMediaBudget<R>(frames::holds)
     private val owed = LinkedHashSet<R>()
+    private val unheard = LinkedHashMap<R, String>()
     private var sent: Pair<PageMediaReport, Double>? = null
     private var answeredUntil = Long.MIN_VALUE
 
     val settleAt: Long? get() = frames.nextSettle
 
-    fun owedAt(now: Long): Long? = owed.minOfOrNull { budget.freeAt(it, now) }
+    fun owedAt(now: Long): Long? {
+        val frames = owed.minOfOrNull { budget.freeAt(it, now) }
+        val first = if (unheard.isEmpty()) null else budget.askFreeAt(now)
+        return listOfNotNull(frames, first).minOrNull()
+    }
 
     fun answerExpected(until: Long) {
         answeredUntil = until
     }
 
     fun offer(sender: R, data: String, now: Long, wallMs: Double): Heard<R>? {
-        if (!budget.allows(sender, now)) {
-            if (frames.holds(sender)) owed += sender
+        val holds = frames.holds(sender)
+        val firstReport = if (holds) null else PageMediaMessage.firstReportToken(data)
+        if (!budget.allows(sender, firstReport != null, now)) {
+            if (holds) owed += sender else if (firstReport != null) remember(sender, firstReport)
             return null
         }
         val message = PageMediaMessage.parse(data) ?: return null
         frames.settle(now)
         frames.heard(message, sender, now, wallMs)
-        if (message is PageMediaMessage.Report) owed -= sender
+        if (message is PageMediaMessage.Report) {
+            owed -= sender
+            unheard -= sender
+        }
         return heard(message is PageMediaMessage.Report && frames.best()?.reply == sender, now < answeredUntil)
     }
 
@@ -34,12 +44,24 @@ class PageMediaIntake<R : Any> {
     fun owedOrders(now: Long): List<PageMediaFrames.Order<R>> {
         val due = owed.filter { budget.freeAt(it, now) <= now }
         owed -= due.toSet()
-        return due.mapNotNull { frames.refreshOrder(it) }
+        val orders = due.mapNotNull { frames.refreshOrder(it) }.toMutableList()
+        while (unheard.isNotEmpty()) {
+            val (sender, token) = unheard.entries.first()
+            if (!budget.ask(sender, now)) break
+            unheard -= sender
+            orders += PageMediaFrames.order(sender, token, PageMediaFrames.REFRESH_COMMAND)
+        }
+        return orders
+    }
+
+    private fun remember(sender: R, token: String) {
+        if (sender in unheard || unheard.size < UNHEARD_FRAMES) unheard[sender] = token
     }
 
     fun end(): Heard<R> {
         frames.clear()
         owed.clear()
+        unheard.clear()
         return heard(renewed = false, answering = false)
     }
 
@@ -49,5 +71,9 @@ class PageMediaIntake<R : Any> {
         val publish = (next != sent && (next != null || sent != null)) || (answering && next != null)
         sent = next
         return Heard(publish, renewed && frame != null, frame)
+    }
+
+    companion object {
+        const val UNHEARD_FRAMES = 16
     }
 }

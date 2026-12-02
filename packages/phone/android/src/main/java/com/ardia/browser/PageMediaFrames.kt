@@ -143,11 +143,7 @@ class PageMediaFrames<R : Any> {
 
     fun refreshOrder(owner: R): Order<R>? = frames[owner]?.let { build(it, REFRESH_COMMAND, null) }
 
-    private fun build(frame: Frame<R>, command: String, seconds: Int?): Order<R> {
-        val body = JSONObject().put("token", frame.report.token).put("name", command)
-        if (seconds != null) body.put("seconds", seconds)
-        return Order(frame.reply, PageMediaScript.PREFIX + body)
-    }
+    private fun build(frame: Frame<R>, command: String, seconds: Int?): Order<R> = order(frame.reply, frame.report.token, command, seconds)
 
     fun clear() {
         frames.clear()
@@ -158,6 +154,12 @@ class PageMediaFrames<R : Any> {
     }
 
     companion object {
+        fun <R> order(reply: R, token: String, command: String, seconds: Int? = null): Order<R> {
+            val body = JSONObject().put("token", token).put("name", command)
+            if (seconds != null) body.put("seconds", seconds)
+            return Order(reply, PageMediaScript.PREFIX + body)
+        }
+
         const val REPORTING_FRAMES = 8
         const val KNOWN_FRAMES = 16
         const val REFRESH_COMMAND = "report"
