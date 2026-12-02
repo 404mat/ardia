@@ -1,11 +1,11 @@
+#[cfg(test)]
+mod adversarial_tests;
 pub mod arc_extras;
 pub mod arc_sidebar;
-#[cfg(target_os = "macos")]
 pub mod chromium_autofill;
 #[cfg(target_os = "macos")]
 pub mod chromium_history;
 pub mod chromium_search_engine;
-#[cfg(target_os = "macos")]
 pub mod chromium_secrets;
 pub mod chromium_sessions;
 pub mod csv;
@@ -24,7 +24,6 @@ pub mod plist;
 pub mod safari;
 #[cfg(target_os = "macos")]
 pub mod safari_cookies;
-#[cfg(target_os = "macos")]
 pub mod sqlite;
 #[cfg(target_os = "macos")]
 pub mod zen;
@@ -387,12 +386,17 @@ pub fn is_web_url(url: &str) -> bool {
 }
 
 pub const WEBKIT_EPOCH_OFFSET_SECONDS: i64 = 11_644_473_600;
+pub const MAXIMUM_TIMESTAMP_MS: f64 = 9.0e15;
+
+pub fn bounded_timestamp_ms(ms: f64) -> Option<f64> {
+    (ms.is_finite() && ms.abs() < MAXIMUM_TIMESTAMP_MS).then_some(ms)
+}
 
 pub fn webkit_to_unix_ms(micros: i64) -> Option<f64> {
     if micros <= 0 {
         return None;
     }
-    Some((micros as f64 / 1000.0) - (WEBKIT_EPOCH_OFFSET_SECONDS as f64 * 1000.0))
+    bounded_timestamp_ms((micros as f64 / 1000.0) - (WEBKIT_EPOCH_OFFSET_SECONDS as f64 * 1000.0))
 }
 
 pub const FULL_DISK_ACCESS_SETTINGS: &str =
