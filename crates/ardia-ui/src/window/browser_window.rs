@@ -1593,7 +1593,10 @@ impl BrowserWindowView {
             .as_ref()
             .filter(|t| self.state.is_empty_card_tab(t))
             .map(|t| t.id.clone());
-        let target = new_tab.then(|| match (aimed, hero.or(empty_card)) {
+        let reusable = hero
+            .or(empty_card)
+            .filter(|tab| self.state.tab(tab.as_str()).is_some_and(|t| !t.kept_empty));
+        let target = new_tab.then(|| match (aimed, reusable) {
             (Some(aimed), _) => aimed,
             (None, Some(tab)) if active.as_ref().is_some_and(|t| t.pin.is_none()) => {
                 NewTabTarget::Into(tab)

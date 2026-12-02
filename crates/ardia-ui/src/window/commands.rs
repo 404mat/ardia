@@ -364,7 +364,9 @@ impl BrowserWindowView {
             .snapshot()
             .view_tabs(target.as_str(), None)
             .into_iter()
-            .filter(|t| t.url.is_empty() && !t.is_pinned() && !keep.contains(&t.id))
+            .filter(|t| {
+                t.url.is_empty() && !t.kept_empty && !t.is_pinned() && !keep.contains(&t.id)
+            })
             .map(|t| t.id.clone())
             .collect()
     }

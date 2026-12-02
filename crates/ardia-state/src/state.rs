@@ -376,6 +376,7 @@ impl BrowserState {
 
     pub fn is_empty_card_tab(&self, tab: &Tab) -> bool {
         tab.pin.is_none()
+            && !tab.kept_empty
             && tab.url.is_empty()
             && !tab.page.has_page()
             && self.split_of(tab.id.as_str()).is_none()

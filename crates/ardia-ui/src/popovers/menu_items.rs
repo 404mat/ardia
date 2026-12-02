@@ -1858,32 +1858,52 @@ pub fn sidebar_menu_with(
     can_add_shared: bool,
 ) -> Vec<MenuEntry> {
     let active = state.active_tab(window.id.as_str()).is_some();
-    sections(vec![
-        vec![
-            MenuItem::new("newTab", "New Tab")
-                .icon(Icon::Plus)
-                .shortcut(hint(state, "newTab"))
-                .msg(Msg::command("newTab"))
-                .entry(),
-            MenuItem::new("newTabInSplit", "New Tab in Split View")
-                .icon(Icon::Split)
-                .enabled(active)
-                .shortcut(hint(state, "openSplitPane"))
-                .msg(store(Action::OpenSplitPane {
+    let mut new_tabs = vec![
+        MenuItem::new("newTab", "New Tab")
+            .icon(Icon::Plus)
+            .shortcut(hint(state, "newTab"))
+            .msg(Msg::command("newTab"))
+            .entry(),
+    ];
+    if state.new_tab_opens_bar() {
+        new_tabs.push(
+            MenuItem::new("newEmptyTab", "New Empty Tab")
+                .icon(Icon::Tabs)
+                .msg(store(Action::NewTab {
                     window: window.id.clone(),
-                    side: SplitSide::Right,
-                    url: None,
+                    tab: NewTab {
+                        kept_empty: true,
+                        ..NewTab::default()
+                    },
                 }))
+                .msg(Msg::Count("new_empty_tab_opens"))
                 .entry(),
-            MenuItem::new("reopen", "Reopen Closed Tab")
-                .icon(Icon::History)
-                .enabled(state.newest_closed(Some(&window.id)).is_some())
-                .shortcut(hint(state, "reopenClosedTab"))
-                .msg(store(Action::ReopenClosed {
-                    window: Some(window.id.clone()),
-                }))
-                .entry(),
-        ],
+        );
+    }
+    sections(vec![
+        new_tabs
+            .into_iter()
+            .chain([
+                MenuItem::new("newTabInSplit", "New Tab in Split View")
+                    .icon(Icon::Split)
+                    .enabled(active)
+                    .shortcut(hint(state, "openSplitPane"))
+                    .msg(store(Action::OpenSplitPane {
+                        window: window.id.clone(),
+                        side: SplitSide::Right,
+                        url: None,
+                    }))
+                    .entry(),
+                MenuItem::new("reopen", "Reopen Closed Tab")
+                    .icon(Icon::History)
+                    .enabled(state.newest_closed(Some(&window.id)).is_some())
+                    .shortcut(hint(state, "reopenClosedTab"))
+                    .msg(store(Action::ReopenClosed {
+                        window: Some(window.id.clone()),
+                    }))
+                    .entry(),
+            ])
+            .collect(),
         vec![
             MenuItem::new("newGroup", "New Group")
                 .icon(Icon::Folder)

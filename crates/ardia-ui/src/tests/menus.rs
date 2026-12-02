@@ -647,3 +647,81 @@ fn holding_option_in_the_profiles_menu_opens_a_profile_in_a_new_window(cx: &mut 
         "Little Ardia's profile menu has no new-window alternates, as before"
     );
 }
+
+#[gpui::test]
+fn new_empty_tab_is_only_offered_after_new_tab_in_command_bar_mode(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let state = browser.state();
+    let entries = sidebar_menu(&state, &window_of(&browser, &state));
+    assert!(find(&entries, &["New Empty Tab"]).is_none());
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("newTabOpens", "commandBar"),
+            from_sync: false,
+        },
+    );
+    let state = browser.state();
+    let entries = sidebar_menu(&state, &window_of(&browser, &state));
+    assert_eq!(titles(&entries)[..2], ["New Tab", "New Empty Tab"]);
+    let Some(MenuEntry::Item(item)) = find(&entries, &["New Empty Tab"]) else {
+        panic!("New Empty Tab is offered");
+    };
+    assert!(item.shortcut.is_none());
+    assert!(item.icon.is_some());
+}
+
+#[gpui::test]
+fn clicking_new_empty_tab_keeps_the_page_and_command_t_opens_a_new_tab(cx: &mut TestAppContext) {
+    let sharing = super::sharing::on("new-empty-tab");
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("newTabOpens", "commandBar")
+                .set("newTabUrl", "https://custom.example/"),
+            from_sync: false,
+        },
+    );
+    let before = browser.tab_count();
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(
+                Msg::Menu(Some((MenuTarget::NewTab, point(px(60.), px(80.))))),
+                window,
+                cx,
+            );
+        })
+        .expect("menu");
+    browser.redraw(cx);
+    browser.click(cx, "menu-newEmptyTab");
+    assert_eq!(browser.tab_count(), before + 1);
+    let kept = browser.active();
+    let state = browser.state();
+    let tab = &state.tabs[&kept];
+    assert!(tab.url.is_empty());
+    assert!(tab.kept_empty);
+    assert_eq!(sharing.taken("new_empty_tab_opens"), 1);
+    assert!(!state.hidden_empty_card(tab));
+    assert!(!crate::window::page_overlays::shows_empty_card(&state, tab));
+    assert!(browser.view(cx, |view| view.panel().is_hero()));
+    assert!(!state.windows[&browser.window].chrome.command_bar.open);
+    assert!(browser.bounds(cx, "ntp-bar").is_some());
+    assert!(browser.bounds(cx, "new-tab-page").is_some());
+    assert!(
+        browser
+            .bounds(cx, super::support::tab_row_selector(&kept))
+            .is_some()
+    );
+    browser.keys(cx, "cmd-t");
+    browser.redraw(cx);
+    assert!(browser.view(cx, |view| view.panel().is_open()));
+    assert_eq!(browser.active(), kept);
+    browser.typed(cx, "https://next.example/");
+    browser.keys(cx, "enter");
+    browser.redraw(cx);
+    assert_ne!(browser.active(), kept);
+    assert!(browser.state().tabs[&kept].url.is_empty());
+}

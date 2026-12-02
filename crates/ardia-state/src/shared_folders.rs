@@ -1975,7 +1975,7 @@ pub fn with_folder(
                         if Some(&l.url) != folder.url_of.get(&key) {
                             t.pinned_url = Some(l.url.clone());
                             if !t.page.has_page() {
-                                t.url = l.url.clone();
+                                t.set_url(l.url.clone());
                             }
                             *dirty = true;
                         }

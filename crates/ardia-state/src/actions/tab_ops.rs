@@ -49,6 +49,7 @@ impl Tx<'_> {
                 }
             }
         }
+        tab.kept_empty = (spec.kept_empty || tab.kept_empty) && tab.url.is_empty();
         if spec.pin.is_some() {
             tab.pin = spec.pin;
         }
@@ -601,8 +602,9 @@ impl Tx<'_> {
         let switching = crate::engines::typed_navigation_engine(self.s, &tab, &url)
             != crate::engines::tab_engine(self.s, id.as_str());
         if let Some(t) = self.tab_mut(id) {
+            t.kept_empty = false;
             if t.url.is_empty() {
-                t.url = url.clone();
+                t.set_url(url.clone());
             }
             let made_by = t.page.adopted_from().filter(|_| !switching);
             if t.page.kind != PageKind::Adopted {
@@ -703,7 +705,7 @@ impl Tx<'_> {
                 if let Some(requested) = update.requested.as_deref() {
                     t.page.request(requested);
                 }
-                t.url = url;
+                t.set_url(url);
                 t.live.navigation = None;
             }
             if let Some(title) = update.title {
@@ -878,7 +880,7 @@ impl Tx<'_> {
             .ok_or(ActionError::Invalid("this tab has no pinned address"))?;
         if let Some(t) = self.tab_mut(id) {
             t.page = TabPage::loaded_at(&home);
-            t.url = home;
+            t.set_url(home);
         }
         Ok(())
     }

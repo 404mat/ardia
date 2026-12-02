@@ -261,7 +261,7 @@ impl Tx<'_> {
                 None
             };
             if let Some(home) = home {
-                t.url = home;
+                t.set_url(home);
             }
             if let Some((title, favicon)) = seen {
                 t.title = title;
@@ -299,7 +299,7 @@ impl Tx<'_> {
             .collect();
         for id in copies {
             let _ = self.edit_tab(&id, Topics::TABS, false, |e| {
-                e.url = kept.url.clone();
+                e.set_url(kept.url.clone());
                 e.title = kept.title.clone();
                 e.favicon = kept.favicon.clone();
                 if matches!(
@@ -386,7 +386,10 @@ impl Tx<'_> {
             if record {
                 for id in w.tab_ids.iter().filter(|t| gone.contains(*t)) {
                     let tab = &self.s.tabs[id];
-                    if !tab.url.is_empty() || tab.is_pinned() {
+                    if !tab.url.is_empty()
+                        || tab.is_pinned()
+                        || (tab.kept_empty && self.s.split_of(id.as_str()).is_none())
+                    {
                         closed.push(self.closed_entry(
                             tab,
                             batch.as_deref(),

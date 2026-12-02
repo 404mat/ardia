@@ -405,7 +405,8 @@ pub fn restored_lazily(tab: &Tab) -> bool {
 pub fn new_tab_prewarms(state: &BrowserState, kind: WindowKind, tab: &TabId) -> bool {
     kind != WindowKind::LittleArdia
         && state.split_of(tab.as_str()).is_none()
-        && state.settings.new_tab_opens() != NewTabOpens::CommandBar
+        && (state.settings.new_tab_opens() != NewTabOpens::CommandBar
+            || state.tab(tab.as_str()).is_some_and(|t| t.kept_empty))
 }
 
 pub fn is_blank_new_tab(tab: &Tab) -> bool {

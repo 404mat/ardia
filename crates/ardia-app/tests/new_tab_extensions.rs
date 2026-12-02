@@ -403,3 +403,42 @@ fn the_launch_window_and_a_fresh_dock_window_follow_the_extension_page() {
         "a fresh window from the Dock opens the extension's page"
     );
 }
+
+#[test]
+fn a_kept_empty_tab_uses_ardias_page_even_with_custom_and_extension_new_tabs() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    h.settings(
+        SettingsPatch::new()
+            .set("newTabOpens", "commandBar")
+            .set("newTabUrl", "https://custom.example/"),
+    );
+    let window = h.window();
+    let tab = h
+        .app
+        .dispatch_action(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab {
+                kept_empty: true,
+                ..NewTab::default()
+            },
+        })
+        .expect("kept tab")
+        .tab
+        .expect("tab");
+    h.arrive(true, true);
+    h.settle();
+    assert_eq!(h.url(&tab), "");
+    let state = h.app.store().snapshot();
+    let listed = &state.tabs[&tab];
+    assert!(listed.kept_empty);
+    assert!(!state.hidden_empty_card(listed));
+    assert!(ardia_app::tab_lifecycle::new_tab_prewarms(
+        &state,
+        WindowKind::Main,
+        &tab
+    ));
+    assert_eq!(h.active(&window), tab);
+    assert!(!state.windows[&window].chrome.command_bar.open);
+}

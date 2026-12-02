@@ -306,7 +306,7 @@ fn swap_window(w: &BrowserWindow, a: &TabId, b: &TabId) -> BrowserWindow {
 }
 
 fn take_shown_fields(into: &mut Tab, from: &Tab) {
-    into.url = from.url.clone();
+    into.set_url(from.url.clone());
     into.title = from.title.clone();
     into.favicon = from.favicon.clone();
     into.muted = from.muted;

@@ -355,7 +355,7 @@ impl Tx<'_> {
         }
         for (id, primary) in follow {
             let _ = self.edit_tab(&id, Topics::TABS, false, |e| {
-                e.url = primary.url.clone();
+                e.set_url(primary.url.clone());
                 e.title = primary.title.clone();
                 e.favicon = primary.favicon.clone();
             });

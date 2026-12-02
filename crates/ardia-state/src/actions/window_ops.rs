@@ -99,10 +99,13 @@ impl Tx<'_> {
             .cloned()
             .collect();
         let keeps = keeps_last
-            && w.tab_ids
-                .iter()
-                .any(|t| self.s.tabs.get(t).is_some_and(|t| !t.url.is_empty()));
-        if !keeps && regular.iter().all(|t| t.url.is_empty()) {
+            && w.tab_ids.iter().any(|t| {
+                self.s
+                    .tabs
+                    .get(t)
+                    .is_some_and(|t| !t.url.is_empty() || t.kept_empty)
+            });
+        if !keeps && regular.iter().all(|t| t.url.is_empty() && !t.kept_empty) {
             return None;
         }
         let active: HashSet<&TabId> = w.active_tab_ids.values().collect();
@@ -882,7 +885,7 @@ impl Tx<'_> {
                 self.s
                     .tabs
                     .get(*t)
-                    .is_some_and(|t| t.url.is_empty() && !t.is_pinned())
+                    .is_some_and(|t| t.url.is_empty() && !t.kept_empty && !t.is_pinned())
             })
             .cloned()
             .collect();
@@ -1091,7 +1094,7 @@ impl Tx<'_> {
         if let Some(shown) = shown.as_ref().filter(|t| !t.url.is_empty())
             && let Some(t) = self.tab_mut(&page)
         {
-            t.url = shown.url.clone();
+            t.set_url(shown.url.clone());
             t.title = shown.title.clone();
             t.favicon = shown.favicon.clone();
             t.page = TabPage::loaded_at(&t.url);
@@ -1162,7 +1165,7 @@ impl Tx<'_> {
                         self.s
                             .tabs
                             .get(*t)
-                            .is_some_and(|t| t.url.is_empty() && !t.is_pinned())
+                            .is_some_and(|t| t.url.is_empty() && !t.kept_empty && !t.is_pinned())
                     })
                     .cloned()
                     .collect();

@@ -841,6 +841,7 @@ impl Tx<'_> {
         let at_source = same_page(&src.url, &url);
         let id = self.ids.tab();
         let mut t = Tab::new(id.clone(), window.clone(), profile.clone(), url, self.now);
+        t.kept_empty = src.kept_empty && t.url.is_empty();
         t.title = if at_source {
             src.title.clone()
         } else {
@@ -958,7 +959,7 @@ impl Tx<'_> {
                         e.reopen_at_pinned_url = src.reopen_at_pinned_url;
                         e.pinned_url = pinned_url;
                         if relocate {
-                            e.url = home;
+                            e.set_url(home);
                             e.title = src.title.clone();
                             e.favicon = src.favicon.clone();
                             if matches!(
