@@ -255,7 +255,7 @@ struct BookmarkOp {
   bool folder = false;
   bool if_absent = false;
   double added = 0;
-  std::string key;
+  std::optional<std::string> key;
 };
 
 std::optional<BookmarkOp> ParseOp(const base::Value& value) {
@@ -288,7 +288,10 @@ std::optional<BookmarkOp> ParseOp(const base::Value& value) {
   op.folder = string_at("k") == "f";
   op.if_absent = dict->FindBool("ifAbsent").value_or(false);
   op.added = dict->FindDouble("a").value_or(0);
-  op.key = string_at("key").value_or("");
+  op.key = string_at("key");
+  if (const base::Value* key = dict->Find("key"); key && key->is_none()) {
+    op.key.emplace();
+  }
   return op;
 }
 
@@ -322,6 +325,13 @@ Result Apply(BookmarkModel* model, const BookmarkOp& op) {
       return Result::kFailed;
     }
     Update(model, node, op.title, op.url);
+    if (op.key) {
+      if (op.key->empty()) {
+        model->DeleteNodeMetaInfo(node, kSyncKey);
+      } else {
+        model->SetNodeMetaInfo(node, kSyncKey, *op.key);
+      }
+    }
     return Result::kApplied;
   }
   const BookmarkNode* parent = op.parent ? Find(model, *op.parent) : nullptr;
@@ -358,8 +368,8 @@ Result Apply(BookmarkModel* model, const BookmarkOp& op) {
   }
   const size_t at = Clamp(index, parent);
   BookmarkNode::MetaInfoMap meta;
-  if (!op.key.empty()) {
-    meta[kSyncKey] = op.key;
+  if (op.key && !op.key->empty()) {
+    meta[kSyncKey] = *op.key;
   }
   const std::u16string title16 = base::UTF8ToUTF16(op.title.value_or(""));
   if (op.folder) {
