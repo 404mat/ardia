@@ -1184,3 +1184,209 @@ fn store_pages_open_a_main_window_instead_of_using_little_ardia() {
         ardia_state::windows::WindowKind::Main
     );
 }
+
+#[test]
+fn import_space_preserves_interleaved_pins_and_folders_across_positions() {
+    for (label, position, active_setup) in [
+        ("top", "top", "plain"),
+        ("next-group", "nextToCurrent", "group"),
+        ("next-split", "nextToCurrent", "split"),
+        ("bottom", "bottom", "plain"),
+    ] {
+        let app = coordinator(|_| {});
+        let _ = app.dispatch_action(ardia_state::Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new()
+                .set("newTabPosition", serde_json::json!(position)),
+            from_sync: false,
+        });
+        let profile = app.store().snapshot().last_active_profile();
+        let win = app.store().snapshot().window_order[0].clone();
+        let seed_a = app
+            .dispatch_action(ardia_state::Action::NewTab {
+                window: win.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://seed-a.example/".into()),
+                    profile: Some(profile.clone()),
+                    ..Default::default()
+                },
+            })
+            .expect("seed a")
+            .tab
+            .expect("seed a id");
+        let seed_b = app
+            .dispatch_action(ardia_state::Action::NewTab {
+                window: win.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://seed-b.example/".into()),
+                    profile: Some(profile.clone()),
+                    ..Default::default()
+                },
+            })
+            .expect("seed b")
+            .tab
+            .expect("seed b id");
+        match active_setup {
+            "group" => {
+                let _ = app.dispatch_action(ardia_state::Action::GroupTabs {
+                    tabs: vec![seed_a.clone(), seed_b],
+                    name: "Existing".into(),
+                    pinned: false,
+                });
+                let _ = app.dispatch_action(ardia_state::Action::ActivateTab { tab: seed_a });
+            }
+            "split" => {
+                let _ = app.dispatch_action(ardia_state::Action::SplitTabs {
+                    tabs: vec![seed_a.clone(), seed_b],
+                    orientation: ardia_state::model::Orientation::Horizontal,
+                });
+                let _ = app.dispatch_action(ardia_state::Action::ActivateTab { tab: seed_a });
+            }
+            _ => {}
+        }
+
+        let pin_link = |title: &str, url: &str| crate::import_readers::PinNode {
+            title: title.into(),
+            url: Some(url.into()),
+            ..Default::default()
+        };
+        let open_tab = |title: &str, url: &str| crate::import_readers::ImportedTab {
+            title: title.into(),
+            url: url.into(),
+            ..Default::default()
+        };
+        let space = crate::import_readers::SpaceSuggestion {
+            id: "sp-1".into(),
+            name: "Main".into(),
+            favorites: vec![
+                open_tab("Fav 1", "https://fav1.example/"),
+                open_tab("Fav 2", "https://fav2.example/"),
+            ],
+            pinned: vec![
+                crate::import_readers::PinNode {
+                    title: "Folder 1".into(),
+                    children: vec![
+                        pin_link("A1", "https://a1.example/"),
+                        pin_link("A2", "https://a2.example/"),
+                        pin_link("A3", "https://a3.example/"),
+                    ],
+                    ..Default::default()
+                },
+                pin_link("Row 1", "https://row1.example/"),
+                crate::import_readers::PinNode {
+                    title: "Folder 2".into(),
+                    children: vec![
+                        pin_link("B1", "https://b1.example/"),
+                        crate::import_readers::PinNode {
+                            title: "Sub".into(),
+                            children: vec![
+                                pin_link("S1", "https://s1.example/"),
+                                pin_link("S2", "https://s2.example/"),
+                            ],
+                            ..Default::default()
+                        },
+                        pin_link("B2", "https://b2.example/"),
+                    ],
+                    ..Default::default()
+                },
+                pin_link("Row 2", "https://row2.example/"),
+            ],
+            open_groups: vec![
+                crate::import_readers::PinNode {
+                    title: "Open 1".into(),
+                    children: vec![
+                        pin_link("OG1A", "https://og1a.example/"),
+                        pin_link("OG1B", "https://og1b.example/"),
+                    ],
+                    ..Default::default()
+                },
+                crate::import_readers::PinNode {
+                    title: "Open 2".into(),
+                    children: vec![
+                        pin_link("OG2A", "https://og2a.example/"),
+                        pin_link("OG2B", "https://og2b.example/"),
+                    ],
+                    ..Default::default()
+                },
+            ],
+            tabs: vec![
+                open_tab("Open A", "https://open-a.example/"),
+                open_tab("Open B", "https://open-b.example/"),
+                open_tab("Open C", "https://open-c.example/"),
+            ],
+            ..Default::default()
+        };
+
+        let (count, skipped) = app.import_space(&profile, &space);
+        assert_eq!((count, skipped), (18, 0), "case={label}");
+
+        let state = app.store().snapshot();
+        let w = &state.windows[&win];
+        let imported_urls: Vec<&str> = w
+            .tab_ids
+            .iter()
+            .filter_map(|id| state.tabs.get(id))
+            .filter(|t| {
+                t.profile_id == profile && !t.url.is_empty() && !t.url.starts_with("https://seed-")
+            })
+            .map(|t| t.url.as_str())
+            .collect();
+        assert_eq!(
+            imported_urls,
+            vec![
+                "https://fav1.example/",
+                "https://fav2.example/",
+                "https://a1.example/",
+                "https://a2.example/",
+                "https://a3.example/",
+                "https://row1.example/",
+                "https://b1.example/",
+                "https://s1.example/",
+                "https://s2.example/",
+                "https://b2.example/",
+                "https://row2.example/",
+                "https://og1a.example/",
+                "https://og1b.example/",
+                "https://og2a.example/",
+                "https://og2b.example/",
+                "https://open-a.example/",
+                "https://open-b.example/",
+                "https://open-c.example/",
+            ],
+            "interleaved pins, folders, and open tabs must keep exact order for case={label}"
+        );
+    }
+}
+
+#[test]
+fn open_store_pages_preserves_order_with_new_tab_position_top() {
+    let app = coordinator(|_| {});
+    let _ = app.dispatch_action(ardia_state::Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new()
+            .set("newTabPosition", serde_json::json!("top")),
+        from_sync: false,
+    });
+    let profile = app.store().snapshot().last_active_profile();
+    let urls = vec![
+        "https://store-a.example/".to_owned(),
+        "https://store-b.example/".to_owned(),
+        "https://store-c.example/".to_owned(),
+    ];
+    app.open_store_pages(&profile, &urls);
+    let state = app.store().snapshot();
+    let win = &state.windows[&state.window_order[0]];
+    let opened: Vec<&str> = win
+        .tab_ids
+        .iter()
+        .filter_map(|id| state.tabs.get(id))
+        .filter(|t| !t.url.is_empty())
+        .map(|t| t.url.as_str())
+        .collect();
+    assert_eq!(
+        opened,
+        vec![
+            "https://store-a.example/",
+            "https://store-b.example/",
+            "https://store-c.example/",
+        ]
+    );
+}

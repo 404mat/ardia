@@ -488,7 +488,9 @@ impl Shell {
                             .ok()
                             .flatten()
                     });
-                    if flipped.is_none() {
+                    if let Some(floating) = flipped {
+                        ardia_ui::sidebar::strip_drag::note_window_floating(&window, floating);
+                    } else {
                         log::debug!("{window} has no native window to keep on top");
                     }
                     self.sync_menu(cx);
@@ -977,9 +979,11 @@ pub fn install(
             async move {
                 coordinator.begin_shutdown();
                 crate::webkit::page::close_main_pump();
+                let rollback = crate::boot::start_standalone_release_notes_rollback(&coordinator);
                 if !coordinator.flush() {
                     log::warn!("the session didn't finish saving before quitting");
                 }
+                crate::boot::finish_standalone_release_notes_rollback(rollback);
                 crate::telemetry::quit();
             }
         })

@@ -36,6 +36,23 @@ pub struct ThemeTarget {
 }
 
 impl ThemeTarget {
+    pub fn from_state(
+        state: &ardia_state::BrowserState,
+        profile_id: &ProfileId,
+        system_dark: bool,
+    ) -> Option<Self> {
+        let profile = state.profile(profile_id.as_str())?;
+        let preset = profile.color.preset();
+        Some(ThemeTarget {
+            profile: profile_id.clone(),
+            stored: profile.theme.clone(),
+            original: ProfileTheme::starting(preset.spec().swatch),
+            preset,
+            follows_app: state.settings.spaces_follow_appearance,
+            app_dark: state.app_dark(system_dark),
+        })
+    }
+
     pub fn source(&self) -> LookSource {
         if self.follows_app {
             LookSource::App
@@ -124,15 +141,23 @@ pub fn backdrop_pixels(
     let (w, h) = (width as f64 / scale, height as f64 / scale);
     let alpha = look.layer_alpha();
     let under = ardia_theme::profile_theme::backdrop_under_grey(look.underlay_alpha(dark), dark);
+    let grain_opacity = look.grain_alpha() as f32;
+    let grain_tile = (grain_opacity > 0.0)
+        .then(|| ardia_theme::GrainTile::get(ardia_theme::GrainTexture::from_theme(look.texture)));
     let mut bgra = vec![0u8; width * height * 4];
     for row in 0..height {
         for col in 0..width {
             let (x, y) = ((col as f64 + 0.5) / scale, (row as f64 + 0.5) / scale);
             let area = look.area(x, y, w, h);
             let coverage = corner_coverage(x, y, w, h, PREVIEW_RADIUS);
+            let tile_alpha = grain_tile.map_or(0, |tile| tile.alpha_at(col as i64, row as i64));
             let channel = |v: f64| {
-                ((alpha * v.clamp(0.0, 1.0) + (1.0 - alpha) * under) * coverage * 255.0).round()
-                    as u8
+                let base = (alpha * v.clamp(0.0, 1.0) + (1.0 - alpha) * under) as f32;
+                let grained = match grain_tile {
+                    Some(tile) => tile.composite_channel(base, tile_alpha, grain_opacity, dark),
+                    None => base,
+                };
+                (f64::from(grained) * coverage * 255.0).round() as u8
             };
             let i = (row * width + col) * 4;
             bgra[i] = channel(area[2]);
@@ -332,14 +357,25 @@ pub fn editor(
     let target = Rc::new(target);
     let on_change: Change = {
         let emit = emit.clone();
+        let host = Arc::clone(host);
+        let expected = std::cell::RefCell::new(target.stored.as_deref().cloned());
         let target = Rc::clone(&target);
         Rc::new(move |next, _settle, window, cx| {
             let merged = merged_into_stored(&target, next);
-            emit.send(
-                store_theme(&target.profile, target.kept(merged)),
-                window,
-                cx,
-            );
+            let kept = target.kept(merged);
+            let current_stored = host
+                .store()
+                .snapshot()
+                .profile(target.profile.as_str())
+                .and_then(|p| p.theme.clone());
+            let write = {
+                let mut expected = expected.borrow_mut();
+                shared::should_write_theme(&mut expected, current_stored.as_deref(), kept.as_ref())
+            };
+            if !write {
+                return;
+            }
+            emit.send(store_theme(&target.profile, kept), window, cx);
         })
     };
     let on_select: shared::Pick = {
@@ -364,32 +400,39 @@ pub fn editor(
     let on_texture_menu: shared::Action = {
         let emit = emit.clone();
         let host = Arc::clone(host);
-        let target = Rc::clone(&target);
-        let current = editing.clone();
+        let profile = target.profile.clone();
+        let current_texture = editing.look.texture;
         Rc::new(move |window, cx| {
-            let Some(reply) = host.show_menu(shared::texture_menu_items(current.look.texture))
-            else {
+            let Some(reply) = host.show_menu(shared::texture_menu_items(current_texture)) else {
                 return;
             };
             let emit = emit.clone();
-            let next = current.clone();
-            let profile = target.profile.clone();
-            let kept_target = Rc::clone(&target);
-            let chosen = move |id: String| -> Option<Msg> {
-                let texture = ardia_theme::ThemeTexture::from_key(&id)?;
-                let textured = shared::with_texture(&next, texture);
-                let merged = merged_into_stored(&kept_target, textured);
-                Some(store_theme(&profile, kept_target.kept(merged)))
-            };
+            let menu_host = Arc::clone(&host);
+            let profile = profile.clone();
             window
                 .spawn(cx, async move |cx| {
                     let Ok(Some(id)) = reply.await else {
                         return;
                     };
-                    let Some(msg) = chosen(id) else {
+                    let Some(texture) = ardia_theme::ThemeTexture::from_key(&id) else {
                         return;
                     };
-                    let _ = cx.update(|window, cx| emit.send(msg, window, cx));
+                    let _ = cx.update(|window, cx| {
+                        let state = menu_host.store().snapshot();
+                        let system_dark = crate::look::system_dark(window.appearance());
+                        let Some(live_target) =
+                            ThemeTarget::from_state(&state, &profile, system_dark)
+                        else {
+                            return;
+                        };
+                        let textured = shared::with_texture(&live_target.editing(), texture);
+                        let merged = merged_into_stored(&live_target, textured);
+                        let kept = live_target.kept(merged);
+                        if live_target.stored.is_none() && kept.is_none() {
+                            return;
+                        }
+                        emit.send(store_theme(&profile, kept), window, cx);
+                    });
                 })
                 .detach();
         })
@@ -597,6 +640,54 @@ mod tests {
         );
         assert_eq!(items[1].swatch, Some(0x336699));
         assert_eq!(arc_pick(&choices, "home"), Some(choices[1].theme.clone()));
+    }
+
+    #[test]
+    fn the_preview_backdrop_renders_visible_grain_on_light_and_dark_themes() {
+        for (dark, swatch) in [
+            (false, ardia_theme::RgbaColor::new(0.65, 0.72, 0.90, 1.0)),
+            (true, ardia_theme::RgbaColor::new(0.18, 0.22, 0.34, 1.0)),
+        ] {
+            for texture in ardia_theme::ThemeTexture::ALL {
+                let mut plain = shared::preset_starting_theme(swatch);
+                plain.look.translucency = 0.0;
+                plain.look.grain = 0.0;
+                plain.look.texture = texture;
+                let mut grained = plain.clone();
+                grained.look.grain = 1.0;
+                let (w, h) = (64, 64);
+                let p0 = backdrop_pixels(&plain.look, dark, w, h);
+                let p1 = backdrop_pixels(&grained.look, dark, w, h);
+                let mut diffs = 0usize;
+                let mut max_diff = 0u8;
+                let mut min_lum = 255u8;
+                let mut max_lum = 0u8;
+                for row in 16..48 {
+                    for col in 16..48 {
+                        let i = (row * w + col) * 4;
+                        let dc = p0[i]
+                            .abs_diff(p1[i])
+                            .max(p0[i + 1].abs_diff(p1[i + 1]))
+                            .max(p0[i + 2].abs_diff(p1[i + 2]));
+                        if dc > 0 {
+                            diffs += 1;
+                            max_diff = max_diff.max(dc);
+                        }
+                        let lum = ((u16::from(p1[i + 2]) * 77
+                            + u16::from(p1[i + 1]) * 150
+                            + u16::from(p1[i]) * 29)
+                            >> 8) as u8;
+                        min_lum = min_lum.min(lum);
+                        max_lum = max_lum.max(lum);
+                    }
+                }
+                assert!(
+                    diffs > 500 && max_diff >= 10 && max_lum.saturating_sub(min_lum) >= 10,
+                    "dark={dark} texture={texture:?}: diffs={diffs} max_diff={max_diff} spread={}",
+                    max_lum.saturating_sub(min_lum)
+                );
+            }
+        }
     }
 
     #[test]
