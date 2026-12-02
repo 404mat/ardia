@@ -1052,3 +1052,20 @@ fn a_page_opened_tab_waiting_for_its_address_survives_little_ardia_opening_in_ar
         "{counts:?}"
     );
 }
+
+#[test]
+fn async_opening_hook_placeholder_propagates_no_window_error() {
+    let f = Fixture::new("async-hook-no-window");
+    let res = f.app.dispatch_action(Action::NewTab {
+        window: WindowId::new("missing-window"),
+        tab: ardia_state::actions::NewTab {
+            url: Some(ASKED.into()),
+            background: true,
+            ..Default::default()
+        },
+    });
+    assert!(
+        matches!(res, Err(ardia_state::ActionError::NoWindow(_))),
+        "placeholder dispatch failure must propagate Err(NoWindow), got {res:?}"
+    );
+}

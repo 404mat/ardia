@@ -53,7 +53,10 @@ fn a_copy_of_a_chromium_page_keeps_the_address_its_source_asked_for() {
     let tab = w.open_tab(&win, "chrome://extensions/");
     assert_eq!(tab_engine(&w.state, tab.as_str()), PageEngine::Chromium);
     let copy = w
-        .act(Action::DuplicateTab { tab: tab.clone() })
+        .act(Action::DuplicateTab {
+            tab: tab.clone(),
+            background: false,
+        })
         .tab
         .expect("a copy");
     assert_eq!(

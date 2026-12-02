@@ -12,6 +12,7 @@ Blacksmith's cache without any change to the steps.
 | `blacksmith-8vcpu-ubuntu-2404` | 8 vCPU, 32 GB | `typecheck and tests`, Linux `checks` and `package`, the Android app, `core-rs (ubuntu-latest)`, the Linux release build |
 | `blacksmith-6vcpu-macos-27` | M4, 6 vCPU, 24 GB | Swift tests, iPhone packages, release checks and signing |
 | `blacksmith-12vcpu-macos-27` | M4, 12 vCPU, 48 GB | the Mac app, the iPhone app, the Mac release build, the iPhone release |
+| `blacksmith-6vcpu-macos-26` | M4, 6 vCPU, 24 GB | the release's `gpui-smoke` job (unlocked desktop session for Accessibility and ScreenCaptureKit; Blacksmith's `macos-27` image boots with `CGSSessionScreenIsLocked=1`) |
 | `blacksmith-6vcpu-macos-15` | M4, 6 vCPU, 24 GB | the release's `publish` job |
 | `blacksmith-6vcpu-macos-latest` | M4, 6 vCPU, 24 GB | `core-rs (macos-latest)` |
 

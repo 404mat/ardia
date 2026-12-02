@@ -656,8 +656,12 @@ fn apply_layers(
     if previous.is_none_or(|previous| {
         previous.layers.as_deref() != Some(layers)
             || previous.scale_factor != placement.scale_factor
+            || previous.appearance != placement.appearance
     }) {
-        stack.set_content(&LayerContent::for_effect(layers), placement.scale_factor);
+        stack.set_content(
+            &LayerContent::for_effect(layers, placement.appearance),
+            placement.scale_factor,
+        );
     }
 }
 

@@ -128,3 +128,53 @@ fn activating_a_pinned_copy_moves_the_live_page_and_freezes_the_other_window() {
     );
     assert!(app.frozen_picture(&w2).is_none());
 }
+
+#[test]
+fn a_copy_of_a_frozen_pin_clones_the_tab_holding_its_page() {
+    let (state, w1, _) = shared_pin_state();
+    let store = Arc::new(BrowserStore::in_memory(state, IdGen::with_launch("pin")));
+    let engine = Arc::new(MockBrowserEngine::started());
+    let shared: Arc<dyn BrowserEngine> = engine.clone();
+    let app = AppCoordinator::new(store, shared, CoordinatorConfig::default());
+    app.set_waker(|| {});
+    app.start();
+    pump(&app);
+    let live = app
+        .engine_tab(&TabId::new("pin-a"))
+        .expect("the pin has a page");
+    engine
+        .load_url(live, "https://mail.example.com/inbox", true)
+        .expect("the pin moves on");
+    pump(&app);
+    app.dispatch(Action::ActivateTab {
+        tab: TabId::new("pin-b"),
+    });
+    pump(&app);
+    assert!(matches!(
+        app.store().snapshot().tabs[&TabId::new("pin-b")].page.kind,
+        PageKind::Frozen { .. }
+    ));
+
+    let copy = app
+        .dispatch_action(Action::DuplicateTab {
+            tab: TabId::new("pin-b"),
+            background: true,
+        })
+        .expect("the copy is made")
+        .tab
+        .expect("the copy");
+    pump(&app);
+
+    let urls = |tab| {
+        engine
+            .navigation_entries(tab)
+            .expect("its history")
+            .into_iter()
+            .map(|entry| entry.url)
+            .collect::<Vec<_>>()
+    };
+    let copied = app.engine_tab(&copy).expect("the copy has a page");
+    assert_eq!(urls(copied), urls(live));
+    assert!(urls(copied).len() > 1, "the history comes along");
+    assert_eq!(app.store().snapshot().tabs[&copy].window_id, w1);
+}

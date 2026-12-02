@@ -1,15 +1,38 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ardia_state::settings::PressMotion;
 use ardia_theme::motion::Spring;
 use gpui::{
-    App, Div, ElementId, Entity, Global, InteractiveElement, MouseButton, Stateful,
-    StatefulInteractiveElement, Window,
+    AnyElement, App, Bounds, Div, ElementId, Entity, Global, InteractiveElement, IntoElement,
+    MouseButton, Pixels, Stateful, StatefulInteractiveElement, Styled, Window, canvas,
 };
 
 use crate::primitives::controls::hover_fill_tween;
 use crate::primitives::tokens::{SNAPPY, Tween};
+
+thread_local! {
+    static OVERLAY_CLOSED: RefCell<HashMap<gpui::WindowId, u64>> = RefCell::new(HashMap::new());
+}
+
+pub fn note_overlay_closed(window: gpui::WindowId) -> u64 {
+    OVERLAY_CLOSED.with(|map| {
+        let mut map = map.borrow_mut();
+        let entry = map.entry(window).or_insert(0);
+        *entry = entry.wrapping_add(1);
+        *entry
+    })
+}
+
+pub fn overlay_closed_epoch(window: gpui::WindowId) -> u64 {
+    OVERLAY_CLOSED.with(|map| map.borrow().get(&window).copied().unwrap_or(0))
+}
+
+pub fn forget_window(window: gpui::WindowId) {
+    OVERLAY_CLOSED.with(|map| map.borrow_mut().remove(&window));
+}
 
 pub mod press_motion {
     use std::time::Duration;
@@ -159,6 +182,8 @@ pub struct PressState {
     motion: PressMotion,
     pressed_at: Option<Instant>,
     release_at: Option<Instant>,
+    bounds: Option<Bounds<Pixels>>,
+    reconciled_epoch: u64,
 }
 
 impl Default for PressState {
@@ -173,6 +198,8 @@ impl Default for PressState {
             motion: PressMotion::Still,
             pressed_at: None,
             release_at: None,
+            bounds: None,
+            reconciled_epoch: 0,
         }
     }
 }
@@ -184,6 +211,10 @@ impl PressState {
 
     pub fn pressed(&self) -> bool {
         self.pressed
+    }
+
+    pub fn set_bounds(&mut self, bounds: Bounds<Pixels>) {
+        self.bounds = Some(bounds);
     }
 
     pub fn set_press_scale(&mut self, scale: Option<f32>) {
@@ -282,6 +313,19 @@ pub fn press_state(id: &ElementId, window: &mut Window, cx: &mut App) -> Entity<
     window.use_keyed_state(state_key(id), cx, |_, _| PressState::default())
 }
 
+pub fn bounds_probe(state: &Entity<PressState>) -> AnyElement {
+    let state = state.clone();
+    canvas(
+        move |bounds, _, cx| {
+            state.update(cx, |state, _| state.set_bounds(bounds));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
 pub fn resolve_interaction(
     state: &Entity<PressState>,
     shown: impl FnOnce(bool, bool) -> bool,
@@ -291,7 +335,19 @@ pub fn resolve_interaction(
 ) -> Interaction {
     let quiet = cx.reduce_motion();
     let now = crate::sidebar::motion_clock::now();
+    let epoch = overlay_closed_epoch(window.window_handle().window_id());
+    let pointer = window.mouse_position();
+    let can_reconcile = !window.last_input_was_keyboard() && !cx.has_active_drag();
     let interaction = state.update(cx, |state, _| {
+        if state.reconciled_epoch != epoch {
+            state.reconciled_epoch = epoch;
+            if can_reconcile
+                && !state.hovered()
+                && state.bounds.is_some_and(|bounds| bounds.contains(&pointer))
+            {
+                state.set_hovered(true, now);
+            }
+        }
         let shown = shown(state.hovered(), state.pressed());
         state.resolve(shown, instant || quiet, now)
     });

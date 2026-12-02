@@ -445,6 +445,11 @@ impl BrowserWindowView {
             }
             Disposition::NewWindow => {
                 self.dismiss_bar(window, cx);
+                let engine = self.state.default_search_engine();
+                let resolved = resolve_input(&url, &engine.url);
+                if self.open_native_app_url(&url, &resolved, window, cx) {
+                    return;
+                }
                 let shown = self.state.window(self.window_id.as_str()).cloned();
                 let kind = shown.as_ref().map_or(WindowKind::Main, |w| {
                     if w.kind == WindowKind::Incognito {
@@ -473,6 +478,11 @@ impl BrowserWindowView {
             }
             Disposition::Split => {
                 self.dismiss_bar(window, cx);
+                let engine = self.state.default_search_engine();
+                let resolved = resolve_input(&url, &engine.url);
+                if self.open_native_app_url(&url, &resolved, window, cx) {
+                    return;
+                }
                 if let Some(anchor) = self.active_tab().filter(|anchor| {
                     !ardia_state::splits::SplitView::can_insert(
                         self.state.split_of(anchor.id.as_str()).map(|s| &**s),
