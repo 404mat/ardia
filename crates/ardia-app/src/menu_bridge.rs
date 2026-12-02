@@ -279,7 +279,7 @@ impl AppCoordinator {
         let state = self.store().snapshot();
         format!(
             "Ardia {}\nengine: {:?}\nwindows: {}\ntabs: {}\nprofiles: {}\n{}",
-            crate::cli::APP_VERSION,
+            crate::cli::current_app_version(),
             self.backend(),
             state.windows.len(),
             state.tabs.len(),
@@ -587,7 +587,10 @@ impl AppCoordinator {
                     pin,
                 })
             }
-            "duplicateTab" => act(Action::DuplicateTab { tab: need_tab()? }),
+            "duplicateTab" => act(Action::DuplicateTab {
+                tab: need_tab()?,
+                background: false,
+            }),
             "newGroupWithTabs" => {
                 let window = need_window()?;
                 let selected = state

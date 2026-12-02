@@ -592,6 +592,23 @@ mod tests {
         assert_eq!(table.command(4, 0), None);
         assert_eq!(table.command(0, 0), None);
     }
+
+    #[test]
+    fn profile_commands_can_bind_plain_and_modified_side_buttons() {
+        let mut state = BrowserState::default();
+        std::sync::Arc::make_mut(&mut state.settings)
+            .mouse_shortcuts
+            .extend([
+                ("previousProfile".into(), vec!["mouse:4".into()]),
+                ("nextProfile".into(), vec!["mouse:5".into(), "shift".into()]),
+            ]);
+        let table = MouseShortcutTable::of(&state);
+        assert_eq!(table.command(3, 0), Some("previousProfile"));
+        assert_eq!(table.command(3, 1 << 17), None);
+        assert_eq!(table.command(4, 0), None);
+        assert_eq!(table.command(4, 1 << 17), Some("nextProfile"));
+    }
+
     use ardia_state::shortcuts::Modifiers;
 
     #[test]

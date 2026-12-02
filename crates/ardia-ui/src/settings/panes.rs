@@ -10,7 +10,6 @@ use ardia_state::model::TabLayout;
 use ardia_state::settings::{Settings, SettingsPatch};
 use ardia_state::shortcuts::Platform;
 use ardia_state::{Action, ProfileId};
-use ardia_theme::ProfileTheme;
 use gpui::{
     AnyElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::*, rgb,
@@ -1234,18 +1233,12 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     let Some(profile_id) = selected_profile(view) else {
         return div().into_any_element();
     };
-    let Some(profile) = view.state.profile(profile_id.as_str()) else {
+    let Some(target) =
+        te::ThemeTarget::from_state(&view.state, &profile_id, view.look.system_dark())
+    else {
         return div().into_any_element();
     };
-    let preset = profile.color.preset();
-    let target = te::ThemeTarget {
-        profile: profile_id.clone(),
-        stored: profile.theme.clone(),
-        original: ProfileTheme::starting(preset.spec().swatch),
-        preset,
-        follows_app: view.state.settings.spaces_follow_appearance,
-        app_dark: p.dark,
-    };
+    let preset = target.preset;
     let detail = target.detail();
     let chosen = Some(preset);
     let edited = target
@@ -1339,7 +1332,7 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                 .child(div().flex_none().child({
                     let emit = view.emit.clone();
                     let host = view.host.clone();
-                    let profile = profile_id.clone();
+                    let profile = profile_id;
                     PushButton::new("theme-import-arc", "Import from Arc…", &p).on_click(
                         move |_, window, cx| {
                             te::import_from_arc(

@@ -6,7 +6,7 @@ mod panel;
 use std::sync::Arc;
 
 use crate::primitives::a11y::Accessible;
-use crate::scale::px;
+use crate::scale::{px, snap_to_device};
 use ardia_state::group_names::{Member, group_label};
 use ardia_state::groups::{self, GroupColor, TabGroup};
 use ardia_state::{Action, GroupId, GroupPatch, TabId};
@@ -1277,10 +1277,6 @@ pub(crate) fn glide_shares(
             }
         })
         .collect()
-}
-
-fn snap_to_device(points: f32, device: f32) -> f32 {
-    ((points * device).abs() - 0.5).ceil().copysign(points) / device
 }
 
 #[derive(IntoElement)]

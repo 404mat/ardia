@@ -37,7 +37,7 @@ const app = "crates/ardia-app/src";
 const ui = "crates/ardia-ui/src";
 const state = "crates/ardia-state/src";
 const browser = "apps/browser/src";
-const production = (text) => withoutComments(text.split(/^#\[cfg\((?:test|all\([^)]*\btest\b[^)]*\))\)\]\s*\nmod tests\b/m)[0]);
+const production = (text) => withoutComments(text.split(/^#\[cfg\((?:test|all\([^)]*\btest\b[^)]*\))\)\]\s*\n(?:pub(?:\([^)]*\))?\s+)?mod tests\b/m)[0]);
 
 const settingsTargets = () => {
   const rows = read(`${ui}/settings/rows.rs`);
@@ -75,7 +75,6 @@ test("desktop internal URLs are routed and native routes render through the GPUI
     "crates/ardia-ui/src/pages/history_model.rs#flags": "Chromium diagnostic WebUI",
     "apps/browser/src/lib/legacy.ts#game": "Legacy game URL retained for data migration",
     "crates/ardia-app/src/sync_engine/adapters/mod.rs#game": "Legacy game URL retained for data migration",
-    "crates/ardia-app/src/control_ops.rs#ardia-fixture-unknown": "Negative route fixture under cfg(test)",
   };
   const unrouted = [];
   for (const path of [...tsSources(browser), ...rust(ui), ...rust(app)]) {
