@@ -1306,13 +1306,31 @@ mod tests {
             let _ = tx.lock().send(paths);
         }));
         let watched = folder.to_str().unwrap().to_owned();
-        let release = watcher.hold_queue();
-        watcher.watch(vec![watched.clone()]);
-        std::fs::write(folder.join("a.webloc"), "x").unwrap();
-        std::thread::sleep(Duration::from_secs(1));
-        release.send(()).unwrap();
-        assert!(watcher.watching());
-        let got = rx.recv_timeout(EVENT_CEILING).expect("no event");
+        #[cfg(target_os = "macos")]
+        let got = {
+            let release = watcher.hold_queue();
+            watcher.watch(vec![watched.clone()]);
+            std::fs::write(folder.join("a.webloc"), "x").unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+            release.send(()).unwrap();
+            assert!(watcher.watching());
+            rx.recv_timeout(EVENT_CEILING).expect("no event")
+        };
+        #[cfg(not(target_os = "macos"))]
+        let got = {
+            watcher.watch(vec![watched.clone()]);
+            assert!(watcher.watching());
+            let mut got = None;
+            write_until_seen(
+                |touch| std::fs::write(folder.join("a.webloc"), touch.to_string()).unwrap(),
+                || {
+                    got = rx.try_recv().ok();
+                    got.is_some()
+                },
+                "an event for the watched folder",
+            );
+            got.unwrap()
+        };
         assert_eq!(got, vec![watched.clone()]);
         watcher.watch(vec![watched]);
         assert!(watcher.watching());
