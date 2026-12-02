@@ -328,6 +328,13 @@ pub fn fingerprint(bundle: &Path) -> Option<String> {
     }
 }
 
+fn fingerprint_of(probe: &IconProbe) -> Option<String> {
+    match probe {
+        IconProbe::Valid(fingerprint) => Some(fingerprint.clone()),
+        _ => None,
+    }
+}
+
 pub fn disk_of_probe(probe: &IconProbe, written: &[(String, String)]) -> Disk {
     match probe {
         IconProbe::None => Disk::None,
@@ -380,7 +387,7 @@ pub trait IconDisk: Send + Sync {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pick {
     id: String,
-    replaces: Option<Option<String>>,
+    replaces: Option<String>,
 }
 
 #[derive(Default)]
@@ -547,16 +554,22 @@ impl BundleIconWriter {
     }
 
     fn ticket(&self, picked: Option<&str>) -> u64 {
+        let pick = picked.map(|id| Pick {
+            id: id.to_owned(),
+            replaces: fingerprint_of(&self.disk.probe()),
+        });
         let mut queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
         queue.latest += 1;
-        if let Some(id) = picked {
+        if pick.is_some() {
             queue.picks += 1;
-            queue.pick = Some(Pick {
-                id: id.to_owned(),
-                replaces: None,
-            });
+            queue.pick = pick;
         }
         queue.latest
+    }
+
+    fn still_current(&self, ticket: u64, claim: &Claim) -> bool {
+        let queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+        queue.latest == ticket && queue.picks == claim.serial
     }
 
     fn claim(&self, ticket: u64) -> Option<Claim> {
@@ -576,33 +589,23 @@ impl BundleIconWriter {
         current
     }
 
-    fn bound(&self, claim: &Claim, on_bundle: &Option<String>) -> Option<Pick> {
-        let pick = claim.pick.clone()?;
-        if pick.replaces.is_some() {
-            return Some(pick);
-        }
-        let bound = Pick {
-            replaces: Some(on_bundle.clone()),
-            ..pick.clone()
-        };
-        self.replace_pick(claim, &pick, Some(bound.clone()))
-            .then_some(bound)
-    }
-
     pub fn sync_now(&self, ticket: u64, shown: &str) -> Option<Synced> {
         let _turn = self.work.lock().unwrap_or_else(|p| p.into_inner());
         let claim = self.claim(ticket)?;
         let probe = self.disk.probe();
-        let on_bundle = match &probe {
-            IconProbe::Valid(fingerprint) => Some(fingerprint.clone()),
-            _ => None,
-        };
-        let pick = self.bound(&claim, &on_bundle);
-        let chosen = pick
-            .as_ref()
-            .is_some_and(|pick| pick.id == shown && pick.replaces.as_ref() == Some(&on_bundle));
+        let on_bundle = fingerprint_of(&probe);
+        let pick = claim.pick.clone().filter(|pick| {
+            pick.replaces == on_bundle || {
+                self.replace_pick(&claim, pick, None);
+                false
+            }
+        });
+        let chosen = pick.as_ref().is_some_and(|pick| pick.id == shown);
         let disk = disk_of_probe(&probe, &self.disk.written());
         let step = step(shown, &disk, chosen);
+        if chosen && disk == Disk::Foreign && !self.still_current(ticket, &claim) {
+            return None;
+        }
         let can_write = step == Step::Keep || self.disk.writable();
         let mut cleared_damaged = false;
         let ok = match step {
@@ -636,14 +639,8 @@ impl BundleIconWriter {
                 );
             }
         }
-        if let Some(pick) = pick.as_ref().filter(|pick| pick.id == shown)
-            && (ok || !chosen)
-        {
-            let bound = Claim {
-                pick: Some(pick.clone()),
-                serial: claim.serial,
-            };
-            self.replace_pick(&bound, pick, None);
+        if let Some(pick) = pick.as_ref().filter(|_| chosen && ok) {
+            self.replace_pick(&claim, pick, None);
         }
         Some(Synced { step, ok })
     }
@@ -786,16 +783,32 @@ mod tests {
     fn a_finder_icon_set_while_a_pick_waits_stays_the_users() {
         let disk = fake(Some("mine"), true);
         let writer = BundleIconWriter::new(disk.clone());
-        let t = writer.ticket(Some("plum"));
+        let picked = writer.ticket(Some("plum"));
+        *disk.icon.lock().unwrap() = Some("set before the worker ran".into());
         assert_eq!(
-            writer.sync_now(t, "default").map(|s| s.step),
+            writer.sync_now(picked, "default").map(|s| s.step),
             Some(Step::Keep)
         );
-        *disk.icon.lock().unwrap() = Some("set while the pick waited".into());
         for _ in 0..2 {
             let t = writer.ticket(None);
             assert_eq!(writer.sync_now(t, "plum").map(|s| s.step), Some(Step::Keep));
         }
+        assert_eq!(writer.state_now("plum"), "other");
+    }
+
+    #[test]
+    fn a_pick_seen_over_another_icon_stays_retired_when_the_first_comes_back() {
+        let disk = fake(Some("mine"), true);
+        let writer = BundleIconWriter::new(disk.clone());
+        let picked = writer.ticket(Some("plum"));
+        *disk.icon.lock().unwrap() = Some("another".into());
+        assert_eq!(
+            writer.sync_now(picked, "default").map(|s| s.step),
+            Some(Step::Keep)
+        );
+        *disk.icon.lock().unwrap() = Some("mine".into());
+        let t = writer.ticket(None);
+        assert_eq!(writer.sync_now(t, "plum").map(|s| s.step), Some(Step::Keep));
         assert_eq!(writer.state_now("plum"), "other");
     }
 
