@@ -88,6 +88,18 @@ pub fn extract_values(
     base: &dyn Fn(&str) -> Option<Value>,
 ) -> IndexMap<String, Value> {
     let (bar, other) = (tree.bar(), tree.other());
+    let mut key_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for node in tree.nodes() {
+        let id = node.id();
+        if *id == bar || *id == other {
+            continue;
+        }
+        let candidate = match sync_key(node) {
+            Some(key) if !key.is_empty() && key != BAR_KEY && key != OTHER_KEY => key.as_str(),
+            _ => id.as_str(),
+        };
+        *key_counts.entry(candidate.to_owned()).or_default() += 1;
+    }
     let key_of = |id: &BookmarkId| -> String {
         if *id == bar {
             return BAR_KEY.to_owned();
@@ -96,7 +108,16 @@ pub fn extract_values(
             return OTHER_KEY.to_owned();
         }
         match tree.get(id.as_str()).and_then(sync_key) {
-            Some(key) if bookmark_uuid_for(key) == id.as_str() => key.clone(),
+            Some(key)
+                if !key.is_empty()
+                    && key != BAR_KEY
+                    && key != OTHER_KEY
+                    && (bookmark_uuid_for(key) == id.as_str()
+                        || (key_counts.get(key.as_str()).copied().unwrap_or(0) == 1
+                            && tree.get(&bookmark_uuid_for(key)).is_some())) =>
+            {
+                key.clone()
+            }
             _ => id.as_str().to_owned(),
         }
     };
@@ -165,14 +186,38 @@ pub fn applied_tree(
     now: i64,
 ) -> Option<BookmarkTree> {
     let (bar, other) = (tree.bar(), tree.other());
-    let mut values: IndexMap<String, BookmarkValue> = IndexMap::new();
-    let mut keys: IndexMap<String, String> = IndexMap::new();
+    let mut parsed: Vec<(String, BookmarkValue)> = Vec::with_capacity(visible.len());
     for (k, v) in visible {
         let value = bookmark_value(Some(v))?;
         let key = record_id(BOOKMARK, k).to_owned();
-        let id = bookmark_uuid_for(&key);
-        values.insert(id.clone(), value);
-        keys.insert(id, key);
+        parsed.push((key, value));
+    }
+    let mut values: IndexMap<String, BookmarkValue> = IndexMap::new();
+    let mut keys: IndexMap<String, String> = IndexMap::new();
+    let mut id_of_key: IndexMap<String, String> = IndexMap::new();
+    let mut used: HashSet<String> = [bar.as_str().to_owned(), other.as_str().to_owned()]
+        .into_iter()
+        .collect();
+    let mut deferred: Vec<(String, BookmarkValue)> = Vec::new();
+    for (key, value) in parsed {
+        if is_bookmark_uuid(&key) && used.insert(key.clone()) {
+            id_of_key.insert(key.clone(), key.clone());
+            keys.insert(key.clone(), key.clone());
+            values.insert(key, value);
+        } else {
+            deferred.push((key, value));
+        }
+    }
+    for (key, value) in deferred {
+        let mut id = bookmark_uuid_for(&key);
+        let mut salt = 1u64;
+        while !used.insert(id.clone()) {
+            id = bookmark_uuid_for(&format!("{key}#{salt}"));
+            salt += 1;
+        }
+        id_of_key.insert(key.clone(), id.clone());
+        keys.insert(id.clone(), key);
+        values.insert(id, value);
     }
     let root_of = |key: &str| match key {
         BAR_KEY => Some(bar.as_str().to_owned()),
@@ -184,7 +229,10 @@ pub fn applied_tree(
         let parent = match root_of(&v.p) {
             Some(root) => root,
             None => {
-                let parent = bookmark_uuid_for(&v.p);
+                let parent = id_of_key
+                    .get(&v.p)
+                    .cloned()
+                    .unwrap_or_else(|| bookmark_uuid_for(&v.p));
                 if values.get(&parent).is_some_and(|p| p.k == "f") {
                     parent
                 } else {
@@ -564,5 +612,47 @@ mod tests {
                 .get(C)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn colliding_legacy_key_and_uuid_round_trip_without_overwriting_or_tombstoning() {
+        let legacy = "bm-collision";
+        let hashed = bookmark_uuid_for(legacy);
+        let t = tree(vec![]);
+        let visible: IndexMap<String, Value> = [
+            (
+                format!("bm:{hashed}"),
+                json!({ "k": "u", "p": "bar", "t": "Native UUID", "u": "https://uuid.example/", "a": 1, "pos": "V" }),
+            ),
+            (
+                format!("bm:{legacy}"),
+                json!({ "k": "u", "p": "bar", "t": "Legacy Key", "u": "https://legacy.example/", "a": 2, "pos": "l" }),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let next = applied_tree(&t, &visible, 0).unwrap();
+        assert_eq!(next.children(next.bar().as_str()).len(), 2);
+        assert!(matches!(
+            next.get(&hashed),
+            Some(BookmarkNode::Url { title, sync_key: None, .. }) if title == "Native UUID"
+        ));
+        let salted = next
+            .nodes()
+            .find(|n| n.title() == "Legacy Key")
+            .expect("legacy node preserved");
+        assert!(is_bookmark_uuid(salted.id().as_str()));
+        assert_ne!(salted.id().as_str(), hashed);
+        assert!(matches!(
+            salted,
+            BookmarkNode::Url { sync_key: Some(k), .. } if k == legacy
+        ));
+        let extracted = extract_values(&next, &|_| None);
+        assert_eq!(extracted.len(), 2);
+        assert_eq!(
+            extracted[&format!("bm:{hashed}")]["t"],
+            json!("Native UUID")
+        );
+        assert_eq!(extracted[&format!("bm:{legacy}")]["t"], json!("Legacy Key"));
     }
 }

@@ -198,23 +198,34 @@ impl BookmarkTree {
 
     fn repair(&mut self) {
         let mut fixes: Vec<(BookmarkId, Vec<BookmarkId>)> = Vec::new();
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for (id, node) in &self.nodes {
             let BookmarkNode::Folder { children, .. } = node else {
                 continue;
             };
-            let mut seen = std::collections::HashSet::new();
-            let valid = children.iter().all(|c| {
-                self.nodes.get(c).is_some_and(|n| n.parent() == Some(id)) && seen.insert(c.as_str())
-            });
-            if valid {
+            let parents_ok = children
+                .iter()
+                .all(|c| self.nodes.get(c).is_some_and(|n| n.parent() == Some(id)));
+            let unique_ok = if !parents_ok {
+                false
+            } else if children.len() <= 16 {
+                !children
+                    .iter()
+                    .enumerate()
+                    .any(|(i, c)| children[..i].contains(c))
+            } else {
+                seen.clear();
+                children.iter().all(|c| seen.insert(c.as_str()))
+            };
+            if parents_ok && unique_ok {
                 continue;
             }
-            let mut kept = std::collections::HashSet::with_capacity(children.len());
+            seen.clear();
             let unique: Vec<BookmarkId> = children
                 .iter()
                 .filter(|c| {
                     self.nodes.get(*c).is_some_and(|n| n.parent() == Some(id))
-                        && kept.insert(c.as_str())
+                        && seen.insert(c.as_str())
                 })
                 .cloned()
                 .collect();

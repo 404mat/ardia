@@ -44,6 +44,14 @@ impl Interest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mismatch;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplaceBookmarksOutcome {
+    Applied,
+    Stale,
+    MissingProfile,
+    Shutdown,
+}
+
 #[derive(Clone, Debug)]
 pub struct Update {
     pub revision: u64,
@@ -432,12 +440,19 @@ impl BrowserStore {
         engine: &str,
         expected: Option<&Arc<crate::bookmarks::BookmarkTree>>,
         tree: Arc<crate::bookmarks::BookmarkTree>,
-    ) -> Result<bool, Mismatch> {
+    ) -> ReplaceBookmarksOutcome {
         let stamp = self.stamp_now();
         {
             let mut current = self.shared.state.write();
             if !self.admits() {
-                return Ok(false);
+                return ReplaceBookmarksOutcome::Shutdown;
+            }
+            let has_profile = current
+                .profile_order
+                .iter()
+                .any(|p| !p.is_incognito() && current.engine_profile(p) == engine);
+            if !has_profile {
+                return ReplaceBookmarksOutcome::MissingProfile;
             }
             let same = match (current.bookmarks.get(engine), expected) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -445,7 +460,7 @@ impl BrowserStore {
                 _ => false,
             };
             if !same {
-                return Err(Mismatch);
+                return ReplaceBookmarksOutcome::Stale;
             }
             let mut next = (**current).clone();
             Arc::make_mut(&mut next.bookmarks).insert(engine.to_owned(), tree);
@@ -473,7 +488,7 @@ impl BrowserStore {
             });
         }
         self.deliver();
-        Ok(true)
+        ReplaceBookmarksOutcome::Applied
     }
 
     fn install(
