@@ -417,7 +417,7 @@ impl<'a> Tx<'a> {
                 Ok(())
             }
             Action::SwitchProfile { window, profile } => self.switch_profile(&window, &profile),
-            Action::PromoteLittleArdia { window } => self.promote_little(&window).map(|_| ()),
+            Action::PromoteLittleArdia { window } => self.promote_little(&window),
             Action::NewTab { window, tab } => self.new_tab(&window, tab).map(|_| ()),
             Action::ActivateTab { tab } => {
                 self.require_tab(&tab)?;

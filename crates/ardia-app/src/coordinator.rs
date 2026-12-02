@@ -4,7 +4,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::task::{Context, Poll};
 
 use ardia_engine::{
@@ -117,6 +117,10 @@ pub enum ShellEffect {
     },
     FocusWindow {
         window: WindowId,
+    },
+    ActivateNotification {
+        window: WindowId,
+        token: Option<String>,
     },
     OpenUtility(UtilityWindowKind),
     UtilityCommand {
@@ -353,6 +357,7 @@ pub struct AppCoordinator {
     pub(crate) store: Arc<BrowserStore>,
     backend: EngineBackend,
     pub(crate) config: CoordinatorConfig,
+    pub(crate) web_notifier: OnceLock<Arc<dyn crate::notifications::Notifier>>,
     side: MainThread<RefCell<EngineSide>>,
     pub(crate) bridge: ardia_profile::strict::Mutex<Bridge>,
     effects: Mutex<Vec<ShellEffect>>,
@@ -447,6 +452,7 @@ impl AppCoordinator {
             store,
             backend,
             config,
+            web_notifier: OnceLock::new(),
             side: MainThread::new(RefCell::new(EngineSide {
                 engine,
                 hosted: HashMap::new(),
@@ -1156,7 +1162,14 @@ impl AppCoordinator {
         let intent = Intent::of(&action, self);
         let retry_hint = self.profile_retried_by(&action);
         let counted = dispatched_counts(&action);
+        let promoting = match &action {
+            Action::PromoteLittleArdia { window } => Some(window.clone()),
+            _ => None,
+        };
         let outcome = self.store.dispatch(action)?;
+        if let Some(window) = promoting.as_ref() {
+            crate::little_handoff::promoted(window);
+        }
         self.prune_hard_reloads();
         let retry_profile = self.resolved_retry_profile(retry_hint, &outcome);
         if let Some(profile) = retry_profile {
@@ -1172,6 +1185,11 @@ impl AppCoordinator {
             self.reconcile();
         } else {
             self.mark_dirty();
+        }
+        if promoting.is_some()
+            && let Some(window) = outcome.window.clone()
+        {
+            self.effect(ShellEffect::FocusWindow { window });
         }
         Ok(outcome)
     }
