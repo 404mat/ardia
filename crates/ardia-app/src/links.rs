@@ -52,15 +52,10 @@ impl BatchOpened {
 
 pub type SettledLink = Box<dyn FnOnce(&crate::AppCoordinator, &BatchOpened) + Send>;
 
-pub enum LinkSettler {
-    Immediate(SettledLink),
-    Deferred(SettledLink),
-}
-
 #[derive(Default)]
 pub struct BatchSlots {
     next: usize,
-    ready: std::collections::BTreeMap<usize, Option<LinkSettler>>,
+    ready: std::collections::BTreeMap<usize, Option<SettledLink>>,
     opened: BatchOpened,
 }
 
@@ -73,8 +68,8 @@ impl LinkBatches {
     pub fn settle(
         &mut self,
         batch: Batch,
-        link: Option<LinkSettler>,
-    ) -> (Vec<(usize, Option<LinkSettler>)>, BatchOpened) {
+        link: Option<SettledLink>,
+    ) -> (Vec<(usize, Option<SettledLink>)>, BatchOpened) {
         if batch.len <= 1 {
             return (vec![(batch.index, link)], BatchOpened::default());
         }
