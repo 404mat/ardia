@@ -47,9 +47,10 @@ internal class TalkLabSessions(private val now: () -> Long, private val report: 
             if (current === this) current = null
             val closing = speaker
             speaker = null
-            if (recording && outputs != null) {
+            val written = outputs
+            if (recording && written != null) {
                 closing?.finishRecording()?.onFailure { report("recording failed: ${it.message}") }
-                runCatching { outputs.blockLog.writeText(blocks.toString()) }.onFailure { report("block log failed: ${it.message}") }
+                runCatching { written.blockLog.writeText(blocks.toString()) }.onFailure { report("block log failed: ${it.message}") }
             }
             closing?.close()
         }
