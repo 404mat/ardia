@@ -92,6 +92,20 @@ class PageMediaHoldTest {
     }
 
     @Test
+    fun theCheckFallsWhenTheHeldPausedVideoIsReleasedEvenAfterNewerPausesHaveLapsed() {
+        val keeper = PageMediaKeeper()
+        keeper.claim("a", pausedVideo(at = 100), now = 100)
+        keeper.claim("b", pausedVideo(at = 590_000).copy(ended = true), now = 590_000)
+        keeper.claim("c", pausedVideo(at = 590_100).copy(ended = true), now = 590_100)
+        val now = 591_200L
+        assertEquals("a", keeper.visibleHold(now, keepsPlaying = true))
+        assertEquals(100 + PageMediaKeeper.PAUSED_FOR_MS, keeper.nextCheckAt(now))
+        assertNull(keeper.visibleHold(100 + PageMediaKeeper.PAUSED_FOR_MS, keepsPlaying = true))
+        assertEquals("c", keeper.visibleHold(590_500, keepsPlaying = true))
+        assertEquals(590_100 + PageMediaKeeper.LINGER_MS, keeper.nextCheckAt(590_500))
+    }
+
+    @Test
     fun aVideoThatGoesAwayIsReleasedOneSecondLater() {
         val keeper = PageMediaKeeper()
         keeper.claim("video", video(startedAt = 0), now = 0)

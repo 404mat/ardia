@@ -20,7 +20,7 @@ class PageMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
     override fun getState(): State {
         val view = PageMediaSessionHub.view(System.currentTimeMillis().toDouble())
         if (view == null) {
-            return State.Builder().setAvailableCommands(Player.Commands.EMPTY).setPlaybackState(Player.STATE_IDLE).build()
+            return State.Builder().setAvailableCommands(commandsOf(PageMediaPlayerCommands.of(null))).setPlaybackState(Player.STATE_IDLE).build()
         }
         val metadata = MediaMetadata.Builder()
             .setTitle(view.title)
@@ -30,12 +30,8 @@ class PageMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
         val mediaId = PageMediaSessionHub.mediaId
         val item = MediaItemData.Builder(mediaId).setMediaItem(MediaItem.Builder().setMediaId(mediaId).build()).setMediaMetadata(metadata)
         view.durationMs?.let { item.setDurationUs(it * 1000) }
-        val commands = Player.Commands.Builder()
-            .addAll(Player.COMMAND_PLAY_PAUSE, Player.COMMAND_GET_CURRENT_MEDIA_ITEM, Player.COMMAND_GET_METADATA, Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD, Player.COMMAND_STOP)
-        if (view.canNext) commands.add(Player.COMMAND_SEEK_TO_NEXT)
-        if (view.canPrevious) commands.add(Player.COMMAND_SEEK_TO_PREVIOUS)
         return State.Builder()
-            .setAvailableCommands(commands.build())
+            .setAvailableCommands(commandsOf(PageMediaPlayerCommands.of(view)))
             .setPlaylist(listOf(item.build()))
             .setCurrentMediaItemIndex(0)
             .setPlaybackState(Player.STATE_READY)
@@ -46,6 +42,8 @@ class PageMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
             .setSeekForwardIncrementMs(view.skipMs)
             .build()
     }
+
+    private fun commandsOf(commands: Set<Int>): Player.Commands = Player.Commands.Builder().addAll(*commands.toIntArray()).build()
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         PageMediaSessionHub.send(if (playWhenReady) "play" else "pause")

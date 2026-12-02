@@ -44,6 +44,16 @@ class PageMediaKeeper {
 
     private fun holdAfterPause(claim: Claim): Long = if (claim.ended) LINGER_MS else PAUSED_FOR_MS
 
+    private fun heldPaused(now: Long): Pair<String, Long>? = claims.entries
+        .mapNotNull { (id, heard) -> pausedHoldEnds(heard.claim)?.takeIf { it > now }?.let { Triple(id, it, heard.claim.pausedAt ?: 0L) } }
+        .maxByOrNull { it.third }
+        ?.let { it.first to it.second }
+
+    private fun pausedHoldEnds(claim: Claim): Long? {
+        if (!claim.hasVideo || claim.playing) return null
+        return claim.pausedAt?.let { it + holdAfterPause(claim) }
+    }
+
     fun forget(id: String) {
         claims.remove(id)
         playAsked.remove(id)
@@ -55,8 +65,7 @@ class PageMediaKeeper {
         if (!keepsPlaying) return null
         val video = claims.entries.filter { it.value.claim.hasVideo }
         video.filter { fresh(it.value, now) }.maxByOrNull { it.value.claim.startedAt }?.let { return it.key }
-        video.filter { !it.value.claim.playing && now - (it.value.claim.pausedAt ?: now) < holdAfterPause(it.value.claim) }
-            .maxByOrNull { it.value.claim.pausedAt ?: 0L }?.let { return it.key }
+        heldPaused(now)?.let { return it.first }
         return lingering.maxByOrNull { it.value }?.key
     }
 
@@ -109,10 +118,7 @@ class PageMediaKeeper {
             if (id in kept.whileMemoryAllows && pausedAt != null) times += pausedAt + PAUSED_FOR_MS
         }
         for (until in playAsked.values) if (until > now) times += until
-        claims.values.filter { it.claim.hasVideo && !it.claim.playing && it.claim.pausedAt != null }.maxByOrNull { it.claim.pausedAt ?: 0L }?.claim?.let { held ->
-            val until = (held.pausedAt ?: 0L) + holdAfterPause(held)
-            if (until > now) times += until
-        }
+        heldPaused(now)?.let { times += it.second }
         for (until in lingering.values) if (until > now) times += until
         return times.minOrNull()
     }

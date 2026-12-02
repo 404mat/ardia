@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.util.Log
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
@@ -26,6 +27,7 @@ class PageMediaSessionService : MediaSessionService() {
             }
         })
         PageMediaSessionHub.serviceUp(foreground = ::isPlaybackOngoing, promote = ::triggerNotificationUpdate)
+        Log.i(TAG, "media session up, hub watchers ${PageMediaSessionHub.watching}")
     }
 
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
@@ -59,5 +61,6 @@ class PageMediaSessionService : MediaSessionService() {
 
     companion object {
         const val SESSION_ID = "ardia-page-media"
+        private const val TAG = "ArdiaMedia"
     }
 }
