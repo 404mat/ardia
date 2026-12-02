@@ -263,6 +263,10 @@ pub trait BrowserEngine {
     fn cancel_capture_copy(&self, job: u64) {
         let _ = job;
     }
+    fn capture_copy_is_live(&self, job: u64) -> bool {
+        let _ = job;
+        false
+    }
     fn release_capture(&self, frame: u64) {
         let _ = frame;
     }

@@ -34,6 +34,10 @@ static BOOL StillWanted(uint64_t job) {
   return job == 0 || LiveCopies()[@(job)] != nil;
 }
 
+BOOL ACCaptureCopyIsLive(uint64_t job) {
+  return job != 0 && StillWanted(job);
+}
+
 static void ForgetCopy(uint64_t job) {
   if (job) [LiveCopies() removeObject:@(job)];
 }

@@ -3095,6 +3095,12 @@ extern "C" ArdiaBridgeStatus ardia_bridge_capture_cancel_copy(uint64_t job) {
   });
 }
 
+extern "C" ArdiaBridgeStatus ardia_bridge_capture_copy_is_live(uint64_t job) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    return ACCaptureCopyIsLive(job) ? ARDIA_BRIDGE_OK : ARDIA_BRIDGE_FAILED;
+  });
+}
+
 extern "C" ArdiaBridgeStatus ardia_bridge_capture_release(uint64_t frame) {
   return Guarded([&]() -> ArdiaBridgeStatus {
     ACCaptureRelease(frame);

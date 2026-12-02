@@ -13,6 +13,7 @@ void ACCaptureBeginCopy(uint64_t tab, uint64_t job);
 void ACCaptureTabMoved(uint64_t tab);
 void ACCaptureCopyImage(NSData *encoded, CGSize points, uint64_t job, ACCaptureReply reply);
 void ACCaptureCancelCopy(uint64_t job);
+BOOL ACCaptureCopyIsLive(uint64_t job);
 void ACCaptureRelease(uint64_t frame);
 
 NS_ASSUME_NONNULL_END

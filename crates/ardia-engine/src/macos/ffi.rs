@@ -134,6 +134,7 @@ unsafe extern "C" {
     ) -> Status;
     pub fn ardia_bridge_capture_begin_copy(tab: u64, job: u64) -> Status;
     pub fn ardia_bridge_capture_cancel_copy(job: u64) -> Status;
+    pub fn ardia_bridge_capture_copy_is_live(job: u64) -> Status;
     pub fn ardia_bridge_capture_release(frame: u64) -> Status;
     pub fn ardia_bridge_tab_view(tab: u64, which: u32, out_view: *mut *mut c_void) -> Status;
     pub fn ardia_bridge_tab_password(

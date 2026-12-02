@@ -209,6 +209,17 @@ impl AppCoordinator {
             let shot = match params {
                 Some((params, points)) => {
                     let cover = engine.cover_page(engine_tab, false).await.ok().flatten();
+                    if !engine.capture_copy_is_live(attempt)
+                        || !me.upgrade().is_some_and(|me| {
+                            me.bridge.lock().capture.pages.is_current(&tab, attempt)
+                        })
+                    {
+                        if let Some(cover) = cover {
+                            let _ = engine.uncover_page(engine_tab, cover, true);
+                        }
+                        engine.cancel_capture_copy(attempt);
+                        return;
+                    }
                     let reply = engine
                         .devtools_call(
                             engine_tab,

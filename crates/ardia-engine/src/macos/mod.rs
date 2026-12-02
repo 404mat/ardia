@@ -1554,6 +1554,10 @@ impl BrowserEngine for MacEngine {
         let _ = unsafe { ffi::ardia_bridge_capture_cancel_copy(job) };
     }
 
+    fn capture_copy_is_live(&self, job: u64) -> bool {
+        unsafe { ffi::ardia_bridge_capture_copy_is_live(job) == ffi::OK }
+    }
+
     fn release_capture(&self, frame: u64) {
         let _ = unsafe { ffi::ardia_bridge_capture_release(frame) };
     }
