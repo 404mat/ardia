@@ -6,6 +6,13 @@ use parking_lot::Mutex;
 pub const KEYCHAIN_SERVICE: &str = "Ardia Connected Accounts";
 pub const ISOLATED_FILE: &str = "Connected Accounts.json";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SecretRead {
+    Found(String),
+    Missing,
+    Error,
+}
+
 pub struct SecretStore {
     isolated: Option<PathBuf>,
     lock: Mutex<()>,
@@ -23,6 +30,14 @@ impl SecretStore {
         SecretStore {
             isolated: Some(dir.join(ISOLATED_FILE)),
             lock: Mutex::new(()),
+        }
+    }
+
+    pub fn for_instance(data_dir: Option<&std::path::Path>, scratch: bool) -> SecretStore {
+        match (data_dir, scratch) {
+            (Some(dir), true) => SecretStore::isolated(dir.to_path_buf()),
+            (Some(_), false) => SecretStore::keychain(),
+            (None, _) => SecretStore::for_launch(),
         }
     }
 
@@ -58,12 +73,26 @@ impl SecretStore {
     }
 
     #[cfg_attr(debug_assertions, track_caller)]
-    pub fn get(&self, account: &str) -> Option<String> {
+    pub fn read(&self, account: &str) -> SecretRead {
         let _guard = ardia_profile::strict::lock(|| self.lock.lock());
         ardia_profile::strict::blocking(self.strict_kind());
         match &self.isolated {
-            Some(path) => self.load(path)?.get(account).cloned(),
-            None => keychain::get(account),
+            Some(path) => match self.load(path) {
+                Some(all) => match all.get(account).filter(|s| !s.is_empty()) {
+                    Some(value) => SecretRead::Found(value.clone()),
+                    None => SecretRead::Missing,
+                },
+                None => SecretRead::Error,
+            },
+            None => keychain::read(account),
+        }
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    pub fn get(&self, account: &str) -> Option<String> {
+        match self.read(account) {
+            SecretRead::Found(value) => Some(value),
+            SecretRead::Missing | SecretRead::Error => None,
         }
     }
 
@@ -106,13 +135,20 @@ mod keychain {
         delete_generic_password, get_generic_password, set_generic_password,
     };
 
-    use super::KEYCHAIN_SERVICE;
+    use super::{KEYCHAIN_SERVICE, SecretRead};
 
     const NOT_FOUND: i32 = -25300;
 
-    pub fn get(account: &str) -> Option<String> {
-        let bytes = get_generic_password(KEYCHAIN_SERVICE, account).ok()?;
-        String::from_utf8(bytes).ok().filter(|s| !s.is_empty())
+    pub fn read(account: &str) -> SecretRead {
+        match get_generic_password(KEYCHAIN_SERVICE, account) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(value) if !value.is_empty() => SecretRead::Found(value),
+                Ok(_) => SecretRead::Missing,
+                Err(_) => SecretRead::Error,
+            },
+            Err(e) if e.code() == NOT_FOUND => SecretRead::Missing,
+            Err(_) => SecretRead::Error,
+        }
     }
 
     pub fn set(account: &str, secret: &str) -> bool {
@@ -127,10 +163,92 @@ mod keychain {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod keychain {
-    pub fn get(_account: &str) -> Option<String> {
-        None
+    use super::SecretRead;
+    use crate::os_secrets::secret_service::{self, CONNECTED_ACCOUNTS};
+
+    pub fn read(account: &str) -> SecretRead {
+        match secret_service::lookup(&CONNECTED_ACCOUNTS, account) {
+            Ok(Some(bytes)) => match std::str::from_utf8(&bytes) {
+                Ok(value) if !value.is_empty() => SecretRead::Found(value.to_owned()),
+                Ok(_) => SecretRead::Missing,
+                Err(_) => SecretRead::Error,
+            },
+            Ok(None) => SecretRead::Missing,
+            Err(failure) => {
+                log::warn!("[secrets] a connected account couldn't be read: {failure}");
+                SecretRead::Error
+            }
+        }
+    }
+
+    pub fn set(account: &str, secret: &str) -> bool {
+        secret_service::store(&CONNECTED_ACCOUNTS, account, secret.as_bytes())
+            .inspect_err(|failure| {
+                log::warn!("[secrets] a connected account couldn't be saved: {failure}")
+            })
+            .is_ok()
+    }
+
+    pub fn delete(account: &str) -> bool {
+        secret_service::clear(&CONNECTED_ACCOUNTS, account)
+            .inspect_err(|failure| {
+                log::warn!("[secrets] a connected account couldn't be removed: {failure}")
+            })
+            .is_ok()
+    }
+}
+
+#[cfg(windows)]
+mod keychain {
+    use super::SecretRead;
+    use crate::os_secrets::sealed_folder::CONNECTED_ACCOUNTS;
+
+    fn folder() -> crate::os_secrets::sealed_folder::SealedFolder {
+        crate::os_secrets::real_folder(CONNECTED_ACCOUNTS)
+    }
+
+    pub fn read(account: &str) -> SecretRead {
+        match folder().load(account) {
+            Ok(Some(bytes)) => match std::str::from_utf8(&bytes) {
+                Ok(value) if !value.is_empty() => SecretRead::Found(value.to_owned()),
+                Ok(_) => SecretRead::Missing,
+                Err(_) => SecretRead::Error,
+            },
+            Ok(None) => SecretRead::Missing,
+            Err(problem) => {
+                log::warn!("[secrets] a connected account couldn't be read: {problem}");
+                SecretRead::Error
+            }
+        }
+    }
+
+    pub fn set(account: &str, secret: &str) -> bool {
+        folder()
+            .save(account, secret.as_bytes())
+            .inspect_err(|problem| {
+                log::warn!("[secrets] a connected account couldn't be saved: {problem}")
+            })
+            .is_ok()
+    }
+
+    pub fn delete(account: &str) -> bool {
+        folder()
+            .delete(account)
+            .inspect_err(|problem| {
+                log::warn!("[secrets] a connected account couldn't be removed: {problem}")
+            })
+            .is_ok()
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+mod keychain {
+    use super::SecretRead;
+
+    pub fn read(_account: &str) -> SecretRead {
+        SecretRead::Missing
     }
 
     pub fn set(_account: &str, _secret: &str) -> bool {
@@ -138,13 +256,29 @@ mod keychain {
     }
 
     pub fn delete(_account: &str) -> bool {
-        true
+        false
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scratch_instance_never_reaches_the_real_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SecretStore::for_instance(Some(dir.path()), true);
+        assert_eq!(
+            store.isolated.as_deref(),
+            Some(dir.path().join(ISOLATED_FILE).as_path())
+        );
+        assert!(store.set("github", "scratch-token"));
+        assert!(dir.path().join(ISOLATED_FILE).is_file());
+        assert_eq!(
+            SecretStore::for_instance(Some(dir.path()), false).isolated,
+            None
+        );
+    }
 
     #[test]
     fn isolated_store_round_trips_without_touching_the_keychain() {

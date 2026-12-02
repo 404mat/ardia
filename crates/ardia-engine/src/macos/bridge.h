@@ -90,6 +90,7 @@ ArdiaBridgeStatus ardia_bridge_menu_install(const char *json);
 ArdiaBridgeStatus ardia_bridge_menu_build_describe(const char *json, char **out_json);
 ArdiaBridgeStatus ardia_bridge_dock_menu_install(const char *json);
 ArdiaBridgeStatus ardia_bridge_alert(const char *json, void *window, uint64_t request);
+ArdiaBridgeStatus ardia_bridge_alert_take_away(uint64_t request);
 ArdiaBridgeStatus ardia_bridge_alert_describe(const char *json, char **out_json);
 ArdiaBridgeStatus ardia_bridge_file_panel(const char *json, void *window, uint64_t request);
 ArdiaBridgeStatus ardia_bridge_share(const char *json, void *view, double x, double y, double width, double height);
@@ -97,6 +98,7 @@ ArdiaBridgeStatus ardia_bridge_workspace(const char *json, char **out_json);
 ArdiaBridgeStatus ardia_bridge_install_app_events(bool urls, bool reopen);
 ArdiaBridgeStatus ardia_bridge_ask_before_terminating(void);
 ArdiaBridgeStatus ardia_bridge_set_terminate_check_seconds(double seconds);
+ArdiaBridgeStatus ardia_bridge_answer_terminate(bool quit, uint64_t asked);
 ArdiaBridgeStatus ardia_bridge_set_handoff(void *window, const char *url, const char *title);
 
 typedef void (*ArdiaHostedVoidSuper)(void *thunk);
