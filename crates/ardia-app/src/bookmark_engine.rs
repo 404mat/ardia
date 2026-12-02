@@ -361,7 +361,7 @@ fn rebase_ops_for_target(from: &Flat, to: &Flat, target: &Flat, engine: &str) ->
         !target
             .nodes
             .get(id)
-            .is_some_and(|target_node| target_node.folder == to_node.folder)
+            .is_some_and(|target_node| target_node.folder && to_node.folder)
     });
     ops
 }
@@ -814,6 +814,7 @@ fn tree_from_flat_with_pending(
 struct PendingUrlUpdate {
     old_url: String,
     confirmed_old_url: Option<String>,
+    baseline_unconfirmed: bool,
     attempted_url: String,
 }
 
@@ -1173,6 +1174,7 @@ fn collect_url_updates(base: &Flat, ops: &[Value]) -> HashMap<String, PendingUrl
             PendingUrlUpdate {
                 old_url,
                 confirmed_old_url: None,
+                baseline_unconfirmed: false,
                 attempted_url: attempted_url.to_owned(),
             },
         );
@@ -1244,6 +1246,14 @@ fn tree_pending_recreation_descendants<'a>(
         return HashSet::new();
     }
     let (bar, other) = roots_for(&tree.engine_profile);
+    if shadow.nodes.len() <= 2
+        && shadow
+            .nodes
+            .keys()
+            .all(|k| k.as_str() == bar || k.as_str() == other)
+    {
+        return HashSet::new();
+    }
     let is_kind_swap = |id: &str| {
         if id == bar || id == other {
             return false;
@@ -1256,15 +1266,27 @@ fn tree_pending_recreation_descendants<'a>(
         };
         shadow_node.folder != matches!(tree_node, BookmarkNode::Folder { .. })
     };
+    let mut tree_memo: HashMap<&'a str, bool> = HashMap::new();
+    let mut shadow_memo: HashMap<&str, bool> = HashMap::new();
+    let mut tree_path: Vec<&'a str> = Vec::new();
+    let mut tree_seen: HashSet<&'a str> = HashSet::new();
+    let mut shadow_path: Vec<&str> = Vec::new();
+    let mut shadow_seen: HashSet<&str> = HashSet::new();
     let mut out: HashSet<&'a str> = HashSet::new();
     for id in tree.pending_engine() {
         let mut blocked = false;
-        let mut seen_tree: HashSet<&str> = HashSet::new();
+        tree_path.clear();
+        tree_seen.clear();
         let mut cur = Some(id.as_str());
         while let Some(node_id) = cur {
-            if !seen_tree.insert(node_id) {
+            if let Some(&cached) = tree_memo.get(node_id) {
+                blocked = cached;
                 break;
             }
+            if !tree_seen.insert(node_id) {
+                break;
+            }
+            tree_path.push(node_id);
             if is_kind_swap(node_id) {
                 blocked = true;
                 break;
@@ -1277,18 +1299,30 @@ fn tree_pending_recreation_descendants<'a>(
                 None => None,
             };
         }
+        for &node_id in &tree_path {
+            tree_memo.insert(node_id, blocked);
+        }
         if !blocked {
-            let mut seen_shadow: HashSet<&str> = HashSet::new();
+            shadow_path.clear();
+            shadow_seen.clear();
             let mut cur = Some(id.as_str());
             while let Some(node_id) = cur {
-                if !seen_shadow.insert(node_id) {
+                if let Some(&cached) = shadow_memo.get(node_id) {
+                    blocked = cached;
                     break;
                 }
+                if !shadow_seen.insert(node_id) {
+                    break;
+                }
+                shadow_path.push(node_id);
                 if is_kind_swap(node_id) {
                     blocked = true;
                     break;
                 }
                 cur = shadow.nodes.get(node_id).and_then(|n| n.parent.as_deref());
+            }
+            for &node_id in &shadow_path {
+                shadow_memo.insert(node_id, blocked);
             }
         }
         if blocked {
@@ -1866,6 +1900,7 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
     });
     let mut verified_rejected: HashMap<String, RejectedUrl> = HashMap::new();
     let mut accepted_url_updates: HashMap<String, String> = HashMap::new();
+    let mut reverify_unconfirmed: HashMap<String, String> = HashMap::new();
     for (id, pending) in &verify_url_updates {
         let fetched_url = fetched
             .nodes
@@ -1877,13 +1912,13 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
                 && (u == pending.old_url.as_str()
                     || pending.confirmed_old_url.as_deref() == Some(u))
         });
+        let still_attempted = current_tree.as_deref().is_some_and(|t| {
+            matches!(
+                t.get(id),
+                Some(BookmarkNode::Url { url, .. }) if url == &pending.attempted_url
+            )
+        });
         if chrome_unchanged {
-            let still_attempted = current_tree.as_deref().is_some_and(|t| {
-                matches!(
-                    t.get(id),
-                    Some(BookmarkNode::Url { url, .. }) if url == &pending.attempted_url
-                )
-            });
             if still_attempted {
                 let baseline = fetched_url
                     .map(str::to_owned)
@@ -1895,6 +1930,11 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
                 verified_rejected.insert(id.clone(), rejected.clone());
                 rejected_urls.insert(id.clone(), rejected);
             }
+        } else if pending.baseline_unconfirmed
+            && still_attempted
+            && fetched_url.is_some_and(|u| u != pending.attempted_url.as_str())
+        {
+            reverify_unconfirmed.insert(id.clone(), pending.attempted_url.clone());
         } else {
             accepted_url_updates.insert(id.clone(), pending.attempted_url.clone());
             cleared_rejected_ids.push(id.clone());
@@ -2022,7 +2062,17 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
             (Some(base), Some(desired_flat)) => {
                 let desired_clean = flat_without_rejected(desired_flat, Some(base), &rejected_urls);
                 if let Some(attempt) = pending_attempt.as_deref() {
-                    let attempt_clean = flat_without_rejected(attempt, Some(base), &rejected_urls);
+                    let mut attempt_clean =
+                        flat_without_rejected(attempt, Some(base), &rejected_urls);
+                    if !superseded_rejected.is_empty() {
+                        for (id, rejected_desired) in &superseded_rejected {
+                            if let Some(node) = attempt_clean.nodes.get_mut(id)
+                                && !node.folder
+                            {
+                                node.url = Some(rejected_desired.clone());
+                            }
+                        }
+                    }
                     let recreated_missing: HashSet<&str> =
                         collect_recreated_subtree_ids(base, &attempt_clean, &fetched)
                             .into_iter()
@@ -2081,6 +2131,14 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
         );
         if !rescue_ops.is_empty() {
             chrome_flat = apply_ops(&chrome_flat, &rescue_ops, &engine);
+        }
+    }
+
+    for (id, attempted_url) in &reverify_unconfirmed {
+        if let Some(node) = chrome_flat.nodes.get_mut(id)
+            && !node.folder
+        {
+            node.url = Some(attempted_url.clone());
         }
     }
 
@@ -2203,8 +2261,10 @@ fn prepare_push_work(
                     .clone()
                     .unwrap_or_else(|| prev.old_url.clone()),
             );
-        } else if let Some(Some(confirmed)) = unverified_urls.get(id) {
-            pending.confirmed_old_url = Some(confirmed.clone());
+            pending.baseline_unconfirmed = true;
+        } else if let Some(confirmed_opt) = unverified_urls.get(id) {
+            pending.confirmed_old_url = confirmed_opt.clone();
+            pending.baseline_unconfirmed = true;
         }
     }
     let added_url_ids = collect_added_url_ids(&ops);
@@ -2411,19 +2471,15 @@ impl AppCoordinator {
                         entry.need_push = true;
                     }
                 } else {
-                    let drained = std::mem::take(&mut entry.verify_url_updates);
-                    if let Some(shadow) = entry.shadow.as_mut() {
-                        let mut copy = (**shadow).clone();
-                        for (id, pending) in drained {
-                            if let Some(node) = copy.nodes.get_mut(&id)
-                                && !node.folder
-                            {
-                                node.url = Some(pending.attempted_url);
-                            }
-                            let confirmed = pending.confirmed_old_url.unwrap_or(pending.old_url);
-                            entry.unverified_urls.entry(id).or_insert(Some(confirmed));
-                        }
-                        *shadow = Arc::new(copy);
+                    for (id, pending) in &entry.verify_url_updates {
+                        let confirmed = pending
+                            .confirmed_old_url
+                            .clone()
+                            .unwrap_or_else(|| pending.old_url.clone());
+                        entry
+                            .unverified_urls
+                            .entry(id.clone())
+                            .or_insert(Some(confirmed));
                     }
                     if had_push {
                         entry.need_push = true;
@@ -8838,6 +8894,417 @@ mod tests {
                 desired: "https://[bad2".into(),
                 chromium_baseline: Some("https://old.example/".into()),
             })
+        );
+    }
+
+    #[test]
+    fn failed_verification_read_exhaustion_preserves_invalid_url_on_later_read() {
+        use ardia_state::actions::Action;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let (bar, other) = roots_for("");
+        let id_a = bookmark_uuid_for("exhaust-verify-preserves-invalid");
+        let initial = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": id_a, "k": "u", "t": "A", "u": "https://old.example/", "a": 2 }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let chrome = Arc::new(Mutex::new(flat_from_engine(&initial, "").unwrap()));
+        let chrome_read = Arc::clone(&chrome);
+        let chrome_write = Arc::clone(&chrome);
+        let tree_calls = Arc::new(AtomicUsize::new(0));
+        let tree_count = Arc::clone(&tree_calls);
+
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_watch", |_, _| Ok(json!({ "ok": true })));
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_tree", move |_, _| {
+                let n = tree_count.fetch_add(1, Ordering::Relaxed);
+                if (1..=3).contains(&n) {
+                    return Err(ardia_engine::EngineError::BadReply(
+                        "transient verification error".into(),
+                    ));
+                }
+                Ok(engine_tree_from_flat(&chrome_read.lock(), ""))
+            });
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_apply", move |_, args| {
+                let ops = args
+                    .get("ops")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut guard = chrome_write.lock();
+                let mut filtered = Vec::new();
+                for op in ops {
+                    if op.get("op").and_then(Value::as_str) == Some("update")
+                        && op
+                            .get("u")
+                            .and_then(Value::as_str)
+                            .is_some_and(|u| u.contains('['))
+                    {
+                        continue;
+                    }
+                    filtered.push(op);
+                }
+                let reply = strict_chrome_apply(&mut guard, &filtered, "");
+                Ok(json!({
+                    "applied": reply["applied"].as_u64().unwrap_or(0) + 1,
+                    "skipped": 0,
+                    "invalid": []
+                }))
+            });
+
+        app.bridge.lock().bookmark_sync.engines.clear();
+        world.pump();
+
+        app.dispatch_action(Action::UpdateBookmark {
+            profile: ProfileId::default_profile(),
+            id: BookmarkId::new(id_a.as_str()),
+            title: None,
+            url: Some("https://[bad".into()),
+        })
+        .unwrap();
+        world.pump();
+        assert_eq!(tree_calls.load(Ordering::Relaxed), 4);
+
+        let changed = ardia_engine::ServiceEvent {
+            topic: "bookmarks.changed".into(),
+            profile: Some("/mock/Default".into()),
+            off_the_record: false,
+            payload: json!({ "profile": "/mock/Default" }),
+        };
+        app.engine_bookmarks_changed(&changed);
+        world.pump();
+
+        let stored = app.store().snapshot().bookmarks.get("").unwrap().clone();
+        assert!(
+            matches!(
+                stored.get(&id_a),
+                Some(BookmarkNode::Url { url, .. }) if url == "https://[bad"
+            ),
+            "later successful read after verification retry exhaustion must preserve editable invalid URL"
+        );
+        let bridge = app.bridge.lock();
+        let entry = bridge.bookmark_sync.engines.get("").unwrap();
+        assert!(entry.verify_url_updates.is_empty());
+        assert_eq!(
+            entry.rejected_urls.get(&id_a),
+            Some(&RejectedUrl {
+                desired: "https://[bad".into(),
+                chromium_baseline: Some("https://old.example/".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn invalid_edit_after_canonicalized_url_during_failed_verification_stays_editable() {
+        use ardia_state::actions::Action;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let (bar, other) = roots_for("");
+        let id_a = bookmark_uuid_for("canon-then-invalid-during-verify");
+        let initial = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": id_a, "k": "u", "t": "A", "u": "https://old.example/", "a": 2 }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let chrome = Arc::new(Mutex::new(flat_from_engine(&initial, "").unwrap()));
+        let chrome_read = Arc::clone(&chrome);
+        let chrome_write = Arc::clone(&chrome);
+        let tree_calls = Arc::new(AtomicUsize::new(0));
+        let tree_count = Arc::clone(&tree_calls);
+
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_watch", |_, _| Ok(json!({ "ok": true })));
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_tree", move |_, _| {
+                let n = tree_count.fetch_add(1, Ordering::Relaxed);
+                if (1..=4).contains(&n) {
+                    return Err(ardia_engine::EngineError::BadReply(
+                        "transient read error".into(),
+                    ));
+                }
+                Ok(engine_tree_from_flat(&chrome_read.lock(), ""))
+            });
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_apply", move |_, args| {
+                let ops = args
+                    .get("ops")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut guard = chrome_write.lock();
+                let mut filtered = Vec::new();
+                for mut op in ops {
+                    if op.get("op").and_then(Value::as_str) == Some("update")
+                        && let Some(u) = op.get("u").and_then(Value::as_str)
+                    {
+                        if u.contains('[') {
+                            continue;
+                        }
+                        if u == "https://new.example"
+                            && let Some(obj) = op.as_object_mut()
+                        {
+                            obj.insert("u".into(), Value::String("https://new.example/".into()));
+                        }
+                    }
+                    filtered.push(op);
+                }
+                let reply = strict_chrome_apply(&mut guard, &filtered, "");
+                Ok(json!({
+                    "applied": reply["applied"].as_u64().unwrap_or(0) + 1,
+                    "skipped": 0,
+                    "invalid": []
+                }))
+            });
+
+        let (tasks, waker) = manual_spawner(app);
+        app.bridge.lock().bookmark_sync.engines.clear();
+        drain_manual(app, "", &tasks, &waker, &|| app.engine_bookmarks_read(""));
+
+        world.engine.gate().hold_services(&["ac_bookmarks_tree"]);
+        app.dispatch_action(Action::UpdateBookmark {
+            profile: ProfileId::default_profile(),
+            id: BookmarkId::new(id_a.as_str()),
+            title: None,
+            url: Some("https://new.example".into()),
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while world.engine.gate().held().is_empty() {
+            assert!(std::time::Instant::now() < deadline);
+            poll_once(app, &tasks, &waker);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        app.dispatch_action(Action::UpdateBookmark {
+            profile: ProfileId::default_profile(),
+            id: BookmarkId::new(id_a.as_str()),
+            title: None,
+            url: Some("https://[bad".into()),
+        })
+        .unwrap();
+        world.engine.gate().stop_holding();
+        world.engine.gate().release_all();
+
+        drain_manual(app, "", &tasks, &waker, &|| {
+            let bridge = app.bridge.lock();
+            let entry = bridge.bookmark_sync.engines.get("").unwrap();
+            !entry.busy
+                && !entry.need_read
+                && !entry.need_push
+                && entry.verify_url_updates.is_empty()
+        });
+
+        assert_eq!(
+            chrome.lock().nodes[&id_a].url.as_deref(),
+            Some("https://new.example/")
+        );
+        let stored = app.store().snapshot().bookmarks.get("").unwrap().clone();
+        assert!(
+            matches!(
+                stored.get(&id_a),
+                Some(BookmarkNode::Url { url, .. }) if url == "https://[bad"
+            ),
+            "invalid URL queued during failed verification after canonicalized update must stay editable"
+        );
+        assert!(!app.bookmarks_need_push(&app.store().snapshot()));
+        let bridge = app.bridge.lock();
+        let entry = bridge.bookmark_sync.engines.get("").unwrap();
+        assert_eq!(
+            entry.rejected_urls.get(&id_a),
+            Some(&RejectedUrl {
+                desired: "https://[bad".into(),
+                chromium_baseline: Some("https://new.example/".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn recovery_with_pending_attempt_does_not_replay_superseded_rejected_url() {
+        let (bar, other) = roots_for("");
+        let id_x = bookmark_uuid_for("superseded-pending-x");
+        let id_y = bookmark_uuid_for("superseded-pending-y");
+
+        let base = Arc::new(
+            flat_from_engine(
+                &json!({
+                    "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                        { "id": id_x, "k": "u", "t": "X", "u": "https://old.example/", "a": 2 },
+                        { "id": id_y, "k": "u", "t": "Y1", "u": "https://y.example/", "a": 3 }
+                    ] },
+                    "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+                }),
+                "",
+            )
+            .unwrap(),
+        );
+        let attempt = Arc::new(
+            flat_from_engine(
+                &json!({
+                    "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                        { "id": id_x, "k": "u", "t": "X", "u": "https://old.example/", "a": 2 },
+                        { "id": id_y, "k": "u", "t": "Y2", "u": "https://y.example/", "a": 3 }
+                    ] },
+                    "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+                }),
+                "",
+            )
+            .unwrap(),
+        );
+        let current_flat = flat_from_engine(
+            &json!({
+                "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                    { "id": id_x, "k": "u", "t": "X", "u": "https://[bad", "a": 2 },
+                    { "id": id_y, "k": "u", "t": "Y2", "u": "https://y.example/", "a": 3 }
+                ] },
+                "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+            }),
+            "",
+        )
+        .unwrap();
+        let current = Arc::new(tree_from_flat(&current_flat, "", None, 10));
+
+        let mut rejected_urls = HashMap::new();
+        rejected_urls.insert(
+            id_x.clone(),
+            RejectedUrl {
+                desired: "https://[bad".into(),
+                chromium_baseline: Some("https://old.example/".into()),
+            },
+        );
+        let fetched = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": id_x, "k": "u", "t": "X", "u": "https://chrome-new.example/", "a": 2 },
+                { "id": id_y, "k": "u", "t": "Y1", "u": "https://y.example/", "a": 3 }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+
+        let ReadWork::Apply {
+            next_tree, to_send, ..
+        } = prepare_read_work(ReadInputs {
+            engine: String::new(),
+            answer: fetched.clone(),
+            shadow: Some(base),
+            pending_attempt: Some(attempt),
+            shown_tree: None,
+            synced_tree: None,
+            current_tree: Some(current),
+            rejected_urls,
+            verify_url_updates: HashMap::new(),
+            now: 20,
+        })
+        .expect("recovery read with superseded rejected URL")
+        else {
+            panic!("expected ReadWork::Apply");
+        };
+
+        assert!(
+            matches!(
+                next_tree.get(&id_x),
+                Some(BookmarkNode::Url { url, .. }) if url == "https://chrome-new.example/"
+            ),
+            "recovery with pending_attempt must adopt Chrome's newer URL instead of replaying superseded rejected URL"
+        );
+        assert_eq!(next_tree.get(&id_y).unwrap().title(), "Y2");
+        assert!(
+            !to_send
+                .iter()
+                .any(|op| op["id"] == id_x && op.get("u").is_some()),
+            "recovery must not emit a URL update for superseded rejected bookmark X"
+        );
+        let mut sim = flat_from_engine(&fetched, "").unwrap();
+        let reply = strict_chrome_apply(&mut sim, &to_send, "");
+        assert_eq!(reply["skipped"], 0);
+        assert_eq!(
+            sim.nodes[&id_x].url.as_deref(),
+            Some("https://chrome-new.example/")
+        );
+        assert_eq!(sim.nodes[&id_y].title, "Y2");
+    }
+
+    #[test]
+    fn folder_to_url_rebase_recreates_url_with_stale_sync_key() {
+        let (bar, other) = roots_for("");
+        let node_id = bookmark_uuid_for("folder-to-url-stale-key");
+
+        let base = Arc::new(
+            flat_from_engine(
+                &json!({
+                    "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                        { "id": node_id, "k": "f", "t": "Old Folder", "a": 2, "key": "stale-key", "c": [] }
+                    ] },
+                    "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+                }),
+                "",
+            )
+            .unwrap(),
+        );
+        let desired_flat = flat_from_engine(
+            &json!({
+                "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                    { "id": node_id, "k": "u", "t": "New Leaf", "u": "https://new-leaf.example/", "a": 5 }
+                ] },
+                "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+            }),
+            "",
+        )
+        .unwrap();
+        let current = Arc::new(tree_from_flat(&desired_flat, "", None, 10));
+        let fetched = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": node_id, "k": "u", "t": "Chrome Leaf", "u": "https://old-leaf.example/", "a": 3, "key": "stale-key" }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+
+        let ReadWork::Apply {
+            next_tree, to_send, ..
+        } = prepare_read_work(ReadInputs {
+            engine: String::new(),
+            answer: fetched.clone(),
+            shadow: Some(base),
+            pending_attempt: None,
+            shown_tree: None,
+            synced_tree: None,
+            current_tree: Some(current),
+            rejected_urls: HashMap::new(),
+            verify_url_updates: HashMap::new(),
+            now: 20,
+        })
+        .expect("folder to url rebase")
+        else {
+            panic!("expected ReadWork::Apply");
+        };
+
+        assert!(
+            matches!(
+                next_tree.get(&node_id),
+                Some(BookmarkNode::Url { sync_key: None, url, .. }) if url == "https://new-leaf.example/"
+            ),
+            "folder-to-URL replacement must clear stale sync_key in next_tree"
+        );
+        let mut sim = flat_from_engine(&fetched, "").unwrap();
+        let reply = strict_chrome_apply(&mut sim, &to_send, "");
+        assert_eq!(reply["skipped"], 0);
+        assert_eq!(sim.nodes[&node_id].key, None);
+        assert_eq!(
+            sim.nodes[&node_id].url.as_deref(),
+            Some("https://new-leaf.example/")
         );
     }
 }
