@@ -75,7 +75,8 @@ class ListSafetyTest {
 
     @Test
     fun theDepthEstimateCountsRangesNotJustParentheses() {
-        assertTrue(ListRegex.shape("[a-z]{0,700}").depth > ListRegex.MAX_TREE_DEPTH)
+        assertTrue(ListRegex.shape("[a-z]{0,800}").depth > ListRegex.MAX_TREE_DEPTH)
+        assertTrue(ListRegex.shape("[a-z]{200,915}").depth <= ListRegex.MAX_TREE_DEPTH)
         assertTrue(ListRegex.shape("[a-z]{400,1000}").depth <= ListRegex.MAX_TREE_DEPTH)
         assertTrue(ListRegex.shape("[a-z]{140,400}").depth <= ListRegex.MAX_TREE_DEPTH)
         assertTrue(ListRegex.shape("(".repeat(2_000) + "a" + ")".repeat(2_000)).depth > ListRegex.MAX_TREE_DEPTH)

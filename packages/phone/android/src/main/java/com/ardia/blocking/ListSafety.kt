@@ -25,7 +25,7 @@ internal object ListRegex {
 
     fun stepsFor(length: Int): Int = BASE_STEPS + STEPS_PER_CHARACTER * minOf(length, MAX_INPUT_LENGTH)
     private const val MAX_REPEAT_PRODUCT = 1_000
-    const val MAX_TREE_DEPTH = 1_280
+    const val MAX_TREE_DEPTH = 1_536
     private const val COMPILE_STACK_BYTES = 32L shl 20
     private val budgetSkips = java.util.concurrent.atomic.AtomicLong()
     private val depthSkips = java.util.concurrent.atomic.AtomicLong()
