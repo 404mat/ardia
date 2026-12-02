@@ -264,14 +264,12 @@ fn little_to_main(
 ) -> Result<Value, ControlError> {
     let state = c.store().snapshot();
     let w = window_of(&state, params.get("window"), LITTLE)?;
-    let tab = state.active_tab(w.as_str()).map(|t| t.id.clone());
-    c.dispatch_action(Action::PromoteLittleArdia { window: w })
+    let outcome = c
+        .dispatch_action(Action::PromoteLittleArdia { window: w })
         .map_err(failed)?;
-    let after = c.store().snapshot();
-    let moved = tab.as_ref().and_then(|t| after.tab(t.as_str()));
     Ok(json!({
-        "tab": moved.map(|t| t.id.as_str().to_owned()),
-        "window": moved.map(|t| t.window_id.as_str().to_owned()),
+        "tab": outcome.tab,
+        "window": outcome.window,
     }))
 }
 
@@ -343,9 +341,29 @@ fn close_in(
             format!("Window {w} stayed open: {UNSEEN}."),
         )));
     }
-    let reply = c.ask_warning(&warning);
+    let (mut reply, ask) = c.ask_warning_with(&warning, true);
     c.spawn(async move {
-        let answer = reply.await.unwrap_or_default();
+        let mut taken_away = false;
+        let answer = loop {
+            match futures::future::select(&mut reply, timer(POLL)).await {
+                futures::future::Either::Left((answer, _)) => break answer.unwrap_or_default(),
+                futures::future::Either::Right((Err(_), _)) => {
+                    let _ = ask.take_away();
+                    break (&mut reply).await.unwrap_or_default();
+                }
+                futures::future::Either::Right((Ok(()), _)) => {
+                    if !taken_away && !serving.serving() {
+                        taken_away = ask.take_away();
+                    }
+                }
+            }
+        };
+        if ask.had_no_sheet() {
+            return finish(Err(ControlError::new(
+                "refused",
+                format!("Window {w} stayed open: {UNSEEN}."),
+            )));
+        }
         let Ok(coordinator) = serving.still() else {
             return finish(Err(ControlError::new(
                 "refused",

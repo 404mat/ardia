@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub type OnChange = Box<dyn Fn(Vec<String>) + Send + Sync>;
@@ -6,29 +7,52 @@ pub fn resolved(path: &str) -> String {
     std::fs::canonicalize(path)
         .ok()
         .and_then(|p| p.to_str().map(str::to_owned))
-        .unwrap_or_else(|| path.trim_end_matches('/').to_owned())
+        .unwrap_or_else(|| trimmed(path).to_owned())
+}
+
+fn separated(rest: &str) -> bool {
+    rest.starts_with('/') || (cfg!(windows) && rest.starts_with('\\'))
+}
+
+fn trimmed(path: &str) -> &str {
+    if cfg!(windows) {
+        use std::path::Path;
+
+        let trimmed = path.trim_end_matches(['/', '\\']);
+        let original = Path::new(path);
+        if trimmed.len() < path.len() && original.has_root() && original.parent().is_none() {
+            return &path[..trimmed.len() + 1];
+        }
+        trimmed
+    } else {
+        path.trim_end_matches('/')
+    }
+}
+
+fn is_below(path: &str, ancestor: &str) -> bool {
+    path.strip_prefix(ancestor).is_some_and(|rest| {
+        !rest.is_empty()
+            && (separated(rest)
+                || ancestor.ends_with('/')
+                || (cfg!(windows) && ancestor.ends_with('\\')))
+    })
 }
 
 pub fn touches(changed: &str, root: &str) -> bool {
-    changed == root
-        || changed
-            .strip_prefix(root)
-            .is_some_and(|rest| rest.starts_with('/'))
-        || root
-            .strip_prefix(changed)
-            .is_some_and(|rest| rest.starts_with('/'))
+    changed == root || is_below(changed, root) || is_below(root, changed)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Root {
-    watched: String,
-    real: String,
-    stream: String,
+    watched: PathBuf,
+    real: PathBuf,
+    stream: PathBuf,
 }
 
 impl Root {
-    fn new(watched: String) -> Root {
-        let (stream, real) = existing_ancestor(watched.trim_end_matches('/'));
+    fn new(watched: impl Into<PathBuf>) -> Root {
+        let watched = watched.into();
+        let (stream, real) = existing_ancestor(&watched);
         Root {
             stream,
             real,
@@ -37,33 +61,51 @@ impl Root {
     }
 }
 
-fn existing_ancestor(path: &str) -> (String, String) {
-    let full = std::path::Path::new(path);
-    let mut at = full;
+fn existing_ancestor(path: &Path) -> (PathBuf, PathBuf) {
+    let mut at = path;
     while std::fs::symlink_metadata(at).is_err() {
         match at.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => at = parent,
             _ => break,
         }
     }
-    let stream = resolved(&at.to_string_lossy());
-    let rest = full.strip_prefix(at).unwrap_or(std::path::Path::new(""));
+    let stream = std::fs::canonicalize(at)
+        .ok()
+        .filter(|path| !cfg!(target_os = "macos") || path.to_str().is_some())
+        .unwrap_or_else(|| at.to_path_buf());
+    let rest = path.strip_prefix(at).unwrap_or(Path::new(""));
     let real = if rest.as_os_str().is_empty() {
         stream.clone()
     } else {
-        std::path::Path::new(&stream)
-            .join(rest)
-            .to_string_lossy()
-            .into_owned()
+        stream.join(rest)
     };
     (stream, real)
 }
 
-fn stream_paths(roots: &[Root]) -> Vec<String> {
-    let mut paths: Vec<String> = roots.iter().map(|r| r.stream.clone()).collect();
+fn stream_paths(roots: &[Root]) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = roots.iter().map(|r| r.stream.clone()).collect();
     paths.sort();
     paths.dedup();
     paths
+}
+
+fn path_is_below(path: &Path, ancestor: &Path) -> bool {
+    path != ancestor && path.starts_with(ancestor)
+}
+
+fn paths_touch(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+fn reported_paths(paths: Vec<PathBuf>) -> Vec<String> {
+    paths
+        .into_iter()
+        .map(|path| {
+            path.into_os_string()
+                .into_string()
+                .unwrap_or_else(|path| path.to_string_lossy().into_owned())
+        })
+        .collect()
 }
 
 const MUST_SCAN_SUB_DIRS: u32 = 0x0000_0001;
@@ -73,22 +115,16 @@ const UNMOUNT: u32 = 0x80;
 const REANCHOR_FLAGS: u32 = ROOT_CHANGED | MOUNT | UNMOUNT;
 const PASS_THROUGH_FLAGS: u32 = MUST_SCAN_SUB_DIRS | REANCHOR_FLAGS;
 
-fn hits(roots: &[Root], changed: &[(String, u32)]) -> Vec<String> {
+fn hits(roots: &[Root], changed: &[(PathBuf, u32)]) -> Vec<PathBuf> {
     roots
         .iter()
         .filter(|root| {
             let waiting_for_root = root.stream != root.real;
             changed.iter().any(|(path, flags)| {
-                let path = path.trim_end_matches('/');
-                if !touches(path, &root.real) {
+                if !paths_touch(path, &root.real) {
                     return false;
                 }
-                if waiting_for_root
-                    && root
-                        .real
-                        .strip_prefix(path)
-                        .is_some_and(|rest| rest.starts_with('/'))
-                {
+                if waiting_for_root && path_is_below(&root.real, path) {
                     return (flags & PASS_THROUGH_FLAGS) != 0
                         || std::fs::symlink_metadata(&root.real).is_ok();
                 }
@@ -105,6 +141,7 @@ mod platform {
     use objc2_foundation::{NSArray, NSString};
     use parking_lot::Mutex;
     use std::ffi::{CStr, c_char, c_void};
+    use std::os::unix::ffi::OsStrExt;
 
     type Stream = *mut c_void;
     type Queue = *mut c_void;
@@ -217,7 +254,7 @@ mod platform {
         }
         let inner = unsafe { &*(info as *const Inner) };
         let paths = paths as *const *const c_char;
-        let changed: Vec<(String, u32)> = (0..count)
+        let changed: Vec<_> = (0..count)
             .filter_map(|i| {
                 let path = unsafe { *paths.add(i) };
                 (!path.is_null()).then(|| {
@@ -227,9 +264,9 @@ mod platform {
                         unsafe { *flags.add(i) }
                     };
                     (
-                        unsafe { CStr::from_ptr(path) }
-                            .to_string_lossy()
-                            .into_owned(),
+                        PathBuf::from(std::ffi::OsStr::from_bytes(unsafe {
+                            CStr::from_ptr(path).to_bytes()
+                        })),
                         flag,
                     )
                 })
@@ -242,12 +279,9 @@ mod platform {
             let mut state = inner.state.lock();
             let ancestor_moved = state.roots.iter().any(|root| {
                 root.stream != root.real
-                    && changed.iter().any(|(path, _)| {
-                        let path = path.trim_end_matches('/');
-                        root.real
-                            .strip_prefix(path)
-                            .is_some_and(|rest| rest.starts_with('/'))
-                    })
+                    && changed
+                        .iter()
+                        .any(|(path, _)| path_is_below(&root.real, path))
             });
             let hit = hits(&state.roots, &changed);
             if (needs_reanchor || ancestor_moved) && !state.roots.is_empty() {
@@ -267,7 +301,7 @@ mod platform {
             hit
         };
         if !hit.is_empty() {
-            on_queue(|| (inner.on_change)(hit));
+            on_queue(|| (inner.on_change)(reported_paths(hit)));
         }
     }
 
@@ -305,7 +339,7 @@ mod platform {
         };
         let names: Vec<_> = stream_paths(roots)
             .iter()
-            .map(|path| NSString::from_str(path))
+            .filter_map(|path| path.to_str().map(NSString::from_str))
             .collect();
         let array = NSArray::from_retained_slice(&names);
         let mut context = Context {
@@ -450,23 +484,684 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    use super::*;
+    use std::sync::mpsc;
 
-    pub struct FolderWatcher;
+    use super::*;
+    use notify::event::{AccessKind, AccessMode, ModifyKind};
+    use notify::{EventKind, RecursiveMode, Watcher};
+    use parking_lot::Mutex;
+    use std::sync::Weak;
+
+    const FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    struct State {
+        watcher: Option<notify::RecommendedWatcher>,
+        streams: Vec<PathBuf>,
+        root_streams: usize,
+        roots: Vec<Root>,
+    }
+
+    enum Delivery {
+        Changes {
+            hits: Vec<PathBuf>,
+            refresh: bool,
+            reopen: bool,
+        },
+        Flush(mpsc::SyncSender<()>),
+    }
+
+    type Deliveries = mpsc::Sender<crate::counted::Counted<Delivery>>;
+
+    struct Shared {
+        roots: Mutex<Vec<Root>>,
+        state: Mutex<State>,
+        deliveries: Mutex<Option<Deliveries>>,
+    }
+
+    pub struct FolderWatcher {
+        shared: Arc<Shared>,
+    }
+
+    thread_local! {
+        static DELIVERING: std::cell::Cell<*const Shared> =
+            const { std::cell::Cell::new(std::ptr::null()) };
+    }
+
+    fn counts(kind: EventKind) -> bool {
+        match kind {
+            EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+            EventKind::Access(_) => false,
+            _ => true,
+        }
+    }
+
+    fn noticed(shared: &Shared, event: notify::Result<notify::Event>) {
+        let event = match event {
+            Ok(event) => event,
+            Err(problem) => {
+                log::warn!("[watch] a watched folder reported a problem: {problem}");
+                return;
+            }
+        };
+        let rescan = event.need_rescan();
+        if !rescan && !counts(event.kind) {
+            return;
+        }
+        let moved = matches!(
+            event.kind,
+            EventKind::Modify(ModifyKind::Name(_)) | EventKind::Remove(_)
+        );
+        let flags = if moved { ROOT_CHANGED } else { 0 };
+        let changed: Vec<_> = event.paths.into_iter().map(|path| (path, flags)).collect();
+        let roots = shared.roots.lock();
+        let hit = if rescan {
+            roots.iter().map(|root| root.watched.clone()).collect()
+        } else {
+            hits(&roots, &changed)
+        };
+        let reopen = rescan
+            || (moved
+                && changed.iter().any(|(path, _)| {
+                    roots
+                        .iter()
+                        .any(|root| root.stream == *path || path_is_below(&root.stream, path))
+                }));
+        let refresh = rescan
+            || ((moved || matches!(event.kind, EventKind::Create(_)))
+                && changed.iter().any(|(path, _)| {
+                    roots.iter().any(|root| {
+                        paths_touch(path, &root.real)
+                            || (cfg!(windows)
+                                && root.real != root.stream
+                                && path.parent() == Some(root.stream.as_path()))
+                    })
+                }));
+        drop(roots);
+        if hit.is_empty() && !refresh {
+            return;
+        }
+        if let Some(deliveries) = shared.deliveries.lock().as_ref() {
+            let _ = deliveries.send(crate::counted::Counted::new(Delivery::Changes {
+                hits: hit,
+                refresh,
+                reopen,
+            }));
+        }
+    }
+
+    fn deliver_each(
+        on_change: OnChange,
+        shared: Weak<Shared>,
+        deliveries: mpsc::Receiver<crate::counted::Counted<Delivery>>,
+    ) {
+        for delivery in deliveries {
+            delivery.run(|delivery| match delivery {
+                Delivery::Changes {
+                    mut hits,
+                    refresh,
+                    reopen,
+                } => {
+                    if refresh && let Some(shared) = shared.upgrade() {
+                        for appeared in FolderWatcher::refresh(&shared, reopen) {
+                            if !hits.contains(&appeared) {
+                                hits.push(appeared);
+                            }
+                        }
+                    }
+                    if !hits.is_empty() {
+                        DELIVERING.with(|delivering| {
+                            let previous = delivering.replace(shared.as_ptr());
+                            on_change(reported_paths(hits));
+                            delivering.set(previous);
+                        });
+                    }
+                }
+                Delivery::Flush(done) => {
+                    let _ = done.send(());
+                }
+            });
+        }
+    }
+
+    fn ancestor_paths(streams: &[PathBuf]) -> std::collections::BTreeSet<PathBuf> {
+        streams
+            .iter()
+            .flat_map(|stream| stream.ancestors().skip(1))
+            .filter(|parent| {
+                !parent.as_os_str().is_empty()
+                    && !streams.iter().any(|stream| parent.starts_with(stream))
+            })
+            .map(Path::to_path_buf)
+            .collect()
+    }
 
     impl FolderWatcher {
-        pub fn new(_on_change: OnChange) -> FolderWatcher {
-            FolderWatcher
+        pub fn new(on_change: OnChange) -> FolderWatcher {
+            let (sender, receiver) = mpsc::channel();
+            let shared = Arc::new(Shared {
+                roots: Mutex::new(Vec::new()),
+                deliveries: Mutex::new(None),
+                state: Mutex::new(State {
+                    watcher: None,
+                    streams: Vec::new(),
+                    root_streams: 0,
+                    roots: Vec::new(),
+                }),
+            });
+            let weak = Arc::downgrade(&shared);
+            let started = crate::counted::thread_under(
+                "ardia-folder-watch",
+                crate::counted::token(),
+                move || deliver_each(on_change, weak, receiver),
+            );
+            if let Err(problem) = &started {
+                log::warn!("[watch] folder changes can't be delivered: {problem}");
+            }
+            *shared.deliveries.lock() = started.ok().map(|()| sender);
+            FolderWatcher { shared }
         }
 
-        pub fn watch(&self, _paths: Vec<String>) {}
+        fn refresh(shared: &Arc<Shared>, reopen: bool) -> Vec<PathBuf> {
+            let mut state = shared.state.lock();
+            let next = state
+                .roots
+                .iter()
+                .map(|root| Root::new(root.watched.clone()))
+                .collect();
+            Self::set_roots(shared, &mut state, next, reopen)
+                .into_iter()
+                .filter(|root| {
+                    root.stream != root.real && std::fs::symlink_metadata(&root.watched).is_ok()
+                })
+                .map(|root| root.watched)
+                .collect()
+        }
 
-        pub fn stop(&self) {}
+        fn stop_streams(state: &mut State) {
+            if let Some(watcher) = state.watcher.as_mut() {
+                for stream in state.streams.drain(..) {
+                    let _ = watcher.unwatch(&stream);
+                }
+            }
+            state.streams.clear();
+            state.root_streams = 0;
+            state.watcher = None;
+        }
 
-        pub fn flush(&self) {}
+        fn restart(shared: &Arc<Shared>, state: &mut State) {
+            Self::stop_streams(state);
+            if state.roots.is_empty() {
+                return;
+            }
+            let shared = Arc::downgrade(shared);
+            let made = notify::recommended_watcher(move |event| {
+                if let Some(shared) = shared.upgrade() {
+                    noticed(&shared, event);
+                }
+            });
+            let mut watcher = match made {
+                Ok(watcher) => watcher,
+                Err(problem) => {
+                    log::warn!("[watch] folders can't be watched: {problem}");
+                    return;
+                }
+            };
+            let paths = stream_paths(&state.roots);
+            let watches = paths
+                .iter()
+                .cloned()
+                .map(|stream| (stream, RecursiveMode::Recursive));
+            let watches = watches.chain(
+                ancestor_paths(&paths)
+                    .into_iter()
+                    .map(|path| (path, RecursiveMode::NonRecursive)),
+            );
+            for (stream, mode) in watches {
+                match watcher.watch(&stream, mode) {
+                    Ok(()) => {
+                        state.streams.push(stream);
+                        state.root_streams += usize::from(mode == RecursiveMode::Recursive);
+                    }
+                    Err(problem) => log::warn!("[watch] a folder can't be watched: {problem}"),
+                }
+            }
+            if !state.streams.is_empty() {
+                state.watcher = Some(watcher);
+            }
+        }
+
+        fn set_roots(
+            shared: &Arc<Shared>,
+            state: &mut State,
+            next: Vec<Root>,
+            reopen: bool,
+        ) -> Vec<Root> {
+            let same = next
+                .iter()
+                .map(|r| (&r.real, &r.stream))
+                .eq(state.roots.iter().map(|r| (&r.real, &r.stream)));
+            let missing = same && state.root_streams < stream_paths(&next).len();
+            *shared.roots.lock() = next.clone();
+            let previous = std::mem::replace(&mut state.roots, next);
+            if reopen || !same || missing {
+                Self::restart(shared, state);
+            }
+            previous
+        }
+
+        pub fn watch(&self, paths: Vec<String>) {
+            self.watch_paths(paths.into_iter().map(PathBuf::from).collect());
+        }
+
+        pub(crate) fn watch_paths(&self, paths: Vec<PathBuf>) {
+            let next = paths.into_iter().map(Root::new).collect();
+            Self::set_roots(&self.shared, &mut self.shared.state.lock(), next, false);
+        }
+
+        pub fn stop(&self) {
+            let mut state = self.shared.state.lock();
+            state.roots.clear();
+            self.shared.roots.lock().clear();
+            Self::stop_streams(&mut state);
+            drop(state);
+            self.flush();
+        }
+
+        pub fn flush(&self) {
+            if DELIVERING.with(|delivering| delivering.get() == Arc::as_ptr(&self.shared)) {
+                return;
+            }
+            let (done, flushed) = mpsc::sync_channel(1);
+            let sent = self
+                .shared
+                .deliveries
+                .lock()
+                .as_ref()
+                .is_some_and(|deliveries| {
+                    deliveries
+                        .send(crate::counted::Counted::new(Delivery::Flush(done)))
+                        .is_ok()
+                });
+            if sent {
+                let _ = flushed.recv_timeout(FLUSH_WAIT);
+            }
+        }
 
         pub fn watching(&self) -> bool {
-            false
+            self.shared.state.lock().root_streams != 0
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_pathless_rescan_reports_every_watched_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots: Vec<_> = ["plugins", "themes"]
+            .into_iter()
+            .map(|name| {
+                let path = dir.path().join(name);
+                std::fs::create_dir(&path).unwrap();
+                path.to_str().unwrap().to_owned()
+            })
+            .collect();
+        let (send, received) = mpsc::channel();
+        let watcher = FolderWatcher::new(Box::new(move |paths| send.send(paths).unwrap()));
+        watcher.watch(roots.clone());
+        let event = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        noticed(&watcher.shared, Ok(event));
+        assert_eq!(
+            received
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+            roots
+        );
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    fn a_non_utf8_folder_is_watched_for_manifest_changes() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir
+            .path()
+            .join(OsStr::from_bytes(b"config-\xff"))
+            .join("chromium/NativeMessagingHosts");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (changed, received) = mpsc::channel();
+        let watcher = FolderWatcher::new(Box::new(move |_| {
+            let _ = changed.send(());
+        }));
+        watcher.watch_paths(vec![folder.clone()]);
+        assert!(watcher.watching());
+        write_until_seen(
+            |touch| std::fs::write(folder.join("host.json"), touch.to_string()).unwrap(),
+            || received.try_recv().is_ok(),
+            "a manifest change under a non-UTF-8 config folder",
+        );
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    fn a_pathless_rescan_rearms_recursive_subscriptions() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("plugins");
+        let child = root.join("nested");
+        std::fs::create_dir_all(&child).unwrap();
+        let roots = vec![root.to_str().unwrap().to_owned()];
+        let (send, received) = mpsc::channel();
+        let watcher = FolderWatcher::new(Box::new(move |paths| {
+            let _ = send.send(paths);
+        }));
+        watcher.watch(roots.clone());
+        {
+            let mut state = watcher.shared.state.lock();
+            let stream = state.roots[0].stream.clone();
+            state
+                .watcher
+                .as_mut()
+                .unwrap()
+                .unwatch(std::path::Path::new(&stream))
+                .unwrap();
+        }
+
+        let event = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        noticed(&watcher.shared, Ok(event));
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(5)).unwrap(),
+            roots
+        );
+        std::fs::write(child.join("plugin.json"), "{}").unwrap();
+        assert_eq!(
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("write under the rearmed root"),
+            roots
+        );
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn unchanged_roots_retry_a_failed_registration_after_partial_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("plugins");
+        let second = dir.path().join("themes");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let roots =
+            [first, second.clone()].map(|path| Root::new(path.to_str().unwrap().to_owned()));
+        std::fs::remove_dir(&second).unwrap();
+
+        let watcher = FolderWatcher::new(Box::new(|_| {}));
+        let mut state = watcher.shared.state.lock();
+        FolderWatcher::set_roots(&watcher.shared, &mut state, roots.to_vec(), false);
+        assert!(state.streams.contains(&roots[0].stream));
+        assert!(!state.streams.contains(&roots[1].stream));
+
+        std::fs::create_dir(&second).unwrap();
+        FolderWatcher::set_roots(&watcher.shared, &mut state, roots.to_vec(), false);
+        assert!(state.streams.contains(&roots[0].stream));
+        assert!(state.streams.contains(&roots[1].stream));
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_watcher_callback_flushes_other_watchers_after_their_delivery() {
+        use std::time::Duration;
+
+        let wait = Duration::from_secs(5);
+        let deliver_change = |watcher: &FolderWatcher| {
+            watcher
+                .shared
+                .deliveries
+                .lock()
+                .as_ref()
+                .unwrap()
+                .send(crate::counted::Counted::new(Delivery::Changes {
+                    hits: vec!["changed".into()],
+                    refresh: false,
+                    reopen: false,
+                }))
+                .unwrap();
+        };
+        let (inside_second, second_started) = mpsc::channel();
+        let (resume_second, resume) = mpsc::channel();
+        let resume = Mutex::new(resume);
+        let second = Arc::new(FolderWatcher::new(Box::new(move |_| {
+            inside_second.send(()).unwrap();
+            resume.lock().recv_timeout(wait).unwrap();
+        })));
+        deliver_change(&second);
+        second_started.recv_timeout(wait).unwrap();
+
+        let (inside_first, first_started) = mpsc::channel();
+        let (flushed, finished) = mpsc::channel();
+        let first = FolderWatcher::new(Box::new(move |_| {
+            inside_first.send(()).unwrap();
+            second.flush();
+            flushed.send(()).unwrap();
+        }));
+        deliver_change(&first);
+        first_started.recv_timeout(wait).unwrap();
+        let early = finished.recv_timeout(Duration::from_millis(250));
+        resume_second.send(()).unwrap();
+
+        assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
+        finished.recv_timeout(wait).unwrap();
+    }
+
+    #[cfg(all(test, windows))]
+    #[test]
+    fn a_missing_windows_folder_appears_with_the_on_disk_casing() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let requested = dir.path().join("configuration").join("plugins");
+        let ancestor = dir.path().join("Configuration");
+        let actual = ancestor.join("Plugins");
+        let roots = vec![requested.to_str().unwrap().to_owned()];
+        let (send, received) = mpsc::channel();
+        let watcher = FolderWatcher::new(Box::new(move |paths| {
+            let _ = send.send(paths);
+        }));
+        watcher.watch(roots.clone());
+        assert!(watcher.watching());
+
+        let created = |path: &std::path::Path| {
+            notify::Event::new(EventKind::Create(notify::event::CreateKind::Folder))
+                .add_path(std::fs::canonicalize(path).unwrap())
+        };
+        let unrelated = dir.path().join("Configuration-Old");
+        std::fs::create_dir(&unrelated).unwrap();
+        noticed(&watcher.shared, Ok(created(&unrelated)));
+        watcher.flush();
+        assert!(received.try_recv().is_err());
+
+        std::fs::create_dir_all(&actual).unwrap();
+        noticed(&watcher.shared, Ok(created(&ancestor)));
+        assert_eq!(
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the missing folder appeared"),
+            roots
+        );
+        watcher.flush();
+        while received.try_recv().is_ok() {}
+        std::fs::write(actual.join("plugin.json"), "{}").unwrap();
+        assert_eq!(
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a write in the reanchored folder"),
+            roots
+        );
+    }
+
+    #[cfg(all(test, windows))]
+    #[test]
+    fn replacing_an_existing_windows_directory_keeps_the_watch_live() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("plugins");
+        std::fs::create_dir(&folder).unwrap();
+        let paths = vec![folder.to_str().unwrap().to_owned()];
+        let (changes, received) = mpsc::channel();
+        let watcher = FolderWatcher::new(Box::new(move |paths| {
+            let _ = changes.send(paths);
+        }));
+        watcher.watch(paths.clone());
+        assert!(watcher.watching());
+
+        std::fs::rename(&folder, dir.path().join("plugins-old")).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("replacement event"),
+            paths
+        );
+        watcher.flush();
+        while received.try_recv().is_ok() {}
+        std::fs::write(folder.join("plugin.json"), "{}").unwrap();
+        assert_eq!(
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("write in replacement folder"),
+            paths
+        );
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    fn ancestor_subscriptions_do_not_hide_a_failed_root_subscription() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("plugins");
+        std::fs::create_dir(&folder).unwrap();
+        let watched = folder.to_str().unwrap().to_owned();
+        let root = Root::new(watched.clone());
+        std::fs::remove_dir(&folder).unwrap();
+
+        let watcher = FolderWatcher::new(Box::new(|_| {}));
+        FolderWatcher::set_roots(
+            &watcher.shared,
+            &mut watcher.shared.state.lock(),
+            vec![root],
+            false,
+        );
+        assert!(watcher.shared.state.lock().watcher.is_some());
+        assert!(!watcher.watching());
+
+        std::fs::create_dir(&folder).unwrap();
+        watcher.watch(vec![watched]);
+        assert!(watcher.watching());
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    fn moving_an_ancestor_of_an_existing_leaf_reanchors_to_its_replacement() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ancestor = dir.path().join("config");
+        let folder = ancestor.join("addons/plugins");
+        std::fs::create_dir_all(&folder).unwrap();
+        let roots = vec![folder.to_str().unwrap().to_owned()];
+        let (changes, received) = mpsc::channel();
+        let watcher = FolderWatcher::new(Box::new(move |paths| {
+            let _ = changes.send(paths);
+        }));
+        watcher.watch(roots.clone());
+        assert!(watcher.watching());
+
+        std::fs::write(dir.path().join("unrelated.json"), "{}").unwrap();
+        assert!(received.recv_timeout(Duration::from_millis(250)).is_err());
+
+        std::fs::rename(&ancestor, dir.path().join("config-old")).unwrap();
+        assert_eq!(
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("ancestor removal"),
+            roots
+        );
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("leaf replacement"),
+            roots
+        );
+        watcher.flush();
+        while received.try_recv().is_ok() {}
+
+        std::fs::write(folder.join("plugin.json"), "{}").unwrap();
+        assert_eq!(
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("write in replacement leaf"),
+            roots
+        );
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    fn recreating_a_watched_folder_before_delivery_keeps_the_watch_live() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("plugins");
+        std::fs::create_dir(&folder).unwrap();
+        let roots = vec![folder.to_str().unwrap().to_owned()];
+        let (changes, received) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let paused = Mutex::new(paused);
+        let first = AtomicBool::new(true);
+        let watcher = FolderWatcher::new(Box::new(move |paths| {
+            let _ = changes.send(paths);
+            if first.swap(false, Ordering::Relaxed) {
+                let _ = paused.lock().recv_timeout(Duration::from_secs(10));
+            }
+        }));
+        watcher.watch(roots.clone());
+        assert!(watcher.watching());
+        let rescan = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        noticed(&watcher.shared, Ok(rescan));
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(5)).unwrap(),
+            roots
+        );
+
+        std::fs::remove_dir(&folder).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("folder removal"),
+            roots
+        );
+        watcher.flush();
+        while received.try_recv().is_ok() {}
+
+        std::fs::write(folder.join("plugin.json"), "{}").unwrap();
+        assert_eq!(
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("write in replacement folder"),
+            roots
+        );
+    }
+
+    impl Drop for FolderWatcher {
+        fn drop(&mut self) {
+            let mut state = self.shared.state.lock();
+            state.roots.clear();
+            self.shared.roots.lock().clear();
+            Self::stop_streams(&mut state);
+            self.shared.deliveries.lock().take();
         }
     }
 }
@@ -506,6 +1201,24 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    #[cfg(windows)]
+    #[test]
+    fn trailing_separators_preserve_windows_drive_roots() {
+        for (path, expected) in [
+            (r"C:\", r"C:\"),
+            (r"C:\\", r"C:\"),
+            ("C:/", "C:/"),
+            (r"\\?\C:\", r"\\?\C:\"),
+            (r"C:\plugins\\", r"C:\plugins"),
+            ("C:", "C:"),
+        ] {
+            assert_eq!(trimmed(path), expected);
+        }
+        assert!(touches(r"C:\plugins\idea.json", trimmed(r"C:\")));
+        assert!(touches(trimmed(r"\\?\C:\"), r"\\?\C:\plugins"));
+        assert!(!touches(r"D:\plugins", trimmed(r"C:\")));
+    }
+
     #[test]
     fn a_change_matches_its_root_its_children_and_its_parents() {
         assert!(touches("/a/b", "/a/b"));
@@ -520,12 +1233,30 @@ mod tests {
         }];
         assert_eq!(
             hits(&roots, &[("/r/x/one".into(), 0)]),
-            vec!["/w/x".to_owned()]
+            vec![PathBuf::from("/w/x")]
         );
         assert!(hits(&roots, &[("/r/y".into(), 0)]).is_empty());
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
+    #[test]
+    fn watch_matching_preserves_non_utf8_path_components() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root::new(dir.path().join(OsStr::from_bytes(b"config-\xff")));
+        let beside = root.stream.join(OsStr::from_bytes(b"config-\xfe"));
+        assert!(hits(std::slice::from_ref(&root), &[(beside, 0)]).is_empty());
+        assert_eq!(
+            hits(
+                std::slice::from_ref(&root),
+                &[(root.real.join("host.json"), 0)]
+            ),
+            vec![root.watched]
+        );
+    }
+
     #[test]
     fn writing_into_a_watched_folder_reports_that_folder() {
         let dir = std::env::temp_dir().join(format!("ardia-watch-{}", std::process::id()));
@@ -560,49 +1291,93 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
+    fn a_change_handler_can_rewatch_and_flush_without_waiting_on_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("plugins");
+        std::fs::create_dir_all(&folder).unwrap();
+        let other = dir.path().join("themes");
+        std::fs::create_dir_all(&other).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let tx = parking_lot::Mutex::new(tx);
+        let slot: Arc<parking_lot::Mutex<Option<Arc<FolderWatcher>>>> = Arc::default();
+        let inner = slot.clone();
+        let other_path = other.to_str().unwrap().to_owned();
+        let watcher = Arc::new(FolderWatcher::new(Box::new(move |paths| {
+            if let Some(watcher) = inner.lock().clone() {
+                watcher.watch(vec![other_path.clone()]);
+                watcher.flush();
+            }
+            let _ = tx.lock().send(paths);
+        })));
+        *slot.lock() = Some(watcher.clone());
+        watcher.watch(vec![folder.to_str().unwrap().to_owned()]);
+        let mut got = None;
+        write_until_seen(
+            |touch| std::fs::write(folder.join("p.json"), touch.to_string()).unwrap(),
+            || {
+                got = rx.try_recv().ok();
+                got.is_some()
+            },
+            "a change while the handler rewatches",
+        );
+        assert!(watcher.watching());
+        let mut again = None;
+        write_until_seen(
+            |touch| std::fs::write(other.join("t.json"), touch.to_string()).unwrap(),
+            || {
+                again = rx.try_recv().ok();
+                again.is_some()
+            },
+            "a change in the folder the handler switched to",
+        );
+        slot.lock().take();
+        watcher.stop();
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn a_missing_folder_streams_from_its_nearest_parent_but_matches_only_itself() {
         let dir = std::env::temp_dir().join(format!("ardia-watch-missing-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let missing = dir.join("config/plugins");
         let root = Root::new(missing.to_str().unwrap().to_owned());
-        assert_eq!(root.stream, resolved(dir.to_str().unwrap()));
-        assert_eq!(
-            root.real,
-            format!("{}/config/plugins", resolved(dir.to_str().unwrap()))
-        );
+        assert_eq!(root.stream, dir.canonicalize().unwrap());
+        assert_eq!(root.real, root.stream.join("config/plugins"));
         assert_eq!(stream_paths(&[root.clone(), root.clone()]).len(), 1);
-        let beside = (format!("{}/session.json", root.stream), 0);
+        let beside = (root.stream.join("session.json"), 0);
         assert!(hits(std::slice::from_ref(&root), &[beside]).is_empty());
-        assert!(hits(std::slice::from_ref(&root), &[(root.stream.clone(), 0)]).is_empty());
+        let ancestors = [(root.stream.clone(), 0), (root.stream.join("config"), 0)];
+        assert!(hits(std::slice::from_ref(&root), &ancestors).is_empty());
         assert_eq!(
             hits(
                 std::slice::from_ref(&root),
                 &[(root.stream.clone(), MUST_SCAN_SUB_DIRS)]
             ),
-            vec![missing.to_str().unwrap().to_owned()]
+            vec![missing.clone()]
         );
         assert_eq!(
             hits(
                 std::slice::from_ref(&root),
                 &[(root.stream.clone(), ROOT_CHANGED)]
             ),
-            vec![missing.to_str().unwrap().to_owned()]
+            vec![missing.clone()]
         );
-        let inside = (format!("{}/agent-inbox/plugin.json", root.real), 0);
+        let inside = (root.real.join("agent-inbox/plugin.json"), 0);
         assert_eq!(
             hits(std::slice::from_ref(&root), &[inside]),
-            vec![missing.to_str().unwrap().to_owned()]
+            vec![missing.clone()]
         );
         std::fs::create_dir_all(&missing).unwrap();
         assert_eq!(
             hits(std::slice::from_ref(&root), &[(root.stream.clone(), 0)]),
-            vec![missing.to_str().unwrap().to_owned()]
+            vec![missing]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn renaming_a_watched_ancestor_reanchors_before_the_leaf_appears() {
         let dir = std::env::temp_dir().join(format!("ardia-watch-reanchor-{}", std::process::id()));
@@ -635,7 +1410,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn writes_beside_a_missing_folder_are_ignored_until_it_appears() {
         let dir = std::env::temp_dir().join(format!("ardia-watch-appear-{}", std::process::id()));
@@ -661,7 +1435,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn creating_a_missing_ancestor_as_a_symlink_reanchors_before_the_leaf_appears() {
         let dir = std::env::temp_dir().join(format!("ardia-watch-symlink-{}", std::process::id()));

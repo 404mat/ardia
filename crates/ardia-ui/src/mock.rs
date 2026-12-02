@@ -309,6 +309,7 @@ struct Recorded {
     settings_revision: u64,
     settings_replies: Vec<(String, Result<serde_json::Value, String>)>,
     menu_pick: Option<Option<String>>,
+    held_menus: Option<Vec<futures::channel::oneshot::Sender<Option<String>>>>,
     prompt_answer: Option<Option<String>>,
     arc_themes: Vec<crate::host::ArcThemeChoice>,
     open_when_done: Vec<String>,
@@ -326,6 +327,8 @@ struct Recorded {
     suggestion_asks: Vec<SuggestionAsk>,
     downloads: Option<crate::host::DownloadSettings>,
     live_pointer: Option<gpui::Point<gpui::Pixels>>,
+    #[cfg(test)]
+    scrolled_down: std::collections::HashSet<TabId>,
 }
 
 pub struct MockUiHost {
@@ -372,6 +375,12 @@ impl MockUiHost {
             .filter_map(|window| state.active_tab(window.as_str()))
             .map(|tab| tab.id.clone())
             .collect();
+    }
+
+    #[cfg(test)]
+    pub fn scroll_toolbar_down(&self, tab: &TabId) {
+        self.recorded.lock().scrolled_down.insert(tab.clone());
+        self.signal.emit(HostTopics::PAGE);
     }
 
     pub fn set_live_pointer(&self, at: Option<gpui::Point<gpui::Pixels>>) {
@@ -787,6 +796,25 @@ impl MockUiHost {
         self.recorded.lock().menu_pick = pick;
     }
 
+    pub fn hold_menus(&self) {
+        self.recorded.lock().held_menus = Some(Vec::new());
+    }
+
+    pub fn resolve_menu(&self, pick: Option<String>) -> bool {
+        let sender = self
+            .recorded
+            .lock()
+            .held_menus
+            .as_mut()
+            .and_then(|held| (!held.is_empty()).then(|| held.remove(0)));
+        if let Some(sender) = sender {
+            let _ = sender.send(pick);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn set_prompt_answer(&self, answer: Option<Option<String>>) {
         self.recorded.lock().prompt_answer = answer;
     }
@@ -921,7 +949,7 @@ impl UiHost for MockUiHost {
             .push(tab_id.clone());
     }
 
-    fn switcher_keys_held(&self) -> bool {
+    fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {
         !self.recorded.lock().switcher_keys_up
     }
 
@@ -1303,6 +1331,16 @@ impl UiHost for MockUiHost {
 
     fn share_tab(&self, tab: TabId) {
         self.record(HostCall::Share(tab));
+    }
+
+    #[cfg(test)]
+    fn scrolled_down(&self, tab_id: &TabId) -> bool {
+        self.recorded.lock().scrolled_down.contains(tab_id)
+    }
+
+    #[cfg(test)]
+    fn reveal_toolbar(&self, tab_id: &TabId) {
+        self.recorded.lock().scrolled_down.remove(tab_id);
     }
 
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView> {
@@ -1849,15 +1887,22 @@ impl UiHost for MockUiHost {
         &self,
         items: Vec<NativeMenuItem>,
     ) -> Option<futures::channel::oneshot::Receiver<Option<String>>> {
-        let pick = self.recorded.lock().menu_pick.clone()?;
-        self.record(HostCall::ShowMenu(items));
         let (answer, reply) = futures::channel::oneshot::channel();
+        let mut recorded = self.recorded.lock();
+        if let Some(held) = recorded.held_menus.as_mut() {
+            held.push(answer);
+            recorded.calls.push(HostCall::ShowMenu(items));
+            return Some(reply);
+        }
+        let pick = recorded.menu_pick.clone()?;
+        recorded.calls.push(HostCall::ShowMenu(items));
         let _ = answer.send(pick);
         Some(reply)
     }
 
     fn native_menus(&self) -> bool {
-        self.recorded.lock().menu_pick.is_some()
+        let recorded = self.recorded.lock();
+        recorded.menu_pick.is_some() || recorded.held_menus.is_some()
     }
 
     fn prompt_in_window(

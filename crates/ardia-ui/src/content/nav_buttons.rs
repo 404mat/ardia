@@ -391,6 +391,7 @@ impl RenderOnce for HistoryButton {
             .when(!enabled, |this| {
                 this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             })
             .tooltip(tooltip(tip, &self.p))
             .children(face)
@@ -573,6 +574,20 @@ pub fn reload_click(tab: &Tab, loading: bool, platform: bool, shift: bool) -> Ms
     }
 }
 
+pub fn reload_middle_click(tab: &Tab, platform: bool, shift: bool, alt: bool) -> Vec<Msg> {
+    if tab.url.is_empty() {
+        return Vec::new();
+    }
+    let background = open_mode_for(platform, shift, alt, true) == OpenMode::Background;
+    vec![
+        Msg::Count("reload_middle_click_duplicates"),
+        Msg::Store(Action::DuplicateTab {
+            tab: tab.id.clone(),
+            background,
+        }),
+    ]
+}
+
 pub fn reload_tip(loading: bool, hint: Option<String>) -> SharedString {
     if loading {
         SharedString::new_static("Stop Loading This Page")
@@ -627,12 +642,19 @@ impl RenderOnce for ReloadButton {
         frame(self.id, &self.place, &self.ink, enabled, tip.clone())
             .debug_selector(move || self.id.into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(!enabled, |this| {
+                this.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            })
             .when_some(self.tab.clone().filter(|_| enabled), |this, tab| {
                 let emit = self.emit.clone();
                 let focus = self.focus.clone();
                 let menu_emit = self.emit.clone();
                 let menu_focus = self.focus.clone();
                 let menu_tab = tab.id.clone();
+                let middle_emit = self.emit.clone();
+                let middle_focus = self.focus.clone();
+                let middle_tab = Arc::clone(&tab);
                 let web = crate::content::toolbar_menus::site_origin(&tab.url).is_some();
                 this.on_click(move |event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
@@ -641,6 +663,16 @@ impl RenderOnce for ReloadButton {
                     }
                     let m = event.modifiers();
                     emit.send(reload_click(&tab, loading, m.platform, m.shift), window, cx);
+                })
+                .on_mouse_down(MouseButton::Middle, move |event, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(focus) = middle_focus.clone() {
+                        middle_emit.send(focus, window, cx);
+                    }
+                    let m = event.modifiers;
+                    for msg in reload_middle_click(&middle_tab, m.platform, m.shift, m.alt) {
+                        middle_emit.send(msg, window, cx);
+                    }
                 })
                 .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                     cx.stop_propagation();

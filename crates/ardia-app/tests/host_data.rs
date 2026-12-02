@@ -429,7 +429,7 @@ fn cast_devices_list_and_casting_starts_and_stops() {
             .snapshot()
             .window(window.as_str())
             .and_then(|w| w.chrome.popover.clone()),
-        Some(Popover::Cast)
+        Some(Popover::Cast(tab.clone(), 7))
     );
     let panel = h.app.cast_panel(&tab).expect("the dialog is open");
     assert_eq!(panel.devices.len(), 3);
@@ -512,6 +512,206 @@ fn cast_devices_list_and_casting_starts_and_stops() {
         h.app.cast_panel(&tab).is_none(),
         "dismissing closes the dialog"
     );
+}
+
+fn open_peek_for_cast(h: &Harness) -> TabId {
+    let peek = h
+        .app
+        .dispatch_action(Action::OpenPeek {
+            window: h.window(),
+            url: "https://peek-cast.example/".into(),
+            source: Some(h.active()),
+        })
+        .unwrap()
+        .tab
+        .unwrap();
+    h.pump_until(|app| app.engine_tab(&peek).is_some());
+    peek
+}
+
+fn report_cast(h: &Harness, tab: &TabId, id: i32) {
+    h.engine.emit(EngineEvent::CastDialog {
+        tab: h.app.engine_tab(tab),
+        dialog: CastDialog {
+            id,
+            open: true,
+            ..CastDialog::default()
+        },
+    });
+    h.app.pump();
+}
+
+fn cast_popover(h: &Harness) -> Option<Popover> {
+    h.app
+        .store()
+        .snapshot()
+        .window(h.window().as_str())
+        .and_then(|window| window.chrome.popover.clone())
+}
+
+#[test]
+fn peek_cast_closes_with_its_owner() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let peek = open_peek_for_cast(&h);
+    report_cast(&h, &peek, 7);
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(peek, 7)));
+    h.app
+        .dispatch_action(Action::ClosePeek { window: h.window() })
+        .unwrap();
+    assert_eq!(cast_popover(&h), None);
+}
+
+#[test]
+fn peek_cast_ignores_updates_from_an_older_dialog() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let source = h.active();
+    let peek = open_peek_for_cast(&h);
+    report_cast(&h, &source, 7);
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(source.clone(), 7)));
+    report_cast(&h, &peek, 8);
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(peek.clone(), 8)));
+    assert!(
+        h.engine
+            .calls()
+            .contains(&MockCall::Global(GlobalCommand::CloseCastDialog {
+                dialog_id: 7
+            }))
+    );
+    report_cast(&h, &source, 7);
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(peek.clone(), 8)));
+    h.engine.emit(EngineEvent::CastDialog {
+        tab: h.app.engine_tab(&source),
+        dialog: CastDialog {
+            id: 7,
+            ..CastDialog::default()
+        },
+    });
+    h.app.pump();
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(peek, 8)));
+}
+
+#[test]
+fn peek_cast_native_dialog_closes_when_its_owner_is_hidden() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let peek = open_peek_for_cast(&h);
+    let alternate = h
+        .app
+        .dispatch_action(Action::NewTab {
+            window: h.window(),
+            tab: ardia_state::actions::NewTab {
+                url: Some("https://elsewhere.example/".into()),
+                background: true,
+                ..Default::default()
+            },
+        })
+        .unwrap()
+        .tab
+        .unwrap();
+    report_cast(&h, &peek, 7);
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(peek.clone(), 7)));
+    h.app
+        .dispatch_action(Action::ActivateTab { tab: alternate })
+        .unwrap();
+    assert_eq!(cast_popover(&h), None);
+    assert!(
+        h.app.engine_tab(&peek).is_some(),
+        "the hidden Peek remains live"
+    );
+    assert!(
+        h.engine
+            .calls()
+            .contains(&MockCall::Global(GlobalCommand::CloseCastDialog {
+                dialog_id: 7
+            }))
+    );
+}
+
+#[test]
+fn peek_cast_native_dialog_closes_after_a_direct_foreground_link() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let peek = open_peek_for_cast(&h);
+    report_cast(&h, &peek, 7);
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(peek.clone(), 7)));
+    h.app
+        .store()
+        .dispatch(Action::NewTab {
+            window: h.window(),
+            tab: ardia_state::actions::NewTab {
+                url: Some("https://foreground-link.example/".into()),
+                opener: Some(h.active()),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    h.app.pump();
+    assert_eq!(cast_popover(&h), None);
+    assert!(
+        h.app.engine_tab(&peek).is_some(),
+        "the hidden Peek remains live"
+    );
+    assert!(
+        h.engine
+            .calls()
+            .contains(&MockCall::Global(GlobalCommand::CloseCastDialog {
+                dialog_id: 7
+            }))
+    );
+}
+
+#[test]
+fn peek_cast_retries_after_an_open_report_without_a_mapped_tab() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let peek = open_peek_for_cast(&h);
+    h.engine.emit(EngineEvent::CastDialog {
+        tab: None,
+        dialog: CastDialog {
+            id: 7,
+            open: true,
+            ..CastDialog::default()
+        },
+    });
+    h.app.pump();
+    assert_eq!(cast_popover(&h), None);
+    report_cast(&h, &peek, 7);
+    assert_eq!(cast_popover(&h), Some(Popover::Cast(peek, 7)));
+}
+
+#[test]
+fn peek_cast_rejected_by_settlement_is_dismissed() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let peek = open_peek_for_cast(&h);
+    h.app
+        .dispatch_action(Action::NewTab {
+            window: h.window(),
+            tab: ardia_state::actions::NewTab {
+                url: Some("https://replacement.example/".into()),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let outcome = h
+        .app
+        .store()
+        .dispatch(Action::SetPopover {
+            window: h.window(),
+            popover: Some(Popover::Cast(peek.clone(), 7)),
+        })
+        .unwrap();
+    assert_eq!(cast_popover(&h), None);
+    assert_eq!(outcome.changes.closed_cast_dialogs, [7]);
+
+    report_cast(&h, &h.active(), 8);
+    let outcome = h
+        .app
+        .store()
+        .dispatch(Action::SetPopover {
+            window: h.window(),
+            popover: Some(Popover::Cast(peek, 9)),
+        })
+        .unwrap();
+    let mut dismissed = outcome.changes.closed_cast_dialogs;
+    dismissed.sort_unstable();
+    assert_eq!(dismissed, [8, 9]);
 }
 
 #[test]
@@ -597,6 +797,7 @@ fn sync_status_reads_the_data_folder() {
     assert_eq!(status.errors.len(), 1);
     assert_eq!(status.devices.len(), 1);
     assert!(hits.load(Ordering::SeqCst) >= 1);
+    h.app.begin_shutdown();
 
     let unset = Harness::new(CoordinatorConfig::default(), |_| {});
     unset.app.refresh_sync_status();
@@ -620,15 +821,30 @@ fn sync_status_answers_from_the_last_folder_check_and_rechecks_off_the_caller() 
         },
         |_| {},
     );
+    let expected = folder.to_str();
     h.app.refresh_sync_status();
-    h.pump_until(|app| app.sync_status().loaded && app.sync_status().folder_exists);
+    h.pump_until(|app| {
+        let status = app.sync_status();
+        status.loaded
+            && status.folder_exists
+            && ardia_app::sync_engine::ui_bridge::running(app).is_some()
+            && ardia_app::sync_status::folder_probe_settled(app, expected)
+    });
     std::fs::remove_dir(&folder).unwrap();
     assert!(
         h.app.sync_status().folder_exists,
         "reading the status never touches the sync folder"
     );
+    assert!(
+        ardia_app::sync_status::folder_probe_settled(&h.app, expected),
+        "reading a fresh status starts no background folder probe"
+    );
     h.app.refresh_sync_status();
-    h.pump_until(|app| !app.sync_status().folder_exists);
+    h.pump_until(|app| {
+        !app.sync_status().folder_exists
+            && ardia_app::sync_status::folder_probe_settled(app, expected)
+    });
+    h.app.begin_shutdown();
 }
 
 #[test]
@@ -717,8 +933,11 @@ fn cancelling_an_import_stops_it_before_anything_lands() {
 #[test]
 fn other_browsers_are_found_with_their_profiles() {
     let home = tempfile::tempdir().unwrap();
+    let local = cfg!(windows).then(|| home.path().join("redirected-local"));
     let chrome = home.path().join(if cfg!(target_os = "macos") {
         "Library/Application Support/Google/Chrome"
+    } else if cfg!(windows) {
+        "redirected-local/Google/Chrome/User Data"
     } else {
         ".config/google-chrome"
     });
@@ -737,7 +956,7 @@ fn other_browsers_are_found_with_their_profiles() {
         .to_string(),
     )
     .unwrap();
-    let found = ardia_app::import::detect_browsers(home.path());
+    let found = ardia_app::import::detect_browsers(home.path(), local.as_deref());
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].name, "Google Chrome");
     let names: Vec<&str> = found[0].profiles.iter().map(|p| p.name.as_str()).collect();
@@ -859,6 +1078,7 @@ fn the_what_syncs_checklist_saves_each_choice() {
     assert_eq!(saved["deviceId"], "dev", "the rest of the document is kept");
     h.app.set_sync_type("not-a-type".into(), false);
     assert!(h.app.sync_status().folder_exists);
+    h.app.begin_shutdown();
 }
 
 #[test]
@@ -1188,5 +1408,337 @@ fn unclaimed_escape_from_a_focused_peek_page_closes_the_peek() {
             .shown_peek(window.as_str())
             .is_none(),
         "Peek closed on unclaimed Escape"
+    );
+}
+
+#[test]
+fn unclaimed_escape_in_window_handles_little_ardia_find_fullscreen_and_peek() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    let little = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::LittleArdia,
+            profile: None,
+            url: Some("https://little-esc.example/".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("little ardia window");
+    h.app.pump();
+    let little_tab = h
+        .app
+        .store()
+        .snapshot()
+        .active_tab(little.as_str())
+        .expect("little tab")
+        .id
+        .clone();
+
+    h.app
+        .dispatch_action(Action::UpdatePage {
+            tab: little_tab.clone(),
+            update: ardia_state::PageUpdate {
+                fullscreen: Some(true),
+                ..ardia_state::PageUpdate::default()
+            },
+        })
+        .unwrap();
+    h.app.pump();
+    assert!(
+        !h.app.handle_unclaimed_escape_in_window(little.clone()),
+        "page-fullscreen Little Ardia stays open on unclaimed Escape"
+    );
+    h.app
+        .dispatch_action(Action::UpdatePage {
+            tab: little_tab.clone(),
+            update: ardia_state::PageUpdate {
+                fullscreen: Some(false),
+                ..ardia_state::PageUpdate::default()
+            },
+        })
+        .unwrap();
+    h.app.pump();
+
+    h.app
+        .dispatch_action(Action::SetFind {
+            tab: little_tab.clone(),
+            find: ardia_state::tabs::FindState {
+                open: true,
+                query: "find-me".into(),
+                ..ardia_state::tabs::FindState::default()
+            },
+        })
+        .unwrap();
+    h.app.pump();
+    assert!(
+        h.app.handle_unclaimed_escape_in_window(little.clone()),
+        "first unclaimed Escape closes Little Ardia find bar"
+    );
+    h.app.pump();
+    let after_find = h.app.store().snapshot();
+    assert!(after_find.window(little.as_str()).is_some());
+    let find_state = &after_find.tab(little_tab.as_str()).unwrap().live.find;
+    assert!(!find_state.open);
+    assert_eq!(find_state.query, "find-me");
+
+    assert!(
+        h.app.handle_unclaimed_escape_in_window(little.clone()),
+        "second unclaimed Escape closes Little Ardia"
+    );
+    h.app.pump();
+    assert!(
+        h.app.store().snapshot().window(little.as_str()).is_none(),
+        "Little Ardia closed on unclaimed Escape"
+    );
+}
+
+#[test]
+fn ardia_engine_urls_translate_to_chrome_scheme_for_chromium() {
+    let h = Harness::new(CoordinatorConfig::default(), |_| {});
+    h.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("engineMode", "webkit"),
+            from_sync: false,
+        })
+        .unwrap();
+    let window = h.window();
+    let opened = h
+        .app
+        .dispatch_action(Action::NewTab {
+            window,
+            tab: ardia_state::actions::NewTab {
+                url: Some("chrome://extensions/shortcuts".into()),
+                ..ardia_state::actions::NewTab::default()
+            },
+        })
+        .unwrap()
+        .tab
+        .expect("shortcuts tab");
+    h.app.pump();
+    let engine_tab = h.app.engine_tab(&opened).expect("engine tab");
+    assert_eq!(
+        h.engine.tab_info(engine_tab).unwrap().url,
+        "chrome://extensions/shortcuts",
+        "materializing ardia://extensions/shortcuts opens chrome://extensions/shortcuts in Chromium"
+    );
+
+    for (input, expected) in [
+        ("chrome://settings/cookies", "chrome://settings/cookies"),
+        ("ardia://settings/cookies", "chrome://settings/cookies"),
+        ("chrome://flags", "chrome://flags"),
+        ("ardia://flags", "chrome://flags"),
+        ("chrome://extensions", "chrome://extensions"),
+        (
+            "ardia://extensions/shortcuts",
+            "chrome://extensions/shortcuts",
+        ),
+        ("chrome://settings", "chrome://settings"),
+        ("chrome://gpu", "chrome://gpu"),
+        ("chrome://version", "chrome://version"),
+        (
+            "view-source:chrome://version",
+            "view-source:chrome://version",
+        ),
+        (
+            "view-source:ardia://version",
+            "view-source:chrome://version",
+        ),
+        ("about:flags", "chrome://flags"),
+        ("about:version", "chrome://version"),
+        ("about:settings", "chrome://settings"),
+    ] {
+        h.app
+            .dispatch_action(Action::Navigate {
+                tab: opened.clone(),
+                input: input.into(),
+            })
+            .unwrap();
+        h.app.pump();
+        assert_eq!(h.app.engine_tab(&opened), Some(engine_tab), "{input}");
+        assert_eq!(
+            h.engine.tab_info(engine_tab).unwrap().url,
+            expected,
+            "{input}"
+        );
+        let state = h.app.store().snapshot();
+        assert_eq!(state.tab(opened.as_str()).unwrap().url, expected, "{input}");
+        assert_eq!(
+            ardia_state::engines::tab_engine(&state, opened.as_str()),
+            ardia_state::model::PageEngine::Chromium,
+            "{input}"
+        );
+    }
+
+    for (input, expected) in [
+        ("ardia://flags", "chrome://flags"),
+        ("ardia://settings/cookies", "chrome://settings/cookies"),
+        ("ardia://management", "chrome://management"),
+        (
+            "ardia://extensions/shortcuts",
+            "chrome://extensions/shortcuts",
+        ),
+    ] {
+        h.app.take_effects();
+        h.engine.emit(EngineEvent::AppUrlRequested {
+            tab: engine_tab,
+            url: input.into(),
+            user_gesture: true,
+        });
+        h.app.pump();
+        assert_eq!(
+            h.engine.tab_info(engine_tab).unwrap().url,
+            expected,
+            "{input}"
+        );
+        assert!(!h.app.take_effects().iter().any(|effect| matches!(
+            effect,
+            ardia_app::ShellEffect::OpenSettings(_)
+                | ardia_app::ShellEffect::OpenUtility(ardia_ui::UtilityWindowKind::Settings)
+        )));
+    }
+
+    for (url, user_gesture) in [
+        ("ardia://flags", false),
+        ("ardia://settings/cookies", false),
+        ("ardia://kill", true),
+        ("ardia://crash", true),
+    ] {
+        h.engine.emit(EngineEvent::AppUrlRequested {
+            tab: engine_tab,
+            url: url.into(),
+            user_gesture,
+        });
+        h.app.pump();
+        assert_eq!(
+            h.engine.tab_info(engine_tab).unwrap().url,
+            "chrome://extensions/shortcuts",
+            "{url} gesture={user_gesture}"
+        );
+    }
+
+    let web_tab = h
+        .app
+        .dispatch_action(Action::NewTab {
+            window: h.window(),
+            tab: ardia_state::actions::NewTab {
+                url: Some("https://example.com/".into()),
+                ..ardia_state::actions::NewTab::default()
+            },
+        })
+        .unwrap()
+        .tab
+        .expect("web tab");
+    h.app.pump();
+    let web_engine_tab = h.app.engine_tab(&web_tab).expect("web engine tab");
+    for url in ["ardia://flags", "ardia://settings/cookies"] {
+        h.engine.emit(EngineEvent::AppUrlRequested {
+            tab: web_engine_tab,
+            url: url.into(),
+            user_gesture: true,
+        });
+        h.app.pump();
+        assert_eq!(
+            h.engine.tab_info(web_engine_tab).unwrap().url,
+            "https://example.com/",
+            "{url} from untrusted origin"
+        );
+    }
+
+    h.app
+        .dispatch_action(Action::Navigate {
+            tab: web_tab.clone(),
+            input: "ardia://history".into(),
+        })
+        .unwrap();
+    h.app.pump();
+    assert_eq!(
+        h.app.internal_page_of(&web_tab).unwrap().url(),
+        "ardia://history"
+    );
+    for url in ["ardia://flags", "ardia://settings/cookies"] {
+        h.engine.emit(EngineEvent::AppUrlRequested {
+            tab: web_engine_tab,
+            url: url.into(),
+            user_gesture: true,
+        });
+        h.app.pump();
+        assert_eq!(
+            h.engine.tab_info(web_engine_tab).unwrap().url,
+            "https://example.com/",
+            "{url} from https tab covered by ardia://history"
+        );
+        assert_eq!(
+            h.app.internal_page_of(&web_tab).unwrap().url(),
+            "ardia://history"
+        );
+    }
+
+    for input in [
+        "ardia://history",
+        "ardia://bookmarks",
+        "ardia://downloads",
+        "ardia://newtab",
+    ] {
+        h.engine.emit(EngineEvent::AppUrlRequested {
+            tab: engine_tab,
+            url: input.into(),
+            user_gesture: true,
+        });
+        h.app.pump();
+        assert_eq!(h.app.internal_page_of(&opened).unwrap().url(), input);
+        assert_eq!(
+            h.engine.tab_info(engine_tab).unwrap().url,
+            "chrome://extensions/shortcuts"
+        );
+    }
+
+    for input in ["ardia://welcome", "ardia://onboarding"] {
+        h.engine.emit(EngineEvent::AppUrlRequested {
+            tab: engine_tab,
+            url: input.into(),
+            user_gesture: true,
+        });
+        h.app.pump();
+        assert!(
+            h.app
+                .take_effects()
+                .contains(&ardia_app::ShellEffect::OpenUtility(
+                    ardia_ui::UtilityWindowKind::Onboarding
+                ))
+        );
+    }
+
+    let pinned = h
+        .app
+        .dispatch_action(Action::NewTab {
+            window: h.window(),
+            tab: ardia_state::actions::NewTab {
+                url: Some("ardia://flags".into()),
+                pin: Some(ardia_state::model::TabPin::TILE),
+                ..ardia_state::actions::NewTab::default()
+            },
+        })
+        .unwrap()
+        .tab
+        .expect("pinned flags tab");
+    h.app.pump();
+    h.app
+        .dispatch_action(Action::UpdatePage {
+            tab: pinned.clone(),
+            update: ardia_state::actions::PageUpdate {
+                url: Some("chrome://flags/".into()),
+                ..ardia_state::actions::PageUpdate::default()
+            },
+        })
+        .unwrap();
+    h.app.pump();
+    let state = h.app.store().snapshot();
+    let tab_state = state.tab(pinned.as_str()).expect("pinned state");
+    assert!(!ardia_ui::sidebar::away_title::away_from_pin(tab_state));
+    assert!(
+        h.app
+            .dispatch_action(Action::ReturnToPinnedUrl { tab: pinned })
+            .is_err()
     );
 }

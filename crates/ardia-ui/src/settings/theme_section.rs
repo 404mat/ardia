@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use ardia_state::{Action, ProfileId, ProfilePatch};
 use ardia_theme::ProfileColor;
-use ardia_theme::profile_theme::{LookSource, ProfileTheme, ShownLook, ThemeMode};
+use ardia_theme::profile_theme::{LookSource, ProfileTheme, ShownLook, ThemeMode, ink_on};
 use gpui::{
     AnyElement, Hsla, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*,
     relative,
@@ -15,6 +15,7 @@ use crate::msg::{Emit, Msg};
 use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::Segmented;
 use crate::primitives::icons::Icon;
+use crate::primitives::theme_bridge::hsla;
 use crate::scale::px;
 use crate::theme_editor::{self as shared, Change, ThemeEditor};
 
@@ -35,6 +36,23 @@ pub struct ThemeTarget {
 }
 
 impl ThemeTarget {
+    pub fn from_state(
+        state: &ardia_state::BrowserState,
+        profile_id: &ProfileId,
+        system_dark: bool,
+    ) -> Option<Self> {
+        let profile = state.profile(profile_id.as_str())?;
+        let preset = profile.color.preset();
+        Some(ThemeTarget {
+            profile: profile_id.clone(),
+            stored: profile.theme.clone(),
+            original: ProfileTheme::starting(preset.spec().swatch),
+            preset,
+            follows_app: state.settings.spaces_follow_appearance,
+            app_dark: state.app_dark(system_dark),
+        })
+    }
+
     pub fn source(&self) -> LookSource {
         if self.follows_app {
             LookSource::App
@@ -123,15 +141,23 @@ pub fn backdrop_pixels(
     let (w, h) = (width as f64 / scale, height as f64 / scale);
     let alpha = look.layer_alpha();
     let under = ardia_theme::profile_theme::backdrop_under_grey(look.underlay_alpha(dark), dark);
+    let grain_opacity = look.grain_alpha() as f32;
+    let grain_tile = (grain_opacity > 0.0)
+        .then(|| ardia_theme::GrainTile::get(ardia_theme::GrainTexture::from_theme(look.texture)));
     let mut bgra = vec![0u8; width * height * 4];
     for row in 0..height {
         for col in 0..width {
             let (x, y) = ((col as f64 + 0.5) / scale, (row as f64 + 0.5) / scale);
             let area = look.area(x, y, w, h);
             let coverage = corner_coverage(x, y, w, h, PREVIEW_RADIUS);
+            let tile_alpha = grain_tile.map_or(0, |tile| tile.alpha_at(col as i64, row as i64));
             let channel = |v: f64| {
-                ((alpha * v.clamp(0.0, 1.0) + (1.0 - alpha) * under) * coverage * 255.0).round()
-                    as u8
+                let base = (alpha * v.clamp(0.0, 1.0) + (1.0 - alpha) * under) as f32;
+                let grained = match grain_tile {
+                    Some(tile) => tile.composite_channel(base, tile_alpha, grain_opacity, dark),
+                    None => base,
+                };
+                (f64::from(grained) * coverage * 255.0).round() as u8
             };
             let i = (row * width + col) * 4;
             bgra[i] = channel(area[2]);
@@ -169,19 +195,11 @@ fn backdrop_image(theme: &ProfileTheme, dark: bool) -> Arc<gpui::Image> {
     })
 }
 
-fn preview(shown: &ShownLook, _p: &Palette) -> AnyElement {
+fn preview(shown: &ShownLook) -> AnyElement {
     let theme = &shown.look;
     let dark = shown.dark;
-    let line = if dark {
-        gpui::hsla(0.0, 0.0, 1.0, 0.35)
-    } else {
-        gpui::hsla(0.0, 0.0, 0.0, 0.18)
-    };
-    let card = if dark {
-        gpui::hsla(0.0, 0.0, 0.07, 0.72)
-    } else {
-        gpui::hsla(0.0, 0.0, 1.0, 0.82)
-    };
+    let line = hsla(ink_on(&theme.look.opaque_tint(dark), dark).with_alpha(0.45));
+    let page = preview_page_fill(dark);
     let backdrop = backdrop_image(theme, dark);
     div()
         .debug_selector(|| "theme-preview".into())
@@ -213,18 +231,33 @@ fn preview(shown: &ShownLook, _p: &Palette) -> AnyElement {
                             div().w(relative(share)).h(px(4.)).rounded(px(2.)).bg(line)
                         })),
                 )
-                .child(div().flex_1().rounded(px(4.)).bg(card)),
+                .child(
+                    div()
+                        .debug_selector(|| "theme-preview-page".into())
+                        .flex_1()
+                        .min_w_0()
+                        .rounded(px(4.))
+                        .bg(page),
+                ),
         )
         .into_any_element()
+}
+
+fn preview_page_fill(dark: bool) -> Hsla {
+    if dark {
+        gpui::rgb(0x181818).into()
+    } else {
+        gpui::rgb(0xf5f5f5).into()
+    }
 }
 
 fn appearance_row(
     emit: &Emit,
     target: &ThemeTarget,
     editing: &ProfileTheme,
+    shown: &ShownLook,
     p: &Palette,
 ) -> AnyElement {
-    let shown = target.shown();
     let control = if target.follows_app {
         div()
             .flex_1()
@@ -243,6 +276,7 @@ fn appearance_row(
         let emit = emit.clone();
         let base = target.look();
         let profile = target.profile.clone();
+        let app_dark = target.app_dark;
         Segmented::new("theme-mode", index, p)
             .option("Light", Some(Icon::Sun))
             .option("Dark", Some(Icon::Moon))
@@ -253,6 +287,10 @@ fn appearance_row(
                         mode: *mode,
                         ..base.clone()
                     };
+                    let shown = next.shown(app_dark, LookSource::Own);
+                    if shown.dark != shown.requested_dark {
+                        ardia_telemetry::counts::count("theme_editor_appearance_fallbacks");
+                    }
                     emit.send(store_theme(&profile, Some(next)), window, cx);
                 }
             })
@@ -260,9 +298,8 @@ fn appearance_row(
     };
     let kept = (shown.dark != shown.requested_dark).then(|| {
         div()
-            .flex_1()
-            .min_w_0()
-            .ml(px(8.))
+            .debug_selector(|| "theme-mode-note".into())
+            .max_w_full()
             .text_size(px(crate::primitives::tokens::type_size::caption()))
             .line_height(px(crate::primitives::tokens::line_height::caption()))
             .text_color(p.text_secondary)
@@ -273,16 +310,22 @@ fn appearance_row(
     });
     div()
         .flex()
-        .flex_row()
-        .items_center()
+        .flex_col()
+        .gap(px(6.))
         .child(
             div()
-                .w(px(shared::LABEL + 10.))
-                .text_size(px(crate::primitives::tokens::type_size::small()))
-                .text_color(p.text)
-                .child("Appearance"),
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(shared::LABEL + 10.))
+                        .text_size(px(crate::primitives::tokens::type_size::small()))
+                        .text_color(p.text)
+                        .child("Appearance"),
+                )
+                .child(control),
         )
-        .child(control)
         .children(kept)
         .into_any_element()
 }
@@ -314,14 +357,25 @@ pub fn editor(
     let target = Rc::new(target);
     let on_change: Change = {
         let emit = emit.clone();
+        let host = Arc::clone(host);
+        let expected = std::cell::RefCell::new(target.stored.as_deref().cloned());
         let target = Rc::clone(&target);
         Rc::new(move |next, _settle, window, cx| {
             let merged = merged_into_stored(&target, next);
-            emit.send(
-                store_theme(&target.profile, target.kept(merged)),
-                window,
-                cx,
-            );
+            let kept = target.kept(merged);
+            let current_stored = host
+                .store()
+                .snapshot()
+                .profile(target.profile.as_str())
+                .and_then(|p| p.theme.clone());
+            let write = {
+                let mut expected = expected.borrow_mut();
+                shared::should_write_theme(&mut expected, current_stored.as_deref(), kept.as_ref())
+            };
+            if !write {
+                return;
+            }
+            emit.send(store_theme(&target.profile, kept), window, cx);
         })
     };
     let on_select: shared::Pick = {
@@ -346,32 +400,39 @@ pub fn editor(
     let on_texture_menu: shared::Action = {
         let emit = emit.clone();
         let host = Arc::clone(host);
-        let target = Rc::clone(&target);
-        let current = editing.clone();
+        let profile = target.profile.clone();
+        let current_texture = editing.look.texture;
         Rc::new(move |window, cx| {
-            let Some(reply) = host.show_menu(shared::texture_menu_items(current.look.texture))
-            else {
+            let Some(reply) = host.show_menu(shared::texture_menu_items(current_texture)) else {
                 return;
             };
             let emit = emit.clone();
-            let next = current.clone();
-            let profile = target.profile.clone();
-            let kept_target = Rc::clone(&target);
-            let chosen = move |id: String| -> Option<Msg> {
-                let texture = ardia_theme::ThemeTexture::from_key(&id)?;
-                let textured = shared::with_texture(&next, texture);
-                let merged = merged_into_stored(&kept_target, textured);
-                Some(store_theme(&profile, kept_target.kept(merged)))
-            };
+            let menu_host = Arc::clone(&host);
+            let profile = profile.clone();
             window
                 .spawn(cx, async move |cx| {
                     let Ok(Some(id)) = reply.await else {
                         return;
                     };
-                    let Some(msg) = chosen(id) else {
+                    let Some(texture) = ardia_theme::ThemeTexture::from_key(&id) else {
                         return;
                     };
-                    let _ = cx.update(|window, cx| emit.send(msg, window, cx));
+                    let _ = cx.update(|window, cx| {
+                        let state = menu_host.store().snapshot();
+                        let system_dark = crate::look::system_dark(window.appearance());
+                        let Some(live_target) =
+                            ThemeTarget::from_state(&state, &profile, system_dark)
+                        else {
+                            return;
+                        };
+                        let textured = shared::with_texture(&live_target.editing(), texture);
+                        let merged = merged_into_stored(&live_target, textured);
+                        let kept = live_target.kept(merged);
+                        if live_target.stored.is_none() && kept.is_none() {
+                            return;
+                        }
+                        emit.send(store_theme(&profile, kept), window, cx);
+                    });
                 })
                 .detach();
         })
@@ -391,8 +452,8 @@ pub fn editor(
         native_form: true,
     }
     .render_full(
-        preview(&shown, p),
-        appearance_row(emit, &target, &editing, p),
+        preview(&shown),
+        appearance_row(emit, &target, &editing, &shown, p),
     )
 }
 
@@ -414,7 +475,7 @@ pub fn swatches(
             let hover = hovered == Some(color);
             let ring = match edited {
                 Some(accent) if selected => accent,
-                _ => crate::primitives::theme_bridge::hsla(color.spec().swatch),
+                _ => hsla(color.spec().swatch),
             };
             let disc = if selected {
                 SWATCH - 12.0
@@ -540,6 +601,14 @@ mod tests {
         assert_eq!(pixels, plain);
     }
 
+    #[test]
+    fn the_website_preview_is_opaque_and_neutral_in_both_appearances() {
+        let light = preview_page_fill(false);
+        let dark = preview_page_fill(true);
+        assert_eq!((light.a, light.s, dark.a, dark.s), (1., 0., 1., 0.));
+        assert!(light.l > 0.9 && dark.l < 0.15);
+    }
+
     fn choice(id: &str) -> ArcThemeChoice {
         ArcThemeChoice {
             id: id.to_owned(),
@@ -571,6 +640,54 @@ mod tests {
         );
         assert_eq!(items[1].swatch, Some(0x336699));
         assert_eq!(arc_pick(&choices, "home"), Some(choices[1].theme.clone()));
+    }
+
+    #[test]
+    fn the_preview_backdrop_renders_visible_grain_on_light_and_dark_themes() {
+        for (dark, swatch) in [
+            (false, ardia_theme::RgbaColor::new(0.65, 0.72, 0.90, 1.0)),
+            (true, ardia_theme::RgbaColor::new(0.18, 0.22, 0.34, 1.0)),
+        ] {
+            for texture in ardia_theme::ThemeTexture::ALL {
+                let mut plain = shared::preset_starting_theme(swatch);
+                plain.look.translucency = 0.0;
+                plain.look.grain = 0.0;
+                plain.look.texture = texture;
+                let mut grained = plain.clone();
+                grained.look.grain = 1.0;
+                let (w, h) = (64, 64);
+                let p0 = backdrop_pixels(&plain.look, dark, w, h);
+                let p1 = backdrop_pixels(&grained.look, dark, w, h);
+                let mut diffs = 0usize;
+                let mut max_diff = 0u8;
+                let mut min_lum = 255u8;
+                let mut max_lum = 0u8;
+                for row in 16..48 {
+                    for col in 16..48 {
+                        let i = (row * w + col) * 4;
+                        let dc = p0[i]
+                            .abs_diff(p1[i])
+                            .max(p0[i + 1].abs_diff(p1[i + 1]))
+                            .max(p0[i + 2].abs_diff(p1[i + 2]));
+                        if dc > 0 {
+                            diffs += 1;
+                            max_diff = max_diff.max(dc);
+                        }
+                        let lum = ((u16::from(p1[i + 2]) * 77
+                            + u16::from(p1[i + 1]) * 150
+                            + u16::from(p1[i]) * 29)
+                            >> 8) as u8;
+                        min_lum = min_lum.min(lum);
+                        max_lum = max_lum.max(lum);
+                    }
+                }
+                assert!(
+                    diffs > 500 && max_diff >= 10 && max_lum.saturating_sub(min_lum) >= 10,
+                    "dark={dark} texture={texture:?}: diffs={diffs} max_diff={max_diff} spread={}",
+                    max_lum.saturating_sub(min_lum)
+                );
+            }
+        }
     }
 
     #[test]

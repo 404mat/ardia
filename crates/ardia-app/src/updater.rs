@@ -453,6 +453,7 @@ pub fn wait_for_skip_probe_for_test() {
 
 #[cfg(test)]
 pub fn recheck_skip_probe_for_test() {
+    wait_for_skip_probe_for_test();
     let shared = SKIP_PROBE.with(|slot| {
         let slot = slot.borrow();
         let probe = slot.as_ref()?;

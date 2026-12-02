@@ -44,6 +44,47 @@ use std::{
 };
 
 type HitTestCallback = Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>;
+type NativeViewInputObserver = fn(Option<&NSView>, &AnyObject);
+type NativeViewHidingObserver = fn(&NSView);
+
+thread_local! {
+    static NATIVE_VIEW_INPUT_OBSERVER: std::cell::Cell<Option<NativeViewInputObserver>> =
+        const { std::cell::Cell::new(None) };
+    static NATIVE_VIEW_HIDING_OBSERVER: std::cell::Cell<Option<NativeViewHidingObserver>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub fn observe_native_view_input(observer: Option<NativeViewInputObserver>) {
+    NATIVE_VIEW_INPUT_OBSERVER.set(observer);
+}
+
+pub fn observe_native_view_hiding(observer: Option<NativeViewHidingObserver>) {
+    NATIVE_VIEW_HIDING_OBSERVER.set(observer);
+}
+
+pub(super) fn note_native_view_hiding(view: &NSView) {
+    if let Some(observer) = NATIVE_VIEW_HIDING_OBSERVER.get() {
+        observer(view);
+    }
+}
+
+fn note_native_view_input(
+    state: &Rc<Mutex<MacWindowState>>,
+    id: Option<NativeViewId>,
+    event: &AnyObject,
+) {
+    let Some(observer) = NATIVE_VIEW_INPUT_OBSERVER.get() else {
+        return;
+    };
+    let view = id.and_then(|id| {
+        state
+            .lock()
+            .native_views
+            .shown(id)
+            .map(|view| view.view.clone())
+    });
+    observer(view.as_deref(), event);
+}
 
 #[derive(Default)]
 pub(super) struct NativeViews {
@@ -487,10 +528,8 @@ impl Drop for Attachment {
             let attached = lock.native_views.views.remove(index);
             (attached, lock.native_window, lock.native_view.as_ptr())
         };
-        // SAFETY: The window and both views are live, and attachments are dropped on
-        // the main thread because `gpui::NativeView` is not `Send`.
+        note_native_view_hiding(&attached.view);
         unsafe {
-            // AppKit would otherwise hand first responder to the window itself.
             give_up_first_responder(native_window, gpui_view, &attached.view);
             detach_view(&attached.container, &attached.view);
         }
@@ -998,7 +1037,9 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
                 container.setHidden(false);
             }
             None => {
-                // SAFETY: The window and both views are live, and drawing runs on the main thread.
+                if !container.isHidden() {
+                    note_native_view_hiding(&view);
+                }
                 unsafe { give_up_first_responder(native_window, gpui_view, &view) };
                 container.setHidden(true);
             }
@@ -1994,6 +2035,15 @@ pub(super) unsafe fn route_send_event(
                 return;
             }
             note_key_taken_before_view(&window_state, key_code, false);
+            if NATIVE_VIEW_INPUT_OBSERVER.get().is_some()
+                && let Some(event) = event.as_ref()
+            {
+                let focused = {
+                    let first_responder: *mut AnyObject = msg_send![this, firstResponder];
+                    window_state.lock().native_views.containing(first_responder)
+                };
+                note_native_view_input(&window_state, focused, event);
+            }
             window_state.lock().native_views.delivering_key_down = true;
             call_super();
             window_state.lock().native_views.delivering_key_down = false;
@@ -2043,6 +2093,22 @@ pub(super) unsafe fn route_send_event(
         } else {
             None
         };
+        if NATIVE_VIEW_INPUT_OBSERVER.get().is_some()
+            && matches!(
+                event_type,
+                NSEventType::LeftMouseDown | NSEventType::LeftMouseUp
+            )
+            && let Some(event) = event.as_ref()
+        {
+            let target = if event_type == NSEventType::LeftMouseDown {
+                clicked
+            } else {
+                let position: NSPoint = msg_send![event, locationInWindow];
+                hit_test_native_view(&window_state, position)
+                    .and_then(|_| native_view_under_press(&window_state, this, position))
+            };
+            note_native_view_input(&window_state, target, event);
+        }
         if clicked.is_none() {
             let is_release = matches!(
                 event_type,

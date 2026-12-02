@@ -87,6 +87,7 @@ impl LittleArdiaWindowView {
     ) -> Self {
         let state = host.store().snapshot();
         crate::scale::sync(&state, cx);
+        host.note_system_dark(crate::look::system_dark(window.appearance()));
         let look = Look::new(&state, window_id.as_str(), window.appearance());
         let panel = CommandPanel::new(cx);
         let rename = cx.new(|cx| TextInput::new("", cx).labelled("Name"));
@@ -102,7 +103,9 @@ impl LittleArdiaWindowView {
             cx.subscribe_in(&little_find.input, window, Self::on_find_input),
             cx.subscribe_in(&little_find.replace, window, Self::on_replace_input),
             cx.observe_window_appearance(window, |this, window, cx| {
-                this.sync(Topics::ALL, window, cx)
+                this.host
+                    .note_system_dark(crate::look::system_dark(window.appearance()));
+                this.sync(Topics::ALL, window, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.sync(Topics::ALL, window, cx)
@@ -925,13 +928,22 @@ impl LittleArdiaWindowView {
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_open() {
             self.dismiss_open_panel(window, cx);
+        } else if self.menu.is_some() {
+            self.menu = None;
+            cx.notify();
         } else if self
             .state
             .active_tab(self.window_id.as_str())
             .is_some_and(|tab| tab.live.find.open)
         {
             self.find(crate::msg::FindMsg::Close, window, cx);
-        } else {
+        } else if self.state.fullscreen_tab(self.window_id.as_str()).is_none()
+            && !window.is_fullscreen()
+            && !self
+                .state
+                .window(self.window_id.as_str())
+                .is_some_and(|browser| browser.is_full_screen())
+        {
             let blank = self.is_blank();
             ardia_telemetry::counts::count(if blank {
                 "little_ardia_escape_closes_blank"
@@ -1214,6 +1226,14 @@ impl LittleArdiaWindowView {
                             .absolute()
                             .inset_0()
                             .when((zoom - 1.0).abs() > 1e-5, |this| this.scale(zoom))
+                            .children(crate::sidebar::header::frame_drag_strips(
+                                crate::window::layout::little_ardia_frame_drag_rects(
+                                    width,
+                                    height,
+                                    card,
+                                    window.is_fullscreen() || page_full,
+                                ),
+                            ))
                             .child(
                                 div()
                                     .id("little-ardia-card")

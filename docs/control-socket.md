@@ -16,6 +16,16 @@ the owner: the methods below don't vary by client. `usage_counts.cli_socket_door
 `unsaved`) count the doorbells and how they ended. A program the socket admitted can ask it for the engine's DevTools
 token (`control.devtoolsEndpoint`, › The DevTools token) instead of reading `ArdiaControl.json`.
 
+GPUI on Windows uses the same wire format on the local named pipe
+`\\.\pipe\ardia-control-<user SID>-<data-folder key>`. Its profile's `ardia.pipes` file lists up to eight
+additional 32-character IDs, one per line. Append `-` and an ID to the primary pipe name to try another slot
+when the primary is busy. Each name has a kernel limit of one server instance. The app publishes the IDs
+after reserving the slots and keeps serving the primary name if it cannot write the file. Before forwarding
+links, the app verifies the server's user and the profile lock owner's PID. A connection refused due to
+capacity receives an error with `id: null` and `code: busy`. The launcher can retry a capacity refusal or a disconnect
+that interrupts its first write within the handoff deadline. After it writes the full request, a lost acknowledgment ends
+forwarding because the link may already have opened.
+
 This page is the map of the whole profile against the socket: every data point Ardia keeps, where it lives, and which
 methods read and change it. The goal is full control: anything a person can see or change in Ardia, the command can
 read and change, through the same store actions the UI calls, so every invariant, sync write, undo, saved document and
@@ -65,7 +75,11 @@ UI update still happens.
 - **A request lives only while its connection and consent do.** Each request captures its connection and the consent generation when it starts (`SocketCall.serving`,
   `controlSocket.ts`). A connection counts as gone the moment its peer stops writing: at read EOF the native side tells
   JS at once (`onPeerFinished`, sent as the connection's close) while it goes on writing the replies already queued,
-  so a search or `apply` still running on it is abandoned then, not when the drain ends. A client that leaves while a confirmation it caused is up takes that question away (by key, `dismissShownOnly`) and
+  so a search or `apply` still running on it is abandoned then, not when the drain ends. The GPUI app differs on
+  one point: a client that shuts down only its writing side and waits, as `printf … | nc -U` does, still gets an answer
+  that comes within 5 s, as below. A peer that closes its end is gone at once: the app checks the socket each time a
+  request asks whether its connection is live, and every 200 ms while the request waits (`ipc.rs`, `peer_hung_up`),
+  and abandons the request then (`usage_counts.cli_socket_left_while_served`). A client that leaves while a confirmation it caused is up takes that question away (by key, `dismissShownOnly`) and
   frees the window's close guard, as turning control off does. Ardia uses dismissal only where the platform's dialogs
   module says it can (`dismissesShownOnly: true`, native API 84 and later on macOS; Linux's bridge answers every
   method, so a callable is no proof), and the request lets go only once the dismissal succeeded: if it rejects, or
@@ -653,7 +667,8 @@ generation it was given and asks again when a connection is refused.
   then on native writes no line that hasn't started, hands out no token and admits no connection, until the socket
   starts again.
   Like every request, this one is abandoned when its peer stops writing (› A request lives only while its connection
-  and consent do): keep the write side open until the reply arrives. It then answers `failed` "The connection closed
+  and consent do): on the old app, keep the write side open until the reply arrives (the GPUI app waits up to 5 s for it
+  after the write side closes, and gives up at once on a peer that closed its end). It then answers `failed` "The connection closed
   before the token was ready." if anything is still written.
 - **Where it comes from.** The engine call `ac_cli_devtools_endpoint` when the engine has it (it answers
   `{port, generation, token}` through `ArdiaEngineBridge.callForSecretReply`, whose bytes are wiped after parsing);
@@ -925,7 +940,7 @@ The native calls (`armFiles`, `disarmFiles`, `fileArms`, `claimArmedDownload`, `
 
 | Method | Mutates | What it does |
 | --- | --- | --- |
-| `files.armUpload {tab, paths, once?, seconds?}` | yes | The next file chooser opened in the tab's window is answered with `paths` (regular files; more than one only when the chooser takes several), without a panel, in a visible Ardia as in a background one |
+| `files.armUpload {tab, paths, once?, seconds?}` | yes | The next file chooser the tab's current document opens is answered with `paths` (regular files; more than one only when the chooser takes several), without a panel, in a visible Ardia as in a background one. Only that tab, in the window it was armed in, and only a frame of the document's own origin is answered; another tab, another origin's frame and an opaque frame get Chromium's own chooser, and a new document in the tab (a navigation, a reload, back or forward) ends the arm with `reason: "navigated"`. On the GPUI app the engine names the asking tab, frame origin and document (`armedFileChooser`, `docs/engine-api.md`); a window's open panel is never answered |
 | `files.armDownload {tab?, path, once?, seconds?}` | yes | The next download (of the tab's profile, or of any regular profile without `tab`) lands at `path` without asking where. `path` is a file that doesn't exist yet in a folder that does, or an existing folder, where each download keeps its own name (`once: false` keeps answering, numbering names that are taken) |
 | `files.arms {arms?}` | no | Arms from the last ten minutes: `state` (`armed`, `answered`, `claimed`, `downloading`, `finished`, `failed`, `cancelled`, `expired`, `cleared`), `reason`, `chosen` for uploads, and for downloads each `{downloadId, state, path, bytes, reason?}` (a failed placement names where the file was left in `path`) |
 | `files.disarm {arms?}` | yes | Stops the named arms, or every waiting one |
@@ -992,14 +1007,7 @@ person opens that Save Page As in the same profile within those 20 seconds, befo
 can take the arm: the page is saved at the armed path and the download's picker then shows normally. Closing that gap
 needs the engine to mark its download picker. Any other save panel leaves the arm untouched and runs as it would have. A private window, a window Ardia doesn't know, and a free-standing panel are
 never answered from an arm, and an armed answer is logged without the window's title or the file name. Anything else
-runs as before: shown in a visible Ardia, logged and answered from `file-chooser.txt` in a background one. Chromium
-opens a page's chooser on the window that holds all of that window's tabs, so the panel names the window, not the
-tab: an upload arm answers the next chooser from its tab's window, and a second upload arm for a window that already
-has one waiting is `refused` (naming the waiting arm). The native registry checks this under its lock, so two requests
-racing each other can't both get in. The check uses the window the tab was in when armed; if the tab has since moved to
-another window, the arm ends (`cleared`, `tabMoved`) the next time a chooser could reach it rather than wait in a
-second window. An upload arm that can't be honoured (two files for a one-file chooser, a folder
-chooser) cancels the chooser and ends `failed` with the reason, rather than showing a panel the person didn't expect.
+runs as before: shown in a visible Ardia, logged and answered from `file-chooser.txt` in a background one. An upload arm is answered at Chromium's `RunFileChooser` callback (`tab:answerFileChooser:`) rather than by intercepting `NSOpenPanel`, so it is bound to the exact tab, native tab instance, window, committed document count, and non-opaque document origin present when armed (fenced frames are excluded): a chooser from another tab in the same window or a cross-origin or opaque frame is ignored without consuming the arm, and a navigation, tab replacement, or window move clears the arm (`cleared`, `navigated` or `tabMoved`). One waiting upload arm is allowed per tab (`tabBusy` names the waiting arm). The native registry checks this under its lock, so two requests racing each other can't both get in. On Chromium, an upload arm that matches the armed document but can't be honoured (two files for a one-file chooser, or a folder chooser) cancels the chooser and ends `failed` with the reason (`oneFileOnly` or `wantsFolder`), rather than showing a panel the person didn't expect. On WebKit, a folder chooser is left unanswered (`NotArmed`) so the normal native panel shows and the upload arm remains armed; a multi-file arm on a single-file chooser still cancels and ends `failed` with `oneFileOnly`. JavaScript's File System Access `showOpenFilePicker()` uses a separate Chromium path and does not receive armed files.
 
 **How a download lands.**
 - *When the profile asks where to save*, the save panel is answered with a file in a fresh `0700` staging folder

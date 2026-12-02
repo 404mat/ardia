@@ -6,7 +6,7 @@ mod panel;
 use std::sync::Arc;
 
 use crate::primitives::a11y::Accessible;
-use crate::scale::px;
+use crate::scale::{px, snap_to_device};
 use ardia_state::group_names::{Member, group_label};
 use ardia_state::groups::{self, GroupColor, TabGroup};
 use ardia_state::{Action, GroupId, GroupPatch, TabId};
@@ -803,7 +803,7 @@ pub fn entry(c: &Chrome, entry: &Entry) -> AnyElement {
         Entry::Tab { tab, .. } => {
             let live = crate::sidebar::tab_row::row_in_motion(c, &tab.id);
             let tab = Arc::clone(tab);
-            crate::window::parts::part(
+            crate::window::parts::sidebar_part(
                 c,
                 SharedString::from(format!("row:{}", tab.id.as_str())),
                 0,
@@ -818,7 +818,7 @@ pub fn entry(c: &Chrome, entry: &Entry) -> AnyElement {
             );
             let split = Arc::clone(split);
             let tabs = tabs.clone();
-            crate::window::parts::part(
+            crate::window::parts::sidebar_part(
                 c,
                 SharedString::from(format!("split:{}", split.id)),
                 0,
@@ -928,7 +928,7 @@ pub fn group_block(c: &Chrome, group: &Arc<TabGroup>, children: &[Entry]) -> Any
                 let live = crate::sidebar::tab_row::list_in_motion(c);
                 let group = Arc::clone(group);
                 let children = children.to_vec();
-                crate::window::parts::part(
+                crate::window::parts::sidebar_part(
                     c,
                     SharedString::from(format!("group-header:{}", group.id)),
                     0,
@@ -1277,10 +1277,6 @@ pub(crate) fn glide_shares(
             }
         })
         .collect()
-}
-
-fn snap_to_device(points: f32, device: f32) -> f32 {
-    ((points * device).abs() - 0.5).ceil().copysign(points) / device
 }
 
 #[derive(IntoElement)]
