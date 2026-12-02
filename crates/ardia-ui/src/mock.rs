@@ -231,6 +231,7 @@ pub enum HostCall {
     EndCapture(WindowId),
     CaptureArea {
         window: WindowId,
+        frame: u64,
         area: crate::window::capture::CaptureRect,
     },
     CaptureScrolled(WindowId),
@@ -1007,11 +1008,18 @@ impl UiHost for MockUiHost {
         self.close_capture(HostCall::EndCapture(window_id.clone()));
     }
 
-    fn capture_area(&self, window_id: &WindowId, area: crate::window::capture::CaptureRect) {
+    fn capture_area(
+        &self,
+        window_id: &WindowId,
+        frame: u64,
+        area: crate::window::capture::CaptureRect,
+    ) -> bool {
         self.close_capture(HostCall::CaptureArea {
             window: window_id.clone(),
+            frame,
             area,
         });
+        true
     }
 
     fn capture_scrolled(&self, window_id: &WindowId) {

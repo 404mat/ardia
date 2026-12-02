@@ -14,6 +14,7 @@ pub(crate) type Taken = (Arc<RenderImage>, (u32, u32), (f32, f32), u64);
 pub struct Captures {
     sessions: HashMap<WindowId, Session>,
     next_attempt: u64,
+    next_scroll: u64,
     pub(crate) kept: super::save::Kept,
 }
 
@@ -24,6 +25,7 @@ struct Session {
     taking: bool,
     take_again: bool,
     scrolls: u64,
+    asked_at_scroll: u64,
     shown: Option<Shown>,
     lookup: Option<CaptureLookup>,
     world: Option<i64>,
@@ -31,6 +33,7 @@ struct Session {
 
 struct Shown {
     frame: u64,
+    scroll: u64,
     picture: Arc<RenderImage>,
     pixels: (u32, u32),
     points: (f32, f32),
@@ -92,6 +95,7 @@ impl Captures {
                 taking: false,
                 take_again: false,
                 scrolls: 0,
+                asked_at_scroll: 0,
                 shown: None,
                 lookup: None,
                 world: None,
@@ -104,6 +108,11 @@ impl Captures {
         let session = self.sessions.get(window)?;
         Some(CaptureShown {
             tab: session.tab.clone(),
+            frame: session.shown.as_ref().map_or(0, |shown| shown.frame),
+            current: session
+                .shown
+                .as_ref()
+                .is_some_and(|shown| shown.scroll == session.scrolls),
             picture: session
                 .shown
                 .as_ref()
@@ -170,6 +179,7 @@ impl Captures {
         }
         session.taking = true;
         session.attempt = attempt;
+        session.asked_at_scroll = session.scrolls;
         Some((session.tab.clone(), attempt))
     }
 
@@ -196,6 +206,7 @@ impl Captures {
             Some((picture, pixels, points, frame)) => {
                 if let Some(old) = session.shown.replace(Shown {
                     frame,
+                    scroll: session.asked_at_scroll,
                     picture,
                     pixels,
                     points,
@@ -215,10 +226,12 @@ impl Captures {
     }
 
     pub fn note_scroll(&mut self, window: &WindowId) -> u64 {
+        self.next_scroll += 1;
+        let scroll = self.next_scroll;
         self.sessions.get_mut(window).map_or(0, |session| {
-            session.scrolls += 1;
+            session.scrolls = scroll;
             session.lookup = None;
-            session.scrolls
+            scroll
         })
     }
 
@@ -226,6 +239,14 @@ impl Captures {
         self.sessions
             .get(window)
             .is_some_and(|session| session.scrolls == scroll)
+    }
+
+    pub fn end_showing(&mut self, window: &WindowId, frame: u64) -> Option<Ended> {
+        let shown = self.sessions.get(window)?.shown.as_ref()?.frame;
+        if shown != frame {
+            return None;
+        }
+        self.end(window)
     }
 
     pub fn end(&mut self, window: &WindowId) -> Option<Ended> {
@@ -381,5 +402,40 @@ mod tests {
         let second = captures.note_scroll(&window());
         assert!(!captures.is_latest_scroll(&window(), first));
         assert!(captures.is_latest_scroll(&window(), second));
+        captures.end(&window());
+        captures.begin(&window(), &tab(), None);
+        assert!(!captures.is_latest_scroll(&window(), second));
+        captures.note_scroll(&window());
+        assert!(!captures.is_latest_scroll(&window(), second));
+    }
+
+    #[test]
+    fn a_frame_asked_before_the_latest_scroll_is_not_current() {
+        let mut captures = Captures::default();
+        captures.begin(&window(), &tab(), None);
+        let (_, first) = captures.ask_frame(&window()).unwrap();
+        captures.note_scroll(&window());
+        assert!(captures.ask_frame(&window()).is_none());
+        let arrival = captures.frame_arrived(&window(), first, taken(1));
+        assert!(arrival.again);
+        assert!(!captures.shown(&window()).unwrap().current);
+        let (_, second) = captures.ask_frame(&window()).unwrap();
+        captures.frame_arrived(&window(), second, taken(2));
+        assert!(captures.shown(&window()).unwrap().current);
+    }
+
+    #[test]
+    fn an_area_copies_only_from_the_frame_it_was_drawn_on() {
+        let mut captures = Captures::default();
+        captures.begin(&window(), &tab(), None);
+        let (_, first) = captures.ask_frame(&window()).unwrap();
+        captures.frame_arrived(&window(), first, taken(4));
+        assert_eq!(captures.shown(&window()).unwrap().frame, 4);
+        let (_, next) = captures.ask_frame(&window()).unwrap();
+        captures.frame_arrived(&window(), next, taken(5));
+        assert!(captures.end_showing(&window(), 4).is_none());
+        assert!(captures.shown(&window()).is_some());
+        assert_eq!(captures.end_showing(&window(), 5).unwrap().frame, Some(5));
+        assert!(captures.shown(&window()).is_none());
     }
 }

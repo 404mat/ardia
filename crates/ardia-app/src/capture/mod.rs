@@ -135,20 +135,15 @@ impl AppCoordinator {
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
     }
 
-    pub(crate) fn capture_area_in(&self, window: &WindowId, rect: CaptureRect) {
-        let Some(ended) = self.bridge.lock().capture.end(window) else {
-            return;
+    pub(crate) fn capture_area_in(&self, window: &WindowId, shown: u64, rect: CaptureRect) -> bool {
+        let Some(ended) = self.bridge.lock().capture.end_showing(window, shown) else {
+            return false;
         };
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
         let area = ended.area(rect);
-        self.copy_capture_frame(
-            window,
-            &ended.tab,
-            ended.consent,
-            ended.frame,
-            area,
-            OF_AREAS,
-        );
+        let source = self.capture_source(&ended.tab);
+        self.copy_capture_frame(window, source, ended.consent, ended.frame, area, OF_AREAS);
+        true
     }
 
     pub(crate) fn capture_block_in(&self, window: &WindowId, block: CaptureRect) {
@@ -156,16 +151,10 @@ impl AppCoordinator {
             return;
         };
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
+        let source = self.capture_source(&ended.tab);
         let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(&ended.tab)) else {
             let area = ended.area(block);
-            self.copy_capture_frame(
-                window,
-                &ended.tab,
-                ended.consent,
-                ended.frame,
-                area,
-                OF_BLOCKS,
-            );
+            self.copy_capture_frame(window, source, ended.consent, ended.frame, area, OF_BLOCKS);
             return;
         };
         let fresh = engine.capture_frame(engine_tab);
@@ -191,14 +180,14 @@ impl AppCoordinator {
                 }
             };
             let area = frame.and_then(|_| pixel_area(block, pixels, ended.points));
-            me.copy_capture_frame(&window, &ended.tab, ended.consent, frame, area, OF_BLOCKS);
+            me.copy_capture_frame(&window, source, ended.consent, frame, area, OF_BLOCKS);
         });
     }
 
     fn copy_capture_frame(
         &self,
         window: &WindowId,
-        tab: &TabId,
+        source: Option<save::CaptureSource>,
         consent: crate::counted::Token,
         frame: Option<u64>,
         area: Option<ardia_engine::CaptureArea>,
@@ -215,7 +204,6 @@ impl AppCoordinator {
         let reply = engine.copy_capture(frame, area);
         let me = self.weak();
         let window = window.clone();
-        let tab = tab.clone();
         self.spawn(async move {
             let copied = reply.await;
             let Some(me) = me.upgrade() else {
@@ -227,7 +215,7 @@ impl AppCoordinator {
             match copied {
                 Ok(image) => {
                     ardia_telemetry::counts::add_for(consent.as_ref(), copied_field, 1);
-                    let save = me.keep_capture(&window, &tab, image.png);
+                    let save = me.keep_capture(&window, source, image.png);
                     me.capture_toast(
                         &window,
                         format!("{COPIED}\n{} × {}", image.width, image.height),
@@ -254,8 +242,8 @@ impl AppCoordinator {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = tab;
-        self.take_capture_frame(window);
         let settle = self.bridge.lock().capture.note_scroll(window);
+        self.take_capture_frame(window);
         let window = window.clone();
         self.later_under(
             "ardia-capture-settle",

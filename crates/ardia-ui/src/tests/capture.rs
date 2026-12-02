@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ardia_state::Action;
 use gpui::{
@@ -6,6 +7,7 @@ use gpui::{
 };
 
 use super::support::Browser;
+use crate::host::UiHost;
 use crate::mock::HostCall;
 use crate::window::capture::{CaptureRect, CaptureShown};
 
@@ -35,14 +37,29 @@ pub(super) fn capture_calls(browser: &Browser) -> Vec<HostCall> {
         .collect()
 }
 
-pub(super) fn show(browser: &Browser, cx: &mut TestAppContext, picture_points: (f32, f32)) {
+static NEXT_FRAME: AtomicU64 = AtomicU64::new(1);
+
+pub(super) fn offer(browser: &Browser, picture_points: (f32, f32)) {
     browser.host.set_capture_shown(Some(CaptureShown {
         tab: browser.active(),
+        frame: NEXT_FRAME.fetch_add(1, Ordering::Relaxed),
+        current: true,
         picture: Some(picture()),
         picture_points,
         lookup: None,
     }));
+}
+
+pub(super) fn show(browser: &Browser, cx: &mut TestAppContext, picture_points: (f32, f32)) {
+    offer(browser, picture_points);
     browser.redraw(cx);
+}
+
+pub(super) fn shown_frame(browser: &Browser) -> u64 {
+    browser
+        .host
+        .capture_shown(&browser.window)
+        .map_or(0, |shown| shown.frame)
 }
 
 pub(super) fn overlay(browser: &Browser, cx: &mut TestAppContext) -> Option<Bounds<Pixels>> {
@@ -109,6 +126,7 @@ fn the_capture_shortcut_asks_to_start_on_the_active_tab(cx: &mut TestAppContext)
 fn a_drag_over_the_page_copies_that_area_in_page_points(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = capture_up(&browser, cx);
+    let frame = shown_frame(&browser);
     assert!(browser.bounds(cx, "capture-hint").is_some());
     let from = pane.origin + point(px(100.0), px(80.0));
     let to = from + point(px(200.0), px(100.0));
@@ -126,6 +144,7 @@ fn a_drag_over_the_page_copies_that_area_in_page_points(cx: &mut TestAppContext)
         capture_calls(&browser),
         vec![HostCall::CaptureArea {
             window: browser.window.clone(),
+            frame,
             area: CaptureRect {
                 x: 100.0,
                 y: 80.0,
@@ -141,6 +160,7 @@ fn a_drag_over_the_page_copies_that_area_in_page_points(cx: &mut TestAppContext)
 fn a_drag_that_ends_outside_the_page_is_clamped_to_it(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = capture_up(&browser, cx);
+    let frame = shown_frame(&browser);
     let from = pane.origin + point(pane.size.width - px(150.0), px(40.0));
     let to = pane.origin + point(pane.size.width + px(60.0), px(140.0));
     drag(&browser, cx, from, to);
@@ -148,6 +168,7 @@ fn a_drag_that_ends_outside_the_page_is_clamped_to_it(cx: &mut TestAppContext) {
         capture_calls(&browser),
         vec![HostCall::CaptureArea {
             window: browser.window.clone(),
+            frame,
             area: CaptureRect {
                 x: f32::from(pane.size.width) - 150.0,
                 y: 40.0,
@@ -217,6 +238,7 @@ fn a_right_click_ends_capture(cx: &mut TestAppContext) {
 fn a_scroll_is_forwarded_and_the_drag_survives_it(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = capture_up(&browser, cx);
+    let frame = shown_frame(&browser);
     let from = pane.origin + point(px(50.0), px(60.0));
     let to = from + point(px(120.0), px(90.0));
     let mut visual = visual(&browser, cx);
@@ -238,6 +260,7 @@ fn a_scroll_is_forwarded_and_the_drag_survives_it(cx: &mut TestAppContext) {
         capture_calls(&browser),
         vec![HostCall::CaptureArea {
             window: browser.window.clone(),
+            frame,
             area: CaptureRect {
                 x: 50.0,
                 y: 60.0,
@@ -283,6 +306,7 @@ fn a_frame_that_no_longer_fits_the_page_is_retaken_once(cx: &mut TestAppContext)
         vec![HostCall::RefreshCapture(browser.window.clone())]
     );
     assert_eq!(overlay(&browser, cx), Some(pane));
+    let frame = shown_frame(&browser);
     let from = pane.origin + point(px(100.0), px(80.0));
     drag(&browser, cx, from, from + point(px(200.0), px(100.0)));
     let width = f32::from(pane.size.width);
@@ -291,10 +315,38 @@ fn a_frame_that_no_longer_fits_the_page_is_retaken_once(cx: &mut TestAppContext)
         capture_calls(&browser),
         vec![HostCall::CaptureArea {
             window: browser.window.clone(),
+            frame,
             area: CaptureRect {
                 x: 100.0 * across,
                 y: 80.0,
                 w: 200.0 * across,
+                h: 100.0,
+            },
+        }]
+    );
+}
+
+#[gpui::test]
+fn a_drag_copies_from_the_frame_it_was_drawn_over(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let pane = capture_up(&browser, cx);
+    let drawn = shown_frame(&browser);
+    offer(
+        &browser,
+        (f32::from(pane.size.width), f32::from(pane.size.height)),
+    );
+    assert_ne!(shown_frame(&browser), drawn);
+    let from = pane.origin + point(px(100.0), px(80.0));
+    drag(&browser, cx, from, from + point(px(200.0), px(100.0)));
+    assert_eq!(
+        capture_calls(&browser),
+        vec![HostCall::CaptureArea {
+            window: browser.window.clone(),
+            frame: drawn,
+            area: CaptureRect {
+                x: 100.0,
+                y: 80.0,
+                w: 200.0,
                 h: 100.0,
             },
         }]

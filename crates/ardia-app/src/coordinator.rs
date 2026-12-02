@@ -4949,8 +4949,13 @@ impl UiHost for AppCoordinator {
         self.end_capture_in(window_id);
     }
 
-    fn capture_area(&self, window_id: &WindowId, area: ardia_ui::window::capture::CaptureRect) {
-        self.capture_area_in(window_id, area);
+    fn capture_area(
+        &self,
+        window_id: &WindowId,
+        frame: u64,
+        area: ardia_ui::window::capture::CaptureRect,
+    ) -> bool {
+        self.capture_area_in(window_id, frame, area)
     }
 
     fn capture_scrolled(&self, window_id: &WindowId) {

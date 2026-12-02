@@ -4,6 +4,7 @@ use ardia_state::TabId;
 
 pub const SMALLEST_DRAG: f32 = 30.0;
 pub const DRAG_SLOP: f32 = 4.0;
+pub const MOST_REFRESHES: u8 = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CaptureMsg {
@@ -14,6 +15,8 @@ pub enum CaptureMsg {
 #[derive(Clone)]
 pub struct CaptureShown {
     pub tab: TabId,
+    pub frame: u64,
+    pub current: bool,
     pub picture: Option<Arc<gpui::RenderImage>>,
     pub picture_points: (f32, f32),
     pub lookup: Option<CaptureLookup>,
@@ -114,17 +117,54 @@ pub fn frame_fits(pane: (f32, f32), picture_points: (f32, f32)) -> bool {
     (pane.0 - picture_points.0).abs() <= 1.0 && (pane.1 - picture_points.1).abs() <= 1.0
 }
 
-pub fn size_label(rect: CaptureRect, pixels_wide: f32, points_wide: f32) -> String {
-    let scale = if pixels_wide > 0.0 && points_wide > 0.0 {
-        pixels_wide / points_wide
+fn per_point(pixels: f32, points: f32) -> f32 {
+    if pixels > 0.0 && points > 0.0 {
+        pixels / points
     } else {
         1.0
-    };
+    }
+}
+
+pub fn size_label(rect: CaptureRect, pixels: (f32, f32), points: (f32, f32)) -> String {
     format!(
         "{} \u{d7} {}",
-        (rect.w * scale).round(),
-        (rect.h * scale).round()
+        (rect.w * per_point(pixels.0, points.0)).round(),
+        (rect.h * per_point(pixels.1, points.1)).round()
     )
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Refreshes {
+    size: Option<(f32, f32)>,
+    frame: u64,
+    asked: u8,
+}
+
+impl Refreshes {
+    pub fn settled(&mut self) {
+        *self = Refreshes::default();
+    }
+
+    pub fn asks_again(&mut self, size: (f32, f32), frame: u64) -> bool {
+        match self.size {
+            Some(asked) if frame_fits(size, asked) => {
+                if self.frame == frame || self.asked >= MOST_REFRESHES {
+                    return false;
+                }
+                self.frame = frame;
+                self.asked += 1;
+                true
+            }
+            _ => {
+                *self = Refreshes {
+                    size: Some(size),
+                    frame,
+                    asked: 1,
+                };
+                true
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -235,8 +275,18 @@ mod tests {
             w: 200.0,
             h: 100.5,
         };
-        assert_eq!(size_label(rect, 1600.0, 800.0), "400 \u{d7} 201");
-        assert_eq!(size_label(rect, 0.0, 800.0), "200 \u{d7} 101");
+        assert_eq!(
+            size_label(rect, (1600.0, 1200.0), (800.0, 600.0)),
+            "400 \u{d7} 201"
+        );
+        assert_eq!(
+            size_label(rect, (0.0, 0.0), (800.0, 600.0)),
+            "200 \u{d7} 101"
+        );
+        assert_eq!(
+            size_label(rect, (1600.0, 1500.0), (800.0, 600.0)),
+            "400 \u{d7} 251"
+        );
     }
 
     #[test]
@@ -258,6 +308,19 @@ mod tests {
         );
         assert_eq!(rect.in_frame((800.0, 600.0), (800.0, 600.0)), rect);
         assert_eq!(rect.in_frame((1000.0, 600.0), (0.0, 0.0)), rect);
+    }
+
+    #[test]
+    fn a_stale_frame_asks_again_for_each_new_frame_up_to_a_limit() {
+        let mut refreshes = Refreshes::default();
+        assert!(refreshes.asks_again((1000.0, 600.0), 1));
+        assert!(!refreshes.asks_again((1000.0, 600.0), 1));
+        assert!(refreshes.asks_again((1000.0, 600.0), 2));
+        assert!(refreshes.asks_again((1000.0, 600.0), 3));
+        assert!(!refreshes.asks_again((1000.0, 600.0), 4));
+        assert!(refreshes.asks_again((900.0, 600.0), 4));
+        refreshes.settled();
+        assert!(refreshes.asks_again((900.0, 600.0), 4));
     }
 
     #[test]
