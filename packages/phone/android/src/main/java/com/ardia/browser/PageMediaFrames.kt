@@ -152,7 +152,7 @@ class PageMediaFrames<R : Any> {
 
     fun refreshOrder(owner: R): Order<R>? = frames[owner]?.let { build(it, REFRESH_COMMAND, null) }
 
-    fun leaveOrder(owner: R, token: String, clock: Long): Order<R> = order(owner, token, LEAVE_COMMAND, clock = clock)
+    fun leaveOrder(owner: R, token: String, departure: Int, clock: Long): Order<R> = order(owner, token, LEAVE_COMMAND, stamp = departure, clock = clock)
 
     fun departOrder(owner: R, token: String, generation: Int, spares: Int, asked: Int, clock: Long): Order<R> =
         order(owner, token, DEPART_COMMAND, seconds = spares, stamp = generation, clock = clock, asked = asked)

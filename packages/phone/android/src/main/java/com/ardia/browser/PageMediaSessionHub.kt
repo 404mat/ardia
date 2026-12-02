@@ -21,7 +21,16 @@ object PageMediaSessionHub {
     var command: (pageId: String, name: String, seconds: Double?) -> Boolean = { _, _, _ -> false }
 
     @Volatile
-    var serviceEvents: (PageMediaServiceEvent) -> Unit = { }
+    var serviceChanged: () -> Unit = { }
+
+    @Volatile
+    private var serviceForeground: () -> Boolean = { false }
+
+    @Volatile
+    private var servicePromote: () -> Unit = { }
+
+    @Volatile
+    private var serviceExists = false
 
     @Volatile
     var mediaId: String = "ardia-media-0"
@@ -52,10 +61,28 @@ object PageMediaSessionHub {
 
     fun view(nowWallMs: Double): PageMediaSessionView? = item?.let { PageMediaSessionView.of(it, skipSeconds, host, pageTitle, nowWallMs) }
 
+    fun serviceUp(foreground: () -> Boolean, promote: () -> Unit) {
+        serviceForeground = foreground
+        servicePromote = promote
+        serviceExists = true
+        serviceChanged()
+    }
+
+    fun serviceDown() {
+        serviceExists = false
+        serviceForeground = { false }
+        servicePromote = { }
+        serviceChanged()
+    }
+
+    fun serviceState(): PageMediaServiceState = PageMediaServiceState(serviceExists, serviceExists && serviceForeground())
+
+    fun promoteService() {
+        if (serviceExists) servicePromote()
+    }
+
     fun send(name: String, seconds: Double? = null): Boolean {
         val pageId = item?.pageId ?: return false
         return command(pageId, name, seconds)
     }
 }
-
-enum class PageMediaServiceEvent { Created, Destroyed, Refused }

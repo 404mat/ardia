@@ -58,22 +58,37 @@ class PageMediaHoldTest {
         assertNull(keeper.visibleHold(100 + PageMediaKeeper.PAUSED_FOR_MS, keepsPlaying = true))
     }
 
-    private fun report(state: String, position: Int) =
-        PageMediaScript.PREFIX + org.json.JSONObject().put("type", "media").put("token", "vvvvvvvv").put("state", state).put("plays", 1).put("duration", 90).put("position", position).put("hasVideo", true)
+    private fun report(state: String, position: Double, ended: Any? = null) =
+        PageMediaScript.PREFIX + org.json.JSONObject().put("type", "media").put("token", "vvvvvvvv").put("state", state).put("plays", 1).put("duration", 90).put("position", position).put("hasVideo", true).apply { if (ended != null) put("ended", ended) }
 
     @Test
     fun aVideoThatEndsIsReleasedOneSecondAfterItsEndedReportWhileAPausedOneIsHeldTenMinutes() {
         val keeper = PageMediaKeeper()
         val intake = PageMediaIntake<String>()
-        keeper.take("video", intake.offer("frame", report("playing", 10), 0, 0.0)!!, 0)
-        keeper.take("video", intake.offer("frame", report("paused", 90), 500, 500.0)!!, 500)
+        keeper.take("video", intake.offer("frame", report("playing", 10.0), 0, 0.0)!!, 0)
+        keeper.take("video", intake.offer("frame", report("paused", 90.0, ended = true), 500, 500.0)!!, 500)
         assertEquals("video", keeper.visibleHold(500 + PageMediaKeeper.LINGER_MS - 1, keepsPlaying = true))
         assertEquals(500 + PageMediaKeeper.LINGER_MS, keeper.nextCheckAt(600))
         assertNull(keeper.visibleHold(500 + PageMediaKeeper.LINGER_MS, keepsPlaying = true))
-        keeper.take("video", intake.offer("frame", report("playing", 0), 5_000, 5_000.0)!!, 5_000)
-        keeper.take("video", intake.offer("frame", report("paused", 40), 6_000, 6_000.0)!!, 6_000)
+        keeper.take("video", intake.offer("frame", report("playing", 0.0), 5_000, 5_000.0)!!, 5_000)
+        keeper.take("video", intake.offer("frame", report("paused", 40.0, ended = false), 6_000, 6_000.0)!!, 6_000)
         assertEquals("video", keeper.visibleHold(6_000 + PageMediaKeeper.LINGER_MS, keepsPlaying = true))
         assertEquals("video", keeper.visibleHold(6_000 + PageMediaKeeper.PAUSED_FOR_MS - 1, keepsPlaying = true))
+    }
+
+    @Test
+    fun aPauseAtTheVeryEndOrAfterSeekingThereIsHeldTenMinutesBecauseOnlyTheElementSaysEnded() {
+        for ((position, ended) in listOf(89.8 to null, 90.0 to false, 90.0 to "true", 90.0 to 1)) {
+            val keeper = PageMediaKeeper()
+            val intake = PageMediaIntake<String>()
+            keeper.take("video", intake.offer("frame", report("playing", 80.0), 0, 0.0)!!, 0)
+            keeper.take("video", intake.offer("frame", report("paused", position, ended), 500, 500.0)!!, 500)
+            assertEquals("$position $ended", "video", keeper.visibleHold(500 + PageMediaKeeper.PAUSED_FOR_MS - 1, keepsPlaying = true))
+        }
+        val keeper = PageMediaKeeper()
+        val intake = PageMediaIntake<String>()
+        keeper.take("video", intake.offer("frame", report("playing", 90.0, ended = true), 0, 0.0)!!, 0)
+        assertEquals("video", keeper.visibleHold(PageMediaKeeper.LINGER_MS + 1, keepsPlaying = true))
     }
 
     @Test

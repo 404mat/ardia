@@ -219,6 +219,7 @@
       body.canPictureInPicture = canPictureInPicture(element);
       body.inPictureInPicture = inPictureInPicture(element);
       body.isFullscreen = element.webkitDisplayingFullscreen === true;
+      body.ended = isEnded(element);
     }
     const rounded = body.position;
     body.position = Math.round(rounded || 0);
@@ -259,11 +260,12 @@
   }
 
   const RESUME_RETRIES_MS = [60, 150, 400];
+  const leftFor = (trip, outcome) => trip.departure > 0 ? { type: "left", token, outcome, departure: trip.departure } : { type: "left", token, outcome };
   const resume = (element, attempt) => {
     const trip = leaving;
     if (!element || !trip || trip.element !== element || trip.resumed || trip.resuming || !isPaused(element)) return;
     if (attempt > 0 && Date.now() >= trip.until) {
-      send({ type: "left", token, outcome: "refused" });
+      send(leftFor(trip, "refused"));
       return;
     }
     trip.resuming = true;
@@ -273,12 +275,12 @@
       recovering.delete(element);
       const wait = RESUME_RETRIES_MS[attempt];
       if (wait !== undefined && leaving === trip && Date.now() < trip.until) setTimeout(() => resume(element, attempt + 1), wait);
-      else send({ type: "left", token, outcome: "refused" });
+      else send(leftFor(trip, "refused"));
     };
     let answer;
     try { answer = originalPlay.call(element); } catch (_) { answer = null; }
     if (answer && typeof answer.then === "function") {
-      answer.then(() => { trip.resuming = false; trip.resumed = true; send({ type: "left", token, outcome: "resumed" }); }, failed);
+      answer.then(() => { trip.resuming = false; trip.resumed = true; send(leftFor(trip, "resumed")); }, failed);
     } else if (answer === null) {
       failed();
     } else {
@@ -436,7 +438,7 @@
         const playing = isPlaying(element);
         const askedSince = !!unaskedPause && Math.max(askedPause.get(unaskedPause.element) ?? -Infinity, sessionPauseAt) >= unaskedPause.at;
         const caught = !playing && keepsPlaying && !!element && !!unaskedPause && !askedSince && unaskedPause.element === element && Date.now() - unaskedPause.at < CAUGHT_PAUSE_MS && !isEnded(element);
-        leaving = (playing || caught) && keepsPlaying ? { element, until: Date.now() + 4000, resumed: false } : null;
+        leaving = (playing || caught) && keepsPlaying ? { element, until: Date.now() + 4000, resumed: false, departure: generationOf(stamp) } : null;
         if (caught) resume(element, 0);
         lastSent = "";
         schedule();

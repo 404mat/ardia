@@ -7,10 +7,13 @@ import android.util.Log
 internal object PageMediaServiceControl {
     private const val TAG = "ArdiaMedia"
 
-    fun run(context: Context, on: Boolean): Boolean {
+    fun order(context: Context, order: PageMediaServiceOrder) {
+        if (order == PageMediaServiceOrder.Promote) {
+            PageMediaSessionHub.promoteService()
+            return
+        }
         val intent = Intent(context, PageMediaSessionService::class.java)
-        val result = runCatching { if (on) context.startService(intent) != null else context.stopService(intent) }
-        result.exceptionOrNull()?.let { Log.w(TAG, "media service ${if (on) "start" else "stop"} refused: ${it.javaClass.simpleName}") }
-        return result.getOrDefault(false)
+        runCatching { if (order == PageMediaServiceOrder.Start) context.startService(intent) else context.stopService(intent) }
+            .exceptionOrNull()?.let { Log.w(TAG, "media service $order refused: ${it.javaClass.simpleName}") }
     }
 }

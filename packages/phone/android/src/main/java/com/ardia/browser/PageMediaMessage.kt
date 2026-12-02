@@ -22,6 +22,7 @@ data class PageMediaReport(
     val canPrevious: Boolean = false,
     val canNext: Boolean = false,
     val plays: Int = 0,
+    val ended: Boolean = false,
 )
 
 enum class PageMediaLeaveOutcome(val wire: String) {
@@ -41,7 +42,7 @@ sealed interface PageMediaMessage {
 
     data class Gone(override val token: String) : PageMediaMessage
 
-    data class Left(override val token: String, val outcome: PageMediaLeaveOutcome) : PageMediaMessage
+    data class Left(override val token: String, val outcome: PageMediaLeaveOutcome, val departure: Int = 0) : PageMediaMessage
 
     data class Undone(override val token: String, val generation: Int, val resumed: Int, val refused: Int) : PageMediaMessage
 
@@ -79,7 +80,7 @@ sealed interface PageMediaMessage {
                 "hello" -> Hello(token, setting(fields.opt("keepsPlaying")))
                 "gone" -> Gone(token)
                 "media" -> report(token, fields)?.let { Report(it, setting(fields.opt("keepsPlaying"))) }
-                "left" -> PageMediaLeaveOutcome.entries.firstOrNull { it.wire == fields.opt("outcome") }?.let { Left(token, it) }
+                "left" -> PageMediaLeaveOutcome.entries.firstOrNull { it.wire == fields.opt("outcome") }?.let { Left(token, it, exactCount(fields.opt("departure"))) }
                 "undone" -> undone(token, fields)
                 "answer" -> answer(token, fields)
                 else -> null
@@ -98,6 +99,11 @@ sealed interface PageMediaMessage {
             val asked = wholeCount(fields.opt("answer"), Int.MAX_VALUE)
             if (asked <= 0) return null
             return Answer(token, asked, wholeCount(fields.opt("value"), MOST_COUNTED))
+        }
+
+        fun exactCount(value: Any?): Int {
+            val number = finite(value) ?: return 0
+            return if (number >= 1 && number <= Int.MAX_VALUE && number == kotlin.math.floor(number)) number.toInt() else 0
         }
 
         fun wholeCount(value: Any?, most: Int): Int {
@@ -124,6 +130,7 @@ sealed interface PageMediaMessage {
                 canPrevious = flag(fields.opt("canPrevious")),
                 canNext = flag(fields.opt("canNext")),
                 plays = (finite(fields.opt("plays")) ?: 0.0).coerceIn(0.0, MOST_PLAYS.toDouble()).toInt(),
+                ended = state == PageMediaState.Paused && flag(fields.opt("ended")),
             )
         }
 

@@ -29,7 +29,7 @@ class PageMediaKeeper {
         val frame = heard.frame
         val at = frame?.updatedAt ?: now
         if (heard.publish) {
-            claim(id, frame?.let { Claim(it.report.state == PageMediaState.Playing, it.report.hasVideo, it.startedAt, it.pausedAt, ended(it.report)) }, at)
+            claim(id, frame?.let { Claim(it.report.state == PageMediaState.Playing, it.report.hasVideo, it.startedAt, it.pausedAt, it.report.ended) }, at)
             return true
         }
         if (!heard.renewed) return false
@@ -43,11 +43,6 @@ class PageMediaKeeper {
     fun playingPages(now: Long): Set<String> = claims.entries.filter { fresh(it.value, now) }.map { it.key }.toSet()
 
     private fun holdAfterPause(claim: Claim): Long = if (claim.ended) LINGER_MS else PAUSED_FOR_MS
-
-    private fun ended(report: PageMediaReport): Boolean {
-        val duration = report.duration ?: return false
-        return report.state == PageMediaState.Paused && report.position >= duration - ENDED_WITHIN_S
-    }
 
     fun forget(id: String) {
         claims.remove(id)
@@ -130,6 +125,5 @@ class PageMediaKeeper {
         const val REFRESH_MS = 20_000L
         const val PLAY_CONFIRM_MS = 3_000L
         const val LINGER_MS = 1_000L
-        const val ENDED_WITHIN_S = 0.25
     }
 }

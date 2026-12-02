@@ -11,12 +11,17 @@ interface PageMediaAwayTarget {
     fun settingChanged(keepsPlaying: Boolean)
 }
 
+enum class PageMediaServiceOrder { Start, Promote, Stop }
+
+data class PageMediaServiceState(val exists: Boolean, val foreground: Boolean)
+
 class PageMediaBackground(
     private val settings: () -> PageMediaSettings,
     private val targets: () -> List<PageMediaAwayTarget>,
     private val clock: () -> Long,
     private val scheduleAt: (Long?) -> Unit,
-    private val service: (run: Boolean) -> Boolean,
+    private val service: (PageMediaServiceOrder) -> Unit,
+    private val serviceState: () -> PageMediaServiceState,
     private val session: (item: PageMediaSessionItem?, skipSeconds: Int) -> Unit,
     private val playingPages: (now: Long) -> Set<String>,
     private val lapsesAt: (pageId: String) -> Long?,
@@ -26,14 +31,10 @@ class PageMediaBackground(
     private var inFront = true
     private var departure = 0
     private var keptCheckAt: Long? = null
-    private var stopAt: Long? = null
-    private var serviceAlive = false
-    private var startAsked = false
-    private var stopAsked = false
+    private var idleSince: Long? = null
+    private val askedAt = HashMap<PageMediaServiceOrder, Long>()
 
     val departures: Int get() = departure
-
-    val runsService: Boolean get() = serviceAlive
 
     fun took(payload: Map<String, Any?>) {
         nowPlaying.take(payload)
@@ -45,23 +46,7 @@ class PageMediaBackground(
         settle()
     }
 
-    fun serviceCreated() {
-        serviceAlive = true
-        startAsked = false
-        stopAsked = false
-        settle()
-    }
-
-    fun serviceDestroyed() {
-        serviceAlive = false
-        startAsked = false
-        stopAsked = false
-        settle()
-    }
-
-    fun serviceRefused() {
-        serviceAlive = false
-        startAsked = false
+    fun serviceChanged() {
         settle()
     }
 
@@ -113,37 +98,42 @@ class PageMediaBackground(
         val now = clock()
         val keeps = settings().keepsPlaying
         val front = nowPlaying.front { valid(it, now) }
-        val playing = front?.playing == true
-        val running = (serviceAlive && !stopAsked) || startAsked
+        val state = serviceState()
+        var wakeAt: Long? = null
         when {
-            !keeps -> stop()
-            front != null && (running || (inFront && playing)) -> {
-                stopAt = null
-                if (!running && inFront && playing) {
-                    stopAsked = false
-                    startAsked = service(true)
+            !keeps -> {
+                idleSince = null
+                if (state.exists) ask(PageMediaServiceOrder.Stop, now)
+            }
+            front != null -> {
+                idleSince = null
+                if (inFront && front.playing) {
+                    if (!state.exists) wakeAt = ask(PageMediaServiceOrder.Start, now)
+                    else if (!state.foreground) wakeAt = ask(PageMediaServiceOrder.Promote, now)
                 }
             }
-            running -> {
-                val due = stopAt ?: (now + STOP_AFTER_MS).also { stopAt = it }
-                if (now >= due) stop()
+            state.exists -> {
+                val due = (idleSince ?: now.also { idleSince = it }) + STOP_AFTER_MS
+                if (now >= due) ask(PageMediaServiceOrder.Stop, now) else wakeAt = due
             }
+            else -> idleSince = null
         }
         session(if (keeps) front else null, settings().skipSeconds)
         val lapse = nowPlaying.playingPages().mapNotNull(lapsesAt).filter { it > now }.minOrNull()
-        scheduleAt(listOfNotNull(keptCheckAt, stopAt.takeIf { running }, lapse).minOrNull())
+        scheduleAt(listOfNotNull(keptCheckAt, wakeAt, lapse).minOrNull())
     }
 
-    private fun stop() {
-        stopAt = null
-        if ((!serviceAlive || stopAsked) && !startAsked) return
-        startAsked = false
-        stopAsked = true
-        service(false)
+    private fun ask(order: PageMediaServiceOrder, now: Long): Long? {
+        val last = askedAt[order]
+        if (order != PageMediaServiceOrder.Stop && last != null && now - last < ORDER_SPACING_MS) return last + ORDER_SPACING_MS
+        askedAt[order] = now
+        service(order)
+        return null
     }
 
     companion object {
         const val KEPT_PLAYING_CHECK_MS = 5_000L
         const val STOP_AFTER_MS = 10_000L
+        const val ORDER_SPACING_MS = 2_000L
     }
 }

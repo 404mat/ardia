@@ -15,7 +15,8 @@ class PageMediaAwayTest {
 
     private fun answer(token: String, asked: Int, value: Int) = PageMediaScript.PREFIX + JSONObject().put("type", "answer").put("token", token).put("answer", asked).put("value", value)
 
-    private fun left(token: String, outcome: String) = PageMediaScript.PREFIX + JSONObject().put("type", "left").put("token", token).put("outcome", outcome)
+    private fun left(token: String, outcome: String, departure: Any? = null) =
+        PageMediaScript.PREFIX + JSONObject().put("type", "left").put("token", token).put("outcome", outcome).apply { if (departure != null) put("departure", departure) }
 
     private fun undone(token: String, generation: Int, resumed: Int, refused: Int) =
         PageMediaScript.PREFIX + JSONObject().put("type", "undone").put("token", token).put("generation", generation).put("resumed", resumed).put("refused", refused)
@@ -125,17 +126,32 @@ class PageMediaAwayTest {
     fun aRefusedResumeCountsOnlyAfterALeaveAndOncePerFramePerDeparture() {
         val bench = Bench(keepsPlaying = true)
         bench.hear("player", report("pppppppp"))
-        bench.hear("player", left("pppppppp", "refused"))
+        bench.hear("player", left("pppppppp", "refused", 1))
         assertEquals(emptyList<String>(), bench.outcomes)
         bench.page.leave(departure = 1, keepsPlaying = true)
-        bench.hear("player", left("pppppppp", "held"))
-        bench.hear("player", left("pppppppp", "refused"))
-        bench.hear("player", left("pppppppp", "refused"))
+        assertEquals(1, bench.sent("leave").single().second.getInt("stamp"))
+        bench.hear("player", left("pppppppp", "held", 1))
+        bench.hear("player", left("pppppppp", "refused", 1))
+        bench.hear("player", left("pppppppp", "refused", 1))
         assertEquals(listOf("resumeRefused"), bench.outcomes)
         bench.page.returned()
         bench.page.leave(departure = 2, keepsPlaying = true)
-        bench.hear("player", left("pppppppp", "refused"))
+        bench.hear("player", left("pppppppp", "refused", 2))
         assertEquals(listOf("resumeRefused", "resumeRefused"), bench.outcomes)
+    }
+
+    @Test
+    fun aLateRefusalFromAnEarlierDepartureOrFromAnotherFrameWithTheSameTokenCountsNothing() {
+        val bench = Bench(keepsPlaying = true)
+        bench.hear("player", report("pppppppp"))
+        bench.page.leave(departure = 1, keepsPlaying = true)
+        bench.page.returned()
+        bench.page.leave(departure = 2, keepsPlaying = true)
+        for (stale in listOf<Any?>(1, null, 0, -2, "2", 2.5, 1.9999999, 3, 1e300)) bench.hear("player", left("pppppppp", "refused", stale))
+        bench.hear("impostor", left("pppppppp", "refused", 2))
+        assertEquals(emptyList<String>(), bench.outcomes)
+        bench.hear("player", left("pppppppp", "refused", 2))
+        assertEquals(listOf("resumeRefused"), bench.outcomes)
     }
 
     @Test
@@ -174,7 +190,7 @@ class PageMediaAwayTest {
         bench.page.leave(departure = 1, keepsPlaying = true)
         bench.page.ended()
         bench.hear("player", report("pppppppp"))
-        bench.hear("player", left("pppppppp", "refused"))
+        bench.hear("player", left("pppppppp", "refused", 1))
         assertEquals(emptyList<String>(), bench.outcomes)
     }
 

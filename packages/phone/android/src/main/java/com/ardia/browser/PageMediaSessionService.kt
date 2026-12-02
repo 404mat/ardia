@@ -2,12 +2,16 @@ package com.ardia.browser
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
 class PageMediaSessionService : MediaSessionService() {
     private var session: MediaSession? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val tell = Runnable { PageMediaSessionHub.serviceChanged() }
 
     override fun onCreate() {
         super.onCreate()
@@ -18,10 +22,15 @@ class PageMediaSessionService : MediaSessionService() {
         session = builder.build().also(::addSession)
         setListener(object : Listener {
             override fun onForegroundServiceStartNotAllowedException() {
-                PageMediaSessionHub.serviceEvents(PageMediaServiceEvent.Refused)
+                main.post(tell)
             }
         })
-        PageMediaSessionHub.serviceEvents(PageMediaServiceEvent.Created)
+        PageMediaSessionHub.serviceUp(foreground = ::isPlaybackOngoing, promote = ::triggerNotificationUpdate)
+    }
+
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        super.onUpdateNotification(session, startInForegroundRequired)
+        main.post(tell)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
@@ -38,7 +47,8 @@ class PageMediaSessionService : MediaSessionService() {
 
     override fun onDestroy() {
         clearListener()
-        PageMediaSessionHub.serviceEvents(PageMediaServiceEvent.Destroyed)
+        main.removeCallbacks(tell)
+        PageMediaSessionHub.serviceDown()
         session?.let { held ->
             held.player.release()
             held.release()

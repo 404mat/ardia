@@ -4906,8 +4906,9 @@ titles and phrases that post links instead.
       at 13.46 s for 60 s). So the WebView that holds the newest playing video (`PageMediaWebView`) keeps telling
       Chromium its window is visible while Ardia is away (`PageMediaWindow`, `PageMediaKeeper.visibleHold`): only with
       Keep playing on, only for a playing video, kept 10 minutes after a pause and 1 s after the video ends or goes
-      (the script reports an ended video as paused with its position at its duration, so native treats a pause within
-      0.25 s of the end as ended), and dropped at once when the setting goes off; that view also skips the #5571
+      (the script's report carries the element's own `ended`, so a pause at 89.8 s of 90 s, or after seeking to the
+      end, is still a pause; iPhone's parser reads fields by name and ignores it), and dropped at once when the setting
+      goes off; that view also skips the #5571
       `onPause`, and while it is held the process-wide WebView timers keep running so a stream can buffer. Held, the video played
       through Home (61 s of media in 61 s), YouTube with its sound on too (31 s in 31 s), and for 10 minutes with
       three apps in front and the screen locked (593 s in 600 s); nothing drew (`gfxinfo` frames unchanged) and it
@@ -4917,24 +4918,41 @@ titles and phrases that post links instead.
       carries no return value), `media_paused_on_leaving` counts one per page and `media_departure_answers_late` a
       page silent for 500 ms; coming back sends `returned` with the departure's generation to any frame that never
       answered, so a pause that landed after the return is undone (`media_departures_undone`,
-      `media_departure_undo_refused`). No service runs.
+      `media_departure_undo_refused`). No service runs. Native counts only what it asked for: an `answer` to a
+      `depart` it sent (by answer id, frame and token), a `left` that echoes the departure number its `leave` carried
+      from the frame it was sent to, and an `undone` for the generation it asked that frame to undo; each once per
+      departure.
     - **The service.** A media3 `MediaSessionService` (`PageMediaSessionService`, `androidx.media3:media3-session`
       1.9.1) with a `SimpleBasePlayer` over the page that plays (`PageMediaPlayer`, `PageMediaNowPlaying`, the mini
       player's front rule) keeps Ardia a foreground service while media plays, so Android doesn't freeze it (10
       minutes, three apps in front and the screen locked: never frozen). It runs only with Keep playing on, starts
       only while Ardia is in front and something plays (never from the background), and stops 10 s after nothing is
-      left to show, at once when the setting goes off (`PageMediaBackground`). It follows the service's real life:
-      created, destroyed (a swipe from Recents) and a refused start or foreground are reported back, and a service
-      that went away is started again the next time Ardia is in front with something playing. A playing item lasts
+      left to show, at once when the setting goes off (`PageMediaBackground`). The rule keeps no belief about the
+      service: it reads two facts the service owns, whether an instance exists (set in `onCreate`, cleared in
+      `onDestroy`) and whether it is in the foreground (media3's `isPlaybackOngoing()`, read on the main thread), and is
+      woken on creation, destruction, a refused foreground and every notification update. From those it asks for one
+      of three things: start, when Keep playing is on, no instance exists, Ardia is in front and something plays;
+      promote, when an instance exists but isn't in the foreground (a promotion Android refused while Ardia was away
+      leaves media3's instance alive), which calls media3's `triggerNotificationUpdate()` so that instance runs
+      `startForeground` again; and stop, whenever an instance exists and nothing is wanted, whatever was asked before.
+      A start or promotion that doesn't take is asked again only on a later settle while Ardia is in front, and no
+      sooner than 2 s after the last (`ORDER_SPACING_MS`). A service swiped from Recents (media3 pauses the page and
+      stops) is started again the next time Ardia is in front with something playing. A playing item lasts
       as long as its page's claim (60 s from its last report), so a page that falls silent lets the service go. The
       controls show a page that is playing whenever one is, the newest started first, and run at the page's rate.
-      The service is not exported and answers only Ardia and the system's trusted controllers, and the media id it
-      hands them is an opaque counter, never the page id. Its notification, the lock screen and
+      The service is not exported and answers only Ardia and the system's trusted controllers (`onGetSession` and
+      `onConnect` take Ardia's own uid or what media3 marks trusted: the system, SystemUI, apps holding
+      `MEDIA_CONTENT_CONTROL` and enabled notification listeners), and the media id it hands them is an opaque
+      counter, never the page id. Media buttons run through media3's own notification controller, which calls no
+      `onConnect` for the sender, so a caller that already holds the platform session token isn't filtered; no new way
+      for an ordinary app to get that token was found. Its notification, the lock screen and
       Bluetooth show the page's title and host and play, pause and skip by the Skip length; an Incognito tab shows
       "Playing in Incognito", with no site, title or artwork, and its controls still work. A media notification needs
       no notification permission, so there is no prompt. Chromium in the WebView already takes audio focus and pauses
       on losing it (Chrome playing took the focus and the page paused), so Ardia adds no focus code; a memory warning
       keeps the newest playing page (`RUNNING_LOW` to `COMPLETE`: still playing).
+    - **Not built:** playback resumption after Ardia's process dies (no media button receiver and no
+      `onPlaybackResumption`), so a Bluetooth play after that does nothing.
     - **Not shown on the emulator:** OEM battery managers, streaming during deep Doze, unplugging headphones,
       Bluetooth and lock-screen buttons, and why a hidden page's audio ran at 0.84 to 0.86× wall time with the screen
       off and Ardia away (with or without the service; about 1.0× with Ardia in front, and 0.99× for the held

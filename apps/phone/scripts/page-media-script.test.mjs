@@ -705,6 +705,29 @@ test("a refused resume is not tried again once the leave window has closed", asy
   one.flush(1000);
   assert.equal(plays, 1);
   assert.ok(one.sent.some((body) => body.type === "left" && body.outcome === "refused"));
+  assert.ok(one.sent.filter((body) => body.type === "left").every((body) => !("departure" in body)), "iPhone's stampless leave sends left as before");
+});
+
+test("a leave that names its departure is echoed in every left that resolves it, so a late refusal is told apart from the next departure's", async () => {
+  const one = keptPlaying();
+  one.command("leave", 0, 4);
+  one.wait(3975);
+  Object.defineProperty(one.video, "refuses", { configurable: true, get() { return true; } });
+  one.pausedByWebKit();
+  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
+  one.flush(1000);
+  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
+  const refused = one.sent.filter((body) => body.type === "left" && body.outcome === "refused");
+  assert.ok(refused.length > 0);
+  for (const body of refused) assert.equal(body.departure, 4);
+  const again = keptPlaying();
+  again.command("leave", 0, 9);
+  again.pausedByWebKit();
+  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
+  again.flush(0);
+  const resumed = again.sent.filter((body) => body.type === "left" && body.outcome === "resumed");
+  assert.ok(resumed.length > 0, JSON.stringify(again.sent.slice(-3)));
+  for (const body of resumed) assert.equal(body.departure, 9);
 });
 
 test("on Android every media report starts with the head the Kotlin first-report peek reads, and nothing else does", () => {
@@ -756,24 +779,37 @@ test("on Android a depart order is answered with what it paused, and its generat
   assert.equal(one.paused, false);
 });
 
-test("on Android a video that ends is reported paused with its position at its duration, which is how native tells ended from paused", () => {
+test("a video that ends is reported paused with ended true, and a pause at the very end is not ended", () => {
   const { Media, Event, flush, sent } = page({ android: true });
-  const one = new Media(90);
-  one.play();
-  flush();
-  one.time = 3;
-  one.stopped = true;
-  one.finished = true;
-  one.time = 90;
-  one.dispatchEvent(new Event("pause"));
-  one.dispatchEvent(new Event("ended"));
-  flush(0);
   const reports = () => sent.filter((message) => message.type === "media");
+  const near = new Media(90);
+  near.play();
+  flush();
+  near.stopped = true;
+  near.time = 89.8;
+  near.dispatchEvent(new Event("pause"));
+  flush(0);
+  assert.equal(reports().at(-1).state, "paused");
+  assert.equal(reports().at(-1).ended, false);
+  near.play();
+  flush(0);
+  assert.equal(reports().at(-1).ended, false);
+  near.stopped = true;
+  near.finished = true;
+  near.time = 90;
+  near.dispatchEvent(new Event("pause"));
+  near.dispatchEvent(new Event("ended"));
+  flush(0);
   const ending = reports().at(-1);
   assert.equal(ending.state, "paused");
+  assert.equal(ending.ended, true);
   assert.equal(ending.position, 90);
-  assert.equal(ending.duration, 90);
-  assert.equal("ended" in ending, false);
   flush(60_000);
   assert.equal(reports().at(-1).state, "paused");
+});
+
+test("iPhone's report parser reads fields by name, so the ended field reaches iPhone and is ignored there", () => {
+  const parser = readFileSync(join(repository, "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaReport.swift"), "utf8");
+  assert.match(parser, /guard let fields = body as\? \[String: Any\]/);
+  assert.equal(/"ended"/.test(parser), false);
 });

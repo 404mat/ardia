@@ -270,18 +270,8 @@ class DevelopmentWebViewEngine(
             mainHandler.removeCallbacks(mediaAwayCheck)
             if (at != null) mainHandler.postAtTime(mediaAwayCheck, at)
         },
-        service = { run ->
-            PageMediaSessionHub.serviceEvents = { event ->
-                mainHandler.post {
-                    when (event) {
-                        PageMediaServiceEvent.Created -> mediaAway.serviceCreated()
-                        PageMediaServiceEvent.Destroyed -> mediaAway.serviceDestroyed()
-                        PageMediaServiceEvent.Refused -> mediaAway.serviceRefused()
-                    }
-                }
-            }
-            PageMediaServiceControl.run(appContext, run)
-        },
+        service = { order -> PageMediaServiceControl.order(appContext, order) },
+        serviceState = { PageMediaSessionHub.serviceState() },
         session = { item, skip ->
             PageMediaSessionHub.host = { id -> roster.page(id)?.state?.value?.url?.let(BrowserUrl::host) ?: "" }
             PageMediaSessionHub.pageTitle = { id -> roster.page(id)?.state?.value?.title ?: "" }
@@ -292,6 +282,10 @@ class DevelopmentWebViewEngine(
         lapsesAt = { id -> mediaKeeper.lapsesAt(id) },
         outcome = { onPageMedia?.invoke(it) },
     )
+
+    init {
+        PageMediaSessionHub.serviceChanged = { mainHandler.post { mediaAway.serviceChanged() } }
+    }
 
     fun setMediaSettings(next: PageMediaSettings) {
         val keepsPlayingChanged = mediaSettings.apply(next)
