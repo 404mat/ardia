@@ -8,8 +8,8 @@ use ardia_state::tabs::Tab;
 use ardia_state::{Action, TabId, WindowId};
 use ardia_theme::layout::sidebar;
 use gpui::{
-    AnyElement, App, FontWeight, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
-    Point, RenderOnce, Styled, Window, div, prelude::*,
+    AnyElement, App, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Point, RenderOnce, Styled, Window, div, prelude::*,
 };
 
 use crate::msg::Msg;
@@ -19,7 +19,7 @@ use crate::primitives::fade_label::fade_label;
 use crate::primitives::favicon::render_favicon;
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::scroll_bar::scroll_bar;
-use crate::scale::px;
+use crate::scale::{points, px};
 use crate::sidebar::drag_motion::{ROOM_OMEGA, Slide};
 use crate::sidebar::model::grid_columns;
 use crate::sidebar::tab_row::row_id;
@@ -47,13 +47,6 @@ pub fn panel_fit(sidebar_height: f32, top: f32) -> (f32, f32) {
 
 pub fn panel_scroll_key(window: &WindowId) -> String {
     format!("{}:folder-panel", window.as_str())
-}
-
-fn sidebar_height(c: &Chrome) -> f32 {
-    c.layout
-        .sidebar
-        .or(c.layout.peek)
-        .map_or(c.layout.height, |rect| rect.h)
 }
 
 #[derive(Clone, Debug)]
@@ -404,12 +397,7 @@ fn member_row(c: &Chrome, tab: &Arc<Tab>) -> AnyElement {
         .into_any_element()
 }
 
-fn panel_body(
-    c: &Chrome,
-    folder: &TileFolder,
-    members: &[Arc<Tab>],
-    (width, cap): (f32, f32),
-) -> AnyElement {
+fn panel_body(c: &Chrome, folder: &TileFolder, members: &[Arc<Tab>], width: f32) -> Div {
     let p = *c.p;
     let menu_emit = c.emit.clone();
     let menu_folder = folder.id.clone();
@@ -417,7 +405,6 @@ fn panel_body(
     let handle = crate::sidebar::scroll_edge::handle(&scroll_key);
     div()
         .w(px(width))
-        .max_h(px(cap))
         .p(px(PANEL_PAD))
         .rounded(px(12.))
         .bg(p.panel)
@@ -478,7 +465,6 @@ fn panel_body(
                         .counts("sidebar_scroller_drags"),
                 ),
         )
-        .into_any_element()
 }
 
 pub fn panel_top(index: usize, count: usize, inner: f32, grid_top: f32) -> f32 {
@@ -494,14 +480,21 @@ pub fn panel_top(index: usize, count: usize, inner: f32, grid_top: f32) -> f32 {
 pub struct FolderPanelSlot {
     window: WindowId,
     active: Option<TabId>,
-    panels: Vec<(String, f32, AnyElement)>,
+    panels: Vec<(String, f32, Div)>,
+    insets: (f32, f32),
     away: Vec<String>,
     left: f32,
 }
 
 pub fn folder_panel(c: &Chrome, tiles: &[Arc<Tab>], grid_top: f32) -> FolderPanelSlot {
     let inner = (c.layout.sidebar_width - 2.0 * sidebar::INSET).max(0.0);
-    let height = sidebar_height(c);
+    let insets = c
+        .layout
+        .sidebar
+        .or(c.layout.peek)
+        .map_or((0.0, 0.0), |rect| {
+            (rect.y, (c.layout.height - rect.bottom()).max(0.0))
+        });
     let cells = tile_cells(tiles);
     let count = cells.len();
     let mut away = Vec::new();
@@ -516,11 +509,10 @@ pub fn folder_panel(c: &Chrome, tiles: &[Arc<Tab>], grid_top: f32) -> FolderPane
                 {
                     away.push(folder.id.clone());
                 }
-                let (top, cap) = panel_fit(height, panel_top(index, count, inner, grid_top));
                 Some((
                     folder.id.clone(),
-                    top,
-                    panel_body(c, folder, members, (inner, cap)),
+                    panel_top(index, count, inner, grid_top),
+                    panel_body(c, folder, members, inner),
                 ))
             }
             TileCell::Tab(_) => None,
@@ -530,13 +522,14 @@ pub fn folder_panel(c: &Chrome, tiles: &[Arc<Tab>], grid_top: f32) -> FolderPane
         window: c.window.id.clone(),
         active: c.window.active_tab().cloned(),
         panels,
+        insets,
         away,
         left: sidebar::INSET,
     }
 }
 
 impl RenderOnce for FolderPanelSlot {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let shown = with_panel(|ui| {
             if let Some(open) = &ui.open
                 && open.window == self.window
@@ -549,6 +542,7 @@ impl RenderOnce for FolderPanelSlot {
             ui.open.clone().filter(|open| open.window == self.window)
         });
         let left = self.left;
+        let (top_inset, bottom_inset) = self.insets;
         let redraw = crate::window::panes::redraw_here();
         let window_id = self.window.clone();
         let now = Instant::now();
@@ -562,6 +556,10 @@ impl RenderOnce for FolderPanelSlot {
                     .into_iter()
                     .find(|(id, _, _)| *id == open.folder)
                     .map(|(_, top, body)| {
+                        let height =
+                            (points(window.bounds().size.height) - top_inset - bottom_inset)
+                                .max(0.0);
+                        let (top, cap) = panel_fit(height, top);
                         div()
                             .id("folder-panel")
                             .debug_selector(|| "folder-panel".into())
@@ -575,7 +573,7 @@ impl RenderOnce for FolderPanelSlot {
                                 close_by_press(&window_id, event.position);
                                 redraw.run(window, cx);
                             })
-                            .child(body)
+                            .child(body.max_h(px(cap)))
                             .when(progress < 1.0, |this| {
                                 this.child(crate::sidebar::tab_row::frame_pump())
                             })

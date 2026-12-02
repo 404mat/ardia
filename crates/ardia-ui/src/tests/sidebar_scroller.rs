@@ -190,3 +190,93 @@ fn a_list_that_fits_has_no_scroll_bar(cx: &mut TestAppContext) {
     ));
     assert!(browser.bounds(cx, strip).is_none());
 }
+
+#[gpui::test]
+fn a_folder_panel_follows_the_live_window_after_its_native_frame_changes(cx: &mut TestAppContext) {
+    use crate::sidebar::folders;
+    use ardia_state::model::{TabPin, TileFolder};
+
+    let browser = Browser::open(cx);
+    let active = browser.active();
+    let tabs = (0..30)
+        .map(|i| browser.new_tab(cx, &format!("https://folder{i}.test/")))
+        .collect();
+    browser.act(
+        cx,
+        Action::PinTabs {
+            tabs,
+            pin: Some(TabPin::Tile {
+                folder: Some(TileFolder {
+                    id: "resize-folder".into(),
+                    name: "Resize folder".into(),
+                    renamed_at: None,
+                }),
+            }),
+        },
+    );
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: active.clone(),
+        },
+    );
+    cx.simulate_window_resize(browser.handle.into(), gpui::size(px(1000.0), px(600.0)));
+    cx.run_until_parked();
+    folders::toggle_folder_panel(
+        browser.window.clone(),
+        "resize-folder".into(),
+        Some(active.clone()),
+    );
+    browser.redraw(cx);
+    let before = browser
+        .bounds(cx, "folder-panel-members")
+        .expect("the folder list");
+    let handle = scroll_edge::handle(&folders::panel_scroll_key(&browser.window));
+    let room_before = f32::from(handle.max_offset().y);
+    browser
+        .handle
+        .update(cx, |_, window, _| {
+            window.resize(gpui::size(px(1000.0), px(460.0)));
+            assert_eq!(window.bounds().size.height, px(460.0));
+            assert_eq!(window.viewport_size().height, px(600.0));
+        })
+        .expect("the native frame changed before the drawable viewport");
+    browser.redraw(cx);
+    assert_eq!(
+        browser.view(cx, |view| view.layout.expect("the saved layout").height),
+        600.0
+    );
+    for reopened in [false, true] {
+        if reopened {
+            folders::close_folder_panel();
+            browser.redraw(cx);
+            folders::toggle_folder_panel(
+                browser.window.clone(),
+                "resize-folder".into(),
+                Some(active.clone()),
+            );
+            browser.redraw(cx);
+        }
+        let list = browser
+            .bounds(cx, "folder-panel-members")
+            .expect("the resized folder list");
+        assert!(
+            f32::from(list.bottom()) <= 460.0 - folders::PANEL_GAP,
+            "the folder list stays inside the live window (reopened={reopened}): {list:?}"
+        );
+        assert!(list.size.height < before.size.height);
+        assert!(f32::from(handle.max_offset().y) > room_before);
+    }
+    browser
+        .handle
+        .update(cx, |_, window, _| {
+            window.resize(gpui::size(px(1000.0), px(600.0)));
+        })
+        .expect("the native window expands again");
+    browser.redraw(cx);
+    let expanded = browser
+        .bounds(cx, "folder-panel-members")
+        .expect("the expanded folder list");
+    assert!((f32::from(expanded.size.height - before.size.height)).abs() < 0.5);
+    folders::close_folder_panel();
+}
