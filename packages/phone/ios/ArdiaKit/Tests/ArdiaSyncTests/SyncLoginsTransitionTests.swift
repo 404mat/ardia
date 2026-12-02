@@ -473,7 +473,7 @@ import Testing
     await service.untilIdle()
     await service.syncNow()
     await settle(driver)
-    #expect(service.loginsConnection.id == nil && kit.shelf == nil, "an aborted Change Folder leaves AutoFill disconnected")
+    #expect(kit.filled()["https://shop.example ada Personal"] == nil, "after the aborted Change Folder the service reopened from its newest snapshot: \(kit.filled().keys.sorted())")
     #expect(await service.changeFolder(sandbox.root) == .connected)
     await service.syncNow()
     await settle(driver)

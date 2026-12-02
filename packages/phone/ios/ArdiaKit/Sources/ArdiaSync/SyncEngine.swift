@@ -55,6 +55,7 @@ public actor SyncEngine {
   public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
   public let deviceId: String
+  public nonisolated let lease: SyncLease
   private let token: UUID
   private let script: ScriptEngine
   private let host: SyncHost
@@ -73,9 +74,11 @@ public actor SyncEngine {
     chainSeen: Bool = false,
     coordinationTimeout: TimeInterval = SyncFolderAccess.defaultTimeout,
     coordinationSchedule: SyncCoordination.Schedule? = nil,
+    lease: SyncLease? = nil,
     now: @escaping @Sendable () -> Date = Date.init
   ) throws {
     let token = UUID()
+    let lease = lease ?? SyncLease()
     guard Self.live.withLock({ live in
       guard live[deviceId] == nil else { return false }
       live[deviceId] = token
@@ -84,7 +87,7 @@ public actor SyncEngine {
     do {
       let keys = SyncKeys(entropy: entropy)
       let coordination = SyncCoordination(timeout: coordinationTimeout, schedule: coordinationSchedule ?? SyncCoordination.afterDelay)
-      let host = SyncHost(device: deviceId, files: SyncFiles(directory: directory), keys: keys, grant: folder, coordination: coordination)
+      let host = SyncHost(device: deviceId, files: SyncFiles(directory: directory, lease: lease), keys: keys, grant: folder, coordination: coordination)
       host.chainSeen = chainSeen
       let script = try ScriptEngine(scripts: [.sync])
       host.register(on: script)
@@ -96,8 +99,15 @@ public actor SyncEngine {
       throw error
     }
     self.deviceId = deviceId
+    self.lease = lease
     self.token = token
     self.now = now
+  }
+
+  public nonisolated func disown() {
+    lease.revoke()
+    coordination.cancelAll()
+    Self.release(deviceId, token)
   }
 
   public static func prepareFresh(directory: URL, deviceId: String, ghosts: [String]) throws {

@@ -6257,9 +6257,26 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   Each one that changes the connection revokes first (closing the service and finishing a pending retirement change
   no connection and revoke nothing), then cancels and waits out a sync cycle in flight before it switches anything, and no cycle
   starts until it returns (one asked for meanwhile runs right after). A cycle that hits unreadable state or a missing
-  chain queues start-over or the reset instead of running it inline. Each transition has a deadline (120 s); one
-  whose await never ends gives up, its engine generation moves so its later steps do nothing, and the queue moves on,
-  so Stop Syncing can't be starved. The entry-generation checks stay as a second guard. Change Folder and every
+  chain queues start-over or the reset instead of running it inline. Each transition has a deadline (120 s). One
+  whose await never ends is fenced when it passes it, and the queue moves on, so Stop Syncing can't be starved:
+  - its lease (`SyncLease`, carried as a task-local by its body) is revoked: the body checks it after every await and
+    stops, and every local sync file write or removal (state, journal, snapshot, fresh marker, metadata) is refused,
+    including one inside an engine call the body is still awaiting;
+  - the engine the service held is disowned (its own lease revoked, its coordination cancelled, its device slot freed)
+    and detached by identity, never through a generation check;
+  - once the queue settles, the service reopens from what was saved.
+
+  | Timed out during | Ends in |
+  | --- | --- |
+  | connect, Change Folder, acknowledging a reset, or Stop Syncing before it saved sync off | where it started, reopened from saved metadata |
+  | start-over | the old device if the new one wasn't saved yet, else the new device |
+  | Stop Syncing after it saved sync off | off, with the device's retirement still pending |
+  | a reset from elsewhere before it saved out of sync | still syncing; the next cycles must confirm the missing chain again, a minute apart |
+  | a reset from elsewhere after it saved out of sync | `.reset`, as if it had finished |
+  | finishing a pending retirement | the retirement still pending, tried again on the next launch |
+  | closing the service | closed: nothing follows its last await |
+
+  The entry-generation checks stay as a second guard. Change Folder and every
   connection change drop the in-memory snapshot, and the engine makes the companion forget the view it last emitted
   (`companionForgetView`), so the first cycle on the new folder always sends one; the folder wait is cleared only by a
   cycle that started after the transition settled and delivered a snapshot. Demo mode revokes.

@@ -151,18 +151,29 @@ public final class SyncService {
     return revoked
   }
 
-  private func settleIfOwned(_ owner: Int) {
-    guard owner == currentTransition else { return }
+  private var stillOwned: Bool { SyncLease.current?.isOwned ?? true }
+
+  private func settleIfStillOwned() {
+    guard stillOwned else { return }
     settleLoginsConnection()
   }
 
-  private func detachRetired(_ retired: SyncEngine) {
-    guard engine === retired, !stopping else { return }
-    engine = nil
-    clearSnapshot()
+  private func fenceTimedOutTransition() {
+    stopping = false
+    foregroundLoop?.cancel()
+    foregroundLoop = nil
+    debounce?.cancel()
+    debounce = nil
+    if let held = engine {
+      held.disown()
+      engine = nil
+      clearSnapshot()
+    }
     Task { [weak self] in
-      await self?.transitionsSettled()
-      self?.start()
+      await SyncLease.$current.withValue(nil) {
+        await self?.transitionsSettled()
+        self?.start()
+      }
     }
   }
 
@@ -241,7 +252,9 @@ public final class SyncService {
   @ObservationIgnored private var cycleOwed = false
   @ObservationIgnored private var transitionsRun = 0
   @ObservationIgnored private(set) var transitionsAskedFor = 0
-  @ObservationIgnored private var currentTransition = 0
+  @ObservationIgnored var transitionWillRun: (@MainActor () async -> Void)?
+  @ObservationIgnored var transitionBodyEnded: (@MainActor () -> Void)?
+  @ObservationIgnored var afterEngineSetAside: (@MainActor () async -> Void)?
   @ObservationIgnored private var recoveryOwed: Recovery?
   @ObservationIgnored var holdFolderCheck: (@MainActor () async -> Void)?
   @ObservationIgnored public var labFolderCheckDelay: Duration = .zero
@@ -335,14 +348,23 @@ public final class SyncService {
 
   private func runTransition<Value: Sendable>(within deadline: @escaping @Sendable () async -> Void, ifTimedOut fallback: Value, _ body: @escaping @MainActor () async -> Value) async -> Value {
     transitioning = true
-    currentTransition += 1
-    let work = Task { @MainActor in await body() }
+    let lease = SyncLease()
+    let willRun = transitionWillRun
+    let work = Task { @MainActor [weak self] in
+      let value = await SyncLease.$current.withValue(lease) { () async -> Value? in
+        await willRun?()
+        guard lease.isOwned else { return nil }
+        return await body()
+      }
+      self?.transitionBodyEnded?()
+      return value ?? fallback
+    }
     let finished = await DeadlineRace.value(of: work, until: deadline)
     if finished == nil {
-      currentTransition += 1
+      lease.revoke()
       work.cancel()
       engineGeneration += 1
-      engine?.cancelCoordination()
+      fenceTimedOutTransition()
     }
     transitioning = false
     transitionsRun += 1
@@ -473,21 +495,17 @@ public final class SyncService {
     case .noSyncData: return .noSyncData
     case .unavailable: return .folderUnavailable
     }
-    let owner = currentTransition
     _ = await dropLoginsConnection()
-    defer { settleIfOwned(owner) }
+    defer { settleIfStillOwned() }
     await quiesceCycles()
     guard unchanged(since: generation) else { return .busy }
     let abandoned = await finishPendingRetire(giveUp: true, generation: generation)
     guard unchanged(since: generation) else { return .busy }
     if let old = engine {
       await old.retire()
+      if engine === old { engine = nil }
       await afterEngineRetired?()
-      guard unchanged(since: generation) else {
-        detachRetired(old)
-        return .busy
-      }
-      engine = nil
+      guard stillOwned else { return .busy }
     }
     let reuse = phase == .locked ? meta.deviceId.flatMap { id in Self.opensState(files, entropy: entropy) ? id : nil } : nil
     let deviceId = reuse ?? SyncKeys.newFileId()
@@ -547,9 +565,8 @@ public final class SyncService {
     case .noSyncData: return .noSyncData
     case .unavailable: return .folderUnavailable
     }
-    let owner = currentTransition
     _ = await dropLoginsConnection()
-    defer { settleIfOwned(owner) }
+    defer { settleIfStillOwned() }
     await quiesceCycles()
     guard unchanged(since: generation) else { return .busy }
     clearSnapshot()
@@ -583,10 +600,9 @@ public final class SyncService {
 
   private func acknowledgeResetNow() async {
     guard phase == .reset else { return }
-    let owner = currentTransition
     _ = await dropLoginsConnection()
-    defer { settleIfOwned(owner) }
-    guard phase == .reset else { return }
+    defer { settleIfStillOwned() }
+    guard stillOwned, phase == .reset else { return }
     if let deviceId = meta.deviceId { keyStore.delete(account: deviceId) }
     meta.deviceId = nil
     meta.enabled = false
@@ -621,9 +637,11 @@ public final class SyncService {
     visitGeneration += 1
     debounce?.cancel()
     debounce = Task { [weak self] in
-      try? await Task.sleep(for: Self.afterEdit)
-      guard !Task.isCancelled else { return }
-      await self?.runCycle()
+      await SyncLease.$current.withValue(nil) {
+        try? await Task.sleep(for: Self.afterEdit)
+        guard !Task.isCancelled else { return }
+        await self?.runCycle()
+      }
     }
   }
 
@@ -681,6 +699,8 @@ public final class SyncService {
     await engine.retire()
   }
 
+  var engineIdentity: ObjectIdentifier? { engine.map(ObjectIdentifier.init) }
+
   func untilIdle() async {
     guard running else { return }
     await withCheckedContinuation { idle.append($0) }
@@ -700,11 +720,13 @@ public final class SyncService {
     let deviceId = meta.deviceId
     let loginsRevoked = await dropLoginsConnection()
     await quiesceCycles()
+    guard stillOwned else { return loginsRevoked }
     let ownsRetirement = meta.retiringDeviceId == nil && deviceId != nil
     meta.enabled = false
     if ownsRetirement { meta.retiringDeviceId = deviceId }
     saveMeta()
     await afterLoginsRevoked?()
+    guard stillOwned else { return loginsRevoked }
     foregroundLoop?.cancel()
     foregroundLoop = nil
     debounce?.cancel()
@@ -732,7 +754,7 @@ public final class SyncService {
       files.removeSyncData()
       landed = true
     }
-    guard meta.deviceId == deviceId else { return loginsRevoked }
+    guard stillOwned, meta.deviceId == deviceId else { return loginsRevoked }
     if landed {
       if let deviceId { keyStore.delete(account: deviceId) }
       if ownsRetirement { meta.retiringDeviceId = nil }
@@ -851,10 +873,12 @@ public final class SyncService {
   private func startForegroundLoop() {
     guard foregroundLoop == nil else { return }
     foregroundLoop = Task { [weak self] in
-      while !Task.isCancelled {
-        try? await Task.sleep(for: Self.cycleInterval)
-        guard !Task.isCancelled, let self else { return }
-        await self.runCycle()
+      await SyncLease.$current.withValue(nil) {
+        while !Task.isCancelled {
+          try? await Task.sleep(for: Self.cycleInterval)
+          guard !Task.isCancelled, let self else { return }
+          await self.runCycle()
+        }
       }
     }
   }
@@ -1011,9 +1035,8 @@ public final class SyncService {
       set(\.phase, .stalled(Self.stalledMessage))
       return
     }
-    let owner = currentTransition
     _ = await dropLoginsConnection()
-    defer { settleIfOwned(owner) }
+    defer { settleIfStillOwned() }
     await quiesceCycles()
     guard unchanged(since: generation), self.engine === broken, meta.deviceId == oldId else { return }
     let deviceId = SyncKeys.newFileId()
@@ -1033,13 +1056,10 @@ public final class SyncService {
       return
     }
     await broken.retire()
-    keyStore.delete(account: oldId)
+    if engine === broken { engine = nil }
     await afterEngineRetired?()
-    guard unchanged(since: generation), isEnabled else {
-      if meta.deviceId == deviceId { detachRetired(broken) }
-      return
-    }
-    engine = nil
+    guard stillOwned, isEnabled else { return }
+    keyStore.delete(account: oldId)
     clearSnapshot()
     visitsDue = true
     guard makeEngine(deviceId: deviceId, entropy: entropy, grant: grant) != nil else { return }
@@ -1049,16 +1069,16 @@ public final class SyncService {
   private func resetFromElsewhere(_ engine: SyncEngine, serial: Int) async {
     let generation = engineGeneration
     guard !stopping, loginsConnection.serial == serial else { return }
-    let owner = currentTransition
     _ = await dropLoginsConnection()
-    defer { settleIfOwned(owner) }
+    defer { settleIfStillOwned() }
     await quiesceCycles()
     guard unchanged(since: generation), self.engine === engine else { return }
     meta.outOfSync = true
     saveMeta()
     await engine.setAside("reset")
-    guard unchanged(since: generation) else { return }
-    self.engine = nil
+    if self.engine === engine { self.engine = nil }
+    await afterEngineSetAside?()
+    guard stillOwned else { return }
     foregroundLoop?.cancel()
     foregroundLoop = nil
     missingSince = nil
@@ -1082,11 +1102,11 @@ public final class SyncService {
     else { return }
     let temporary = SyncKeys.newFileId()
     guard (try? SyncEngine.prepareFresh(directory: files.directory, deviceId: temporary, ghosts: [oldId])) != nil,
-          let engine = try? SyncEngine(directory: files.directory, deviceId: temporary, entropy: entropy, folder: grant, coordinationTimeout: coordinationTimeout, coordinationSchedule: coordinationSchedule, now: now)
+          let engine = try? SyncEngine(directory: files.directory, deviceId: temporary, entropy: entropy, folder: grant, coordinationTimeout: coordinationTimeout, coordinationSchedule: coordinationSchedule, lease: SyncLease.current, now: now)
     else { return }
     let local = LocalBrowsing(deviceName: meta.deviceName, tabs: nil, visits: nil)
     for _ in 0..<2 {
-      guard (try? await engine.cycle(local, retiring: true))?.status == .ok else { break }
+      guard (try? await engine.cycle(local, retiring: true))?.status == .ok, stillOwned else { break }
     }
     await engine.forget()
   }
@@ -1097,12 +1117,12 @@ public final class SyncService {
     var landed = false
     if let entropy = keyStore.load(account: deviceId), entropy.count == 32, let location = meta.folder,
        case .resolved(let grant, _) = SyncFolderAccess.resolve(location) {
-      if let engine = try? SyncEngine(directory: files.directory, deviceId: deviceId, entropy: entropy, folder: grant, coordinationTimeout: coordinationTimeout, coordinationSchedule: coordinationSchedule, now: now) {
+      if let engine = try? SyncEngine(directory: files.directory, deviceId: deviceId, entropy: entropy, folder: grant, coordinationTimeout: coordinationTimeout, coordinationSchedule: coordinationSchedule, lease: SyncLease.current, now: now) {
         do {
           landed = try await engine.stop(LocalBrowsing(deviceName: meta.deviceName, tabs: nil, visits: nil))
         } catch SyncError.stateUnreadable {
           await retirementWillForget?()
-          guard generation.map(unchanged(since:)) ?? true else {
+          guard stillOwned, generation.map(unchanged(since:)) ?? true else {
             await engine.retire()
             return nil
           }
@@ -1116,7 +1136,7 @@ public final class SyncService {
     } else {
       landed = keyStore.load(account: deviceId) == nil
     }
-    guard landed || giveUp, meta.retiringDeviceId == deviceId, generation.map(unchanged(since:)) ?? true else { return nil }
+    guard stillOwned, landed || giveUp, meta.retiringDeviceId == deviceId, generation.map(unchanged(since:)) ?? true else { return nil }
     keyStore.delete(account: deviceId)
     files.removeSyncData()
     meta.retiringDeviceId = nil
