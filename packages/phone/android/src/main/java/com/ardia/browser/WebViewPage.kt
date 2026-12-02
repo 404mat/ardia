@@ -81,6 +81,8 @@ internal class WebViewPage(
     private var filterHandler: ScriptHandler? = null
     private var desktopViewportHandler: ScriptHandler? = null
     private var nightShadeHandler: ScriptHandler? = null
+    private var pageZoomHandler: ScriptHandler? = null
+    private var pageZoomSource: String? = null
     private val scriptlets = PageScriptlets(register = { script -> webView?.let { registerScriptlets(it, script) } }, post = { engine.mainHandler.post(it) }, policyFor = ::scriptletsFor)
     private var nightShadeSource: String? = null
     private var nightShadeUrl: String? = null
@@ -163,7 +165,7 @@ internal class WebViewPage(
         mutableView.value = web
         viewMoved()
         val zoom = engine.sitePreferences.pageZoom(mutableState.value.host, isPrivate) ?: 1.0
-        web.settings.textZoom = (zoom * 100).roundToInt()
+        installPageZoom(web, mutableState.value.url)
         update { it.copy(isLive = true, pageZoom = zoom, isDesktopSite = desktopSite) }
         processRecovery.reloadStarted()
         val popup = popup
@@ -645,6 +647,8 @@ internal class WebViewPage(
         filterHandler = null
         desktopViewportHandler = null
         nightShadeHandler = null
+        pageZoomHandler = null
+        pageZoomSource = null
         scriptlets.forget()
         nightShadeSource = null
         nightShadeUrl = null
@@ -670,6 +674,7 @@ internal class WebViewPage(
     internal fun prepareNavigation(web: WebView, url: String) {
         filterPageUrl = url
         installNightShade(web, url)
+        installPageZoom(web, url)
         installFilterScripts(web, url)
         if (web === webView && engine.supportsDocumentStartScripts) scriptlets.navigate(url)
     }
@@ -695,6 +700,19 @@ internal class WebViewPage(
         if (scriptlets.beforeRequest(url) { web === webView } == PageScriptlets.BeforeRequest.LATE) {
             Log.w(LOG_TAG, "main thread busy: this page started before its scriptlets caught up; later frames and navigations get the current state")
         }
+    }
+
+    @SuppressLint("RequiresFeature")
+    private fun installPageZoom(web: WebView, url: String?, level: Double? = null) {
+        web.settings.textZoom = 100
+        val host = url?.let(BrowserUrl::host)
+        val zoom = level ?: engine.sitePreferences.pageZoom(host, isPrivate) ?: 1.0
+        val source = PageScripts.mainFrameOnly(PageZoomCss.script(host, zoom))
+        if (source == pageZoomSource) return
+        pageZoomSource = source
+        if (!engine.supportsDocumentStartScripts) return
+        pageZoomHandler?.remove()
+        pageZoomHandler = WebViewCompat.addDocumentStartJavaScript(web, source, setOf("*"))
     }
 
     @SuppressLint("RequiresFeature")
@@ -753,6 +771,8 @@ internal class WebViewPage(
         desktopFinishedWidth = null
         if (desktopSite) traceDesktop("start ${viewNumbers(web)}")
         installNightShade(web, url)
+        installPageZoom(web, url)
+        web.evaluateJavascript(PageZoomCss.script(BrowserUrl.host(url), engine.sitePreferences.pageZoom(BrowserUrl.host(url), isPrivate) ?: 1.0), null)
         val changed = installFilterScripts(web, url)
         installScriptlets(web, url)
         if (scriptlets.isInstalled && engine.filterFor(isPrivate)?.hasScriptlets(url) == true) engine.onScriptletPage?.invoke(isPrivate)
@@ -779,7 +799,6 @@ internal class WebViewPage(
         }
         scrollSource = ROOT_SCROLLER
         val zoom = engine.sitePreferences.pageZoom(host, isPrivate) ?: 1.0
-        web.settings.textZoom = (zoom * 100).roundToInt()
         val keepsFailure = failedUrl != null && BrowserUrl.withoutFragment(failedUrl!!) == BrowserUrl.withoutFragment(url)
         if (!keepsFailure) failedUrl = null
         update {
@@ -1230,7 +1249,11 @@ internal class WebViewPage(
     }
 
     private fun applyZoom(zoom: Double) {
-        webView?.settings?.textZoom = (zoom * 100).roundToInt()
+        webView?.let { web ->
+            web.settings.textZoom = 100
+            installPageZoom(web, web.url, zoom)
+            web.evaluateJavascript(PageZoomCss.script(web.url?.let(BrowserUrl::host), zoom), null)
+        }
         viewMoved()
         if (mutableState.value.pageZoom != zoom) update { it.copy(pageZoom = zoom) }
     }
