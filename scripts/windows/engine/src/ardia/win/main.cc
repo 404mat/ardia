@@ -412,14 +412,8 @@ bool PreTranslate(const MSG& msg) {
   return taken;
 }
 
-bool Background() {
-  return Set(Environment(L"ARDIA_BACKGROUND")) ||
-         base::CommandLine::ForCurrentProcess()->HasSwitch(
-             ardiacore::kBackgroundSwitch);
-}
-
 void ShowStartFailureAndQuit(const std::wstring& reason) {
-  if (!Background()) {
+  if (!IsBackgroundLaunch()) {
     const std::wstring log = LaunchLogPath();
     std::wstring text = L"Ardia couldn't start.\n\n" + reason +
                         L"\n\nInstalling Ardia again from ardia.dev usually "
@@ -452,7 +446,7 @@ std::wstring AppRefusal(HMODULE module, int result) {
 }
 
 void ShowRecoveryNotice(const std::wstring& folder) {
-  if (Background()) {
+  if (IsBackgroundLaunch()) {
     return;
   }
   const std::wstring text =
@@ -770,6 +764,13 @@ bool Relaunched(const base::CommandLine& command_line,
   return true;
 }
 
+}
+
+bool IsBackgroundLaunch() {
+  const auto* command_line = base::CommandLine::ForCurrentProcess();
+  return Set(Environment(L"ARDIA_BACKGROUND")) ||
+         command_line->HasSwitch(ardiacore::kBackgroundSwitch) ||
+         command_line->HasSwitch("background");
 }
 
 void NoteForTest(const std::string& line) {
