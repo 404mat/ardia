@@ -46,6 +46,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["color_choice"],
       },
       {
+        text: "With each launch, where this phone lets you change it, which of Ardia’s app icons you chose in Appearance, such as Plum or Plum, Minimal",
+        fields: ["setting_app_icon"],
+      },
+      {
         text: "With each launch, whether your theme keeps Ardia Light or Dark whatever you chose, while web pages keep your choice. Never which theme",
         fields: ["theme_fixed_scheme"],
       },
@@ -218,12 +222,20 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["page_processes_recovered", "page_process_recoveries_failed"],
       },
       {
+        text: "In the same daily counts, on Android: how often a pull to refresh waited eight seconds for the page to finish. Counts only, never which page, and never while browsing privately",
+        fields: ["pull_refresh_timeouts"],
+      },
+      {
         text: "In the same daily counts, on iPhone: how often you left Ardia while a web video was in Picture in Picture or full screen, and how often it was still playing 5 seconds later with Ardia in the background. Counts only, never which video or page, and never while browsing privately",
         fields: ["web_videos_floated", "web_videos_kept_playing"],
       },
       {
-        text: "In the same daily counts, on iPhone: how often the mini player appeared for a tab playing off screen (once each time something starts playing), how often you tapped it to go back to the tab, closed it or used its play, skip or Picture in Picture buttons, how often a video or song was still playing 5 seconds after you left Ardia, how often a page refused to keep playing, how often leaving Ardia paused something playing because Keep playing in the background was off, how often a page took more than half a second to answer that pause, how often that pause only landed after you’d come back, so the page played again or refused to, how often a video floated into Picture in Picture by itself as you left Ardia or iPhone refused to float it, how often Picture in Picture ending inside Ardia brought you back to its tab, and how often a page that came back blank was shown again. On Android: how often a video or song was still playing 5 seconds after you left Ardia. Counts only, never which video, song or page, and never while browsing privately",
-        fields: ["mini_player_shown", "mini_player_returned", "mini_player_closed", "mini_player_controls_used", "media_kept_playing_background", "media_resumes_refused", "media_paused_on_leaving", "media_departure_answers_late", "media_departures_undone", "media_departure_undo_refused", "auto_pip_started", "auto_pip_refused", "pip_returned_to_tab", "page_blanks_recovered"],
+        text: "In the same daily counts: how often the mini player appeared for a tab playing off screen (once each time something starts playing), and how often you tapped it to go back to the tab, closed it or used its buttons. Counts only, never which video, song or page, and never while browsing privately",
+        fields: ["mini_player_shown", "mini_player_returned", "mini_player_closed", "mini_player_controls_used"],
+      },
+      {
+        text: "In the same daily counts, on iPhone: how often a video or song was still playing 5 seconds after you left Ardia, how often a page refused to keep playing, how often leaving Ardia paused something playing because Keep playing in the background was off, how often a page took more than half a second to answer that pause, how often that pause only landed after you’d come back, so the page played again or refused to, how often a video floated into Picture in Picture by itself as you left Ardia or iPhone refused to float it, how often Picture in Picture ending inside Ardia brought you back to its tab, and how often a page that came back blank was shown again. On Android: how often a video or song was still playing 5 seconds after you left Ardia. Counts only, never which video, song or page, and never while browsing privately",
+        fields: ["media_kept_playing_background", "media_resumes_refused", "media_paused_on_leaving", "media_departure_answers_late", "media_departures_undone", "media_departure_undo_refused", "auto_pip_started", "auto_pip_refused", "pip_returned_to_tab", "page_blanks_recovered"],
       },
       {
         text: "In the same daily counts: how many pages you opened on a site your filter lists have a fix for that stops it putting its ads back. Counts only, never which page or site, and never while browsing privately",
@@ -260,6 +272,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
       {
         text: "In the same daily counts: how often you opened Site Settings from the page menu, how often you changed a site’s Page Zoom, Night Shade or Desktop Site there, and how often you opened History, Bookmarks or Downloads from the tab switcher’s menu, never while browsing privately. Counts only, never which site",
         fields: ["page_menu_site_settings_opened", "site_settings_zoom_changed", "site_settings_night_shade_changed", "site_settings_desktop_site_changed", "deck_menu_history_opened", "deck_menu_bookmarks_opened", "deck_menu_downloads_opened"],
+      },
+      {
+        text: "In the same daily counts: how often you chose a new app icon in Settings › Appearance › App Icon, and how often the phone refused the change. Counts only, never which icon",
+        fields: ["app_icons_changed", "app_icon_changes_failed"],
       },
       {
         text: "In the same daily counts: how often you moved the Glass Clarity slider in Appearance to a new setting, counted once when you let go. A count only",

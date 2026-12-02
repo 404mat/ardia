@@ -1694,6 +1694,7 @@ fn parse_normal_key(
             modifiers,
             key,
             key_char,
+            shift_consumed: false,
         },
         prefer_character_input,
     ))

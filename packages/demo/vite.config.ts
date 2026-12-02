@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { visualizer } from "rollup-plugin-visualizer";
 import { defineConfig, type Plugin } from "vite";
-import { scaledAssets } from "../../apps/desktop/scaledAssets";
+import { scaledAssets } from "./scaledAssets";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const repo = here("../../");
@@ -12,7 +12,7 @@ const shims = here("./src/shims/");
 const reactNativeWeb = dirname(createRequire(import.meta.url).resolve("react-native-web/package.json"));
 
 const realPackages: Record<string, string> = {
-  shell: `${repo}packages/shell/src/index.tsx`,
+  shell: `${repo}packages/demo-shell/src/index.tsx`,
   ardiacore: `${repo}packages/ardiacore/src/index.ts`,
   shaders: `${repo}packages/shaders/src/index.tsx`,
   sync: `${repo}packages/sync/src/index.ts`,

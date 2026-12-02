@@ -30,11 +30,11 @@ class SoundHoldTest {
         hold.update(pagesReport = true, deviceListsPlayer = true)
         clock = 1_000
         assertEquals(SoundHold.State.Lingering, hold.update(pagesReport = false, deviceListsPlayer = false))
-        assertEquals(PageSound.GRACE_MILLIS, hold.lingerLeft)
-        clock = 1_000 + PageSound.GRACE_MILLIS - 1
+        assertEquals(SoundHold.GRACE_MILLIS, hold.lingerLeft)
+        clock = 1_000 + SoundHold.GRACE_MILLIS - 1
         assertEquals(SoundHold.State.Lingering, hold.update(pagesReport = false, deviceListsPlayer = false))
         assertEquals(1L, hold.lingerLeft)
-        clock = 1_000 + PageSound.GRACE_MILLIS
+        clock = 1_000 + SoundHold.GRACE_MILLIS
         assertEquals(SoundHold.State.Down, hold.update(pagesReport = false, deviceListsPlayer = false))
     }
 
@@ -42,7 +42,7 @@ class SoundHoldTest {
     fun aStallLingersTheSameWayWhileThePageStillReports() {
         hold.update(pagesReport = true, deviceListsPlayer = true)
         assertEquals(SoundHold.State.Lingering, hold.update(pagesReport = true, deviceListsPlayer = false))
-        clock = PageSound.GRACE_MILLIS
+        clock = SoundHold.GRACE_MILLIS
         assertEquals(SoundHold.State.Down, hold.update(pagesReport = true, deviceListsPlayer = false))
     }
 
@@ -50,7 +50,7 @@ class SoundHoldTest {
     fun soundThatIsBackWhenTheGraceRunsOutIsHeardNotStopped() {
         hold.update(pagesReport = true, deviceListsPlayer = true)
         hold.update(pagesReport = true, deviceListsPlayer = false)
-        clock = PageSound.GRACE_MILLIS + 5_000
+        clock = SoundHold.GRACE_MILLIS + 5_000
         assertEquals(SoundHold.State.Heard, hold.update(pagesReport = true, deviceListsPlayer = true))
         assertEquals(0L, hold.lingerLeft)
     }
@@ -63,8 +63,8 @@ class SoundHoldTest {
         assertEquals(SoundHold.State.Lingering, hold.update(pagesReport = false, deviceListsPlayer = false))
         clock = 20_000
         assertEquals(SoundHold.State.Lingering, hold.update(pagesReport = true, deviceListsPlayer = false))
-        assertEquals(PageSound.GRACE_MILLIS - 20_000, hold.lingerLeft)
-        clock = PageSound.GRACE_MILLIS
+        assertEquals(SoundHold.GRACE_MILLIS - 20_000, hold.lingerLeft)
+        clock = SoundHold.GRACE_MILLIS
         assertEquals(SoundHold.State.Down, hold.update(pagesReport = false, deviceListsPlayer = false))
     }
 
@@ -72,7 +72,7 @@ class SoundHoldTest {
     fun onceDownNothingButHeardSoundHoldsAgain() {
         hold.update(pagesReport = true, deviceListsPlayer = true)
         hold.update(pagesReport = true, deviceListsPlayer = false)
-        clock = PageSound.GRACE_MILLIS
+        clock = SoundHold.GRACE_MILLIS
         hold.update(pagesReport = true, deviceListsPlayer = false)
         clock += 1_000
         assertEquals(SoundHold.State.Down, hold.update(pagesReport = false, deviceListsPlayer = true))

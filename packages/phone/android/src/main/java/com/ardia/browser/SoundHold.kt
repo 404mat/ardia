@@ -13,7 +13,7 @@ internal class SoundHold(private val now: () -> Long) {
             else -> State.Down
         }
 
-    val lingerLeft: Long get() = lostAt?.let { (it + PageSound.GRACE_MILLIS - now()).coerceAtLeast(0) } ?: 0
+    val lingerLeft: Long get() = lostAt?.let { (it + GRACE_MILLIS - now()).coerceAtLeast(0) } ?: 0
 
     fun update(pagesReport: Boolean, deviceListsPlayer: Boolean): State {
         if (pagesReport && deviceListsPlayer) {
@@ -25,5 +25,9 @@ internal class SoundHold(private val now: () -> Long) {
         heard = false
         if (lingerLeft <= 0) lostAt = null
         return state
+    }
+
+    companion object {
+        const val GRACE_MILLIS = 30_000L
     }
 }

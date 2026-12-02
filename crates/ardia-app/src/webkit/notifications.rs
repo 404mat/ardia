@@ -1149,31 +1149,26 @@ impl AppCoordinator {
             );
             return;
         }
-        let carried = crate::counted::carried();
-        let _ = std::thread::Builder::new()
-            .name("ardia-notification-icon-deadline".into())
-            .spawn(move || {
-                let _counting = carried.enter();
-                std::thread::sleep(ICON_TIMEOUT);
-                if done.swap(true, Ordering::AcqRel) {
-                    return;
-                }
-                if let Some(c) = me.upgrade() {
-                    c.post(move |_| {
-                        if still_owns(&rich) {
-                            post_web(
-                                &rich,
-                                TempIcon::new(None),
-                                SentWeb {
-                                    icon_failure: Some("download_failed"),
-                                    ..sent
-                                },
-                                consent,
-                            );
-                        }
-                    });
-                }
-            });
+        crate::counted::schedule_under("notification-icon-deadline", ICON_TIMEOUT, move || {
+            if done.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            if let Some(c) = me.upgrade() {
+                c.post(move |_| {
+                    if still_owns(&rich) {
+                        post_web(
+                            &rich,
+                            TempIcon::new(None),
+                            SentWeb {
+                                icon_failure: Some("download_failed"),
+                                ..sent
+                            },
+                            consent,
+                        );
+                    }
+                });
+            }
+        });
     }
 
     pub(crate) fn close_web_notification(&self, engine: &str) {

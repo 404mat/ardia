@@ -24,10 +24,9 @@ On iPhone, missing on Android:
 | Feature | Android today |
 |---|---|
 | Sync with the Mac: synced tabs, Spaces, Send to Your Mac, the Mac's tabs widget (#5710) | built, but off in release builds (`SyncOffer.kt`, lab builds only) |
-| Mini player for media playing in another tab | absent: no mini player or `mediaCommand`; pages report only whether they sound (`PageSound.kt`) |
 | Picture in Picture for web video | absent |
 | Setting for video and music playing on after leaving Ardia | absent: no media pane in Settings |
-| Play from the lock screen, the notification or a headset after pausing there | Pause only: the media notification goes away 30 s after a pause |
+| Play, skip and track details in the system media controls | Pause only: the media notification goes away 30 s after a pause (#5790) |
 | Talk to Me: Browse for Me answers read aloud, voices, speed, raise to ear | absent |
 | Page Zoom that scales the whole page (#5711) | scales text only (`pageZoomScalesTextOnly`) |
 | Clearing cookies and cache for a time range | all time only; history follows the range |

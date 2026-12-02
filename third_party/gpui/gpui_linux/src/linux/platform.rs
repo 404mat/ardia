@@ -1834,6 +1834,7 @@ pub(super) fn keystroke_from_xkb(
         modifiers,
         key,
         key_char,
+        shift_consumed: false,
     }
 }
 

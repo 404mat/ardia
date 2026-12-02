@@ -239,7 +239,12 @@ impl RenderOnce for Toggle {
             .flex_none()
             .p(px(SWITCH_HIT_SLOP))
             .m(px(-SWITCH_HIT_SLOP))
-            .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
+            .when(self.disabled, |this| {
+                this.opacity(DISABLED_OPACITY)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            })
             .when_some(handler, |this, handler| {
                 this.on_click(move |_, window, cx| {
                     cx.stop_propagation();
@@ -849,7 +854,12 @@ impl RenderOnce for Checkbox {
         .gap(px(space::M))
         .text_size(px(type_size::body()))
         .text_color(p.text)
-        .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
+        .when(self.disabled, |this| {
+            this.opacity(DISABLED_OPACITY)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        })
         .when_some(self.on_toggle.filter(|_| interactive), |this, handler| {
             this.on_click(move |_, window, cx| handler(!checked, window, cx))
         })
@@ -1259,7 +1269,12 @@ impl RenderOnce for PopUp {
             .items_center()
             .text_size(px(type_size::body()))
             .text_color(p.text)
-            .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
+            .when(self.disabled, |this| {
+                this.opacity(DISABLED_OPACITY)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            })
             .when(enabled, |this| {
                 this.hover(move |style| style.bg(p.control_hover))
                     .active(move |style| style.bg(p.control_pressed))
@@ -1344,7 +1359,12 @@ impl PopUp {
         keyboard_only(element, &focus)
             .flex_none()
             .relative()
-            .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
+            .when(self.disabled, |this| {
+                this.opacity(DISABLED_OPACITY)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            })
             .when_some(self.on_click.filter(|_| enabled), |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             })

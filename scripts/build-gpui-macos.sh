@@ -8,8 +8,7 @@ Usage: scripts/build-gpui-macos.sh [options]
 Builds the GPUI Ardia (crates/ardia-app) and packages it as a macOS app:
   <out>/Ardia.app/Contents/{MacOS/ardia, Helpers/ardia-plugin-host,
                             Frameworks/Chromium Framework.framework,
-                            PlugIns/ArdiaDockTile.plugin,
-                            Resources/{AppIcon.icns, AppIcon-<id>.png, Ardia.sdef, Extensions/ublock,
+                            Resources/{AppIcon.icns, Ardia.sdef, Extensions/ublock,
                                        Extensions/ublock-lite-settings, ContentRules, HSTS},
                             Info.plist, PkgInfo}
 uBlock Origin is downloaded once at the pinned version, checked against its SHA-256 and
@@ -165,12 +164,12 @@ prebuilt_table="packages/ardiacore/prebuilt-engines.tsv"
 
 prebuilt_row() {
   local key="$1" row=""
-  row="$(git -C "$repo" show "$engine_commit:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k { print; exit }')"
-  [[ -n "$row" ]] || row="$(awk -v k="$key" '$1 == k { print; exit }' "$repo/$prebuilt_table" 2>/dev/null || true)"
-  [[ -n "$row" ]] || row="$(git -C "$repo" show "origin/main:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k { print; exit }')"
+  row="$(git -C "$repo" show "$engine_commit:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k && !found { print; found = 1 }')"
+  [[ -n "$row" ]] || row="$(awk -v k="$key" '$1 == k && !found { print; found = 1 }' "$repo/$prebuilt_table" 2>/dev/null || true)"
+  [[ -n "$row" ]] || row="$(git -C "$repo" show "origin/main:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k && !found { print; found = 1 }')"
   if [[ -z "$row" ]]; then
     row="$(curl -fsL --retry 2 --max-time 30 "https://raw.githubusercontent.com/$prebuilt_repo/main/$prebuilt_table" 2>/dev/null \
-      | awk -v k="$key" '$1 == k { print; exit }' || true)"
+      | awk -v k="$key" '$1 == k && !found { print; found = 1 }' || true)"
   fi
   printf '%s' "$row"
 }
@@ -276,7 +275,7 @@ if [[ $bundle_framework -eq 1 || $print_framework -eq 1 ]]; then
     exit 0
   fi
 fi
-version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml" | head -n 1)"
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml" | awk 'NR == 1')"
 version="${version:-0.0.0}"
 build_number="$(git -C "$repo" rev-list --count HEAD 2>/dev/null || echo 1)"
 icon_source="$crate/resources/AppIcon.appiconset"
@@ -445,32 +444,6 @@ else
   printf 'build-gpui-macos: warning: %s.icon could not be compiled (actool); the app keeps a flat icon that ignores the Dark, Clear and Tinted icon styles\n' "$styled_icon" >&2
 fi
 
-dock_tile_art="$crate/resources/app-icons"
-embed_dock_tile() {
-  local art id bundle_id
-  for art in "$dock_tile_art"/*.png; do
-    [[ -f "$art" ]] || continue
-    id="${art##*/}"
-    id="${id%.png}"
-    cp "$art" "$contents/Resources/AppIcon-$id.png"
-  done
-  bundle_id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$contents/Info.plist")"
-  if ! TARGET_BUILD_DIR="$staging" PLUGINS_FOLDER_PATH="Contents/PlugIns" \
-    DERIVED_FILE_DIR="$target_dir/gpui-docktile" EXPANDED_CODE_SIGN_IDENTITY=- \
-    PRODUCT_BUNDLE_IDENTIFIER="$bundle_id" MARKETING_VERSION="$version" \
-    CURRENT_PROJECT_VERSION="$build_number" MACOSX_DEPLOYMENT_TARGET=12.0 \
-    bash "$repo/packages/shell/docktile/build.sh" >/dev/null; then
-    printf 'build-gpui-macos: warning: the Dock tile plug-in could not be built; a picked icon leaves the Dock when Ardia quits\n' >&2
-    rm -rf "$contents/PlugIns"
-    plutil -remove NSDockTilePlugIn "$contents/Info.plist"
-  fi
-}
-
-if [[ $dry -eq 1 ]]; then
-  run bash "$repo/packages/shell/docktile/build.sh"
-else
-  embed_dock_tile
-fi
 
 embed_ublock() {
   local extensions="$contents/Resources/Extensions"
@@ -508,7 +481,7 @@ if [[ $bundle_framework -eq 1 ]]; then
   fi
 fi
 
-if [[ $dry -eq 1 ]] || ! otool -l "$contents/MacOS/ardia" | grep -q "@executable_path/../Frameworks"; then
+if [[ $dry -eq 1 ]] || ! otool -l "$contents/MacOS/ardia" | grep "@executable_path/../Frameworks" >/dev/null; then
   run install_name_tool -add_rpath "@executable_path/../Frameworks" "$contents/MacOS/ardia"
 fi
 

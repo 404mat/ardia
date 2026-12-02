@@ -38,9 +38,11 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   `deleted file` entries (drop them and run `pnpm install` again under the same lock).
 
 ## The engine
-- **Which tree.** Main's Mac engine is built from **`mbp2:~/chromium-build-158-88`** (Chromium 158.0.8127.88, the
-  version `engine/patches/build/env.sh` pins); every `~/chromium-build` on the Macs is still 158.0.8127.36 and builds a
-  stale engine. Name the tree on each engine command rather than exporting it, since `AC_LOCK_ROOT` moves every lock
+- **Which tree.** `mbp2:~/chromium-build-158-88` (Chromium 158.0.8127.88) was retired with `mbp2` (2026-12-01);
+  fresh Mac Chromium builds run on **`mbp1`** (and sync to `mini`), and Mac engine changes also build on CI
+  ([engine-ci.md](engine-ci.md)). Check `engine/patches/build/env.sh` against a local tree's `chrome/VERSION` before
+  building in it (older `~/chromium-build` trees on the Macs may still be 158.0.8127.36). When building in a named tree,
+  pass it on each engine command rather than exporting it, since `AC_LOCK_ROOT` moves every lock
   `scripts/agent/locked` takes, cargo's and xcodebuild's included:
   `T=~/chromium-build-158-88; AC_CHROMIUM_BUILD=$T CHROMIUM_SRC=$T/chromium_git/chromium/src AC_SERIES_BASE=$T/series-base AC_LOCK_ROOT=$T/lock scripts/agent/engine-build --as <you>`.
   Build the app against what it made from a copy taken under that tree's lock, so a rebuild can't change it mid-copy:
@@ -55,8 +57,8 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
 - ArdiaCore is built outside the repo in that tree (the tree and its patches: `engine/patches`,
   `docs/engine-build.md` › "Rebuilding"; `engine/chromium/apply.sh` and `engine/ardiacore/apply.sh` copy our code in).
   Fresh Mac Chromium builds (full rebuilds and version bumps) run on `mbp1` (MacBook M5 Pro, when plugged in) and are
-  synced to `mbp2` and `mini`; incremental builds run on whichever Mac has resources free, prioritizing plugged-in
-  machines (`pmset -g batt`; if both MacBooks are on battery, use `mini`).
+  synced to `mini`; incremental builds run on whichever Mac (`mbp1` or `mini`) has resources free, prioritizing plugged-in
+  machines (`pmset -g batt`; if `mbp1` is on battery, use `mini`).
   The GPUI build (`scripts/build-gpui-macos.sh`) bundles the published prebuilt engine for the tree's engine key
   (`packages/ardiacore/prebuilt-engines.tsv`, cached in `ARDIA_ENGINE_CACHE`), or the one you built with
   `--local-engine`, or any framework with `--framework <path>`.
@@ -177,6 +179,9 @@ git history.
   changes against that same merge base until the record holds exactly those changes and covers the touched crates'
   tests (every crate's when `Cargo.toml`, `Cargo.lock` or `third_party/gpui` changed). Changes that arrive by merging
   or rebasing on origin/main are CI's and need no new run; an edit that was checked but not pushed voids the record. `--touched` tests only those crates.
+  CI also runs its `check`, `clippy` and `test` steps on Linux x64 and Windows x64; catch their compile and lint
+  errors from a Mac first with `scripts/gpui-cross-check.sh linux|windows [check|clippy]` (`--help`). Platform code
+  Linux or Windows can't serve yet goes behind a `cfg` seam that says so, never a silent no-op.
   **Opening a stacked PR** (one whose base is another branch, not main), run once in its checkout:
   `git config branch.<your branch>.ardiaBase <base branch>`. The guard and `gpui-checks.sh` then measure against the
   merge base with `origin/<base branch>`, so the base's commits (and a merge of its new tip) need no new run, provided
@@ -200,6 +205,10 @@ git history.
   tool is judged by `guard-git --pre-push` with the same rules (`scripts/agent/worktree-setup` installs it too;
   a foreign pre-push hook or a `core.hooksPath` is left alone). `git push --no-verify` skips only that hook, and
   `agent-check/*` snapshot refs are never judged.
+- **Wait on CI gently.** The GitHub API allows 5,000 calls an hour for the whole account, shared by every agent and
+  tool. When you wait on a run, look up its id once, then ask one `gh run view <id> --json jobs` every 5 minutes or
+  more (`scripts/agent/await --every 300`). A 60-second, two-call poll emptied the quota on 2026-11-30 and paused
+  every agent's GitHub work for 20 minutes. At a 403 rate-limit, read `gh api rate_limit` and wait for its reset.
 - **A push that leaves a generated copy stale is refused.** `GENERATED_COPIES` in `scripts/agent/guard-git` lists each
   checked-in copy CI rebuilds with `--check`: the meadow in `packages/shaders/assets/meadow` and
   `packages/shaders/windows/meadow/page.ts` (`packages/shaders/scripts/meadow.mjs`), the iPhone app's shared bundles
@@ -243,7 +252,7 @@ git history.
     remove` clears that, while a worktree deleted by hand keeps its cache until `git worktree prune` runs. A scratch
     export that moves must run the setup again.
   - The script drops `.metadata_never_index` into the worktree, the cache, `~/ardia-scratch` and `~/ardia-wt`. On
-    the other Macs (`mbp2`, `mini`), run it there the same way, or `touch ~/ardia-scratch/.metadata_never_index` once.
+    `mini`, run it there the same way, or `touch ~/ardia-scratch/.metadata_never_index` once.
 - **Commit your own work to `main`** from the shared checkout, or push a branch from your worktree (`git add -p`
   or explicit paths, only your hunks). Never commit another agent's work in progress. The index and the working
   tree are shared, and `git commit -- <paths>` (`--only`) takes the whole working-tree file, other agents' hunks included: check `git diff --cached --stat` lists only your
@@ -398,7 +407,7 @@ with `launch(app, { instance, test, trace })` in `scripts/lib/instance.mjs`. A l
 | | `bundledPlugins=<dir>` | Built-in plugins come from this folder instead of `Ardia.app/Contents/Resources/Plugins` (`docs/plugins.md` › Built-in plugins) |
 | | `legacySource=<home>` · `legacyCrashAfter=<step>` | The Netnyahoo → Ardia migration from a scratch home |
 | | `bangsUrl` · `onboarding` · `whatsNew` · `telemetry` · `liveMock=<url>` · `calendarFixture` | Debug builds only: bang list, run onboarding, show What's New, send telemetry, live folders from a mock, the calendar fixture |
-| | `cdpTabsVisible` | A tab that a DevTools-port client (`ARDIA_REMOTE_DEBUGGING_PORT`) attaches to stays visible to its renderer until that session detaches, as on the `ardia` command's token path (`ac_cli_visible_tabs.cc`; `docs/cli.md` › Input) |
+| | `cdpTabsVisible` | A tab that a DevTools-port client (`ARDIA_REMOTE_DEBUGGING_PORT`) attaches to stays visible to its renderer until that session detaches, as on the `ardia` command's token path (`ac_cli_visible_tabs.cc`; `docs/cli.md` › Input). The hold goes through `ardia::KeepTabVisible`, which the full screen controller discounts, so a page's full screen still reaches the window when no other visible capture is active |
 | | `nativeDragRefused` | The engine refuses every macOS drag session a page asks for, as when one is already open, and ends the page's drag (`drag-end-check.mjs`; `docs/engine-build.md`, `chromium-drag-always-ends.patch`) |
 | | `externalAppLaunch=1` | Windows self-check only: run each link in the data folder's `external-app-links.txt` through the real app-link gate and launch (`!` first marks one that must stay refused) |
 | | `loginsDelay=<profile\|account>:<ms>`, `loginsReleaseAfter=<profile\|account>`, `loginsTimeout=<s>` | Sync's password read (`ac_passwords_logins`): hold one store's answer, drop the read as a profile shutdown does once that store has answered, and the bridge's deadline (30 s otherwise) |
