@@ -33,6 +33,10 @@ const TRAILING_INSET: f32 = space::XS;
 const ART: f32 = 28.0;
 const LIVE_DOT: f32 = 6.0;
 const BUTTON: f32 = 24.0;
+
+pub fn close_corner_inset() -> f32 {
+    (radius::panel() - radius::control()).max(TRAILING_INSET)
+}
 const TITLE_HEIGHT: f32 = 16.0;
 const ARTIST_HEIGHT: f32 = 14.0;
 const TITLE_DROP: f32 = ARTIST_HEIGHT / 2.0;
@@ -115,7 +119,11 @@ impl Motion {
         self.from = self.progress(now);
         self.to = to;
         self.started = Some(now);
-        self.span_ms = span_ms;
+        self.span_ms = if crate::sidebar::motion_clock::still() {
+            0.0
+        } else {
+            span_ms
+        };
     }
 
     pub fn step(&mut self, want: bool, now: Instant) {
@@ -138,7 +146,11 @@ impl Motion {
                 self.run_to(0.0, COLLAPSE_MS, now);
             }
         }
-        if self.expanded && self.settled(now) {
+        if crate::sidebar::motion_clock::still() {
+            self.span_ms = 0.0;
+        }
+        let instant = self.span_ms <= 0.0;
+        if !instant && self.expanded && self.settled(now) {
             self.slot_expanded = true;
         }
         if self.trailing_hovered && !self.slot_expanded && !self.pinned {
@@ -147,6 +159,12 @@ impl Motion {
         } else if !self.trailing_hovered && self.pinned {
             self.pinned = false;
             self.unpinned_at = Some(now);
+        }
+        if crate::sidebar::motion_clock::still() {
+            self.unpinned_at = None;
+        }
+        if instant && self.expanded && self.settled(now) {
+            self.slot_expanded = true;
         }
     }
 
@@ -266,8 +284,6 @@ pub fn motion_key(window: &str, profile: &ProfileId, shared: bool) -> String {
     }
 }
 
-const HANDOFF: f32 = 0.001;
-
 fn interpolate(x: f32, from: &[f32], to: &[f32]) -> f32 {
     if x <= from[0] {
         return to[0];
@@ -288,7 +304,7 @@ fn interpolate(x: f32, from: &[f32], to: &[f32]) -> f32 {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stationary {
-    pub opacity: f32,
+    pub visible: bool,
     pub dx: f32,
     pub dy: f32,
 }
@@ -301,29 +317,9 @@ pub fn stationary_player(
     (shift_before, shift_after): (f32, f32),
 ) -> Stationary {
     let s = slot as f32;
-    let before_shown = if before { 0.0 } else { 1.0 };
-    let after_shown = if after { 0.0 } else { 1.0 };
     let across = [s - 1.0, s, s + 1.0];
     Stationary {
-        opacity: interpolate(
-            position,
-            &[
-                s - 1.0,
-                s - 0.5 - HANDOFF,
-                s - 0.5,
-                s + 0.5,
-                s + 0.5 + HANDOFF,
-                s + 1.0,
-            ],
-            &[
-                before_shown,
-                before_shown,
-                1.0,
-                1.0,
-                after_shown,
-                after_shown,
-            ],
-        ),
+        visible: (!before || position >= s - 0.5) && (!after || position < s + 0.5),
         dx: interpolate(
             position,
             &across,
@@ -350,7 +346,7 @@ struct Placement {
     stationary: Option<Stationary>,
 }
 
-fn placement(c: &Chrome, profile: &ProfileId) -> Placement {
+fn placement(c: &Chrome, profile: &ProfileId, position: f32) -> Placement {
     let window = c.window.id.as_str();
     let order = &c.state.profile_order;
     let shared = c.state.settings.playing_now_across_profiles
@@ -363,13 +359,6 @@ fn placement(c: &Chrome, profile: &ProfileId) -> Placement {
         if before.is_none() && after.is_none() {
             return None;
         }
-        let current = order
-            .iter()
-            .position(|id| *id == c.window.profile_id)
-            .unwrap_or(slot) as f32;
-        let position =
-            crate::sidebar::pager::pager_position(window, crate::sidebar::motion_clock::now())
-                .unwrap_or(current);
         let shift = |other: Option<&ProfileId>| {
             PLAYER_TOPS
                 .with(|tops| {
@@ -425,9 +414,9 @@ fn player_top_probe(window: &str, profile: &ProfileId) -> AnyElement {
     .into_any_element()
 }
 
-pub fn player_height(c: &Chrome, profile: &ProfileId) -> f32 {
+pub fn player_height(c: &Chrome, profile: &ProfileId, docked: bool) -> f32 {
     if c.host.sidebar_player_tab(&c.window.id, profile).is_some() {
-        SIDEBAR_PLAYER_HEIGHT
+        SIDEBAR_PLAYER_HEIGHT + if docked { 0.0 } else { SLOT_PAD }
     } else {
         0.0
     }
@@ -476,8 +465,10 @@ fn icon_button(
     run: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let (hover, pressed) = (c.p.toolbar_hover, c.p.toolbar_pressed);
+    let selector = id.clone();
     div()
         .id(gpui::SharedString::from(id))
+        .debug_selector(move || selector)
         .flex_none()
         .size(px(side))
         .rounded(px(radius::control()))
@@ -532,6 +523,37 @@ fn play_button(
     )
 }
 
+fn mute_button(
+    c: &Chrome,
+    key: &str,
+    slot: &str,
+    tab: &Tab,
+    call: bool,
+    enabled: bool,
+) -> AnyElement {
+    let host = Arc::clone(c.host);
+    let tab_for_press = tab.clone();
+    icon_button(
+        c,
+        format!("{key}:{slot}"),
+        if muted(c, tab) {
+            "speaker.slash.fill"
+        } else {
+            "speaker.wave.2.fill"
+        },
+        BUTTON,
+        11.0,
+        mute_title(c, tab),
+        enabled,
+        move |_, _| {
+            if call {
+                ardia_telemetry::counts::count("media_card_call_mutes");
+            }
+            toggle_mute(&host, &tab_for_press)
+        },
+    )
+}
+
 fn controls(
     c: &Chrome,
     key: &str,
@@ -543,11 +565,10 @@ fn controls(
 ) -> AnyElement {
     let tokens = media_tokens(c);
     let icons = transport_icons(&session.now);
+    let call = session.now.is_call(c.host.media_access(&tab.id));
     let playing = session.now.is_playing();
     let video = session.now.has_video || c.host.media_pip_open(&tab.id);
     let pip = c.host.media_pip_open(&tab.id);
-    let mute_host = Arc::clone(c.host);
-    let mute_tab = tab.clone();
     let pip_host = Arc::clone(c.host);
     let pip_tab = tab.id.clone();
     div()
@@ -570,47 +591,36 @@ fn controls(
                 .items_center()
                 .justify_between()
                 .opacity(r.controls)
-                .child(icon_button(
-                    c,
-                    format!("{key}:mute"),
-                    if muted(c, tab) {
-                        "speaker.slash.fill"
-                    } else {
-                        "speaker.wave.2.fill"
-                    },
-                    BUTTON,
-                    11.0,
-                    mute_title(c, tab),
-                    enabled,
-                    move |_, _| toggle_mute(&mute_host, &mute_tab),
-                ))
+                .child(mute_button(c, key, "mute", tab, call, enabled))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(px(CONTROLS_GAP))
-                        .child(icon_button(
-                            c,
-                            format!("{key}:back"),
-                            icons.back,
-                            BUTTON,
-                            11.0,
-                            icons.back_tip,
-                            enabled,
-                            act(c, &tab.id, MediaAction::Back),
-                        ))
-                        .child(play_button(c, key, &tab.id, playing, true, enabled))
-                        .child(icon_button(
-                            c,
-                            format!("{key}:ahead"),
-                            icons.ahead,
-                            BUTTON,
-                            11.0,
-                            icons.ahead_tip,
-                            enabled,
-                            act(c, &tab.id, MediaAction::Ahead),
-                        )),
+                        .when(!call, |this| {
+                            this.child(icon_button(
+                                c,
+                                format!("{key}:back"),
+                                icons.back,
+                                BUTTON,
+                                11.0,
+                                icons.back_tip,
+                                enabled,
+                                act(c, &tab.id, MediaAction::Back),
+                            ))
+                            .child(play_button(c, key, &tab.id, playing, true, enabled))
+                            .child(icon_button(
+                                c,
+                                format!("{key}:ahead"),
+                                icons.ahead,
+                                BUTTON,
+                                11.0,
+                                icons.ahead_tip,
+                                enabled,
+                                act(c, &tab.id, MediaAction::Ahead),
+                            ))
+                        }),
                 )
                 .child(div().opacity(r.unpinned).map(|this| {
                     if video {
@@ -783,9 +793,14 @@ fn time_left(c: &Chrome, key: &str, tab: &TabId, session: &Session, enabled: boo
         .into_any_element()
 }
 
-pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<AnyElement> {
+pub fn sidebar_player(
+    c: &Chrome,
+    profile: &ProfileId,
+    docked: bool,
+    position: f32,
+) -> Option<AnyElement> {
     let key = format!("sidebar-player:{}:{}", c.window.id, profile);
-    let Placement { shared, stationary } = placement(c, profile);
+    let Placement { shared, stationary } = placement(c, profile, position);
     let motion_key = motion_key(c.window.id.as_str(), profile, shared);
     let current = *profile == c.window.profile_id;
     let leads = !shared || current;
@@ -829,6 +844,7 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
     let r = reveal(p, pin);
     let settled = expanded && slot_expanded;
     let playing = session.now.is_playing();
+    let call = session.now.is_call(c.host.media_access(&tab_id));
     let below = if docked { 0.0 } else { HOVER_SLOP };
     let height = if slot_expanded {
         EXPANDED_HEIGHT
@@ -837,18 +853,20 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
     };
     let hover_key = motion_key.clone();
     let trailing_key = motion_key;
-    let fill = if c.look.glass {
-        glass_fill(c, want)
-    } else {
-        div()
-            .absolute()
-            .inset_0()
-            .rounded(px(radius::panel()))
-            .bg(group_fill(c.p.dark, want))
-            .border(px(0.5))
-            .border_color(group_stroke(c.p.dark))
-            .into_any_element()
-    };
+    let fill = stationary.is_none_or(|at| at.visible).then(|| {
+        if c.look.glass {
+            glass_fill(c, want)
+        } else {
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(radius::panel()))
+                .bg(group_fill(c.p.dark, want))
+                .border(px(0.5))
+                .border_color(group_stroke(c.p.dark))
+                .into_any_element()
+        }
+    });
     let close_host = Arc::clone(c.host);
     let close_tab = tab_id.clone();
     let room = if playing && session.now.duration.is_some() {
@@ -890,13 +908,13 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
                     window.refresh();
                 }),
         )
+        .children(fill)
         .child(
             div()
                 .absolute()
                 .inset_0()
                 .rounded(px(radius::panel()))
                 .overflow_hidden()
-                .child(fill)
                 .child(
                     div()
                         .absolute()
@@ -920,16 +938,22 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
                         .child(row(c, &key, &tab, &session, r, want))
                         .child(
                             div()
+                                .debug_selector(|| "sidebar-player-close-slot".into())
                                 .relative()
-                                .min_w(px(BUTTON))
+                                .min_w(px(BUTTON + close_corner_inset() - TRAILING_INSET))
                                 .h(px(BUTTON))
                                 .flex()
                                 .items_center()
                                 .justify_end()
                                 .child(div().invisible().child(room))
                                 .child(
-                                    div().absolute().top_0().right_0().opacity(r.closing).child(
-                                        icon_button(
+                                    div()
+                                        .debug_selector(|| "sidebar-player-close".into())
+                                        .absolute()
+                                        .top(px(close_corner_inset() - (ROW_HEIGHT - BUTTON) / 2.0))
+                                        .right(px(close_corner_inset() - TRAILING_INSET))
+                                        .opacity(r.closing)
+                                        .child(icon_button(
                                             c,
                                             format!("{key}:close"),
                                             "xmark",
@@ -940,8 +964,7 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
                                             move |_, _| {
                                                 close_host.dismiss_player(close_tab.clone())
                                             },
-                                        ),
-                                    ),
+                                        )),
                                 ),
                         ),
                 ),
@@ -966,7 +989,9 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
                 })
                 .map(|this| {
                     let enabled = pinned || !settled;
-                    if playing && session.now.duration.is_some() {
+                    if call {
+                        this.child(mute_button(c, &key, "call-mute", &tab, true, enabled))
+                    } else if playing && session.now.duration.is_some() {
                         this.child(time_left(c, &key, &tab_id, &session, enabled))
                     } else {
                         this.child(play_button(c, &key, &tab_id, playing, false, enabled))
@@ -978,7 +1003,7 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
             .relative()
             .left(px(at.dx))
             .top(px(at.dy))
-            .opacity(at.opacity)
+            .opacity(if at.visible { 1.0 } else { 0.0 })
             .child(body)
             .into_any_element(),
         None => body.into_any_element(),
@@ -987,7 +1012,7 @@ pub fn sidebar_player(c: &Chrome, profile: &ProfileId, docked: bool) -> Option<A
         div()
             .flex_none()
             .relative()
-            .when(docked, |this| this.pt(px(SLOT_PAD)))
+            .pt(px(SLOT_PAD))
             .when(!docked, |this| this.pb(px(SLOT_PAD)))
             .child(player_top_probe(c.window.id.as_str(), profile))
             .child(placed)
@@ -1025,30 +1050,19 @@ mod tests {
     }
 
     #[test]
-    fn the_cards_hand_over_at_the_midpoint_never_two_half_faded() {
+    fn only_one_card_draws_throughout_the_swipe_including_its_midpoint() {
         let width = 240.0;
         for step in 0..=1000 {
             let position = 1.0 + step as f32 / 1000.0;
             let outgoing = stationary_player(position, 1, width, (true, true), (0.0, 0.0));
             let incoming = stationary_player(position, 2, width, (true, true), (0.0, 0.0));
-            let shown = [outgoing.opacity, incoming.opacity];
-            let near_middle = (position - 1.5).abs() <= HANDOFF;
-            if !near_middle {
-                assert!(
-                    shown.iter().all(|o| *o == 0.0 || *o == 1.0),
-                    "at {position}: {shown:?}"
-                );
-                assert_eq!(
-                    shown.iter().sum::<f32>(),
-                    1.0,
-                    "at {position}: one card shows"
-                );
-            }
+            assert_ne!(outgoing.visible, incoming.visible, "at {position}");
         }
         let first = stationary_player(0.4, 0, width, (false, true), (0.0, 0.0));
-        assert_eq!(first.opacity, 1.0);
+        assert!(first.visible);
         let banded = stationary_player(-0.3, 0, width, (false, true), (0.0, 0.0));
-        assert_eq!((banded.opacity, banded.dx), (1.0, 0.0));
+        assert!(banded.visible);
+        assert_eq!(banded.dx, 0.0);
     }
 
     #[test]
@@ -1066,6 +1080,54 @@ mod tests {
         assert_eq!(EXPANDED_HEIGHT, 94.0);
         assert_eq!(GROWTH, 54.0);
         assert_eq!(SIDEBAR_PLAYER_HEIGHT, 48.0);
+    }
+
+    #[test]
+    fn reduced_motion_keeps_the_trailing_control_pinned_and_stills_a_running_grow() {
+        let t0 = Instant::now();
+        let mut running = Motion::default();
+        running.step(true, t0);
+        crate::sidebar::motion_clock::note_still(true);
+        let mid = t0 + Duration::from_millis(50);
+        running.step(true, mid);
+        let grown = running.progress(mid);
+        let mut entered = Motion {
+            trailing_hovered: true,
+            ..Motion::default()
+        };
+        entered.step(true, t0);
+        crate::sidebar::motion_clock::note_still(false);
+        assert_eq!(grown, 1.0, "turning Reduce Motion on mid-grow finishes it");
+        assert!(entered.slot_expanded());
+        assert!(
+            entered.pinned(),
+            "a pointer that enters on the trailing control keeps it shown, as with motion"
+        );
+        crate::sidebar::motion_clock::note_still(true);
+        entered.trailing_hovered = false;
+        entered.step(true, mid);
+        let unpinned = entered.pin(mid);
+        crate::sidebar::motion_clock::note_still(false);
+        assert_eq!(
+            unpinned, 0.0,
+            "the trailing control lets go at once, without the unpin fade"
+        );
+    }
+
+    #[test]
+    fn reduced_motion_grows_and_shrinks_the_player_without_a_slide() {
+        crate::sidebar::motion_clock::note_still(true);
+        let t0 = Instant::now();
+        let mut m = Motion::default();
+        m.step(true, t0);
+        let grown = m.progress(t0);
+        let later = t0 + Duration::from_millis(COLLAPSE_DELAY_MS as u64 + 1);
+        m.step(false, t0);
+        m.step(false, later);
+        let shrunk = m.progress(later);
+        crate::sidebar::motion_clock::note_still(false);
+        assert_eq!(grown, 1.0);
+        assert_eq!(shrunk, 0.0);
     }
 
     #[test]

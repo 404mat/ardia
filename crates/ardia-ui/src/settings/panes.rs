@@ -4,12 +4,12 @@ use std::sync::OnceLock;
 
 use crate::primitives::a11y::Accessible;
 use crate::scale::px;
-use ardia_state::commands::COMMANDS;
+use ardia_state::commands::{COMMANDS, Command};
+use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
 use ardia_state::model::TabLayout;
 use ardia_state::settings::{Settings, SettingsPatch};
 use ardia_state::shortcuts::Platform;
-use ardia_state::{Action, NewTab, ProfileId};
-use ardia_theme::ProfileTheme;
+use ardia_state::{Action, ProfileId};
 use gpui::{
     AnyElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::*, rgb,
@@ -409,6 +409,107 @@ pub fn ctrl_tab_summary(settings: &Settings) -> String {
     format!("{order}{view}")
 }
 
+pub const SWITCH_TABS_KEY: &str = "\u{2303}Tab";
+
+pub fn ctrl_tab_is_custom(view: &SettingsWindowView) -> bool {
+    let map = view.state.shortcut_map(Platform::current());
+    ardia_state::ctrl_tab_keys::ctrl_tab_keys(&map)
+        == ardia_state::ctrl_tab_keys::CtrlTabKeys::Custom
+}
+
+fn command_variant_title(id: &str) -> String {
+    let (command, arg) = id.split_once(':').unwrap_or((id, ""));
+    ardia_state::commands::COMMANDS
+        .iter()
+        .find(|spec| spec.command.id() == command)
+        .and_then(|spec| spec.variants.iter().find(|v| v.arg == arg))
+        .map(|variant| variant.title.to_owned())
+        .unwrap_or_default()
+}
+
+fn custom_ctrl_tab_note(view: &SettingsWindowView) -> Option<AnyElement> {
+    use ardia_state::ctrl_tab_keys as keys;
+    let platform = Platform::current();
+    let map = view.state.shortcut_map(platform);
+    if keys::ctrl_tab_keys(&map) != keys::CtrlTabKeys::Custom {
+        return None;
+    }
+    let p = view.look.p;
+    let query = match keys::ctrl_tab_custom_target(&map) {
+        Some(keys::CtrlTabCustomTarget::Combo(combo)) => combo.format(platform),
+        Some(keys::CtrlTabCustomTarget::Command(id)) => command_variant_title(id),
+        None => String::new(),
+    };
+    let restored = keys::ctrl_tab_combos(&map)
+        .map(|combos| keys::ctrl_tab_overrides(&view.state.settings.shortcuts, combos, &map));
+    let mut use_ctrl_tab = PushButton::new("ctrl-tab-use", format!("Use {SWITCH_TABS_KEY}"), &p);
+    use_ctrl_tab = match restored {
+        Some(shortcuts) => {
+            let emit = view.emit.clone();
+            let restore = patch(
+                SettingsPatch::new().set("shortcuts", ardia_state::settings::to_json(&shortcuts)),
+            );
+            use_ctrl_tab.on_click(move |_, window, cx| {
+                ardia_telemetry::counts::count("ctrl_tab_keys_restored");
+                emit.send(restore.clone(), window, cx);
+            })
+        }
+        None => use_ctrl_tab.disabled(true),
+    };
+    Some(
+        div()
+            .debug_selector(|| "ctrl-tab-custom-note".into())
+            .mt(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(crate::primitives::tokens::type_size::caption()))
+                    .line_height(px(crate::primitives::tokens::line_height::caption()))
+                    .text_color(p.text_secondary)
+                    .child(format!(
+                        "{SWITCH_TABS_KEY} is set to something else in Shortcuts, so these apply to the Tab Switcher's own keys."
+                    )),
+            )
+            .child(
+                PushButton::new("ctrl-tab-show-keys", "Show in Shortcuts", &p).on_click({
+                    let emit = view.emit.clone();
+                    let reveal =
+                        Msg::Command(SharedString::from(format!("{}{query}", super::KEYS_COMMAND)));
+                    move |_, window, cx| {
+                        ardia_telemetry::counts::count("ctrl_tab_keys_shown");
+                        emit.send(reveal.clone(), window, cx);
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "ctrl-tab-use".into())
+                    .child(use_ctrl_tab),
+            )
+            .into_any_element(),
+    )
+}
+
+pub const ADDRESS_BAR_IN_MENU: &str = "Also in View \u{203a} Show Address Bar in Sidebar.";
+
+fn address_bar_menu_note(view: &SettingsWindowView) -> AnyElement {
+    div()
+        .debug_selector(|| "address-bar-menu-note".into())
+        .mt(px(8.))
+        .w_full()
+        .text_center()
+        .text_size(px(crate::primitives::tokens::type_size::caption()))
+        .line_height(px(crate::primitives::tokens::line_height::caption()))
+        .text_color(view.look.p.text_tertiary)
+        .child(ADDRESS_BAR_IN_MENU)
+        .into_any_element()
+}
+
 pub fn description(view: &SettingsWindowView, row: &Row) -> Option<SharedString> {
     let settings = &view.state.settings;
     let dynamic: Option<String> = match row.id {
@@ -468,7 +569,11 @@ pub fn description(view: &SettingsWindowView, row: &Row) -> Option<SharedString>
                 .find(|(value, _, _)| *value == current)
                 .map(|(_, _, text)| (*text).to_owned())
         }
-        "shortcuts.ctrlTab" => Some(ctrl_tab_summary(settings)),
+        "shortcuts.ctrlTab" => Some(if ctrl_tab_is_custom(view) {
+            "Set to your own shortcuts below.".to_owned()
+        } else {
+            ctrl_tab_summary(settings)
+        }),
         "shortcuts.peekModifier" if text_value(settings, "splitLinkModifier") == "alt" => Some(format!(
             "{} ⌥-click opens a split now: choosing it here moves split view back to ⌥⇧-click.",
             row.description
@@ -1096,6 +1201,17 @@ fn cards(
             )
         }))
         .into_any_element();
+    let body = match row.id {
+        "appearance.ctrlTab" => match custom_ctrl_tab_note(view) {
+            Some(note) => div().child(body).child(note).into_any_element(),
+            None => body,
+        },
+        "appearance.addressBar" => div()
+            .child(body)
+            .child(address_bar_menu_note(view))
+            .into_any_element(),
+        _ => body,
+    };
     if labelled {
         form_field(view, row, body)
     } else {
@@ -1117,18 +1233,12 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     let Some(profile_id) = selected_profile(view) else {
         return div().into_any_element();
     };
-    let Some(profile) = view.state.profile(profile_id.as_str()) else {
+    let Some(target) =
+        te::ThemeTarget::from_state(&view.state, &profile_id, view.look.system_dark())
+    else {
         return div().into_any_element();
     };
-    let preset = profile.color.preset();
-    let target = te::ThemeTarget {
-        profile: profile_id.clone(),
-        stored: profile.theme.clone(),
-        original: ProfileTheme::starting(preset.spec().swatch),
-        preset,
-        follows_app: view.state.settings.spaces_follow_appearance,
-        app_dark: p.dark,
-    };
+    let preset = target.preset;
     let detail = target.detail();
     let chosen = Some(preset);
     let edited = target
@@ -1194,9 +1304,11 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                 .px(px(6.))
                 .flex()
                 .items_end()
+                .gap(px(12.))
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .child(
@@ -1217,10 +1329,10 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                                 ),
                         ),
                 )
-                .child({
+                .child(div().flex_none().child({
                     let emit = view.emit.clone();
                     let host = view.host.clone();
-                    let profile = profile_id.clone();
+                    let profile = profile_id;
                     PushButton::new("theme-import-arc", "Import from Arc…", &p).on_click(
                         move |_, window, cx| {
                             te::import_from_arc(
@@ -1232,7 +1344,7 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                             )
                         },
                     )
-                }),
+                })),
         )
         .child(group(&p, vec![swatch_row, editor]))
         .into_any_element()
@@ -1598,16 +1710,24 @@ fn menu_layout() -> &'static MenuLayout {
 #[cfg(target_os = "macos")]
 fn build_menu_paths() -> MenuLayout {
     use ardia_engine::macos::menu::{Menu, MenuContext, MenuItem, dia_menu_bar};
+    fn shortcut_id(id: &str, arg: Option<&str>) -> String {
+        match (id, arg) {
+            ("quit", _) => "std:quit:".to_owned(),
+            ("tabSwitcher", Some("forward")) => SWITCHER_FORWARD.to_owned(),
+            ("tabSwitcher", Some("backward")) => SWITCHER_BACKWARD.to_owned(),
+            _ => id.to_owned(),
+        }
+    }
+
     fn walk(menu: &Menu, path: &mut Vec<String>, out: &mut HashMap<String, Vec<String>>) {
         path.push(menu.title.clone());
         for item in &menu.items {
             match item {
-                MenuItem::Command(command) if !command.hidden && command.arg.is_none() => {
-                    let id = if command.command == "quit" {
-                        "std:quit:".to_owned()
-                    } else {
-                        command.command.clone()
-                    };
+                MenuItem::Command(command)
+                    if (!command.hidden && command.arg.is_none())
+                        || command.command == Command::TabSwitcher.id() =>
+                {
+                    let id = shortcut_id(&command.command, command.arg.as_deref());
                     out.entry(id).or_insert_with(|| path.clone());
                 }
                 MenuItem::Standard(standard) if !standard.hidden && !standard.alternate => {
@@ -1634,11 +1754,7 @@ fn build_menu_paths() -> MenuLayout {
         for item in items {
             match item {
                 MenuItem::Command(command) => {
-                    let id = if command.command == "quit" {
-                        "std:quit:".to_owned()
-                    } else {
-                        command.command.clone()
-                    };
+                    let id = shortcut_id(&command.command, command.arg.as_deref());
                     positions.entry(id).or_insert(*at);
                     *at += 1;
                 }
@@ -1710,9 +1826,25 @@ pub fn mouse_title(stored: &[String], platform: Platform) -> Option<String> {
 
 pub(crate) struct ResolvedShortcut {
     entry: ShortcutEntry,
-    title_lower: String,
-    menu_lower: String,
-    shown_lower: String,
+    named_lower: String,
+    keywords_lower: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortcutHit {
+    Named,
+    Keyword,
+}
+
+pub fn shortcut_hit(words: &[&str], named: &str, keywords: &str) -> Option<ShortcutHit> {
+    if words.iter().all(|word| named.contains(word)) {
+        return Some(ShortcutHit::Named);
+    }
+    (!keywords.is_empty()
+        && words
+            .iter()
+            .all(|word| named.contains(word) || keywords.contains(word)))
+    .then_some(ShortcutHit::Keyword)
 }
 
 pub(crate) enum ShortcutPiece {
@@ -1728,10 +1860,15 @@ pub(crate) struct ShortcutSections {
     indices: Vec<usize>,
     pieces: Vec<ShortcutPiece>,
     items: Vec<VirtualItem>,
+    found_by_keyword: bool,
 }
 
 const SHORTCUT_MENU_ESTIMATE: f32 = 42.0;
 const SHORTCUT_ROW_ESTIMATE: f32 = 45.0;
+
+pub fn shortcuts_found_by_keyword(view: &SettingsWindowView) -> bool {
+    shortcut_state(view).1.found_by_keyword
+}
 
 pub fn shortcut_entries(view: &SettingsWindowView) -> Vec<ShortcutEntry> {
     let (resolved, shown) = shortcut_state(view);
@@ -1768,8 +1905,10 @@ fn shortcut_sections(
 ) -> ShortcutSections {
     let platform = Platform::current();
     let filter_query = query.trim().to_lowercase();
+    let words: Vec<&str> = filter_query.split_whitespace().collect();
     let combo_keys = ardia_state::shortcuts::Shortcut::parse_glyphs(query.trim())
         .map(|combo| combo.format(platform));
+    let mut found_by_keyword = false;
     let indices: Vec<usize> = resolved
         .iter()
         .enumerate()
@@ -1780,14 +1919,15 @@ fn shortcut_sections(
         })
         .filter(|(_, found)| match &combo_keys {
             Some(keys) => found.entry.shown == *keys,
-            None => {
-                filter_query.is_empty()
-                    || filter_query.split_whitespace().all(|word| {
-                        found.title_lower.contains(word)
-                            || found.menu_lower.contains(word)
-                            || found.shown_lower.contains(word)
-                    })
-            }
+            None if words.is_empty() => true,
+            None => match shortcut_hit(&words, &found.named_lower, &found.keywords_lower) {
+                Some(ShortcutHit::Keyword) => {
+                    found_by_keyword = true;
+                    true
+                }
+                Some(ShortcutHit::Named) => true,
+                None => false,
+            },
         })
         .map(|(index, _)| index)
         .collect();
@@ -1834,16 +1974,24 @@ fn shortcut_sections(
         indices,
         pieces,
         items,
+        found_by_keyword,
     }
 }
 
 fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
     let platform = Platform::current();
-    let map = view.state.shortcut_map(platform);
+    let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
     let overrides = &view.state.settings.shortcuts;
+    let map = crate::keybindings::resolve_bindings(platform, &sources, overrides);
     let paths = menu_paths();
-    let listed: Vec<(&'static str, &'static str, Option<String>)> = COMMANDS
+    let mut listed: Vec<(
+        &'static str,
+        &'static str,
+        Option<ardia_state::shortcuts::Shortcut>,
+        Option<String>,
+    )> = COMMANDS
         .iter()
+        .filter(|spec| spec.command != Command::TabSwitcher)
         .filter(|spec| {
             if paths.is_empty() {
                 !spec.command.id().starts_with("std:")
@@ -1851,21 +1999,28 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
                 paths.contains_key(spec.command.id())
             }
         })
-        .map(|spec| {
-            let id = spec.command.id();
-            (id, spec.title, map.primary(id).map(|s| s.format(platform)))
+        .map(|spec| (spec.command.id(), spec.title))
+        .chain([
+            (SWITCHER_FORWARD, "Tab Switcher (forward)"),
+            (SWITCHER_BACKWARD, "Tab Switcher (backward)"),
+        ])
+        .map(|(id, title)| {
+            let primary = map.primary(id).copied();
+            let shown = primary.map(|s| {
+                crate::keybindings::desktop_quit_modifiers(platform, id, s).format(platform)
+            });
+            (id, title, primary, shown)
         })
         .collect();
-    let mut listed = listed;
-    listed.sort_by_key(|(id, _, _)| menu_position(id));
+    listed.sort_by_key(|(id, _, _, _)| menu_position(id));
     listed
         .iter()
-        .map(|(id, title, shown)| {
+        .map(|(id, title, primary, shown)| {
             let path = paths.get(*id).cloned().unwrap_or_default();
             let conflicts = listed
                 .iter()
-                .filter(|(other, _, keys)| other != id && keys.is_some() && *keys == *shown)
-                .map(|(_, title, _)| *title)
+                .filter(|(other, _, keys, _)| other != id && keys.is_some() && *keys == *primary)
+                .map(|(_, title, _, _)| *title)
                 .collect();
             ShortcutEntry {
                 id,
@@ -1888,9 +2043,18 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
             }
         })
         .map(|entry| ResolvedShortcut {
-            title_lower: entry.title.to_lowercase(),
-            menu_lower: entry.menu.to_lowercase(),
-            shown_lower: entry.shown.to_lowercase(),
+            named_lower: [
+                entry.title,
+                entry.menu.as_str(),
+                entry.submenu.as_str(),
+                entry.shown.as_str(),
+                entry.mouse.as_deref().unwrap_or_default(),
+            ]
+            .join("\n")
+            .to_lowercase(),
+            keywords_lower: ardia_state::omnibox::bar_keywords::command_bar_keywords(entry.id)
+                .join("\n")
+                .to_lowercase(),
             entry,
         })
         .collect()
@@ -2181,6 +2345,7 @@ fn shortcut_list(view: &SettingsWindowView) -> AnyElement {
             .gap(px(8.))
             .child(
                 crate::primitives::controls::field_box(&p)
+                    .debug_selector(|| "shortcuts-search".into())
                     .flex_1()
                     .gap(px(6.))
                     .child(icon(Icon::Search, 11., p.text_tertiary))
@@ -2310,16 +2475,16 @@ fn plugin_list(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
         .into_any_element()
 }
 
-pub(crate) fn open_page_owned(view: &SettingsWindowView, url: String) -> Msg {
-    match view.state.main_window_for(None).cloned() {
-        Some(window) => Msg::Store(Action::NewTab {
-            window,
-            tab: NewTab {
-                url: Some(url),
-                ..NewTab::default()
-            },
-        }),
-        None => Msg::Noop,
+pub(crate) const OPEN_URL_COMMAND: &str = "settings:openUrl:";
+
+pub(crate) fn open_page_owned(_view: &SettingsWindowView, url: String) -> Msg {
+    Msg::Command(SharedString::from(format!("{OPEN_URL_COMMAND}{url}")))
+}
+
+pub(crate) fn open_page_in_profile(profile: &ProfileId, url: String) -> Msg {
+    Msg::OpenSettingsUrl {
+        url,
+        profile: Some(profile.clone()),
     }
 }
 
@@ -2336,7 +2501,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
         .flex_wrap()
         .gap_x(px(6.))
         .gap_y(px(10.))
-        .children(view.host.app_icons().into_iter().map(|choice| {
+        .children(view.app_icons().iter().map(|choice| {
             let selected = current.as_deref() == Some(choice.id.as_str());
             let label = SharedString::from(if choice.flat {
                 format!("{}, flat", choice.name)
@@ -2366,7 +2531,6 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                     div()
                         .size(px(APP_ICON_CARD))
                         .rounded(px(16.))
-                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -2382,6 +2546,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                         .children(
                             choice
                                 .preview
+                                .clone()
                                 .map(|image| gpui::img(image).size(px(APP_ICON_SIZE))),
                         ),
                 )
@@ -2398,7 +2563,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                                 .text_size(px(crate::primitives::tokens::type_size::small()))
                                 .text_color(if selected { p.text } else { p.text_secondary })
                                 .truncate()
-                                .child(choice.name),
+                                .child(choice.name.clone()),
                         ),
                 )
         }))
@@ -2407,21 +2572,16 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
 }
 
 fn open_page(view: &SettingsWindowView, url: &'static str) -> Msg {
-    match view.state.main_window_for(None).cloned() {
-        Some(window) => Msg::Store(Action::NewTab {
-            window,
-            tab: NewTab {
-                url: Some(url.to_owned()),
-                ..NewTab::default()
-            },
-        }),
-        None => Msg::Noop,
-    }
+    open_page_owned(view, url.to_owned())
 }
 
 fn act(view: &SettingsWindowView, act: Act) -> Msg {
     match act {
         Act::Url(url) => open_page(view, url),
+        Act::ProfileUrl(url) => match selected_profile(view) {
+            Some(profile) => open_page_in_profile(&profile, url.to_owned()),
+            None => open_page(view, url),
+        },
         Act::Utility(kind) => Msg::Utility(kind),
         Act::Command(command) => Msg::Command(SharedString::new_static(command)),
         Act::DeleteProfile => Msg::Command(SharedString::new_static("settings:deleteProfile")),
@@ -3142,13 +3302,16 @@ fn inline_row(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
             let destructive = matches!(action, Act::DeleteProfile);
             let disabled = destructive && view.state.profile_order.len() <= 1;
             let primary = row.id == "general.defaultBrowser";
-            let button =
-                PushButton::new(SharedString::from(format!("button:{}", row.id)), label, p)
-                    .when(destructive, |button| button.kind(ButtonKind::Destructive))
-                    .when(primary, |button| button.kind(ButtonKind::Primary))
-                    .disabled(disabled)
-                    .on_click(view.emit.click(act(view, action)))
-                    .into_any_element();
+            let button = div()
+                .debug_selector(move || format!("button:{}", row.id))
+                .child(
+                    PushButton::new(SharedString::from(format!("button:{}", row.id)), label, p)
+                        .when(destructive, |button| button.kind(ButtonKind::Destructive))
+                        .when(primary, |button| button.kind(ButtonKind::Primary))
+                        .disabled(disabled)
+                        .on_click(view.emit.click(act(view, action))),
+                )
+                .into_any_element();
             row_shell(view, row, Some(button), None, None)
         }
         Control::Link(action) => row_shell(view, row, None, None, Some(act(view, action))),
@@ -3540,12 +3703,19 @@ fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
         return Vec::new();
     };
     let platform = Platform::current();
-    let map = view.state.shortcut_map(platform);
+    let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
+    let map =
+        crate::keybindings::resolve_bindings(platform, &sources, &view.state.settings.shortcuts);
     let keys = combo.format(platform);
     let paths = menu_paths();
     COMMANDS
         .iter()
-        .filter(|spec| map.primary(spec.command.id()) == Some(&combo))
+        .filter(|spec| {
+            map.primary(spec.command.id()).is_some_and(|primary| {
+                crate::keybindings::desktop_quit_modifiers(platform, spec.command.id(), *primary)
+                    == combo
+            })
+        })
         .map(|spec| {
             let id = spec.command.id();
             let mut path = vec!["Shortcuts".to_owned()];

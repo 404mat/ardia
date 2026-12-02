@@ -48,6 +48,9 @@ jobs:
           manager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$manager" --licenses > /dev/null || true
           "$manager" --install "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.1.12297006" "cmake;3.22.1" > /dev/null
+      - name: Talk to Me's engine (Phonon, built from source or restored)
+        if: ${{ hashFiles('.github/actions/phonon-android/action.yml') != '' }}
+        uses: ./.github/actions/phonon-android
       - name: The phone app's dependencies
         run: (cd apps/phone && pnpm install --frozen-lockfile)
       - name: Build the lab APK (Ardia Dev, lab on, the committed debug key)
@@ -59,6 +62,7 @@ jobs:
           export TMPDIR="$RUNNER_TEMP"
           ARDIA_APK_DIR="$RUNNER_TEMP/android-lab" ARDIA_GRADLE_EPHEMERAL=1 \
             apps/phone/scripts/build-apk "$NAME" --commit "$COMMIT"
+          test -s "$RUNNER_TEMP/android-lab/$NAME-r8/index.android.bundle.map"
           echo "built on: GitHub Actions run $GITHUB_RUN_ID" >> "$RUNNER_TEMP/android-lab/$NAME.txt"
           cat "$RUNNER_TEMP/android-lab/$NAME.txt" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -67,5 +71,6 @@ jobs:
           path: |
             ${{ runner.temp }}/android-lab/${{ steps.plan.outputs.name }}.apk
             ${{ runner.temp }}/android-lab/${{ steps.plan.outputs.name }}.txt
+            ${{ runner.temp }}/android-lab/${{ steps.plan.outputs.name }}-r8/index.android.bundle.map
           if-no-files-found: error
           retention-days: 7

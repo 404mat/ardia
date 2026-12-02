@@ -239,6 +239,11 @@ struct HoldsStarted {
     live: usize,
 }
 
+#[cfg(test)]
+pub(crate) fn hold_tabs_for_tests(session: &str, tabs: Vec<TabId>) {
+    hold(session, tabs, 120, None, false).expect("held");
+}
+
 fn hold(
     session: &str,
     tabs: Vec<TabId>,
@@ -845,7 +850,10 @@ impl AppCoordinator {
             "tabs.duplicate" => {
                 let tab = tab_of(&state, params.get("tab"))?;
                 let copy = self
-                    .dispatch_action(Action::DuplicateTab { tab })
+                    .dispatch_action(Action::DuplicateTab {
+                        tab,
+                        background: false,
+                    })
                     .ok()
                     .and_then(|o| o.tab)
                     .ok_or_else(|| {

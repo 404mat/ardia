@@ -189,6 +189,14 @@ pub fn holder_of<'a>(s: &'a BrowserState, id: &TabId) -> Option<&'a Arc<Tab>> {
     best
 }
 
+pub fn live_page_of(s: &BrowserState, id: &TabId) -> TabId {
+    s.tabs
+        .get(id)
+        .filter(|t| is_frozen(t))
+        .and_then(|_| holder_of(s, id))
+        .map_or_else(|| id.clone(), |holder| holder.id.clone())
+}
+
 pub fn is_page_unloaded(s: &BrowserState, id: &TabId) -> bool {
     let Some(t) = s.tabs.get(id) else {
         return false;
@@ -197,9 +205,33 @@ pub fn is_page_unloaded(s: &BrowserState, id: &TabId) -> bool {
     if !needs_page {
         return false;
     }
-    let key = t.pin_key();
-    let live = s.tabs.values().any(|x| has_page(x) && x.pin_key() == key);
+    let live = live_pin_keys(&s.tabs).contains(t.pin_key());
     !live || holder_of(s, id).is_none()
+}
+
+type LivePinKeys = Arc<HashSet<String>>;
+
+thread_local! {
+    static LIVE_PIN_KEYS: std::cell::RefCell<Option<(Arc<TabMap>, LivePinKeys)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn live_pin_keys(tabs: &Arc<TabMap>) -> LivePinKeys {
+    LIVE_PIN_KEYS.with(|cell| {
+        if let Some((seen, keys)) = cell.borrow().as_ref()
+            && Arc::ptr_eq(seen, tabs)
+        {
+            return Arc::clone(keys);
+        }
+        let keys: LivePinKeys = Arc::new(
+            tabs.values()
+                .filter(|x| has_page(x))
+                .map(|x| x.pin_key().to_owned())
+                .collect(),
+        );
+        *cell.borrow_mut() = Some((Arc::clone(tabs), Arc::clone(&keys)));
+        keys
+    })
 }
 
 pub fn frozen_ids(s: &BrowserState) -> Vec<TabId> {
@@ -335,12 +367,12 @@ pub fn swap_pin_page(s: &BrowserState, id: &TabId) -> Option<Swapped> {
         let tabs = Arc::make_mut(&mut next.tabs);
         let mut moved = (*holder).clone();
         moved.window_id = to.clone();
-        moved.profile_id = copy.profile_id.clone();
+        moved.move_to_profile(copy.profile_id.clone());
         tabs.insert(a.clone(), Arc::new(moved));
         let mut frozen = (*copy).clone();
         take_shown_fields(&mut frozen, &holder);
         frozen.window_id = from.clone();
-        frozen.profile_id = holder.profile_id.clone();
+        frozen.move_to_profile(holder.profile_id.clone());
         frozen.page = frozen_on(&copy, &a);
         tabs.insert(b.clone(), Arc::new(frozen));
         for t in s.tabs.values() {

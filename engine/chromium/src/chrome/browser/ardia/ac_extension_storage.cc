@@ -7,22 +7,20 @@
 
 #include "base/functional/bind.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/ardia/ac_extension_mirror_internal.h"
 #include "chrome/browser/profiles/profile.h"
+#include "extensions/browser/api/storage/storage_api.h"
 #include "extensions/browser/api/storage/storage_area_namespace.h"
 #include "extensions/browser/api/storage/storage_frontend.h"
 #include "extensions/browser/api/storage/storage_utils.h"
+#include "extensions/browser/extension_system.h"
+#include "extensions/browser/quota_service.h"
 #include "extensions/common/api/storage.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/mojom/api_permission_id.mojom-shared.h"
-
-extern void (*g_ardia_extension_storage_changed)(
-    content::BrowserContext* context,
-    const std::string& extension_id,
-    const char* area,
-    const base::Value& changes);
 
 namespace ardia {
 namespace {
@@ -31,40 +29,6 @@ using extensions::StorageAreaNamespace;
 using extensions::StorageFrontend;
 
 constexpr size_t kMaxReplyBytes = 25 * 1024 * 1024;
-
-class StorageWatched : public mirror::Watched {
- public:
-  using mirror::Watched::Watched;
-};
-
-void StorageChanged(content::BrowserContext* context,
-                    const std::string& extension_id,
-                    const char* area,
-                    const base::Value& changes) {
-  if (!mirror::IsWatched<StorageWatched>(context, extension_id)) {
-    return;
-  }
-  Profile* profile = mirror::PrimaryProfile(context);
-  const StorageAreaNamespace storage_area =
-      extensions::StorageAreaFromString(area);
-  const bool content_may_read =
-      storage_area == StorageAreaNamespace::kInvalid ||
-      extensions::storage_utils::GetAccessLevelForArea(
-          extension_id, *profile, storage_area) !=
-          extensions::api::storage::AccessLevel::kTrustedContexts;
-  Emit("extensions.storageChanged", profile,
-       base::DictValue()
-           .Set("id", extension_id)
-           .Set("area", area)
-           .Set("contentMayRead", content_may_read)
-           .Set("changes", changes.Clone()));
-}
-
-void InstallHook() {
-  if (!g_ardia_extension_storage_changed) {
-    g_ardia_extension_storage_changed = &StorageChanged;
-  }
-}
 
 struct Area {
   scoped_refptr<const extensions::Extension> extension;
@@ -107,7 +71,6 @@ std::optional<Area> AreaFor(Call& call, Reply& reply, bool writes) {
     reply.Error("this storage area isn't available");
     return std::nullopt;
   }
-  InstallHook();
   return Area{std::move(extension), area, frontend};
 }
 
@@ -148,6 +111,31 @@ Keys KeysOf(const base::Value* input, bool allow_defaults) {
     out.valid = false;
   }
   return out;
+}
+
+template <typename Function>
+bool WithinWriteQuota(Call& call, const Area& area, Reply& reply) {
+  if (area.area != StorageAreaNamespace::kSync) {
+    return true;
+  }
+  extensions::ExtensionSystem* system =
+      extensions::ExtensionSystem::Get(mirror::PrimaryProfile(call));
+  extensions::QuotaService* quota = system ? system->quota_service() : nullptr;
+  if (!quota) {
+    return true;
+  }
+  base::ListValue args;
+  args.Append(extensions::StorageAreaToString(area.area));
+  scoped_refptr<Function> function = base::MakeRefCounted<Function>();
+  function->SetName(Function::static_function_name());
+  function->SetArgs(args.Clone());
+  const std::string violation = quota->Assess(
+      area.extension->id(), function.get(), args, base::TimeTicks::Now());
+  if (violation.empty()) {
+    return true;
+  }
+  reply.Error(violation);
+  return false;
 }
 
 void Finished(Reply reply, StorageFrontend::ResultStatus status) {
@@ -227,6 +215,10 @@ AC_PROFILE_CALL(ac_extension_storage_set, ardia::OffTheRecord::kAllow) {
     reply.Error("values must be an object");
     return;
   }
+  if (!ardia::WithinWriteQuota<extensions::StorageStorageAreaSetFunction>(
+          call, *area, reply)) {
+    return;
+  }
   area->frontend->Set(area->extension, area->area, values->Clone(),
                       base::BindOnce(&ardia::Finished, std::move(reply)));
 }
@@ -242,6 +234,10 @@ AC_PROFILE_CALL(ac_extension_storage_remove, ardia::OffTheRecord::kAllow) {
     reply.Error("keys must be a string or a list");
     return;
   }
+  if (!ardia::WithinWriteQuota<extensions::StorageStorageAreaRemoveFunction>(
+          call, *area, reply)) {
+    return;
+  }
   area->frontend->Remove(area->extension, area->area, *keys.keys,
                          base::BindOnce(&ardia::Finished, std::move(reply)));
 }
@@ -250,6 +246,10 @@ AC_PROFILE_CALL(ac_extension_storage_clear, ardia::OffTheRecord::kAllow) {
   ardia::Reply reply = call.TakeReply();
   std::optional<ardia::Area> area = ardia::AreaFor(call, reply, true);
   if (!area) {
+    return;
+  }
+  if (!ardia::WithinWriteQuota<extensions::StorageStorageAreaClearFunction>(
+          call, *area, reply)) {
     return;
   }
   area->frontend->Clear(area->extension, area->area,
@@ -298,18 +298,5 @@ AC_PROFILE_CALL(ac_extension_storage_set_access_level,
   extensions::storage_utils::SetAccessLevelForArea(
       area->extension->id(), *ardia::mirror::PrimaryProfile(call), area->area,
       level);
-  reply.Ok();
-}
-
-AC_PROFILE_CALL(ac_extension_storage_watch, ardia::OffTheRecord::kAllow) {
-  ardia::Reply reply = call.TakeReply();
-  Profile* profile = ardia::mirror::PrimaryProfile(call);
-  const std::string id = call.String("id");
-  if (id.empty()) {
-    reply.Error("id is missing");
-    return;
-  }
-  ardia::InstallHook();
-  ardia::StateFor<ardia::StorageWatched>(profile).Set(id, call.Bool("on", true));
   reply.Ok();
 }

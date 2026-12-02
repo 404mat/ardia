@@ -409,6 +409,51 @@ fn selection_search_bar_appears_after_its_delay(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn scrolling_over_the_selection_search_bar_dismisses_it(cx: &mut TestAppContext) {
+    let (browser, tab) = web_browser(cx);
+    browser.host.set_page_selection(
+        tab,
+        Some(PageSelection {
+            text: "rust gpui".into(),
+            rect: SelectionRect {
+                x: 200.0,
+                y: 200.0,
+                width: 80.0,
+                height: 16.0,
+            },
+        }),
+    );
+    send(&browser, cx, Msg::Site(SiteMsg::SelectionChanged));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    browser.redraw(cx);
+    let bar = browser.bounds(cx, "selection-bar").expect("the bar shows");
+    let tabs = browser.tab_count();
+    {
+        let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+        for _ in 0..5 {
+            visual.simulate_event(gpui::ScrollEvent {
+                position: bar.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(40.))),
+                ..Default::default()
+            });
+            visual.run_until_parked();
+        }
+    }
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "selection-bar").is_none(),
+        "a scroll over the bar hides it"
+    );
+    assert!(
+        answers(&browser).contains(&SiteAnswer::DismissSelection),
+        "the app drops the page's selection too, so the bar doesn't return"
+    );
+    assert_eq!(browser.tab_count(), tabs, "the scroll doesn't search");
+}
+
+#[gpui::test]
 fn translate_rows_answer_and_open_the_language_menu(cx: &mut TestAppContext) {
     let (browser, tab) = web_browser(cx);
     browser.host.set_site_panel(
@@ -501,5 +546,79 @@ fn a_menu_zoom_handed_to_the_window_zooms_once_and_shows_the_bubble(cx: &mut Tes
         open,
         Some(Popover::Zoom),
         "and the bubble shows, as for ⌘= in the window"
+    );
+}
+
+#[gpui::test]
+fn the_toolbar_translate_button_toggles_and_opens_its_menu(cx: &mut TestAppContext) {
+    let (browser, tab) = web_browser(cx);
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "url-translate").is_none(),
+        "a page in your language has no translate button"
+    );
+    let offered = crate::site::model::TranslateView {
+        available: true,
+        source: Some("fr".into()),
+        translated: false,
+        never: false,
+        source_name: "French".into(),
+        target_name: "English".into(),
+    };
+    browser.host.set_site_panel(
+        tab.clone(),
+        SitePanel {
+            translate: offered.clone(),
+            ..SitePanel::default()
+        },
+    );
+    send(&browser, cx, Msg::UrlHover(true));
+    browser.redraw(cx);
+    browser.click(cx, "url-translate");
+    assert!(answers(&browser).contains(&SiteAnswer::ToggleTranslation));
+    let bounds = browser
+        .bounds(cx, "url-translate")
+        .expect("translate button");
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(
+        bounds.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    visual.simulate_mouse_up(
+        bounds.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    let menu = browser.view(cx, |view| view.ui.menu.clone());
+    assert!(matches!(
+        menu,
+        Some((
+            crate::msg::MenuTarget::Site(crate::site::menus::SiteMenu::Translate(ref on)),
+            _
+        )) if *on == tab
+    ));
+    send(&browser, cx, Msg::Menu(None));
+    send(&browser, cx, Msg::UrlHover(false));
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "url-translate").is_none(),
+        "it waits for the pointer while the page isn't translated"
+    );
+    browser.host.set_site_panel(
+        tab,
+        SitePanel {
+            translate: crate::site::model::TranslateView {
+                translated: true,
+                ..offered
+            },
+            ..SitePanel::default()
+        },
+    );
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "url-translate").is_some(),
+        "a translated page keeps its button so you can show the original"
     );
 }

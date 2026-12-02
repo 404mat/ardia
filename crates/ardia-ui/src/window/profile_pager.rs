@@ -10,22 +10,12 @@ use crate::window::motion::{Curve, Motion};
 
 pub const PAGER_SETTLE: Duration = Duration::from_millis(250);
 pub const PAGER_COMMIT: f32 = 0.5;
-pub const WHEEL_THRESHOLD: f32 = 1.0;
-pub const WHEEL_BURST: Duration = Duration::from_millis(49);
-pub const WHEEL_COOLDOWN: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PagerOutcome {
     None,
     Moved,
     SwitchTo(ProfileId),
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct WheelBurst {
-    sum: f32,
-    last: Option<Instant>,
-    trigger: Option<Instant>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -37,8 +27,8 @@ pub struct ProfilePager {
     settle: Option<Motion>,
     previous: Option<ProfileId>,
     next: Option<ProfileId>,
-    neighbour: Option<(ProfileId, BackdropLayerSpec, gpui::BackdropGradients)>,
-    wheel: WheelBurst,
+    page_looks: Vec<(ProfileId, BackdropLayerSpec, gpui::BackdropGradients)>,
+    wheel: crate::swipe_pager::WheelBurst,
 }
 
 pub fn neighbours(
@@ -116,17 +106,31 @@ impl ProfilePager {
         }
     }
 
-    pub fn neighbour_spec(
+    pub fn page_look(
         &self,
-    ) -> Option<&(ProfileId, BackdropLayerSpec, gpui::BackdropGradients)> {
-        self.neighbour.as_ref()
+        profile: &ProfileId,
+    ) -> Option<(BackdropLayerSpec, gpui::BackdropGradients)> {
+        self.page_looks
+            .iter()
+            .find(|(id, _, _)| id == profile)
+            .map(|(_, spec, gradients)| (*spec, *gradients))
     }
 
-    pub fn set_neighbour_spec(
+    pub fn keep_page_look(
         &mut self,
-        spec: Option<(ProfileId, BackdropLayerSpec, gpui::BackdropGradients)>,
+        profile: ProfileId,
+        look: (BackdropLayerSpec, gpui::BackdropGradients),
     ) {
-        self.neighbour = spec;
+        self.page_looks.retain(|(id, _, _)| *id != profile);
+        self.page_looks.push((profile, look.0, look.1));
+    }
+
+    pub fn tinting(&self) -> bool {
+        !self.page_looks.is_empty()
+    }
+
+    pub fn forget_page_looks(&mut self) {
+        self.page_looks.clear();
     }
 
     pub fn begin(&mut self, state: &BrowserState, current: &ProfileId) {
@@ -138,7 +142,7 @@ impl ProfilePager {
         self.travel = 0.0;
         self.offset = 0.0;
         self.settle = None;
-        self.neighbour = None;
+        self.page_looks.clear();
     }
 
     pub fn precise(
@@ -201,27 +205,10 @@ impl ProfilePager {
         dx: f32,
         now: Instant,
     ) -> PagerOutcome {
-        let burst = &mut self.wheel;
-        if burst
-            .trigger
-            .is_some_and(|at| now.saturating_duration_since(at) <= WHEEL_COOLDOWN)
-        {
+        let Some(step) = self.wheel.read_line(dx, now) else {
             return PagerOutcome::None;
-        }
-        if burst
-            .last
-            .is_none_or(|at| now.saturating_duration_since(at) > WHEEL_BURST)
-        {
-            burst.sum = 0.0;
-        }
-        burst.last = Some(now);
-        burst.sum -= dx;
-        if burst.sum.abs() <= WHEEL_THRESHOLD {
-            return PagerOutcome::None;
-        }
-        let forward = burst.sum > 0.0;
-        burst.sum = 0.0;
-        burst.trigger = Some(now);
+        };
+        let forward = step > 0;
         let (previous, next) = neighbours(state, current);
         match if forward { next } else { previous } {
             Some(profile) => PagerOutcome::SwitchTo(profile),
@@ -233,7 +220,7 @@ impl ProfilePager {
         if self.settle.is_some_and(|settle| !settle.running(now)) {
             self.settle = None;
             self.offset = 0.0;
-            self.neighbour = None;
+            self.page_looks.clear();
         }
     }
 }

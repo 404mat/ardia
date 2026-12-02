@@ -691,6 +691,15 @@ impl TestAppContext {
         test_window(&self.app, window)
     }
 
+    #[allow(missing_docs)]
+    pub fn simulate_display_frame(&self, window: AnyWindowHandle) {
+        self.test_window(window)
+            .simulate_frame_request(crate::RequestFrameOptions {
+                require_presentation: true,
+                ..crate::RequestFrameOptions::default()
+            });
+    }
+
     /// Returns the native view that mouse input at `position` in `window` reaches, if any.
     pub fn hit_test_native_view(
         &self,
@@ -1071,6 +1080,14 @@ impl VisualTestContext {
     /// Simulates the window moving to a display with a different scale factor.
     pub fn simulate_scale_factor_change(&self, scale_factor: f32) {
         self.simulate_window_scale_factor_change(self.window, scale_factor)
+    }
+
+    #[allow(missing_docs)]
+    pub fn simulate_appearance_change(&self, appearance: crate::WindowAppearance) {
+        self.cx
+            .test_window(self.window)
+            .simulate_appearance_change(appearance);
+        self.background_executor.run_until_parked();
     }
 
     /// Returns the bounds of the element with the given debug selector.

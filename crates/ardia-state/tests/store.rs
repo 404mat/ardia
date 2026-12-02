@@ -5,7 +5,7 @@ use ardia_state::ids::{IdGen, WindowId};
 use ardia_state::persistence::DataDir;
 use ardia_state::persistence::session::{LoadOptions, SESSION, SessionData, SessionSource};
 use ardia_state::state::BrowserState;
-use ardia_state::store::{BrowserStore, Interest, Mismatch, Update};
+use ardia_state::store::{BrowserStore, Interest, Mismatch, ReplaceBookmarksOutcome, Update};
 use ardia_state::windows::WindowKind;
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -661,4 +661,75 @@ fn installing_over_a_base_that_moved_on_reports_a_mismatch_and_keeps_the_newer_s
         now.profiles[&ardia_state::ProfileId::default_profile()].name,
         "Synced"
     );
+}
+
+#[test]
+fn settled_replacements_keep_cleanup_on_the_store_clock() {
+    let now = common::T0 + 120_000;
+    let inactive_for = 60_000;
+    for conditional in [false, true] {
+        let store = BrowserStore::in_memory_with_clock(
+            BrowserState::from_session(SessionData::fresh(LoadOptions::default()), common::T0),
+            IdGen::with_launch("replacement-clock"),
+            move || now,
+        );
+        let window = open_window(&store);
+        let left = new_tab(&store, &window, "https://left.test/");
+        let right = new_tab(&store, &window, "https://right.test/");
+        store
+            .dispatch(Action::ActivateTab { tab: left.clone() })
+            .unwrap();
+        let base = store.snapshot();
+        let mut next = (*base).clone();
+        next.apply(Action::ActivateTab { tab: right }, common::T0, store.ids())
+            .unwrap();
+
+        if conditional {
+            store.replace_settled_if_current(&base, next).unwrap();
+        } else {
+            store.replace_settled(next);
+        }
+
+        store.read(|state| {
+            let idle_tabs =
+                |at| ardia_state::auto_clean_up::candidates(state, &window, inactive_for, at, None);
+            assert!(!idle_tabs(now + inactive_for - 1).contains(&left));
+            assert!(idle_tabs(now + inactive_for).contains(&left));
+        });
+    }
+}
+
+#[test]
+fn replace_bookmarks_if_current_emits_only_bookmarks_topic_and_detects_stale_base() {
+    let store = memory_store();
+    let seen = Arc::new(Mutex::new(Vec::<Topics>::new()));
+    let capture = Arc::clone(&seen);
+    let _sub = store.subscribe(Interest::Topics(Topics::ALL), move |update| {
+        capture.lock().push(update.changes.topics);
+    });
+    let first = Arc::new(ardia_state::bookmarks::BookmarkTree::new("", 1));
+    assert_eq!(
+        store.replace_bookmarks_if_current("", None, Arc::clone(&first)),
+        ReplaceBookmarksOutcome::Applied
+    );
+    assert_eq!(*seen.lock(), vec![Topics::BOOKMARKS]);
+    let second = Arc::new(ardia_state::bookmarks::BookmarkTree::new("", 2));
+    assert_eq!(
+        store.replace_bookmarks_if_current("", None, Arc::clone(&second)),
+        ReplaceBookmarksOutcome::Stale
+    );
+    assert_eq!(
+        store.replace_bookmarks_if_current("", Some(&first), Arc::clone(&second)),
+        ReplaceBookmarksOutcome::Applied
+    );
+    assert_eq!(*seen.lock(), vec![Topics::BOOKMARKS, Topics::BOOKMARKS]);
+    let missing = Arc::new(ardia_state::bookmarks::BookmarkTree::new(
+        "deleted-profile",
+        3,
+    ));
+    assert_eq!(
+        store.replace_bookmarks_if_current("deleted-profile", None, missing),
+        ReplaceBookmarksOutcome::MissingProfile
+    );
+    assert!(store.snapshot().bookmarks.get("deleted-profile").is_none());
 }

@@ -55,6 +55,7 @@ pub struct SidebarTokens {
     pub split_drop_fill: Hsla,
     pub new_tab_label: Hsla,
     pub new_tab_icon: Hsla,
+    pub badge: Hsla,
     pub tile_glow: Hsla,
     pub quiet_wash: Hsla,
     pub quiet_hover: Hsla,
@@ -79,6 +80,7 @@ pub fn sidebar_tokens(dark: bool, high_contrast: bool) -> SidebarTokens {
             split_drop_fill: white(0.42),
             new_tab_label: white(0x8C as f32 / 255.0),
             new_tab_icon: white(0x40 as f32 / 255.0),
+            badge: white(0.9),
             tile_glow: white(1.0),
             quiet_wash: white(0.073),
             quiet_hover: white(0.045),
@@ -101,6 +103,7 @@ pub fn sidebar_tokens(dark: bool, high_contrast: bool) -> SidebarTokens {
             split_drop_fill: black(0.08),
             new_tab_label: black(0x80 as f32 / 255.0),
             new_tab_icon: black(0x42 as f32 / 255.0),
+            badge: black(0.75),
             tile_glow: black(1.0),
             quiet_wash: black(0.063),
             quiet_hover: black(0.035),
@@ -116,16 +119,23 @@ pub fn sidebar_tokens(dark: bool, high_contrast: bool) -> SidebarTokens {
         if dark {
             tokens.new_tab_label = white(0xD1 as f32 / 255.0);
             tokens.new_tab_icon = white(0xB3 as f32 / 255.0);
+            tokens.badge = white(1.0);
         } else {
             tokens.new_tab_label = black(0xD1 as f32 / 255.0);
             tokens.new_tab_icon = black(0xB3 as f32 / 255.0);
+            tokens.badge = black(1.0);
         }
     }
     tokens
 }
 
 pub fn tokens_of(c: &Chrome) -> SidebarTokens {
-    sidebar_tokens(c.p.dark, c.look.theme.high_contrast_text)
+    let mut tokens = sidebar_tokens(c.p.dark, c.look.theme.high_contrast_text);
+    if c.look.theme.adaptive_ink && c.look.theme.custom.is_some() {
+        tokens.new_tab_label = c.p.text_secondary;
+        tokens.new_tab_icon = c.p.icon;
+    }
+    tokens
 }
 
 pub fn quiet(c: &Chrome) -> bool {
@@ -170,7 +180,7 @@ pub fn close_radius() -> f32 {
 pub struct RowMarks {
     pub faded: bool,
     pub sleeping: bool,
-    pub struck: bool,
+    pub dim_title: bool,
 }
 
 impl RowMarks {
@@ -189,11 +199,11 @@ pub fn row_marks(state: &BrowserState, tab: &Tab) -> RowMarks {
     let unloaded = ardia_state::pin_share::is_page_unloaded(state, &tab.id);
     let faded = (state.settings.fade_unloaded_tabs && unloaded) || closed_top_app(state, tab);
     let sleeping = tab.page.is_asleep();
-    let struck = state.settings.strike_sleeping_tabs && (sleeping || faded);
+    let dim_title = state.settings.strike_sleeping_tabs && (sleeping || unloaded);
     RowMarks {
         faded,
         sleeping,
-        struck,
+        dim_title,
     }
 }
 
@@ -404,7 +414,7 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
 
 pub fn hover_fade(window_key: &str, item: &str) -> (f32, bool) {
     let shown = is_hovered(window_key, item);
-    let now = std::time::Instant::now();
+    let now = crate::sidebar::motion_clock::now();
     FADES.with(|cell| {
         let mut fades = cell.borrow_mut();
         let key = (window_key.to_owned(), item.to_owned());
@@ -482,7 +492,10 @@ thread_local! {
 }
 
 pub fn marked_engine(c: &Chrome, tab: &Tab, size: f32) -> Option<ardia_state::model::PageEngine> {
-    if size < ENGINE_MARK_MIN_ICON || !c.host.offers_engine_choice() {
+    if size < ENGINE_MARK_MIN_ICON
+        || !c.host.offers_engine_choice()
+        || c.host.tab_capture(&tab.id).is_some()
+    {
         return None;
     }
     ENGINE_MARKS.with(|cell| {
@@ -598,6 +611,34 @@ mod tests {
         assert!(strong.new_tab_label.a > base.new_tab_label.a);
         assert!(strong.new_tab_icon.a > base.new_tab_icon.a);
         assert_eq!(strong.multi_selected, base.multi_selected);
+    }
+
+    #[test]
+    fn dim_title_alone_dims_an_unloaded_tab_and_fade_alone_only_fades_it() {
+        use ardia_state::{ProfileId, TabId, WindowId};
+        let mut tab = Tab::new(
+            TabId::new("a"),
+            WindowId::new("w"),
+            ProfileId::default_profile(),
+            "https://example.com/",
+            0,
+        );
+        tab.page = ardia_state::model::TabPage::IDLE;
+        let mut state = BrowserState::default();
+        std::sync::Arc::make_mut(&mut state.tabs)
+            .insert(tab.id.clone(), std::sync::Arc::new(tab.clone()));
+        let marks_with = |state: &mut BrowserState, fade: bool, dim: bool| {
+            let settings = std::sync::Arc::make_mut(&mut state.settings);
+            settings.fade_unloaded_tabs = fade;
+            settings.strike_sleeping_tabs = dim;
+            row_marks(state, &tab)
+        };
+        let dim_only = marks_with(&mut state, false, true);
+        assert!(dim_only.dim_title && !dim_only.faded);
+        let fade_only = marks_with(&mut state, true, false);
+        assert!(fade_only.faded && !fade_only.dim_title);
+        let both = marks_with(&mut state, true, true);
+        assert!(both.faded && both.dim_title);
     }
 
     #[test]

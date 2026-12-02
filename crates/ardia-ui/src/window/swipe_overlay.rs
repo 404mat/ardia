@@ -594,11 +594,11 @@ impl SwipeOverlay {
         let w = self.w.value(now);
         let h = self.h.value(now);
         let top = self.top.value(now) + self.nudge;
-        let corner = self.corner.value(now);
         let confirm = self.confirm.value(now);
         let list = self.list.value(now);
         let fade = self.fade.value(now).clamp(0.0, 1.0);
         let scale = self.scale.value(now).max(0.0);
+        let corner = px(self.corner.value(now) * scale);
         let left = if back { self.x } else { pane.w - self.x - w };
         let (sw, sh) = (w * scale, h * scale);
         let icon_opacity = (0.5 + 0.5 * confirm) * (1.0 - list);
@@ -611,12 +611,12 @@ impl SwipeOverlay {
             .w(px(sw))
             .h(px(sh))
             .opacity(fade)
-            .rounded(px(corner * scale))
+            .rounded(corner)
             .bg(p.popover_fill)
             .shadow(vec![BoxShadow {
                 color: colors.shadow,
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(8.0),
+                offset: point(px(0.0), px(SHADOW_OFFSET_Y)),
+                blur_radius: px(SHADOW_BLUR),
                 spread_radius: px(0.0),
                 inset: false,
             }])
@@ -626,6 +626,7 @@ impl SwipeOverlay {
                     div()
                         .absolute()
                         .inset_0()
+                        .rounded(corner)
                         .bg(colors.confirmed_wash)
                         .opacity(confirm),
                 )
@@ -656,11 +657,11 @@ impl SwipeOverlay {
                 div()
                     .absolute()
                     .inset_0()
-                    .rounded(px(corner * scale))
+                    .rounded(corner)
                     .border(px(1.0))
                     .border_color(colors.rim),
             );
-        let clip = pane_clip(left, top, w, h, pane.w, pane.h)?;
+        let clip = shadow_clip(left, top, w, h, pane.w, pane.h)?;
         Some(
             div()
                 .absolute()
@@ -771,6 +772,22 @@ impl SwipeOverlay {
             )
             .into_any_element()
     }
+}
+
+pub const SHADOW_BLUR: f32 = 8.0;
+pub const SHADOW_OFFSET_Y: f32 = 2.0;
+pub const SHADOW_ROOM: f32 = 3.0 * SHADOW_BLUR + SHADOW_OFFSET_Y;
+
+pub fn shadow_clip(left: f32, top: f32, w: f32, h: f32, pane_w: f32, pane_h: f32) -> Option<Rect> {
+    pane_clip(left, top, w, h, pane_w, pane_h)?;
+    pane_clip(
+        left - SHADOW_ROOM,
+        top - SHADOW_ROOM,
+        w + 2.0 * SHADOW_ROOM,
+        h + 2.0 * SHADOW_ROOM,
+        pane_w,
+        pane_h,
+    )
 }
 
 pub fn pane_clip(left: f32, top: f32, w: f32, h: f32, pane_w: f32, pane_h: f32) -> Option<Rect> {
@@ -1051,6 +1068,28 @@ mod tests {
         assert!(pane_clip(-80.0, 100.0, 72.0, 72.0, 800.0, 600.0).is_none());
         let inside = pane_clip(14.0, 100.0, 82.0, 82.0, 800.0, 600.0).unwrap();
         assert_eq!((inside.x, inside.w), (14.0, 82.0));
+    }
+
+    #[test]
+    fn the_capsule_keeps_room_for_its_whole_shadow_inside_the_pane() {
+        let room = SHADOW_ROOM;
+        assert!(room >= 3.0 * SHADOW_BLUR + SHADOW_OFFSET_Y);
+        let inside = shadow_clip(100.0, 100.0, 82.0, 82.0, 800.0, 600.0).unwrap();
+        assert_eq!(
+            (inside.x, inside.y, inside.w, inside.h),
+            (
+                100.0 - room,
+                100.0 - room,
+                82.0 + 2.0 * room,
+                82.0 + 2.0 * room
+            )
+        );
+        let edge = shadow_clip(14.0, 100.0, 82.0, 82.0, 800.0, 600.0).unwrap();
+        assert_eq!(edge.x, 0.0);
+        assert_eq!(edge.w, 14.0 + 82.0 + room);
+        let off = shadow_clip(-30.0, 100.0, 72.0, 72.0, 800.0, 600.0).unwrap();
+        assert_eq!((off.x, off.w), (0.0, 42.0 + room));
+        assert!(shadow_clip(-80.0, 100.0, 72.0, 72.0, 800.0, 600.0).is_none());
     }
 
     #[test]

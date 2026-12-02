@@ -8,6 +8,7 @@ pub const BACKGROUND_ENV: &str = "ARDIA_BACKGROUND";
 pub const MOCK_ENGINE_ENV: &str = "ARDIA_MOCK_ENGINE";
 pub const REMOTE_DEBUGGING_PORT_ENV: &str = "ARDIA_REMOTE_DEBUGGING_PORT";
 pub const FRAMEWORK_ENV: &str = "ARDIACORE_FRAMEWORK";
+pub const FORCE_RELEASE_NOTES_ENV: &str = "ARDIA_FORCE_RELEASE_NOTES";
 
 pub const USAGE: &str = "\
 Usage: ardia [options] [url ...] [-- engine switches]
@@ -40,12 +41,15 @@ pub struct LaunchConfig {
     pub scratch: bool,
     pub engine: EngineChoice,
     pub background: bool,
+    pub allow_audio: bool,
+    pub allow_occlusion: bool,
     pub remote_debugging_port: Option<u16>,
     pub open_urls: Vec<String>,
     pub switches: Vec<String>,
     pub framework: Option<PathBuf>,
     pub onboarding: bool,
     pub ipc: bool,
+    pub force_release_notes: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,6 +90,31 @@ pub fn test_hooks_allowed_for(scratch: bool, debug: bool, bundle_id: Option<&str
 pub fn test_hooks_allowed(scratch: bool) -> bool {
     test_hooks_allowed_for(scratch, cfg!(debug_assertions), main_bundle_id().as_deref())
 }
+
+pub fn is_dev_build_for(
+    debug: bool,
+    macos: bool,
+    bundle_id: Option<&str>,
+    release_version: Option<&str>,
+) -> bool {
+    if debug {
+        return true;
+    }
+    if macos {
+        bundle_id != Some(RELEASE_BUNDLE_ID)
+    } else {
+        release_version.is_none_or(|v| v.trim().is_empty())
+    }
+}
+
+pub fn is_dev_build() -> bool {
+    is_dev_build_for(
+        cfg!(debug_assertions),
+        cfg!(target_os = "macos"),
+        main_bundle_id().as_deref(),
+        option_env!("ARDIA_RELEASE_VERSION"),
+    )
+}
 pub const PREWARM_ENV: &str = "ARDIA_PREWARM";
 pub const APP_VERSION: &str = match option_env!("ARDIA_RELEASE_VERSION") {
     Some(version) => version,
@@ -94,6 +123,22 @@ pub const APP_VERSION: &str = match option_env!("ARDIA_RELEASE_VERSION") {
 
 pub fn app_version() -> &'static str {
     APP_VERSION
+}
+
+fn valid_version(raw: &str) -> Option<&str> {
+    (!raw.is_empty() && !raw.chars().any(|c| c.is_control() || c.is_whitespace())).then_some(raw)
+}
+
+pub fn resolved_app_version(bundle_version: Option<&str>, fallback: &str) -> String {
+    bundle_version
+        .and_then(valid_version)
+        .or_else(|| valid_version(fallback))
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+        .to_owned()
+}
+
+pub fn current_app_version() -> String {
+    resolved_app_version(crate::system_probe::app_version().as_deref(), APP_VERSION)
 }
 
 pub fn prewarm_only(env: &dyn Fn(&str) -> Option<String>) -> bool {
@@ -179,6 +224,29 @@ pub fn default_data_dir(home: Option<&Path>, env: &dyn Fn(&str) -> Option<String
     }
 }
 
+pub const PIPE_REFUSAL: &str = "\
+Ardia opens a DevTools pipe (--remote-debugging-pipe) only on a scratch data folder, never on your own profile, so \
+Playwright's chromium.launch() and Puppeteer's pipe mode would wait forever here.
+Give the launch a scratch folder of its own:
+  chromium.launch({ executablePath, env: { ...process.env, ARDIA_DATA_DIR: \"<scratch folder>\" } })
+or drive your own browser with the ardia command (ardia browse).";
+
+const PIPE_SWITCHES: [&str; 2] = ["remote-debugging-pipe", "remote-debugging-io-pipes"];
+
+fn asks_for_a_devtools_pipe(arg: &str) -> bool {
+    let arg = ardia_engine::launch::as_chromium_reads(arg);
+    let Some(name) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) else {
+        return false;
+    };
+    let name = name.split_once('=').map_or(name, |(name, _)| name);
+    PIPE_SWITCHES.contains(&name)
+}
+
+pub fn pipe_refusal(switches: &[String], mock_keychain: bool) -> Option<&'static str> {
+    (!mock_keychain && switches.iter().any(|arg| asks_for_a_devtools_pipe(arg)))
+        .then_some(PIPE_REFUSAL)
+}
+
 fn exit(code: i32, message: impl Into<String>) -> CliOutcome {
     CliOutcome::Exit {
         code,
@@ -226,7 +294,7 @@ pub fn parse(
         match name.as_str() {
             "--" => engine_only = true,
             "-h" | "--help" => return exit(0, USAGE),
-            "--version" => return exit(0, format!("Ardia {APP_VERSION}")),
+            "--version" => return exit(0, format!("Ardia {}", current_app_version())),
             "--data-dir" => match value("a folder") {
                 Ok(dir) => data_dir = Some(PathBuf::from(dir)),
                 Err(outcome) => return outcome,
@@ -272,6 +340,12 @@ pub fn parse(
         .as_deref()
         .is_some_and(|named| !same_folder(named, &installed));
     let data_dir = named.unwrap_or(installed);
+    let instance = env(ardia_engine::launch::INSTANCE_ENV);
+    let allow_audio = ardia_engine::launch::instance_flag(instance.as_deref(), "allowAudio");
+    let allow_occlusion =
+        ardia_engine::launch::instance_flag(instance.as_deref(), "allowOcclusion");
+    let force_release_notes = flag_on(env(FORCE_RELEASE_NOTES_ENV))
+        || ardia_engine::launch::instance_flag(instance.as_deref(), "releaseNotes");
     CliOutcome::Run(Box::new(LaunchConfig {
         program,
         data_dir,
@@ -282,13 +356,20 @@ pub fn parse(
             EngineChoice::Auto
         },
         background,
+        allow_audio,
+        allow_occlusion,
         remote_debugging_port,
         open_urls,
         switches,
         framework,
         onboarding,
         ipc,
+        force_release_notes,
     }))
+}
+
+fn is_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
 impl LaunchConfig {
@@ -301,13 +382,29 @@ impl LaunchConfig {
     }
 
     pub fn launch_options(&self) -> LaunchOptions {
+        self.launch_options_for(crate::synthetic_input::enabled())
+    }
+
+    pub fn launch_options_for(&self, test_input: bool) -> LaunchOptions {
+        self.launch_options_with(test_input, test_hooks_allowed(self.scratch))
+    }
+
+    fn launch_options_with(&self, test_input: bool, test_hooks: bool) -> LaunchOptions {
         let mut options = LaunchOptions::new(self.chromium_data_dir());
+        options.test_hooks = test_hooks;
         options.program = self.program.clone();
         options.scratch_data_dir = self.scratch;
         options.mock_keychain = self.scratch || !team_signed();
         options.background = self.background;
+        options.allow_audio = self.allow_audio;
+        options.allow_occlusion = self.allow_occlusion;
         options.remote_debugging_port = self.remote_debugging_port;
         options.extra_switches = self.switches.clone();
+        options.page_full_screen_without_key_window = crate::adopt::TEST_BUILD
+            && self.scratch
+            && self.background
+            && test_input
+            && !is_symlink(&self.chromium_data_dir());
         options
     }
 }
@@ -335,6 +432,46 @@ mod tests {
         match run(args, vars) {
             CliOutcome::Run(config) => *config,
             other => panic!("expected a launch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_a_hidden_scratch_test_input_launch_asks_for_page_full_screen_without_a_key_window() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let data = dir.path().to_str().expect("utf8").to_owned();
+        let hidden = config(&["--background"], &[("ARDIA_DATA_DIR", data.as_str())]);
+        assert!(
+            hidden
+                .launch_options_for(true)
+                .page_full_screen_without_key_window
+        );
+        assert!(
+            !hidden
+                .launch_options_for(false)
+                .page_full_screen_without_key_window
+        );
+        let shown = config(&[], &[("ARDIA_DATA_DIR", data.as_str())]);
+        assert!(
+            !shown
+                .launch_options_for(true)
+                .page_full_screen_without_key_window
+        );
+        let installed = config(&["--background"], &[]);
+        assert!(
+            !installed
+                .launch_options_for(true)
+                .page_full_screen_without_key_window
+        );
+        #[cfg(unix)]
+        {
+            let elsewhere = tempfile::tempdir().expect("profile");
+            std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("Chromium"))
+                .expect("link");
+            assert!(
+                !hidden
+                    .launch_options_for(true)
+                    .page_full_screen_without_key_window
+            );
         }
     }
 
@@ -371,6 +508,103 @@ mod tests {
         let args = options.to_args();
         assert!(args.contains(&"--remote-debugging-port=9333".to_owned()));
         assert!(args.contains(&"--use-mock-keychain".to_owned()));
+        assert!(args.contains(&"--mute-audio".to_owned()));
+    }
+
+    #[test]
+    fn a_hidden_instance_keeps_sound_and_occlusion_when_its_instance_list_allows_them() {
+        let allowed = config(
+            &[],
+            &[
+                ("ARDIA_DATA_DIR", "/tmp/a"),
+                ("ARDIA_BACKGROUND", "1"),
+                (
+                    "ARDIA_INSTANCE",
+                    "downloadsDir=/tmp/d,allowAudio,allowOcclusion",
+                ),
+            ],
+        );
+        assert!(allowed.allow_audio && allowed.allow_occlusion);
+        let args = allowed.launch_options().to_args();
+        assert!(args.contains(&"--ardia-background".to_owned()));
+        assert!(!args.contains(&"--mute-audio".to_owned()));
+        assert!(!args.contains(&"--disable-backgrounding-occluded-windows".to_owned()));
+        let plain = config(
+            &[],
+            &[("ARDIA_DATA_DIR", "/tmp/a"), ("ARDIA_BACKGROUND", "1")],
+        );
+        let args = plain.launch_options().to_args();
+        assert!(args.contains(&"--mute-audio".to_owned()));
+        assert!(args.contains(&"--disable-backgrounding-occluded-windows".to_owned()));
+    }
+
+    #[test]
+    fn capture_auto_accept_switches_reach_only_a_visible_test_instance() {
+        let asked = [
+            "--use-fake-ui-for-media-stream",
+            "--auto-accept-camera-and-microphone-capture",
+            "--auto-select-desktop-capture-source=Entire screen",
+            "--auto-accept-this-tab-capture",
+            "--auto-select-tab-capture-source-by-title=Bank",
+            "--auto-select-window-capture-source-by-title=Mail",
+            "--auto-grant-captured-surface-control-prompt",
+            "--use-fake-ui-for-fedcm",
+            "--use-fake-ui-for-digital-identity",
+        ];
+        let mut argv: Vec<&str> = asked.to_vec();
+        argv.extend([
+            "--",
+            "-use-fake-ui-for-media-stream",
+            " \t--auto-accept-camera-and-microphone-capture",
+            "--v=1",
+        ]);
+        let captures = |args: &[String]| -> Vec<String> {
+            args.iter()
+                .filter(|a| a.contains("fake-ui") || a.contains("auto-"))
+                .cloned()
+                .collect()
+        };
+        let installed = config(&argv, &[("HOME", "/Users/x")]);
+        let args = installed.launch_options().to_args();
+        assert_eq!(captures(&args), Vec::<String>::new());
+        assert!(args.contains(&"--v=1".to_owned()));
+        let hidden = config(
+            &argv,
+            &[
+                ("HOME", "/Users/x"),
+                ("ARDIA_DATA_DIR", "/tmp/a"),
+                ("ARDIA_BACKGROUND", "1"),
+            ],
+        );
+        assert_eq!(
+            captures(&hidden.launch_options().to_args()),
+            Vec::<String>::new()
+        );
+        let visible = config(&argv, &[("HOME", "/Users/x"), ("ARDIA_DATA_DIR", "/tmp/a")]);
+        let kept = captures(&visible.launch_options().to_args());
+        assert!(kept.contains(&"--use-fake-ui-for-media-stream".to_owned()));
+        assert!(kept.contains(&"--auto-accept-camera-and-microphone-capture".to_owned()));
+    }
+
+    #[test]
+    fn a_release_bundle_with_a_scratch_data_dir_never_keeps_auto_accept_switches() {
+        let argv = [
+            "--use-fake-ui-for-media-stream",
+            "--auto-accept-camera-and-microphone-capture",
+        ];
+        let visible = config(&argv, &[("HOME", "/Users/x"), ("ARDIA_DATA_DIR", "/tmp/a")]);
+        let release = test_hooks_allowed_for(true, false, Some(RELEASE_BUNDLE_ID));
+        assert!(!release);
+        let args = visible.launch_options_with(false, release).to_args();
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("fake-ui") || a.contains("auto-accept")),
+            "a signed release run on a scratch folder isn't a test build: {args:?}"
+        );
+        let test_build = test_hooks_allowed_for(true, false, Some("com.ardia.browser.test"));
+        let args = visible.launch_options_with(false, test_build).to_args();
+        assert!(args.contains(&"--use-fake-ui-for-media-stream".to_owned()));
     }
 
     #[test]
@@ -454,6 +688,54 @@ mod tests {
             &[("ARDIA_BACKGROUND", "0")],
         );
         assert!(!quiet.onboarding && !quiet.ipc && !quiet.background);
+    }
+
+    #[test]
+    fn a_devtools_pipe_is_refused_only_where_it_would_be_dropped() {
+        for args in [
+            vec!["--remote-debugging-pipe"],
+            vec!["--remote-debugging-pipe=cbor"],
+            vec!["--remote-debugging-io-pipes=3,4"],
+            vec!["--", "  --remote-debugging-pipe\t"],
+            vec!["--", "-remote-debugging-pipe"],
+            vec!["--", "--remote-debugging-pipe"],
+            vec![
+                "--disable-field-trial-config",
+                "--user-data-dir=/tmp/playwright_chromiumdev_profile-x",
+                "--remote-debugging-pipe",
+                "--no-startup-window",
+            ],
+        ] {
+            let launch = config(&args, &[("HOME", "/Users/x")]);
+            assert_eq!(
+                pipe_refusal(&launch.switches, false),
+                Some(PIPE_REFUSAL),
+                "{args:?}"
+            );
+            assert_eq!(pipe_refusal(&launch.switches, true), None, "{args:?}");
+            let mut options = launch.launch_options();
+            options.mock_keychain = true;
+            assert!(
+                options
+                    .to_args()
+                    .iter()
+                    .any(|arg| asks_for_a_devtools_pipe(arg)),
+                "{args:?} reaches a scratch launch's engine"
+            );
+        }
+        for args in [
+            vec![
+                "--remote-debugging-port=9222",
+                "--remote-debugging-pipeline",
+            ],
+            vec!["--Remote-Debugging-Pipe"],
+            vec!["--data-dir", "/tmp/--remote-debugging-pipe"],
+            vec!["https://example.com/?--remote-debugging-pipe"],
+        ] {
+            let launch = config(&args, &[("HOME", "/Users/x")]);
+            assert_eq!(pipe_refusal(&launch.switches, false), None, "{args:?}");
+        }
+        assert!(PIPE_REFUSAL.contains("ARDIA_DATA_DIR"));
     }
 
     #[test]
@@ -559,5 +841,91 @@ mod tests {
             same_folder(&home.path().join("not-yet"), &home.path().join("NOT-YET")),
             "folders that don't exist yet compare without case on macOS"
         );
+    }
+
+    #[test]
+    fn force_release_notes_flag_honors_env_and_instance_flag() {
+        assert!(!config(&[], &[]).force_release_notes);
+        assert!(config(&[], &[("ARDIA_FORCE_RELEASE_NOTES", "1")]).force_release_notes);
+        assert!(config(&[], &[("ARDIA_FORCE_RELEASE_NOTES", "true")]).force_release_notes);
+        assert!(!config(&[], &[("ARDIA_FORCE_RELEASE_NOTES", "0")]).force_release_notes);
+        assert!(config(&[], &[("ARDIA_INSTANCE", "releaseNotes")]).force_release_notes);
+        assert!(config(&[], &[("ARDIA_INSTANCE", "allowAudio,releaseNotes")]).force_release_notes);
+    }
+
+    #[test]
+    fn resolved_app_version_prefers_bundle_version_and_rejects_control_or_whitespace() {
+        assert_eq!(
+            resolved_app_version(Some("0.2.50-nightly.3"), "0.3.0"),
+            "0.2.50-nightly.3"
+        );
+        assert_eq!(
+            resolved_app_version(Some("0.3.0\n"), "0.2.50-nightly.3"),
+            "0.2.50-nightly.3"
+        );
+        assert_eq!(
+            resolved_app_version(Some("\n0.3.0"), "0.2.50-nightly.3"),
+            "0.2.50-nightly.3"
+        );
+        assert_eq!(
+            resolved_app_version(Some("  0.2.50-nightly.4  "), "0.3.0"),
+            "0.3.0"
+        );
+        assert_eq!(
+            resolved_app_version(Some("0.2.50\nnightly.3"), "0.3.0"),
+            "0.3.0"
+        );
+        assert_eq!(
+            resolved_app_version(Some("0.2.50\r\nX-Injected: 1"), "0.3.0"),
+            "0.3.0"
+        );
+        assert_eq!(
+            resolved_app_version(Some("0.2.50 nightly.3"), "0.3.0"),
+            "0.3.0"
+        );
+        assert_eq!(resolved_app_version(Some("\0bad"), "0.3.0"), "0.3.0");
+        assert_eq!(resolved_app_version(Some("  "), "0.3.0"), "0.3.0");
+        assert_eq!(
+            resolved_app_version(Some("0.3.0\n"), "0.2.50\n"),
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(resolved_app_version(None, "0.3.0"), "0.3.0");
+    }
+
+    #[test]
+    fn dev_build_gate_catches_debug_and_release_mode_dev_bundles() {
+        assert!(is_dev_build_for(
+            true,
+            true,
+            Some(RELEASE_BUNDLE_ID),
+            Some("0.2.50")
+        ));
+        assert!(is_dev_build_for(
+            false,
+            true,
+            Some(DEV_BUNDLE_ID),
+            Some("0.2.50")
+        ));
+        assert!(is_dev_build_for(
+            false,
+            true,
+            Some("com.ardia.browser.dev"),
+            Some("0.2.50")
+        ));
+        assert!(is_dev_build_for(false, true, None, Some("0.2.50")));
+        assert!(!is_dev_build_for(
+            false,
+            true,
+            Some(RELEASE_BUNDLE_ID),
+            None
+        ));
+        assert!(is_dev_build_for(false, false, None, None));
+        assert!(is_dev_build_for(false, false, None, Some("  ")));
+        assert!(!is_dev_build_for(
+            false,
+            false,
+            None,
+            Some("0.2.50-nightly.3")
+        ));
     }
 }

@@ -91,12 +91,19 @@ class PageViewModule : Module() {
         }
 
         OnActivityEntersBackground {
-            PhonePages.leftForeground()
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                PhonePages.leftForeground()
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post { if (!PhonePages.hostIsResumed()) PhonePages.leftForeground() }
+            }
         }
 
         OnActivityDestroys {
             PhonePages.permissionAsks.lost()
-            appContext.currentActivity?.let(PhonePages::detach)
+            appContext.currentActivity?.let { activity ->
+                val main = android.os.Handler(android.os.Looper.getMainLooper())
+                ForegroundAttach.dispatch(android.os.Looper.myLooper() == android.os.Looper.getMainLooper(), main::post) { PhonePages.detach(activity) }
+            }
         }
 
         OnActivityResult { _, payload ->
@@ -265,6 +272,8 @@ class PageViewModule : Module() {
         AsyncFunction("livePageIds") { -> PhonePages.livePageIds() }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("setShownPage") { pageId: String? -> PhonePages.setShownPage(pageId) }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("mediaCommand") { pageId: String, command: String, seconds: Double? -> PhonePages.mediaCommand(pageId, command, seconds) }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("saveState") { pageId: String -> PhonePages.saveState(pageId) }.runOnQueue(Queues.MAIN)
 

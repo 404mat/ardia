@@ -6,7 +6,7 @@ comparisons: [0.2.19 → 0.2.20](0.2.19-to-0.2.20.md), [0.2.22 → 0.2.23](0.2.2
 
 ## Files
 
-All of them are in `apps/browser/scripts/perf/`.
+Current desktop benchmarks live in `scripts/benchmarks/desktop/`. The table also documents retired React Native tools for reproducing historical results. Their source is in the legacy desktop snapshot.
 
 | File | Bench | What it is |
 |---|---|---|
@@ -20,7 +20,7 @@ All of them are in `apps/browser/scripts/perf/`.
 | `scroll-frames.mjs` | native | Scroll smoothness on local pages that follow the scroll in script, rAF, canvas, scroll-driven animations, a smooth-scroll library and an inner scroller: real trackpad (phases and momentum, at 120, 90 or 60 events/s), wheel and key scrolls into a hidden instance (`acperf postscroll`, CDP keys), read from Chrome's trace. Rows: compositor draws, main frames, stale draws (a draw with no new main frame since the one before: script-placed content shows the old scroll position), rAF rate and gaps, per app. Its header has the details. |
 | `strip-scroll.mjs`, `acstrip.m` | native | What a two-finger pan and a wheel over the top tab strip cost (25 or 80 tabs, 1 or 2 profiles, mid-strip, at either end, leaving and reaching its start): main- and JS-thread CPU and busy time, the longest main-thread iteration, the process's CPU, UI-manager layout passes and view updates, React commits and renders, and how far the strip moved, sides interleaved gesture by gesture. `acstrip.m` is injected like `acframes.m`: it finds the strip's scroll view, sets its offset, reads thread CPU, and makes the gestures in-process (precise phaseless deltas; `--driver acperf` posts real phased ones when the screen is unlocked). |
 | `sidebar-scroll-bench.mjs` | native | What a flick and a wheel spin over the sidebar's tab list cost at 50, 150 and 300 tabs (pinned tiles and rows, groups, audible and loading tabs), 1 or 2 profiles, with the hover pointer resting over the list: main- and JS-thread CPU and busy time, frames and the longest gap, the process's CPU, root hit tests, view updates and layout passes, React commits and renders, JS tasks from scroll and hover events, and how far the list moved. Runs a production bundle on a Debug app through a stand-in packager; sides interleave with `--append`. `acframes.m` posts the gestures in-process (`gesture` op: phaseless precise pans and wheel notches, which a locked screen still routes) and reads or sets the scroll offset (`scrollpos`). Each gesture also reports the longest main run-loop iteration, how many ran over 8.3 ms (`mainOver`, with when and how long in `mainLong`), and, from the scroll offset `acframes.m` logs on every display-link tick, how many ticks moved the list and how many of those came over 12 ms late (`lateWhileMoving`: a frame dropped while the list moved, the one you see). Keep the display awake (`caffeinate -d -u`): with it asleep the display link stops and the frame columns read 0. |
-| `tab-actions.mjs`, `actabs.m` | native | Tab actions from the AppKit event to the last paint, on a session that looks like a real one (60 tabs, 2 profiles, pinned tiles and rows, groups, audible and loading tabs, 2 windows): sidebar click, ⌃Tab, ⌘1–9, ⌘T, ⌘-click, ⌘W, the row's ✕, pin and unpin, ⌃⇧PgDn. `--extra-tabs N` adds N plain tabs to it, the many-tab session: J2 (⌘T) and J3 (⌃Tab) must cost the same at 0 and 100 extra (#1330). Sides (a bundle each, `--side-env` for extra environment) alternate launch by launch. Each action is split into event → store, React's commit, layout, the UI blocks on the main thread and AppKit's display + Core Animation commit, plus the shown page's frame, with React renders and commits per action. `actabs.m` is injected like `acmark.m`: it posts the key, mouse and menu events in-process and times every UI-manager flush to its Core Animation commit. Its `front` op logs which page is frontmost at a point of the window, every 2 ms, to `bench-tabs.jsonl`. |
+| [`tab-actions.mjs`](https://github.com/ardia-browser/ardia/blob/74d73a9c2a6bd77466b49c2bb2dcdaf2653caee6/apps/browser/scripts/perf/tab-actions.mjs), `actabs.m` (legacy) | native | Tab actions from the AppKit event to the last paint, on a session that looks like a real one (60 tabs, 2 profiles, pinned tiles and rows, groups, audible and loading tabs, 2 windows): sidebar click, ⌃Tab, ⌘1–9, ⌘T, ⌘-click, ⌘W, the row's ✕, pin and unpin, ⌃⇧PgDn. `--extra-tabs N` adds N plain tabs to it, the many-tab session: J2 (⌘T) and J3 (⌃Tab) must cost the same at 0 and 100 extra (#1330). Sides (a bundle each, `--side-env` for extra environment) alternate launch by launch. Each action is split into event → store, React's commit, layout, the UI blocks on the main thread and AppKit's display + Core Animation commit, plus the shown page's frame, with React renders and commits per action. `actabs.m` is injected like `acmark.m`: it posts the key, mouse and menu events in-process and times every UI-manager flush to its Core Animation commit. Its `front` op logs which page is frontmost at a point of the window, every 2 ms, to `bench-tabs.jsonl`. |
 | `soak.mjs`, `soak-app.js` | native, JS | A long session compressed into minutes (#3163): rounds of navigations (new pages and revisits), tab opens and closes and switches on js-bench's 200-tab seed in a hidden instance, sampled every few rounds for the JS heap after a forced collection, store slice sizes, live store listeners, module-event listeners, intervals and pending timeouts (the probe's `listeners` option counts them), native views, the browser process's memory, GC counts and time, the JS loop's lag, and switch, open and close JS time. `--sync 1` pairs a second instance through a scratch sync folder; `--history N` seeds a large history. `compare` prints the growth per 1000 navigations of two runs. |
 | `sync-cycle-bench.mjs` | Node | One profile's sync cycle on the real history adapter and `syncScope`, two devices on an in-memory folder, at several history sizes: JS-thread CPU per idle cycle, per cycle after a local visit and after a visit on the other device. Run with `node --import ./src/test-loader.mjs scripts/perf/sync-cycle-bench.mjs` from apps/browser. |
 | `launch-trace.mjs` | native | Where the engine's start goes, two sides compared: Chrome's startup traces (`native-bench.mjs --only launch --trace-startup <categories>`), milestones from the process's creation (ChromeMain, BrowserMain, each process's first event) and the browser main thread's slices by name. |
@@ -147,6 +147,34 @@ the control stays `dist/<previous stable>/export/Ardia.app` however many nightli
      So they stay. Don't shorten one without a run-by-run comparison like that.
 7. **Clean up.** Afterwards, run `scripts/agent/unregister-builds` and delete your out dir (keep
    `dist/<v>/bench/`: the next gate's control bundle and templates).
+8. **The GPUI app on either side.** native-bench tells the GPUI app by `ArdiaMacApp = gpui` in its Info.plist
+   (`gpui-driver.mjs`) and drives it through its control socket instead of the JS bench channel, so the same rows
+   mean the same user-visible thing on both apps:
+   - Its data folder gets `cliControl` on, an approval for the node running the bench
+     (`ArdiaControlApprovals.json`, the key the app shows for that binary) and an Air Traffic rule that opens links
+     containing `bench-window` in a new window. It launches with `ARDIA_TEST_INPUT=1`, which only lets the socket's
+     `input` method close the bench's extra windows (⌘⇧W): background instances refuse `run`.
+   - Command rows start at `Date.now()` just before the socket request (the React Native app's start inside its JS):
+     tab switch is `activate_tab`, new tab is `new_tab` with the URL, new window is `open_url` routed by the rule,
+     a link from another app opening in a new window. The socket's round trip counts against the GPUI app.
+   - "with its content" is acmark's `AC_MARK_METAL`: the first `-[CAMetalLayer nextDrawable]` of each window and the
+     Core Animation commit after it, as the React Native app's is its first React content and that commit.
+   - GPUI runs the phases `GPUI_PHASES` in `gpui-driver.mjs` lists (launch, session and its parts, windows,
+     throttle, churn, sample, prepare). native-bench refuses any other phase against it before it prepares or
+     launches anything, and every phase writes `results.json` as it ends, so a phase that fails later never
+     loses the earlier timings. `--seed big` gets the same GPUI setup as the one-tab template.
+   - "launch → JS running" and the JS heap rows are n/a: the GPUI app runs no JavaScript. `gate-verdict.mjs` prints
+     n/a for that row and doesn't judge it.
+   - The idle windows close the socket (the React Native app pauses its channel); "after an idle minute: command
+     answered" is a new connection's `hello` and `status`.
+   - A React Native control needs `--control-bundle`: there's no candidate bundle to borrow, and a shipped
+     `main.jsbundle` has no bench channel. Build it in a worktree of the control's tag with a real
+     `pnpm install --frozen-lockfile` (Metro can't bundle through `worktree-setup`'s linked folders), then
+     `react-native-macos/scripts/bundle.js bundle --entry-file scripts/perf/bench-entry.js --platform macos --dev false`
+     and `hermesc -emit-binary -O`, as `buildBundle` does.
+   - Signing the copies needs the login keychain unlocked: over ssh it is locked (`errSecInternalComponent`), so make
+     the copies where it is (`prepareApp` from `scripts/lib/app-copy.mjs`, with `INJECTION_ENTITLEMENTS`, plus a
+     `prepared.json`), copy them to the bench Mac and run the rounds with `--prepared`.
 
 ```sh
 scripts/release.sh 0.2.49 --rc
@@ -205,6 +233,44 @@ bundle, so `--control-bundle` was a bundle built from 0.2.17's own tree with the
 window with its content, to first page painted), first launch after an install (`--fresh-copy`), tab switch, new tab,
 new window, idle CPU and wakeups at 1 and 20 tabs, memory. Not on 0.2.17 (kept in the table as "–"): the J2 and J4 journeys
 (`newtabkey`, `navigate`), the frame rig, the js-bench and ratchet counts.
+
+## The quick nightly gate
+
+Every nightly is timed against the previous published nightly before it publishes, in about 15 minutes on mini
+(`.claude/skills/release/SKILL.md` › The nightly loop):
+
+```sh
+.claude/skills/release/scripts/nightly-gate.sh <version> <dry-run id>          # from the release Mac: CI's candidate
+scripts/benchmarks/desktop/quick-gate.sh <Ardia.app|.dmg|.zip> [--previous <v>]  # on the bench Mac itself
+```
+
+`quick-gate.sh` downloads the previous nightly's DMG (`--previous` names one; `--control` takes any app instead),
+makes ad-hoc signed bench copies of both (scratch launches use Chromium's mock keychain, so nothing reads the login
+keychain and it runs over ssh), seeds both templates with two profiles, then runs two rounds of
+`native-bench --quick` under the perflab lock and reads them with `gate-verdict.mjs --quick`. A quick round is, per
+side, interleaved: 4 launches, then one instance that settles 15 s, idles 20 s at 1 tab, opens 9 tabs, switches 8
+times, swipes between the two profiles 6 times on the sidebar and opens 4 new windows.
+
+| Row | Measures |
+|---|---|
+| launch → window shown with its content | as in the stable gate (acmark) |
+| tab switch → shown | `activate_tab` → the page visible and 2 frames drawn, median of 8 |
+| idle wakeups 1 tab, browser | the browser process's wakeups/s over the 20 s idle window |
+| profile swipe → main-thread turn p99 | the main thread's run-loop turns that start inside the 700 ms after each of the 6 swipes (acmark `AC_BENCH_TURNS`, dumped on SIGUSR1), read as a p99 over the 252 frames 60 Hz would draw in those windows: the 3rd slowest turn. A hidden window never presents a frame, so the profiler's frame times stay empty in a bench instance; each frame's work runs inside a turn, so its turns stand for its frames. The denominator is the nominal frame count, not the turn count, because an app that also turns over idly (an idle redraw loop) adds many tiny turns that would pull a plain p99 down and make the build that removes them look worse. A round where a swipe didn't switch the profile is invalid |
+| new window → on screen | `open_url` routed into a new window → the window on screen, median of 4 |
+
+Two more rows come from an `energy` run per side, with a visible window (launched with `open -g` and no background
+mode, so it's on screen but never takes focus): 3 loaded tabs idle for 60 s, then a looping local H.264 video for
+30 s. They read the process tree's billed energy (`ri_billed_energy`, as mW), CPU and wakeups, plus the GPUI app's
+presented frames per second. A window only gets display-link frames on an awake, unlocked screen, so these rows count
+only runs where `acperf display` said so, and video power only when the video played; otherwise they print "not
+measured" and don't make the round invalid. mini's screen is usually locked, so on mini they need the owner to
+unlock it first.
+
+A quick row fails only when it's worse in both rounds and its pooled median moved by more than its limit (the larger
+of a share of the control's median and an absolute floor, `QUICK_GATE_ROWS` in `gate-verdict.mjs`). With one session
+a side a round, the stable gate's separated-ranges rule fails a build against itself about one row in six. Exit 0
+pass, 1 a row fails, 2 a round is invalid; the publish waits for 0 unless the owner overrides.
 
 ## The ratchet
 
@@ -570,7 +636,7 @@ for a launch with a setting changed). The bench closes its DevTools sessions bef
 its profile loaded. `--profile-visits 0` opens no other profile, which measures what a launch loads.
 
 ```sh
-node apps/browser/scripts/perf/native-bench.mjs --app $APP --control $APP \
+node scripts/benchmarks/desktop/native-bench.mjs --app $APP --control $APP \
   --label unload-5m --control-label unload-never --only profiles --profile-count 4 --runs 2 --idle 450 \
   --setting unloadProfilesAfter=5m --control-setting unloadProfilesAfter=never --out $OUT/profiles
 ```

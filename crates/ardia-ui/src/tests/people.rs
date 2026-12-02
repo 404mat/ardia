@@ -1,5 +1,5 @@
 use ardia_state::ProfileId;
-use gpui::TestAppContext;
+use gpui::{AppContext as _, TestAppContext};
 
 use super::support::Browser;
 use crate::msg::Msg;
@@ -140,4 +140,131 @@ fn sharing_links_the_new_profile_to_the_chosen_data(cx: &mut TestAppContext) {
         profile.data_id.as_deref(),
         Some(ProfileId::default_profile().as_str())
     );
+}
+
+fn widest_quad_in(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    area: gpui::Bounds<gpui::Pixels>,
+) -> f32 {
+    let visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.run_until_parked();
+    cx.update_window(browser.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .iter()
+            .filter(|quad| quad.background.as_solid().is_some_and(|fill| fill.a > 0.0))
+            .map(|quad| {
+                let b = quad.bounds;
+                (
+                    b.origin.x.0 / scale,
+                    b.origin.y.0 / scale,
+                    b.size.width.0 / scale,
+                    b.size.height.0 / scale,
+                )
+            })
+            .filter(|(x, y, w, h)| {
+                *x >= f32::from(area.left()) - 1.0
+                    && *y >= f32::from(area.top()) - 1.0
+                    && x + w <= f32::from(area.right()) + 1.0
+                    && y + h <= f32::from(area.bottom()) + 1.0
+            })
+            .map(|(_, _, w, _)| w)
+            .fold(0.0, f32::max)
+    })
+    .expect("the window is open")
+}
+
+fn switcher_cell_width(browser: &Browser, cx: &mut TestAppContext, id: &ProfileId) -> f32 {
+    let selector: &'static str = Box::leak(format!("profile-dot:{id}").into_boxed_str());
+    let cell = browser
+        .bounds(cx, selector)
+        .expect("the switcher has a cell for every profile");
+    f32::from(cell.size.width)
+}
+
+#[gpui::test]
+fn the_active_profile_keeps_its_icon_when_the_others_fall_back_to_dots(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    for name in ["Work", "Home", "Gym", "Music", "Travel", "Games", "Study"] {
+        browser.act(
+            cx,
+            ardia_state::Action::CreateProfile {
+                name: name.into(),
+                color: None,
+                icon: Some("🏠".into()),
+            },
+        );
+    }
+    let order = browser.state().profile_order.clone();
+    assert!(
+        order.len() >= 8,
+        "eight profiles overflow the default footer"
+    );
+    let active = order[3].clone();
+    browser.act(
+        cx,
+        ardia_state::Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: active.clone(),
+        },
+    );
+    browser.redraw(cx);
+    let icon_cell = crate::sidebar::footer::switcher_cell(true);
+    let dot_cell = crate::sidebar::footer::switcher_cell(false);
+    assert_eq!(
+        switcher_cell_width(&browser, cx, &active),
+        icon_cell,
+        "the profile you are in keeps its icon"
+    );
+    for id in order.iter().filter(|id| **id != active) {
+        assert_eq!(
+            switcher_cell_width(&browser, cx, id),
+            dot_cell,
+            "{id} falls back to a dot"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_pressed_profile_dot_shrinks_on_the_press_like_the_old_switcher(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        ardia_state::Action::CreateProfile {
+            name: "Work".into(),
+            color: Some(ardia_theme::ProfileColor::Green),
+            icon: None,
+        },
+    );
+    browser.redraw(cx);
+    let mark = browser
+        .bounds(cx, "profile-dot-mark")
+        .expect("the switcher shows a dot for each profile");
+    let rest = widest_quad_in(&browser, cx, mark);
+    assert!(rest > 0.0, "the dot paints");
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(
+        mark.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    let pressed = widest_quad_in(&browser, cx, mark);
+    let wanted = rest * crate::primitives::tokens::press_scale::ICON;
+    assert!(
+        (pressed - wanted).abs() < 0.05,
+        "the held dot shrinks to {wanted}, got {pressed} (rest {rest})"
+    );
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_up(
+        mark.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    assert!((widest_quad_in(&browser, cx, mark) - rest).abs() < 0.05);
 }

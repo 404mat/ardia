@@ -338,7 +338,14 @@ impl ImportWindowView {
     fn sync(&mut self, _: Topics, window: &mut Window, cx: &mut Context<Self>) {
         self.state = self.host.store().snapshot();
         crate::scale::sync(&self.state, cx);
-        self.look.refresh(&self.state, "", window.appearance());
+        if self.look.refresh(&self.state, "", window.appearance()) {
+            self.backdrop.aim(
+                self.look.backdrop(crate::window::looks_active(window)),
+                false,
+                Instant::now(),
+            );
+        }
+        self.backdrop.apply(window, Instant::now());
         if self
             .target
             .as_ref()
@@ -916,6 +923,7 @@ fn browser_row(view: &ImportWindowView, browser: &ImportBrowser) -> gpui::AnyEle
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .text_size(px(TypeSize::Title.points()))
                 .font_weight(FontWeight::MEDIUM)
                 .child(SharedString::from(browser.name.clone())),
@@ -1474,6 +1482,7 @@ pub(crate) fn title_block(
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .text_size(px(TypeSize::Body.points()))
                             .text_color(p.text_secondary)
                             .child(SharedString::from(subtitle.to_owned())),
