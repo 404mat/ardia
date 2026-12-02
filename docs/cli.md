@@ -148,6 +148,11 @@ reaches Ardia two ways (`docs/automation.md`, `docs/control-socket.md`):
   connection, so another connection using the same session name can't replace or release it
   (`docs/control-socket.md`).
 
+  That hold doesn't change a page's own full screen: a video player's full-screen button in an attached tab still puts
+  the window in full screen and hides the sidebar. The engine counts its own holds (`ardia::KeepTabVisible`) and
+  treats a tab as shared (fullscreen-within-tab) only for a capturer that isn't one of them, as a real tab share is
+  (`chromium-fullscreen-ignores-own-capture.patch`).
+
 - **The control socket drives tabs too** (macOS and Linux, #4055). `devtools.attach`, `send`, `batch` and `detach`
   give a control connection a full DevTools session on a tab with its events pushed back, and `tabs.snapshot`,
   `tabs.waitSettled`, `tabs.hitTest`, `tabs.click` and `tabs.screenshot` are answered by the engine in the browser
@@ -179,9 +184,8 @@ reaches Ardia two ways (`docs/automation.md`, `docs/control-socket.md`):
   wouldn't fit goes out summarized with `truncated: true`, and a decide request that wouldn't fit isn't sent (Ardia uses
   its default). A reader that falls behind loses its oldest events, never a reply or a decide message and never its connection
   in the middle of a line; the next event it gets carries `dropped: <n>`. Details in `docs/control-socket.md` › The 1 MiB line.
-- **The plugin schema.** `docs/plugin.schema.json` is the manifest schema Ardia writes (`apps/browser/scripts/
-  write-plugin-schema.mjs`; a test keeps it current). The command ships a copy for `ardia plugins check` offline, and the
-  plugins repo's CI compares that copy with ardia main's.
+- **The plugin schema.** The command ships a copy of `docs/plugin.schema.json` for offline `ardia plugins check`.
+  The plugins repository's CI compares its copy with Ardia's published schema.
 - **Release smoke.** `scripts/release/cli-bootstrap-smoke.sh` checks that a fresh profile gets no `ardia` until it installs
   Command Line, and that an installed one gets `ardia` from the signed copy at the pinned version with `ardia tabs`
   answering. `scripts/release/token-smoke.sh` runs `ardia browse` over the real token connection with the app's built-in
