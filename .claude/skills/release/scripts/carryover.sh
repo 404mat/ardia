@@ -2,18 +2,20 @@
 set -euo pipefail
 unset ARDIA_DATA_DIR ARDIA_INSTANCE ARDIA_TEST ARDIA_TRACE
 
-usage="usage: carryover.sh <previous app> <new app> [--back]"
+usage="usage: carryover.sh <previous app> <new app> [--back | --gpui]  (--gpui: the new app is the GPUI app, read by gpui-carryover.mjs, then the previous build reads it all back)"
 old="${1:?$usage}"
 new="${2:?$usage}"
 back=0
+gpui=0
 case "${3:-}" in
   "") ;;
   --back) back=1 ;;
+  --gpui) back=1 gpui=1 ;;
   *) echo "$usage" >&2; exit 64 ;;
 esac
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/lib/harness.sh"
-if [ "$back" = 1 ]; then test_id="com.ardia.browser.rollback"; else test_id="com.ardia.browser.carryover"; fi
+if [ "$gpui" = 1 ]; then test_id="com.ardia.browser.gpuicarryover"; elif [ "$back" = 1 ]; then test_id="com.ardia.browser.rollback"; else test_id="com.ardia.browser.carryover"; fi
 work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ac-carryover.XXXXXX")" && pwd -P)"
 server=""
 cleanup() {
@@ -70,8 +72,13 @@ touch "$work/start"
 status=0
 carryover create old "$work/extension" "$work/created.json"
 state "the previous build"
-carryover read new "$work/created.json" "$work/read.json" > "$work/read.log" || { grep -v '^PASS' "$work/read.log"; status=1; }
-carryover use new - "$work/used.json" || status=1
+if [ "$gpui" = 1 ]; then
+  timeout 330 node "$here/gpui-carryover.mjs" "$work/new/Ardia.app" "$work/home" "$(free_port)" "$origin" "$work/created.json" "$work/read.json" "$work/used.json" || status=1
+  [ -f "$work/used.json" ] || cp "$work/created.json" "$work/used.json"
+else
+  carryover read new "$work/created.json" "$work/read.json" > "$work/read.log" || { grep -v '^PASS' "$work/read.log"; status=1; }
+  carryover use new - "$work/used.json" || status=1
+fi
 state "the new build"
 carryover back old "$work/used.json" "$work/back.json" | sed 's/carried over:/kept going back:/' || status=1
 state "the previous build again"

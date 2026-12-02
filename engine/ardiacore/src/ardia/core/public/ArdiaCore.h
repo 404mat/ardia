@@ -48,6 +48,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)engine:(ArdiaCoreEngine*)engine
     castRoutes:(NSArray<NSDictionary<NSString*, NSString*>*>*)routes
        profile:(ArdiaCoreProfile*)profile;
+@optional
+- (int)engineDidAcquireProfileAtPath:(NSString*)userDataDir;
 @end
 
 ARDIACORE_EXPORT
@@ -56,6 +58,7 @@ ARDIACORE_EXPORT
               argv:(const char* _Nonnull* _Nonnull)argv
           delegate:(id<ArdiaCoreEngineDelegate>)delegate;
 @property(class, readonly, nullable) ArdiaCoreEngine* sharedEngine;
+@property(class, readonly) BOOL reportsProfileAcquisition;
 
 @property(readonly) ArdiaCoreProfile* defaultProfile;
 - (void)loadProfile:(NSString*)directoryName
@@ -278,6 +281,8 @@ ARDIACORE_EXPORT
 - (void)tabBecameUnresponsive:(ArdiaCoreTab*)tab;
 - (void)tabBecameResponsive:(ArdiaCoreTab*)tab;
 - (void)tab:(ArdiaCoreTab*)tab didChangeMediaAccess:(NSDictionary<NSString*, NSNumber*>*)access;
+- (nullable NSArray<NSString*>*)tab:(ArdiaCoreTab*)tab
+                  answerFileChooser:(NSDictionary<NSString*, id>*)chooser;
 @end
 
 ARDIACORE_EXPORT
@@ -312,6 +317,7 @@ ARDIACORE_EXPORT
 @property(nonatomic) BOOL muted;
 @property(readonly) int browserId;
 @property(readonly, nullable) NSString* committedOrigin;
+@property(readonly, nullable) NSString* documentOrigin;
 + (nullable NSString*)originForURL:(NSString*)url;
 @property(readonly) BOOL initialDocumentAccessed;
 @property(readonly) BOOL committedInitial;
@@ -352,6 +358,10 @@ ARDIACORE_EXPORT
 
 @interface ArdiaCoreTab (Page)
 - (void)executeJavaScript:(NSString*)code frame:(nullable NSString*)frameId;
+- (BOOL)pageWindowDragDocumentCurrentAt:(NSTimeInterval)press;
+- (void)pageWindowDragHit:(NSString*)hitTest
+                 pressAt:(NSTimeInterval)press
+              completion:(void (^)(BOOL eligible))completion;
 - (void)evaluate:(NSString*)code completion:(void (^)(NSString* _Nullable json))completion;
 - (BOOL)hasLiveFrame:(NSString*)frameId;
 - (void)callPage:(NSString*)kind json:(NSString*)json;

@@ -1,0 +1,886 @@
+use super::liquid_glass::{
+    appearance, new_layer, ns_color, set_layer_color, transparent_class, with_disabled_actions,
+};
+use gpui::{
+    BackdropAppearance, BackdropGradient, BackdropGradients, BackdropLayerSpec, DEFAULT_GRAIN_SEED,
+    GrainLayer, GrainTexture, Rgba, VisualEffectLayers,
+};
+use objc2::{
+    AnyThread, class, msg_send,
+    rc::Retained,
+    runtime::{AnyClass, AnyObject, Bool},
+};
+use objc2_app_kit::{
+    NSAppearanceCustomization, NSAutoresizingMaskOptions, NSColor, NSImage, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindowOrderingMode,
+};
+use objc2_core_graphics::{
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetBytesPerRow,
+    CGBitmapContextGetData, CGColor, CGColorSpace, CGImageAlphaInfo,
+    kCGColorSpaceExtendedDisplayP3, kCGColorSpaceExtendedSRGB, kCGColorSpaceSRGB,
+};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
+use std::{cell::RefCell, ops::Deref, ptr, sync::OnceLock};
+
+const GRAIN_TILE: usize = 128;
+const WOVEN_GRAIN_POINTS: f64 = 64.;
+const FILM_GRAIN_POINTS: f64 = 128.;
+const MAX_GRAIN_PIXELS: f64 = 4096.;
+const SIZABLE_LAYER: u32 = (1 << 1) | (1 << 4);
+
+fn blur_class() -> &'static AnyClass {
+    static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
+    CLASS.get_or_init(|| transparent_class(c"GPUIBackdropBlurView", class!(NSVisualEffectView)))
+}
+
+fn overlay_class() -> &'static AnyClass {
+    static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
+    CLASS.get_or_init(|| transparent_class(c"GPUIBackdropHostView", class!(NSView)))
+}
+
+pub(super) struct Backdrop {
+    blur: Retained<NSVisualEffectView>,
+    overlay: Option<Overlay>,
+}
+
+struct Overlay {
+    layers: LayerStack,
+    spec: BackdropLayerSpec,
+    gradients: BackdropGradients,
+    size: [f64; 2],
+    scale_factor: f64,
+}
+
+/// A layer-backed view holding a base tint, a gradient group and a grain, in
+/// that order from the back, shared by the window backdrop and visual effects.
+pub(super) struct LayerStack {
+    pub(super) view: Retained<NSView>,
+    pub(super) base: Retained<AnyObject>,
+    pub(super) gradient: Retained<AnyObject>,
+    pub(super) overlay_gradient: Retained<AnyObject>,
+    pub(super) gradient_group: Retained<AnyObject>,
+    pub(super) grain: Retained<AnyObject>,
+    grain_key: Option<(GrainTexture, u32, u64)>,
+}
+
+/// What a [`LayerStack`] draws.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LayerContent {
+    pub(super) tint: Option<Rgba>,
+    pub(super) base: Option<BackdropGradient>,
+    pub(super) overlay: Option<BackdropGradient>,
+    pub(super) group_opacity: f32,
+    pub(super) grain: GrainLayer,
+    pub(super) display_p3: bool,
+}
+
+impl LayerContent {
+    pub(super) fn for_effect(layers: &VisualEffectLayers) -> Self {
+        let gradients = layers.gradients.sanitized();
+        let grain = layers.grain.unwrap_or(GrainLayer {
+            texture: GrainTexture::Film,
+            intensity: 0.,
+            seed: DEFAULT_GRAIN_SEED,
+        });
+        Self {
+            tint: layers.tint,
+            base: gradients.base,
+            overlay: gradients.overlay,
+            group_opacity: gradients.opacity,
+            grain: GrainLayer {
+                intensity: if grain.intensity.is_finite() {
+                    grain.intensity.clamp(0., 1.)
+                } else {
+                    0.
+                },
+                ..grain
+            },
+            display_p3: layers.display_p3,
+        }
+    }
+}
+
+impl Backdrop {
+    pub(super) fn new(host: &NSView) -> Self {
+        let blur: Retained<NSVisualEffectView> =
+            unsafe { msg_send![msg_send![blur_class(), alloc], initWithFrame: host.bounds()] };
+        blur.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        blur.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        blur.setState(NSVisualEffectState::FollowsWindowActiveState);
+        host.addSubview_positioned_relativeTo(&blur, NSWindowOrderingMode::Below, None);
+        Self {
+            blur,
+            overlay: None,
+        }
+    }
+
+    pub(super) fn update(
+        &mut self,
+        host: &NSView,
+        spec: Option<&BackdropLayerSpec>,
+        gradients: &BackdropGradients,
+        scale_factor: f64,
+        is_key: bool,
+    ) {
+        with_disabled_actions(|| {
+            configure_blur(&self.blur, spec);
+            let Some(spec) = spec else {
+                if let Some(overlay) = self.overlay.take() {
+                    overlay.layers.view.removeFromSuperview();
+                }
+                return;
+            };
+            let blur = &self.blur;
+            let overlay = self
+                .overlay
+                .get_or_insert_with(|| Overlay::new(host, blur, *spec));
+            overlay.gradients = *gradients;
+            overlay.apply(*spec, host.bounds().size, scale_factor, is_key);
+        });
+    }
+
+    pub(super) fn relayout(&mut self, size: NSSize, scale_factor: f64, is_key: bool) {
+        if let Some(overlay) = &mut self.overlay
+            && (overlay.size != [size.width, size.height] || overlay.scale_factor != scale_factor)
+        {
+            let spec = overlay.spec;
+            with_disabled_actions(|| overlay.apply(spec, size, scale_factor, is_key));
+        }
+    }
+
+    pub(super) fn set_key(&self, is_key: bool) {
+        if let Some(overlay) = &self.overlay {
+            overlay.layers.view.setAlphaValue(overlay.opacity(is_key));
+        }
+    }
+
+    pub(super) fn views(&self) -> impl Iterator<Item = &NSView> {
+        std::iter::once(&**self.blur)
+            .chain(self.overlay.as_ref().map(|overlay| &*overlay.layers.view))
+    }
+
+    pub(super) fn remove(self) {
+        self.blur.removeFromSuperview();
+        if let Some(overlay) = self.overlay {
+            overlay.layers.view.removeFromSuperview();
+        }
+    }
+}
+
+fn configure_blur(blur: &NSVisualEffectView, spec: Option<&BackdropLayerSpec>) {
+    match spec {
+        Some(spec) => {
+            let material = match spec.appearance {
+                BackdropAppearance::Dark | BackdropAppearance::System => 29,
+                BackdropAppearance::Light => 13,
+            };
+            blur.setMaterial(NSVisualEffectMaterial(material));
+            blur.setEmphasized(true);
+            blur.setAppearance(appearance(Some(spec.appearance)).as_deref());
+        }
+        None => {
+            blur.setMaterial(NSVisualEffectMaterial::Sidebar);
+            blur.setEmphasized(false);
+            blur.setAppearance(None);
+        }
+    }
+}
+
+impl Overlay {
+    fn new(host: &NSView, blur: &NSView, spec: BackdropLayerSpec) -> Self {
+        let layers = LayerStack::new(host.bounds());
+        host.addSubview_positioned_relativeTo(
+            &layers.view,
+            NSWindowOrderingMode::Above,
+            Some(blur),
+        );
+        Self {
+            layers,
+            spec,
+            gradients: BackdropGradients::default(),
+            size: [0., 0.],
+            scale_factor: 0.,
+        }
+    }
+
+    fn opacity(&self, is_key: bool) -> f64 {
+        f64::from(if is_key {
+            self.spec.active_opacity
+        } else {
+            self.spec.inactive_opacity
+        })
+    }
+
+    fn apply(&mut self, spec: BackdropLayerSpec, size: NSSize, scale_factor: f64, is_key: bool) {
+        self.spec = spec;
+        self.size = [size.width, size.height];
+        self.scale_factor = scale_factor;
+        let (start, end) = gradient_points(spec.gradient_angle, size.width, size.height);
+        let base = self.gradients.base.unwrap_or_else(|| {
+            BackdropGradient::new(
+                [spec.top, spec.mid, spec.bottom]
+                    .into_iter()
+                    .zip(spec.gradient_stops),
+                [start[0] as f32, start[1] as f32],
+                [end[0] as f32, end[1] as f32],
+            )
+        });
+        self.layers.set_size(size);
+        self.layers.set_content(
+            &LayerContent {
+                tint: Some(spec.base_tint),
+                base: Some(base),
+                overlay: self.gradients.overlay,
+                group_opacity: self.gradients.opacity,
+                grain: GrainLayer {
+                    texture: spec.grain_texture,
+                    intensity: spec.grain_intensity,
+                    seed: spec.grain_seed,
+                },
+                display_p3: spec.display_p3,
+            },
+            scale_factor,
+        );
+        self.layers.view.setAlphaValue(self.opacity(is_key));
+    }
+}
+
+impl LayerStack {
+    pub(super) fn new(frame: NSRect) -> Self {
+        let view: Retained<NSView> =
+            unsafe { msg_send![msg_send![overlay_class(), alloc], initWithFrame: frame] };
+        view.setWantsLayer(true);
+        view.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&*view, layer] };
+        let base = unsafe { new_layer() };
+        let gradient: Retained<AnyObject> = unsafe { msg_send![class!(CAGradientLayer), layer] };
+        let overlay_gradient: Retained<AnyObject> =
+            unsafe { msg_send![class!(CAGradientLayer), layer] };
+        let gradient_group = unsafe { new_layer() };
+        let grain = unsafe { new_layer() };
+        for sublayer in [&gradient, &overlay_gradient] {
+            unsafe {
+                let _: () = msg_send![&**sublayer, setAutoresizingMask: SIZABLE_LAYER];
+                let _: () = msg_send![&*gradient_group, addSublayer: &**sublayer];
+            }
+        }
+        for sublayer in [&base, &gradient_group, &grain] {
+            unsafe {
+                let _: () = msg_send![&**sublayer, setAutoresizingMask: SIZABLE_LAYER];
+                if let Some(layer) = &layer {
+                    let _: () = msg_send![&**layer, addSublayer: &**sublayer];
+                }
+            }
+        }
+        Self {
+            view,
+            base,
+            gradient,
+            overlay_gradient,
+            gradient_group,
+            grain,
+            grain_key: None,
+        }
+    }
+
+    pub(super) fn set_size(&self, size: NSSize) {
+        let bounds = NSRect::new(NSPoint::new(0., 0.), size);
+        for sublayer in [
+            &self.base,
+            &self.gradient_group,
+            &self.gradient,
+            &self.overlay_gradient,
+            &self.grain,
+        ] {
+            unsafe {
+                let _: () = msg_send![&**sublayer, setFrame: bounds];
+            }
+        }
+    }
+
+    pub(super) fn set_content(&mut self, content: &LayerContent, scale_factor: f64) {
+        unsafe {
+            let _: () = msg_send![&*self.gradient_group, setOpacity: content.group_opacity];
+            set_layer_color(
+                &self.base,
+                content.tint.map(|tint| ns_color(tint, false)).as_deref(),
+            );
+            set_gradient(&self.gradient, content.base.as_ref(), content.display_p3);
+            set_gradient(
+                &self.overlay_gradient,
+                content.overlay.as_ref(),
+                content.display_p3,
+            );
+        }
+        let grain = content.grain;
+        let grain_key = (grain.texture, grain.seed, scale_factor.to_bits());
+        if grain.intensity > 0. && self.grain_key != Some(grain_key) {
+            let pattern = cached_grain_pattern(grain.texture, grain.seed, scale_factor);
+            unsafe { set_layer_color(&self.grain, pattern.as_deref()) };
+            self.grain_key = Some(grain_key);
+        }
+        unsafe {
+            let _: () = msg_send![&*self.grain, setOpacity: grain.intensity];
+            let _: () = msg_send![&*self.grain, setHidden: Bool::new(grain.intensity <= 0.)];
+        }
+    }
+}
+
+fn cached_grain_pattern(
+    texture: GrainTexture,
+    seed: u32,
+    scale_factor: f64,
+) -> Option<Retained<NSColor>> {
+    const CACHED_PATTERNS: usize = 8;
+    type Patterns = Vec<((GrainTexture, u32, u64), Retained<NSColor>)>;
+    thread_local! {
+        static PATTERNS: RefCell<Patterns> = const { RefCell::new(Vec::new()) };
+    }
+    let key = (texture, seed, scale_factor.to_bits());
+    PATTERNS.with_borrow_mut(|patterns| {
+        if let Some(index) = patterns.iter().position(|(cached, _)| *cached == key) {
+            let entry = patterns.remove(index);
+            let pattern = entry.1.clone();
+            patterns.push(entry);
+            return Some(pattern);
+        }
+        let pattern = grain_pattern(texture, seed, scale_factor)?;
+        if patterns.len() >= CACHED_PATTERNS {
+            patterns.remove(0);
+        }
+        patterns.push((key, pattern.clone()));
+        Some(pattern)
+    })
+}
+
+unsafe fn set_gradient(layer: &AnyObject, gradient: Option<&BackdropGradient>, display_p3: bool) {
+    unsafe {
+        let Some(gradient) = gradient.filter(|gradient| !gradient.is_empty()) else {
+            let _: () = msg_send![layer, setHidden: Bool::YES];
+            return;
+        };
+        let colors: Retained<AnyObject> = msg_send![class!(NSMutableArray), array];
+        let locations: Retained<AnyObject> = msg_send![class!(NSMutableArray), array];
+        for (color, location) in gradient.colors().iter().zip(gradient.locations()) {
+            let Some(color) = gradient_color(*color, display_p3) else {
+                continue;
+            };
+            let color: *const CGColor = &*color;
+            let _: () = msg_send![&*colors, addObject: color.cast::<AnyObject>()];
+            let location: Retained<AnyObject> =
+                msg_send![class!(NSNumber), numberWithDouble: f64::from(*location)];
+            let _: () = msg_send![&*locations, addObject: &*location];
+        }
+        let [start_x, start_y] = gradient.start_point().map(f64::from);
+        let [end_x, end_y] = gradient.end_point().map(f64::from);
+        let _: () = msg_send![layer, setColors: &*colors];
+        let _: () = msg_send![layer, setLocations: &*locations];
+        let _: () = msg_send![layer, setStartPoint: NSPoint::new(start_x, start_y)];
+        let _: () = msg_send![layer, setEndPoint: NSPoint::new(end_x, end_y)];
+        let _: () = msg_send![layer, setHidden: Bool::NO];
+    }
+}
+
+fn gradient_color(color: Rgba, display_p3: bool) -> Option<impl Deref<Target = CGColor>> {
+    let name = unsafe {
+        if display_p3 {
+            kCGColorSpaceExtendedDisplayP3
+        } else {
+            kCGColorSpaceExtendedSRGB
+        }
+    };
+    let space = CGColorSpace::with_name(Some(name))?;
+    let finite = |value: f32| {
+        if value.is_finite() {
+            f64::from(value)
+        } else {
+            0.
+        }
+    };
+    let components = [
+        finite(color.r),
+        finite(color.g),
+        finite(color.b),
+        finite(color.a).clamp(0., 1.),
+    ];
+    unsafe { CGColor::new(Some(&space), components.as_ptr()) }
+}
+
+fn gradient_points(angle: f32, width: f64, height: f64) -> ([f64; 2], [f64; 2]) {
+    let radians = f64::from(angle).to_radians();
+    let (dx, dy) = (radians.sin(), radians.cos());
+    let (reach_x, reach_y) = if width > 0. && height > 0. {
+        let half = (width * dx.abs() + height * dy.abs()) / 2.;
+        (dx * half / width, dy * half / height)
+    } else {
+        (dx / 2., dy / 2.)
+    };
+    (
+        [0.5 - reach_x, 0.5 - reach_y],
+        [0.5 + reach_x, 0.5 + reach_y],
+    )
+}
+
+fn grain_points(texture: GrainTexture) -> f64 {
+    match texture {
+        GrainTexture::Film => FILM_GRAIN_POINTS,
+        _ => WOVEN_GRAIN_POINTS,
+    }
+}
+
+fn grain_pattern(texture: GrainTexture, seed: u32, scale_factor: f64) -> Option<Retained<NSColor>> {
+    let alpha = grain_alpha(texture, seed);
+    let points = grain_points(texture);
+    let side = (points * scale_factor).round().clamp(1., MAX_GRAIN_PIXELS) as usize;
+    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?;
+    let context = unsafe {
+        CGBitmapContextCreate(
+            ptr::null_mut(),
+            side,
+            side,
+            8,
+            side * 4,
+            Some(&space),
+            CGImageAlphaInfo::PremultipliedLast.0,
+        )
+    }?;
+    let data = CGBitmapContextGetData(Some(&context)).cast::<u8>();
+    let row = CGBitmapContextGetBytesPerRow(Some(&context));
+    if data.is_null() || row < side * 4 {
+        return None;
+    }
+    let pixels = unsafe { std::slice::from_raw_parts_mut(data, row * side) };
+    for y in 0..side {
+        for x in 0..side {
+            let texel = (y * GRAIN_TILE / side) * GRAIN_TILE + x * GRAIN_TILE / side;
+            let pixel = y * row + x * 4;
+            pixels[pixel..pixel + 3].fill(0);
+            pixels[pixel + 3] = alpha[texel];
+        }
+    }
+    let image = CGBitmapContextCreateImage(Some(&context))?;
+    let image: Retained<NSImage> = unsafe {
+        msg_send![
+            NSImage::alloc(),
+            initWithCGImage: &*image,
+            size: NSSize::new(points, points)
+        ]
+    };
+    Some(NSColor::colorWithPatternImage(&image))
+}
+
+fn grain_alpha(texture: GrainTexture, seed: u32) -> Vec<u8> {
+    match texture {
+        GrainTexture::Film => film_grain(seed),
+        texture => woven_grain(texture, seed),
+    }
+}
+
+fn film_grain(seed: u32) -> Vec<u8> {
+    let offset = seed.wrapping_sub(DEFAULT_GRAIN_SEED);
+    let (shift_x, shift_y) = ((offset & 0xffff) as f32, (offset >> 16) as f32);
+    let fract = |value: f32| value - value.floor();
+    (0..GRAIN_TILE * GRAIN_TILE)
+        .map(|index| {
+            let x = (index % GRAIN_TILE) as f32 + shift_x;
+            let y = (index / GRAIN_TILE) as f32 + shift_y;
+            let (mut p0, mut p1, mut p2) =
+                (fract(x * 0.1031), fract(y * 0.1031), fract(x * 0.1031));
+            let d = p0 * (p1 + 33.33) + p1 * (p2 + 33.33) + p2 * (p0 + 33.33);
+            p0 += d;
+            p1 += d;
+            p2 += d;
+            ((1. - fract((p0 + p1) * p2)) * 255.)
+                .round()
+                .clamp(0., 255.) as u8
+        })
+        .collect()
+}
+
+fn woven_grain(texture: GrainTexture, seed: u32) -> Vec<u8> {
+    const SIDE: i64 = GRAIN_TILE as i64;
+    let mut state = if seed == 0 { DEFAULT_GRAIN_SEED } else { seed };
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state % 10_000) as f32 / 10_000.
+    };
+    let mut alpha = vec![0f32; GRAIN_TILE * GRAIN_TILE];
+    let add = |alpha: &mut [f32], x: i64, y: i64, value: f32| {
+        let index = (y.rem_euclid(SIDE) * SIDE + x.rem_euclid(SIDE)) as usize;
+        alpha[index] = (alpha[index] + value).min(1.);
+    };
+    let (gain, floor) = match texture {
+        GrainTexture::Sand => {
+            for value in &mut alpha {
+                *value = random() * 0.25;
+            }
+            for _ in 0..(SIDE * SIDE / 18) {
+                let x = (random() * SIDE as f32) as i64;
+                let y = (random() * SIDE as f32) as i64;
+                let value = 0.5 + random() * 0.5;
+                add(&mut alpha, x, y, value);
+                add(&mut alpha, x + 1, y, value * 0.6);
+                add(&mut alpha, x, y + 1, value * 0.6);
+                add(&mut alpha, x + 1, y + 1, value * 0.4);
+            }
+            (0.937, 0.132)
+        }
+        GrainTexture::Denim => {
+            for y in 0..SIDE {
+                for x in 0..SIDE {
+                    let twill = if (x + y) % 4 < 2 { 0.75 } else { 0.15 };
+                    let weft = if y % 2 == 0 { 0.08 } else { 0. };
+                    alpha[(y * SIDE + x) as usize] =
+                        (twill * (0.6 + random() * 0.4) + weft).min(1.);
+                }
+            }
+            (0.226, 0.068)
+        }
+        GrainTexture::Tweed => {
+            for value in &mut alpha {
+                *value = random() * 0.15;
+            }
+            for _ in 0..(SIDE * SIDE / 40) {
+                let x = (random() * SIDE as f32) as i64;
+                let y = (random() * SIDE as f32) as i64;
+                let value = 0.4 + random() * 0.6;
+                let horizontal = random() < 0.5;
+                let run = 3 + (random() * 4.) as i64;
+                for step in 0..run {
+                    if horizontal {
+                        add(&mut alpha, x + step, y, value);
+                    } else {
+                        add(&mut alpha, x, y + step, value);
+                    }
+                }
+            }
+            (0.23, 0.261)
+        }
+        GrainTexture::Grain | GrainTexture::Film => {
+            for value in &mut alpha {
+                let sample = random();
+                *value = sample * sample;
+            }
+            (0.211, 0.)
+        }
+    };
+    alpha
+        .iter()
+        .map(|value| ((floor + gain * value).clamp(0., 1.) * 255.) as u8)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(first: ([f64; 2], [f64; 2]), second: ([f64; 2], [f64; 2])) -> bool {
+        let values = |(start, end): ([f64; 2], [f64; 2])| [start[0], start[1], end[0], end[1]];
+        values(first)
+            .iter()
+            .zip(values(second))
+            .all(|(first, second)| (first - second).abs() < 1e-9)
+    }
+
+    #[test]
+    fn theme_gradients_share_one_group_layer_and_its_opacity() {
+        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(200., 100.));
+        let host: Retained<NSView> =
+            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
+        let blur: Retained<NSView> =
+            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
+        host.addSubview(&blur);
+        let mut overlay = Overlay::new(&host, &blur, BackdropLayerSpec::default());
+        overlay.gradients = BackdropGradients::arc(
+            135.,
+            &[
+                gpui::rgba(0xff0000ff),
+                gpui::rgba(0x00ff00ff),
+                gpui::rgba(0x0000ffff),
+            ],
+            [200., 100.],
+        )
+        .opacity(0.65);
+        overlay.apply(BackdropLayerSpec::default(), frame.size, 2., true);
+        unsafe {
+            for layer in [&overlay.layers.gradient, &overlay.layers.overlay_gradient] {
+                let parent: *mut AnyObject = msg_send![&**layer, superlayer];
+                assert_eq!(
+                    parent,
+                    Retained::as_ptr(&overlay.layers.gradient_group).cast_mut()
+                );
+                let opacity: f32 = msg_send![&**layer, opacity];
+                assert_eq!(opacity, 1.);
+            }
+            let opacity: f32 = msg_send![&*overlay.layers.gradient_group, opacity];
+            assert_eq!(opacity, 0.65);
+            let root: Retained<AnyObject> = msg_send![&*overlay.layers.view, layer];
+            let sublayers: Retained<objc2_foundation::NSArray<AnyObject>> =
+                msg_send![&*root, sublayers];
+            let order: Vec<*const AnyObject> = sublayers
+                .iter()
+                .map(|layer| Retained::as_ptr(&layer))
+                .collect();
+            assert_eq!(
+                order,
+                [
+                    Retained::as_ptr(&overlay.layers.base),
+                    Retained::as_ptr(&overlay.layers.gradient_group),
+                    Retained::as_ptr(&overlay.layers.grain),
+                ]
+            );
+        }
+        overlay.gradients = BackdropGradients::default();
+        overlay.apply(BackdropLayerSpec::default(), frame.size, 2., true);
+        let opacity: f32 = unsafe { msg_send![&*overlay.layers.gradient_group, opacity] };
+        assert_eq!(opacity, 1.);
+    }
+
+    unsafe fn describe_layer(layer: &AnyObject) -> String {
+        unsafe {
+            let frame: NSRect = msg_send![layer, frame];
+            let opacity: f32 = msg_send![layer, opacity];
+            let hidden: Bool = msg_send![layer, isHidden];
+            let color: *const CGColor = msg_send![layer, backgroundColor];
+            let mut text = format!(
+                "frame={:?} opacity={opacity} hidden={} color={}",
+                (
+                    frame.origin.x,
+                    frame.origin.y,
+                    frame.size.width,
+                    frame.size.height
+                ),
+                hidden.as_bool(),
+                describe_color(color),
+            );
+            let responds: Bool = msg_send![layer, respondsToSelector: objc2::sel!(colors)];
+            if responds.as_bool() {
+                let colors: Option<Retained<objc2_foundation::NSArray<AnyObject>>> =
+                    msg_send![layer, colors];
+                let locations: Option<Retained<objc2_foundation::NSArray<AnyObject>>> =
+                    msg_send![layer, locations];
+                let start: NSPoint = msg_send![layer, startPoint];
+                let end: NSPoint = msg_send![layer, endPoint];
+                for color in colors.iter().flat_map(|colors| colors.iter()) {
+                    let color: *const AnyObject = Retained::as_ptr(&color);
+                    text += &format!(" stop={}", describe_color(color.cast()));
+                }
+                for location in locations.iter().flat_map(|locations| locations.iter()) {
+                    let value: f64 = msg_send![&*location, doubleValue];
+                    text += &format!(" at={value}");
+                }
+                text += &format!(" from={:?} to={:?}", (start.x, start.y), (end.x, end.y));
+            }
+            text
+        }
+    }
+
+    unsafe fn describe_color(color: *const CGColor) -> String {
+        let Some(color) = (unsafe { color.as_ref() }) else {
+            return "none".into();
+        };
+        let count = CGColor::number_of_components(Some(color));
+        let components = CGColor::components(Some(color));
+        if components.is_null() {
+            return format!("pattern/{count}");
+        }
+        let values = unsafe { std::slice::from_raw_parts(components, count) };
+        format!("{values:?}")
+    }
+
+    fn describe_overlay(overlay: &Overlay) -> String {
+        unsafe {
+            let mut text = format!("alpha={}\n", overlay.layers.view.alphaValue());
+            for layer in [
+                &overlay.layers.base,
+                &overlay.layers.gradient_group,
+                &overlay.layers.gradient,
+                &overlay.layers.overlay_gradient,
+                &overlay.layers.grain,
+            ] {
+                text += &describe_layer(layer);
+                text.push('\n');
+            }
+            text
+        }
+    }
+
+    #[test]
+    fn window_backdrop_layers_keep_their_output() {
+        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(320., 180.));
+        let host: Retained<NSView> =
+            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
+        let blur: Retained<NSView> =
+            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
+        host.addSubview(&blur);
+        let plain = BackdropLayerSpec::default();
+        let textured = BackdropLayerSpec {
+            grain_intensity: 0.4,
+            grain_seed: 7,
+            grain_texture: GrainTexture::Tweed,
+            display_p3: false,
+            inactive_opacity: 0.5,
+            gradient_angle: 135.,
+            ..BackdropLayerSpec::treatment(BackdropAppearance::Light, gpui::rgba(0xb25b6b5c))
+        };
+        let gradients = BackdropGradients::arc(
+            200.,
+            &[
+                gpui::rgba(0xff0000ff),
+                gpui::rgba(0x00ff0080),
+                gpui::rgba(0x0000ffff),
+            ],
+            [320., 180.],
+        )
+        .opacity(0.65);
+        let mut overlay = Overlay::new(&host, &blur, plain);
+        let mut output = String::new();
+        for (spec, gradients, size, is_key) in [
+            (plain, BackdropGradients::default(), frame.size, true),
+            (textured, BackdropGradients::default(), frame.size, false),
+            (textured, gradients, NSSize::new(640., 90.), true),
+            (plain, gradients, frame.size, false),
+            (plain, BackdropGradients::default(), frame.size, true),
+        ] {
+            overlay.gradients = gradients;
+            overlay.apply(spec, size, 2., is_key);
+            output += &describe_overlay(&overlay);
+        }
+        assert_eq!(
+            checksum(output.as_bytes()),
+            3_169_252_038_952_092_685,
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn a_backing_scale_change_at_the_same_size_rebuilds_the_grain() {
+        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(320., 180.));
+        let host: Retained<NSView> =
+            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
+        let spec = BackdropLayerSpec {
+            grain_intensity: 0.4,
+            grain_texture: GrainTexture::Tweed,
+            ..BackdropLayerSpec::default()
+        };
+        let mut backdrop = Backdrop::new(&host);
+        backdrop.update(&host, Some(&spec), &BackdropGradients::default(), 1., true);
+        let grain = |backdrop: &Backdrop| {
+            let layers = &backdrop.overlay.as_ref().unwrap().layers;
+            let color: *const CGColor = unsafe { msg_send![&*layers.grain, backgroundColor] };
+            (
+                layers.grain_key.map(|(_, _, scale)| f64::from_bits(scale)),
+                color,
+            )
+        };
+        let (scale, at_1x) = grain(&backdrop);
+        assert_eq!(scale, Some(1.));
+
+        backdrop.relayout(frame.size, 1., true);
+        assert_eq!(grain(&backdrop), (Some(1.), at_1x));
+
+        backdrop.relayout(frame.size, 2., true);
+        let (scale, at_2x) = grain(&backdrop);
+        assert_eq!(scale, Some(2.));
+        assert_ne!(at_2x, at_1x);
+        backdrop.remove();
+    }
+
+    #[test]
+    fn gradient_points_follow_css_angles_in_unit_space() {
+        assert!(close(
+            gradient_points(180., 300., 900.),
+            ([0.5, 1.], [0.5, 0.])
+        ));
+        assert!(close(
+            gradient_points(0., 300., 900.),
+            ([0.5, 0.], [0.5, 1.])
+        ));
+        assert!(close(
+            gradient_points(90., 300., 900.),
+            ([0., 0.5], [1., 0.5])
+        ));
+        assert!(close(
+            gradient_points(135., 400., 400.),
+            ([0., 1.], [1., 0.])
+        ));
+        assert!(close(gradient_points(180., 0., 0.), ([0.5, 1.], [0.5, 0.])));
+    }
+
+    #[test]
+    fn diagonal_gradients_reach_the_far_corners_of_wide_bounds() {
+        let (start, end) = gradient_points(135., 800., 200.);
+        let along = |point: [f64; 2]| {
+            let (dx, dy) = (135f64.to_radians().sin(), 135f64.to_radians().cos());
+            (point[0] - 0.5) * 800. * dx + (point[1] - 0.5) * 200. * dy
+        };
+        let top_left = along([0., 1.]);
+        let bottom_right = along([1., 0.]);
+        assert!((along(start) - top_left).abs() < 1e-9);
+        assert!((along(end) - bottom_right).abs() < 1e-9);
+    }
+
+    #[test]
+    fn film_grain_matches_the_shipping_texture_for_the_default_seed() {
+        let alpha = grain_alpha(GrainTexture::Film, DEFAULT_GRAIN_SEED);
+        assert_eq!(alpha.len(), GRAIN_TILE * GRAIN_TILE);
+        assert_eq!(&alpha[..4], &[255, 26, 56, 147]);
+        assert_ne!(alpha, grain_alpha(GrainTexture::Film, 7));
+    }
+
+    fn checksum(alpha: &[u8]) -> u64 {
+        alpha.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    #[test]
+    fn default_tiles_match_the_theme_grain_byte_for_byte() {
+        let theme = [
+            (GrainTexture::Grain, 0xdc94_3905_589e_af3d, 64.),
+            (GrainTexture::Sand, 0x3d97_d8ac_4a24_fdd9, 64.),
+            (GrainTexture::Denim, 0xccf9_2f28_21ea_abb6, 64.),
+            (GrainTexture::Tweed, 0xd716_9350_ff1b_fcc1, 64.),
+            (GrainTexture::Film, 0xdaff_7f3d_b39d_5c08, 128.),
+        ];
+        for (texture, sum, points) in theme {
+            let alpha = grain_alpha(texture, DEFAULT_GRAIN_SEED);
+            assert_eq!(alpha.len(), GRAIN_TILE * GRAIN_TILE);
+            assert_eq!(checksum(&alpha), sum, "{texture:?}");
+            assert_eq!(grain_points(texture), points, "{texture:?}");
+        }
+    }
+
+    #[test]
+    fn woven_textures_are_deterministic_and_distinct() {
+        let textures = [
+            GrainTexture::Grain,
+            GrainTexture::Sand,
+            GrainTexture::Denim,
+            GrainTexture::Tweed,
+        ];
+        let tiles = textures.map(|texture| grain_alpha(texture, DEFAULT_GRAIN_SEED));
+        for (texture, tile) in textures.iter().zip(&tiles) {
+            assert_eq!(*tile, grain_alpha(*texture, DEFAULT_GRAIN_SEED));
+            assert_ne!(*tile, grain_alpha(*texture, 42));
+        }
+        for (index, tile) in tiles.iter().enumerate() {
+            for other in &tiles[index + 1..] {
+                assert_ne!(tile, other);
+            }
+        }
+        let floor = |tile: &[u8]| *tile.iter().min().unwrap_or(&0);
+        assert!(floor(&tiles[2]) >= (0.068f32 * 255.) as u8);
+        assert!(floor(&tiles[3]) >= (0.261f32 * 255.) as u8);
+        assert_eq!(grain_alpha(GrainTexture::Grain, 0), tiles[0]);
+    }
+}

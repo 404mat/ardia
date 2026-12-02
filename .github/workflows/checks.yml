@@ -5,11 +5,11 @@ on:
     paths: &inputs
       - ".gitattributes"
       - "apps/browser/**"
-      - "apps/desktop/**"
+      - "crates/**"
       - "apps/site/**"
       - "apps/phone/**"
-      - "apps/ios/**"
       - "apps/cli/**"
+      - "apps/docs/**"
       - "packages/**"
       - "engine/**"
       - "scripts/**"
@@ -19,6 +19,7 @@ on:
       - "docs/plugins.md"
       - "docs/privacy.md"
       - "docs/engine-build.md"
+      - "docs/perf/vs-browsers.md"
       - "docs/release-notes/**"
       - "infra/site/**"
       - ".claude/**"
@@ -57,7 +58,6 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.code == 'true' }}
-      browser: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.browser == 'true' }}
       repo: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.repo == 'true' }}
       phone: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.phone == 'true' }}
     steps:
@@ -74,7 +74,6 @@ jobs:
             code:
               - ".gitattributes"
               - "apps/browser/**"
-              - "apps/desktop/**"
               - "apps/phone/scripts/**"
               - "apps/site/src/assets/**"
               - "apps/site/src/scripts/meadowApp.ts"
@@ -98,66 +97,25 @@ jobs:
               - ".nvmrc"
               - "patches/**"
               - ".github/workflows/checks.yml"
-            browser:
-              - "apps/browser/**"
-              - "apps/desktop/src/**"
-              - "apps/desktop/package.json"
-              - "apps/site/public/switches.json"
+            repo:
               - "packages/**"
-              - "engine/ardiacore/src/**"
-              - "engine/chromium/src/**"
-              - "engine/ardiacore-desktop/src/**"
-              - "engine/ardiacore-linux/src/**"
-              - "engine/ardiacore-linux/content-blocker/**"
-              - "engine/patches/**"
-              - "scripts/lib/**"
-              - "scripts/security/**"
-              - "scripts/windows/**"
-              - "tests/**"
               - "docs/plugin.schema.json"
               - "docs/plugins.md"
               - "docs/privacy.md"
-              - ".github/workflows/windows.yml"
-              - "package.json"
-              - "pnpm-lock.yaml"
-              - "pnpm-workspace.yaml"
-              - "turbo.json"
-              - "tsconfig.base.json"
-              - ".nvmrc"
-              - "patches/**"
-              - ".github/workflows/checks.yml"
-            repo:
+              - "docs/perf/vs-browsers.md"
+              - "apps/browser/src/**"
+              - "crates/**"
               - "scripts/**"
               - "extras/**"
-              - "apps/ios/**"
               - "apps/site/**"
               - "apps/cli/**"
-              - "apps/desktop/scripts/**"
-              - "apps/browser/scripts/consentReach.mjs"
-              - "apps/browser/scripts/perf/**"
+              - "apps/docs/**"
               - "apps/phone/scripts/**"
               - "apps/phone/package.json"
-              - "apps/phone/jest.config.js"
-              - "apps/phone/jest.release.config.js"
               - "apps/browser/official-plugins.json"
               - "apps/browser/official-plugins-history.json"
-              - "apps/browser/macos/Ardia.xcodeproj/project.pbxproj"
-              - "apps/browser/macos/Ardia-macOS/Info.plist"
-              - "packages/ardiacore/ios/ArdiaLaunchConfig.mm"
-              - "packages/sync/ios/Core/LegacyMigration.swift"
-              - "packages/shell/ios/PluginCore/PluginSandbox.swift"
-              - "packages/shell/ios/PluginProcess.swift"
-              - "packages/shell/plugin-tests/**"
-              - "packages/import/ios/Core/ZipArchive.swift"
-              - "packages/ardiacore/ios/page_script.js"
-              - "packages/ardiacore/prebuilt-engines.tsv"
-              - "packages/ardiacore/prebuilt-engines-linux.tsv"
-              - "packages/ardiacore/scripts/**"
-              - "packages/shaders/scripts/meadow.mjs"
               - "apps/browser/assets/offline-game/**"
               - "apps/browser/assets/offline-game-pipeline/**"
-              - "apps/browser/windows/Ardia/EngineApi.h"
-              - "apps/browser/windows/Ardia/Ardia.ico"
               - "engine/**"
               - "docs/release-notes/**"
               - "infra/site/**"
@@ -178,7 +136,7 @@ jobs:
               - ".github/workflows/checks.yml"
 
   check:
-    name: typecheck, tests and Mac bundle
+    name: typecheck and tests
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     concurrency:
@@ -198,76 +156,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Typecheck
         run: pnpm typecheck
-      - name: Tests that need no Mac, the browser's aside
+      - name: Portable workspace tests
         if: ${{ !cancelled() }}
-        run: pnpm run test:portable:packages --filter=!@ardia/browser
-      - name: The tests of the Mac packages that need no Mac
+        run: pnpm run test:portable:packages
+      - name: The packages' portable tests
         if: ${{ !cancelled() }}
         run: pnpm run test:portable:mac
-      - name: Store simulator, the CI seed set
-        if: ${{ !cancelled() }}
-        run: pnpm --filter @ardia/browser sim
-      - name: Bundle the Mac app's JavaScript as a release build does
-        id: bundle
-        if: ${{ !cancelled() }}
-        working-directory: apps/browser
-        run: |
-          npx react-native bundle --platform macos --entry-file index.js --dev false --minify false --reset-cache --bundle-output "$RUNNER_TEMP/main.jsbundle" --assets-dest "$RUNNER_TEMP/assets"
-          ls -l "$RUNNER_TEMP/main.jsbundle"
-      - name: Compile the bundle with Hermes
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
-        run: |
-          hermesc=$(find node_modules -path '*linux64-bin/hermesc' -type f | head -1)
-          [ -n "$hermesc" ] || { echo "::error::no Linux hermesc under node_modules"; exit 1; }
-          echo "compiling with $hermesc"
-          "$hermesc" -emit-binary -O -out "$RUNNER_TEMP/main.hbc" "$RUNNER_TEMP/main.jsbundle"
-          ls -l "$RUNNER_TEMP/main.hbc"
-
-  browser:
-    name: browser tests, share ${{ matrix.shard }} of 6
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.browser == 'true') }}
-    concurrency:
-      group: checks-browser-${{ matrix.shard }}-${{ github.ref }}
-      cancel-in-progress: true
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: The TSX this share transpiled last time
-        id: tsx
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: apps/browser/node_modules/.cache/ardia-test-tsx
-          key: ardia-test-tsx-${{ matrix.shard }}-of-6-${{ hashFiles('apps/browser/src/test-loader.mjs', 'pnpm-lock.yaml') }}-${{ github.sha }}
-          restore-keys: ardia-test-tsx-${{ matrix.shard }}-of-6-${{ hashFiles('apps/browser/src/test-loader.mjs', 'pnpm-lock.yaml') }}-
-      - name: The uBlock Origin release ubo.sh pins
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: apps/browser/node_modules/.cache/ublock/*.zip
-          key: ublock-${{ hashFiles('packages/ardiacore/scripts/ubo.sh') }}
-      - name: This share of the browser's tests
-        env:
-          NODE_OPTIONS: --test-shard=${{ matrix.shard }}/6
-        run: pnpm --filter @ardia/browser test
-      - name: Keep the TSX for the next run on main
-        if: ${{ !cancelled() && github.event_name == 'push' && steps.tsx.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: apps/browser/node_modules/.cache/ardia-test-tsx
-          key: ardia-test-tsx-${{ matrix.shard }}-of-6-${{ hashFiles('apps/browser/src/test-loader.mjs', 'pnpm-lock.yaml') }}-${{ github.sha }}
 
   repo:
     name: repository, vouch and stale tests
@@ -282,14 +176,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - name: Repository tests
         run: node --run test:root
       - name: Vouch and stale tests
         if: ${{ !cancelled() }}
-        run: node --test .github/vouch/vouch.test.cjs .github/vouch/engine.test.cjs .github/stale/stale.test.cjs .github/cla/cla.test.cjs
+        run: node --test .github/vouch/vouch.test.cjs .github/vouch/engine.test.cjs .github/stale/stale.test.cjs .github/cla/cla.test.cjs .github/land/gate.test.cjs .github/land/json-merge.test.cjs .github/land/merge-main.test.cjs .github/land/shepherd.test.cjs
 
   phone:
     name: phone typecheck and node tests
@@ -318,53 +215,4 @@ jobs:
         run: pnpm run typecheck
       - name: Node tests
         if: ${{ !cancelled() }}
-        run: pnpm run test:node
-
-  phone-render:
-    name: phone render tests, ${{ matrix.project }}
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.phone == 'true') }}
-    concurrency:
-      group: checks-phone-render-${{ matrix.key }}-${{ github.ref }}
-      cancel-in-progress: true
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { key: ios, project: ios, config: jest.config.js }
-          - { key: android, project: android, config: jest.config.js }
-          - { key: ios-release, project: ios release, config: jest.release.config.js }
-          - { key: android-release, project: android release, config: jest.release.config.js }
-    defaults:
-      run:
-        working-directory: apps/phone
-    env:
-      JEST_CACHE: ${{ github.workspace }}/.ci/jest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: apps/phone/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - name: The transforms this project cached last time
-        id: jest
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: .ci/jest
-          key: phone-jest-${{ matrix.key }}-${{ hashFiles('apps/phone/pnpm-lock.yaml', 'apps/phone/babel.config.js', 'apps/phone/jest*.js', 'apps/phone/test/render/**') }}-${{ github.sha }}
-          restore-keys: phone-jest-${{ matrix.key }}-${{ hashFiles('apps/phone/pnpm-lock.yaml', 'apps/phone/babel.config.js', 'apps/phone/jest*.js', 'apps/phone/test/render/**') }}-
-      - name: The ${{ matrix.project }} render suites
-        run: pnpm exec jest --config "${{ matrix.config }}" --selectProjects "${{ matrix.project }}" --ci --maxWorkers=3 --cacheDirectory "$JEST_CACHE"
-      - name: Keep the transforms for the next run on main
-        if: ${{ !cancelled() && github.event_name == 'push' && steps.jest.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: .ci/jest
-          key: phone-jest-${{ matrix.key }}-${{ hashFiles('apps/phone/pnpm-lock.yaml', 'apps/phone/babel.config.js', 'apps/phone/jest*.js', 'apps/phone/test/render/**') }}-${{ github.sha }}
+        run: pnpm test
