@@ -263,7 +263,7 @@
   const leftFor = (trip, outcome) => trip.departure > 0 ? { type: "left", token, outcome, departure: trip.departure } : { type: "left", token, outcome };
   const resume = (element, attempt) => {
     const trip = leaving;
-    if (!element || !trip || trip.element !== element || trip.resumed || trip.resuming || !isPaused(element)) return;
+    if (!element || !trip || trip.element !== element || trip.resumed || trip.resuming || !isPaused(element) || isEnded(element)) return;
     if (attempt > 0 && Date.now() >= trip.until) {
       send(leftFor(trip, "refused"));
       return;
@@ -335,7 +335,7 @@
       } else if (kind === "volumechange" && isPlaying(element) && hasAudio(element) && !heard.has(element)) {
         heard.add(element);
         started(element);
-      } else if (kind === "pause" && leaving && leaving.element === element && !leaving.resumed && Date.now() < leaving.until) {
+      } else if (kind === "pause" && leaving && leaving.element === element && !leaving.resumed && Date.now() < leaving.until && !isEnded(element)) {
         queueMicrotask(() => resume(element, 0));
       } else if (kind === "emptied" && !element.currentSrc) {
         forgetElement(element);

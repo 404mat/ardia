@@ -692,6 +692,24 @@ test("artwork longer than the limit is skipped, never cut down to a different ad
   assert.equal(sent.filter((body) => body.type === "media").at(-1).artwork, "https://b.example/cover.png");
 });
 
+test("a video that ends on its own inside the leave window is not started again from the beginning", async () => {
+  const one = keptPlaying();
+  one.command("leave", 0);
+  one.wait(1000);
+  let plays = 0;
+  Object.defineProperty(one.video, "refuses", { configurable: true, get() { plays += 1; return false; } });
+  one.video.finished = true;
+  one.video.time = one.video.duration;
+  one.pausedByWebKit();
+  one.video.dispatchEvent(new one.Event("ended"));
+  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
+  one.flush(1000);
+  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
+  assert.equal(plays, 0);
+  assert.equal(one.video.paused, true);
+  assert.equal(one.sent.some((body) => body.type === "left" && body.outcome !== "held"), false);
+});
+
 test("a refused resume is not tried again once the leave window has closed", async () => {
   const one = keptPlaying();
   one.command("leave", 0);
