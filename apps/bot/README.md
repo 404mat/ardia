@@ -37,7 +37,7 @@ The bot edits one status embed per release run in Discord's `#release` channel. 
 
 - `RELEASE_CHANNEL_ID` defaults to `1577688638186065930`. Give the bot **View Channel**, **Read Message History**, **Send Messages**, and **Embed Links** in that channel.
 - Set `RELEASE_CHANNEL_ID` to an empty string or `RELEASE_STATUS_ENABLED=false` to disable tracking.
-- Set `GITHUB_TOKEN` to an optional token with read access to Actions for `ardia-browser/ardia`. Authenticated polling runs every minute when idle and every 20 seconds during a release. Anonymous polling runs every five minutes when idle and every two minutes during a release to conserve the public API quota.
+- Set `GITHUB_TOKEN` to an optional token with read access to Actions for `ardia-browser/ardia`. Authenticated polling runs every minute when idle and every 20 seconds during a release. Anonymous polling runs every five minutes when idle and dynamically budgets active polls across all workflow and job requests to stay within GitHub's 60 requests/hour unauthenticated quota.
 
 The tracker uses the release workflows' run names (marker plus optional validated public version) to recognize publishing, draft, and submission runs from the queue. Dry runs, unrelated dispatches, and historical completions without an existing status message are skipped on startup.
 
@@ -45,5 +45,5 @@ The tracker uses the release workflows' run names (marker plus optional validate
 
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` (and optional `OTEL_EXPORTER_OTLP_HEADERS` or `ARDIA_INGEST_KEY`) to export:
 - **Traces** (`/v1/traces`): `discord.mention.handle` request spans. Model inputs and outputs are excluded from telemetry.
-- **Metrics** (`/v1/metrics`): `ardia.bot.requests.total`, `ardia.bot.request.duration_ms`, `ardia.bot.tokens.total`, `ardia.bot.tool_calls.total`.
+- **Metrics** (`/v1/metrics`): `ardia.bot.requests.total`, `ardia.bot.request.duration_ms`, `ardia.bot.tokens.total`, `ardia.bot.tool_calls.total`, `ardia.bot.release_status.refreshes.total`, `ardia.bot.release_status.updates.total`.
 - **Logs** (`/v1/logs`): structured `bot_question_answered` / `bot_question_failed` records compatible with `infra/telemetry/collector`.

@@ -11,12 +11,17 @@ import {
 import { z } from "zod";
 import type { BotConfig } from "./config.js";
 import { REPOSITORY } from "./repository.js";
+import { recordReleaseStatusRefresh, recordReleaseStatusUpdate } from "./telemetry.js";
 
 const RELEASE_NOTES = "https://ardia.dev/release-notes";
 const WORKFLOWS = ["release.yml", "ios-release.yml", "android-release.yml"] as const;
 const PUBLIC_VERSION = /^v?(\d{1,3}\.\d{1,3}\.\d{1,4}(?:-nightly\.\d{1,4})?)$/;
 const QUEUED_STATUSES = new Set(["queued", "requested", "pending", "waiting"]);
 const NO_JOBS_YET_STATUSES = new Set(["queued", "requested", "pending"]);
+const RUN_MARKER_PATTERN = /^Ref ([A-Za-z0-9_-]{12})$/;
+const ANON_MS_PER_REQUEST = 75_000;
+const HISTORY_PAGE_SIZE = 100;
+const HISTORY_MAX_PAGES = 5;
 
 type Workflow = (typeof WORKFLOWS)[number];
 type Stage = readonly [label: string, ...checks: (readonly [job: string, step?: string])[]];
@@ -132,13 +137,23 @@ function releaseHeading(kind: ReleaseKind, version?: string): string {
   return version ? `${kind.title} v${version}` : kind.title;
 }
 
+function runMarker(runId: number): string {
+  return createHash("sha256").update(`ardia-release/${runId}`).digest("base64url").slice(0, 12);
+}
+
+function extractRunMarker(embed: ReleaseMessage["embeds"][number]): string | undefined {
+  const text = embed.footer?.text?.trim();
+  if (!text) return;
+  return RUN_MARKER_PATTERN.exec(text)?.[1];
+}
+
 function stageState(stage: Stage, jobs: Jobs): "done" | "active" | "waiting" {
   const [, ...checks] = stage;
   const states = checks.map(([jobName, stepName]) => {
     const job = jobs.find(({ name }) => name === jobName);
     return stepName ? job?.steps?.find(({ name }) => name === stepName) : job;
   });
-  const isDone = (state: { status: string; conclusion: string | null } | undefined) =>
+  const isDone = (state: z.infer<typeof checkStatus> | undefined) =>
     state?.status === "completed" && state.conclusion === "success";
   if (states.every(isDone)) return "done";
   if (states.some((state) => state?.status === "in_progress" || isDone(state))) return "active";
@@ -194,6 +209,7 @@ function releaseSnapshot(matched: MatchedRelease, run: Run, jobs: Jobs): { embed
       description: [bar, "", ...summary].join("\n"),
       color: success ? 0x2ba56c : paused ? 0xd89424 : 0x5865f2,
       fields: [{ name: "Started", value: startedAt(run), inline: true }],
+      footer: { text: `Ref ${runMarker(run.id)}` },
     },
     terminal,
   };
@@ -206,19 +222,29 @@ function startedAt(run: Run): string {
 export type ReleaseMessage = {
   id: string;
   author: { id: string };
-  embeds: readonly { title?: string | null; description?: string | null; fields?: APIEmbed["fields"] }[];
+  embeds: readonly {
+    title?: string | null;
+    description?: string | null;
+    fields?: APIEmbed["fields"];
+    footer?: { text?: string | null } | null;
+  }[];
   edit(options: { embeds: APIEmbed[] }): Promise<unknown>;
 };
 
 export interface ReleaseChannel {
   botId: string;
-  recent(): Promise<Iterable<ReleaseMessage>>;
+  recent(signal?: AbortSignal): Promise<Iterable<ReleaseMessage>>;
   send(options: MessageCreateOptions): Promise<ReleaseMessage>;
 }
 
-interface PostedRelease {
+interface RecoveredMessage {
   message: ReleaseMessage;
   status: string;
+}
+
+interface PostedRelease extends RecoveredMessage {
+  workflow: Workflow;
+  terminal: boolean;
   completedAt?: string;
 }
 
@@ -229,9 +255,14 @@ interface CacheEntry<T> {
 
 class GitHubReleases {
   private readonly runs = new Map<Workflow, CacheEntry<Run[]>>();
+  private readonly runById = new Map<number, CacheEntry<Run>>();
   private readonly jobs = new Map<number, CacheEntry<Jobs>>();
   private blockedUntil = 0;
   private consecutiveLimits = 0;
+  private requestsInPoll = 0;
+  private hadErrorInPoll = false;
+  private rateLimitRemaining?: number;
+  private rateLimitResetAt = 0;
 
   constructor(
     private readonly fetcher: typeof fetch,
@@ -244,6 +275,23 @@ class GitHubReleases {
     return Math.max(0, this.blockedUntil - this.now());
   }
 
+  takePollStats(): { requests: number; hadError: boolean } {
+    const stats = { requests: this.requestsInPoll, hadError: this.hadErrorInPoll };
+    this.requestsInPoll = 0;
+    this.hadErrorInPoll = false;
+    return stats;
+  }
+
+  paceDelay(requestsPerPoll: number): number {
+    const now = this.now();
+    if (this.rateLimitRemaining === undefined || this.rateLimitResetAt <= now) return 0;
+    const windowMs = this.rateLimitResetAt - now;
+    const needed = Math.max(1, requestsPerPoll);
+    if (this.rateLimitRemaining < needed) return windowMs;
+    const pollsLeft = Math.max(1, Math.floor(this.rateLimitRemaining / needed));
+    return Math.ceil(windowMs / pollsLeft);
+  }
+
   list(workflow: Workflow): Promise<Run[] | undefined> {
     return this.read(
       workflow,
@@ -251,6 +299,54 @@ class GitHubReleases {
       this.runs,
       (body) => workflowRuns.parse(body).workflow_runs,
     );
+  }
+
+  async getRun(id: number): Promise<Run | "not_found" | undefined> {
+    if (this.signal.aborted || this.remainingBackoff > 0) return;
+    const cached = this.runById.get(id);
+    const headers = this.requestHeaders(cached?.etag);
+    this.requestsInPoll++;
+    try {
+      const response = await this.fetcher(`https://api.github.com/repos/${REPOSITORY}/actions/runs/${id}`, {
+        headers,
+        redirect: "error",
+        signal: AbortSignal.any([this.signal, AbortSignal.timeout(8_000)]),
+      });
+      if (response.status === 404) {
+        this.consecutiveLimits = 0;
+        this.noteRateLimit(response.headers);
+        await response.body?.cancel();
+        this.runById.delete(id);
+        return "not_found";
+      }
+      if (response.status === 403 || response.status === 429) {
+        this.hadErrorInPoll = true;
+        this.backOff(response.headers);
+        await response.body?.cancel();
+        return;
+      }
+      if (response.status === 304) {
+        this.consecutiveLimits = 0;
+        this.noteRateLimit(response.headers);
+        await response.body?.cancel();
+        return cached?.value;
+      }
+      if (!response.ok) {
+        this.hadErrorInPoll = true;
+        await response.body?.cancel();
+        return;
+      }
+      this.consecutiveLimits = 0;
+      this.noteRateLimit(response.headers);
+      const value = workflowRun.parse(await response.json());
+      this.runById.set(id, { value, etag: response.headers.get("ETag") });
+      return value;
+    } catch {
+      if (!this.signal.aborted) {
+        this.hadErrorInPoll = true;
+        console.warn("Could not refresh release status from GitHub");
+      }
+    }
   }
 
   listJobs(id: number): Promise<Jobs | undefined> {
@@ -266,6 +362,19 @@ class GitHubReleases {
     for (const id of this.jobs.keys()) {
       if (!ids.has(id)) this.jobs.delete(id);
     }
+    for (const id of this.runById.keys()) {
+      if (!ids.has(id)) this.runById.delete(id);
+    }
+  }
+
+  private requestHeaders(etag?: string | null): Headers {
+    const headers = new Headers({
+      Accept: "application/vnd.github+json",
+      "User-Agent": "Ardia-Discord-Bot",
+    });
+    if (this.token) headers.set("Authorization", `Bearer ${this.token}`);
+    if (etag) headers.set("If-None-Match", etag);
+    return headers;
   }
 
   private async read<K, T>(
@@ -276,12 +385,8 @@ class GitHubReleases {
   ): Promise<T | undefined> {
     if (this.signal.aborted || this.remainingBackoff > 0) return;
     const cached = cache.get(key);
-    const headers = new Headers({
-      Accept: "application/vnd.github+json",
-      "User-Agent": "Ardia-Discord-Bot",
-    });
-    if (this.token) headers.set("Authorization", `Bearer ${this.token}`);
-    if (cached?.etag) headers.set("If-None-Match", cached.etag);
+    const headers = this.requestHeaders(cached?.etag);
+    this.requestsInPoll++;
 
     try {
       const response = await this.fetcher(`https://api.github.com/repos/${REPOSITORY}${path}`, {
@@ -290,34 +395,45 @@ class GitHubReleases {
         signal: AbortSignal.any([this.signal, AbortSignal.timeout(8_000)]),
       });
       if (response.status === 403 || response.status === 429) {
+        this.hadErrorInPoll = true;
         this.backOff(response.headers);
         await response.body?.cancel();
         return;
       }
       if (response.status === 304) {
         this.consecutiveLimits = 0;
-        this.noteExhaustedQuota(response.headers);
+        this.noteRateLimit(response.headers);
         await response.body?.cancel();
         return cached?.value;
       }
       if (!response.ok) {
+        this.hadErrorInPoll = true;
         await response.body?.cancel();
         return;
       }
       this.consecutiveLimits = 0;
-      this.noteExhaustedQuota(response.headers);
+      this.noteRateLimit(response.headers);
       const value = parse(await response.json());
       cache.set(key, { value, etag: response.headers.get("ETag") });
       return value;
     } catch {
-      if (!this.signal.aborted) console.warn("Could not refresh release status from GitHub");
+      if (!this.signal.aborted) {
+        this.hadErrorInPoll = true;
+        console.warn("Could not refresh release status from GitHub");
+      }
     }
   }
 
-  private noteExhaustedQuota(headers: Headers): void {
-    if (headers.get("X-RateLimit-Remaining") !== "0") return;
-    const resetAt = Number(headers.get("X-RateLimit-Reset")) * 1_000;
-    if (Number.isFinite(resetAt) && resetAt > this.now()) {
+  private noteRateLimit(headers: Headers): void {
+    const remainingRaw = headers.get("X-RateLimit-Remaining");
+    const resetRaw = headers.get("X-RateLimit-Reset");
+    const remaining = remainingRaw !== null && remainingRaw.trim() !== "" ? Number(remainingRaw) : Number.NaN;
+    const resetAt = resetRaw !== null && resetRaw.trim() !== "" ? Number(resetRaw) * 1_000 : Number.NaN;
+    if (Number.isFinite(remaining) && Number.isFinite(resetAt)) {
+      this.rateLimitRemaining = remaining;
+      this.rateLimitResetAt = resetAt;
+    }
+    if (remaining === 0 && Number.isFinite(resetAt) && resetAt > this.now()) {
       this.blockedUntil = Math.max(this.blockedUntil, resetAt);
     }
   }
@@ -360,8 +476,10 @@ export class ReleaseStatusTracker {
   private readonly api: GitHubReleases;
   private readonly started: number;
   private readonly messages = new Map<number, PostedRelease>();
-  private readonly recentMessages = new Map<string, PostedRelease[]>();
+  private readonly recentByMarker = new Map<string, RecoveredMessage>();
+  private readonly recentLegacy = new Map<string, RecoveredMessage[]>();
   private readonly activeWorkflows = new Set<Workflow>();
+  private activeRunCount = 0;
   private channel?: ReleaseChannel;
   private timer?: ReturnType<typeof setTimeout>;
   private polling?: Promise<number>;
@@ -397,12 +515,29 @@ export class ReleaseStatusTracker {
   }
 
   poll(): Promise<number> {
-    this.polling ??= this.refresh().catch(() => {
-      if (!this.controller.signal.aborted) console.warn("Could not update Discord release status");
-    }).then(() => {
+    this.polling ??= (async () => {
+      let failed = false;
+      const skipped = this.controller.signal.aborted || this.api.remainingBackoff > 0;
+      try {
+        await this.refresh();
+      } catch {
+        failed = true;
+        if (!this.controller.signal.aborted) console.warn("Could not update Discord release status");
+      }
+      const { requests, hadError } = this.api.takePollStats();
+      if (!skipped && !this.controller.signal.aborted) {
+        recordReleaseStatusRefresh(failed || hadError ? "error" : "ok");
+      }
+      const estimatedRequests = Math.max(requests, WORKFLOWS.length + this.activeRunCount);
+      const interval = this.token
+        ? (this.activeWorkflows.size ? 20_000 : 60_000)
+        : (this.activeWorkflows.size
+            ? estimatedRequests * ANON_MS_PER_REQUEST
+            : Math.max(300_000, estimatedRequests * ANON_MS_PER_REQUEST));
+      const paced = this.token ? 0 : this.api.paceDelay(estimatedRequests);
+      return Math.max(interval, this.api.remainingBackoff, paced);
+    })().finally(() => {
       this.polling = undefined;
-      const interval = this.activeWorkflows.size ? (this.token ? 20_000 : 120_000) : (this.token ? 60_000 : 300_000);
-      return Math.max(interval, this.api.remainingBackoff);
     });
     return this.polling;
   }
@@ -411,79 +546,197 @@ export class ReleaseStatusTracker {
     if (this.controller.signal.aborted || this.api.remainingBackoff > 0) return;
     if (!this.channel) {
       const channel = await this.connect();
+      if (this.controller.signal.aborted) return;
+      const history = await channel.recent(this.controller.signal);
+      if (this.controller.signal.aborted) return;
       const managedIds = new Set([...this.messages.values()].map(({ message }) => message.id));
-      this.recentMessages.clear();
-      for (const message of await channel.recent()) {
+      this.recentByMarker.clear();
+      this.recentLegacy.clear();
+      for (const message of history) {
         const embed = message.embeds[0];
         if (!embed || message.author.id !== channel.botId || managedIds.has(message.id)) continue;
+        const entry: RecoveredMessage = { message, status: messageStatus(embed) };
+        const marker = extractRunMarker(embed);
+        if (marker) {
+          if (!this.recentByMarker.has(marker)) this.recentByMarker.set(marker, entry);
+          continue;
+        }
         const key = messageKey(embed);
         if (!key) continue;
-        const recovered = this.recentMessages.get(key) ?? [];
-        recovered.push({ message, status: messageStatus(embed) });
-        this.recentMessages.set(key, recovered);
+        const recovered = this.recentLegacy.get(key) ?? [];
+        recovered.push(entry);
+        this.recentLegacy.set(key, recovered);
       }
       this.channel = channel;
     }
 
     const seen = new Set<number>();
     let listedWorkflows = 0;
+    let totalActiveRuns = 0;
     for (const workflow of WORKFLOWS) {
       const runs = await this.api.list(workflow);
       if (this.controller.signal.aborted) return;
       if (!runs) continue;
       listedWorkflows++;
-      let active = false;
+
+      const batch: Array<{ run: Run; matched: MatchedRelease }> = [];
+      const listedIds = new Set<number>();
       for (const run of runs.toReversed()) {
         const matched = matchRelease(workflow, run);
         if (!matched) continue;
-        seen.add(run.id);
+        listedIds.add(run.id);
+        batch.push({ run, matched });
+      }
+
+      let active = false;
+      for (const [trackedId, tracked] of [...this.messages.entries()]) {
+        if (tracked.workflow !== workflow || tracked.terminal || listedIds.has(trackedId)) continue;
+        const fetched = await this.api.getRun(trackedId);
+        if (this.controller.signal.aborted) return;
+        if (fetched === "not_found") {
+          this.messages.delete(trackedId);
+          continue;
+        }
+        if (!fetched) {
+          seen.add(trackedId);
+          active = true;
+          totalActiveRuns++;
+          continue;
+        }
+        const matched = matchRelease(workflow, fetched);
+        if (matched) {
+          batch.push({ run: fetched, matched });
+        } else {
+          this.messages.delete(trackedId);
+        }
+      }
+
+      const legacyKeyCounts = new Map<string, number>();
+      for (const { run, matched } of batch) {
+        if (this.messages.has(run.id) || this.recentByMarker.has(runMarker(run.id))) continue;
         const key = `${releaseHeading(matched.kind, matched.version)} ${startedAt(run)}`;
+        legacyKeyCounts.set(key, (legacyKeyCounts.get(key) ?? 0) + 1);
+      }
+
+      for (const { run, matched } of batch) {
+        seen.add(run.id);
+        const posted = this.recoverPosted(workflow, run, matched, legacyKeyCounts);
         const terminal = run.status === "completed";
-        const posted = this.messages.get(run.id) ?? this.recentMessages.get(key)?.pop();
-        if (posted) this.messages.set(run.id, posted);
         if (terminal && !posted && Date.parse(run.updated_at) < this.started) continue;
-        if (terminal && posted?.completedAt === run.updated_at) continue;
+        if (terminal && posted?.completedAt === run.updated_at) {
+          posted.terminal = true;
+          continue;
+        }
         if (posted) posted.completedAt = undefined;
-        const jobs = NO_JOBS_YET_STATUSES.has(run.status) ? [] : await this.api.listJobs(run.id);
+        const skipJobs = NO_JOBS_YET_STATUSES.has(run.status)
+          || (run.status === "completed" && run.conclusion === "success");
+        const jobs = skipJobs ? [] : await this.api.listJobs(run.id);
         if (this.controller.signal.aborted) return;
         if (!jobs) {
-          active ||= !terminal;
+          active = true;
+          totalActiveRuns++;
           continue;
         }
         const snapshot = releaseSnapshot(matched, run, jobs);
-        active ||= !snapshot.terminal;
-        await this.show(run, posted, snapshot.embed);
+        if (!snapshot.terminal) {
+          active = true;
+          totalActiveRuns++;
+        }
+        await this.show(workflow, run, posted, snapshot.embed, snapshot.terminal);
       }
       if (active) this.activeWorkflows.add(workflow);
       else this.activeWorkflows.delete(workflow);
     }
+    this.activeRunCount = totalActiveRuns;
     if (listedWorkflows === WORKFLOWS.length) {
-      this.api.rememberRuns(seen);
-      for (const id of this.messages.keys()) {
-        if (!seen.has(id)) this.messages.delete(id);
+      for (const [id, posted] of this.messages.entries()) {
+        if (!seen.has(id) && posted.terminal) {
+          this.messages.delete(id);
+        } else {
+          seen.add(id);
+        }
       }
+      this.api.rememberRuns(seen);
     }
   }
 
-  private async show(run: Run, stored: PostedRelease | undefined, embed: APIEmbed): Promise<void> {
+  private recoverPosted(
+    workflow: Workflow,
+    run: Run,
+    matched: MatchedRelease,
+    legacyKeyCounts: ReadonlyMap<string, number>,
+  ): PostedRelease | undefined {
+    const existing = this.messages.get(run.id);
+    if (existing) return existing;
+
+    const marker = runMarker(run.id);
+    const byMarker = this.recentByMarker.get(marker);
+    if (byMarker) {
+      this.recentByMarker.delete(marker);
+      const recovered: PostedRelease = { ...byMarker, workflow, terminal: false };
+      this.messages.set(run.id, recovered);
+      return recovered;
+    }
+
+    const key = `${releaseHeading(matched.kind, matched.version)} ${startedAt(run)}`;
+    const legacyMatches = this.recentLegacy.get(key);
+    if (legacyMatches?.length === 1 && legacyKeyCounts.get(key) === 1) {
+      const legacy = legacyMatches.pop();
+      if (legacy) {
+        const recovered: PostedRelease = { ...legacy, workflow, terminal: false };
+        this.messages.set(run.id, recovered);
+        return recovered;
+      }
+    }
+    return undefined;
+  }
+
+  private async show(
+    workflow: Workflow,
+    run: Run,
+    stored: PostedRelease | undefined,
+    embed: APIEmbed,
+    isTerminal: boolean,
+  ): Promise<void> {
     const status = messageStatus(embed);
     const completedAt = run.status === "completed" ? run.updated_at : undefined;
     if (stored?.status === status) {
       stored.completedAt = completedAt;
+      stored.terminal = isTerminal;
       return;
     }
     embed.fields?.push({ name: "Updated", value: `<t:${Math.floor(this.now() / 1000)}:R>`, inline: true });
+    const action = stored ? "edited" : "created";
     try {
       if (stored) {
         await stored.message.edit({ embeds: [embed] });
         stored.status = status;
         stored.completedAt = completedAt;
+        stored.terminal = isTerminal;
+        recordReleaseStatusUpdate("edited", "ok");
       } else if (this.channel) {
         const nonce = createHash("sha256").update(`ardia-release/${run.id}`).digest("base64url").slice(0, 24);
         const message = await this.channel.send({ embeds: [embed], nonce, enforceNonce: true, allowedMentions: { parse: [] } });
-        this.messages.set(run.id, { message, status, completedAt });
+        const returnedStatus = message.embeds[0] ? messageStatus(message.embeds[0]) : status;
+        const entry: PostedRelease = {
+          message,
+          status: returnedStatus,
+          completedAt: returnedStatus === status ? completedAt : undefined,
+          workflow,
+          terminal: returnedStatus === status ? isTerminal : false,
+        };
+        this.messages.set(run.id, entry);
+        recordReleaseStatusUpdate("created", "ok");
+        if (returnedStatus !== status) {
+          await message.edit({ embeds: [embed] });
+          entry.status = status;
+          entry.completedAt = completedAt;
+          entry.terminal = isTerminal;
+          recordReleaseStatusUpdate("edited", "ok");
+        }
       }
     } catch (error) {
+      recordReleaseStatusUpdate(action, "error");
       if (stored && error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMessage) {
         this.messages.delete(run.id);
         return;
@@ -512,7 +765,22 @@ export function createReleaseStatusTracker(client: Client, config: BotConfig): R
     }
     return {
       botId: client.user.id,
-      recent: async () => (await channel.messages.fetch({ limit: 25 })).values(),
+      recent: async (signal?: AbortSignal) => {
+        const collected: ReleaseMessage[] = [];
+        let before: string | undefined;
+        for (let page = 0; page < HISTORY_MAX_PAGES; page++) {
+          if (signal?.aborted) break;
+          const batch = await channel.messages.fetch(
+            before ? { limit: HISTORY_PAGE_SIZE, before } : { limit: HISTORY_PAGE_SIZE },
+          );
+          if (batch.size === 0) break;
+          for (const msg of batch.values()) collected.push(msg);
+          if (batch.size < HISTORY_PAGE_SIZE) break;
+          before = batch.last()?.id;
+          if (!before) break;
+        }
+        return collected;
+      },
       send: (options) => channel.send(options),
     };
   }, config.githubToken);
