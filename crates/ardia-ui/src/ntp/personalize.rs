@@ -96,7 +96,6 @@ pub struct PersonalizeCorner {
     side: SidebarSide,
     dark: bool,
     app_dark: bool,
-    system_dark: bool,
     follows_app: bool,
     p: Palette,
     emit: Emit,
@@ -125,7 +124,6 @@ impl PersonalizeCorner {
             side: c.state.settings.sidebar_side,
             dark: c.look.dark,
             app_dark: c.look.app_dark(c.state),
-            system_dark: c.look.system_dark(),
             follows_app: c.state.settings.spaces_follow_appearance,
             p: *c.p,
             emit: c.emit.clone(),
@@ -405,12 +403,12 @@ fn theme_editor(
     let change_profile = corner.profile.clone();
     let change_stored = corner.stored.clone();
     let change_original = original.clone();
+    let change_host = std::sync::Arc::clone(&corner.host);
     let reset_emit = corner.emit.clone();
     let reset_profile = corner.profile.clone();
     let menu_emit = corner.emit.clone();
     let menu_profile = corner.profile.clone();
     let menu_texture = theme.look.texture;
-    let menu_system_dark = corner.system_dark;
     let host = std::sync::Arc::clone(&corner.host);
     ThemeEditor {
         id: SharedString::from(format!("personalize-theme:{}", corner.window.as_str())),
@@ -423,7 +421,14 @@ fn theme_editor(
         on_change: Rc::new(move |next, _, window, cx| {
             let merged = merged_personalize_theme(change_stored.as_ref(), edits_dark, next);
             let kept = (!is_untouched(&merged, &change_original)).then_some(merged);
-            if change_stored.is_none() && kept.is_none() {
+            let current_stored = change_profile.as_ref().and_then(|id| {
+                change_host
+                    .store()
+                    .snapshot()
+                    .profile(id.as_str())
+                    .and_then(|p| p.theme.clone())
+            });
+            if current_stored.is_none() && kept.is_none() {
                 return;
             }
             write_theme(&change_emit, &change_profile, kept, window, cx)
@@ -455,32 +460,34 @@ fn theme_editor(
                         && let Some(texture) = ardia_theme::ThemeTexture::from_key(&id)
                         && let Some(profile_id) = profile
                     {
-                        let state = menu_host.store().snapshot();
-                        let Some(live_profile) = state.profile(profile_id.as_str()) else {
-                            return;
-                        };
-                        let stored = live_profile.theme.as_deref();
-                        let original =
-                            preset_starting_theme(live_profile.color.preset().spec().swatch);
-                        let source = if state.settings.spaces_follow_appearance {
-                            LookSource::App
-                        } else {
-                            LookSource::Own
-                        };
-                        let app_dark = state.app_dark(menu_system_dark);
-                        let edits_dark = stored.is_some_and(|s| s.requested_dark(app_dark, source));
-                        let current = match stored {
-                            Some(s) if s.dark.is_some() => s.resolved(edits_dark),
-                            Some(s) => s.clone(),
-                            None => original.clone(),
-                        };
-                        let next = with_texture(&current, texture);
-                        let merged = merged_personalize_theme(stored, edits_dark, next);
-                        let kept = (!is_untouched(&merged, &original)).then_some(merged);
-                        if stored.is_none() && kept.is_none() {
-                            return;
-                        }
                         let _ = cx.update(|window, cx| {
+                            let state = menu_host.store().snapshot();
+                            let Some(live_profile) = state.profile(profile_id.as_str()) else {
+                                return;
+                            };
+                            let stored = live_profile.theme.as_deref();
+                            let original =
+                                preset_starting_theme(live_profile.color.preset().spec().swatch);
+                            let source = if state.settings.spaces_follow_appearance {
+                                LookSource::App
+                            } else {
+                                LookSource::Own
+                            };
+                            let system_dark = crate::look::system_dark(window.appearance());
+                            let app_dark = state.app_dark(system_dark);
+                            let edits_dark =
+                                stored.is_some_and(|s| s.requested_dark(app_dark, source));
+                            let current = match stored {
+                                Some(s) if s.dark.is_some() => s.resolved(edits_dark),
+                                Some(s) => s.clone(),
+                                None => original.clone(),
+                            };
+                            let next = with_texture(&current, texture);
+                            let merged = merged_personalize_theme(stored, edits_dark, next);
+                            let kept = (!is_untouched(&merged, &original)).then_some(merged);
+                            if stored.is_none() && kept.is_none() {
+                                return;
+                            }
                             write_theme(&emit, &Some(profile_id), kept, window, cx)
                         });
                     }

@@ -852,3 +852,267 @@ fn clicking_noise_at_zero_on_untouched_preset_does_not_mark_theme_cleared(cx: &m
         "clicking Noise at 0 in Settings must not mark an untouched preset as theme_cleared"
     );
 }
+
+#[gpui::test]
+fn returning_noise_slider_to_zero_before_redraw_clears_just_saved_theme(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let profile = browser.state().profile_order[0].clone();
+    browser.keys(cx, "cmd-t");
+    browser.redraw(cx);
+
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let button = visual
+        .debug_bounds("ntp-customize")
+        .expect("Personalize button");
+    visual.simulate_click(button.center(), Modifiers::none());
+    visual.run_until_parked();
+
+    let noise_id = format!("personalize-theme:{}-noise", browser.window.as_str());
+    let slider = visual
+        .update(|window, _| window.debug_bounds(&noise_id))
+        .expect("Personalize Noise slider");
+    let high = point(slider.right() - px(2.), slider.center().y);
+    let zero = point(slider.left() + px(1.), slider.center().y);
+    let host = browser.host.clone();
+    let profile_check = profile.clone();
+    visual.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position: high,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        assert!(
+            host.store()
+                .snapshot()
+                .profile(profile_check.as_str())
+                .and_then(|p| p.theme.as_ref())
+                .is_some(),
+            "moving Personalize Noise above 0 saves a theme immediately"
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: zero,
+                modifiers: Modifiers::none(),
+                pressed_button: Some(MouseButton::Left),
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position: zero,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: 1,
+            }),
+            cx,
+        );
+    });
+    visual.run_until_parked();
+    assert!(
+        browser
+            .state()
+            .profile(profile.as_str())
+            .and_then(|p| p.theme.as_ref())
+            .is_none(),
+        "returning Personalize Noise to 0 before redraw clears the just-saved theme"
+    );
+
+    let shared: Arc<dyn UiHost> = browser.host.clone();
+    let settings_handle = cx
+        .update(|cx| open_settings_window(shared, cx))
+        .expect("settings open")
+        .downcast::<SettingsWindowView>()
+        .expect("a settings window");
+    let mut settings_visual = VisualTestContext::from_window(settings_handle.into(), cx);
+    let profiles = settings_visual
+        .debug_bounds("settings-pane:Profiles")
+        .expect("Profiles pane");
+    settings_visual.simulate_click(profiles.center(), Modifiers::none());
+    settings_visual.run_until_parked();
+    let content = settings_visual
+        .debug_bounds("settings-card")
+        .expect("settings card");
+    settings_visual.simulate_event(ScrollEvent {
+        position: content.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-450.))),
+        ..ScrollEvent::default()
+    });
+    settings_visual.run_until_parked();
+    let settings_slider = settings_visual
+        .debug_bounds("settings-theme-noise")
+        .expect("Settings Noise slider");
+    let settings_high = point(settings_slider.right() - px(2.), settings_slider.center().y);
+    let settings_zero = point(settings_slider.left() + px(1.), settings_slider.center().y);
+    let host = browser.host.clone();
+    let profile_check = profile.clone();
+    settings_visual.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position: settings_high,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        assert!(
+            host.store()
+                .snapshot()
+                .profile(profile_check.as_str())
+                .and_then(|p| p.theme.as_ref())
+                .is_some(),
+            "moving Settings Noise above 0 saves a theme immediately"
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: settings_zero,
+                modifiers: Modifiers::none(),
+                pressed_button: Some(MouseButton::Left),
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position: settings_zero,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: 1,
+            }),
+            cx,
+        );
+    });
+    settings_visual.run_until_parked();
+    assert!(
+        browser
+            .state()
+            .profile(profile.as_str())
+            .and_then(|p| p.theme.as_ref())
+            .is_none(),
+        "returning Settings Noise to 0 before redraw clears the just-saved theme"
+    );
+}
+
+#[gpui::test]
+fn texture_menu_follows_live_window_appearance_after_system_switch(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, |host| {
+        host.hold_menus();
+        host.dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("appearance", "auto")
+                .set("spacesFollowAppearance", true),
+            from_sync: false,
+        });
+        let profile = host.store().snapshot().profile_order[0].clone();
+        let dual: ardia_theme::ProfileTheme = serde_json::from_value(serde_json::json!({
+            "mode": "auto",
+            "intensity": 0.7, "grain": 0.4, "texture": "grain", "translucency": 0.0,
+            "stops": [{"color": {"r": 0.7, "g": 0.8, "b": 0.9, "a": 1}, "x": 0.5, "y": 0.5}],
+            "dark": {
+                "intensity": 0.7, "grain": 0.4, "texture": "grain", "translucency": 0.0,
+                "stops": [{"color": {"r": 0.15, "g": 0.18, "b": 0.28, "a": 1}, "x": 0.5, "y": 0.5}]
+            }
+        }))
+        .expect("dual-look auto theme");
+        host.dispatch(Action::UpdateProfile {
+            profile,
+            patch: ProfilePatch {
+                theme: Some(Some(Arc::new(dual))),
+                ..Default::default()
+            },
+        });
+    });
+    let profile = browser.state().profile_order[0].clone();
+    browser.keys(cx, "cmd-t");
+    browser.redraw(cx);
+
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_appearance_change(gpui::WindowAppearance::Light);
+    let button = visual
+        .debug_bounds("ntp-customize")
+        .expect("Personalize button");
+    visual.simulate_click(button.center(), Modifiers::none());
+    visual.run_until_parked();
+
+    let texture_id = format!("personalize-theme:{}-texture", browser.window.as_str());
+    let texture_button = visual
+        .update(|window, _| window.debug_bounds(&texture_id))
+        .expect("Personalize texture button");
+    visual.simulate_click(texture_button.center(), Modifiers::none());
+    visual.run_until_parked();
+
+    visual.simulate_appearance_change(gpui::WindowAppearance::Dark);
+    assert!(browser.host.resolve_menu(Some("tweed".to_owned())));
+    visual.run_until_parked();
+
+    let after_personalize = browser
+        .state()
+        .profile(profile.as_str())
+        .and_then(|p| p.theme.as_deref())
+        .cloned()
+        .expect("dual theme after Personalize pick");
+    assert_eq!(
+        after_personalize.dark.as_ref().map(|d| d.texture),
+        Some(ardia_theme::ThemeTexture::Tweed),
+        "Personalize texture pick targets dark look after system switches Light -> Dark"
+    );
+    assert_eq!(
+        after_personalize.look.texture,
+        ardia_theme::ThemeTexture::Grain,
+        "Personalize leaves light look untouched after switching to Dark"
+    );
+
+    let shared: Arc<dyn UiHost> = browser.host.clone();
+    let settings_handle = cx
+        .update(|cx| open_settings_window(shared, cx))
+        .expect("settings open")
+        .downcast::<SettingsWindowView>()
+        .expect("a settings window");
+    let mut settings_visual = VisualTestContext::from_window(settings_handle.into(), cx);
+    settings_visual.simulate_appearance_change(gpui::WindowAppearance::Light);
+    let profiles = settings_visual
+        .debug_bounds("settings-pane:Profiles")
+        .expect("Profiles pane");
+    settings_visual.simulate_click(profiles.center(), Modifiers::none());
+    settings_visual.run_until_parked();
+    let content = settings_visual
+        .debug_bounds("settings-card")
+        .expect("settings card");
+    settings_visual.simulate_event(ScrollEvent {
+        position: content.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-450.))),
+        ..ScrollEvent::default()
+    });
+    settings_visual.run_until_parked();
+    let settings_texture = settings_visual
+        .debug_bounds("settings-theme-texture")
+        .expect("Settings texture button");
+    settings_visual.simulate_click(settings_texture.center(), Modifiers::none());
+    settings_visual.run_until_parked();
+
+    settings_visual.simulate_appearance_change(gpui::WindowAppearance::Dark);
+    assert!(browser.host.resolve_menu(Some("denim".to_owned())));
+    settings_visual.run_until_parked();
+
+    let after_settings = browser
+        .state()
+        .profile(profile.as_str())
+        .and_then(|p| p.theme.as_deref())
+        .cloned()
+        .expect("dual theme after Settings pick");
+    assert_eq!(
+        after_settings.dark.as_ref().map(|d| d.texture),
+        Some(ardia_theme::ThemeTexture::Denim),
+        "Settings texture pick targets dark look after system switches Light -> Dark"
+    );
+    assert_eq!(
+        after_settings.look.texture,
+        ardia_theme::ThemeTexture::Grain,
+        "Settings leaves light look untouched after switching to Dark"
+    );
+}

@@ -33,7 +33,6 @@ pub struct ThemeTarget {
     pub preset: ProfileColor,
     pub follows_app: bool,
     pub app_dark: bool,
-    pub system_dark: bool,
 }
 
 impl ThemeTarget {
@@ -51,7 +50,6 @@ impl ThemeTarget {
             preset,
             follows_app: state.settings.spaces_follow_appearance,
             app_dark: state.app_dark(system_dark),
-            system_dark,
         })
     }
 
@@ -359,11 +357,17 @@ pub fn editor(
     let target = Rc::new(target);
     let on_change: Change = {
         let emit = emit.clone();
+        let host = Arc::clone(host);
         let target = Rc::clone(&target);
         Rc::new(move |next, _settle, window, cx| {
             let merged = merged_into_stored(&target, next);
             let kept = target.kept(merged);
-            if target.stored.is_none() && kept.is_none() {
+            let current_stored = host
+                .store()
+                .snapshot()
+                .profile(target.profile.as_str())
+                .and_then(|p| p.theme.clone());
+            if current_stored.is_none() && kept.is_none() {
                 return;
             }
             emit.send(store_theme(&target.profile, kept), window, cx);
@@ -392,7 +396,6 @@ pub fn editor(
         let emit = emit.clone();
         let host = Arc::clone(host);
         let profile = target.profile.clone();
-        let system_dark = target.system_dark;
         let current_texture = editing.look.texture;
         Rc::new(move |window, cx| {
             let Some(reply) = host.show_menu(shared::texture_menu_items(current_texture)) else {
@@ -409,19 +412,22 @@ pub fn editor(
                     let Some(texture) = ardia_theme::ThemeTexture::from_key(&id) else {
                         return;
                     };
-                    let state = menu_host.store().snapshot();
-                    let Some(live_target) = ThemeTarget::from_state(&state, &profile, system_dark)
-                    else {
-                        return;
-                    };
-                    let textured = shared::with_texture(&live_target.editing(), texture);
-                    let merged = merged_into_stored(&live_target, textured);
-                    let kept = live_target.kept(merged);
-                    if live_target.stored.is_none() && kept.is_none() {
-                        return;
-                    }
-                    let msg = store_theme(&profile, kept);
-                    let _ = cx.update(|window, cx| emit.send(msg, window, cx));
+                    let _ = cx.update(|window, cx| {
+                        let state = menu_host.store().snapshot();
+                        let system_dark = crate::look::system_dark(window.appearance());
+                        let Some(live_target) =
+                            ThemeTarget::from_state(&state, &profile, system_dark)
+                        else {
+                            return;
+                        };
+                        let textured = shared::with_texture(&live_target.editing(), texture);
+                        let merged = merged_into_stored(&live_target, textured);
+                        let kept = live_target.kept(merged);
+                        if live_target.stored.is_none() && kept.is_none() {
+                            return;
+                        }
+                        emit.send(store_theme(&profile, kept), window, cx);
+                    });
                 })
                 .detach();
         })

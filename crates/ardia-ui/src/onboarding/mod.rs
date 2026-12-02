@@ -490,13 +490,20 @@ impl OnboardingWindowView {
         );
         let weak = cx.weak_entity();
         let start = original.clone();
-        let had_theme = profile.theme.is_some();
         let on_change: crate::theme_editor::Change = Rc::new(move |next, _settle, _window, cx| {
             let kept = (!crate::theme_editor::is_untouched(&next, &start)).then_some(next);
-            if !had_theme && kept.is_none() {
-                return;
-            }
-            let _ = weak.update(cx, |this, cx| this.preview_theme(kept, cx));
+            let _ = weak.update(cx, |this, cx| {
+                let current_stored = this
+                    .host
+                    .store()
+                    .snapshot()
+                    .profile(this.profile().as_str())
+                    .and_then(|p| p.theme.clone());
+                if current_stored.is_none() && kept.is_none() {
+                    return;
+                }
+                this.preview_theme(kept, cx);
+            });
         });
         let weak = cx.weak_entity();
         let on_select: crate::theme_editor::Pick = Rc::new(move |index, _window, cx| {
