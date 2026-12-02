@@ -27,7 +27,17 @@
  #include "chrome/browser/active_use_util.h"
  #include "chrome/browser/after_startup_task_utils.h"
  #include "chrome/browser/browser_features.h"
-@@ -1727,6 +1731,9 @@
+@@ -1705,6 +1709,9 @@
+ 
+ void ChromeBrowserMainParts::PreBrowserStart() {
+   TRACE_EVENT0("startup", "ChromeBrowserMainParts::PreBrowserStart");
++#if BUILDFLAG(IS_LINUX)
++  ardia::PrepareLinuxHost();
++#endif
+   for (auto& chrome_extra_part : chrome_extra_parts_) {
+     chrome_extra_part->PreBrowserStart();
+   }
+@@ -1732,6 +1739,9 @@
  
  void ChromeBrowserMainParts::PostBrowserStart() {
    TRACE_EVENT0("startup", "ChromeBrowserMainParts::PostBrowserStart");
@@ -36,6 +46,16 @@
 +#endif
    for (auto& chrome_extra_part : chrome_extra_parts_) {
      chrome_extra_part->PostBrowserStart();
+   }
+@@ -2239,6 +2249,9 @@
+ 
+   web_usb_detector_.reset();
+ 
++#if BUILDFLAG(IS_LINUX)
++  ardia::StopLinuxHost();
++#endif
+   for (auto& chrome_extra_part : chrome_extra_parts_) {
+     chrome_extra_part->PostMainMessageLoopRun();
    }
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc

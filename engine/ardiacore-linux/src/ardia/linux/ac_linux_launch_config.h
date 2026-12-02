@@ -49,6 +49,10 @@ const LinuxCliEnvironment& LinuxCli();
 
 const LinuxDesktopEnvironment& LinuxDesktop();
 
+bool LinuxAppLibraryMode();
+
+base::FilePath LinuxAppLibraryPath();
+
 base::FilePath LinuxConfigFolder(const base::FilePath& user_data_directory);
 
 base::DictValue LinuxLaunchConfig(const base::FilePath& data_directory,

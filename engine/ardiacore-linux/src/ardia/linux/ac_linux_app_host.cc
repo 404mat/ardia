@@ -1,0 +1,2701 @@
+#include "ardia/linux/ac_linux_app_host.h"
+
+#include <dlfcn.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "ardia/core/ac_hooks.h"
+#include "ardia/core/ac_host_visibility.h"
+#include "ardia/core/ac_launch_switches.h"
+#include "ardia/linux/ac_linux_app_core.h"
+#include "ardia/linux/ac_linux_app_launch_policy.h"
+#include "ardia/linux/ac_linux_fd_watch.h"
+#include "ardia/linux/ac_linux_launch_config.h"
+#include "ardia/linux/ac_linux_tab_sleep.h"
+#include "ardia/linux/ac_linux_x11_host.h"
+#include "ardia/linux/public/ardia_engine_api.h"
+#include "base/auto_reset.h"
+#include "base/command_line.h"
+#include "base/containers/span.h"
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
+#include "base/functional/bind.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
+#include "base/location.h"
+#include "base/logging.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
+#include "base/no_destructor.h"
+#include "base/process/kill.h"
+#include "base/scoped_observation.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/stringprintf.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
+#include "base/values.h"
+#include "chrome/browser/ardia/ac_sensitive_args.h"
+#include "chrome/browser/ardia/public/ac_engine.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/devtools/devtools_toggle_action.h"
+#include "chrome/browser/devtools/devtools_window.h"
+#include "chrome/browser/lifetime/application_lifetime_desktop.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
+#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/recently_audible_helper.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
+#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "chrome/browser/ui/unload_controller.h"
+#include "components/blocked_content/popup_blocker_tab_helper.h"
+#include "components/favicon/content/content_favicon_driver.h"
+#include "components/favicon/core/favicon_driver_observer.h"
+#include "components/find_in_page/find_notification_details.h"
+#include "components/find_in_page/find_result_observer.h"
+#include "components/find_in_page/find_tab_helper.h"
+#include "components/keep_alive_registry/keep_alive_types.h"
+#include "components/keep_alive_registry/scoped_keep_alive.h"
+#include "components/performance_manager/public/decorators/page_live_state_decorator.h"
+#include "components/sessions/content/session_tab_helper.h"
+#include "components/tabs/public/tab_interface.h"
+#include "components/version_info/version_info.h"
+#include "components/zoom/page_zoom.h"
+#include "components/zoom/zoom_controller.h"
+#include "components/zoom/zoom_observer.h"
+#include "content/public/browser/browser_thread.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/ssl_status.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "content/public/browser/web_contents_user_data.h"
+#include "content/public/common/page_zoom.h"
+#include "net/base/net_errors.h"
+#include "net/cert/cert_status_flags.h"
+#include "net/cert/x509_certificate.h"
+#include "net/http/http_response_headers.h"
+#include "net/ssl/ssl_connection_status_flags.h"
+#include "third_party/blink/public/common/page/page_zoom.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "ui/base/base_window.h"
+#include "ui/base/mojom/window_show_state.mojom.h"
+#include "ui/base/page_transition_types.h"
+#include "ui/base/window_open_disposition.h"
+#include "ui/gfx/geometry/rect.h"
+#include "url/gurl.h"
+
+namespace ardiacore {
+
+namespace {
+
+using linux_app::AppLifecycle;
+using linux_app::AttachedWindows;
+using linux_app::DeviceScaleForBrowser;
+using linux_app::FocusedX11Window;
+using linux_app::FocusX11PageWindow;
+using linux_app::FormatDecimalUint64;
+using linux_app::FrameRect;
+using linux_app::HideX11PageWindow;
+using linux_app::IsRunningOnX11;
+using linux_app::LinuxDisplayInfo;
+using linux_app::LinuxFdWatchRegistry;
+using linux_app::ParkX11PageWindow;
+using linux_app::QuestionExchange;
+using linux_app::ReparentX11WindowToRoot;
+using linux_app::ScaleFrameRect;
+using linux_app::SelectEngineApiTable;
+using linux_app::ShowX11PageInParent;
+using linux_app::TableSelection;
+using linux_app::ValidateWindowSurface;
+using linux_app::WindowGeometry;
+using linux_app::X11WindowExists;
+using linux_app::X11WindowGeometry;
+using linux_app::X11WindowIsChildOf;
+using linux_app::X11WindowOf;
+
+constexpr char kOfferedPrefix[] = "ardiacore:";
+constexpr base::TimeDelta kOfferDeadline = base::Seconds(30);
+constexpr net::CertStatus kCertErrorMask =
+    net::CERT_STATUS_ALL_ERRORS &
+    ~(net::CERT_STATUS_NO_REVOCATION_MECHANISM |
+      net::CERT_STATUS_UNABLE_TO_CHECK_REVOCATION);
+
+std::string SerializeJson(const base::ValueView value) {
+  return base::WriteJson(value).value_or("{}");
+}
+
+base::DictValue OkDict() {
+  base::DictValue result;
+  result.Set("ok", true);
+  return result;
+}
+
+base::DictValue ErrorDict(std::string_view message) {
+  base::DictValue result;
+  result.Set("error", message);
+  return result;
+}
+
+std::string StringArg(const base::DictValue& args, std::string_view key) {
+  const std::string* value = args.FindString(key);
+  return value ? *value : std::string();
+}
+
+int IntArg(const base::DictValue& args, std::string_view key, int fallback = 0) {
+  if (std::optional<int> value = args.FindInt(key)) {
+    return *value;
+  }
+  if (std::optional<double> value = args.FindDouble(key)) {
+    return static_cast<int>(*value);
+  }
+  return fallback;
+}
+
+std::string HexFingerprint(base::span<const uint8_t> bytes) {
+  std::string text;
+  for (uint8_t byte : bytes) {
+    if (!text.empty()) {
+      text.push_back(':');
+    }
+    text += base::StringPrintf("%02X", byte);
+  }
+  return text;
+}
+
+std::string OriginOf(const GURL& url) {
+  if (!url.SchemeIsHTTPOrHTTPS() || url.host().empty()) {
+    return std::string();
+  }
+  std::string origin = std::string(url.scheme()) + "://" + std::string(url.host());
+  if (url.has_port()) {
+    origin += ":" + std::string(url.port());
+  }
+  return origin;
+}
+
+const char* TlsVersionName(int connection_status) {
+  switch (net::SSLConnectionStatusToVersion(connection_status)) {
+    case net::SSL_CONNECTION_VERSION_TLS1:
+      return "TLS 1.0";
+    case net::SSL_CONNECTION_VERSION_TLS1_1:
+      return "TLS 1.1";
+    case net::SSL_CONNECTION_VERSION_TLS1_2:
+      return "TLS 1.2";
+    case net::SSL_CONNECTION_VERSION_TLS1_3:
+      return "TLS 1.3";
+    case net::SSL_CONNECTION_VERSION_QUIC:
+      return "QUIC";
+    default:
+      return nullptr;
+  }
+}
+
+base::DictValue CertPrincipalDict(const net::CertPrincipal& principal) {
+  base::ListValue organizations;
+  for (const std::string& org : principal.organization_names) {
+    organizations.Append(org);
+  }
+  base::DictValue result;
+  result.Set("commonName", principal.common_name);
+  result.Set("displayName", principal.GetDisplayName());
+  result.Set("organizations", std::move(organizations));
+  result.Set("country", principal.country_name);
+  return result;
+}
+
+base::ListValue CertErrorList(net::CertStatus status) {
+  static constexpr std::pair<net::CertStatus, const char*> kErrors[] = {
+      {net::CERT_STATUS_COMMON_NAME_INVALID, "nameMismatch"},
+      {net::CERT_STATUS_DATE_INVALID, "dateInvalid"},
+      {net::CERT_STATUS_AUTHORITY_INVALID, "authorityInvalid"},
+      {net::CERT_STATUS_REVOKED, "revoked"},
+      {net::CERT_STATUS_INVALID, "invalid"},
+      {net::CERT_STATUS_WEAK_SIGNATURE_ALGORITHM, "weakSignature"},
+      {net::CERT_STATUS_NON_UNIQUE_NAME, "nonUniqueName"},
+      {net::CERT_STATUS_WEAK_KEY, "weakKey"},
+      {net::CERT_STATUS_PINNED_KEY_MISSING, "pinnedKeyMissing"},
+      {net::CERT_STATUS_NAME_CONSTRAINT_VIOLATION, "nameConstraint"},
+      {net::CERT_STATUS_VALIDITY_TOO_LONG, "validityTooLong"},
+      {net::CERT_STATUS_CERTIFICATE_TRANSPARENCY_REQUIRED,
+       "certificateTransparency"},
+  };
+  base::ListValue names;
+  for (const auto& [bit, name] : kErrors) {
+    if (status & bit) {
+      names.Append(name);
+    }
+  }
+  return names;
+}
+
+base::DictValue SecurityInfoFor(content::WebContents* contents) {
+  base::DictValue info;
+  if (!contents) {
+    info.Set("level", "none");
+    return info;
+  }
+  content::NavigationEntry* entry = contents->GetController().GetVisibleEntry();
+  const GURL url = entry ? entry->GetURL() : contents->GetVisibleURL();
+  const std::string origin = OriginOf(url);
+  info.Set("url", url.spec());
+  info.Set("origin", origin.empty() ? base::Value() : base::Value(origin));
+  if (url.SchemeIs("http") || url.SchemeIs("ws")) {
+    info.Set("level", "insecure");
+    return info;
+  }
+  if (!url.SchemeIs("https") && !url.SchemeIs("wss")) {
+    info.Set("level", !url.is_empty() && url != GURL("about:blank") ? "local" : "none");
+    return info;
+  }
+  if (!entry) {
+    info.Set("level", "none");
+    return info;
+  }
+  const content::SSLStatus& ssl = entry->GetSSL();
+  const net::CertStatus errors = ssl.cert_status & kCertErrorMask;
+  const int content_status = ssl.content_status;
+  const char* level = "secure";
+  if (errors || !ssl.certificate) {
+    level = "certificateError";
+  } else if (content_status &
+             (content::SSLStatus::RAN_INSECURE_CONTENT |
+              content::SSLStatus::DISPLAYED_INSECURE_CONTENT |
+              content::SSLStatus::RAN_CONTENT_WITH_CERT_ERRORS |
+              content::SSLStatus::DISPLAYED_CONTENT_WITH_CERT_ERRORS)) {
+    level = "mixed";
+  }
+  info.Set("level", level);
+  info.Set("certificateErrors", CertErrorList(errors));
+  if (content_status & (content::SSLStatus::RAN_INSECURE_CONTENT |
+                        content::SSLStatus::RAN_CONTENT_WITH_CERT_ERRORS)) {
+    info.Set("mixedContent", "ran");
+  } else if (content_status &
+             (content::SSLStatus::DISPLAYED_INSECURE_CONTENT |
+              content::SSLStatus::DISPLAYED_CONTENT_WITH_CERT_ERRORS)) {
+    info.Set("mixedContent", "displayed");
+  } else {
+    info.Set("mixedContent", base::Value());
+  }
+  info.Set("isEV", (ssl.cert_status & net::CERT_STATUS_IS_EV) != 0);
+  if (const char* tls = TlsVersionName(ssl.connection_status)) {
+    info.Set("protocol", tls);
+  }
+  if (const net::X509Certificate* cert = ssl.certificate.get()) {
+    const net::SHA256HashValue sha256 =
+        net::X509Certificate::CalculateFingerprint256(cert->cert_buffer());
+    base::DictValue cert_info;
+    cert_info.Set("subject", CertPrincipalDict(cert->subject()));
+    cert_info.Set("issuer", CertPrincipalDict(cert->issuer()));
+    cert_info.Set("validFrom", cert->valid_start().InMillisecondsFSinceUnixEpoch());
+    cert_info.Set("validUntil", cert->valid_expiry().InMillisecondsFSinceUnixEpoch());
+    cert_info.Set("chainLength",
+                  static_cast<int>(cert->intermediate_buffers().size() + 1));
+    cert_info.Set("serialNumber", HexFingerprint(cert->serial_number()));
+    cert_info.Set("sha256", HexFingerprint(sha256));
+    info.Set("certificate", std::move(cert_info));
+  }
+  return info;
+}
+
+base::DictValue MediaStateFor(content::WebContents* contents) {
+  base::DictValue data;
+  if (!contents) {
+    data.Set("playing", false);
+    data.Set("audible", false);
+    data.Set("muted", false);
+    return data;
+  }
+  bool playing = contents->IsCurrentlyAudible();
+  if (auto* helper = RecentlyAudibleHelper::FromWebContents(contents)) {
+    playing = helper->WasRecentlyAudible();
+  }
+  data.Set("playing", playing);
+  data.Set("audible", contents->IsCurrentlyAudible());
+  data.Set("muted", contents->IsAudioMuted());
+  return data;
+}
+
+struct ParsedDesktopProfile {
+  std::string directory;
+  bool off_the_record = false;
+};
+
+bool SafeProfileDirectoryComponent(std::string_view name) {
+  return !name.empty() && name != "." && name != ".." &&
+         name.find('/') == std::string_view::npos &&
+         name.find('\\') == std::string_view::npos &&
+         name.find('\0') == std::string_view::npos;
+}
+
+std::optional<ParsedDesktopProfile> ParseDesktopProfile(std::string_view name) {
+  ParsedDesktopProfile parsed;
+  std::string_view original = name;
+  if (const size_t at = name.find('@'); at != std::string_view::npos) {
+    parsed.off_the_record = true;
+    original = name.substr(at + 1);
+  }
+  if (original.empty() || original == "Default") {
+    parsed.directory = "Default";
+    return parsed;
+  }
+  if (original.starts_with("Profile ")) {
+    if (!SafeProfileDirectoryComponent(original)) {
+      return std::nullopt;
+    }
+    parsed.directory = std::string(original);
+    return parsed;
+  }
+  if (!SafeProfileDirectoryComponent(original)) {
+    return std::nullopt;
+  }
+  parsed.directory = "Profile " + std::string(original);
+  return parsed;
+}
+
+std::string DesktopNameOfProfilePath(const base::FilePath& path) {
+  const std::string base_name = path.BaseName().value();
+  if (base_name.empty() || base_name == "Default") {
+    return std::string();
+  }
+  constexpr std::string_view kProfilePrefix = "Profile ";
+  if (base_name.starts_with(kProfilePrefix)) {
+    return base_name.substr(kProfilePrefix.size());
+  }
+  return base_name;
+}
+
+std::string DesktopNameOfProfile(Profile* profile) {
+  if (!profile) {
+    return std::string();
+  }
+  const std::string original =
+      DesktopNameOfProfilePath(profile->GetOriginalProfile()->GetPath());
+  return profile->IsOffTheRecord() ? "@" + original : original;
+}
+
+void ResolveDesktopProfile(std::string_view name,
+                           base::OnceCallback<void(Profile*)> done) {
+  ProfileManager* manager =
+      g_browser_process ? g_browser_process->profile_manager() : nullptr;
+  if (!manager) {
+    std::move(done).Run(nullptr);
+    return;
+  }
+  const std::optional<ParsedDesktopProfile> parsed = ParseDesktopProfile(name);
+  if (!parsed) {
+    std::move(done).Run(nullptr);
+    return;
+  }
+  const base::FilePath path =
+      parsed->directory == "Default"
+          ? manager->user_data_dir().Append(
+                ProfileManager::GetInitialProfileDir())
+          : manager->user_data_dir().AppendASCII(parsed->directory);
+  auto finish = base::BindOnce(
+      [](bool off_the_record, base::OnceCallback<void(Profile*)> callback,
+         Profile* profile) {
+        if (profile && off_the_record) {
+          profile = profile->GetPrimaryOTRProfile(true);
+        }
+        std::move(callback).Run(profile);
+      },
+      parsed->off_the_record, std::move(done));
+  if (Profile* loaded = manager->GetProfileByPath(path)) {
+    std::move(finish).Run(loaded);
+    return;
+  }
+  manager->CreateProfileAsync(path, std::move(finish));
+}
+
+class LinuxAppHost;
+LinuxAppHost& TheHost();
+
+AppLifecycle& TheLifecycle() {
+  static base::NoDestructor<AppLifecycle> lifecycle;
+  return *lifecycle;
+}
+
+struct TaskRunnerHolder {
+  std::mutex mutex;
+  scoped_refptr<base::SingleThreadTaskRunner> ui_runner;
+};
+
+TaskRunnerHolder& UiTaskRunnerHolder() {
+  static base::NoDestructor<TaskRunnerHolder> holder;
+  return *holder;
+}
+
+class AppReply {
+ public:
+  AppReply(ArdiaEngineReply callback,
+           void* context,
+           std::shared_ptr<bool> inline_flag)
+      : callback_(callback),
+        context_(context),
+        inline_flag_(std::move(inline_flag)) {}
+
+  AppReply(AppReply&& other) noexcept
+      : callback_(std::exchange(other.callback_, nullptr)),
+        context_(std::exchange(other.context_, nullptr)),
+        inline_flag_(std::move(other.inline_flag_)) {}
+
+  AppReply& operator=(AppReply&& other) noexcept {
+    if (this != &other) {
+      DeliverErrorIfPending();
+      callback_ = std::exchange(other.callback_, nullptr);
+      context_ = std::exchange(other.context_, nullptr);
+      inline_flag_ = std::move(other.inline_flag_);
+    }
+    return *this;
+  }
+
+  ~AppReply() { DeliverErrorIfPending(); }
+
+  void SendJson(std::string json) {
+    if (!callback_) {
+      return;
+    }
+    ArdiaEngineReply callback = std::exchange(callback_, nullptr);
+    void* context = std::exchange(context_, nullptr);
+    const bool is_inline = inline_flag_ && *inline_flag_;
+    if (!TheLifecycle().OnUiThread()) {
+      scoped_refptr<base::SingleThreadTaskRunner> runner;
+      {
+        std::lock_guard<std::mutex> lock(UiTaskRunnerHolder().mutex);
+        runner = UiTaskRunnerHolder().ui_runner;
+      }
+      if (runner) {
+        runner->PostTask(
+            FROM_HERE,
+            base::BindOnce(
+                [](ArdiaEngineReply cb, uintptr_t ctx, std::string payload) {
+                  if (TheLifecycle().CanDeliverReply(false)) {
+                    cb(reinterpret_cast<void*>(ctx), payload.c_str());
+                  }
+                },
+                callback, reinterpret_cast<uintptr_t>(context),
+                std::move(json)));
+      }
+      return;
+    }
+    if (!TheLifecycle().CanDeliverReply(is_inline)) {
+      return;
+    }
+    callback(context, json.c_str());
+  }
+
+  void SendValue(const base::ValueView value) {
+    SendJson(SerializeJson(value));
+  }
+
+  void SendDict(base::DictValue dict) {
+    SendJson(SerializeJson(dict));
+  }
+
+  void SendError(std::string_view message) {
+    SendDict(ErrorDict(message));
+  }
+
+ private:
+  void DeliverErrorIfPending() {
+    if (callback_) {
+      SendError("no reply");
+    }
+  }
+
+  ArdiaEngineReply callback_ = nullptr;
+  void* context_ = nullptr;
+  std::shared_ptr<bool> inline_flag_;
+};
+
+class AppTabObserver
+    : public content::WebContentsObserver,
+      public content::WebContentsUserData<AppTabObserver>,
+      public favicon::FaviconDriverObserver,
+      public find_in_page::FindResultObserver,
+      public zoom::ZoomObserver,
+      public blocked_content::PopupBlockerTabHelper::Observer {
+ public:
+  explicit AppTabObserver(content::WebContents* contents);
+  ~AppTabObserver() override;
+
+  static AppTabObserver* Bind(content::WebContents* contents, std::string key);
+  static int TabIdOf(content::WebContents* contents);
+
+  const std::string& key() const { return key_; }
+  void ReleaseKey() { key_.clear(); }
+  bool closed_by_host() const { return closed_by_host_; }
+  void set_closed_by_host() { closed_by_host_ = true; }
+  void WatchOpeningBlank(int64_t navigation_id);
+  bool OnlyShowedOpeningBlank() const;
+  void NoteNavigation();
+  void Send(std::string_view name, base::DictValue data);
+  void SendZoom(bool user);
+
+ private:
+  friend class content::WebContentsUserData<AppTabObserver>;
+
+  void ObserveHelpers();
+  void SendNavigation();
+  void CheckSecurity();
+  void OnRecentlyAudibleChanged(bool was_recently_audible);
+  void SendBlockedPopup(int32_t popup_id, base::DictValue popup);
+
+  void DidStartNavigation(content::NavigationHandle* handle) override;
+  void DidFinishNavigation(content::NavigationHandle* handle) override;
+  void DidStartLoading() override;
+  void DidStopLoading() override;
+  void LoadProgressChanged(double progress) override;
+  void TitleWasSet(content::NavigationEntry* entry) override;
+  void DidChangeThemeColor() override;
+  void DidChangeVisibleSecurityState() override;
+  void NavigationListPruned(const content::PrunedDetails& details) override;
+  void NavigationEntriesDeleted() override;
+  void DidUpdateAudioMutingState(bool muted) override;
+  void OnWebContentsFocused(content::RenderWidgetHost* host) override;
+  void PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) override;
+  void WasDiscarded() override;
+  void OnPageScaleFactorChanged(float page_scale_factor) override;
+  void DidToggleFullscreenModeForTab(bool entered_fullscreen,
+                                     bool will_cause_resize) override;
+  void WebContentsDestroyed() override;
+
+  void OnFaviconUpdated(favicon::FaviconDriver* favicon_driver,
+                        NotificationIconType notification_icon_type,
+                        const GURL& icon_url,
+                        bool icon_url_changed,
+                        const gfx::Image& image) override;
+  void OnFindResultAvailable(content::WebContents* contents) override;
+  void OnFindTabHelperDestroyed(find_in_page::FindTabHelper* helper) override;
+  void OnZoomChanged(const zoom::ZoomController::ZoomChangedEventData& data) override;
+  void OnZoomControllerDestroyed(zoom::ZoomController* controller) override;
+  void BlockedUrlAdded(int32_t popup_id, const GURL& url) override;
+
+  std::string key_;
+  bool closed_by_host_ = false;
+  bool navigation_pending_ = false;
+  bool left_by_download_ = false;
+  bool discarded_ = false;
+  bool fullscreen_ = false;
+  int http_status_ = 0;
+  int64_t opening_navigation_id_ = 0;
+  int opening_entry_id_ = 0;
+  double pinch_scale_ = 1.0;
+  std::string last_security_json_;
+  raw_ptr<find_in_page::FindTabHelper> find_helper_ = nullptr;
+  raw_ptr<zoom::ZoomController> zoom_ = nullptr;
+  raw_ptr<blocked_content::PopupBlockerTabHelper> popups_ = nullptr;
+  base::CallbackListSubscription audible_subscription_;
+  base::ScopedObservation<favicon::FaviconDriver, favicon::FaviconDriverObserver>
+      favicon_observation_{this};
+  base::WeakPtrFactory<AppTabObserver> weak_factory_{this};
+
+  WEB_CONTENTS_USER_DATA_KEY_DECL();
+};
+
+WEB_CONTENTS_USER_DATA_KEY_IMPL(AppTabObserver);
+
+class LinuxAppHost : public BrowserCollectionObserver,
+                     public TabStripModelObserver {
+ public:
+  LinuxAppHost() = default;
+  LinuxAppHost(const LinuxAppHost&) = delete;
+  LinuxAppHost& operator=(const LinuxAppHost&) = delete;
+  ~LinuxAppHost() override = default;
+
+  void Prepare() {
+    if (!keep_alive_) {
+      keep_alive_ = std::make_unique<ScopedKeepAlive>(
+          KeepAliveOrigin::APP_CONTROLLER, KeepAliveRestartOption::DISABLED);
+    }
+  }
+
+  bool StartLibrary(const base::FilePath& library_path) {
+    ui_task_runner_ = base::SingleThreadTaskRunner::GetCurrentDefault();
+    {
+      std::lock_guard<std::mutex> lock(UiTaskRunnerHolder().mutex);
+      UiTaskRunnerHolder().ui_runner = ui_task_runner_;
+    }
+
+    g_ardia_keeps_window_without_tabs = [](const BrowserWindowInterface* browser) {
+      return TheHost().KeepsBrowser(browser);
+    };
+
+    if (!browser_observation_.IsObserving()) {
+      browser_observation_.Observe(GlobalBrowserCollection::GetInstance());
+    }
+
+    dlerror();
+    library_handle_ = dlopen(library_path.value().c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!library_handle_) {
+      const char* err = dlerror();
+      FailStart(std::string("Ardia's app library could not be loaded: ") +
+                (err ? err : "unknown dlopen error"));
+      return true;
+    }
+
+    auto start_fn = reinterpret_cast<ArdiaAppStartFunction>(
+        dlsym(library_handle_, ARDIA_APP_START_SYMBOL));
+    auto abi_version_fn = reinterpret_cast<ArdiaAppAbiVersionFunction>(
+        dlsym(library_handle_, ARDIA_APP_ABI_VERSION_SYMBOL));
+    stop_fn_ = reinterpret_cast<ArdiaAppStopFunction>(
+        dlsym(library_handle_, ARDIA_APP_STOP_SYMBOL));
+    failure_text_fn_ = reinterpret_cast<ArdiaAppStartFailureTextFunction>(
+        dlsym(library_handle_, ARDIA_APP_START_FAILURE_TEXT_SYMBOL));
+
+    if (!start_fn) {
+      FailStart("Ardia's app library does not export " ARDIA_APP_START_SYMBOL);
+      return true;
+    }
+
+    const uint32_t app_abi = abi_version_fn ? abi_version_fn() : 1u;
+    const TableSelection selection =
+        SelectEngineApiTable(app_abi, &V1Table(), &V2Table());
+    if (!selection.table) {
+      FailStart(selection.refusal);
+      return true;
+    }
+
+    TheLifecycle().BeginStart(std::this_thread::get_id());
+    ac_engine_set_event_sink(&LinuxAppHost::OnEngineServiceEvent, nullptr);
+
+    const int32_t status = start_fn(selection.table);
+    if (status != ARDIA_APP_START_OK) {
+      TheLifecycle().FinishStart(false);
+      fd_watches_.StopAll();
+      ac_engine_set_event_sink(nullptr, nullptr);
+      event_sink_ = nullptr;
+      event_sink_context_ = nullptr;
+      question_handler_ = nullptr;
+      question_handler_context_ = nullptr;
+      display_dispatch_ = nullptr;
+      display_dispatch_context_ = nullptr;
+      const char* failure_text = failure_text_fn_ ? failure_text_fn_() : nullptr;
+      std::string reason =
+          failure_text && *failure_text
+              ? std::string(failure_text)
+              : std::string("The app refused to start");
+      reason += " (code " + std::to_string(status) + ").";
+      FailStart(reason);
+      return true;
+    }
+
+    TheLifecycle().FinishStart(true);
+    return true;
+  }
+
+  void StopLibrary() {
+    const bool call_stop = TheLifecycle().BeginStop();
+    fd_watches_.StopAll();
+    if (call_stop && stop_fn_) {
+      stop_fn_();
+    }
+    TheLifecycle().FinishStop();
+    ac_engine_set_event_sink(nullptr, nullptr);
+    event_sink_ = nullptr;
+    event_sink_context_ = nullptr;
+    question_handler_ = nullptr;
+    question_handler_context_ = nullptr;
+    display_dispatch_ = nullptr;
+    display_dispatch_context_ = nullptr;
+    DetachAllWindows();
+    browser_observation_.Reset();
+    keep_alive_.reset();
+  }
+
+  void SetEventSink(ArdiaEngineEventSink sink, void* context) {
+    if (!TheLifecycle().OnUiThread()) {
+      return;
+    }
+    event_sink_ = sink;
+    event_sink_context_ = context;
+  }
+
+  void SetQuestionHandler(ArdiaEngineAsk ask, void* context) {
+    if (!TheLifecycle().OnUiThread()) {
+      return;
+    }
+    question_handler_ = ask;
+    question_handler_context_ = context;
+  }
+
+  void SetDisplayDispatch(ArdiaEngineTask dispatch, void* context) {
+    if (!TheLifecycle().OnUiThread()) {
+      return;
+    }
+    display_dispatch_ = dispatch;
+    display_dispatch_context_ = context;
+  }
+
+  const ArdiaEngineDisplay* Display() {
+    if (!TheLifecycle().OnUiThread()) {
+      return nullptr;
+    }
+    return display_info_.Get();
+  }
+
+  int32_t PostTask(uint64_t delay_microseconds,
+                   ArdiaEngineTask task,
+                   void* context) {
+    if (!task) {
+      return ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+    }
+    constexpr uint64_t kMaxDelayMicros =
+        static_cast<uint64_t>(std::numeric_limits<int64_t>::max() / 2);
+    const base::TimeDelta delay = base::Microseconds(
+        static_cast<int64_t>(std::min(delay_microseconds, kMaxDelayMicros)));
+    const uintptr_t raw_ctx = reinterpret_cast<uintptr_t>(context);
+    return TheLifecycle().TryAdmitTask([delay, task, raw_ctx]() {
+      scoped_refptr<base::SingleThreadTaskRunner> runner;
+      {
+        std::lock_guard<std::mutex> lock(UiTaskRunnerHolder().mutex);
+        runner = UiTaskRunnerHolder().ui_runner;
+      }
+      if (!runner) {
+        return false;
+      }
+      base::OnceClosure closure = base::BindOnce(
+          [](ArdiaEngineTask fn, uintptr_t ctx) {
+            if (TheLifecycle().CanDeliverCallback()) {
+              fn(reinterpret_cast<void*>(ctx));
+            }
+          },
+          task, raw_ctx);
+      if (delay.is_zero()) {
+        return runner->PostTask(FROM_HERE, std::move(closure));
+      }
+      return runner->PostDelayedTask(FROM_HERE, std::move(closure), delay);
+    });
+  }
+
+  uint64_t WatchFd(int32_t fd,
+                   uint32_t interest,
+                   ArdiaEngineFdReady ready,
+                   void* context) {
+    if (!TheLifecycle().OnUiThread() || !TheLifecycle().CanDeliverCallback()) {
+      return 0;
+    }
+    return fd_watches_.Watch(fd, interest, ready, context);
+  }
+
+  void UnwatchFd(uint64_t watch) {
+    if (!TheLifecycle().OnUiThread()) {
+      return;
+    }
+    fd_watches_.Unwatch(watch);
+  }
+
+  int32_t AttachWindow(const ArdiaEngineWindowSurface* surface) {
+    if (!TheLifecycle().OnUiThread()) {
+      return ARDIA_ENGINE_ERROR_WRONG_THREAD;
+    }
+    if (!TheLifecycle().CanDeliverCallback()) {
+      return ARDIA_ENGINE_ERROR_STOPPING;
+    }
+    const ArdiaEngineDisplay* active_display = display_info_.Get();
+    const int32_t status = ValidateWindowSurface(
+        surface, active_display ? active_display->kind : ARDIA_ENGINE_SURFACE_NONE,
+        active_display ? active_display->nativeDisplay : nullptr);
+    if (status != ARDIA_ENGINE_OK) {
+      return status;
+    }
+    if (surface->kind == ARDIA_ENGINE_SURFACE_X11 &&
+        !X11WindowExists(surface->windowHandle)) {
+      return ARDIA_ENGINE_ERROR_BAD_ARGUMENT;
+    }
+    attached_windows_.Attach(surface->windowHandle);
+    return ARDIA_ENGINE_OK;
+  }
+
+  void DetachWindow(uint64_t window_handle) {
+    if (!TheLifecycle().OnUiThread()) {
+      return;
+    }
+    keyboard_wanted_.erase(window_handle);
+    for (auto& [browser, hosted] : hosted_) {
+      if (hosted.parent != window_handle) {
+        continue;
+      }
+      const uint32_t page_xid = X11WindowOf(browser);
+      if (!hosted.shown.empty()) {
+        HidePage(browser, hosted, true);
+      } else if (page_xid != 0 &&
+                 window_handle <= 0xFFFFFFFFu &&
+                 X11WindowIsChildOf(page_xid, static_cast<uint32_t>(window_handle))) {
+        ReparentX11WindowToRoot(page_xid);
+      }
+      hosted.parent = 0;
+      hosted.app_owned_placement = false;
+    }
+    attached_windows_.Detach(window_handle);
+  }
+
+  void Emit(std::string_view topic, base::DictValue payload) {
+    if (!TheLifecycle().OnUiThread() || !TheLifecycle().CanDeliverCallback() ||
+        !event_sink_) {
+      return;
+    }
+    std::string topic_str(topic);
+    std::string json = SerializeJson(payload);
+    event_sink_(event_sink_context_, topic_str.c_str(), json.c_str());
+  }
+
+  std::optional<std::string> AskQuestion(const base::DictValue& question) {
+    if (!TheLifecycle().OnUiThread() || !TheLifecycle().CanDeliverCallback() ||
+        !question_handler_) {
+      return std::nullopt;
+    }
+    QuestionExchange exchange;
+    return exchange.Ask(question_handler_, question_handler_context_,
+                        SerializeJson(question));
+  }
+
+  const char* TestGateRefusal() {
+    if (!TheLifecycle().OnUiThread()) {
+      return nullptr;
+    }
+    static const std::string kNoRefusal;
+    static const std::string kLinuxTestRefusal =
+        "secure test mode is unavailable on Linux";
+    const auto* cmd = base::CommandLine::ForCurrentProcess();
+    if (cmd && (cmd->HasSwitch(kTestSwitch) || cmd->HasSwitch(kTraceSwitch))) {
+      return kLinuxTestRefusal.c_str();
+    }
+    return kNoRefusal.c_str();
+  }
+
+  void HostCall(const char* verb_raw,
+                const char* args_raw,
+                uint64_t window_handle,
+                ArdiaEngineReply reply_cb,
+                void* context) {
+    if (!TheLifecycle().OnUiThread()) {
+      if (reply_cb) {
+        scoped_refptr<base::SingleThreadTaskRunner> runner;
+        {
+          std::lock_guard<std::mutex> lock(UiTaskRunnerHolder().mutex);
+          runner = UiTaskRunnerHolder().ui_runner;
+        }
+        if (runner) {
+          runner->PostTask(
+              FROM_HERE,
+              base::BindOnce(
+                  [](ArdiaEngineReply cb, uintptr_t ctx) {
+                    if (TheLifecycle().CanDeliverReply(false)) {
+                      cb(reinterpret_cast<void*>(ctx),
+                         "{\"error\":\"wrong thread\"}");
+                    }
+                  },
+                  reply_cb, reinterpret_cast<uintptr_t>(context)));
+        }
+      }
+      return;
+    }
+
+    auto inline_flag = std::make_shared<bool>(true);
+    AppLifecycle::ScopedInlineCall inline_scope(TheLifecycle());
+    AppReply reply(reply_cb, context, inline_flag);
+
+    std::optional<base::DictValue> args = base::JSONReader::ReadDict(
+        args_raw && *args_raw ? args_raw : "{}", base::JSON_PARSE_RFC);
+    if (!args) {
+      reply.SendError("bad arguments");
+      *inline_flag = false;
+      return;
+    }
+    DispatchHostCall(verb_raw ? verb_raw : "", std::move(*args), window_handle,
+                     std::move(reply));
+    *inline_flag = false;
+  }
+
+  void EngineCall(const char* name_raw,
+                  const char* profile_raw,
+                  const char* args_raw,
+                  ArdiaEngineReply reply_cb,
+                  void* context) {
+    if (!TheLifecycle().OnUiThread()) {
+      if (reply_cb) {
+        scoped_refptr<base::SingleThreadTaskRunner> runner;
+        {
+          std::lock_guard<std::mutex> lock(UiTaskRunnerHolder().mutex);
+          runner = UiTaskRunnerHolder().ui_runner;
+        }
+        if (runner) {
+          runner->PostTask(
+              FROM_HERE,
+              base::BindOnce(
+                  [](ArdiaEngineReply cb, uintptr_t ctx) {
+                    if (TheLifecycle().CanDeliverReply(false)) {
+                      cb(reinterpret_cast<void*>(ctx),
+                         "{\"error\":\"wrong thread\"}");
+                    }
+                  },
+                  reply_cb, reinterpret_cast<uintptr_t>(context)));
+        }
+      }
+      return;
+    }
+
+    auto inline_flag = std::make_shared<bool>(true);
+    AppLifecycle::ScopedInlineCall inline_scope(TheLifecycle());
+    auto reply = std::make_unique<AppReply>(reply_cb, context, inline_flag);
+    std::string name = name_raw ? name_raw : "";
+    if (name.empty()) {
+      reply->SendError("unknown call");
+      *inline_flag = false;
+      return;
+    }
+    std::string profile_name = profile_raw ? profile_raw : "";
+    const std::optional<ParsedDesktopProfile> parsed =
+        ParseDesktopProfile(profile_name);
+    if (!parsed) {
+      reply->SendError("bad arguments");
+      *inline_flag = false;
+      return;
+    }
+    ardia::Secret secret_args(
+        std::string(args_raw && *args_raw ? args_raw : "{}"));
+    ResolveDesktopProfile(
+        profile_name,
+        base::BindOnce(&LinuxAppHost::RunEngineServiceCall,
+                       weak_factory_.GetWeakPtr(), std::move(name),
+                       parsed->off_the_record, std::move(secret_args),
+                       std::move(reply)));
+    *inline_flag = false;
+  }
+
+  bool KeepsBrowser(const BrowserWindowInterface* browser) const {
+    return hosted_.contains(static_cast<Browser*>(const_cast<BrowserWindowInterface*>(browser)));
+  }
+
+  void TabDestroyed(AppTabObserver* observer) {
+    if (!observer || observer->key().empty()) {
+      return;
+    }
+    auto found = tabs_.find(observer->key());
+    if (found != tabs_.end() && found->second == observer->web_contents()) {
+      tabs_.erase(found);
+    }
+  }
+
+ private:
+  struct HostedBrowser {
+    uint64_t parent = 0;
+    raw_ptr<Profile> profile = nullptr;
+    std::string shown;
+    FrameRect place;
+    bool app_owned_placement = false;
+  };
+
+  struct Offer {
+    base::WeakPtr<content::WebContents> contents;
+    uint64_t parent = 0;
+    bool heard = false;
+  };
+
+  static void ServiceReplyTrampoline(void* context, const char* json) {
+    std::unique_ptr<AppReply> reply(static_cast<AppReply*>(context));
+    if (reply) {
+      reply->SendJson(json ? json : "{}");
+    }
+  }
+
+  static void OnEngineServiceEvent(void*, const char* topic, const char* json) {
+    if (!TheLifecycle().OnUiThread() || !TheLifecycle().CanDeliverCallback()) {
+      return;
+    }
+    std::optional<base::DictValue> payload =
+        base::JSONReader::ReadDict(json ? json : "{}", base::JSON_PARSE_RFC);
+    if (!payload) {
+      return;
+    }
+    if (const std::string* directory = payload->FindString("profile")) {
+      payload->Set("profile",
+                   DesktopNameOfProfilePath(base::FilePath(*directory)));
+    }
+    base::DictValue event;
+    event.Set("topic", topic ? topic : "");
+    event.Set("payload", std::move(*payload));
+    TheHost().Emit("engine", std::move(event));
+  }
+
+  static const ArdiaEngineApi& V1Table() {
+    static const ArdiaEngineApi kV1 = {
+        1u,
+        ARDIA_ENGINE_API_V1_SIZE,
+        &ApiSetEventSink,
+        &ApiHostCall,
+        &ApiEngineCall,
+        &ApiTestGateRefusal,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+    };
+    return kV1;
+  }
+
+  static const ArdiaEngineApi& V2Table() {
+    static const ArdiaEngineApi kV2 = {
+        ARDIA_ENGINE_API_VERSION,
+        static_cast<uint32_t>(sizeof(ArdiaEngineApi)),
+        &ApiSetEventSink,
+        &ApiHostCall,
+        &ApiEngineCall,
+        &ApiTestGateRefusal,
+        &ApiPostTask,
+        &ApiWatchFd,
+        &ApiUnwatchFd,
+        &ApiDisplay,
+        &ApiAttachWindow,
+        &ApiDetachWindow,
+        &ApiSetQuestionHandler,
+        &ApiSetDisplayDispatch,
+    };
+    return kV2;
+  }
+
+  static void ARDIA_CALL ApiSetEventSink(ArdiaEngineEventSink sink, void* ctx) {
+    TheHost().SetEventSink(sink, ctx);
+  }
+  static void ARDIA_CALL ApiHostCall(const char* verb,
+                                     const char* args,
+                                     uint64_t window,
+                                     ArdiaEngineReply reply,
+                                     void* ctx) {
+    TheHost().HostCall(verb, args, window, reply, ctx);
+  }
+  static void ARDIA_CALL ApiEngineCall(const char* name,
+                                       const char* profile,
+                                       const char* args,
+                                       ArdiaEngineReply reply,
+                                       void* ctx) {
+    TheHost().EngineCall(name, profile, args, reply, ctx);
+  }
+  static const char* ARDIA_CALL ApiTestGateRefusal() {
+    return TheHost().TestGateRefusal();
+  }
+  static int32_t ARDIA_CALL ApiPostTask(uint64_t delay_micros,
+                                        ArdiaEngineTask task,
+                                        void* ctx) {
+    return TheHost().PostTask(delay_micros, task, ctx);
+  }
+  static uint64_t ARDIA_CALL ApiWatchFd(int32_t fd,
+                                        uint32_t interest,
+                                        ArdiaEngineFdReady ready,
+                                        void* ctx) {
+    return TheHost().WatchFd(fd, interest, ready, ctx);
+  }
+  static void ARDIA_CALL ApiUnwatchFd(uint64_t watch) {
+    TheHost().UnwatchFd(watch);
+  }
+  static const ArdiaEngineDisplay* ARDIA_CALL ApiDisplay() {
+    return TheHost().Display();
+  }
+  static int32_t ARDIA_CALL ApiAttachWindow(
+      const ArdiaEngineWindowSurface* surface) {
+    return TheHost().AttachWindow(surface);
+  }
+  static void ARDIA_CALL ApiDetachWindow(uint64_t window) {
+    TheHost().DetachWindow(window);
+  }
+  static void ARDIA_CALL ApiSetQuestionHandler(ArdiaEngineAsk ask, void* ctx) {
+    TheHost().SetQuestionHandler(ask, ctx);
+  }
+  static void ARDIA_CALL ApiSetDisplayDispatch(ArdiaEngineTask dispatch,
+                                               void* ctx) {
+    TheHost().SetDisplayDispatch(dispatch, ctx);
+  }
+
+  void FailStart(const std::string& reason) {
+    LOG(ERROR) << "Ardia Linux app host: " << reason;
+    if (ui_task_runner_) {
+      ui_task_runner_->PostTask(FROM_HERE, base::BindOnce(&chrome::AttemptExit));
+    }
+  }
+
+  void RunEngineServiceCall(std::string name,
+                            bool off_the_record,
+                            ardia::Secret args,
+                            std::unique_ptr<AppReply> reply,
+                            Profile* profile) {
+    if (!profile) {
+      reply->SendError("profile not loaded");
+      return;
+    }
+    const std::string directory =
+        profile->GetOriginalProfile()->GetPath().value();
+    if (!off_the_record) {
+      ac_engine_call(name.c_str(), directory.c_str(), args.value().c_str(),
+                     &LinuxAppHost::ServiceReplyTrampoline, reply.release());
+      return;
+    }
+    std::optional<base::Value> parsed =
+        base::JSONReader::Read(args.value(), base::JSON_PARSE_RFC);
+    if (!parsed || !parsed->is_dict()) {
+      if (parsed) {
+        ardia::Cleanse(*parsed);
+      }
+      reply->SendError("bad arguments");
+      return;
+    }
+    parsed->GetDict().Set("offTheRecord", true);
+    std::string marked = SerializeJson(parsed->GetDict());
+    ardia::Cleanse(*parsed);
+    ac_engine_call(name.c_str(), directory.c_str(), marked.c_str(),
+                   &LinuxAppHost::ServiceReplyTrampoline, reply.release());
+    ardia::Cleanse(marked);
+  }
+
+  void DetachAllWindows() {
+    const std::set<uint64_t> windows = attached_windows_.Snapshot();
+    for (uint64_t handle : windows) {
+      DetachWindow(handle);
+    }
+    for (auto& [browser, hosted] : hosted_) {
+      const uint32_t page_xid = X11WindowOf(browser);
+      if (page_xid != 0) {
+        ReparentX11WindowToRoot(page_xid);
+      }
+    }
+    attached_windows_.Clear();
+  }
+
+  content::WebContents* FindTab(const std::string& key) const {
+    auto found = tabs_.find(key);
+    return found == tabs_.end() ? nullptr : found->second.get();
+  }
+
+  Browser* BrowserOf(content::WebContents* contents) const {
+    return contents ? static_cast<Browser*>(
+                          GlobalBrowserCollection::GetInstance()
+                              ->FindBrowserWithTab(contents))
+                    : nullptr;
+  }
+
+  Browser* OwnerOf(const TabStripModel* model) const {
+    for (const auto& [browser, hosted] : hosted_) {
+      if (browser->GetTabStripModel() == model) {
+        return browser;
+      }
+    }
+    for (Browser* browser : foreign_) {
+      if (browser->GetTabStripModel() == model) {
+        return browser;
+      }
+    }
+    return nullptr;
+  }
+
+  content::WebContents* FindOffered(const std::string& adopt) const {
+    const std::string_view prefix = kOfferedPrefix;
+    if (!adopt.starts_with(prefix)) {
+      return nullptr;
+    }
+    int id = 0;
+    if (!base::StringToInt(adopt.substr(prefix.size()), &id)) {
+      return nullptr;
+    }
+    std::vector<Browser*> browsers;
+    for (const auto& [browser, hosted] : hosted_) {
+      browsers.push_back(browser);
+    }
+    browsers.insert(browsers.end(), foreign_.begin(), foreign_.end());
+    for (Browser* browser : browsers) {
+      TabStripModel* model = browser->GetTabStripModel();
+      for (int i = 0; i < model->count(); ++i) {
+        content::WebContents* contents = model->GetWebContentsAt(i);
+        const AppTabObserver* observer = AppTabObserver::FromWebContents(contents);
+        if (AppTabObserver::TabIdOf(contents) == id &&
+            !(observer && observer->closed_by_host())) {
+          return contents;
+        }
+      }
+    }
+    return nullptr;
+  }
+
+  Browser* FreePageFor(uint64_t parent, Profile* profile, const Browser* except) {
+    for (auto& [browser, hosted] : hosted_) {
+      if (browser != except && hosted.parent == parent &&
+          hosted.profile == profile && hosted.shown.empty()) {
+        return browser;
+      }
+    }
+    return except ? NewPage(parent, profile) : nullptr;
+  }
+
+  Browser* BrowserFor(uint64_t parent, Profile* profile) {
+    if (Browser* free_page = FreePageFor(parent, profile, nullptr)) {
+      return free_page;
+    }
+    for (auto& [browser, hosted] : hosted_) {
+      if (hosted.parent == parent && hosted.profile == profile) {
+        return browser;
+      }
+    }
+    return NewPage(parent, profile);
+  }
+
+  Browser* NewPage(uint64_t parent, Profile* profile) {
+    Browser* browser = nullptr;
+    {
+      base::AutoReset<bool> creating(&creating_browser_, true);
+      BrowserWindowCreateParams params(BrowserWindowInterface::TYPE_NORMAL,
+                                       *profile, true);
+      params.omit_from_session_restore = true;
+      params.should_trigger_session_restore = false;
+      params.initial_bounds = gfx::Rect(0, 0, 1280, 800);
+      params.initial_show_state = ui::mojom::WindowShowState::kNormal;
+      browser = static_cast<Browser*>(CreateBrowserWindow(std::move(params)));
+    }
+    if (!browser) {
+      return nullptr;
+    }
+    HostedBrowser hosted;
+    hosted.parent = parent;
+    hosted.profile = profile;
+    hosted_[browser] = hosted;
+    browser->GetTabStripModel()->AddObserver(this);
+    ParkBrowser(browser);
+    return browser;
+  }
+
+  void ParkBrowser(Browser* browser) {
+    const uint32_t xid = X11WindowOf(browser);
+    if (xid != 0) {
+      ParkX11PageWindow(xid);
+    }
+  }
+
+  bool MoveTab(content::WebContents* contents, Browser* from, Browser* target) {
+    TabStripModel* source = from->GetTabStripModel();
+    const int index = source->GetIndexOfWebContents(contents);
+    if (index == TabStripModel::kNoTab) {
+      return false;
+    }
+    auto found = hosted_.find(from);
+    AppTabObserver* observer = AppTabObserver::FromWebContents(contents);
+    if (found != hosted_.end() && observer &&
+        found->second.shown == observer->key()) {
+      HidePage(from, found->second, false);
+    }
+    base::AutoReset<bool> moving(&moving_tab_, true);
+    std::unique_ptr<tabs::TabModel> moved = source->DetachTabAtForInsertion(index);
+    if (!moved) {
+      return false;
+    }
+    TabStripModel* dest = target->GetTabStripModel();
+    dest->InsertDetachedTabAt(dest->count(), std::move(moved),
+                              AddTabTypes::ADD_NONE);
+    return true;
+  }
+
+  bool PlaceTabInParent(content::WebContents* contents, uint64_t parent) {
+    Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+    Browser* from = BrowserOf(contents);
+    if (!from) {
+      return false;
+    }
+    auto current = hosted_.find(from);
+    if (current != hosted_.end() && current->second.parent == parent &&
+        current->second.profile == profile) {
+      return true;
+    }
+    Browser* target = BrowserFor(parent, profile);
+    if (!target) {
+      return false;
+    }
+    if (from == target) {
+      return true;
+    }
+    return MoveTab(contents, from, target);
+  }
+
+  void HidePage(Browser* browser, HostedBrowser& hosted, bool reparent_to_root) {
+    if (hosted.parent != 0) {
+      auto wanted = keyboard_wanted_.find(hosted.parent);
+      if (wanted != keyboard_wanted_.end() && wanted->second == hosted.shown) {
+        keyboard_wanted_.erase(wanted);
+      }
+    }
+    if (content::WebContents* shown = FindTab(hosted.shown)) {
+      NoteTabShownByHost(shown, false);
+      performance_manager::PageLiveStateDecorator::SetIsActiveTab(shown, false);
+      if (ExclusiveAccessManager* manager = ExclusiveAccessManager::From(browser)) {
+        manager->OnTabDeactivated(shown);
+      }
+    }
+    hosted.shown.clear();
+    const uint32_t xid = X11WindowOf(browser);
+    if (xid != 0 && (!hosted.app_owned_placement || reparent_to_root)) {
+      HideX11PageWindow(xid, reparent_to_root);
+    }
+  }
+
+  void CreateTab(base::DictValue args, uint64_t parent, AppReply reply) {
+    const std::string key = StringArg(args, "key");
+    if (key.empty()) {
+      reply.SendError("missing key");
+      return;
+    }
+    const std::string adopt = StringArg(args, "adopt");
+    if (!adopt.empty()) {
+      content::WebContents* offered = FindOffered(adopt);
+      if (!offered) {
+        reply.SendError("no such offered tab");
+        return;
+      }
+      offers_.erase(AppTabObserver::TabIdOf(offered));
+      if (!PlaceTabInParent(offered, parent)) {
+        reply.SendError("the offered tab could not move");
+        return;
+      }
+      tabs_[key] = offered;
+      AppTabObserver* observer = AppTabObserver::Bind(offered, key);
+      observer->NoteNavigation();
+      base::DictValue result;
+      result.Set("tab", AppTabObserver::TabIdOf(offered));
+      reply.SendDict(std::move(result));
+      return;
+    }
+    if (content::WebContents* existing = FindTab(key)) {
+      if (!PlaceTabInParent(existing, parent)) {
+        reply.SendError("the tab could not move");
+        return;
+      }
+      base::DictValue result;
+      result.Set("tab", AppTabObserver::TabIdOf(existing));
+      reply.SendDict(std::move(result));
+      return;
+    }
+    const std::string url = StringArg(args, "url");
+    const std::string profile_name = StringArg(args, "profile");
+    ResolveDesktopProfile(
+        profile_name,
+        base::BindOnce(&LinuxAppHost::FinishCreateTab, weak_factory_.GetWeakPtr(),
+                       key, url, parent, std::move(reply)));
+  }
+
+  void FinishCreateTab(std::string key,
+                       std::string url,
+                       uint64_t parent,
+                       AppReply reply,
+                       Profile* profile) {
+    if (!profile) {
+      reply.SendError("profile not loaded");
+      return;
+    }
+    if (content::WebContents* existing = FindTab(key)) {
+      PlaceTabInParent(existing, parent);
+      base::DictValue result;
+      result.Set("tab", AppTabObserver::TabIdOf(existing));
+      reply.SendDict(std::move(result));
+      return;
+    }
+    Browser* browser = BrowserFor(parent, profile);
+    if (!browser) {
+      reply.SendError("no browser for this profile");
+      return;
+    }
+    content::WebContents* contents = nullptr;
+    int64_t opening_navigation_id = 0;
+    {
+      base::AutoReset<bool> creating(&creating_tab_, true);
+      NavigateParams params(browser, GURL(url.empty() ? "about:blank" : url),
+                            ui::PAGE_TRANSITION_TYPED);
+      params.disposition = WindowOpenDisposition::kNewBackgroundTab;
+      params.window_action = NavigateParams::WindowAction::kNoAction;
+      base::WeakPtr<content::NavigationHandle> opening = Navigate(&params);
+      if (opening) {
+        opening_navigation_id = opening->GetNavigationId();
+      }
+      contents = params.navigated_or_inserted_contents;
+    }
+    if (!contents) {
+      reply.SendError("the tab did not open");
+      return;
+    }
+    tabs_[key] = contents;
+    AppTabObserver* observer = AppTabObserver::Bind(contents, key);
+    if (url.empty()) {
+      observer->WatchOpeningBlank(opening_navigation_id);
+    }
+    observer->NoteNavigation();
+    base::DictValue result;
+    result.Set("tab", AppTabObserver::TabIdOf(contents));
+    reply.SendDict(std::move(result));
+  }
+
+  base::DictValue ShowTab(const base::DictValue& args, uint64_t parent) {
+    const std::string key = StringArg(args, "key");
+    content::WebContents* contents = FindTab(key);
+    if (!contents) {
+      return ErrorDict("no such tab");
+    }
+    Browser* browser = BrowserOf(contents);
+    auto found = browser ? hosted_.find(browser) : hosted_.end();
+    if (found == hosted_.end()) {
+      return ErrorDict("the tab is not in a hosted window");
+    }
+    if (!args.FindBool("visible").value_or(true)) {
+      if (found->second.shown == key) {
+        HidePage(browser, found->second, false);
+      }
+      return OkDict();
+    }
+    if (parent == 0 || parent > 0xFFFFFFFFu) {
+      return ErrorDict("no window");
+    }
+    const bool free_slot =
+        found->second.shown.empty() || found->second.shown == key;
+    const bool same_parent =
+        found->second.parent == parent || found->second.parent == 0;
+    if (!free_slot || !same_parent) {
+      Browser* page = FreePageFor(
+          parent, Profile::FromBrowserContext(contents->GetBrowserContext()),
+          browser);
+      if (!page || !MoveTab(contents, browser, page)) {
+        return ErrorDict("no page window for the tab");
+      }
+      browser = page;
+      found = hosted_.find(browser);
+      if (found == hosted_.end()) {
+        return ErrorDict("the page window went away");
+      }
+    }
+    HostedBrowser& hosted = found->second;
+    const uint32_t page_xid = X11WindowOf(browser);
+    if (page_xid == 0) {
+      return ErrorDict("the browser has no window");
+    }
+    TabStripModel* model = browser->GetTabStripModel();
+    const int index = model->GetIndexOfWebContents(contents);
+    if (index != TabStripModel::kNoTab && index != model->active_index()) {
+      model->ActivateTabAt(index);
+    }
+    hosted.parent = parent;
+    const bool has_frame = args.FindDouble("width").has_value() &&
+                           args.FindDouble("height").has_value();
+    if (has_frame && !hosted.app_owned_placement) {
+      const bool unit_is_px = StringArg(args, "unit") == "px";
+      const double scale = DeviceScaleForBrowser(browser);
+      const FrameRect rect = ScaleFrameRect(
+          args.FindDouble("x").value_or(0.0),
+          args.FindDouble("y").value_or(0.0),
+          args.FindDouble("width").value_or(0.0),
+          args.FindDouble("height").value_or(0.0), unit_is_px, scale);
+      hosted.place = rect;
+      if (!ShowX11PageInParent(page_xid, static_cast<uint32_t>(parent), rect.x,
+                               rect.y, rect.width, rect.height, browser)) {
+        return ErrorDict("could not place X11 page window");
+      }
+    }
+    hosted.shown = key;
+    performance_manager::PageLiveStateDecorator::SetIsActiveTab(contents, true);
+    NoteTabInShownSlot(contents);
+    NoteTabShownByHost(contents, true);
+    return OkDict();
+  }
+
+  base::DictValue CloseTab(const base::DictValue& args) {
+    const std::string key = StringArg(args, "key");
+    content::WebContents* contents = FindTab(key);
+    if (!contents) {
+      return OkDict();
+    }
+    if (AppTabObserver* observer = AppTabObserver::FromWebContents(contents)) {
+      observer->set_closed_by_host();
+    }
+    Browser* browser = BrowserOf(contents);
+    auto found = browser ? hosted_.find(browser) : hosted_.end();
+    if (found != hosted_.end() && found->second.shown == key) {
+      HidePage(browser, found->second, false);
+    }
+    tabs_.erase(key);
+    AppTabObserver* observer = AppTabObserver::FromWebContents(contents);
+    const bool kept_for_reopen =
+        !(observer && observer->OnlyShowedOpeningBlank());
+    if (observer) {
+      observer->ReleaseKey();
+    }
+    if (!browser) {
+      return OkDict();
+    }
+    TabStripModel* model = browser->GetTabStripModel();
+    const int index = model->GetIndexOfWebContents(contents);
+    if (index == TabStripModel::kNoTab) {
+      return OkDict();
+    }
+    model->CloseWebContentsAt(
+        index, TabCloseTypes::CLOSE_USER_GESTURE |
+                   (kept_for_reopen ? TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB
+                                    : TabCloseTypes::CLOSE_NONE));
+    return OkDict();
+  }
+
+  base::DictValue DiscardOffer(const base::DictValue& args) {
+    content::WebContents* contents = FindOffered(StringArg(args, "adopt"));
+    if (!contents) {
+      return OkDict();
+    }
+    AppTabObserver* observer = AppTabObserver::FromWebContents(contents);
+    if (observer && !observer->key().empty()) {
+      return ErrorDict("the tab is in use");
+    }
+    CloseOffered(contents);
+    return OkDict();
+  }
+
+  void CloseOffered(content::WebContents* contents) {
+    offers_.erase(AppTabObserver::TabIdOf(contents));
+    AppTabObserver* observer = AppTabObserver::FromWebContents(contents);
+    if (observer && !observer->key().empty()) {
+      return;
+    }
+    Browser* browser = BrowserOf(contents);
+    if (!browser) {
+      return;
+    }
+    TabStripModel* model = browser->GetTabStripModel();
+    const int index = model->GetIndexOfWebContents(contents);
+    if (index != TabStripModel::kNoTab) {
+      model->CloseWebContentsAt(index, TabCloseTypes::CLOSE_NONE);
+    }
+  }
+
+  std::string KeyboardPage() const {
+    const uint32_t focused = FocusedX11Window();
+    if (focused == 0) {
+      return std::string();
+    }
+    for (const auto& [browser, hosted] : hosted_) {
+      if (hosted.shown.empty()) {
+        continue;
+      }
+      const uint32_t page_xid = X11WindowOf(browser);
+      if (page_xid != 0 &&
+          (focused == page_xid || X11WindowIsChildOf(focused, page_xid))) {
+        return hosted.shown;
+      }
+    }
+    return std::string();
+  }
+
+  base::DictValue HostInfo() const {
+    base::DictValue result;
+    const std::string version(version_info::GetVersionNumber());
+    result.Set("chromium", version);
+    result.Set("chromiumVersion", version);
+    if (g_browser_process && g_browser_process->profile_manager()) {
+      result.Set("userDataDir",
+                 g_browser_process->profile_manager()->user_data_dir().value());
+    } else {
+      result.Set("userDataDir", "");
+    }
+    result.Set("privateSessions", 0);
+    result.Set("pageWindows", static_cast<int>(hosted_.size()));
+    result.Set("popupBrowsers", static_cast<int>(popup_browsers_.size()));
+    result.Set("offers", static_cast<int>(offers_.size()));
+    result.Set("testInstance", TestInstance());
+    result.Set("keyboardPage", KeyboardPage());
+    result.Set("keyboardMayMove", !BackgroundInstance());
+    base::ListValue wanted;
+    for (const auto& [parent, key] : keyboard_wanted_) {
+      wanted.Append(key);
+    }
+    result.Set("keyboardWanted", std::move(wanted));
+    result.Set("keepAlive", keep_alive_ != nullptr);
+    result.Set("askBeforeTerminating", ask_before_terminating_);
+    return result;
+  }
+
+  base::DictValue ListTabs() const {
+    base::ListValue tabs;
+    for (const auto& [key, contents] : tabs_) {
+      if (!contents) {
+        continue;
+      }
+      base::DictValue tab;
+      tab.Set("key", key);
+      tab.Set("tab", AppTabObserver::TabIdOf(contents));
+      tab.Set("url", contents->GetVisibleURL().spec());
+      tab.Set("title", base::UTF16ToUTF8(contents->GetTitle()));
+      tab.Set("loading", contents->IsLoading());
+      tab.Set("discarded", contents->WasDiscarded());
+      tab.Set("visible", contents->GetVisibility() == content::Visibility::VISIBLE);
+      tab.Set("session", 0);
+      Browser* browser = BrowserOf(contents);
+      auto found = browser ? hosted_.find(browser) : hosted_.end();
+      tab.Set("shown", found != hosted_.end() && found->second.shown == key);
+      const uint32_t xid = X11WindowOf(browser);
+      const std::optional<WindowGeometry> geom =
+          xid ? X11WindowGeometry(xid) : std::nullopt;
+      tab.Set("windowVisible", geom && geom->mapped);
+      tab.Set("left", geom ? geom->x : 0);
+      tab.Set("top", geom ? geom->y : 0);
+      tab.Set("width", geom ? geom->width : 0);
+      tab.Set("height", geom ? geom->height : 0);
+      tabs.Append(std::move(tab));
+    }
+    base::DictValue result;
+    result.Set("tabs", std::move(tabs));
+    return result;
+  }
+
+  void DispatchTabCall(const base::DictValue& args, AppReply reply) {
+    const std::string key = StringArg(args, "key");
+    content::WebContents* contents = FindTab(key);
+    if (!contents) {
+      reply.SendError("no such tab");
+      return;
+    }
+    const std::string method = StringArg(args, "method");
+    content::NavigationController& controller = contents->GetController();
+    if (method == "loadUrl") {
+      const bool user_initiated = args.FindBool("userInitiated").value_or(false);
+      content::NavigationController::LoadURLParams params(
+          GURL(StringArg(args, "url")));
+      params.transition_type =
+          user_initiated
+              ? ui::PageTransitionFromInt(ui::PAGE_TRANSITION_TYPED |
+                                          ui::PAGE_TRANSITION_FROM_ADDRESS_BAR)
+              : ui::PAGE_TRANSITION_AUTO_TOPLEVEL;
+      params.has_user_gesture = user_initiated;
+      AppTabObserver* observer = AppTabObserver::FromWebContents(contents);
+      if (observer && observer->OnlyShowedOpeningBlank()) {
+        params.should_replace_current_entry = true;
+      }
+      controller.LoadURLWithParams(params);
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "goBack") {
+      if (controller.CanGoBack()) {
+        controller.GoBack();
+      }
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "goForward") {
+      if (controller.CanGoForward()) {
+        controller.GoForward();
+      }
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "goToOffset") {
+      const int offset = IntArg(args, "offset");
+      if (controller.CanGoToOffset(offset)) {
+        controller.GoToOffset(offset);
+      }
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "reload") {
+      controller.Reload(content::ReloadType::NORMAL, true);
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "forceReload") {
+      controller.Reload(content::ReloadType::BYPASSING_CACHE, true);
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "stopLoading") {
+      contents->Stop();
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "setMuted") {
+      contents->SetAudioMuted(args.FindBool("muted").value_or(false));
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "focus") {
+      Browser* browser = BrowserOf(contents);
+      const uint32_t page_xid = X11WindowOf(browser);
+      if (page_xid != 0 && !BackgroundInstance()) {
+        FocusX11PageWindow(page_xid);
+      }
+      contents->Focus();
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "find") {
+      if (auto* helper = find_in_page::FindTabHelper::FromWebContents(contents)) {
+        helper->StartFinding(base::UTF8ToUTF16(StringArg(args, "text")),
+                             args.FindBool("forward").value_or(true), false,
+                             true);
+      }
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "stopFinding") {
+      if (auto* helper = find_in_page::FindTabHelper::FromWebContents(contents)) {
+        helper->StopFinding(find_in_page::SelectionAction::kClear);
+      }
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "zoomStep") {
+      const std::string direction = StringArg(args, "direction");
+      content::PageZoom action = content::PAGE_ZOOM_RESET;
+      if (direction == "in") {
+        action = content::PAGE_ZOOM_IN;
+      } else if (direction == "out") {
+        action = content::PAGE_ZOOM_OUT;
+      }
+      zoom::PageZoom::Zoom(contents, action);
+      if (AppTabObserver* observer = AppTabObserver::FromWebContents(contents)) {
+        observer->SendZoom(true);
+      }
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "navigationEntries") {
+      base::ListValue entries;
+      const int current = controller.GetCurrentEntryIndex();
+      for (int i = 0; i < controller.GetEntryCount(); ++i) {
+        content::NavigationEntry* entry = controller.GetEntryAtIndex(i);
+        base::DictValue item;
+        item.Set("index", i);
+        item.Set("url", entry->GetVirtualURL().spec());
+        item.Set("title", base::UTF16ToUTF8(entry->GetTitleForDisplay()));
+        item.Set("current", i == current);
+        entries.Append(std::move(item));
+      }
+      base::DictValue result;
+      result.Set("entries", std::move(entries));
+      reply.SendDict(std::move(result));
+      return;
+    }
+    if (method == "getSecurityInfo") {
+      reply.SendDict(SecurityInfoFor(contents));
+      return;
+    }
+    if (method == "showDevTools") {
+      DevToolsWindow::OpenDevToolsWindow(
+          contents, DevToolsToggleAction::Show(),
+          DevToolsOpenedByAction::kMainMenuOrCommandShortcut);
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "openBlockedPopup") {
+      int32_t popup_id = 0;
+      if (base::StringToInt(StringArg(args, "id"), &popup_id)) {
+        if (auto* helper =
+                blocked_content::PopupBlockerTabHelper::FromWebContents(contents)) {
+          helper->ShowBlockedPopup(popup_id,
+                                   WindowOpenDisposition::kNewForegroundTab);
+        }
+      }
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "discard") {
+      auto* unit = resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
+          contents);
+      const bool discarded =
+          unit && unit->DiscardTab(::mojom::LifecycleUnitDiscardReason::EXTERNAL);
+      base::DictValue result;
+      result.Set("outcome", discarded ? "discarded" : "kept");
+      reply.SendDict(std::move(result));
+      return;
+    }
+    if (method == "sleepIfHidden") {
+      const double seconds = args.FindDouble("seconds").value_or(0.0);
+      base::ListValue kept = SleepLinuxTabIfHidden(contents, seconds);
+      base::DictValue result;
+      result.Set("keptBy", std::move(kept));
+      reply.SendDict(std::move(result));
+      return;
+    }
+    if (method == "setFrozen") {
+      contents->SetPageFrozen(args.FindBool("frozen").value_or(false));
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "executeJavaScript") {
+      if (content::RenderFrameHost* frame = contents->GetPrimaryMainFrame()) {
+        frame->ExecuteJavaScriptInIsolatedWorld(
+            base::UTF8ToUTF16(StringArg(args, "code")), base::NullCallback(),
+            1);
+      }
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (method == "evaluate") {
+      EvaluateTabScript(contents, StringArg(args, "code"), false,
+                        std::move(reply));
+      return;
+    }
+    reply.SendError("unsupported");
+  }
+
+  void EvaluateTabScript(content::WebContents* contents,
+                         const std::string& code,
+                         bool v2_shape,
+                         AppReply reply) {
+    content::RenderFrameHost* frame =
+        contents ? contents->GetPrimaryMainFrame() : nullptr;
+    if (!frame || !frame->IsRenderFrameLive()) {
+      base::DictValue result;
+      result.Set(v2_shape ? "json" : "result", base::Value());
+      reply.SendDict(std::move(result));
+      return;
+    }
+    frame->ExecuteJavaScriptInIsolatedWorld(
+        base::UTF8ToUTF16(code),
+        base::BindOnce(
+            [](bool use_v2, AppReply done, base::Value value) {
+              base::DictValue out;
+              if (value.is_none()) {
+                out.Set(use_v2 ? "json" : "result", base::Value());
+              } else {
+                out.Set(use_v2 ? "json" : "result", SerializeJson(value));
+              }
+              done.SendDict(std::move(out));
+            },
+            v2_shape, std::move(reply)),
+        1);
+  }
+
+  void DispatchTabOp(const base::DictValue& args, AppReply reply) {
+    const std::string key = StringArg(args, "key");
+    content::WebContents* contents = FindTab(key);
+    if (!contents) {
+      reply.SendError("no such tab");
+      return;
+    }
+    const std::string op = StringArg(args, "op");
+    if (op == "nativeView") {
+      const int which = IntArg(args, "which", 0);
+      base::DictValue result;
+      if (which == 0) {
+        Browser* browser = BrowserOf(contents);
+        const uint32_t xid = X11WindowOf(browser);
+        if (xid != 0) {
+          if (auto found = hosted_.find(browser); found != hosted_.end()) {
+            found->second.app_owned_placement = true;
+          }
+          result.Set("handle", FormatDecimalUint64(xid));
+        } else {
+          result.Set("handle", base::Value());
+        }
+      } else {
+        result.Set("handle", base::Value());
+      }
+      reply.SendDict(std::move(result));
+      return;
+    }
+    if (op == "setZoom") {
+      if (std::optional<double> factor = args.FindDouble("zoom")) {
+        if (*factor > 0.0) {
+          zoom::ZoomController::FromWebContents(contents)->SetZoomLevel(
+              blink::ZoomFactorToZoomLevel(*factor));
+        }
+      }
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (op == "loadIfNeeded") {
+      contents->GetController().LoadIfNecessary();
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (op == "closeDevTools") {
+      if (Browser* browser = BrowserOf(contents);
+          browser && DevToolsWindow::GetInstanceForInspectedWebContents(contents)) {
+        DevToolsWindow::ToggleDevToolsWindow(browser,
+                                             DevToolsToggleAction::Toggle());
+      }
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (op == "exitFullscreen") {
+      if (contents->IsFullscreen()) {
+        contents->ExitFullscreen(false);
+      }
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (op == "hasLiveFrame") {
+      content::RenderFrameHost* frame = contents->GetPrimaryMainFrame();
+      reply.SendValue(base::Value(frame && frame->IsRenderFrameLive()));
+      return;
+    }
+    if (op == "discard" || op == "unloadKeepingHistory") {
+      auto* unit = resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
+          contents);
+      const bool discarded =
+          unit && unit->DiscardTab(::mojom::LifecycleUnitDiscardReason::EXTERNAL);
+      reply.SendValue(base::Value(discarded));
+      return;
+    }
+    if (op == "evaluate") {
+      EvaluateTabScript(contents, StringArg(args, "code"), true,
+                        std::move(reply));
+      return;
+    }
+    if (op == "sleepIfUnused") {
+      const double seconds = args.FindDouble("seconds").value_or(0.0);
+      base::ListValue kept = SleepLinuxTabIfUnused(contents, seconds, {});
+      base::DictValue result;
+      result.Set("keptBy", std::move(kept));
+      reply.SendDict(std::move(result));
+      return;
+    }
+    if (op == "wakeIfSleeping") {
+      const bool was_discarded = contents->WasDiscarded();
+      if (was_discarded) {
+        contents->GetController().LoadIfNecessary();
+      }
+      reply.SendValue(base::Value(was_discarded));
+      return;
+    }
+    reply.SendError("unsupported");
+  }
+
+  void DispatchEngineOp(const base::DictValue& args, AppReply reply) {
+    const std::string op = StringArg(args, "op");
+    if (op == "chromiumVersion") {
+      reply.SendValue(base::Value(std::string(version_info::GetVersionNumber())));
+      return;
+    }
+    if (op == "keepAliveState") {
+      base::DictValue state;
+      state.Set("active", keep_alive_ != nullptr);
+      reply.SendDict(std::move(state));
+      return;
+    }
+    if (op == "askBeforeTerminating") {
+      ask_before_terminating_ = args.FindBool("enabled").value_or(false);
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (op == "answerTerminate") {
+      base::DictValue result = OkDict();
+      result.Set("current", false);
+      reply.SendDict(std::move(result));
+      return;
+    }
+    reply.SendError("unsupported");
+  }
+
+  void DispatchProfileOp(const base::DictValue& args, AppReply reply) {
+    const std::string op = StringArg(args, "op");
+    const std::string profile = StringArg(args, "profile");
+    if (op == "release") {
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (op == "offTheRecord") {
+      base::DictValue result;
+      result.Set("profile", "@" + profile);
+      reply.SendDict(std::move(result));
+      return;
+    }
+    reply.SendError("unsupported");
+  }
+
+  void DispatchWindowOp(const base::DictValue& args,
+                        uint64_t window_handle,
+                        AppReply reply) {
+    const std::string op = StringArg(args, "op");
+    if (op == "close") {
+      DetachWindow(window_handle);
+      reply.SendDict(OkDict());
+      return;
+    }
+    reply.SendError("unsupported");
+  }
+
+  void DispatchHostCall(std::string_view verb,
+                        base::DictValue args,
+                        uint64_t window_handle,
+                        AppReply reply) {
+    if (verb == "tab.create") {
+      CreateTab(std::move(args), window_handle, std::move(reply));
+      return;
+    }
+    if (verb == "tab.show") {
+      reply.SendDict(ShowTab(args, window_handle));
+      return;
+    }
+    if (verb == "tab.close") {
+      reply.SendDict(CloseTab(args));
+      return;
+    }
+    if (verb == "tab.discard") {
+      reply.SendDict(DiscardOffer(args));
+      return;
+    }
+    if (verb == "tab.offerHeard") {
+      if (content::WebContents* contents = FindOffered(StringArg(args, "adopt"))) {
+        if (auto found = offers_.find(AppTabObserver::TabIdOf(contents));
+            found != offers_.end()) {
+          found->second.heard = true;
+        }
+      }
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (verb == "tab.call") {
+      DispatchTabCall(args, std::move(reply));
+      return;
+    }
+    if (verb == "tabs.list") {
+      reply.SendDict(ListTabs());
+      return;
+    }
+    if (verb == "keyboard.page") {
+      base::DictValue result = OkDict();
+      result.Set("key", KeyboardPage());
+      reply.SendDict(std::move(result));
+      return;
+    }
+    if (verb == "keyboard.forget") {
+      keyboard_wanted_.erase(window_handle);
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (verb == "host.info") {
+      reply.SendDict(HostInfo());
+      return;
+    }
+    if (verb == "profile.release") {
+      reply.SendDict(OkDict());
+      return;
+    }
+    if (verb == "app.quit") {
+      reply.SendDict(OkDict());
+      base::DictValue will_shut_down;
+      will_shut_down.Set("event", "willShutDown");
+      Emit("bridge", std::move(will_shut_down));
+      if (ui_task_runner_) {
+        ui_task_runner_->PostTask(FROM_HERE, base::BindOnce(&chrome::AttemptExit));
+      }
+      return;
+    }
+    if (verb == "tab.op") {
+      DispatchTabOp(args, std::move(reply));
+      return;
+    }
+    if (verb == "engine.op") {
+      DispatchEngineOp(args, std::move(reply));
+      return;
+    }
+    if (verb == "profile.op") {
+      DispatchProfileOp(args, std::move(reply));
+      return;
+    }
+    if (verb == "window.op") {
+      DispatchWindowOp(args, window_handle, std::move(reply));
+      return;
+    }
+    reply.SendError("unsupported");
+  }
+
+  void ExpireOffer(int tab_id) {
+    auto found = offers_.find(tab_id);
+    if (found == offers_.end() || found->second.heard) {
+      return;
+    }
+    base::WeakPtr<content::WebContents> contents = found->second.contents;
+    offers_.erase(found);
+    if (contents) {
+      CloseOffered(contents.get());
+    }
+  }
+
+  void NoteOpenedTab(Browser* browser,
+                     TabStripModel* model,
+                     content::WebContents* contents,
+                     int index,
+                     bool foreground) {
+    const int tab_id = AppTabObserver::TabIdOf(contents);
+    uint64_t parent = 0;
+    if (auto found = hosted_.find(browser); found != hosted_.end()) {
+      parent = found->second.parent;
+    }
+    offers_[tab_id] = {contents->GetWeakPtr(), parent, false};
+    if (ui_task_runner_) {
+      ui_task_runner_->PostDelayedTask(
+          FROM_HERE,
+          base::BindOnce(&LinuxAppHost::ExpireOffer, weak_factory_.GetWeakPtr(),
+                         tab_id),
+          kOfferDeadline);
+    }
+    base::DictValue payload;
+    payload.Set("adopt", kOfferedPrefix + base::NumberToString(tab_id));
+    payload.Set("url", contents->GetVisibleURL().spec());
+    payload.Set("foreground", foreground);
+    payload.Set("window", foreign_.contains(browser));
+    payload.Set("profile", DesktopNameOfProfile(browser->GetProfile()));
+    std::string opener_key;
+    content::WebContents* opener = nullptr;
+    if (tabs::TabInterface* opener_tab = model->GetOpenerOfTabAt(index)) {
+      opener = opener_tab->GetContents();
+    }
+    if (!opener) {
+      opener = contents->GetFirstWebContentsInLiveOriginalOpenerChain();
+    }
+    if (opener) {
+      if (AppTabObserver* observer = AppTabObserver::FromWebContents(opener)) {
+        opener_key = observer->key();
+      }
+    }
+    payload.Set("opener", opener_key);
+    payload.Set("parent", FormatDecimalUint64(parent));
+    payload.Set("fromClick", false);
+    Emit("tab.opened", std::move(payload));
+  }
+
+  void OnTabStripModelChanged(TabStripModel* tab_strip_model,
+                              const TabStripModelChange& change,
+                              const TabStripSelectionChange& selection) override {
+    Browser* browser = OwnerOf(tab_strip_model);
+    if (!browser) {
+      return;
+    }
+    if (change.type() == TabStripModelChange::kInserted) {
+      if (creating_tab_ || moving_tab_) {
+        return;
+      }
+      for (const auto& inserted : change.GetInsert()->contents) {
+        content::WebContents* contents = inserted.contents;
+        AppTabObserver* observer = AppTabObserver::FromWebContents(contents);
+        if (observer && (!observer->key().empty() || observer->closed_by_host())) {
+          continue;
+        }
+        NoteOpenedTab(browser, tab_strip_model, contents, inserted.index,
+                      selection.new_contents == contents);
+      }
+      return;
+    }
+    if (change.type() == TabStripModelChange::kRemoved) {
+      for (const auto& removed : change.GetRemove()->contents) {
+        if (removed.remove_reason != TabRemovedReason::kDeleted) {
+          continue;
+        }
+        offers_.erase(AppTabObserver::TabIdOf(removed.contents));
+        AppTabObserver* observer =
+            AppTabObserver::FromWebContents(removed.contents);
+        if (!observer || observer->key().empty()) {
+          continue;
+        }
+        if (auto found = hosted_.find(browser);
+            found != hosted_.end() && found->second.shown == observer->key()) {
+          HidePage(browser, found->second, false);
+        }
+        if (!observer->closed_by_host()) {
+          observer->Send("windowClose", base::DictValue());
+        }
+        tabs_.erase(observer->key());
+      }
+    }
+  }
+
+  void OnBrowserCreated(BrowserWindowInterface* browser) override {
+    if (browser->GetType() == BrowserWindowInterface::TYPE_POPUP) {
+      popup_browsers_.insert(static_cast<Browser*>(browser));
+      return;
+    }
+    if (creating_browser_ ||
+        browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
+      return;
+    }
+    Browser* foreign = static_cast<Browser*>(browser);
+    foreign_.insert(foreign);
+    foreign->GetTabStripModel()->AddObserver(this);
+    ParkBrowser(foreign);
+  }
+
+  void OnBrowserClosed(BrowserWindowInterface* browser) override {
+    Browser* closed = static_cast<Browser*>(browser);
+    hosted_.erase(closed);
+    foreign_.erase(closed);
+    popup_browsers_.erase(closed);
+  }
+
+  void* library_handle_ = nullptr;
+  ArdiaAppStopFunction stop_fn_ = nullptr;
+  ArdiaAppStartFailureTextFunction failure_text_fn_ = nullptr;
+  ArdiaEngineEventSink event_sink_ = nullptr;
+  void* event_sink_context_ = nullptr;
+  ArdiaEngineAsk question_handler_ = nullptr;
+  void* question_handler_context_ = nullptr;
+  ArdiaEngineTask display_dispatch_ = nullptr;
+  void* display_dispatch_context_ = nullptr;
+  bool ask_before_terminating_ = false;
+  bool creating_browser_ = false;
+  bool creating_tab_ = false;
+  bool moving_tab_ = false;
+
+  std::unique_ptr<ScopedKeepAlive> keep_alive_;
+  scoped_refptr<base::SingleThreadTaskRunner> ui_task_runner_;
+  LinuxDisplayInfo display_info_;
+  LinuxFdWatchRegistry fd_watches_;
+  AttachedWindows attached_windows_;
+  std::map<Browser*, HostedBrowser> hosted_;
+  std::set<Browser*> foreign_;
+  std::set<Browser*> popup_browsers_;
+  std::map<std::string, raw_ptr<content::WebContents>> tabs_;
+  std::map<int, Offer> offers_;
+  std::map<uint64_t, std::string> keyboard_wanted_;
+  base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
+      browser_observation_{this};
+  base::WeakPtrFactory<LinuxAppHost> weak_factory_{this};
+};
+
+LinuxAppHost& TheHost() {
+  static base::NoDestructor<LinuxAppHost> host;
+  return *host;
+}
+
+AppTabObserver::AppTabObserver(content::WebContents* contents)
+    : content::WebContentsObserver(contents),
+      content::WebContentsUserData<AppTabObserver>(*contents),
+      discarded_(contents->WasDiscarded()) {}
+
+AppTabObserver::~AppTabObserver() = default;
+
+AppTabObserver* AppTabObserver::Bind(content::WebContents* contents,
+                                     std::string key) {
+  CreateForWebContents(contents);
+  AppTabObserver* observer = FromWebContents(contents);
+  observer->key_ = std::move(key);
+  observer->ObserveHelpers();
+  return observer;
+}
+
+int AppTabObserver::TabIdOf(content::WebContents* contents) {
+  return sessions::SessionTabHelper::IdForTab(contents).id();
+}
+
+void AppTabObserver::WatchOpeningBlank(int64_t navigation_id) {
+  opening_navigation_id_ = navigation_id;
+  content::NavigationController& controller = web_contents()->GetController();
+  content::NavigationEntry* committed = controller.GetLastCommittedEntry();
+  if (!navigation_id && controller.GetEntryCount() == 1 && committed &&
+      !committed->IsInitialEntry() && committed->GetURL().IsAboutBlank()) {
+    opening_entry_id_ = committed->GetUniqueID();
+  }
+}
+
+bool AppTabObserver::OnlyShowedOpeningBlank() const {
+  content::NavigationController& controller = web_contents()->GetController();
+  content::NavigationEntry* committed = controller.GetLastCommittedEntry();
+  return controller.GetEntryCount() == 1 && committed && opening_entry_id_ &&
+         committed->GetUniqueID() == opening_entry_id_;
+}
+
+void AppTabObserver::Send(std::string_view name, base::DictValue data) {
+  if (key_.empty()) {
+    return;
+  }
+  base::DictValue payload;
+  payload.Set("key", key_);
+  payload.Set("name", name);
+  payload.Set("data", std::move(data));
+  TheHost().Emit("tab", std::move(payload));
+}
+
+void AppTabObserver::NoteNavigation() {
+  if (navigation_pending_) {
+    return;
+  }
+  navigation_pending_ = true;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&AppTabObserver::SendNavigation,
+                                weak_factory_.GetWeakPtr()));
+}
+
+void AppTabObserver::SendNavigation() {
+  navigation_pending_ = false;
+  content::WebContents* contents = web_contents();
+  if (!contents) {
+    return;
+  }
+  content::NavigationController& controller = contents->GetController();
+  const bool no_page = left_by_download_ && !contents->IsLoading();
+  base::DictValue data;
+  data.Set("url", no_page ? std::string() : contents->GetVisibleURL().spec());
+  data.Set("title",
+           no_page ? std::string() : base::UTF16ToUTF8(contents->GetTitle()));
+  data.Set("canGoBack", controller.CanGoBack());
+  data.Set("canGoForward", controller.CanGoForward());
+  data.Set("isLoading", contents->ShouldShowLoadingUI());
+  data.Set("committedUrl", contents->GetLastCommittedURL().spec());
+  if (http_status_) {
+    data.Set("httpStatus", http_status_);
+  }
+  if (std::optional<SkColor> color = contents->GetThemeColor()) {
+    data.Set("themeColor",
+             base::StringPrintf("#%02x%02x%02x", SkColorGetR(*color),
+                                SkColorGetG(*color), SkColorGetB(*color)));
+    data.Set("themeColorSource", "meta");
+  } else {
+    data.Set("themeColor", base::Value());
+    data.Set("themeColorSource", base::Value());
+  }
+  Send("navigation", std::move(data));
+}
+
+void AppTabObserver::SendZoom(bool user) {
+  if (!web_contents()) {
+    return;
+  }
+  const double zoom_factor = blink::ZoomLevelToZoomFactor(
+      zoom::ZoomController::GetZoomLevelForWebContents(web_contents()));
+  base::DictValue data;
+  data.Set("zoom", std::round(zoom_factor * 100.0) / 100.0);
+  data.Set("host", std::string(web_contents()->GetVisibleURL().host()));
+  data.Set("isDefault", std::fabs(zoom_factor - 1.0) < 0.001);
+  data.Set("pinchScale",
+           pinch_scale_ > 0.0 ? std::min<double>(pinch_scale_, 100.0) : 1.0);
+  data.Set("user", user);
+  Send("zoom", std::move(data));
+}
+
+void AppTabObserver::ObserveHelpers() {
+  content::WebContents* contents = web_contents();
+  if (!contents) {
+    return;
+  }
+  if (!favicon_observation_.IsObserving()) {
+    if (auto* driver = favicon::ContentFaviconDriver::FromWebContents(contents)) {
+      favicon_observation_.Observe(driver);
+    }
+  }
+  if (!find_helper_) {
+    find_helper_ = find_in_page::FindTabHelper::FromWebContents(contents);
+    if (find_helper_) {
+      find_helper_->AddObserver(this);
+    }
+  }
+  if (!zoom_) {
+    zoom_ = zoom::ZoomController::FromWebContents(contents);
+    if (zoom_) {
+      zoom_->AddObserver(this);
+    }
+  }
+  if (!popups_) {
+    popups_ = blocked_content::PopupBlockerTabHelper::FromWebContents(contents);
+    if (popups_) {
+      popups_->manager()->AddObserver(this);
+    }
+  }
+  if (!audible_subscription_) {
+    if (auto* helper = RecentlyAudibleHelper::FromWebContents(contents)) {
+      audible_subscription_ = helper->RegisterRecentlyAudibleChangedCallback(
+          base::BindRepeating(&AppTabObserver::OnRecentlyAudibleChanged,
+                              base::Unretained(this)));
+    }
+  }
+}
+
+void AppTabObserver::CheckSecurity() {
+  if (key_.empty() || !web_contents()) {
+    return;
+  }
+  base::DictValue info = SecurityInfoFor(web_contents());
+  std::string json = SerializeJson(info);
+  if (json == last_security_json_) {
+    return;
+  }
+  last_security_json_ = std::move(json);
+  Send("security", std::move(info));
+}
+
+void AppTabObserver::OnRecentlyAudibleChanged(bool) {
+  Send("media", MediaStateFor(web_contents()));
+}
+
+void AppTabObserver::SendBlockedPopup(int32_t popup_id, base::DictValue popup) {
+  if (!popups_ || !popups_->GetBlockedPopupRequests().contains(popup_id)) {
+    return;
+  }
+  Send("popupBlocked", std::move(popup));
+}
+
+void AppTabObserver::DidStartNavigation(content::NavigationHandle* handle) {
+  if (!handle->IsInPrimaryMainFrame()) {
+    return;
+  }
+  if (discarded_ && !web_contents()->WasDiscarded()) {
+    discarded_ = false;
+    Send("ready", base::DictValue());
+  }
+  left_by_download_ = false;
+  NoteNavigation();
+}
+
+void AppTabObserver::DidFinishNavigation(content::NavigationHandle* handle) {
+  ObserveHelpers();
+  if (!handle->IsInPrimaryMainFrame()) {
+    return;
+  }
+  if (handle->IsDownload()) {
+    base::DictValue data;
+    data.Set("url", handle->GetURL().spec());
+    data.Set("committedUrl", web_contents()->GetLastCommittedURL().spec());
+    data.Set("skipped", false);
+    Send("downloadNavigation", std::move(data));
+  }
+  if (handle->HasCommitted() && !handle->IsSameDocument()) {
+    const net::HttpResponseHeaders* headers = handle->GetResponseHeaders();
+    http_status_ = headers ? headers->response_code() : 0;
+  }
+  if (opening_navigation_id_ &&
+      handle->GetNavigationId() == opening_navigation_id_) {
+    content::NavigationEntry* entry = handle->GetNavigationEntry();
+    if (handle->HasCommitted() && entry && entry->GetURL().IsAboutBlank()) {
+      opening_entry_id_ = entry->GetUniqueID();
+    }
+    opening_navigation_id_ = 0;
+  }
+  if (handle->HasCommitted() && handle->IsErrorPage()) {
+    base::DictValue data;
+    data.Set("url", handle->GetURL().spec());
+    data.Set("code", static_cast<int>(handle->GetNetErrorCode()));
+    data.Set("text", net::ErrorToShortString(handle->GetNetErrorCode()));
+    Send("loadError", std::move(data));
+  }
+  left_by_download_ =
+      handle->IsDownload() && web_contents()->GetLastCommittedURL().is_empty();
+  if (handle->HasCommitted()) {
+    CheckSecurity();
+  }
+  NoteNavigation();
+}
+
+void AppTabObserver::DidStartLoading() {
+  ObserveHelpers();
+  NoteNavigation();
+}
+
+void AppTabObserver::DidStopLoading() {
+  CheckSecurity();
+  NoteNavigation();
+}
+
+void AppTabObserver::LoadProgressChanged(double progress) {
+  base::DictValue data;
+  data.Set("progress", progress);
+  Send("progress", std::move(data));
+}
+
+void AppTabObserver::TitleWasSet(content::NavigationEntry*) {
+  NoteNavigation();
+}
+
+void AppTabObserver::DidChangeThemeColor() {
+  NoteNavigation();
+}
+
+void AppTabObserver::DidChangeVisibleSecurityState() {
+  CheckSecurity();
+}
+
+void AppTabObserver::NavigationListPruned(const content::PrunedDetails&) {
+  NoteNavigation();
+}
+
+void AppTabObserver::NavigationEntriesDeleted() {
+  NoteNavigation();
+}
+
+void AppTabObserver::DidUpdateAudioMutingState(bool) {
+  Send("media", MediaStateFor(web_contents()));
+}
+
+void AppTabObserver::OnWebContentsFocused(content::RenderWidgetHost*) {
+  Send("focus", base::DictValue());
+}
+
+void AppTabObserver::PrimaryMainFrameRenderProcessGone(
+    base::TerminationStatus status) {
+  if (status == base::TERMINATION_STATUS_NORMAL_TERMINATION ||
+      status == base::TERMINATION_STATUS_STILL_RUNNING) {
+    return;
+  }
+  base::DictValue data;
+  data.Set("status", static_cast<int>(status));
+  Send("crashed", std::move(data));
+}
+
+void AppTabObserver::WasDiscarded() {
+  discarded_ = true;
+  base::DictValue data;
+  data.Set("url", web_contents()->GetVisibleURL().spec());
+  Send("discarded", std::move(data));
+}
+
+void AppTabObserver::OnPageScaleFactorChanged(float page_scale_factor) {
+  pinch_scale_ = page_scale_factor;
+  SendZoom(false);
+}
+
+void AppTabObserver::DidToggleFullscreenModeForTab(bool entered_fullscreen,
+                                                   bool) {
+  if (entered_fullscreen == fullscreen_) {
+    return;
+  }
+  fullscreen_ = entered_fullscreen;
+  base::DictValue data;
+  data.Set("fullscreen", entered_fullscreen);
+  Send("fullscreen", std::move(data));
+}
+
+void AppTabObserver::WebContentsDestroyed() {
+  audible_subscription_ = {};
+  favicon_observation_.Reset();
+  if (popups_) {
+    popups_->manager()->RemoveObserver(this);
+    popups_ = nullptr;
+  }
+  if (zoom_) {
+    zoom_->RemoveObserver(this);
+    zoom_ = nullptr;
+  }
+  if (find_helper_) {
+    find_helper_->RemoveObserver(this);
+    find_helper_ = nullptr;
+  }
+  TheHost().TabDestroyed(this);
+}
+
+void AppTabObserver::OnFaviconUpdated(favicon::FaviconDriver*,
+                                      NotificationIconType,
+                                      const GURL& icon_url,
+                                      bool,
+                                      const gfx::Image&) {
+  if (!icon_url.is_valid()) {
+    return;
+  }
+  base::DictValue data;
+  data.Set("url", icon_url.spec());
+  base::ListValue urls;
+  urls.Append(icon_url.spec());
+  data.Set("urls", std::move(urls));
+  Send("favicon", std::move(data));
+}
+
+void AppTabObserver::OnFindResultAvailable(content::WebContents*) {
+  if (!find_helper_) {
+    return;
+  }
+  const find_in_page::FindNotificationDetails& result =
+      find_helper_->find_result();
+  base::DictValue data;
+  data.Set("count", result.number_of_matches());
+  data.Set("active", result.active_match_ordinal());
+  data.Set("final", result.final_update());
+  Send("find", std::move(data));
+}
+
+void AppTabObserver::OnFindTabHelperDestroyed(find_in_page::FindTabHelper* helper) {
+  helper->RemoveObserver(this);
+  find_helper_ = nullptr;
+}
+
+void AppTabObserver::OnZoomChanged(
+    const zoom::ZoomController::ZoomChangedEventData& data) {
+  if (data.web_contents == web_contents()) {
+    SendZoom(false);
+  }
+}
+
+void AppTabObserver::OnZoomControllerDestroyed(zoom::ZoomController* controller) {
+  controller->RemoveObserver(this);
+  zoom_ = nullptr;
+}
+
+void AppTabObserver::BlockedUrlAdded(int32_t popup_id, const GURL& url) {
+  base::DictValue popup;
+  popup.Set("id", base::NumberToString(popup_id));
+  popup.Set("url", url.spec());
+  popup.Set("origin", OriginOf(web_contents()->GetLastCommittedURL()));
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&AppTabObserver::SendBlockedPopup,
+                                weak_factory_.GetWeakPtr(), popup_id,
+                                std::move(popup)));
+}
+
+}
+
+bool LinuxAppHostActive() {
+  return LinuxAppLibraryMode();
+}
+
+void PrepareLinuxAppHost() {
+  CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  if (!LinuxAppLibraryMode()) {
+    return;
+  }
+  TheHost().Prepare();
+}
+
+bool StartLinuxAppHost() {
+  CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  if (!LinuxAppLibraryMode()) {
+    return false;
+  }
+  const base::FilePath library = LinuxAppLibraryPath();
+  if (library.empty()) {
+    return false;
+  }
+  return TheHost().StartLibrary(library);
+}
+
+void StopLinuxAppHost() {
+  CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  if (!LinuxAppLibraryMode()) {
+    return;
+  }
+  TheHost().StopLibrary();
+}
+
+std::optional<std::string> AskLinuxAppQuestion(const base::DictValue& question) {
+  if (!LinuxAppLibraryMode()) {
+    return std::nullopt;
+  }
+  return TheHost().AskQuestion(question);
+}
+
+}

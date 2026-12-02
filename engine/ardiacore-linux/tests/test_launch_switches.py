@@ -37,6 +37,10 @@ class FilePath {
  private:
   std::string path_;
 };
+inline bool PathExists(const FilePath& path) {
+  std::error_code error;
+  return std::filesystem::exists(path.value(), error);
+}
 inline bool ReadFileToStringWithMaxSize(const FilePath& path, std::string* contents, size_t limit) {
   FILE* file = std::fopen(path.value().c_str(), "rb");
   if (!file) return false;
@@ -148,6 +152,10 @@ inline Value::Value(DictValue&& value) : dict(std::make_shared<DictValue>(std::m
 }
 namespace switches {
 inline constexpr char kUserDataDir[] = "user-data-dir";
+inline constexpr char kNoStartupWindow[] = "no-startup-window";
+inline constexpr char kNoFirstRun[] = "no-first-run";
+inline constexpr char kNoDefaultBrowserCheck[] = "no-default-browser-check";
+inline constexpr char kHideCrashRestoreBubble[] = "hide-crash-restore-bubble";
 inline constexpr char kProcessType[] = "type";
 inline constexpr char kGpuProcess[] = "gpu-process";
 }

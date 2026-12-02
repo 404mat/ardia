@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "ardia/linux/ac_linux_app_activation.h"
+#include "ardia/linux/ac_linux_app_host.h"
 #include "ardia/desktop/ac_desktop_policy.h"
 #include "ardia/linux/ac_linux_contract.h"
 #include "ardia/desktop/ac_desktop_page_keys.h"
@@ -8940,6 +8941,17 @@ Presenter* FindPresenter(content::WebContents* source) {
 
 }
 
+void PrepareLinuxHost() {
+  CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  ardiacore::InitializeLinuxLaunchConfig();
+  ardiacore::PrepareLinuxAppHost();
+}
+
+void StopLinuxHost() {
+  CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  ardiacore::StopLinuxAppHost();
+}
+
 void StartLinuxHost() {
   CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
   static bool started = false;
@@ -8977,6 +8989,7 @@ void StartLinuxHost() {
       }));
   ardiacore::InstallLinuxBackgroundFileDialogs();
   g_ardia_auto_picture_in_picture_off = true;
+  if (ardiacore::StartLinuxAppHost()) return;
   ardia::InstallCliVisibleTabs();
   ardia::InstallCliConsoleRing();
   ardia::desktop::Platform().InstallReauth();

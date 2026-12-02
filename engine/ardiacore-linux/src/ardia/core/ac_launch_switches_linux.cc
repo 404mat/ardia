@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 
+#include "ardia/linux/ac_linux_app_launch_policy.h"
 #include "ardia/linux/ac_linux_cast_core.h"
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "base/base_paths.h"
@@ -41,6 +42,16 @@ LinuxCliEnvironment& CliStorage() {
 LinuxDesktopEnvironment& DesktopStorage() {
   static base::NoDestructor<LinuxDesktopEnvironment> desktop;
   return *desktop;
+}
+
+struct LinuxAppLibraryState {
+  bool active = false;
+  base::FilePath path;
+};
+
+LinuxAppLibraryState& AppLibraryStorage() {
+  static base::NoDestructor<LinuxAppLibraryState> state;
+  return *state;
 }
 
 std::optional<std::string> NonEmptyVariable(base::Environment& environment, const std::string& name) {
@@ -255,6 +266,14 @@ const LinuxDesktopEnvironment& LinuxDesktop() {
   return DesktopStorage();
 }
 
+bool LinuxAppLibraryMode() {
+  return AppLibraryStorage().active;
+}
+
+base::FilePath LinuxAppLibraryPath() {
+  return AppLibraryStorage().path;
+}
+
 void InitializeLinuxLaunchConfig() {
   static bool initialized = false;
   if (std::exchange(initialized, true) ||
@@ -266,6 +285,47 @@ void InitializeLinuxLaunchConfig() {
   if (!command->HasSwitch(kBackgroundSwitch) &&
       environment->GetVar("ARDIA_BACKGROUND").value_or("") == "1") {
     command->AppendSwitch(kBackgroundSwitch);
+  }
+  base::FilePath executable_directory;
+  if (base::PathService::Get(base::DIR_EXE, &executable_directory)) {
+    const base::FilePath library_path = executable_directory.Append(
+        std::string(linux_app::kAppLibraryFilename));
+    linux_app::LaunchEnvironment launch_env;
+    launch_env.is_browser_process = true;
+    launch_env.headless =
+        command->HasSwitch(std::string(linux_app::kHeadlessSwitchName));
+    launch_env.shell_switch =
+        command->GetSwitchValueASCII(std::string(linux_app::kShellSwitch));
+    launch_env.library_exists = base::PathExists(library_path);
+    if (linux_app::ShouldLoadAppLibrary(launch_env)) {
+      AppLibraryStorage().active = true;
+      AppLibraryStorage().path = library_path;
+      command->AppendSwitch(switches::kNoStartupWindow);
+      command->AppendSwitch(switches::kNoFirstRun);
+      command->AppendSwitch(switches::kNoDefaultBrowserCheck);
+      command->AppendSwitch(switches::kHideCrashRestoreBubble);
+      command->AppendSwitch("keep-old-history");
+      const auto data_dir = linux_app::ResolveAppDataDir(
+          command->GetSwitchValueNative(
+              std::string(linux_app::kDataDirSwitchName)),
+          environment->GetVar("ARDIA_DATA_DIR").value_or(""),
+          environment->GetVar("XDG_DATA_HOME").value_or(""),
+          environment->GetVar("HOME").value_or(""));
+      if (data_dir && !data_dir->empty()) {
+        if (!command->HasSwitch(kDataDirSwitch)) {
+          command->AppendSwitchNative(kDataDirSwitch, *data_dir);
+        }
+        if (!command->HasSwitch(switches::kUserDataDir)) {
+          command->AppendSwitchNative(
+              switches::kUserDataDir,
+              linux_app::ChromiumUserDataDirFor(*data_dir));
+        }
+      }
+      if (command->HasSwitch(kBackgroundSwitch)) {
+        command->AppendSwitch("mute-audio");
+        command->AppendSwitch("use-fake-device-for-media-stream");
+      }
+    }
   }
   if (!command->HasSwitch(kSwitchesSwitch)) {
     const auto value = environment->GetVar("ARDIA_SWITCHES");
