@@ -161,7 +161,13 @@ impl Tx<'_> {
     pub(super) fn split_link_tab(&mut self, tab: &TabId, page: &TabId) -> Result<(), ActionError> {
         let anchor = self.s.peek_source_of(page).unwrap_or(page).clone();
         self.require_listed_tab(tab)?;
-        let _ = self.split_beside_page(tab, &anchor);
+        let split = self.split_beside_page(tab, &anchor);
+        if split.is_ok()
+            && anchor != *page
+            && let Some(window) = self.s.tabs.get(&anchor).map(|t| t.window_id.clone())
+        {
+            self.close_peek(&window)?;
+        }
         Ok(())
     }
 

@@ -1902,6 +1902,7 @@ impl AppCoordinator {
         by_page: bool,
     ) -> Option<TabId> {
         let splits = disposition == "split_view";
+        let split_from = opener.clone().filter(|_| splits);
         let opener = match opener {
             Some(tab) if splits => {
                 let page = self.store.snapshot().peek_source_of(&tab).cloned();
@@ -1926,8 +1927,8 @@ impl AppCoordinator {
             self.note_page_made_tab(&created, ardia_state::model::PageEngine::Chromium);
             self.note_link_tab_in_front(window, &created, disposition);
         }
-        if splits && let Some(anchor) = page_opener.as_ref() {
-            self.split_link_tab_beside(&created, anchor);
+        if let Some(page) = split_from.as_ref() {
+            self.split_link_tab_beside(&created, page);
         }
         if let Some(source) = page_opener.filter(|_| opened_behind(disposition)) {
             self.note_background_tab(window, &created, source);
