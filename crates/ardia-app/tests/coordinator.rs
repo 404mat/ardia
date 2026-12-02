@@ -515,10 +515,68 @@ fn little_ardia_moves_its_live_page_into_the_main_window() {
             .contains(&MockCall::Window(little_engine, WindowCommand::Close))
     );
     assert!(h.engine.live_tabs().contains(&engine_tab));
-    assert!(
-        h.effects()
-            .contains(&ShellEffect::CloseWindow { window: little })
+    let effects = h.effects();
+    let close = effects.iter().position(|effect| {
+        matches!(effect,
+        ShellEffect::CloseWindow { window } if *window == little)
+    });
+    let focus = effects.iter().position(|effect| {
+        matches!(effect,
+        ShellEffect::FocusWindow { window } if *window == main)
+    });
+    assert!(close.unwrap() < focus.unwrap());
+    assert_eq!(h.state().focus_order.first(), Some(&main));
+}
+
+#[test]
+fn promoting_little_ardia_without_a_main_window_opens_it_before_focusing_it() {
+    let h = Harness::new();
+    let old_main = h.window();
+    let little = h
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::LittleArdia,
+            profile: None,
+            url: Some("https://little.example".into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .unwrap();
+    h.app
+        .dispatch_action(Action::CloseWindow { window: old_main })
+        .unwrap();
+    h.pump();
+    assert!(h.windows(WindowKind::Main).is_empty());
+    let tab = h.active(&little);
+    let live = h.live(&tab);
+    h.effects();
+
+    let outcome = h
+        .app
+        .dispatch_action(Action::PromoteLittleArdia { window: little })
+        .unwrap();
+    h.pump();
+    let main = h.window();
+    let effects = h.effects();
+    let open = effects.iter().position(|effect| {
+        matches!(effect,
+        ShellEffect::OpenBrowserWindow { window, kind: WindowKind::Main, .. } if *window == main)
+    });
+    let focus = effects.iter().position(|effect| {
+        matches!(effect,
+        ShellEffect::FocusWindow { window } if *window == main)
+    });
+    assert!(open.unwrap() < focus.unwrap());
+    assert_eq!(outcome.window, Some(main.clone()));
+    assert_eq!(outcome.tab, Some(tab.clone()));
+    assert_eq!(h.state().focus_order.first(), Some(&main));
+    assert_eq!(
+        h.state().window(main.as_str()).unwrap().tab_ids.as_slice(),
+        std::slice::from_ref(&tab)
     );
+    assert_eq!(h.live(&tab), live);
+    assert!(h.windows(WindowKind::LittleArdia).is_empty());
 }
 
 #[test]

@@ -1162,7 +1162,14 @@ impl AppCoordinator {
         let intent = Intent::of(&action, self);
         let retry_hint = self.profile_retried_by(&action);
         let counted = dispatched_counts(&action);
+        let promoting = match &action {
+            Action::PromoteLittleArdia { window } => Some(window.clone()),
+            _ => None,
+        };
         let outcome = self.store.dispatch(action)?;
+        if let Some(window) = promoting.as_ref() {
+            crate::little_handoff::promoted(window);
+        }
         self.prune_hard_reloads();
         let retry_profile = self.resolved_retry_profile(retry_hint, &outcome);
         if let Some(profile) = retry_profile {
@@ -1178,6 +1185,11 @@ impl AppCoordinator {
             self.reconcile();
         } else {
             self.mark_dirty();
+        }
+        if promoting.is_some()
+            && let Some(window) = outcome.window.clone()
+        {
+            self.effect(ShellEffect::FocusWindow { window });
         }
         Ok(outcome)
     }
