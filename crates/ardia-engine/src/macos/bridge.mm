@@ -3800,11 +3800,11 @@ void ForgetAlert(NSNumber *key, NSString *tag, NSAlert *alert) {
 
 void CloseAlertOnceOnTop(NSAlert *alert) {
   NSWindow *shown = alert.window;
-  if (!shown.isVisible) return;
   if (NSWindow *parent = shown.sheetParent) {
     [parent endSheet:shown returnCode:NSModalResponseAbort];
     return;
   }
+  if (!shown.isVisible) return;
   if (NSApp.modalWindow == shown) {
     [NSApp stopModalWithCode:NSModalResponseAbort];
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
@@ -3854,16 +3854,22 @@ extern "C" ArdiaBridgeStatus ardia_bridge_alert(const char *json, void *window, 
     if (field) alert.window.initialFirstResponder = field;
     NSNumber *key = @(request);
     NSString *tag = OptStr(spec, @"tag");
+    if (NSNumber *replaced = tag ? AlertTags()[tag] : nil) TakeAwayAlert(replaced);
     ShownAlerts()[key] = alert;
     if (tag) AlertTags()[tag] = key;
     NSWindow *parent = SheetParent(window);
     if (parent && !(tag && parent.attachedSheet)) {
-      [alert beginSheetModalForWindow:parent
-                    completionHandler:^(NSModalResponse response) {
-                      const NSModalResponse answered = AlertStillShown(key, alert) ? response : NSModalResponseAbort;
-                      ForgetAlert(key, tag, alert);
-                      [done finish:AlertAnswer(alert, answered, field)];
-                    }];
+      @try {
+        [alert beginSheetModalForWindow:parent
+                      completionHandler:^(NSModalResponse response) {
+                        const NSModalResponse answered = AlertStillShown(key, alert) ? response : NSModalResponseAbort;
+                        ForgetAlert(key, tag, alert);
+                        [done finish:AlertAnswer(alert, answered, field)];
+                      }];
+      } @catch (NSException *exception) {
+        ForgetAlert(key, tag, alert);
+        @throw;
+      }
       return ARDIA_BRIDGE_OK;
     }
     void (^run)(void) = ^{
