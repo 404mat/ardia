@@ -10,7 +10,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import com.ardia.design.LocalArdiaDarkTheme
+import com.ardia.talk.TalkToMe
+import com.ardia.talk.TalkToMeVoice
+import com.ardia.talk.TalkVoiceFolder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,8 +29,18 @@ internal class BrowseForMeHost private constructor(context: Context) {
     var sink: EventSink? = null
     private var session: ResearchSession? = null
     private var dialog: ComponentDialog? = null
+    val talk = TalkToMeHost.get(app)
+    private var watchedActivity: LifecycleOwner? = null
+    private val foreground = object : DefaultLifecycleObserver {
+        override fun onStart(owner: LifecycleOwner) = talk.talk.cameToForeground()
+        override fun onStop(owner: LifecycleOwner) = talk.talk.wentToBackground()
+    }
 
     init {
+        talk.onCount = { count -> send(mapOf("name" to "talkToMe", "count" to count)) }
+        scope.launch {
+            talk.talk.settings.drop(1).collect { send(mapOf("name" to "talkToMeState", "state" to talkToMePayload())) }
+        }
         account.onDisconnected = { session?.chatGPTDisconnected() }
         scope.launch {
             account.state.drop(1).collect { state ->
@@ -39,6 +54,7 @@ internal class BrowseForMeHost private constructor(context: Context) {
         if (trimmed.isEmpty()) return
         session?.let {
             session = null
+            talk.talk.close(it.id)
             it.cancel()
         }
         dialog?.let {
@@ -75,6 +91,7 @@ internal class BrowseForMeHost private constructor(context: Context) {
         }
         shown.setOnDismissListener { closed(made) }
         shown.show()
+        watchForeground(activity)
         return shown
     }
 
@@ -88,15 +105,24 @@ internal class BrowseForMeHost private constructor(context: Context) {
 
     fun openLink(url: String) = send(mapOf("name" to "openLink", "url" to url))
 
+    private fun watchForeground(activity: Activity) {
+        watchedActivity?.lifecycle?.removeObserver(foreground)
+        watchedActivity = (activity as? LifecycleOwner)?.also { it.lifecycle.addObserver(foreground) }
+    }
+
     private fun closed(ended: ResearchSession) {
+        talk.talk.close(ended.id)
         ended.cancel()
         if (session !== ended) return
         session = null
         dialog = null
+        watchedActivity?.lifecycle?.removeObserver(foreground)
+        watchedActivity = null
         send(mapOf("name" to "closed"))
     }
 
     private fun leave(event: Map<String, Any?>) {
+        session?.let { talk.talk.close(it.id) }
         session?.cancel()
         send(event)
         dismiss()
@@ -129,6 +155,26 @@ internal class BrowseForMeHost private constructor(context: Context) {
             "model" to model?.slug,
             "effort" to connection?.effort,
             "models" to connection?.models.orEmpty().map { mapOf("slug" to it.slug, "name" to it.displayName, "efforts" to it.efforts, "defaultEffort" to it.defaultEffort) },
+        )
+    }
+
+    fun talkToMePayload(): Map<String, Any?> {
+        val settings = talk.talk.settings.value
+        val download = when (val state = settings.download) {
+            TalkToMeVoice.State.Checking -> mapOf("kind" to "checking")
+            is TalkToMeVoice.State.Absent -> mapOf("kind" to "absent", "bytes" to state.bytes.toDouble())
+            is TalkToMeVoice.State.Downloading -> mapOf("kind" to "downloading", "fraction" to state.fraction)
+            is TalkToMeVoice.State.Ready -> mapOf("kind" to "ready", "bytes" to state.bytes.toDouble())
+            is TalkToMeVoice.State.Failed -> mapOf("kind" to "failed", "message" to state.message)
+        }
+        return mapOf(
+            "on" to settings.on,
+            "voice" to settings.voice,
+            "speed" to settings.speed,
+            "sampling" to settings.sampling,
+            "download" to download,
+            "voices" to TalkVoiceFolder.VOICES.map { mapOf("name" to it, "accent" to TalkToMe.ACCENTS[it]) },
+            "speeds" to TalkToMe.SPEEDS,
         )
     }
 

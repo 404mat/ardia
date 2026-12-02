@@ -44,6 +44,7 @@ object TalkLab {
     private val sessions = TalkLabSessions(now = { SystemClock.elapsedRealtime() }, report = { Log.i(TAG, "TALKTOME $it") })
 
     fun startIfAsked(activity: Activity) {
+        TalkToMeLab.note(LaunchExtras.arguments(LaunchExtras.of(activity.intent)))
         val launch = launchOf(activity) ?: return
         Log.i(TAG, "TALKTOME lab: engine ${Phonon.problem ?: "present"}")
         val session = sessions.begin(launch.outputs)

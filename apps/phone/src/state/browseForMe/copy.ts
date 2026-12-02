@@ -8,3 +8,16 @@ export const browseForMeSubtitle = (connected: boolean) =>
     : "Answers are written on this phone by Gemini Nano where your phone has it, or built from the most relevant lines of the pages. Connect ChatGPT Plus or Pro for better answers from your own plan.";
 
 export const browseForMeRowValue = (connected: boolean) => (connected ? "ChatGPT" : "On This Phone");
+
+const MEGABYTE = 1_000_000;
+
+export const talkToMeSize = (bytes: number) => (bytes >= MEGABYTE ? `${(bytes / MEGABYTE).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1000))} KB`);
+
+export const talkToMeSpeedLabel = (speed: number) => `${Number(speed.toFixed(2))}×`;
+
+export function talkToMeFooter(on: boolean, absentBytes: number | null) {
+  const parts = ["When an answer is done, the bar at its end plays it out loud, or hold your phone to your ear to listen. Phonon, an on-device voice, speaks it on this phone, and nothing you hear leaves it."];
+  if (!on) parts.push(absentBytes ? `Turning it on downloads the voice (${talkToMeSize(absentBytes)}).` : "Turning it on downloads the voice.");
+  parts.push("English only for now: answers in other languages aren’t read aloud.");
+  return parts.join(" ");
+}
