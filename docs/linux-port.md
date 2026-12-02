@@ -491,12 +491,9 @@ fake device, "Ardia Test Sink", and records routes without sending anything anyw
   omitted selector means shared. Apply, capture-base, materialize, files and check all use the same selection.
 - **Series bases.** Mac arm64 keeps `series-base`. Other targets use `series-base-<os>-<cpu>`, and recorded platform
   metadata stops one target's base being reused for another.
-- **Split patches.** Three patches that mixed shared and Cocoa changes are split:
-  - `chromium-window-hosted.patch` keeps the shared last-tab and window lifetime changes, and
-    `chromium-window-hosted-mac.patch` carries the Cocoa view behaviour;
-  - CEF carryover and Helium branding have shared, `-mac` and `-linux` parts. Duplicate hunks live only in the
-    platform part.
-  - The Mac series materializes to the same files as before.
+- **Hosted windows.** The Linux Browser owns the shell window, so `chromium-window-hosted.patch`
+  keeps it alive with an empty strip. Extension lookups and tab strip colours handle empty strips.
+  `chromium-window-hosted-mac.patch` carries the Cocoa view behaviour.
 - **Shared engine code.** Linux-only behaviour in shared `ac_*` files sits behind `BUILDFLAG(IS_LINUX)`:
   - the wiped secret reply (`Reply::SendSecret`, `SecretUTF8`);
   - card-number reauthentication;

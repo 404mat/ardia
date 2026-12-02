@@ -2,6 +2,7 @@ skip chromium-angle-metal-shader-cache.patch
 skip chromium-apple-passwords-host-skipped.patch
 skip chromium-ardia-layer.patch
 skip chromium-background-instance-no-default-handlers.patch
+skip chromium-browser-tests-without-background-mode-mac.patch
 skip chromium-cef-carryover-mac.patch
 skip chromium-devtools-redock-display.patch
 skip chromium-keep-compositor-on-occlusion.patch
@@ -21,6 +22,7 @@ skip chromium-mac-soft-navigation-time-origin.patch
 skip chromium-extension-renderer-relaunch.patch
 skip chromium-page-window-drag-listeners.patch
 skip chromium-mac-passkey-configured-cached.patch
+take chromium-browser-tests-without-background-mode-linux-win.patch
 take chromium-linux-action-popup-hook.patch
 take chromium-linux-settings-overrides.patch
 take chromium-linux-extension-keybindings.patch
