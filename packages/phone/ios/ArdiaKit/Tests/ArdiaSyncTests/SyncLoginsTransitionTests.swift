@@ -50,7 +50,7 @@ import Testing
     driver.start()
     await settle(driver)
     let before = try #require(kit.store.state)
-    #expect(kit.filled().count == 4)
+    #expect(await kit.filled().count == 4)
     try FileManager.default.removeItem(at: second.folder)
     try FileManager.default.copyItem(at: first.folder, to: second.folder)
     let mark = kit.store.log.count
@@ -63,7 +63,8 @@ import Testing
     let removed = after.firstIndex(of: "delete all") ?? Int.max
     let added = after.firstIndex { $0.hasPrefix("add state") } ?? -1
     #expect(removed < added, "\(after)")
-    #expect(service.loginsViewIsCurrent && kit.filled().count == 4)
+    let fillable = await kit.filled()
+    #expect(service.loginsViewIsCurrent && fillable.count == 4)
     #expect(kit.store.state?.activation != before.activation)
     await service.stopSyncing()
   }
@@ -141,7 +142,8 @@ import Testing
     try #require(await Checkpoint.reached("the cycle asked for while Change Folder ran started after it") { starts.value > startsBefore })
     await service.untilIdle()
     await settle(driver)
-    #expect(!service.awaitsFolderRead && service.loginsViewIsCurrent && kit.filled().count == 4)
+    let fillable = await kit.filled()
+    #expect(!service.awaitsFolderRead && service.loginsViewIsCurrent && fillable.count == 4)
     await service.stopSyncing()
   }
 
@@ -159,7 +161,7 @@ import Testing
     let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { _ in .on })
     driver.start()
     await settle(driver)
-    #expect(kit.filled()["https://shop.example ada Personal"] == "shop-secret")
+    #expect(await kit.filled()["https://shop.example ada Personal"] == "shop-secret")
     try await mac.delete("p:\(Self.personal)", key("https://shop.example", "ada"))
     try await mac.sync(["p:\(Self.personal)"])
     try FileManager.default.removeItem(at: second.folder)
@@ -185,8 +187,9 @@ import Testing
     await service.syncNow()
     await settle(driver)
     #expect(!service.awaitsFolderRead && service.loginsViewIsCurrent)
-    #expect(kit.filled()["https://shop.example ada Personal"] == nil, "the deletion shows: \(kit.filled().keys.sorted())")
-    #expect(kit.filled().count == 3)
+    let afterDeletion = await kit.filled()
+    #expect(afterDeletion["https://shop.example ada Personal"] == nil, "the deletion shows: \(afterDeletion.keys.sorted())")
+    #expect(await kit.filled().count == 3)
     #expect(!published.contains(4), "the older list was never published again: \(published)")
     await service.stopSyncing()
   }
@@ -209,7 +212,7 @@ import Testing
     try await mac.sync(["p:\(Self.personal)"])
     await service.syncNow()
     await settle(driver)
-    #expect(kit.filled().count == 3)
+    #expect(await kit.filled().count == 3)
     try FileManager.default.removeItem(at: second.folder)
     try FileManager.default.copyItem(at: first.folder, to: second.folder)
     service.companionForgetsViewOnFolderChange = false
@@ -439,7 +442,7 @@ import Testing
     let driver = LoginsDriver(service: service, publisher: publisher, provider: { _ in .on })
     driver.start()
     await settle(driver)
-    #expect(kit.filled()["https://shop.example ada Personal"] == "shop-secret")
+    #expect(await kit.filled()["https://shop.example ada Personal"] == "shop-secret")
     try await mac.delete("p:\(Self.personal)", key("https://shop.example", "ada"))
     try await mac.sync(["p:\(Self.personal)"])
     let oldCycle = Gate()
@@ -479,13 +482,15 @@ import Testing
     await service.untilIdle()
     await service.syncNow()
     await settle(driver)
-    #expect(kit.filled()["https://shop.example ada Personal"] == nil, "after the aborted Change Folder the service reopened from its newest snapshot: \(kit.filled().keys.sorted())")
+    let afterAbort = await kit.filled()
+    #expect(afterAbort["https://shop.example ada Personal"] == nil, "after the aborted Change Folder the service reopened from its newest snapshot: \(afterAbort.keys.sorted())")
     #expect(await service.changeFolder(sandbox.root) == .connected)
     await service.syncNow()
     await settle(driver)
     #expect(service.loginsViewIsCurrent)
-    #expect(kit.filled()["https://shop.example ada Personal"] == nil, "the deletion shows: \(kit.filled().keys.sorted())")
-    #expect(kit.filled().count == 3)
+    let afterChange = await kit.filled()
+    #expect(afterChange["https://shop.example ada Personal"] == nil, "the deletion shows: \(afterChange.keys.sorted())")
+    #expect(await kit.filled().count == 3)
     #expect(!published.contains(4), "the list from before the deletion was never published again: \(published)")
     await service.stopSyncing()
   }
@@ -537,7 +542,7 @@ import Testing
     driver.start()
     await settle(driver)
     let firstConnection = try #require(kit.store.state?.connection)
-    #expect(kit.filled().count == 4)
+    #expect(await kit.filled().count == 4)
     #expect(await service.connect(phrase: RecoveryPhrase.words(for: otherEntropy).joined(separator: " "), folder: second.root) == .connected)
     await service.syncNow()
     await settle(driver)
@@ -545,7 +550,7 @@ import Testing
     let removed = log.lastIndex(of: "delete all") ?? Int.max
     let arrived = log.lastIndex { $0.hasPrefix("add state") && !$0.contains(firstConnection) } ?? -1
     #expect(removed < arrived, "\(log)")
-    #expect(kit.filled() == ["https://second.example bo Home": "second-secret"])
+    #expect(await kit.filled() == ["https://second.example bo Home": "second-secret"])
     await service.stopSyncing()
   }
 

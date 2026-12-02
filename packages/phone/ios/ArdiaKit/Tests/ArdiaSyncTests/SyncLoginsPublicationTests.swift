@@ -18,7 +18,7 @@ import Testing
     let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { _ in .on })
     driver.start()
     await settle(driver)
-    #expect(kit.filled() == [
+    #expect(await kit.filled() == [
       "https://shop.example ada Personal": "shop-secret",
       "https://bank.example:8443  Personal": "bank-secret",
       "https://shop.example ada Work": "work-secret",
@@ -29,7 +29,7 @@ import Testing
     try await mac.sync(["p:\(Self.personal)"])
     await service.syncNow()
     await settle(driver)
-    #expect(kit.filled().keys.sorted() == ["https://bank.example:8443  Personal", "https://shop.example ada Work", "https://swapped.example ada Work"])
+    #expect(await kit.filled().keys.sorted() == ["https://bank.example:8443  Personal", "https://shop.example ada Work", "https://swapped.example ada Work"])
 
     #expect(await service.stopSyncing())
     await settle(driver)
@@ -160,7 +160,8 @@ import Testing
     held.release()
     await settle(driver)
     #expect(!published.contains(4), "the view read before the key never landed: \(published)")
-    #expect(kit.filled().count == 3 && kit.filled()["https://shop.example ada Personal"] == nil)
+    let fillable = await kit.filled()
+    #expect(fillable.count == 3 && fillable["https://shop.example ada Personal"] == nil)
     #expect(kit.store.log.filter { $0.hasPrefix("add state") }.count == 1, "\(kit.store.log)")
     await service.stopSyncing()
   }
@@ -192,7 +193,7 @@ import Testing
     letGo.signal()
     let waiting = ContinuousClock.now
     while kit.shelf == nil, ContinuousClock.now - waiting < .seconds(10) { try await Task.sleep(for: .milliseconds(20)) }
-    #expect(kit.filled().count == 4, "a later pass published without any sync change")
+    #expect(await kit.filled().count == 4, "a later pass published without any sync change")
     await service.stopSyncing()
   }
 
@@ -213,7 +214,7 @@ import Testing
     answer.value = .on
     let waiting = ContinuousClock.now
     while kit.shelf == nil, ContinuousClock.now - waiting < .seconds(10) { try await Task.sleep(for: .milliseconds(20)) }
-    #expect(kit.filled().count == 4, "the provider was read again once its answer came")
+    #expect(await kit.filled().count == 4, "the provider was read again once its answer came")
     await service.stopSyncing()
   }
 
@@ -262,12 +263,12 @@ import Testing
     let next = LoginsDriver(service: service, publisher: publisher, provider: { _ in .on })
     next.start()
     await settle(next)
-    try #require(kit.filled().count == 4)
+    try #require(await kit.filled().count == 4)
     let mark = kit.store.log.count
     providerRead.release()
     await settle(stopped)
     await settle(next)
-    #expect(kit.filled().count == 4, "the stopped driver's late provider answer never reached the publisher")
+    #expect(await kit.filled().count == 4, "the stopped driver's late provider answer never reached the publisher")
     #expect(!kit.store.log.dropFirst(mark).contains { $0.hasPrefix("delete") || $0.hasPrefix("deny") }, "\(kit.store.log.dropFirst(mark))")
     next.stop()
     await service.stopSyncing()
@@ -291,7 +292,7 @@ import Testing
     _ = unlocked.next()
     NotificationCenter.default.post(name: wake, object: nil)
     #expect(await Checkpoint.reached("the pass after unlock published") { kit.shelf != nil })
-    #expect(kit.filled().count == 4)
+    #expect(await kit.filled().count == 4)
     driver.stop()
     await service.stopSyncing()
   }
@@ -307,11 +308,11 @@ import Testing
     let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { _ in answer.value })
     driver.start()
     await settle(driver)
-    #expect(kit.filled().count == 4)
+    #expect(await kit.filled().count == 4)
     answer.value = .unknown
     driver.refresh()
     await settle(driver)
-    #expect(kit.filled().count == 4)
+    #expect(await kit.filled().count == 4)
     #expect(await service.stopSyncing())
     await settle(driver)
     #expect(kit.shelf == nil && kit.store.state == nil, "an unknown provider never masks Stop Syncing")
@@ -340,7 +341,7 @@ import Testing
     driver.wakeOn = wake
     driver.start()
     await settle(driver)
-    try #require(kit.filled().count == 4)
+    try #require(await kit.filled().count == 4)
     let reports = Counter()
     driver.onReport = { _, _ in _ = reports.next() }
     NotificationCenter.default.post(name: wake, object: nil)
@@ -371,7 +372,7 @@ import Testing
     driver.start()
     firstRead.release()
     #expect(await Checkpoint.reached("the restarted driver published") { kit.shelf != nil })
-    #expect(kit.filled().count == 4)
+    #expect(await kit.filled().count == 4)
     driver.stop()
     await service.stopSyncing()
   }

@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import ArdiaPasswords
 
-@Suite struct LoginRecordTests {
+@Suite(.offPool) struct LoginRecordTests {
   static func seal(_ i: Int = 0) -> String { TestSealer.seal("pw\(i)", origin: "https://x.example", username: "u") }
 
   @Test func linkedOwnersCountOnceAndTwoProfilesWithTheSameLoginStayTwo() {

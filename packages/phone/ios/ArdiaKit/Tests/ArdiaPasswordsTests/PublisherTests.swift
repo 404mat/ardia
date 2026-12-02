@@ -16,7 +16,7 @@ import Testing
     #expect(kit.events.events.suffix(3).map { $0.split(separator: " ").prefix(2).joined(separator: " ") } == ["delete all", "add key", "add state"])
     let raw = try Data(contentsOf: kit.files.directory.appending(path: "index"))
     #expect(raw.range(of: Data("shop.example".utf8)) == nil)
-    #expect(kit.fill(try #require(kit.pick("https://shop.example", "ada"))).1 == "shop-pw")
+    #expect(await kit.fill(try #require(kit.pick("https://shop.example", "ada"))).1 == "shop-pw")
   }
 
   @Test func round5_finding3_anUnchangedViewDoesNothingAndAnyChangeIsANewActivation() async throws {
@@ -36,10 +36,10 @@ import Testing
     await kit.pass(Kit.view([Self.shop]))
     let old = try #require(kit.pick("https://shop.example", "ada"))
     await kit.pass(Kit.view([]))
-    #expect(kit.fill(old).0 == .refused(.stale))
+    #expect(await kit.fill(old).0 == .refused(.stale))
     await kit.pass(Kit.view([Self.shop]))
-    #expect(kit.fill(old).0 == .refused(.stale), "the same login back under a new activation")
-    #expect(kit.fill(try #require(kit.pick("https://shop.example", "ada"))).1 == "shop-pw")
+    #expect(await kit.fill(old).0 == .refused(.stale), "the same login back under a new activation")
+    #expect(await kit.fill(try #require(kit.pick("https://shop.example", "ada"))).1 == "shop-pw")
   }
 
   @Test(arguments: ["addKey", "writeIndex", "addState"])
@@ -57,7 +57,9 @@ import Testing
     let report = await kit.pass(Kit.view([Self.shop]))
     #expect(report.decision == .replace && report.storeFailed == 1, "\(step)")
     #expect(kit.shelf == nil && kit.store.state == nil, "\(step): no passwords until the next successful pass")
-    #expect(kit.fill(shop).0 != .filled && kit.fill(news).0 != .filled, "\(step)")
+    let shopFill = await kit.fill(shop).0
+    let newsFill = await kit.fill(news).0
+    #expect(shopFill != .filled && newsFill != .filled, "\(step)")
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: kit.files.directory.path)
     kit.store.failing = []
     #expect(await kit.pass(Kit.view([Self.shop])).decision == .activate)
@@ -89,14 +91,15 @@ import Testing
     let kit = Kit()
     let holder = await holdLock(kit.lock, events: kit.events)
     defer { holder.release() }
-    var lock = kit.lock
-    lock.pause = {
+    var pausing = kit.lock
+    pausing.pause = {
       holder.release()
       Thread.sleep(forTimeInterval: 0.3)
     }
-    let ran = lock.held(within: 0.05) { true }
+    let lock = pausing
+    let ran = await OffMain.value { lock.held(within: 0.05) { true } }
     #expect(ran == nil, "the deadline passed while the lock was busy")
-    #expect(lock.held(within: 0) { true } == true, "a free lock is taken on the first try")
+    #expect(await OffMain.value { lock.held(within: 0) { true } } == true, "a free lock is taken on the first try")
   }
 
   @Test func review_aRevokeWhoseIndexCannotBeRemovedStaysPending() async throws {
@@ -134,7 +137,8 @@ import Testing
     defer { fill.release() }
     #expect(await kit.publisher.revoke(serial: 2) == .pending, "never removed while a fill holds the lock")
     #expect(kit.store.state == nil && kit.store.keyTagStored == nil, "denied without the lock: a fresh request finds no state")
-    #expect(kit.shelf == nil && kit.fill(pick, lockWait: 0.01).0 != .filled)
+    let lateFill = await kit.fill(pick, lockWait: 0.01).0
+    #expect(kit.shelf == nil && lateFill != .filled)
     #expect(await kit.publisher.leftOnPhone)
     for _ in 0..<5 {
       try await Task.sleep(for: .milliseconds(100))
@@ -204,7 +208,8 @@ import Testing
     let pick = try #require(kit.pick("https://shop.example", "ada"))
     kit.store.failing = ["deleteAll"]
     #expect(await kit.publisher.revoke(serial: 2) == .denied)
-    #expect(kit.store.state == nil && kit.shelf == nil && kit.fill(pick).0 != .filled)
+    let deniedFill = await kit.fill(pick).0
+    #expect(kit.store.state == nil && kit.shelf == nil && deniedFill != .filled)
 
     let denied = Kit()
     await denied.pass(Kit.view([Self.shop]))
@@ -253,7 +258,7 @@ import Testing
     }
     #expect(kit.events.count("delete all") == deletes)
     kit.store.transient = false
-    #expect(kit.fill(try #require(kit.pick("https://shop.example", "ada"))).1 == "shop-pw")
+    #expect(await kit.fill(try #require(kit.pick("https://shop.example", "ada"))).1 == "shop-pw")
   }
 
   @Test func revokeIsOneDeleteAndLeavesNothingOpenable() async throws {
@@ -264,7 +269,7 @@ import Testing
     #expect(await kit.publisher.revoke(serial: 2) == .removed)
     #expect(kit.events.count("delete all") == deletes + 1)
     #expect(kit.store.state == nil && kit.store.keyTagStored == nil && !kit.indexExists())
-    #expect(kit.fill(pick).0 == .refused(.key))
+    #expect(await kit.fill(pick).0 == .refused(.key))
   }
 
   @Test func aRolledBackOrTamperedIndexIsRefused() async throws {

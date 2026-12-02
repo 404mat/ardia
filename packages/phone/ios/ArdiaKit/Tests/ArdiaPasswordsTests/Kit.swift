@@ -55,13 +55,15 @@ final class Kit: @unchecked Sendable {
     return shelf.pick(entry)
   }
 
-  func fill(_ pick: LoginPick, request: String? = nil, lockWait: Double = 0.2) -> (FillOutcome, String?) {
-    var password: String?
-    let outcome = LoginsFill.complete(pick, requestOrigin: request ?? pick.origin, context: NSObject(), store: store, files: files, lock: lock, lockWait: lockWait) { _, opened in
-      password = opened
-      return true
+  func fill(_ pick: LoginPick, request: String? = nil, lockWait: Double = 0.2) async -> (FillOutcome, String?) {
+    await OffMain.value { [self] in
+      var password: String?
+      let outcome = LoginsFill.complete(pick, requestOrigin: request ?? pick.origin, context: NSObject(), store: store, files: files, lock: lock, lockWait: lockWait) { _, opened in
+        password = opened
+        return true
+      }
+      return (outcome, password)
     }
-    return (outcome, password)
   }
 
   func indexExists() -> Bool { FileManager.default.fileExists(atPath: files.directory.appending(path: "index").path) }

@@ -58,6 +58,16 @@ holds the rest.
   push to `main`, with no paths filter and no install, so a file in a folder no other workflow watches is checked
   too. `expiring-skips.yml` runs its expiry part every Monday and lists skips past their date, as warnings, in the
   run's summary.
+- `ios.yml` runs ArdiaKit's tests with `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1`, so Swift's cooperative pool never
+  grows past the runner's cores. A test that blocks a pool thread (a lock wait, a sleep, a semaphore, coordinated
+  file I/O, a JavaScriptCore run) or computes for seconds without suspending holds that thread from every other
+  test, and their waits time out. Run blocking test work through the target's `OffMain` (a dispatch queue bridged
+  back with a continuation), and mark a suite of long synchronous CPU tests `.offPool` (`ArdiaPasswordsTests`), which
+  runs it on a task executor backed by its own dispatch queue. The main-actor sync suites keep their scaffolding
+  (the fake Mac, the fake iCloud, the fill helper) on queues of their own for the same reason, since main is shared
+  by every suite too. Check a change with the whole ArdiaKit suite under that variable and
+  `--maximum-repetitions 20 --repeat-until fail`; `sample` of the `swiftpm-testing-helper` shows which test holds a
+  thread.
 - CI runs on Blacksmith's Linux and macOS runners; only the Windows jobs stay on GitHub's
   ([ci-runners.md](ci-runners.md)).
 - `linux.yml` starts on what the Linux fixture suites read (the shared UI and the desktop

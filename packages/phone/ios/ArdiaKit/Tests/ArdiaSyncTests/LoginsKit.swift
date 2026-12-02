@@ -14,7 +14,12 @@ struct LoginsKit {
 
   var shelf: LoginShelf? { LoginsFill.shelf(store: store, files: files) }
 
-  func filled() -> [String: String] {
+  func filled() async -> [String: String] {
+    let kit = UncheckedBox(self)
+    return await OffMain.value(on: .global(qos: .userInitiated)) { kit.value.filledNow() }
+  }
+
+  private func filledNow() -> [String: String] {
     guard let shelf else { return [:] }
     var out: [String: String] = [:]
     for entry in shelf.index.entries {

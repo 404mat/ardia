@@ -6,4 +6,10 @@ enum OffMain {
       queue.async { continuation.resume(with: Result { try work() }) }
     }
   }
+
+  static func value<Value: Sendable>(on queue: DispatchQueue, _ work: @escaping @Sendable () -> Value) async -> Value {
+    await withCheckedContinuation { continuation in
+      queue.async { continuation.resume(returning: work()) }
+    }
+  }
 }

@@ -53,25 +53,25 @@ import Testing
     let pair = try await pair(seed: 1)
     defer { pair.sandbox.remove() }
     pair.source.tabs = [LocalTabRecord(url: "https://phone.example/", title: "On the phone", lastActive: .now, profileSyncId: nil)]
-    pair.cloud.deliver(asPlaceholders: 1)
+    await pair.cloud.deliver(asPlaceholders: 1)
     #expect(await pair.service.connect(phrase: pair.phrase, folder: pair.cloud.phoneFolder) == .connected)
     await pair.service.syncNow()
     #expect(pair.service.pendingDownloads > 0)
     #expect(pair.service.statusText.contains("Waiting"))
     #expect(phoneBookmarks(pair).isEmpty)
 
-    pair.cloud.deliver()
+    await pair.cloud.deliver()
     await pair.service.syncNow()
     #expect(pair.service.phase == .updated)
     #expect(pair.service.pendingDownloads == 0)
     #expect(phoneBookmarks(pair) == ["Docs"])
     #expect(pair.service.snapshot.defaultProfile?.deviceTabs.first?.tabs.map(\.url) == ["https://news.example/"])
 
-    pair.cloud.deliver(asPlaceholders: 1)
+    await pair.cloud.deliver(asPlaceholders: 1)
     try await pair.mac.sync(["app", Self.scope])
     let me = try #require(pair.service.snapshot.devices.first { $0.isCurrent })
     #expect(try await pair.mac.store(Self.scope)["tabs:\(me.id)"] == nil)
-    pair.cloud.deliver()
+    await pair.cloud.deliver()
     try await pair.mac.sync(["app", Self.scope])
     let tabs = try #require(try await pair.mac.store(Self.scope)["tabs:\(me.id)"] as? [String: Any])
     #expect((tabs["tabs"] as? [[String: String]])?.map { $0["u"] } == ["https://phone.example/"])
@@ -81,16 +81,16 @@ import Testing
   @Test func conflictCopiesAndStrayFilesAreIgnored() async throws {
     let pair = try await pair(seed: 2)
     defer { pair.sandbox.remove() }
-    pair.cloud.deliverEverything()
+    await pair.cloud.deliverEverything()
     #expect(await pair.service.connect(phrase: pair.phrase, folder: pair.cloud.phoneFolder) == .connected)
     await pair.service.syncNow()
     #expect(phoneBookmarks(pair) == ["Docs"])
 
     try await pair.mac.put(Self.scope, "bm:late", #"{"k":"u","p":"bar","t":"Late","u":"https://late.example/","a":2,"pos":"2"}"#)
     try await pair.mac.sync([Self.scope])
-    pair.cloud.deliverEverything()
+    await pair.cloud.deliverEverything()
     let scopeDirectory = pair.mac.scopeFolder(Self.scope).path.replacingOccurrences(of: pair.cloud.macFolder.path + "/", with: "")
-    try pair.cloud.makeConflictCopies(in: scopeDirectory)
+    try await pair.cloud.makeConflictCopies(in: scopeDirectory)
     let chainDirectory = (scopeDirectory as NSString).deletingLastPathComponent
     try FileManager.default.copyItem(
       at: pair.cloud.phoneFolder.appendingPathComponent(scopeDirectory),
@@ -107,7 +107,7 @@ import Testing
 
     try await pair.mac.put(Self.scope, "bm:after", #"{"k":"u","p":"bar","t":"After","u":"https://after.example/","a":3,"pos":"3"}"#)
     try await pair.mac.sync([Self.scope])
-    pair.cloud.deliverEverything()
+    await pair.cloud.deliverEverything()
     await pair.service.syncNow()
     #expect(phoneBookmarks(pair) == ["Docs", "Late", "After"])
     await pair.service.stopSyncing()
@@ -123,10 +123,10 @@ import Testing
     let pair = try await pair(seed: seed)
     defer { pair.sandbox.remove() }
     var random = SeededRandom(seed: seed &* 7919)
-    pair.cloud.deliverEverything()
+    await pair.cloud.deliverEverything()
     #expect(await pair.service.connect(phrase: pair.phrase, folder: pair.cloud.phoneFolder) == .connected)
     await pair.service.syncNow()
-    pair.cloud.deliverEverything()
+    await pair.cloud.deliverEverything()
     try await pair.mac.sync(["app", Self.scope])
     let me = try #require(pair.service.snapshot.devices.first { $0.isCurrent })
 
@@ -167,7 +167,7 @@ import Testing
         let url = "https://to-mac-\(round).example/"
         if await pair.service.send(url: URL(string: url)!, title: "To Mac \(round)", to: target) { sentToMac.insert(url) }
       }
-      pair.cloud.deliver(chance: Double.random(in: 0.2...0.9, using: &random), asPlaceholders: Double.random(in: 0...0.5, using: &random))
+      await pair.cloud.deliver(chance: Double.random(in: 0.2...0.9, using: &random), asPlaceholders: Double.random(in: 0...0.5, using: &random))
       if random.chance(0.7) {
         await pair.service.syncNow()
         let now = phoneBookmarks(pair)
@@ -178,9 +178,9 @@ import Testing
 
     for _ in 0..<4 {
       pair.clock.advance(60)
-      pair.cloud.deliverEverything()
+      await pair.cloud.deliverEverything()
       try await pair.mac.sync(["app", Self.scope])
-      pair.cloud.deliverEverything()
+      await pair.cloud.deliverEverything()
       await pair.service.syncNow()
     }
 
