@@ -38,7 +38,6 @@ pub struct CaptureUi {
     lens: lens::LensSpring,
     aimed: Option<Option<CaptureRect>>,
     label: Option<String>,
-    picture_seen: Option<usize>,
     lookup_timer: Option<Task<()>>,
     clock: Option<Instant>,
 }
@@ -56,7 +55,6 @@ impl CaptureUi {
             lens: lens::LensSpring::default(),
             aimed: None,
             label: None,
-            picture_seen: None,
             lookup_timer: None,
             clock: None,
         }
@@ -67,7 +65,6 @@ impl CaptureUi {
         self.lens = lens::LensSpring::default();
         self.aimed = None;
         self.label = None;
-        self.picture_seen = None;
         self.lookup_timer = None;
     }
 
@@ -147,7 +144,6 @@ impl BrowserWindowView {
         if fits {
             self.capture.refreshes.settled();
         } else if self.capture.refreshes.asks_again(size, shown.frame) {
-            self.capture.blocks.resized();
             self.host.refresh_capture(&self.window_id);
         }
         if let Some(press) = self.capture.press.as_mut() {
@@ -156,9 +152,7 @@ impl BrowserWindowView {
         if !self.capture.held_focus || self.natives.holds_focus(window, cx) {
             self.take_capture_focus(window, cx);
         }
-        if fits {
-            self.follow_frame(pane, &picture, window, cx);
-        }
+        self.follow_frame(pane, fits && shown.current, window, cx);
         if let Some(lookup) = shown.lookup.as_ref() {
             let pressing = self.capture.press.is_some();
             let outcome = self.capture.blocks.answer(lookup, pressing);

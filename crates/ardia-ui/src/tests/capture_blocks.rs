@@ -1,6 +1,6 @@
 use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, TestAppContext, point, px};
 
-use super::capture::{capture_calls, capture_up, drag, overlay, show, visual};
+use super::capture::{capture_calls, capture_up, drag, offer_as, overlay, show, visual};
 use super::support::Browser;
 use crate::mock::HostCall;
 use crate::window::capture::{CaptureLookup, CaptureRect};
@@ -283,6 +283,35 @@ fn a_resize_drops_the_blocks_until_a_fitting_frame_is_in(cx: &mut TestAppContext
     assert_eq!(
         capture_calls(&browser),
         vec![HostCall::RefreshCapture(browser.window.clone())]
+    );
+    show(&browser, cx, size);
+    assert_eq!(
+        capture_calls(&browser),
+        vec![lookup(&browser, 2, (120.0, 90.0))]
+    );
+}
+
+#[gpui::test]
+fn a_frame_taken_before_the_scroll_keeps_the_blocks_closed(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let pane = still(&browser, cx);
+    hover(&browser, cx, pane, (120.0, 90.0));
+    answer(&browser, cx, 1, (120.0, 90.0), &[INNER, MIDDLE], Some(0));
+    capture_calls(&browser);
+    let mut visual = visual(&browser, cx);
+    visual.simulate_event(gpui::ScrollEvent {
+        position: at(pane, (120.0, 90.0)),
+        delta: ScrollDelta::Lines(point(0.0, -3.0)),
+        touch_phase: gpui::TouchPhase::Moved,
+        ..gpui::ScrollEvent::default()
+    });
+    let size = (f32::from(pane.size.width), f32::from(pane.size.height));
+    offer_as(&browser, size, false);
+    browser.redraw(cx);
+    browser.keys(cx, "enter");
+    assert_eq!(
+        capture_calls(&browser),
+        vec![HostCall::CaptureScrolled(browser.window.clone())]
     );
     show(&browser, cx, size);
     assert_eq!(

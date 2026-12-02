@@ -1023,6 +1023,9 @@ impl UiHost for MockUiHost {
     }
 
     fn capture_scrolled(&self, window_id: &WindowId) {
+        if let Some(shown) = self.recorded.lock().capture_shown.as_mut() {
+            shown.current = false;
+        }
         self.record(HostCall::CaptureScrolled(window_id.clone()));
     }
 

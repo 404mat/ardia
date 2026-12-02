@@ -40,10 +40,14 @@ pub(super) fn capture_calls(browser: &Browser) -> Vec<HostCall> {
 static NEXT_FRAME: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn offer(browser: &Browser, picture_points: (f32, f32)) {
+    offer_as(browser, picture_points, true);
+}
+
+pub(super) fn offer_as(browser: &Browser, picture_points: (f32, f32), current: bool) {
     browser.host.set_capture_shown(Some(CaptureShown {
         tab: browser.active(),
         frame: NEXT_FRAME.fetch_add(1, Ordering::Relaxed),
-        current: true,
+        current,
         picture: Some(picture()),
         picture_points,
         lookup: None,
