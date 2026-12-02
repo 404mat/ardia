@@ -338,7 +338,14 @@ impl ImportWindowView {
     fn sync(&mut self, _: Topics, window: &mut Window, cx: &mut Context<Self>) {
         self.state = self.host.store().snapshot();
         crate::scale::sync(&self.state, cx);
-        self.look.refresh(&self.state, "", window.appearance());
+        if self.look.refresh(&self.state, "", window.appearance()) {
+            self.backdrop.aim(
+                self.look.backdrop(crate::window::looks_active(window)),
+                false,
+                Instant::now(),
+            );
+        }
+        self.backdrop.apply(window, Instant::now());
         if self
             .target
             .as_ref()

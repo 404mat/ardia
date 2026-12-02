@@ -1178,16 +1178,12 @@ pub fn custom_new_tab_url(typed: &str) -> Option<String> {
 }
 
 pub fn keys_for(text: &str, platform: ardia_state::shortcuts::Platform) -> String {
-    use ardia_state::shortcuts::Platform;
     if platform.is_mac() {
         return text.to_owned();
     }
-    let text = text.replace("⌃Tab", "Ctrl+Tab");
-    let text = if platform == Platform::Linux {
-        text.replace("Quitting with ⌘Q", "Quitting with Ctrl+Shift+Q")
-    } else {
-        text
-    };
+    let text = text
+        .replace("⌃Tab", "Ctrl+Tab")
+        .replace("Quitting with ⌘Q", "Quitting with Ctrl+Shift+Q");
     ardia_state::shortcuts::key_text(&text, platform).into_owned()
 }
 
@@ -1573,7 +1569,10 @@ mod tests {
             .map(|(_, label)| *label)
             .expect("the quit row");
         assert_eq!(keys_for(quit, Platform::Mac), "Quitting with ⌘Q");
-        assert_eq!(keys_for(quit, Platform::Windows), "Quitting with Ctrl+Q");
+        assert_eq!(
+            keys_for(quit, Platform::Windows),
+            "Quitting with Ctrl+Shift+Q"
+        );
         assert_eq!(
             keys_for(quit, Platform::Linux),
             "Quitting with Ctrl+Shift+Q"

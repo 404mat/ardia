@@ -360,6 +360,7 @@ impl Bar<'_> {
         let row = self.row;
         let ink = &self.ink;
         IconButton::new(id, glyph, self.c.p)
+            .selector(id)
             .square(row.field_button, row.field_button_radius)
             .glyph(FIELD_GLYPH)
             .color(ink.icon)
@@ -524,6 +525,7 @@ fn field_text(c: &Chrome, ink: &ToolbarInk, tab: &Tab, hovered: bool) -> AnyElem
         .when(!trail.is_empty(), |this| {
             this.child(
                 div()
+                    .debug_selector(|| "url-trail-shown".into())
                     .min_w_0()
                     .truncate()
                     .text_color(ink.secondary)
@@ -616,7 +618,7 @@ fn address(
     let ink = &bar.ink;
     let row = bar.row;
     let site_open = popover_is(c, &Popover::SiteControls);
-    let hovered = c.ui.url_hover || site_open;
+    let hovered = crate::window::hover_hold::address_field_hovered(c);
     let insecure = matches!(
         tab.live.security,
         SecurityState::Insecure | SecurityState::Dangerous
@@ -671,6 +673,10 @@ fn address(
         .a11y_button("Edit Address")
         .aria_value(tab.url.clone())
         .debug_selector(|| "url-field".into())
+        .child(crate::window::hover_hold::toolbar_field_probe(
+            c.window.id.as_str().to_owned(),
+            tab.id.clone(),
+        ))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .absolute()
         .left(px(left))
@@ -915,8 +921,10 @@ fn action_button(
         )
         .into_any_element(),
     };
+    let action_selector = format!("toolbar-action:{}", action.id);
     div()
-        .id(SharedString::from(format!("toolbar-action:{}", action.id)))
+        .id(SharedString::from(action_selector.clone()))
+        .debug_selector(move || action_selector)
         .a11y_button(action.title.clone())
         .aria_disabled(!action.enabled)
         .relative()
@@ -1122,6 +1130,7 @@ fn trailing_row(
                     })
                     .child(
                         IconButton::new("toolbar-cast", Icon::TvMedia, c.p)
+                            .selector("toolbar-cast")
                             .square(row.extension_button, row.button_radius)
                             .glyph(EXTENSION_GLYPH)
                             .color(c.p.accent)
@@ -1174,6 +1183,7 @@ fn trailing_row(
         .when(items.overflow, |this| {
             this.child(
                 IconButton::new("toolbar-extensions", Icon::PuzzleExtension, c.p)
+                    .selector("toolbar-extensions")
                     .square(row.extension_button, row.button_radius)
                     .glyph(EXTENSION_GLYPH)
                     .color(ink.icon)

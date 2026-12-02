@@ -8,7 +8,9 @@ use crate::omnibox::providers::{
     global_provider_rows, provider_scope_rows,
 };
 use crate::omnibox::site_search::{ScopeKind, SearchScope, scoped_search_url};
-use crate::omnibox::url::{display_url, fixup_url, host_of, same_address, spaced_address_guess};
+use crate::omnibox::url::{
+    display_url, fixup_url, host_of, preserve_chrome_scheme, same_address, spaced_address_guess,
+};
 use std::collections::{HashMap, HashSet};
 
 const DAY_MS: f64 = 86_400_000.0;
@@ -853,7 +855,7 @@ pub fn build_suggestions(
     tab_rows.sort_by(|a, b| b.m.total_cmp(&a.m).then(b.s.total_cmp(&a.s)));
     tab_rows.truncate(LEADING_ROWS);
 
-    let typed = fixup_url(query);
+    let typed = fixup_url(query).map(|url| preserve_chrome_scheme(query, url));
     let guessed = if typed.is_none() {
         spaced_address_guess(query)
     } else {

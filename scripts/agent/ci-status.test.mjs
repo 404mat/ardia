@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
+const execute = promisify(execFile);
 const ciStatus = join(dirname(fileURLToPath(import.meta.url)), "ci-status");
 const code = createHash("sha1").update(readFileSync(ciStatus)).digest("hex").slice(0, 12);
 const cacheOf = (env) => join(env.AC_CI_CACHE, `example--repo@${code}`);
@@ -18,6 +20,7 @@ writeFileSync(
   join(bin, "gh"),
   `#!/bin/bash
 echo "$*" >> "$FAKE_GH_LOG"
+[ -z "$FAKE_GH_PARENT_LOG" ] || echo "$PPID" >> "$FAKE_GH_PARENT_LOG"
 [ -n "$FAKE_GH_DOWN" ] && { echo "\${FAKE_GH_DOWN_MESSAGE:-HTTP 403: API rate limit exceeded}" >&2; exit 1; }
 [ -n "$FAKE_GH_SLOW" ] && sleep "$FAKE_GH_SLOW"
 case "$*" in "api graphql"*) [ -n "$FAKE_GH_GRAPHQL_DOWN" ] && { echo "gh: API rate limit already exceeded for user ID 1." >&2; exit 1; } ;; esac
@@ -111,25 +114,41 @@ async function until(check, ms, what) {
 
 const graphqlCalls = (lines) => lines.filter((line) => line.startsWith("api graphql")).length;
 
-test("ten readers at once start one poller, and readers never call GitHub themselves", async (t) => {
-  const { env, run, calls } = fixture(t);
-  const readers = Array.from({ length: 10 }, () =>
-    new Promise((resolve) => {
-      const child = spawn(ciStatus, ["7"], { env: { ...env, AC_CI_POLL: "30" }, stdio: ["ignore", "pipe", "pipe"] });
-      let out = "";
-      child.stdout.on("data", (chunk) => (out += chunk));
-      child.on("exit", (code) => resolve({ code, out }));
-    }),
-  );
-  const results = await Promise.all(readers);
-  for (const { code, out } of results) {
-    assert.equal(code, 0);
-    assert.match(out, /^#7 PR 7/);
-  }
+test("ten readers at once start one poller, and readers never call GitHub themselves", { timeout: 60_000 }, async (t) => {
+  const { env, dir, calls } = fixture(t);
+  const parentLog = join(dir, "gh-parents.log");
+  const readerPids = new Set();
+  const githubParents = () => {
+    if (!existsSync(parentLog)) return new Set();
+    return new Set(readFileSync(parentLog, "utf8").trim().split(/\s+/).map(Number).filter((pid) => Number.isSafeInteger(pid) && pid > 1));
+  };
+  t.after(() => {
+    for (const pid of githubParents()) {
+      if (readerPids.has(pid)) continue;
+      try {
+        process.kill(pid);
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    }
+  });
+  const read = async () => {
+    const result = execute(ciStatus, ["7"], {
+      env: { ...env, AC_CI_POLL: "120", AC_CI_IDLE_EXIT: "120", FAKE_GH_PARENT_LOG: parentLog },
+      signal: t.signal,
+    });
+    readerPids.add(result.child.pid);
+    const { stdout } = await result;
+    assert.match(stdout, /^#7 PR 7/);
+  };
+  await Promise.all(Array.from({ length: 10 }, read));
   const afterReaders = calls();
-  assert.ok(graphqlCalls(afterReaders) <= 2, `one poller polls; readers don't (${graphqlCalls(afterReaders)} GraphQL calls)`);
-  for (let i = 0; i < 5; i++) assert.equal(run(["7"], { AC_CI_POLL: "30" }).status, 0);
-  assert.equal(graphqlCalls(calls()), graphqlCalls(afterReaders), "a fresh cache answers without a GitHub call");
+  assert.equal(graphqlCalls(afterReaders), 1, "one poller makes the initial GraphQL call");
+  const parents = githubParents();
+  assert.equal(parents.size, 1, "one process makes all initial GitHub calls");
+  assert.ok([...parents].every((pid) => !readerPids.has(pid)), "GitHub calls come from the poller");
+  for (let i = 0; i < 5; i++) await read();
+  assert.deepEqual(calls(), afterReaders, "a fresh cache answers without a GitHub call");
 });
 
 test("--wait returns when the PR turns green, and exits 1 when it turns red instead", async (t) => {

@@ -10,6 +10,7 @@
 #include "base/supports_user_data.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_destroyer.h"
 
@@ -110,11 +111,13 @@ void PrivateSessions::Open(const std::string& name,
     if (session->ending || current->ShutdownStarted()) {
       if (!session->ending) {
         session->ending = true;
-        base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-            FROM_HERE,
-            base::BindOnce(&PrivateSessions::Overdue,
-                           weak_factory_.GetWeakPtr(), current->GetWeakPtr()),
-            kEndingLimit);
+        base::SingleThreadTaskRunner::GetCurrentDefault()
+            ->PostNonNestableDelayedTask(
+                FROM_HERE,
+                base::BindOnce(&PrivateSessions::Overdue,
+                               weak_factory_.GetWeakPtr(),
+                               current->GetWeakPtr()),
+                kEndingLimit);
       }
       if (session->overdue) {
         std::move(opened).Run(nullptr);
@@ -196,14 +199,26 @@ void PrivateSessions::End(Session* session) {
   }
   session->ending = true;
   base::WeakPtr<Profile> weak = profile->GetWeakPtr();
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+  auto runner = base::SingleThreadTaskRunner::GetCurrentDefault();
+  runner->PostNonNestableDelayedTask(
       FROM_HERE,
       base::BindOnce(&PrivateSessions::Overdue, weak_factory_.GetWeakPtr(),
                      weak),
       kEndingLimit);
-  if (Host::Get()->CloseBrowsersOf(profile) == 0 && weak) {
-    ProfileDestroyer::DestroyOTRProfileWhenAppropriate(weak.get());
-  }
+  runner->PostNonNestableTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<Profile> profile) {
+            if (!profile || profile->ShutdownStarted()) {
+              return;
+            }
+            if (ardia::UsesBrowserOwnedPrivateProfileLifetime(profile.get())) {
+              Host::Get()->CloseBrowsersOf(profile.get());
+            } else {
+              ProfileDestroyer::DestroyOTRProfileWhenAppropriate(profile.get());
+            }
+          },
+          weak));
 }
 
 void PrivateSessions::Resume(std::vector<Waiting> waiting) {
@@ -216,13 +231,6 @@ void PrivateSessions::Overdue(base::WeakPtr<Profile> profile) {
   Session* session = profile ? Session::Of(profile.get()) : nullptr;
   if (!session || !session->ending || session->overdue) {
     return;
-  }
-  if (Host::Get()->BrowsersOf(profile.get()) == 0) {
-    ProfileDestroyer::DestroyOTRProfileWhenAppropriate(profile.get());
-    session = profile ? Session::Of(profile.get()) : nullptr;
-    if (!session) {
-      return;
-    }
   }
   session->overdue = true;
   LOG(ERROR) << "Ardia: a private session has not ended "
