@@ -339,18 +339,18 @@ impl AppCoordinator {
                 crate::control_protocol::QUITTING,
             ));
         }
-        let opened = self
-            .config
-            .data_dir
-            .as_deref()
-            .map_or(0, |dir| crate::instance::deliver_queued(dir, record, self));
+        let delivered = self
+            .launch_queue_dir()
+            .map_or_else(Default::default, |queue| {
+                crate::instance::deliver_queued_in(&queue, record, self)
+            });
         if self.is_shutting_down() {
             return Err(ControlError::new(
                 "failed",
                 crate::control_protocol::QUITTING,
             ));
         }
-        Ok(json!({ "opened": opened }))
+        Ok(json!({ "opened": delivered.links, "accepted": delivered.accepted }))
     }
 
     pub fn cap_control_waits(&self, cap: std::time::Duration) {

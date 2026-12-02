@@ -49,6 +49,7 @@ pub struct CoordinatorConfig {
     pub onboarding: bool,
     pub default_frame: Rect,
     pub data_dir: Option<std::path::PathBuf>,
+    pub launch_queue: Option<PathBuf>,
     pub scratch: bool,
     pub favicon_dir: Option<PathBuf>,
     pub delays_new_tab_pages: bool,
@@ -68,6 +69,7 @@ impl Default for CoordinatorConfig {
             onboarding: false,
             default_frame: Rect::new(0.0, 0.0, 1360.0, 860.0),
             data_dir: None,
+            launch_queue: None,
             scratch: false,
             favicon_dir: None,
             delays_new_tab_pages: false,
@@ -348,6 +350,12 @@ const UPDATE_HOLD_CHECK: std::time::Duration = std::time::Duration::from_millis(
 pub const QUITS_HELD_FOR_REJECTED_UPDATE: &str = "quits_held_for_rejected_update";
 pub const QUIT_HOLDS_FOR_UPDATES_TIMED_OUT: &str = "quit_holds_for_rejected_update_timed_out";
 
+struct PendingUrl {
+    url: String,
+    batch: Batch,
+    record: Option<crate::instance::QueuedRecord>,
+}
+
 pub struct AppCoordinator {
     me: Weak<AppCoordinator>,
     pub(crate) store: Arc<BrowserStore>,
@@ -379,7 +387,9 @@ pub struct AppCoordinator {
     release_notes_rollback: Mutex<Option<crate::app_commands::PendingReleaseNotesRollback>>,
     release_notes_io_pending: std::sync::atomic::AtomicUsize,
     standalone_release_notes_rollback: AtomicBool,
-    pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
+    pending_urls: Mutex<Vec<crate::counted::Counted<PendingUrl>>>,
+    queued_records:
+        Mutex<HashMap<crate::instance::QueuedRecordKey, crate::instance::QueuedRecordState>>,
     link_batches: Mutex<crate::links::LinkBatches>,
     next_link_batch: std::sync::atomic::AtomicU64,
     platform_focus: Mutex<Option<WindowId>>,
@@ -480,6 +490,7 @@ impl AppCoordinator {
             release_notes_io_pending: std::sync::atomic::AtomicUsize::new(0),
             standalone_release_notes_rollback: AtomicBool::new(false),
             pending_urls: Mutex::new(Vec::new()),
+            queued_records: Mutex::new(HashMap::new()),
             link_batches: Mutex::new(crate::links::LinkBatches::default()),
             next_link_batch: std::sync::atomic::AtomicU64::new(1),
             platform_focus: Mutex::new(None),
@@ -868,15 +879,63 @@ impl AppCoordinator {
         self.wake();
     }
 
-    pub fn queue_urls(&self, urls: impl IntoIterator<Item = String>) {
-        let urls: Vec<String> = urls.into_iter().collect();
+    pub(crate) fn launch_queue_dir(&self) -> Option<PathBuf> {
+        self.config.launch_queue.clone().or_else(|| {
+            self.config
+                .data_dir
+                .as_deref()
+                .and_then(crate::instance::launch_queue)
+        })
+    }
+
+    pub(crate) fn has_queued_record(&self, key: &crate::instance::QueuedRecordKey) -> bool {
+        self.queued_records.lock().contains_key(key)
+    }
+
+    pub(crate) fn stage_queued_record(
+        &self,
+        record: crate::instance::QueuedRecord,
+        urls: Vec<String>,
+    ) -> crate::instance::StageAttempt {
+        let mut records = self.queued_records.lock();
+        if self.is_shutting_down() {
+            return crate::instance::StageAttempt::ShuttingDown;
+        }
+        let Some(key) = record.key() else {
+            return crate::instance::StageAttempt::ShuttingDown;
+        };
+        if records.contains_key(key) {
+            return crate::instance::StageAttempt::AlreadyClaimed;
+        }
+        records.insert(key.clone(), crate::instance::QueuedRecordState::InFlight);
+        self.enqueue_pending_urls(urls, Some(record));
+        drop(records);
+        self.wake();
+        crate::instance::StageAttempt::Queued
+    }
+
+    fn enqueue_pending_urls(
+        &self,
+        urls: Vec<String>,
+        mut record: Option<crate::instance::QueuedRecord>,
+    ) {
         let len = urls.len();
         let id = self.new_link_batch();
-        self.pending_urls.lock().extend(
-            urls.into_iter()
-                .enumerate()
-                .map(|(index, url)| crate::counted::Counted::new((url, Batch { index, len, id }))),
-        );
+        self.pending_urls
+            .lock()
+            .extend(urls.into_iter().enumerate().map(|(index, url)| {
+                let record = (index == 0).then(|| record.take()).flatten();
+                crate::counted::Counted::new(PendingUrl {
+                    url,
+                    batch: Batch { index, len, id },
+                    record,
+                })
+            }));
+    }
+
+    pub fn queue_urls(&self, urls: impl IntoIterator<Item = String>) {
+        let urls: Vec<String> = urls.into_iter().collect();
+        self.enqueue_pending_urls(urls, None);
         self.wake();
     }
 
@@ -885,9 +944,47 @@ impl AppCoordinator {
     }
 
     fn settle_link(&self, batch: Batch, link: Option<crate::links::SettledLink>) {
-        let (due, opened) = self.link_batches.lock().settle(batch, link);
+        let (due, opened, complete) = self.link_batches.lock().settle(batch, link);
         for link in due {
             link(self, &opened);
+        }
+        if let Some(complete) = complete {
+            complete(self);
+        }
+    }
+
+    fn open_pending_url(&self, pending: PendingUrl) {
+        if let Some(record) = pending.record {
+            let carried = crate::counted::carried();
+            self.link_batches.lock().on_complete(
+                pending.batch.id,
+                Box::new(move |coordinator| {
+                    let _counting = carried.enter();
+                    coordinator.finish_queued_record(record);
+                }),
+            );
+        }
+        self.open_url_at(&pending.url, pending.batch);
+    }
+
+    fn finish_queued_record(&self, record: crate::instance::QueuedRecord) {
+        if self.is_shutting_down() || self.store.is_shut_down() {
+            return;
+        }
+        self.store.flush_soon();
+        let removed = crate::instance::remove_queued(&record);
+        if let Some(key) = record.key() {
+            self.queued_records
+                .lock()
+                .insert(key.clone(), crate::instance::QueuedRecordState::Opened);
+        }
+        let count = record.links();
+        if count > 0 {
+            log::info!("opened {count} links another launch left while this one was starting");
+            ardia_telemetry::counts::add(crate::instance::QUEUED_LINKS, count as u64);
+        }
+        if !removed {
+            log::warn!("couldn't remove a launch queue record after opening its links");
         }
     }
 
@@ -990,11 +1087,12 @@ impl AppCoordinator {
         for _ in 0..MAX_PUMP_ROUNDS {
             let events = self.feed.take_counted();
             let jobs: Vec<Job> = self.jobs.lock().drain(..).collect();
-            let urls: Vec<crate::counted::Counted<(String, Batch)>> = if self.is_started() {
-                std::mem::take(&mut *self.pending_urls.lock())
-            } else {
-                Vec::new()
-            };
+            let urls: Vec<crate::counted::Counted<PendingUrl>> =
+                if self.is_started() && !self.is_shutting_down() {
+                    std::mem::take(&mut *self.pending_urls.lock())
+                } else {
+                    Vec::new()
+                };
             let dirty = self.dirty.swap(false, Ordering::AcqRel);
             if events.is_empty() && jobs.is_empty() && urls.is_empty() && !dirty {
                 break;
@@ -1007,7 +1105,10 @@ impl AppCoordinator {
                 job(self);
             }
             for url in urls {
-                url.run(|(url, batch)| self.open_url_at(&url, batch));
+                if self.is_shutting_down() {
+                    break;
+                }
+                url.run(|pending| self.open_pending_url(pending));
             }
             if self.is_started() {
                 self.reconcile_showing_windows_first();

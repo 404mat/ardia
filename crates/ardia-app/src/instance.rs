@@ -34,8 +34,16 @@ fn now_ms() -> u128 {
 }
 
 #[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct QueueDirId {
+    dev: libc::dev_t,
+    ino: libc::ino_t,
+}
+
+#[cfg(unix)]
 struct QueueDir {
     fd: std::os::fd::OwnedFd,
+    id: QueueDirId,
 }
 
 #[cfg(unix)]
@@ -241,10 +249,17 @@ impl QueueDir {
         if stat.st_mode & 0o777 != 0o700 && unsafe { libc::fchmod(fd.as_raw_fd(), 0o700) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        if fstat_fd(fd.as_raw_fd())?.st_mode & 0o777 != 0o700 {
+        let checked = fstat_fd(fd.as_raw_fd())?;
+        if checked.st_mode & 0o777 != 0o700 {
             return Err(not_private("the queue folder isn't private"));
         }
-        Ok(QueueDir { fd })
+        Ok(QueueDir {
+            fd,
+            id: QueueDirId {
+                dev: checked.st_dev,
+                ino: checked.st_ino,
+            },
+        })
     }
 
     fn names(&self) -> Vec<String> {
@@ -307,6 +322,14 @@ impl QueueDir {
         use std::os::fd::AsRawFd;
         c_name(name)
             .is_ok_and(|name| unsafe { libc::unlinkat(self.fd.as_raw_fd(), name.as_ptr(), 0) } == 0)
+    }
+
+    fn remove_checked(&self, name: &str) -> bool {
+        use std::os::fd::AsRawFd;
+        c_name(name).is_ok_and(|name| {
+            let removed = unsafe { libc::unlinkat(self.fd.as_raw_fd(), name.as_ptr(), 0) };
+            removed == 0 || io::Error::last_os_error().kind() == io::ErrorKind::NotFound
+        })
     }
 
     fn write(&self, name: &str, body: &[u8]) -> io::Result<()> {
@@ -513,27 +536,200 @@ pub fn take_queued(_: &Path) -> Vec<String> {
 #[cfg(not(unix))]
 pub fn discard_queued(_: &Path) {}
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct QueuedRecordKey {
+    #[cfg(unix)]
+    dir: QueueDirId,
+    #[cfg(unix)]
+    name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QueuedRecordState {
+    InFlight,
+    Opened,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StageAttempt {
+    Queued,
+    AlreadyClaimed,
+    ShuttingDown,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct QueuedRecord {
+    #[cfg(unix)]
+    queue: PathBuf,
+    #[cfg(unix)]
+    key: QueuedRecordKey,
+    #[cfg(unix)]
+    links: usize,
+}
+
+impl QueuedRecord {
+    pub(crate) fn key(&self) -> Option<&QueuedRecordKey> {
+        #[cfg(unix)]
+        {
+            Some(&self.key)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
+    pub(crate) fn links(&self) -> usize {
+        #[cfg(unix)]
+        {
+            self.links
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QueuedDelivery {
+    pub links: usize,
+    pub accepted: bool,
+}
+
+#[cfg(unix)]
+enum StageResult {
+    Queued(usize),
+    Empty,
+    AlreadyClaimed,
+    Skipped,
+}
+
+#[cfg(unix)]
+fn stage_in(
+    dir: &QueueDir,
+    queue: &Path,
+    name: &str,
+    coordinator: &crate::coordinator::AppCoordinator,
+) -> StageResult {
+    let key = QueuedRecordKey {
+        dir: dir.id,
+        name: name.to_owned(),
+    };
+    if coordinator.has_queued_record(&key) {
+        return StageResult::AlreadyClaimed;
+    }
+    let Some(bytes) = dir.read(name) else {
+        return StageResult::Skipped;
+    };
+    let Some(record) = parse_record(&bytes) else {
+        return StageResult::Skipped;
+    };
+    let urls = openable_links(record);
+    if urls.is_empty() {
+        return if dir.remove(name) {
+            StageResult::Empty
+        } else {
+            StageResult::Skipped
+        };
+    }
+    let links = urls.len();
+    let queued = QueuedRecord {
+        queue: queue.to_path_buf(),
+        key,
+        links,
+    };
+    match coordinator.stage_queued_record(queued, urls) {
+        StageAttempt::Queued => StageResult::Queued(links),
+        StageAttempt::AlreadyClaimed => StageResult::AlreadyClaimed,
+        StageAttempt::ShuttingDown => StageResult::Skipped,
+    }
+}
+
+#[cfg(unix)]
+pub fn deliver_queued_in(
+    queue: &Path,
+    first: Option<&str>,
+    coordinator: &crate::coordinator::AppCoordinator,
+) -> QueuedDelivery {
+    let Ok(dir) = QueueDir::open(queue, false) else {
+        return QueuedDelivery::default();
+    };
+    let named = first.filter(|name| is_record_name(name));
+    let mut claimed = 0;
+    let mut links = 0;
+    let mut accepted = false;
+    if let Some(name) = named
+        && !coordinator.is_shutting_down()
+    {
+        match stage_in(&dir, queue, name, coordinator) {
+            StageResult::Queued(count) => {
+                claimed += 1;
+                links += count;
+                accepted = true;
+            }
+            StageResult::Empty => {
+                claimed += 1;
+                accepted = true;
+            }
+            StageResult::AlreadyClaimed => {
+                accepted = true;
+            }
+            StageResult::Skipped => {}
+        }
+    }
+    for name in dir.names() {
+        if claimed == MAX_QUEUE_FILES || coordinator.is_shutting_down() {
+            break;
+        }
+        match stage_in(&dir, queue, &name, coordinator) {
+            StageResult::Queued(count) => {
+                claimed += 1;
+                links += count;
+            }
+            StageResult::Empty => {
+                claimed += 1;
+            }
+            StageResult::AlreadyClaimed | StageResult::Skipped => {}
+        }
+    }
+    QueuedDelivery { links, accepted }
+}
+
+#[cfg(unix)]
+pub(crate) fn remove_queued(record: &QueuedRecord) -> bool {
+    let Ok(dir) = QueueDir::open(&record.queue, false) else {
+        return false;
+    };
+    if dir.id != record.key.dir {
+        return false;
+    }
+    dir.remove_checked(&record.key.name)
+}
+
+#[cfg(not(unix))]
+pub fn deliver_queued_in(
+    _: &Path,
+    _: Option<&str>,
+    _: &crate::coordinator::AppCoordinator,
+) -> QueuedDelivery {
+    QueuedDelivery::default()
+}
+
+#[cfg(not(unix))]
+pub(crate) fn remove_queued(_: &QueuedRecord) -> bool {
+    true
+}
+
 pub fn deliver_queued(
     data_dir: &Path,
     first: Option<&str>,
     coordinator: &crate::coordinator::AppCoordinator,
-) -> usize {
+) -> QueuedDelivery {
     let Some(queue) = launch_queue(data_dir) else {
-        return 0;
+        return QueuedDelivery::default();
     };
-    let mut count = 0;
-    let quitting = || coordinator.is_shutting_down();
-    take_queued_each(&queue, first, quitting, |urls| {
-        if !urls.is_empty() {
-            count += urls.len();
-            coordinator.queue_urls(urls);
-        }
-    });
-    if count > 0 {
-        log::info!("opening {count} links another launch left while this one was starting");
-        ardia_telemetry::counts::add(QUEUED_LINKS, count as u64);
-    }
-    count
+    deliver_queued_in(&queue, first, coordinator)
 }
 
 #[derive(Debug)]
@@ -755,7 +951,13 @@ fn leave_for_later(config: &LaunchConfig, queue: Option<&Path>, who: &str) -> Op
         let gone = std::fs::symlink_metadata(&file)
             .is_err_and(|problem| problem.kind() == io::ErrorKind::NotFound);
         return match reply {
-            Ok(Reply::Answered) if gone => delivered(),
+            Ok(Reply::Answered(result))
+                if gone
+                    || result.get("accepted").and_then(serde_json::Value::as_bool)
+                        == Some(true) =>
+            {
+                delivered()
+            }
             Ok(Reply::Refused { code, message })
                 if code == "unknown_method" || message == crate::control_protocol::CONTROL_OFF =>
             {
@@ -772,7 +974,7 @@ fn leave_for_later(config: &LaunchConfig, queue: Option<&Path>, who: &str) -> Op
                     _ => None,
                 }
             }
-            Ok(Reply::Answered) => {
+            Ok(Reply::Answered(_)) => {
                 log::warn!(
                     "the running Ardia reads another launch queue, so it can't take the links"
                 );
@@ -879,8 +1081,8 @@ impl RunningArdia {
             ));
         }
         let Some(error) = reply.get("error") else {
-            return if reply.get("result").is_some() {
-                Ok(Reply::Answered)
+            return if let Some(result) = reply.get("result") {
+                Ok(Reply::Answered(result.clone()))
             } else {
                 Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -910,7 +1112,7 @@ impl RunningArdia {
 
 #[cfg(unix)]
 enum Reply {
-    Answered,
+    Answered(serde_json::Value),
     Later,
     Refused { code: String, message: String },
 }
@@ -920,7 +1122,7 @@ fn forward_confirmed(running: &mut RunningArdia, urls: &[String]) -> io::Result<
     let mut confirmed = 0;
     for (index, url) in urls.iter().enumerate() {
         match running.ask(index + 1, "open_url", serde_json::json!({ "url": url }))? {
-            Reply::Answered => confirmed += 1,
+            Reply::Answered(_) => confirmed += 1,
             Reply::Later | Reply::Refused { .. } => break,
         }
     }
@@ -1789,5 +1991,351 @@ mod tests {
             without_system_alias(Path::new("/Users/me/var/x")),
             Path::new("/Users/me/var/x")
         );
+    }
+
+    #[cfg(unix)]
+    fn test_launch_config(data_dir: &Path, urls: &[&str]) -> crate::cli::LaunchConfig {
+        crate::cli::LaunchConfig {
+            program: "ardia".into(),
+            data_dir: data_dir.to_path_buf(),
+            scratch: true,
+            engine: crate::cli::EngineChoice::Mock,
+            background: true,
+            allow_audio: false,
+            allow_occlusion: false,
+            remote_debugging_port: None,
+            open_urls: urls.iter().map(|url| (*url).to_owned()).collect(),
+            switches: Vec::new(),
+            framework: None,
+            onboarding: false,
+            ipc: true,
+            force_release_notes: false,
+        }
+    }
+
+    #[cfg(unix)]
+    fn test_coordinator(
+        data_dir: &Path,
+        queue: &Path,
+    ) -> std::sync::Arc<crate::coordinator::AppCoordinator> {
+        use std::sync::Arc;
+
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::ids::IdGen;
+        use ardia_state::persistence::session::{LoadOptions, SessionData};
+        use ardia_state::{BrowserState, BrowserStore};
+
+        let store = Arc::new(BrowserStore::in_memory(
+            BrowserState::from_session(
+                SessionData::fresh(LoadOptions::default()),
+                1_795_000_000_000,
+            ),
+            IdGen::with_launch("lq"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = crate::coordinator::AppCoordinator::new(
+            store,
+            engine,
+            crate::coordinator::CoordinatorConfig {
+                data_dir: Some(data_dir.to_path_buf()),
+                launch_queue: Some(queue.to_path_buf()),
+                scratch: true,
+                background: true,
+                ..crate::coordinator::CoordinatorConfig::default()
+            },
+        );
+        app.set_waker(|| {});
+        app
+    }
+
+    #[cfg(unix)]
+    fn queued_record_names(queue: &Path) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(queue) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| is_record_name(name))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[cfg(unix)]
+    fn tab_urls(app: &crate::coordinator::AppCoordinator) -> Vec<String> {
+        let state = app.store().snapshot();
+        let mut urls: Vec<String> = state
+            .tabs
+            .values()
+            .map(|tab| tab.url.clone())
+            .filter(|url| !url.is_empty())
+            .collect();
+        urls.sort();
+        urls
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn queued_record_survives_open_queued_before_start_and_recovers_on_next_launch() {
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let queue = queue_in(cache.path(), data.path());
+        let config = test_launch_config(data.path(), &["https://example.com/before-start"]);
+
+        {
+            let first = test_coordinator(data.path(), &queue);
+            assert!(!first.is_started());
+            let _server =
+                crate::ipc::socket::ControlServer::start(config.socket_path(), &first).unwrap();
+            assert_eq!(
+                leave_for_later(&config, Some(&queue), "Another Ardia"),
+                Some(0)
+            );
+            assert_eq!(
+                queued_record_names(&queue).len(),
+                1,
+                "record stays on disk until UI pump opens it"
+            );
+        }
+
+        assert_eq!(
+            queued_record_names(&queue).len(),
+            1,
+            "record survives receiver exit before start"
+        );
+
+        let second = test_coordinator(data.path(), &queue);
+        let staged = deliver_queued_in(&queue, None, &second);
+        assert_eq!(staged.links, 1);
+        assert_eq!(
+            queued_record_names(&queue).len(),
+            1,
+            "startup deliver_queued keeps record on disk until pump"
+        );
+        second.start();
+        assert!(
+            tab_urls(&second).contains(&"https://example.com/before-start".to_owned()),
+            "next launch recovers and opens the queued link"
+        );
+        assert!(
+            queued_record_names(&queue).is_empty(),
+            "pump unlinks the record once opened"
+        );
+
+        let third = test_coordinator(data.path(), &queue);
+        assert_eq!(deliver_queued_in(&queue, None, &third).links, 0);
+        third.start();
+        assert!(
+            !tab_urls(&third).contains(&"https://example.com/before-start".to_owned()),
+            "subsequent launch does not duplicate the tab"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn queued_record_survives_open_queued_after_start_if_receiver_exits_before_pump() {
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let queue = queue_in(cache.path(), data.path());
+        let config = test_launch_config(data.path(), &["https://example.com/before-pump"]);
+
+        {
+            let first = test_coordinator(data.path(), &queue);
+            first.start();
+            assert!(first.is_started());
+            let _server =
+                crate::ipc::socket::ControlServer::start(config.socket_path(), &first).unwrap();
+            assert_eq!(
+                leave_for_later(&config, Some(&queue), "Another Ardia"),
+                Some(0)
+            );
+            assert_eq!(
+                queued_record_names(&queue).len(),
+                1,
+                "record stays on disk while queued in pending_urls before pump"
+            );
+            assert!(
+                !tab_urls(&first).contains(&"https://example.com/before-pump".to_owned()),
+                "not opened before pump"
+            );
+        }
+
+        assert_eq!(
+            queued_record_names(&queue).len(),
+            1,
+            "record remains on disk after exit without pumping"
+        );
+
+        let recovered = test_coordinator(data.path(), &queue);
+        assert_eq!(deliver_queued_in(&queue, None, &recovered).links, 1);
+        recovered.start();
+        assert!(
+            tab_urls(&recovered).contains(&"https://example.com/before-pump".to_owned()),
+            "next launch recovers and opens the queued link"
+        );
+        assert!(queued_record_names(&queue).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repeated_deliver_queued_and_open_queued_never_double_open_in_same_process() {
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let queue = queue_in(cache.path(), data.path());
+        let file = enqueue(
+            &queue,
+            &[
+                "https://example.com/once-a".to_owned(),
+                "https://example.com/once-b".to_owned(),
+            ],
+        )
+        .unwrap();
+        let record = file.file_name().unwrap().to_str().unwrap().to_owned();
+        let config = test_launch_config(data.path(), &[]);
+        let app = test_coordinator(data.path(), &queue);
+        let _server = crate::ipc::socket::ControlServer::start(config.socket_path(), &app).unwrap();
+
+        let first = deliver_queued_in(&queue, None, &app);
+        assert_eq!(first.links, 2);
+        assert_eq!(queued_record_names(&queue), vec![record.clone()]);
+
+        let second = deliver_queued_in(&queue, Some(&record), &app);
+        assert_eq!(
+            second,
+            QueuedDelivery {
+                links: 0,
+                accepted: true,
+            }
+        );
+
+        let mut running =
+            RunningArdia::connect(&config.socket_path(), Duration::from_secs(2)).unwrap();
+        let reply = running
+            .ask(
+                0,
+                crate::control_protocol::OPEN_QUEUED,
+                serde_json::json!({ "record": record }),
+            )
+            .unwrap();
+        match reply {
+            Reply::Answered(result) => {
+                assert_eq!(result["opened"], 0);
+                assert_eq!(result["accepted"], true);
+            }
+            _ => panic!("expected an accepted answer"),
+        }
+        assert_eq!(queued_record_names(&queue).len(), 1);
+
+        app.start();
+        let urls = tab_urls(&app);
+        assert_eq!(
+            urls.iter()
+                .filter(|url| url.as_str() == "https://example.com/once-a")
+                .count(),
+            1
+        );
+        assert_eq!(
+            urls.iter()
+                .filter(|url| url.as_str() == "https://example.com/once-b")
+                .count(),
+            1
+        );
+        assert!(queued_record_names(&queue).is_empty());
+
+        let after_pump = running
+            .ask(
+                1,
+                crate::control_protocol::OPEN_QUEUED,
+                serde_json::json!({ "record": record }),
+            )
+            .unwrap();
+        match after_pump {
+            Reply::Answered(result) => {
+                assert_eq!(result["opened"], 0);
+                assert_eq!(result["accepted"], true);
+            }
+            _ => panic!("expected an accepted answer after pump"),
+        }
+        app.pump();
+        assert_eq!(
+            tab_urls(&app)
+                .iter()
+                .filter(|url| url.as_str() == "https://example.com/once-a")
+                .count(),
+            1
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_queued_from_another_queue_folder_is_not_accepted_and_keeps_record() {
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let sender_cache = tempfile::tempdir().unwrap();
+        let receiver_cache = tempfile::tempdir().unwrap();
+        let sender_queue = queue_in(sender_cache.path(), data.path());
+        let receiver_queue = queue_in(receiver_cache.path(), data.path());
+        let config = test_launch_config(data.path(), &["https://example.com/other-queue"]);
+
+        let receiver = test_coordinator(data.path(), &receiver_queue);
+        let _server =
+            crate::ipc::socket::ControlServer::start(config.socket_path(), &receiver).unwrap();
+
+        assert_eq!(
+            leave_for_later(&config, Some(&sender_queue), "Another Ardia"),
+            None
+        );
+        assert_eq!(
+            take_queued(&sender_queue),
+            ["https://example.com/other-queue"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutting_down_receiver_keeps_queued_record_on_disk() {
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let queue = queue_in(cache.path(), data.path());
+        let file = enqueue(&queue, &["https://example.com/during-quit".to_owned()]).unwrap();
+        let record = file.file_name().unwrap().to_str().unwrap().to_owned();
+        let config = test_launch_config(data.path(), &[]);
+        let app = test_coordinator(data.path(), &queue);
+        let _server = crate::ipc::socket::ControlServer::start(config.socket_path(), &app).unwrap();
+
+        assert_eq!(deliver_queued_in(&queue, None, &app).links, 1);
+        app.hold_for_quit();
+        app.start();
+        app.pump();
+        assert_eq!(
+            queued_record_names(&queue),
+            vec![record.clone()],
+            "shutdown never unlinks a staged record"
+        );
+
+        let mut running =
+            RunningArdia::connect(&config.socket_path(), Duration::from_secs(2)).unwrap();
+        let reply = running
+            .ask(
+                0,
+                crate::control_protocol::OPEN_QUEUED,
+                serde_json::json!({ "record": record }),
+            )
+            .unwrap();
+        assert!(matches!(
+            reply,
+            Reply::Refused { message, .. } if message == crate::control_protocol::QUITTING
+        ));
+        assert_eq!(take_queued(&queue), ["https://example.com/during-quit"]);
     }
 }
