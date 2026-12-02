@@ -3,9 +3,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::scale::px;
-use ardia_state::model::PageKind;
 use ardia_state::settings::{TabSwitcherOrder, TabSwitcherView};
+use ardia_state::shortcuts::Modifiers;
 use ardia_state::tabs::Tab;
+use ardia_state::windows::BrowserWindow;
 use ardia_state::{Action, BrowserState, Millis, TabId};
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, Hsla,
@@ -52,6 +53,10 @@ pub const LIST_GAP: f32 = 10.0;
 pub const LIST_INSET: f32 = 10.0;
 pub const LIST_LINE_GAP: f32 = 1.0;
 pub const STALE_AFTER_MS: Millis = 12 * 60 * 60 * 1000;
+
+pub fn keys_held(binding: Modifiers, control: bool, command: bool, option: bool) -> bool {
+    (binding.control && control) || (binding.command && command) || (binding.option && option)
+}
 
 pub fn shot_height() -> f32 {
     (CARD / SHOT_ASPECT).round()
@@ -157,8 +162,12 @@ pub fn switcher_colors(dark: bool) -> SwitcherColors {
     }
 }
 
-fn switchable(tab: &Tab) -> bool {
-    tab.page.kind != PageKind::Asleep
+fn switchable(state: &BrowserState, window: &BrowserWindow, tab: &Tab) -> bool {
+    tab.window_id == window.id
+        && tab.profile_id == window.profile_id
+        && !tab.page.is_asleep()
+        && !ardia_state::pin_share::is_page_unloaded(state, &tab.id)
+        && super::model::has_sidebar_row(state, tab)
 }
 
 fn append<'a>(
@@ -186,12 +195,15 @@ fn append<'a>(
 }
 
 pub fn recent_tab_ids(state: &BrowserState, window: &str, now: Millis) -> Vec<TabId> {
+    let Some(owner) = state.window(window) else {
+        return Vec::new();
+    };
     let current = state.active_tab(window).map(|t| t.id.clone());
     let open: Vec<&Tab> = state
         .view_tabs(window, None)
         .into_iter()
         .map(|t| t.as_ref())
-        .filter(|t| switchable(t) || Some(&t.id) == current.as_ref())
+        .filter(|t| switchable(state, owner, t))
         .collect();
     let place: HashMap<&TabId, usize> = open
         .iter()
@@ -298,6 +310,9 @@ fn recent_tab_ids_unfiltered(state: &BrowserState, window: &str) -> Vec<TabId> {
 }
 
 pub fn in_order_tab_ids(state: &BrowserState, window: &str) -> Vec<TabId> {
+    let Some(owner) = state.window(window) else {
+        return Vec::new();
+    };
     let active = state.active_tab(window).map(|t| t.id.clone());
     let sections = crate::sidebar::model::shared_sections(state, window);
     let mut innermost: HashMap<&str, (usize, &ardia_state::groups::TabGroup)> = HashMap::new();
@@ -319,17 +334,17 @@ pub fn in_order_tab_ids(state: &BrowserState, window: &str) -> Vec<TabId> {
         let Some(tab) = state.tab(id.as_str()) else {
             continue;
         };
-        if Some(&id) != active.as_ref() && !switchable(tab) {
+        if !switchable(state, owner, tab) {
             continue;
         }
         if stops_seen.contains(&id) {
             continue;
         }
-        let owner = innermost
+        let group = innermost
             .get(id.as_str())
             .map(|(_, g)| *g)
             .filter(|g| g.collapsed);
-        let Some(group) = owner else {
+        let Some(group) = group else {
             stops_seen.insert(id.clone());
             stops.push(id);
             continue;
@@ -341,7 +356,7 @@ pub fn in_order_tab_ids(state: &BrowserState, window: &str) -> Vec<TabId> {
             .tab_ids
             .iter()
             .filter_map(|t| state.tab(t.as_str()).map(|t| t.as_ref()))
-            .filter(|t| Some(&t.id) == active.as_ref() || switchable(t))
+            .filter(|t| switchable(state, owner, t))
             .collect();
         let stop = if active
             .as_ref()
@@ -522,7 +537,7 @@ pub fn note_closed_after_asking(state: &BrowserState, window: &str) {
             return;
         };
         let before = waiting.len();
-        waiting.retain(|tab| state.tab(tab.as_str()).is_some());
+        waiting.retain(|tab| state.tab(tab.as_str()).is_some_and(|t| !t.page.is_asleep()));
         for _ in waiting.len()..before {
             ardia_telemetry::counts::count("tab_switcher_row_closes");
         }
@@ -637,19 +652,27 @@ pub fn step(state: &BrowserState, window: &str, backward: bool, now: Instant) ->
     } else {
         in_order_tab_ids(state, window)
     };
-    if ids.len() == 1 && Some(&ids[0]) != active.as_ref() {
-        return Step::Activate(ids[0].clone());
+    if ids.len() == 1
+        && order == TabSwitcherOrder::Recent
+        && view != TabSwitcherView::None
+        && state
+            .view_tabs(window, None)
+            .iter()
+            .any(|tab| state.hidden_empty_card(tab))
+    {
+        ardia_telemetry::counts::count("tab_switcher_hidden_empty_left_out");
     }
-    if ids.len() < 2 {
+    if ids.is_empty() || (ids.len() == 1 && Some(&ids[0]) == active.as_ref()) {
         return Step::Nothing;
     }
+    let view = if ids.len() == 1 {
+        TabSwitcherView::None
+    } else {
+        view
+    };
     note_opened(state, window, &ids);
     CLOSING_ROWS.with(|rows| rows.borrow_mut().remove(window));
-    let index = if order == TabSwitcherOrder::Recent {
-        if backward { ids.len() - 1 } else { 1 }
-    } else {
-        step_from(&ids, active.as_ref(), delta)
-    };
+    let index = step_from(&ids, active.as_ref(), delta);
     SWITCHERS.with(|s| {
         s.borrow_mut().insert(
             window.to_owned(),
@@ -707,11 +730,12 @@ pub fn commit(state: &BrowserState, window: &str, index: Option<usize>) -> Optio
         Some(i) => open.ids.get(i).cloned(),
         None => open.chosen(now).cloned(),
     }?;
+    let owner = state.window(window)?;
     let active = state.active_tab(window).map(|t| t.id.clone());
     let present = state
         .view_tabs(window, None)
         .iter()
-        .any(|t| t.id == id && (switchable(t) || Some(&t.id) == active.as_ref()));
+        .any(|t| t.id == id && switchable(state, owner, t));
     (present && Some(&id) != active.as_ref()).then_some(id)
 }
 
@@ -776,11 +800,14 @@ fn sync_tabs(state: &BrowserState, window: &str) {
         let Some(open) = s.get_mut(window) else {
             return;
         };
-        let active = state.active_tab(window).map(|t| t.id.clone());
+        let Some(owner) = state.window(window) else {
+            s.remove(window);
+            return;
+        };
         let present: HashSet<TabId> = state
             .view_tabs(window, None)
             .into_iter()
-            .filter(|t| switchable(t) || Some(&t.id) == active.as_ref())
+            .filter(|t| switchable(state, owner, t))
             .map(|t| t.id.clone())
             .collect();
         if open.ids.iter().all(|id| present.contains(id)) {

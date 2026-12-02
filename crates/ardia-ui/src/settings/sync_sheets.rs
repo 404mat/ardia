@@ -103,6 +103,16 @@ impl SyncUi {
     pub fn sheet_name(&self) -> Option<&'static str> {
         self.sheet.as_ref().map(SyncSheet::name)
     }
+
+    pub fn set_style(
+        &self,
+        style: crate::primitives::text_input::InputStyle,
+        cx: &mut Context<SettingsWindowView>,
+    ) {
+        if let Some(input) = &self.phrase_input {
+            input.update(cx, |input, cx| input.set_style(style, cx));
+        }
+    }
 }
 
 pub fn ask(
@@ -224,7 +234,7 @@ fn phrase_input(
                 }
                 cx.notify();
             }
-            InputEvent::Cancel => close(view, window, cx),
+            InputEvent::Cancel => view.dismiss_top(window, cx),
             _ => {}
         },
     ));
@@ -648,6 +658,7 @@ pub fn run(
                         view,
                         remove_profile_question(&profile.name),
                         SyncAction::RemoveRemoteProfile(sync_id.to_owned()),
+                        window,
                         cx,
                     );
                 }
@@ -658,6 +669,7 @@ pub fn run(
                     view,
                     remove_device_question(&device.name),
                     SyncAction::RemoveDevice(id.to_owned()),
+                    window,
                     cx,
                 );
             }
@@ -741,12 +753,10 @@ fn confirm_then(
     view: &mut SettingsWindowView,
     question: Confirmation,
     action: SyncAction,
+    window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) {
-    let Some(window) = view.state.main_window_for(None).cloned() else {
-        return;
-    };
-    let answer = view.host.confirm_in_window(window, question);
+    let answer = view.host.confirm_attached(window, question);
     let host = view.host.clone();
     cx.spawn(async move |_, _| {
         if answer.await.unwrap_or(false) {

@@ -78,9 +78,7 @@ void NativeMessagingScenarios(const std::string& scratch) {
   environment.home = "/home/u";
   Expect(messaging::ConfigRoot(environment) == "/home/u/.config", "home fallback");
   environment.xdg_config_home = "relative";
-  Expect(messaging::ConfigRoot(environment) == "relative", "any non-empty XDG_CONFIG_HOME wins, as in Chromium");
-  Expect(messaging::FindManifest(messaging::ExtraUserDirectories(environment), "com.example.host").empty(),
-         "a relative root yields no usable folder");
+  Expect(messaging::ConfigRoot(environment) == "/home/u/.config", "relative XDG_CONFIG_HOME falls back to HOME");
   environment.xdg_config_home = "/xdg";
   Expect(messaging::ConfigRoot(environment) == "/xdg", "XDG_CONFIG_HOME wins over HOME");
   environment.chrome_config_home = "/chrome-config";

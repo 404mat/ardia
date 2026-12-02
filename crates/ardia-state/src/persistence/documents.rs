@@ -215,6 +215,7 @@ pub fn load_bookmarks(dir: &DataDir, now: Millis) -> IndexMap<String, BookmarkTr
     )) else {
         return IndexMap::new();
     };
+    let pending_map = doc.get("pending").and_then(Value::as_object);
     doc.get("trees")
         .and_then(Value::as_object)
         .into_iter()
@@ -226,9 +227,17 @@ pub fn load_bookmarks(dir: &DataDir, now: Millis) -> IndexMap<String, BookmarkTr
                 .flatten()
                 .filter_map(|n| BookmarkNode::deserialize(n).ok())
                 .collect();
+            let pending: std::collections::HashSet<crate::ids::BookmarkId> = pending_map
+                .and_then(|m| m.get(profile))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(crate::ids::BookmarkId::new)
+                .collect();
             (
                 profile.clone(),
-                BookmarkTree::from_nodes(profile, nodes, now),
+                BookmarkTree::from_nodes_with_pending(profile, nodes, pending, now),
             )
         })
         .collect()
@@ -238,16 +247,27 @@ pub fn save_bookmarks<'a>(
     dir: &DataDir,
     trees: impl IntoIterator<Item = (&'a String, &'a BookmarkTree)>,
 ) -> Result<bool, PersistError> {
-    let trees: Fields = trees
-        .into_iter()
-        .map(|(k, t)| (k.clone(), t.to_value()))
-        .collect();
+    let mut tree_fields: Fields = Fields::new();
+    let mut pending_fields: Fields = Fields::new();
+    for (k, t) in trees {
+        tree_fields.insert(k.clone(), t.to_value());
+        if !t.pending_engine().is_empty() {
+            let mut ids: Vec<&str> = t.pending_engine().iter().map(|id| id.as_str()).collect();
+            ids.sort_unstable();
+            pending_fields.insert(k.clone(), serde_json::json!(ids));
+        }
+    }
+    let body = if pending_fields.is_empty() {
+        serde_json::json!({ "trees": tree_fields })
+    } else {
+        serde_json::json!({ "trees": tree_fields, "pending": pending_fields })
+    };
     write_versioned(
         dir,
         BOOKMARKS_CACHE,
         "version",
         BOOKMARKS_CACHE_VERSION,
-        serde_json::json!({ "trees": trees }),
+        body,
     )
 }
 
@@ -328,7 +348,14 @@ pub fn load_onboarding(dir: &DataDir) -> Option<Onboarding> {
     })
 }
 
-pub fn save_onboarding(dir: &DataDir, onboarding: &Onboarding) -> Result<bool, PersistError> {
+pub fn update_onboarding(
+    dir: &DataDir,
+    update: impl FnOnce(&mut Onboarding),
+) -> Result<bool, PersistError> {
+    static UPDATE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _updating = UPDATE.lock();
+    let mut onboarding = load_onboarding(dir).unwrap_or_default();
+    update(&mut onboarding);
     write_versioned(
         dir,
         ONBOARDING,

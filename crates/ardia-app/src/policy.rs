@@ -4,34 +4,13 @@ use ardia_engine::{
     ArmedPanel, DefaultPolicy, EngineProfileId, EngineTabId, EngineWindowId, FileChooserAsk,
     FilePanelAsk, HostPolicy, KeyChord, NewBrowserKind, NewBrowserWindow,
 };
+use ardia_state::WindowId;
 use ardia_state::windows::WindowKind;
 
 use crate::coordinator::AppCoordinator;
 use crate::maps::ProfileOwner;
 
-pub const RESERVED_COMMANDS: &[&str] = &[
-    "newTab",
-    "newWindow",
-    "newIncognitoWindow",
-    "newLittleArdia",
-    "closeTab",
-    "closeWindow",
-    "reopenClosedTab",
-    "quit",
-    "focusCommandBar",
-    "nextTab",
-    "previousTab",
-    "selectTab",
-    "selectLastTab",
-    "toggleSidebar",
-    "tabSwitcher",
-    "nextProfile",
-    "previousProfile",
-    "searchTabs",
-    "copyUrl",
-    "devTools",
-    "toggleDevTools",
-];
+pub use ardia_ui::keybindings::MENU_RESERVED as RESERVED_COMMANDS;
 
 pub struct AppPolicy {
     coordinator: Weak<AppCoordinator>,
@@ -250,6 +229,19 @@ impl AppCoordinator {
         if browser.chrome.command_bar.open {
             return false;
         }
+        if let Some(token) = self
+            .plugin_service()
+            .and_then(|service| service.popover_token(&state_window))
+        {
+            self.post(move |coordinator| {
+                if let Some(plugins) = coordinator.plugin_service()
+                    && plugins.close_popover_if(&state_window, token)
+                {
+                    ardia_telemetry::counts::count("plugin_popover_escape_closes");
+                }
+            });
+            return true;
+        }
         if has_popup {
             self.post(move |coordinator| coordinator.close_popup(&state_window));
             return true;
@@ -373,6 +365,13 @@ impl AppCoordinator {
                     w.kind == WindowKind::Main
                         && (&w.profile_id == owner
                             || bridge.profiles.engine_of(&w.profile_id) == profile
+                            || (!w.profile_id.is_incognito()
+                                && state.profiles.contains_key(owner)
+                                && state.profiles.contains_key(&w.profile_id)
+                                && crate::reconcile::canonical_profile_folder(
+                                    &state,
+                                    &w.profile_id,
+                                ) == crate::reconcile::canonical_profile_folder(&state, owner))
                             || !state.view_tabs(w.id.as_str(), Some(owner)).is_empty())
                 }
             })?;
@@ -395,19 +394,45 @@ impl AppCoordinator {
     pub fn command_enabled(&self, command: &str, arg: Option<&str>) -> bool {
         let state = self.store().snapshot();
         let window = self.command_window(&state);
-        let tab = window.as_ref().and_then(|w| state.active_tab(w.as_str()));
-        if command == "findInPage" && arg.is_none() && self.settings_is_key() {
+        let marks = self.menu_marks(&state);
+        self.command_enabled_in(&state, window.as_ref(), &marks, command, arg)
+    }
+
+    pub(crate) fn command_enabled_in(
+        &self,
+        state: &ardia_state::BrowserState,
+        window: Option<&WindowId>,
+        marks: &crate::menu_marks::MenuMarks,
+        command: &str,
+        arg: Option<&str>,
+    ) -> bool {
+        let peek = window
+            .and_then(|w| state.shown_peek(w.as_str()))
+            .and_then(|card| state.tab(card.tab_id.as_str()))
+            .filter(|_| {
+                ardia_state::commands::Command::from_key(command).is_some_and(|c| c.acts_on_peek())
+            });
+        let tab = peek.or_else(|| window.and_then(|w| state.active_tab(w.as_str())));
+        if crate::app_commands::is_settings_menu_command(command, arg) && self.settings_is_key() {
             return true;
+        }
+        if marks.is_disabled(command, arg) {
+            return false;
         }
         match command {
             "noop" => false,
+            "addFolderToSidebar" | "restoreArcFolders" => window
+                .and_then(|id| state.window(id.as_str()))
+                .is_some_and(|window| window.kind.shows_sidebar()),
             "togglePin" if arg == Some("tile") => {
                 tab.is_some_and(|t| t.pin.as_ref().is_some_and(|pin| !pin.is_tile()))
             }
-            "reopenClosedTab" => state.newest_closed(window.as_ref()).is_some(),
-            "reopenClosedWindow" => !state.closed.windows.is_empty(),
+            "reopenClosedTab" => state.newest_closed(window).is_some(),
+            "reopenClosedWindow" => {
+                crate::menu_bridge::newest_closed_window_in(state, window).is_some()
+            }
             "clearRecentlyClosed" => {
-                !ardia_state::closed::recently_closed_to_clear(&state, window.as_ref()).is_empty()
+                !ardia_state::closed::recently_closed_to_clear(state, window).is_empty()
             }
             "closeTab" | "duplicateTab" | "togglePin" | "togglePinnedRow" | "reload"
             | "forceReload" | "stop" | "copyUrl" | "copyUrlAsMarkdown" | "share" | "toggleMute"
@@ -415,9 +440,13 @@ impl AppCoordinator {
             | "viewSource" | "print" | "savePage" => tab.is_some(),
             "back" => tab.is_some_and(|t| t.live.can_go_back),
             "forward" => tab.is_some_and(|t| t.live.can_go_forward),
-            "returnToPinnedUrl" => {
-                tab.is_some_and(|t| t.pinned_url.as_deref().is_some_and(|home| home != t.url))
-            }
+            "returnToPinnedUrl" => tab.is_some_and(|t| {
+                t.pinned_url.as_deref().is_some_and(|home| {
+                    !home.is_empty()
+                        && !t.url.is_empty()
+                        && !ardia_state::tabs::same_page_key(&t.url, home)
+                })
+            }),
             "toggleReader" => tab.is_some_and(|t| {
                 let reader = self.reader_status_of(&t.id);
                 reader.active || reader.available
@@ -491,5 +520,162 @@ mod popup_tests {
         assert!(popups_open_as_tabs_in(true, None));
         assert!(popups_open_as_tabs_in(true, Some(WindowKind::Incognito)));
         assert!(!popups_open_as_tabs_in(true, Some(WindowKind::LittleArdia)));
+    }
+
+    #[test]
+    fn unclaimed_escape_closes_plugin_popover_before_other_overlays() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("plugin-esc"),
+        ));
+        let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
+            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.set_waker(|| {});
+        app.start();
+        for _ in 0..8 {
+            if app.pump().rounds == 0 {
+                break;
+            }
+        }
+        let service = crate::plugins::PluginService::new(
+            crate::plugins::PluginFolders::new(dir.path().to_path_buf(), dir.path().join("config")),
+            std::sync::Arc::new(crate::plugins::CoordinatorEnv::new(app.weak())),
+        );
+        let window = app
+            .store()
+            .snapshot()
+            .window_order
+            .first()
+            .cloned()
+            .expect("window");
+        let _ = service.insert_test_popover(window.clone());
+        *app.plugins.lock() = Some(service.clone());
+        app.dispatch_action(ardia_state::Action::SetPopover {
+            window: window.clone(),
+            popover: Some(ardia_state::windows::Popover::Downloads),
+        })
+        .unwrap();
+        app.pump();
+        let engine_window = app.engine_window(&window).expect("engine window");
+        service.with_state_locked(|| {
+            assert!(
+                ardia_ui::plugins::PluginHost::popover(service.as_ref(), &window).is_some(),
+                "GPUI popover read must not block while PluginService::state is held"
+            );
+            assert!(app.handle_unclaimed_escape(engine_window));
+            app.pump();
+            assert!(
+                service.popover_token(&window).is_none(),
+                "unclaimed escape must close the plugin popover without waiting on PluginService::state"
+            );
+        });
+        assert_eq!(
+            app.store()
+                .snapshot()
+                .window(window.as_str())
+                .unwrap()
+                .chrome
+                .popover,
+            Some(ardia_state::windows::Popover::Downloads),
+            "state popover stays open until the next Escape"
+        );
+
+        let first = service.insert_test_popover(window.clone());
+        assert!(app.handle_unclaimed_escape(engine_window));
+        let replacement = service.insert_test_popover(window.clone());
+        assert_ne!(first, replacement);
+        app.pump();
+        assert_eq!(
+            service.popover_token(&window),
+            Some(replacement),
+            "a stale Escape close must not dismiss a replacement popover"
+        );
+        service.with_state_locked(|| {
+            ardia_ui::plugins::PluginHost::close_popover(service.as_ref(), &window);
+            assert!(
+                ardia_ui::plugins::PluginHost::popover(service.as_ref(), &window).is_none(),
+                "GPUI close_popover must not block while PluginService::state is held"
+            );
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn return_to_pinned_url_menu_command_uses_alias_aware_same_page() {
+        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("pin-menu"),
+        ));
+        let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
+            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.set_waker(|| {});
+        app.start();
+        let window = app
+            .store()
+            .snapshot()
+            .window_order
+            .first()
+            .cloned()
+            .expect("window");
+        let pinned = app
+            .dispatch_action(ardia_state::Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("ardia://flags".into()),
+                    pin: Some(ardia_state::model::TabPin::TILE),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .expect("pinned tab");
+        app.dispatch_action(ardia_state::Action::UpdatePage {
+            tab: pinned.clone(),
+            update: ardia_state::actions::PageUpdate {
+                url: Some("chrome://flags/".into()),
+                ..ardia_state::actions::PageUpdate::default()
+            },
+        })
+        .unwrap();
+        let marks = crate::menu_marks::MenuMarks::default();
+        assert!(!app.command_enabled_in(
+            &app.store().snapshot(),
+            Some(&window),
+            &marks,
+            "returnToPinnedUrl",
+            None,
+        ));
+        app.dispatch_action(ardia_state::Action::UpdatePage {
+            tab: pinned,
+            update: ardia_state::actions::PageUpdate {
+                url: Some("chrome://settings/cookies".into()),
+                ..ardia_state::actions::PageUpdate::default()
+            },
+        })
+        .unwrap();
+        assert!(app.command_enabled_in(
+            &app.store().snapshot(),
+            Some(&window),
+            &marks,
+            "returnToPinnedUrl",
+            None,
+        ));
     }
 }

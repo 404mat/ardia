@@ -6,6 +6,35 @@ pub const INVALID_SITE: &str = "Enter a site like example.com or https://*.examp
 
 pub const NOT_A_STORE_LINK: &str = "That isn't a link to an extension in the Chrome Web Store.";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExtensionInstallSource {
+    WebStore,
+    Unpacked,
+    #[default]
+    Other,
+}
+
+impl ExtensionInstallSource {
+    pub fn from_engine_row(row: &serde_json::Value) -> Self {
+        let location = row.get("location").and_then(serde_json::Value::as_str);
+        match location {
+            Some("UNPACKED") => Self::Unpacked,
+            Some("FROM_STORE") => Self::WebStore,
+            _ if row.get("fromWebStore").and_then(serde_json::Value::as_bool) == Some(true) => {
+                Self::WebStore
+            }
+            None if row
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|path| !path.is_empty()) =>
+            {
+                Self::Unpacked
+            }
+            _ => Self::Other,
+        }
+    }
+}
+
 pub fn is_extension_id(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|b| (b'a'..=b'p').contains(&b))
 }

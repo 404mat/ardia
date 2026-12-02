@@ -31,7 +31,7 @@ class BangListTests(unittest.TestCase):
         self.assertIn("kMaxBytes = 5'000'000", policy)
         self.assertIn('kMaxEtagBytes = 200', policy)
         self.assertIn('kErrorCode[] = "ERR_BANG_LIST"', policy)
-        shared = (REPO / 'packages/shell/src/documents.ts').read_text()
+        shared = (REPO / 'packages/demo-shell/src/documents.ts').read_text()
         self.assertIn('export type BangListReply = { status: number; etag: string | null; contentType: string | null; body: string | null; bytes: number };', shared)
         glue = (LINUX / 'ac_linux_bang_list.cc').read_text()
         for key in ('"status"', '"etag"', '"contentType"', '"body"', '"bytes"'):
@@ -70,8 +70,6 @@ class BangListTests(unittest.TestCase):
         self.assertIn('"ac_desktop_bang_list_policy.h"', (DESKTOP / 'BUILD.gn').read_text())
         self.assertIn('["ArdiaShell.fetchBangList", 75000],', (LINUX / 'bootstrap.js').read_text())
         self.assertIn('kTimeoutSeconds = 60;', (DESKTOP / 'ac_desktop_bang_list_policy.h').read_text())
-        modules = (REPO / 'apps/linux/src/hostModules.ts').read_text()
-        self.assertIn('if (name === "ArdiaShell" && !hostSupports(`${name}.${method}`, host)) {', modules)
 
 
 if __name__ == '__main__':

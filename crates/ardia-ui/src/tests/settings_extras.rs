@@ -69,6 +69,109 @@ fn updater(configured: bool) -> UpdaterState {
 }
 
 #[gpui::test]
+fn settings_lists_and_can_clear_both_tab_switcher_shortcuts(cx: &mut TestAppContext) {
+    use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
+    use ardia_state::shortcuts::Platform;
+
+    let handle = settings(cx, MockUiHost::fresh());
+    handle
+        .read_with(cx, |view, _| {
+            let rows = crate::settings::panes::shortcut_entries(view);
+            let platform = Platform::current();
+            let map = view.state.shortcut_map(platform);
+            for (id, title) in [
+                (SWITCHER_FORWARD, "Tab Switcher (forward)"),
+                (SWITCHER_BACKWARD, "Tab Switcher (backward)"),
+            ] {
+                let row = rows.iter().find(|row| row.id == id).expect(title);
+                assert_eq!(row.title, title);
+                let combo = map.primary(id).expect("the runtime binding");
+                assert_eq!(row.shown, combo.format(platform));
+            }
+        })
+        .expect("settings open");
+
+    for id in [SWITCHER_FORWARD, SWITCHER_BACKWARD] {
+        send(cx, handle, &format!("settings:hoverShortcut:in:{id}"));
+        handle
+            .read_with(cx, |view, _| assert_eq!(view.hovered_shortcut, Some(id)))
+            .expect("settings open");
+        send(cx, handle, &format!("settings:clearShortcut:{id}"));
+        handle
+            .read_with(cx, |view, _| {
+                assert!(
+                    view.state
+                        .shortcut_map(Platform::current())
+                        .primary(id)
+                        .is_none()
+                );
+            })
+            .expect("settings open");
+    }
+}
+
+#[gpui::test]
+fn settings_records_side_buttons_for_the_profile_commands(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, NavigationDirection};
+
+    let host = MockUiHost::fresh();
+    let handle = settings(cx, host.clone());
+    send(cx, handle, "keyboardShortcuts");
+    for (id, direction, number) in [
+        ("previousProfile", NavigationDirection::Back, 3),
+        ("nextProfile", NavigationDirection::Forward, 4),
+    ] {
+        handle
+            .update(cx, |view, window, cx| {
+                assert!(
+                    crate::settings::panes::shortcut_entries(view)
+                        .iter()
+                        .any(|row| row.id == id)
+                );
+                view.handle(
+                    Msg::Recording(Some(SharedString::new_static(id))),
+                    window,
+                    cx,
+                );
+            })
+            .expect("settings open");
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let at = gpui::point(gpui::px(200.), gpui::px(100.));
+        let button = MouseButton::Navigate(direction);
+        visual.simulate_mouse_down(at, button, Modifiers::none());
+        visual.simulate_mouse_up(at, button, Modifiers::none());
+        visual.run_until_parked();
+
+        let state = host.store().snapshot();
+        let shortcuts = crate::keybindings::MouseShortcutTable::of(&state);
+        assert_eq!(shortcuts.command(number, 0), Some(id));
+    }
+}
+
+#[gpui::test]
+fn tab_switcher_mouse_bindings_resolve_to_directional_commands(cx: &mut TestAppContext) {
+    use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
+    use ardia_state::{Action, settings::SettingsPatch};
+
+    let host = MockUiHost::fresh();
+    let _ = settings(cx, host.clone());
+    host.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set(
+            "mouseShortcuts",
+            serde_json::json!({
+                (SWITCHER_FORWARD): ["mouse:middle"],
+                (SWITCHER_BACKWARD): ["mouse:4"],
+            }),
+        ),
+        from_sync: false,
+    });
+    let table = crate::keybindings::MouseShortcutTable::of(&host.store().snapshot());
+    assert_eq!(table.command(2, 0), Some(SWITCHER_FORWARD));
+    assert_eq!(table.command(3, 0), Some(SWITCHER_BACKWARD));
+}
+
+#[gpui::test]
 fn updates_rows_follow_the_old_unconfigured_build(cx: &mut TestAppContext) {
     let host = MockUiHost::fresh();
     host.set_updater(Some(updater(false)));

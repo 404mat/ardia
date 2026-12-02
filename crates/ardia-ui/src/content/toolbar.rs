@@ -360,6 +360,7 @@ impl Bar<'_> {
         let row = self.row;
         let ink = &self.ink;
         IconButton::new(id, glyph, self.c.p)
+            .selector(id)
             .square(row.field_button, row.field_button_radius)
             .glyph(FIELD_GLYPH)
             .color(ink.icon)
@@ -524,6 +525,7 @@ fn field_text(c: &Chrome, ink: &ToolbarInk, tab: &Tab, hovered: bool) -> AnyElem
         .when(!trail.is_empty(), |this| {
             this.child(
                 div()
+                    .debug_selector(|| "url-trail-shown".into())
                     .min_w_0()
                     .truncate()
                     .text_color(ink.secondary)
@@ -616,7 +618,7 @@ fn address(
     let ink = &bar.ink;
     let row = bar.row;
     let site_open = popover_is(c, &Popover::SiteControls);
-    let hovered = c.ui.url_hover || site_open;
+    let hovered = crate::window::hover_hold::address_field_hovered(c);
     let insecure = matches!(
         tab.live.security,
         SecurityState::Insecure | SecurityState::Dangerous
@@ -671,6 +673,10 @@ fn address(
         .a11y_button("Edit Address")
         .aria_value(tab.url.clone())
         .debug_selector(|| "url-field".into())
+        .child(crate::window::hover_hold::toolbar_field_probe(
+            c.window.id.as_str().to_owned(),
+            tab.id.clone(),
+        ))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .absolute()
         .left(px(left))
@@ -915,8 +921,10 @@ fn action_button(
         )
         .into_any_element(),
     };
+    let action_selector = format!("toolbar-action:{}", action.id);
     div()
-        .id(SharedString::from(format!("toolbar-action:{}", action.id)))
+        .id(SharedString::from(action_selector.clone()))
+        .debug_selector(move || action_selector)
         .a11y_button(action.title.clone())
         .aria_disabled(!action.enabled)
         .relative()
@@ -1122,11 +1130,15 @@ fn trailing_row(
                     })
                     .child(
                         IconButton::new("toolbar-cast", Icon::TvMedia, c.p)
+                            .selector("toolbar-cast")
                             .square(row.extension_button, row.button_radius)
                             .glyph(EXTENSION_GLYPH)
                             .color(c.p.accent)
                             .fills(ink.hover, ink.pressed)
-                            .toggled(popover_is(c, &Popover::Cast).then_some(ink.pressed))
+                            .toggled(
+                                matches!(&c.window.chrome.popover, Some(Popover::Cast(owner, _)) if *owner == tab.id)
+                                    .then_some(ink.pressed),
+                            )
                             .tooltip(
                                 crate::host_data::cast_routes_tooltip(
                                     &c.host.cast_routes(&c.window.id),
@@ -1171,6 +1183,7 @@ fn trailing_row(
         .when(items.overflow, |this| {
             this.child(
                 IconButton::new("toolbar-extensions", Icon::PuzzleExtension, c.p)
+                    .selector("toolbar-extensions")
                     .square(row.extension_button, row.button_radius)
                     .glyph(EXTENSION_GLYPH)
                     .color(ink.icon)
@@ -1787,7 +1800,39 @@ pub fn lower_pane(c: &Chrome, tab: &TabId, rect: Rect, content: AnyElement) -> A
         .into_any_element()
 }
 
-pub fn toolbar(c: &Chrome, card: Rect, _sidebar_toggle: bool, feed: &ToolbarFeed) -> AnyElement {
+pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElement {
+    let feed = || {
+        crate::content::toolbar_extensions::feed_from_host(
+            c.host.as_ref(),
+            &c.window.id,
+            c.active.map(|tab| &tab.id),
+        )
+    };
+    if let Some((height, active)) = collapsed_height.zip(c.active) {
+        let row = toolbar::row(c.state.settings.compact_toolbar);
+        return crate::content::auto_hide::collapsed_bar(
+            c,
+            active,
+            card,
+            height,
+            row.height,
+            || {
+                pane_bar(
+                    c,
+                    PaneBar {
+                        tab: Some(active),
+                        left: 0.0,
+                        width: card.w,
+                        leading: true,
+                        in_split: false,
+                        focused: true,
+                    },
+                    &feed(),
+                )
+            },
+        );
+    }
+    let feed = feed();
     let Some(active) = c.active else {
         return pane_bar(
             c,
@@ -1799,25 +1844,9 @@ pub fn toolbar(c: &Chrome, card: Rect, _sidebar_toggle: bool, feed: &ToolbarFeed
                 in_split: false,
                 focused: true,
             },
-            feed,
+            &feed,
         );
     };
-    let row = toolbar::row(c.state.settings.compact_toolbar);
-    if c.layout.toolbar < row.height - 0.5 {
-        let full = pane_bar(
-            c,
-            PaneBar {
-                tab: Some(active),
-                left: 0.0,
-                width: card.w,
-                leading: true,
-                in_split: false,
-                focused: true,
-            },
-            feed,
-        );
-        return crate::content::auto_hide::collapsed_bar(c, active, card.w, row.height, full);
-    }
     let Some(split) = c.state.split_of(active.id.as_str()) else {
         return pane_bar(
             c,
@@ -1829,7 +1858,7 @@ pub fn toolbar(c: &Chrome, card: Rect, _sidebar_toggle: bool, feed: &ToolbarFeed
                 in_split: false,
                 focused: true,
             },
-            feed,
+            &feed,
         );
     };
     let page = c.layout.page();
@@ -1855,7 +1884,7 @@ pub fn toolbar(c: &Chrome, card: Rect, _sidebar_toggle: bool, feed: &ToolbarFeed
                             in_split: true,
                             focused: c.is_active(&id),
                         },
-                        feed,
+                        &feed,
                     ))
                 }),
         )

@@ -201,8 +201,38 @@ fn site_band(c: &Chrome, tab: &Tab) -> Option<Hsla> {
 }
 
 fn selected_shape(c: &Chrome, width: f32, band: Option<Hsla>) -> AnyElement {
-    let p = c.p;
-    if floating() {
+    SelectedShape {
+        p: *c.p,
+        width,
+        band,
+        floating: floating(),
+    }
+    .into_any_element()
+}
+
+#[derive(IntoElement)]
+struct SelectedShape {
+    p: crate::look::Palette,
+    width: f32,
+    band: Option<Hsla>,
+    floating: bool,
+}
+
+impl RenderOnce for SelectedShape {
+    fn render(self, window: &mut gpui::Window, _: &mut gpui::App) -> impl IntoElement {
+        let device = crate::scale::current() * window.scale_factor();
+        selected_shape_on(&self.p, self.width, self.band, self.floating, device)
+    }
+}
+
+fn selected_shape_on(
+    p: &crate::look::Palette,
+    width: f32,
+    band: Option<Hsla>,
+    floating: bool,
+    device: f32,
+) -> AnyElement {
+    if floating {
         return div()
             .absolute()
             .left_0()
@@ -221,28 +251,34 @@ fn selected_shape(c: &Chrome, width: f32, band: Option<Hsla>) -> AnyElement {
     }
     let mut fills = vec![p.card];
     fills.extend(band);
-    let body = (width - 1.0).max(0.0);
+    let grid = selected_grid(width, device);
     let rim = if p.dark {
         gpui::white().opacity(0x3B as f32 / 255.0)
     } else {
         gpui::white().opacity(0xFA as f32 / 255.0)
     };
     let flare = |x: f32, right: bool, color: Hsla| {
-        let outer = FLARE * 2.0;
+        let outer = grid.flare * 2.0;
         div()
+            .debug_selector(move || {
+                format!(
+                    "strip-selected-foot:{}",
+                    if right { "right" } else { "left" }
+                )
+            })
             .absolute()
             .left(px(x))
-            .top(px(STRIP_HEIGHT - FLARE))
-            .size(px(FLARE))
+            .top(px(grid.bottom - grid.flare))
+            .size(px(grid.flare))
             .overflow_hidden()
             .child(
                 div()
                     .absolute()
-                    .left(px(if right { FLARE - outer } else { -outer }))
+                    .left(px(if right { grid.flare - outer } else { -outer }))
                     .top(px(-outer))
                     .size(px(outer * 2.0))
                     .rounded_full()
-                    .border(px(FLARE))
+                    .border(px(grid.flare))
                     .border_color(color),
             )
     };
@@ -275,16 +311,17 @@ fn selected_shape(c: &Chrome, width: f32, band: Option<Hsla>) -> AnyElement {
                 .inset_0()
                 .child(
                     div()
+                        .debug_selector(|| "strip-selected-body".into())
                         .absolute()
-                        .left(px(0.5))
-                        .top(px(TAB_TOP))
-                        .w(px(body))
-                        .h(px(STRIP_HEIGHT - TAB_TOP))
+                        .left(px(grid.inset))
+                        .top(px(grid.top))
+                        .w(px(grid.body))
+                        .h(px(grid.bottom - grid.top))
                         .rounded_t(px(tab_radius()))
                         .bg(fill),
                 )
-                .child(flare(0.5 - FLARE, false, fill))
-                .child(flare(body + 0.5, true, fill))
+                .child(flare(grid.inset - grid.flare, false, fill))
+                .child(flare(grid.inset + grid.body, true, fill))
         }))
         .child(
             div()
@@ -2613,10 +2650,11 @@ fn incoming_gap(width: f32) -> AnyElement {
         .into_any_element()
 }
 
-fn bounds_probe(window: WindowId) -> AnyElement {
+fn bounds_probe(window: WindowId, order: std::sync::Arc<Vec<WindowId>>) -> AnyElement {
     canvas(
         move |_, w, cx| {
             let b = w.bounds();
+            crate::sidebar::strip_drag::note_window_order(order.clone());
             crate::sidebar::strip_drag::note_bounds(
                 &window,
                 crate::sidebar::strip_drag::ScreenRect {
@@ -3157,7 +3195,8 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
     });
     let dragging_in =
         crate::sidebar::strip_drag::external(&c.window.id).map(|(x, y)| (x - frame.origin, y));
-    let incoming = crate::sidebar::strip_drag::incoming(&c.window.id)
+    let state = c.host.store().snapshot();
+    let incoming = crate::sidebar::strip_drag::incoming(&c.window.id, &state.focus_order)
         .map(|(x, y)| (x - frame.origin, y))
         .or(dragging_in);
     let insert = incoming.and_then(|(x, y)| {
@@ -3321,26 +3360,31 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
     let end_out_window = c.window.id.clone();
     let end_emit = c.emit.clone();
     let end_out_emit = c.emit.clone();
-    let land =
-        |window: &WindowId, emit: &crate::msg::Emit, w: &mut gpui::Window, cx: &mut gpui::App| {
-            let msg = match crate::sidebar::strip_drag::release(window) {
-                Some(crate::sidebar::strip_drag::Release::Across(landing)) => Msg::Stores(vec![
-                    Action::MoveTab {
-                        tab: landing.tab.clone(),
-                        window: landing.window,
-                        index: landing.index.unwrap_or(usize::MAX),
-                    },
-                    Action::ActivateTab { tab: landing.tab },
-                ]),
-                Some(crate::sidebar::strip_drag::Release::Outside { tab, at }) => Msg::TearOff {
-                    tabs: vec![tab],
-                    at,
+    let end_store = c.host.store().clone();
+    let end_out_store = end_store.clone();
+    let land = |window: &WindowId,
+                store: &ardia_state::BrowserStore,
+                emit: &crate::msg::Emit,
+                w: &mut gpui::Window,
+                cx: &mut gpui::App| {
+        let msg = match crate::sidebar::strip_drag::release(window, &store.snapshot().focus_order) {
+            Some(crate::sidebar::strip_drag::Release::Across(landing)) => Msg::Stores(vec![
+                Action::MoveTab {
+                    tab: landing.tab.clone(),
+                    window: landing.window,
+                    index: landing.index.unwrap_or(usize::MAX),
                 },
-                None => return,
-            };
-            emit.send(msg, w, cx);
-            cx.refresh_windows();
+                Action::ActivateTab { tab: landing.tab },
+            ]),
+            Some(crate::sidebar::strip_drag::Release::Outside { tab, at }) => Msg::TearOff {
+                tabs: vec![tab],
+                at,
+            },
+            None => return,
         };
+        emit.send(msg, w, cx);
+        cx.refresh_windows();
+    };
     let p = *c.p;
     let ring = (left - 4.0, frame.right - 4.0);
     div()
@@ -3453,10 +3497,10 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
             }
         })
         .on_mouse_up(MouseButton::Left, move |_, w, cx| {
-            land(&end_window, &end_emit, w, cx)
+            land(&end_window, &end_store, &end_emit, w, cx)
         })
         .on_mouse_up_out(MouseButton::Left, move |_, w, cx| {
-            land(&end_out_window, &end_out_emit, w, cx)
+            land(&end_out_window, &end_out_store, &end_out_emit, w, cx)
         })
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             menu_emit.send(
@@ -3466,7 +3510,10 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
             )
         })
         .child(measure_probe(probes))
-        .child(bounds_probe(c.window.id.clone()))
+        .child(bounds_probe(
+            c.window.id.clone(),
+            c.state.focus_order.clone(),
+        ))
         .child(crate::sidebar::strip_motion::frame_driver(
             running
                 || revealing

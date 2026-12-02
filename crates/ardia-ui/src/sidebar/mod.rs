@@ -379,6 +379,7 @@ pub fn sidebar_address_field(c: &Chrome) -> AnyElement {
 fn address_field(c: &Chrome) -> AnyElement {
     let p = *c.p;
     let empty = c.active.is_none_or(|tab| tab.url.is_empty());
+    let field_hovered = crate::window::hover_hold::address_field_hovered(c);
     div()
         .id("arc-address")
         .debug_selector(|| "arc-address".into())
@@ -392,20 +393,34 @@ fn address_field(c: &Chrome) -> AnyElement {
         .mb(px(ARC_FIELD_GAP))
         .relative()
         .rounded(px(FIELD_RADIUS))
+        .child(crate::window::hover_hold::sidebar_field_probe(
+            c.window.id.as_str().to_owned(),
+        ))
         .map(|this| {
             if c.look.glass {
+                let states = if field_hovered {
+                    crate::primitives::glass_states::GlassStates::held(
+                        crate::primitives::glass::GlassState::Lit,
+                    )
+                } else {
+                    crate::primitives::glass_states::GlassStates::HOVER_ONLY
+                };
                 this.group(crate::primitives::glass_states::GLASS_CONTROL_GROUP)
                     .child(crate::primitives::glass_states::stateful_glass(
                         c.look,
                         FIELD_RADIUS,
-                        crate::primitives::glass_states::GlassStates::HOVER_ONLY,
+                        states,
                         crate::primitives::glass_states::GlassBacking::Native,
                     ))
             } else {
-                this.bg(p.pinned_resting)
-                    .border(px(FIELD_BORDER))
-                    .border_color(p.pinned_resting_stroke)
-                    .hover(move |style| style.bg(p.tab_hover))
+                this.bg(if field_hovered {
+                    p.tab_hover
+                } else {
+                    p.pinned_resting
+                })
+                .border(px(FIELD_BORDER))
+                .border_color(p.pinned_resting_stroke)
+                .hover(move |style| style.bg(p.tab_hover))
             }
         })
         .when_some(c.active.filter(|_| !empty), |this, tab| {
@@ -439,7 +454,7 @@ fn address_field(c: &Chrome) -> AnyElement {
                     .children(
                         field_accessories(
                             c,
-                            c.ui.url_hover,
+                            field_hovered,
                             None,
                             Some("empty_tab_sidebar_extension_presses"),
                         )
@@ -560,6 +575,7 @@ fn field_control(
 ) -> AnyElement {
     let p = c.p;
     crate::primitives::controls::IconButton::new(id, glyph, p)
+        .selector(id)
         .square(FIELD_CONTROL_BOX, FIELD_RADIUS - FIELD_CONTROL_INSET)
         .glyph(13.0)
         .toggled(active.then_some(p.toolbar_pressed))
@@ -590,7 +606,7 @@ fn field_page(c: &Chrome) -> Vec<AnyElement> {
         c.window.chrome.popover,
         Some(ardia_state::windows::Popover::SiteControls)
     );
-    let hovered = c.ui.url_hover || site_open;
+    let hovered = crate::window::hover_hold::address_field_hovered(c);
     let insecure = matches!(
         tab.live.security,
         ardia_state::tabs::SecurityState::Insecure | ardia_state::tabs::SecurityState::Dangerous
@@ -658,6 +674,9 @@ fn field_page(c: &Chrome) -> Vec<AnyElement> {
                     .ml(px(-2.0))
                     .h(px(18.0))
                     .flex()
+                    .when(!trail.is_empty(), |this| {
+                        this.debug_selector(|| "url-trail-shown".into())
+                    })
                     .child(
                         crate::primitives::fade_label::fade_label(trail, p.text_secondary, 13.0)
                             .fade_width(FIELD_TRAIL_FADE),
@@ -1000,7 +1019,17 @@ fn top_apps_fit(c: &Chrome, cells: usize, page_height: f32) -> bool {
         )
 }
 
-fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bool) -> AnyElement {
+fn docked_for(key: &str) -> bool {
+    DOCKED.with(|d| d.borrow().get(key).copied().unwrap_or(false))
+}
+
+fn page(
+    c: &Chrome,
+    profile: &ProfileId,
+    page_height: f32,
+    top_apps_anchored: bool,
+    position: f32,
+) -> AnyElement {
     let sections = c.sections;
     let key = format!("{}:{profile}", c.window.id);
     let handle = scroll_edge::handle(&key);
@@ -1008,7 +1037,8 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
     let arc = c.layout.sidebar_field;
     let inner = sidebar_inner_width(c);
     let top_gap = sidebar_top_gap(c);
-    let player_height = crate::media::sidebar_player::player_height(c, profile);
+    let was_docked = docked_for(&key);
+    let player_height = crate::media::sidebar_player::player_height(c, profile, was_docked);
     let has_tiles = pinned_shown() && !sections.tiles.is_empty();
     let cells = folders::cell_count(&sections.tiles);
     let fixed = has_tiles && top_apps_fit(c, cells, page_height - player_height);
@@ -1031,7 +1061,6 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
     let rows_height = handle
         .bounds_for_item(0)
         .map(|b| crate::scale::points(b.size.height));
-    let was_docked = DOCKED.with(|d| d.borrow().get(&key).copied().unwrap_or(false));
     let folding = crate::sidebar::group_list::fold_deficit(c.state, c.window.id.as_str(), profile);
     let docked = !new_tab_at_top(c)
         && new_tab_shown()
@@ -1047,6 +1076,11 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
             note_dock_change(docked, folding.is_some());
         }
     }
+    let player_height = if docked == was_docked {
+        player_height
+    } else {
+        crate::media::sidebar_player::player_height(c, profile, docked)
+    };
     let floor = (folding.is_some() && !docked).then(|| {
         let bottom = handle.bounds().bottom()
             + if was_docked {
@@ -1138,7 +1172,7 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
         )
         .child(edge_slot(bottom_line, -sidebar::SCROLL_EDGE_LINE))
         .children(crate::media::sidebar_player::sidebar_player(
-            c, profile, docked,
+            c, profile, docked, position,
         ))
         .when(docked, |this| {
             this.child(
@@ -1155,7 +1189,7 @@ fn tile_grid(c: &Chrome, profile: &ProfileId, inner: f32, floor: f32) -> AnyElem
     let profile = profile.clone();
     let group = crate::primitives::glass::pinned_grid_glass_group(profile.as_str());
     let deps = ((u64::from(inner.to_bits()) << 32) | u64::from(floor.to_bits())) ^ group;
-    crate::window::parts::part(
+    crate::window::parts::sidebar_part(
         c,
         "pinned-grid",
         deps,
@@ -1440,11 +1474,9 @@ fn anchored_top_apps(c: &Chrome, slots: &[Option<usize>], page_height: f32) -> O
             let sections = model::shared_sections_for(c.state, c.window.id.as_str(), Some(profile));
             folders::cell_count(&sections.tiles)
         };
-        top_apps_fit(
-            c,
-            cells,
-            page_height - crate::media::sidebar_player::player_height(c, profile),
-        )
+        let docked = docked_for(&format!("{}:{profile}", c.window.id));
+        let player_height = crate::media::sidebar_player::player_height(c, profile, docked);
+        top_apps_fit(c, cells, page_height - player_height)
     };
     (fits(first) && fits(second)).then(|| {
         if second == current {
@@ -1540,7 +1572,7 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
                         Some((other, look)),
                     )
                 };
-            let docked = DOCKED.with(|d| d.borrow().get(&slot_key).copied().unwrap_or(false));
+            let docked = docked_for(&slot_key);
             let snap_key = PageSnapKey {
                 sections_gen,
                 active,
@@ -1587,7 +1619,7 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
                 None
             } else {
                 let body = match other_holder {
-                    None => page(c, &profile, page_height, top_apps_anchored),
+                    None => page(c, &profile, page_height, top_apps_anchored, position),
                     Some((other, look)) => {
                         let look = look.ink();
                         let chrome = Chrome {
@@ -1597,7 +1629,7 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
                             p: &look.p,
                             ..*c
                         };
-                        page(&chrome, &profile, page_height, top_apps_anchored)
+                        page(&chrome, &profile, page_height, top_apps_anchored, position)
                     }
                 };
                 Some(
@@ -1629,7 +1661,7 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
             m.borrow_mut().remove(&slot_key);
         });
         let body = if profile == current {
-            page(c, &profile, page_height, top_apps_anchored)
+            page(c, &profile, page_height, top_apps_anchored, position)
         } else {
             let other = model::shared_sections_for(c.state, c.window.id.as_str(), Some(&profile));
             let look = c.look.of_profile(c.state, &profile);
@@ -1641,7 +1673,7 @@ fn pages(c: &Chrome, position: f32, index: Option<usize>, page_height: f32) -> A
                 p: &look.p,
                 ..*c
             };
-            page(&chrome, &profile, page_height, top_apps_anchored)
+            page(&chrome, &profile, page_height, top_apps_anchored, position)
         };
         Some(
             div()
@@ -1927,7 +1959,12 @@ pub fn docked_sidebar(c: &Chrome, rect: Rect) -> AnyElement {
 pub const PEEK_SHADOW_Y: f32 = 6.0;
 pub const PEEK_SHADOW_RADIUS: f32 = 20.0;
 
-pub fn floating_sidebar(c: &Chrome, rect: Rect, window_active: bool) -> AnyElement {
+pub fn floating_sidebar(
+    c: &Chrome,
+    rect: Rect,
+    window_active: bool,
+    keep_vibrancy_active: bool,
+) -> AnyElement {
     drag::note_sidebar(c.window.id.as_str(), Some((rect.x, rect.w)));
     let radius = c.layout.frame.peek.radius;
     let emit = c.emit.clone();
@@ -1941,6 +1978,11 @@ pub fn floating_sidebar(c: &Chrome, rect: Rect, window_active: bool) -> AnyEleme
     );
     let fades = !c.layout.sidebar_shows_address();
     let shown = c.layout.peek_shown();
+    let vibrancy_state = if keep_vibrancy_active {
+        gpui::VisualEffectState::Active
+    } else {
+        gpui::VisualEffectState::FollowsWindowActiveState
+    };
     div()
         .id("peek-sidebar")
         .debug_selector(|| "peek-sidebar".into())
@@ -1965,6 +2007,7 @@ pub fn floating_sidebar(c: &Chrome, rect: Rect, window_active: bool) -> AnyEleme
                 .absolute()
                 .inset_0()
                 .rounded(px(radius))
+                .state(vibrancy_state)
                 .emphasized(true)
                 .appearance(backdrop.appearance)
                 .layers(backdrop.layers)

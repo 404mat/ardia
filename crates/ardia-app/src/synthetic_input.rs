@@ -285,6 +285,7 @@ fn typed_keystroke(character: char) -> Keystroke {
         },
         key,
         key_char: (!matches!(character, '\n' | '\t')).then(|| character.to_string()),
+        shift_consumed: false,
     }
 }
 

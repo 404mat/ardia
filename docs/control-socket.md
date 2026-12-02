@@ -16,6 +16,16 @@ the owner: the methods below don't vary by client. `usage_counts.cli_socket_door
 `unsaved`) count the doorbells and how they ended. A program the socket admitted can ask it for the engine's DevTools
 token (`control.devtoolsEndpoint`, › The DevTools token) instead of reading `ArdiaControl.json`.
 
+GPUI on Windows uses the same wire format on the local named pipe
+`\\.\pipe\ardia-control-<user SID>-<data-folder key>`. Its profile's `ardia.pipes` file lists up to eight
+additional 32-character IDs, one per line. Append `-` and an ID to the primary pipe name to try another slot
+when the primary is busy. Each name has a kernel limit of one server instance. The app publishes the IDs
+after reserving the slots and keeps serving the primary name if it cannot write the file. Before forwarding
+links, the app verifies the server's user and the profile lock owner's PID. A connection refused due to
+capacity receives an error with `id: null` and `code: busy`. The launcher can retry a capacity refusal or a disconnect
+that interrupts its first write within the handoff deadline. After it writes the full request, a lost acknowledgment ends
+forwarding because the link may already have opened.
+
 This page is the map of the whole profile against the socket: every data point Ardia keeps, where it lives, and which
 methods read and change it. The goal is full control: anything a person can see or change in Ardia, the command can
 read and change, through the same store actions the UI calls, so every invariant, sync write, undo, saved document and
@@ -65,7 +75,11 @@ UI update still happens.
 - **A request lives only while its connection and consent do.** Each request captures its connection and the consent generation when it starts (`SocketCall.serving`,
   `controlSocket.ts`). A connection counts as gone the moment its peer stops writing: at read EOF the native side tells
   JS at once (`onPeerFinished`, sent as the connection's close) while it goes on writing the replies already queued,
-  so a search or `apply` still running on it is abandoned then, not when the drain ends. A client that leaves while a confirmation it caused is up takes that question away (by key, `dismissShownOnly`) and
+  so a search or `apply` still running on it is abandoned then, not when the drain ends. The GPUI app differs on
+  one point: a client that shuts down only its writing side and waits, as `printf … | nc -U` does, still gets an answer
+  that comes within 5 s, as below. A peer that closes its end is gone at once: the app checks the socket each time a
+  request asks whether its connection is live, and every 200 ms while the request waits (`ipc.rs`, `peer_hung_up`),
+  and abandons the request then (`usage_counts.cli_socket_left_while_served`). A client that leaves while a confirmation it caused is up takes that question away (by key, `dismissShownOnly`) and
   frees the window's close guard, as turning control off does. Ardia uses dismissal only where the platform's dialogs
   module says it can (`dismissesShownOnly: true`, native API 84 and later on macOS; Linux's bridge answers every
   method, so a callable is no proof), and the request lets go only once the dismissal succeeded: if it rejects, or
@@ -653,7 +667,8 @@ generation it was given and asks again when a connection is refused.
   then on native writes no line that hasn't started, hands out no token and admits no connection, until the socket
   starts again.
   Like every request, this one is abandoned when its peer stops writing (› A request lives only while its connection
-  and consent do): keep the write side open until the reply arrives. It then answers `failed` "The connection closed
+  and consent do): on the old app, keep the write side open until the reply arrives (the GPUI app waits up to 5 s for it
+  after the write side closes, and gives up at once on a peer that closed its end). It then answers `failed` "The connection closed
   before the token was ready." if anything is still written.
 - **Where it comes from.** The engine call `ac_cli_devtools_endpoint` when the engine has it (it answers
   `{port, generation, token}` through `ArdiaEngineBridge.callForSecretReply`, whose bytes are wiped after parsing);

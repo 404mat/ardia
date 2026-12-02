@@ -134,9 +134,17 @@ impl SettingsDestination {
                 detail: Some(Detail::Sites),
                 ..Self::profiles_with(profile)
             },
-            "searchengines" => SettingsDestination {
+            "searchengines" | "otherengines" => SettingsDestination {
                 detail: Some(Detail::OtherEngines),
                 ..Self::profiles_with(profile)
+            },
+            "filterlists" => SettingsDestination {
+                detail: Some(Detail::FilterLists),
+                ..Self::pane(Pane::General)
+            },
+            "crashdetails" => SettingsDestination {
+                detail: Some(Detail::CrashDetails),
+                ..Self::pane(Pane::Advanced)
             },
             _ => match Pane::from_section(&lower)? {
                 Pane::Profiles => Self::profiles_with(profile),

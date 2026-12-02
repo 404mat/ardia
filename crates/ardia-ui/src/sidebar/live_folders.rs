@@ -1409,7 +1409,7 @@ pub fn pinned_list(
                 let folder = folder.clone();
                 let data = data.clone();
                 let sink = Rc::clone(&sink);
-                crate::window::parts::part(
+                crate::window::parts::sidebar_part(
                     c,
                     SharedString::from(format!("live-folder:{}", folder.id)),
                     feed_generation().wrapping_mul(1 << 40) ^ (now_millis() / 1000) as u64,
