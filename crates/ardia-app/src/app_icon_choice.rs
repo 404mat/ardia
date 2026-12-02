@@ -516,30 +516,6 @@ mod platform {
             crate::bundle_icon::probe_icon(&self.path)
         }
 
-        fn chosen(&self) -> Option<String> {
-            let defaults = defaults()?;
-            let key = NSString::from_str(&crate::bundle_icon::chosen_key(&self.path));
-            let value: Option<Retained<NSString>> =
-                unsafe { msg_send![&*defaults, stringForKey: &*key] };
-            value.map(|value| value.to_string())
-        }
-
-        fn choose(&self, id: Option<&str>) {
-            let Some(defaults) = defaults() else {
-                return;
-            };
-            let key = NSString::from_str(&crate::bundle_icon::chosen_key(&self.path));
-            match id {
-                Some(id) => {
-                    let value = NSString::from_str(id);
-                    let _: () = unsafe { msg_send![&*defaults, setObject: &*value, forKey: &*key] };
-                }
-                None => {
-                    let _: () = unsafe { msg_send![&*defaults, removeObjectForKey: &*key] };
-                }
-            }
-        }
-
         fn writable(&self) -> bool {
             use std::os::unix::ffi::OsStrExt;
             std::ffi::CString::new(self.path.as_os_str().as_bytes())
