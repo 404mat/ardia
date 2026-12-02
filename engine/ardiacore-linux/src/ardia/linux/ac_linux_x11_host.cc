@@ -163,7 +163,8 @@ void ParkX11PageWindow(uint32_t page_xid) {
       .override_redirect = x11::Bool32(true),
   });
   connection->ReparentWindow(
-      {window, connection->default_root(), kParkedX11Coord, kParkedX11Coord});
+      {window, connection->default_root(), kParkedX11Coord, kParkedX11Coord})
+      .Sync();
   connection->ConfigureWindow({
       .window = window,
       .x = static_cast<int32_t>(kParkedX11Coord),
@@ -194,23 +195,41 @@ bool ShowX11PageInParent(uint32_t page_xid,
   const int safe_w = std::max(1, width);
   const int safe_h = std::max(1, height);
 
-  bool already_child = false;
-  if (auto tree = connection->QueryTree({page}).Sync()) {
-    already_child = tree->parent == parent;
+  auto tree = connection->QueryTree({page}).Sync();
+  if (!tree) {
+    return false;
   }
+  const bool already_child = tree->parent == parent;
   if (!already_child) {
-    connection->UnmapWindow({page});
-    connection->ReparentWindow({page, parent, ClampInt16(x), ClampInt16(y)});
+    auto unmap = connection->UnmapWindow({page}).Sync();
+    if (unmap.error) {
+      return false;
+    }
+    auto reparent =
+        connection
+            ->ReparentWindow({page, parent, ClampInt16(x), ClampInt16(y)})
+            .Sync();
+    if (reparent.error) {
+      return false;
+    }
   }
-  connection->ConfigureWindow({
-      .window = page,
-      .x = x,
-      .y = y,
-      .width = static_cast<uint32_t>(safe_w),
-      .height = static_cast<uint32_t>(safe_h),
-      .border_width = 0u,
-  });
-  connection->MapWindow({page});
+  auto configure = connection
+                       ->ConfigureWindow({
+                           .window = page,
+                           .x = x,
+                           .y = y,
+                           .width = static_cast<uint32_t>(safe_w),
+                           .height = static_cast<uint32_t>(safe_h),
+                           .border_width = 0u,
+                       })
+                       .Sync();
+  if (configure.error) {
+    return false;
+  }
+  auto map = connection->MapWindow({page}).Sync();
+  if (map.error) {
+    return false;
+  }
   connection->Flush();
 
   if (browser && browser->GetWindow()) {
@@ -237,8 +256,12 @@ void HideX11PageWindow(uint32_t page_xid, bool reparent_to_root) {
   const auto page = static_cast<x11::Window>(page_xid);
   connection->UnmapWindow({page});
   if (reparent_to_root) {
-    connection->ReparentWindow(
-        {page, connection->default_root(), kParkedX11Coord, kParkedX11Coord});
+    connection
+        ->ReparentWindow(
+            {page, connection->default_root(), kParkedX11Coord, kParkedX11Coord})
+        .Sync();
+    connection->Sync();
+    return;
   }
   connection->Flush();
 #endif
@@ -259,6 +282,36 @@ bool X11WindowIsChildOf(uint32_t child_xid, uint32_t parent_xid) {
   }
   auto tree = connection->QueryTree({static_cast<x11::Window>(child_xid)}).Sync();
   return tree && tree->parent == static_cast<x11::Window>(parent_xid);
+#else
+  return false;
+#endif
+}
+
+bool X11WindowIsDescendantOf(uint32_t child_xid, uint32_t ancestor_xid) {
+  if (child_xid == 0 || ancestor_xid == 0) {
+    return false;
+  }
+#if BUILDFLAG(SUPPORTS_OZONE_X11)
+  x11::Connection* connection = ActiveX11Connection();
+  if (!connection) {
+    return false;
+  }
+  const auto target = static_cast<x11::Window>(ancestor_xid);
+  auto current = static_cast<x11::Window>(child_xid);
+  for (int depth = 0; depth < 32; ++depth) {
+    auto tree = connection->QueryTree({current}).Sync();
+    if (!tree || tree->parent == x11::Window::None) {
+      return false;
+    }
+    if (tree->parent == target) {
+      return true;
+    }
+    if (tree->parent == tree->root || tree->parent == current) {
+      return false;
+    }
+    current = tree->parent;
+  }
+  return false;
 #else
   return false;
 #endif

@@ -305,9 +305,12 @@ void InitializeLinuxLaunchConfig() {
       command->AppendSwitch(switches::kNoDefaultBrowserCheck);
       command->AppendSwitch(switches::kHideCrashRestoreBubble);
       command->AppendSwitch("keep-old-history");
-      const auto data_dir = linux_app::ResolveAppDataDir(
+      const std::string cli_data_dir = linux_app::DataDirSwitchValue(
+          command->argv(),
           command->GetSwitchValueNative(
-              std::string(linux_app::kDataDirSwitchName)),
+              std::string(linux_app::kDataDirSwitchName)));
+      const auto data_dir = linux_app::ResolveAppDataDir(
+          cli_data_dir,
           environment->GetVar("ARDIA_DATA_DIR").value_or(""),
           environment->GetVar("XDG_DATA_HOME").value_or(""),
           environment->GetVar("HOME").value_or(""));

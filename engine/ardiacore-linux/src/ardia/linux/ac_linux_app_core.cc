@@ -132,10 +132,7 @@ uint32_t ReadyBitsFromPollEvents(uint32_t interest,
     ready |= ARDIA_ENGINE_FD_WRITABLE;
   }
   if (hup_or_error) {
-    ready |= ARDIA_ENGINE_FD_READABLE;
-    if (interest & ARDIA_ENGINE_FD_WRITABLE) {
-      ready |= ARDIA_ENGINE_FD_WRITABLE;
-    }
+    return ARDIA_ENGINE_FD_READABLE | ARDIA_ENGINE_FD_WRITABLE;
   }
   return ready;
 }
@@ -199,27 +196,42 @@ size_t AttachedWindows::Count() const {
   return handles_.size();
 }
 
-FrameRect ScaleFrameRect(double x,
-                         double y,
-                         double width,
-                         double height,
-                         bool unit_is_px,
-                         double device_scale) {
+std::optional<int> CheckedInt(double value) {
+  if (!std::isfinite(value) || value < std::numeric_limits<int>::min() ||
+      value > std::numeric_limits<int>::max()) {
+    return std::nullopt;
+  }
+  return static_cast<int>(value);
+}
+
+std::optional<FrameRect> ScaleFrameRect(double x,
+                                        double y,
+                                        double width,
+                                        double height,
+                                        bool unit_is_px,
+                                        double device_scale) {
   const double scale =
       unit_is_px || !(device_scale > 0.0) || !std::isfinite(device_scale)
           ? 1.0
           : device_scale;
-  const double safe_x = std::isfinite(x) ? x : 0.0;
-  const double safe_y = std::isfinite(y) ? y : 0.0;
-  const double safe_w = std::isfinite(width) && width > 0.0 ? width : 0.0;
-  const double safe_h = std::isfinite(height) && height > 0.0 ? height : 0.0;
-  const int left = static_cast<int>(std::lround(safe_x * scale));
-  const int top = static_cast<int>(std::lround(safe_y * scale));
-  const int right = static_cast<int>(std::lround((safe_x + safe_w) * scale));
-  const int bottom = static_cast<int>(std::lround((safe_y + safe_h) * scale));
-  const int px_width = safe_w > 0.0 ? std::max(1, right - left) : 0;
-  const int px_height = safe_h > 0.0 ? std::max(1, bottom - top) : 0;
-  return {left, top, px_width, px_height};
+  if (!std::isfinite(width) || !std::isfinite(height)) {
+    return std::nullopt;
+  }
+  width = std::max(0.0, width);
+  height = std::max(0.0, height);
+  const double left = std::round(x * scale);
+  const double top = std::round(y * scale);
+  const double right = std::round((x + width) * scale);
+  const double bottom = std::round((y + height) * scale);
+  const auto px_x = CheckedInt(left);
+  const auto px_y = CheckedInt(top);
+  const auto px_width = CheckedInt(width > 0.0 ? std::max(right - left, 1.0) : 0.0);
+  const auto px_height = CheckedInt(height > 0.0 ? std::max(bottom - top, 1.0) : 0.0);
+  if (!px_x || !px_y || !px_width || !px_height || !CheckedInt(right) ||
+      !CheckedInt(bottom)) {
+    return std::nullopt;
+  }
+  return FrameRect{*px_x, *px_y, *px_width, *px_height};
 }
 
 void ARDIA_CALL QuestionExchange::OnAnswer(void* context, const char* json) {

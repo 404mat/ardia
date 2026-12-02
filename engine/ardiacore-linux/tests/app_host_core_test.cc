@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cassert>
+#include <limits>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -145,7 +146,7 @@ void TestFdWatchHelpers() {
   assert(ReadyBitsFromPollEvents(ARDIA_ENGINE_FD_WRITABLE, false, true, false) ==
          ARDIA_ENGINE_FD_WRITABLE);
   assert(ReadyBitsFromPollEvents(ARDIA_ENGINE_FD_READABLE, false, false, true) ==
-         ARDIA_ENGINE_FD_READABLE);
+         (ARDIA_ENGINE_FD_READABLE | ARDIA_ENGINE_FD_WRITABLE));
   assert(ReadyBitsFromPollEvents(ARDIA_ENGINE_FD_WRITABLE, false, false, true) ==
          (ARDIA_ENGINE_FD_READABLE | ARDIA_ENGINE_FD_WRITABLE));
   assert(ReadyBitsFromPollEvents(
@@ -222,6 +223,16 @@ void TestLaunchPolicyAndGeometry() {
   env.library_exists = false;
   assert(!ShouldLoadAppLibrary(env));
 
+  assert(DataDirSwitchValue({"ardia", "--data-dir=/tmp/eq"}, "") == "/tmp/eq");
+  assert(DataDirSwitchValue({"ardia", "--data-dir", "/tmp/space"}, "") ==
+         "/tmp/space");
+  assert(DataDirSwitchValue({"ardia", "--data-dir=/tmp/first", "--data-dir",
+                             "/tmp/second"},
+                            "") == "/tmp/second");
+  assert(DataDirSwitchValue({"ardia", "--", "--data-dir", "/tmp/after"}, "") ==
+         "");
+  assert(DataDirSwitchValue({"ardia"}, "/tmp/fallback") == "/tmp/fallback");
+
   assert(ResolveAppDataDir("/tmp/cli/", "/tmp/env", "/tmp/xdg", "/home/u") ==
          std::optional<std::string>("/tmp/cli"));
   assert(ResolveAppDataDir("", "/tmp/env/", "/tmp/xdg", "/home/u") ==
@@ -232,14 +243,33 @@ void TestLaunchPolicyAndGeometry() {
          std::optional<std::string>("/home/u/.local/share/ardia-gpui"));
   assert(ChromiumUserDataDirFor("/tmp/scratch") == "/tmp/scratch/Chromium");
 
-  FrameRect dip = ScaleFrameRect(10.0, 20.0, 100.0, 50.0, false, 1.5);
-  assert(dip.x == 15 && dip.y == 30 && dip.width == 150 && dip.height == 75);
+  auto dip = ScaleFrameRect(10.0, 20.0, 100.0, 50.0, false, 1.5);
+  assert(dip && dip->x == 15 && dip->y == 30 && dip->width == 150 && dip->height == 75);
 
-  FrameRect px = ScaleFrameRect(10.0, 20.0, 100.0, 50.0, true, 2.0);
-  assert(px.x == 10 && px.y == 20 && px.width == 100 && px.height == 50);
+  auto px = ScaleFrameRect(10.0, 20.0, 100.0, 50.0, true, 2.0);
+  assert(px && px->x == 10 && px->y == 20 && px->width == 100 && px->height == 50);
 
-  FrameRect tiny = ScaleFrameRect(0.0, 0.0, 0.1, 0.1, false, 1.0);
-  assert(tiny.width == 1 && tiny.height == 1);
+  auto tiny = ScaleFrameRect(0.0, 0.0, 0.1, 0.1, false, 1.0);
+  assert(tiny && tiny->width == 1 && tiny->height == 1);
+
+  const double min_int = std::numeric_limits<int>::min();
+  const double max_int = std::numeric_limits<int>::max();
+  const double infinity = std::numeric_limits<double>::infinity();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  assert(CheckedInt(max_int) == std::numeric_limits<int>::max());
+  assert(CheckedInt(min_int) == std::numeric_limits<int>::min());
+  assert(CheckedInt(-2.5) == -2);
+  assert(!CheckedInt(max_int + 1));
+  assert(!CheckedInt(min_int - 1));
+  assert(!CheckedInt(nan));
+  assert(!CheckedInt(infinity));
+  assert(!ScaleFrameRect(max_int, 0, 1, 1, true, 1));
+  assert(!ScaleFrameRect(0, min_int, 1, max_int + 1, true, 1));
+  assert(!ScaleFrameRect(min_int, 0, max_int - min_int, 1, true, 1));
+  assert(!ScaleFrameRect(0, max_int, 1, 1, false, 2));
+  assert(!ScaleFrameRect(0, 0, infinity, 1, true, 1));
+  assert(!ScaleFrameRect(nan, 0, 1, 1, true, 1));
+  assert(!ScaleFrameRect(0, 0, std::numeric_limits<double>::max(), 1, false, 2));
 
   assert(FormatDecimalUint64(4294967297ull) == "4294967297");
   assert(ParseDecimalUint64("4294967297") == std::optional<uint64_t>(4294967297ull));

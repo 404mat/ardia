@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ardiacore::linux_app {
 
@@ -44,6 +45,37 @@ inline std::string JoinPath(std::string_view base, std::string_view leaf) {
   }
   result.append(leaf);
   return result;
+}
+
+inline std::string DataDirSwitchValue(const std::vector<std::string>& argv,
+                                      std::string_view parsed_switch) {
+  constexpr std::string_view kFlag = "--data-dir";
+  constexpr std::string_view kFlagPrefix = "--data-dir=";
+  std::string found;
+  for (size_t i = 1; i < argv.size(); ++i) {
+    const std::string_view arg(argv[i]);
+    if (arg == "--") {
+      break;
+    }
+    if (arg.starts_with(kFlagPrefix)) {
+      const std::string_view value = arg.substr(kFlagPrefix.size());
+      if (!value.empty()) {
+        found.assign(value);
+      }
+      continue;
+    }
+    if (arg == kFlag && i + 1 < argv.size()) {
+      const std::string_view next(argv[i + 1]);
+      if (!next.empty()) {
+        found.assign(next);
+        ++i;
+      }
+    }
+  }
+  if (!found.empty()) {
+    return found;
+  }
+  return std::string(parsed_switch);
 }
 
 inline std::optional<std::string> ResolveAppDataDir(

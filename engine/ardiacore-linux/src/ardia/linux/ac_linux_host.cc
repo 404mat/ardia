@@ -8989,6 +8989,35 @@ void StartLinuxHost() {
       }));
   ardiacore::InstallLinuxBackgroundFileDialogs();
   g_ardia_auto_picture_in_picture_off = true;
+  g_ardia_linux_unhandled_key = [](content::WebContents* contents, const input::NativeWebKeyboardEvent& event) {
+    if (ardiacore::LinuxAppHostActive()) {
+      ardiacore::HandleLinuxAppUnhandledKey(contents, event);
+      return;
+    }
+    const int modifiers = event.GetModifiers();
+    if (!ardia::desktop_keys::IsUnhandledEscape({
+            .raw_key_down = event.GetType() == blink::WebInputEvent::Type::kRawKeyDown,
+            .key_code = event.windows_key_code,
+            .control = (modifiers & blink::WebInputEvent::kControlKey) != 0,
+            .alt = (modifiers & blink::WebInputEvent::kAltKey) != 0,
+            .meta = (modifiers & blink::WebInputEvent::kMetaKey) != 0})) {
+      return;
+    }
+    for (const auto& [id, host] : Hosts()) {
+      if (host->ReportUnhandledEscape(contents)) return;
+    }
+  };
+  ardia::LinuxOpenUrlsSink open_urls;
+  open_urls.has_window = base::BindRepeating([] {
+    return ardiacore::LinuxAppHostActive() ? ardiacore::LinuxAppHostTakesOpenUrls() : AnyWindowTakesOpenUrls();
+  });
+  open_urls.arrived = base::BindRepeating([] {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        ardiacore::LinuxAppHostActive() ? base::BindOnce(&ardiacore::DeliverLinuxAppOpenUrls)
+                                        : base::BindOnce(&DeliverOpenUrls));
+  });
+  ardia::SetLinuxOpenUrlsSink(std::move(open_urls));
   if (ardiacore::StartLinuxAppHost()) return;
   ardia::InstallCliVisibleTabs();
   ardia::InstallCliConsoleRing();
@@ -9054,20 +9083,6 @@ void StartLinuxHost() {
     if (requested == RequestedWindows().end() || requested->second.browser.get() != browser || !requested->second.pinned) return false;
     requested->second.pin_read = true;
     return true;
-  };
-  g_ardia_linux_unhandled_key = [](content::WebContents* contents, const input::NativeWebKeyboardEvent& event) {
-    const int modifiers = event.GetModifiers();
-    if (!ardia::desktop_keys::IsUnhandledEscape({
-            .raw_key_down = event.GetType() == blink::WebInputEvent::Type::kRawKeyDown,
-            .key_code = event.windows_key_code,
-            .control = (modifiers & blink::WebInputEvent::kControlKey) != 0,
-            .alt = (modifiers & blink::WebInputEvent::kAltKey) != 0,
-            .meta = (modifiers & blink::WebInputEvent::kMetaKey) != 0})) {
-      return;
-    }
-    for (const auto& [id, host] : Hosts()) {
-      if (host->ReportUnhandledEscape(contents)) return;
-    }
   };
   g_ardia_linux_renderer_unresponsive = [](content::WebContents* contents,
                                            content::RenderWidgetHost* widget,
@@ -9308,12 +9323,6 @@ void StartLinuxHost() {
     }
   }));
   ardiacore::InitLinuxNotifications(base::BindRepeating(&ReportNotificationResponse));
-  ardia::LinuxOpenUrlsSink open_urls;
-  open_urls.has_window = base::BindRepeating(&AnyWindowTakesOpenUrls);
-  open_urls.arrived = base::BindRepeating([] {
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce(&DeliverOpenUrls));
-  });
-  ardia::SetLinuxOpenUrlsSink(std::move(open_urls));
   static base::NoDestructor<HostRegistry> registry;
   registry->Start();
 }

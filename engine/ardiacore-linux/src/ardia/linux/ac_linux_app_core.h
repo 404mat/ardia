@@ -102,7 +102,9 @@ struct FrameRect {
   int height = 0;
 };
 
-FrameRect ScaleFrameRect(double x,
+std::optional<int> CheckedInt(double value);
+
+std::optional<FrameRect> ScaleFrameRect(double x,
                          double y,
                          double width,
                          double height,

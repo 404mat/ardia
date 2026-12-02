@@ -109,9 +109,23 @@ class LinuxAppHostTests(unittest.TestCase):
         ):
             self.assertIn(slot, host)
         self.assertIn('stop_fn_()', host)
+        self.assertIn('blocked_content::UrlListManager::Observer', host)
+        self.assertNotIn('PopupBlockerTabHelper::Observer', host)
+        self.assertIn('#include "chrome/browser/lifetime/application_lifetime.h"', host)
+        self.assertIn('#include "components/find_in_page/find_types.h"', host)
+        self.assertIn('TabStripModelChange::kReplaced', host)
+        self.assertIn('g_ardia_linux_hosts_normal_windows = true;', host)
+        self.assertIn('g_ardia_linux_frame_view = &CreateLinuxHostedFrameView;', host)
+        self.assertIn('g_ardia_linux_before_shutdown = &StopLinuxAppHost;', host)
+        self.assertIn('g_ardia_linux_defer_quit =', host)
+        self.assertIn('SendSecretJson(ardia::Secret(', host)
+        self.assertIn('ReleaseProfile(', host)
+        self.assertIn('ResolveDesktopProfile(\n        profile_name, false,', host)
 
         x11_host = (LINUX / 'ac_linux_x11_host.cc').read_text()
         self.assertIn('ReparentWindow', x11_host)
+        self.assertIn('.Sync()', x11_host)
+        self.assertIn('X11WindowIsDescendantOf', x11_host)
         self.assertIn('ConfigureWindow', x11_host)
         self.assertIn('ARDIA_ENGINE_SURFACE_X11', x11_host)
         self.assertIn('ARDIA_ENGINE_SURFACE_WAYLAND', x11_host)
@@ -120,24 +134,43 @@ class LinuxAppHostTests(unittest.TestCase):
         self.assertIn('g_source_new', fd_watch)
         self.assertIn('G_IO_HUP | G_IO_ERR | G_IO_NVAL', fd_watch)
         self.assertIn('ReadyBitsFromPollEvents', fd_watch)
+        self.assertIn('PollReadyBits', fd_watch)
 
         linux_host = (LINUX / 'ac_linux_host.cc').read_text()
         self.assertIn('ardiacore::PrepareLinuxAppHost();', linux_host)
         self.assertIn('if (ardiacore::StartLinuxAppHost()) return;', linux_host)
         self.assertIn('ardiacore::StopLinuxAppHost();', linux_host)
+        self.assertLess(
+            linux_host.index('g_ardia_linux_unhandled_key ='),
+            linux_host.index('if (ardiacore::StartLinuxAppHost()) return;'),
+        )
+        self.assertLess(
+            linux_host.index('ardia::SetLinuxOpenUrlsSink('),
+            linux_host.index('if (ardiacore::StartLinuxAppHost()) return;'),
+        )
 
         patch = (REPO / 'engine/patches/chromium-ardia-linux-layer.patch').read_text()
         self.assertIn('ardia::PrepareLinuxHost();', patch)
         self.assertIn('ardia::StartLinuxHost();', patch)
         self.assertIn('ardia::StopLinuxHost();', patch)
+        self.assertIn('g_ardia_linux_before_shutdown', patch)
+        self.assertIn('g_ardia_linux_defer_quit', patch)
+
+        hosted_patch = (REPO / 'engine/patches/chromium-linux-hosted-browser-windows.patch').read_text()
+        self.assertIn('g_ardia_linux_hosts_normal_windows', hosted_patch)
+        self.assertIn('g_ardia_linux_frame_view', hosted_patch)
+        self.assertIn('chromium-linux-hosted-browser-windows.patch linux', (REPO / 'engine/patches/series').read_text())
 
         build = (LINUX / 'BUILD.gn').read_text()
         for entry in (
             '"ac_linux_app_core.cc"',
             '"ac_linux_app_host.cc"',
             '"ac_linux_fd_watch.cc"',
+            '"ac_linux_hosted_frame_view.cc"',
+            '"ac_linux_hosted_frame_view.h"',
             '"ac_linux_x11_host.cc"',
             '"public/ardia_engine_api.h"',
+            '"//chrome/browser/ui/views/frame:browser_frame_view"',
             '"//components/keep_alive_registry"',
             '"//ui/base:ozone_buildflags"',
             '"//ui/gfx/x"',

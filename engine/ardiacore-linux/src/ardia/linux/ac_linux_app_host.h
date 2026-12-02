@@ -6,6 +6,14 @@
 
 #include "base/values.h"
 
+namespace content {
+class WebContents;
+}
+
+namespace input {
+struct NativeWebKeyboardEvent;
+}
+
 namespace ardiacore {
 
 bool LinuxAppHostActive();
@@ -13,6 +21,10 @@ void PrepareLinuxAppHost();
 bool StartLinuxAppHost();
 void StopLinuxAppHost();
 std::optional<std::string> AskLinuxAppQuestion(const base::DictValue& question);
+void HandleLinuxAppUnhandledKey(content::WebContents* contents,
+                                const input::NativeWebKeyboardEvent& event);
+bool LinuxAppHostTakesOpenUrls();
+void DeliverLinuxAppOpenUrls();
 
 }
 

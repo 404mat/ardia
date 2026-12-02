@@ -7,9 +7,16 @@
 #if defined(USE_GLIB)
 #include <glib.h>
 #else
+#include <poll.h>
+
+#include <cerrno>
+
+#include "base/functional/bind.h"
 #include "base/location.h"
+#include "base/memory/weak_ptr.h"
 #include "base/message_loop/message_pump_for_ui.h"
 #include "base/task/current_thread.h"
+#include "base/task/single_thread_task_runner.h"
 #endif
 
 namespace ardiacore::linux_app {
@@ -180,18 +187,64 @@ struct LinuxFdWatchRegistry::Entry : public base::MessagePumpForUI::FdWatcher {
         ready(ready),
         context(context) {}
 
-  ~Entry() override { controller.StopWatchingFileDescriptor(); }
+  ~Entry() override {
+    ready = nullptr;
+    context = nullptr;
+    controller.StopWatchingFileDescriptor();
+  }
+
+  uint32_t PollReadyBits(int ready_fd, uint32_t fallback_bit) const {
+    struct pollfd pfd = {};
+    pfd.fd = ready_fd;
+    pfd.events = static_cast<short>(
+        ((interest & ARDIA_ENGINE_FD_READABLE) ? POLLIN : 0) |
+        ((interest & ARDIA_ENGINE_FD_WRITABLE) ? POLLOUT : 0));
+    int polled = -1;
+    do {
+      polled = ::poll(&pfd, 1, 0);
+    } while (polled < 0 && errno == EINTR);
+    if (polled <= 0) {
+      return fallback_bit;
+    }
+    const uint32_t bits = ReadyBitsFromPollEvents(
+        interest, (pfd.revents & POLLIN) != 0, (pfd.revents & POLLOUT) != 0,
+        (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0);
+    return bits != 0 ? bits : fallback_bit;
+  }
+
+  void ClearSuppressedRead() { suppress_immediate_read_ = false; }
 
   void OnFileCanReadWithoutBlocking(int ready_fd) override {
-    if (ready) {
-      ready(context, ready_fd, ARDIA_ENGINE_FD_READABLE);
+    if (!ready) {
+      return;
     }
+    if (suppress_immediate_read_) {
+      suppress_immediate_read_ = false;
+      return;
+    }
+    const uint32_t bits = PollReadyBits(ready_fd, ARDIA_ENGINE_FD_READABLE);
+    ArdiaEngineFdReady callback = ready;
+    void* ctx = context;
+    callback(ctx, ready_fd, bits);
   }
 
   void OnFileCanWriteWithoutBlocking(int ready_fd) override {
-    if (ready) {
-      ready(context, ready_fd, ARDIA_ENGINE_FD_WRITABLE);
+    if (!ready) {
+      return;
     }
+    const uint32_t bits = PollReadyBits(ready_fd, ARDIA_ENGINE_FD_WRITABLE);
+    if ((interest & ARDIA_ENGINE_FD_READABLE) != 0 &&
+        (bits & ARDIA_ENGINE_FD_READABLE) != 0) {
+      suppress_immediate_read_ = true;
+      if (base::SingleThreadTaskRunner::HasCurrentDefault()) {
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(&Entry::ClearSuppressedRead,
+                                      weak_factory_.GetWeakPtr()));
+      }
+    }
+    ArdiaEngineFdReady callback = ready;
+    void* ctx = context;
+    callback(ctx, ready_fd, bits);
   }
 
   base::MessagePumpForUI::FdWatchController controller;
@@ -199,6 +252,8 @@ struct LinuxFdWatchRegistry::Entry : public base::MessagePumpForUI::FdWatcher {
   uint32_t interest;
   ArdiaEngineFdReady ready;
   void* context;
+  bool suppress_immediate_read_ = false;
+  base::WeakPtrFactory<Entry> weak_factory_{this};
 };
 
 LinuxFdWatchRegistry::LinuxFdWatchRegistry() = default;
@@ -232,10 +287,16 @@ uint64_t LinuxFdWatchRegistry::Watch(int32_t fd,
 }
 
 void LinuxFdWatchRegistry::Unwatch(uint64_t watch_id) {
-  entries_.erase(watch_id);
+  auto found = entries_.find(watch_id);
+  if (found == entries_.end()) {
+    return;
+  }
+  std::unique_ptr<Entry> entry = std::move(found->second);
+  entries_.erase(found);
 }
 
 void LinuxFdWatchRegistry::StopAll() {
+  std::map<uint64_t, std::unique_ptr<Entry>> active = std::move(entries_);
   entries_.clear();
 }
 

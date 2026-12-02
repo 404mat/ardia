@@ -115,8 +115,11 @@ class CommandLine {
   void AppendSwitch(std::string_view name) { AppendSwitchNative(name, ""); }
   void AppendSwitchASCII(std::string_view name, const std::string& value) { AppendSwitchNative(name, value); }
   void AppendSwitchNative(std::string_view name, const std::string& value) { switches_[std::string(name)] = value; }
+  void SetArgv(std::vector<std::string> argv) { argv_ = std::move(argv); }
+  const std::vector<std::string>& argv() const { return argv_; }
  private:
   std::map<std::string, std::string, std::less<>> switches_;
+  std::vector<std::string> argv_ = {"ardia"};
 };
 class Environment {
  public:
@@ -171,12 +174,25 @@ int main(int argc, char** argv) {
   const std::string scenario = argv[1];
   const std::string_view example_experiment = "example";
   auto* command = base::CommandLine::ForCurrentProcess();
+  std::vector<std::string> raw_argv = {"ardia"};
+  bool raw_mode = scenario == "app-library-data-dir";
   for (int i = 4; i < argc; ++i) {
     const std::string argument = argv[i];
+    if (raw_mode) {
+      raw_argv.push_back(argument);
+      if (argument.starts_with("--") && argument.size() > 2) {
+        const std::string body = argument.substr(2);
+        const auto equals = body.find('=');
+        if (equals == std::string::npos) command->AppendSwitch(body);
+        else command->AppendSwitchNative(body.substr(0, equals), body.substr(equals + 1));
+      }
+      continue;
+    }
     const auto equals = argument.find('=');
     if (equals == std::string::npos) command->AppendSwitch(argument);
     else command->AppendSwitchNative(argument.substr(0, equals), argument.substr(equals + 1));
   }
+  command->SetArgv(std::move(raw_argv));
   ardiacore::InitializeLinuxLaunchConfig();
   ardiacore::InitializeLinuxLaunchConfig();
   ardiacore::DecideTestGateAtStartup();
@@ -294,6 +310,12 @@ int main(int argc, char** argv) {
   } else if (scenario == "null-directory") {
     assert(config.At("dataDirectory").none);
     assert(!config.At("isolated").boolean);
+  } else if (scenario == "app-library-data-dir") {
+    assert(ardiacore::LinuxAppLibraryMode());
+    const char* expected = std::getenv("FIXTURE_EXPECTED_DATA_DIR");
+    assert(expected != nullptr);
+    assert(command->GetSwitchValueNative("ardia-data-dir") == std::string(expected));
+    assert(command->GetSwitchValueNative("user-data-dir") == std::string(expected) + "/Chromium");
   } else {
     assert(false);
   }
@@ -445,3 +467,38 @@ class LaunchSwitchTests(unittest.TestCase):
 
     def test_missing_document_root_is_null(self):
         self.run_case('null-directory', directory='')
+
+    def test_app_library_mode_supports_equals_and_space_separated_data_dir(self):
+        bundle = self.root / 'app-library-bundle'
+        bundle.mkdir(exist_ok=True)
+        (bundle / 'libardia_app.so').write_text('stub')
+        self.run_case(
+            'app-library-data-dir',
+            '--data-dir=/tmp/ardia-eq',
+            environment={
+                'FIXTURE_EXE_DIR': str(bundle),
+                'ARDIA_DATA_DIR': '/tmp/ardia-env',
+                'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-eq',
+            },
+        )
+        self.run_case(
+            'app-library-data-dir',
+            '--data-dir',
+            '/tmp/ardia-space',
+            environment={
+                'FIXTURE_EXE_DIR': str(bundle),
+                'ARDIA_DATA_DIR': '/tmp/ardia-env',
+                'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-space',
+            },
+        )
+        self.run_case(
+            'app-library-data-dir',
+            '--',
+            '--data-dir',
+            '/tmp/ardia-ignored',
+            environment={
+                'FIXTURE_EXE_DIR': str(bundle),
+                'ARDIA_DATA_DIR': '/tmp/ardia-env',
+                'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-env',
+            },
+        )
