@@ -23,6 +23,7 @@ const windowListeners = {};
 const intervals = new Map();
 let intervalIds = 0;
 let clock = 1000;
+let wallClockAhead = 0;
 class EventTarget {
   addEventListener(type, listener) { this.listeners = this.listeners || {}; (this.listeners[type] = this.listeners[type] || []).push(listener); }
 }
@@ -44,7 +45,8 @@ const context = {
   addEventListener: (type, listener) => { windowListeners[type] = listener; },
   setInterval: (run) => { intervals.set(++intervalIds, run); return intervalIds; },
   clearInterval: (id) => { intervals.delete(id); },
-  Date: { now: () => clock },
+  Date: { now: () => clock + wallClockAhead },
+  performance: { now: () => clock },
 };
 context.window = context;
 vm.createContext(context);
@@ -135,6 +137,47 @@ seen.stalledSaid = posted[posted.length - 1];
 stream.pause();
 context.HTMLMediaElement.prototype.play.call(stream);
 seen.playedAgainSaid = posted[posted.length - 1];
+stream.pause();
+const setBack = new HTMLMediaElement(true);
+setBack.readyState = 0;
+context.HTMLMediaElement.prototype.play.call(setBack);
+wallClockAhead -= 3600000;
+clock += 31000;
+tick();
+seen.clockSetBackSaid = posted[posted.length - 1];
+setBack.pause();
+const setForward = new HTMLMediaElement(true);
+setForward.readyState = 0;
+context.HTMLMediaElement.prototype.play.call(setForward);
+wallClockAhead += 7200000;
+clock += 5000;
+tick();
+seen.clockSetForwardSaid = posted[posted.length - 1];
+setForward.pause();
+const muffled = new HTMLMediaElement(true);
+muffled.readyState = 2;
+context.HTMLMediaElement.prototype.play.call(muffled);
+clock += 29000;
+tick();
+muffled.muted = true;
+muffled.fire("volumechange");
+seen.mutedWhileBufferingSaid = posted[posted.length - 1];
+muffled.readyState = 4;
+muffled.fire("playing");
+muffled.readyState = 2;
+muffled.fire("waiting");
+clock += 2000;
+muffled.muted = false;
+muffled.fire("volumechange");
+seen.unmutedInANewStallSaid = posted[posted.length - 1];
+muffled.pause();
+const resting = new HTMLMediaElement(true);
+resting.readyState = 2;
+resting.fire("volumechange");
+clock += 60000;
+context.HTMLMediaElement.prototype.play.call(resting);
+seen.playedAfterALongRestSaid = posted[posted.length - 1];
+resting.pause();
 console.log(JSON.stringify(seen));
 """.trimIndent()
 
@@ -217,6 +260,19 @@ console.log(JSON.stringify(seen));
         assertEquals("sound:1", seen.getString("secondBufferingSaid"))
         assertEquals("sound:0", seen.getString("stalledSaid"))
         assertEquals("sound:1", seen.getString("playedAgainSaid"))
+    }
+
+    @Test
+    fun theBufferingAllowanceIgnoresTheWallClock() {
+        assertEquals("sound:0", seen.getString("clockSetBackSaid"))
+        assertEquals("sound:1", seen.getString("clockSetForwardSaid"))
+    }
+
+    @Test
+    fun aStallAfterARecoveryWhileMutedGetsItsOwnAllowance() {
+        assertEquals("sound:0", seen.getString("mutedWhileBufferingSaid"))
+        assertEquals("sound:1", seen.getString("unmutedInANewStallSaid"))
+        assertEquals("sound:1", seen.getString("playedAfterALongRestSaid"))
     }
 
     @Test

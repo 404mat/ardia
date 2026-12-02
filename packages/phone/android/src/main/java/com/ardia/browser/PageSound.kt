@@ -74,11 +74,14 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
   let said = "$QUIET";
   let recheck = 0;
   const hasData = (media) => {
-    if (media.readyState >= $HAS_DATA_TO_PLAY) { waitingSince.delete(media); return true; }
-    if (!waitingSince.has(media)) waitingSince.set(media, Date.now());
-    return Date.now() - waitingSince.get(media) < $BUFFERING_MILLIS;
+    if (media.paused || media.ended || media.readyState >= $HAS_DATA_TO_PLAY) { waitingSince.delete(media); return true; }
+    if (!waitingSince.has(media)) waitingSince.set(media, performance.now());
+    return performance.now() - waitingSince.get(media) < $BUFFERING_MILLIS;
   };
-  const audible = (media) => !media.paused && !media.ended && !media.muted && media.volume > 0 && !media.error && hasData(media);
+  const audible = (media) => {
+    const playable = hasData(media);
+    return playable && !media.paused && !media.ended && !media.muted && media.volume > 0 && !media.error;
+  };
   const say = (always) => {
     for (const media of Array.from(sounding)) if (!audible(media)) sounding.delete(media);
     const playing = sounding.size > 0;
@@ -96,7 +99,7 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
     if (audible(media)) sounding.add(media);
     say();
   };
-  const names = ["play", "playing", "pause", "ended", "emptied", "volumechange", "error"];
+  const names = ["play", "playing", "pause", "ended", "emptied", "volumechange", "error", "waiting", "canplay"];
   const watch = (media) => {
     if (watched.has(media)) return;
     watched.add(media);

@@ -147,11 +147,14 @@ class DevelopmentWebViewEngine(
         PageSoundService.stop()
     }
     private var watchingForSilence = false
+    private var shownSoundHost: String? = null
     private val forgetSilentSound = object : Runnable {
         override fun run() {
             for (page in roster.allPages) page.forgetSilentSound()
             watchingForSilence = pagesSounding
-            if (watchingForSilence) mainHandler.postDelayed(this, SILENCE_CHECK_MILLIS)
+            if (!watchingForSilence) return
+            if (soundingHost() != shownSoundHost) soundChanged()
+            mainHandler.postDelayed(this, SILENCE_CHECK_MILLIS)
         }
     }
     private val checkKeptPlaying = Runnable {
@@ -194,8 +197,7 @@ class DevelopmentWebViewEngine(
     }
 
     internal fun soundChanged() {
-        val sounding = roster.allPages.filter { it.isSounding }
-        if (sounding.isEmpty()) {
+        if (!pagesSounding) {
             if (!soundLingers) {
                 soundLingers = true
                 mainHandler.postDelayed(soundGraceEnded, PageSound.GRACE_MILLIS)
@@ -211,9 +213,11 @@ class DevelopmentWebViewEngine(
             watchingForSilence = true
             mainHandler.postDelayed(forgetSilentSound, SILENCE_CHECK_MILLIS)
         }
-        val shownHost = sounding.firstOrNull { !it.isPrivate }?.state?.value?.url?.let(BrowserUrl::host)
-        PageSoundService.playing(appContext, shownHost, ::pauseSound) { Log.w(LOG_TAG, "page sound could not keep the app running") }
+        shownSoundHost = soundingHost()
+        PageSoundService.playing(appContext, shownSoundHost, ::pauseSound) { Log.w(LOG_TAG, "page sound could not keep the app running") }
     }
+
+    private fun soundingHost(): String? = roster.allPages.firstOrNull { it.isSounding && !it.isPrivate }?.state?.value?.url?.let(BrowserUrl::host)
 
     private fun pauseSound() {
         for (page in roster.allPages) page.pauseSound()
