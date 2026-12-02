@@ -212,6 +212,37 @@ fn painted_text_colors(
 }
 
 #[gpui::test]
+fn cached_sidebar_rows_paint_with_the_sidebar_ink(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, |host| seed(host, "dark", "dark"));
+    let first = browser.active();
+    let second = browser.new_tab(cx, "https://two.example");
+    browser.act(
+        cx,
+        Action::CreateGroup {
+            tabs: vec![first, second],
+            name: "Folder".into(),
+        },
+    );
+    let inactive = browser.new_tab(cx, "");
+    let active = browser.new_tab(cx, "");
+    settle(&browser, cx);
+
+    let inactive: &'static str =
+        Box::leak(format!("tab-row:{}", inactive.as_str()).into_boxed_str());
+    let active: &'static str = Box::leak(format!("tab-row:{}", active.as_str()).into_boxed_str());
+    for selector in ["folder-title", inactive, active] {
+        let colors: Vec<_> = painted_text_colors(&browser, cx, selector)
+            .into_iter()
+            .filter(|color| color.a > 0.)
+            .collect();
+        assert!(
+            !colors.is_empty() && colors.iter().all(|color| color.l < 0.1),
+            "{selector} paints with the dark sidebar ink: {colors:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn an_active_strip_chip_and_split_chip_keep_readable_titles_on_a_bright_dark_theme(
     cx: &mut TestAppContext,
 ) {

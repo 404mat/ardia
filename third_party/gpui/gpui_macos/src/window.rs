@@ -81,7 +81,7 @@ mod gesture_present;
 pub(crate) mod hosted;
 pub(crate) mod key_appearance;
 mod liquid_glass;
-mod native_views;
+pub(crate) mod native_views;
 mod snapshot;
 mod underlay;
 mod visual_effect;
