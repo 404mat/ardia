@@ -183,6 +183,22 @@ impl SubState {
     pub fn sheet_open(&self) -> bool {
         self.sheet.is_some()
     }
+
+    pub fn set_style(
+        &self,
+        style: crate::primitives::text_input::InputStyle,
+        cx: &mut Context<SettingsWindowView>,
+    ) {
+        if let Some(search) = &self.search {
+            search.update(cx, |input, cx| input.set_style(style, cx));
+        }
+        if let Some(list_input) = &self.list_input {
+            list_input.update(cx, |input, cx| input.set_style(style, cx));
+        }
+        for field in &self.fields {
+            field.update(cx, |input, cx| input.set_style(style, cx));
+        }
+    }
 }
 
 fn cmd(text: impl Into<String>) -> Msg {
@@ -2445,6 +2461,7 @@ pub fn run(
                     origin: saved.origin,
                     username: saved.username,
                 },
+                window,
                 cx,
             );
         }
@@ -2457,6 +2474,7 @@ pub fn run(
                     profile,
                     id: saved.id,
                 },
+                window,
                 cx,
             ),
             Some(Sheet::Card {
@@ -2469,6 +2487,7 @@ pub fn run(
                     profile,
                     id: saved.id,
                 },
+                window,
                 cx,
             ),
             _ => {}
@@ -2531,6 +2550,7 @@ pub fn run(
                     view,
                     question,
                     SettingsCall::UninstallExtension { profile, id },
+                    window,
                     cx,
                 );
             }
@@ -3092,6 +3112,7 @@ fn ask_delete(
     title: String,
     message: &str,
     settings_call: SettingsCall,
+    window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) {
     let question = crate::host::Confirmation {
@@ -3100,19 +3121,17 @@ fn ask_delete(
         confirm: "Delete".to_owned(),
         destructive: true,
     };
-    confirm_then(view, question, settings_call, cx);
+    confirm_then(view, question, settings_call, window, cx);
 }
 
 fn confirm_then(
     view: &mut SettingsWindowView,
     question: crate::host::Confirmation,
     settings_call: SettingsCall,
+    window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) {
-    let Some(window) = view.state.main_window_for(None).cloned() else {
-        return;
-    };
-    let answer = view.host.confirm_in_window(window, question);
+    let answer = view.host.confirm_attached(window, question);
     let host = view.host.clone();
     cx.spawn(async move |this, cx| {
         if !answer.await.unwrap_or(false) {

@@ -1226,6 +1226,14 @@ impl LittleArdiaWindowView {
                             .absolute()
                             .inset_0()
                             .when((zoom - 1.0).abs() > 1e-5, |this| this.scale(zoom))
+                            .children(crate::sidebar::header::frame_drag_strips(
+                                crate::window::layout::little_ardia_frame_drag_rects(
+                                    width,
+                                    height,
+                                    card,
+                                    window.is_fullscreen() || page_full,
+                                ),
+                            ))
                             .child(
                                 div()
                                     .id("little-ardia-card")

@@ -1,0 +1,14 @@
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -3274,7 +3274,7 @@
+     if (!is_chromeos) {
+       # Chrome OS doesn't use background mode or download bubbles.
+-      deps += [
+-        "//chrome/browser/background/extensions",
+-        "//chrome/browser/download/bubble",
+-      ]
++      if (enable_background_mode) {
++        deps += [ "//chrome/browser/background/extensions" ]
++      }
++      deps += [ "//chrome/browser/download/bubble" ]
+     }
