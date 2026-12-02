@@ -653,6 +653,72 @@ impl AppCoordinator {
         }
     }
 
+    fn reconcile_page_slots(
+        &self,
+        window: &WindowId,
+        engine_window: EngineWindowId,
+        live: &[(TabId, EngineTabId)],
+        engine: &dyn BrowserEngine,
+    ) {
+        let (frames, mut placed) = {
+            let bridge = self.bridge.lock();
+            (
+                bridge.page_slots.get(window).cloned().unwrap_or_default(),
+                bridge.placed_slots.get(window).cloned().unwrap_or_default(),
+            )
+        };
+        let wanted: HashMap<_, _> = frames
+            .into_iter()
+            .filter_map(|(tab, frame)| {
+                live.iter()
+                    .find(|(id, _)| id == &tab)
+                    .map(|(_, id)| (*id, frame))
+            })
+            .collect();
+        let gone: Vec<_> = placed
+            .keys()
+            .filter(|tab| !wanted.contains_key(tab))
+            .copied()
+            .collect();
+        for tab in gone {
+            match engine.set_tab_slot(engine_window, tab, None) {
+                Ok(()) => {}
+                Err(problem) if problem.is_gone() => {}
+                Err(problem) => {
+                    log::debug!("{tab} couldn't leave its page slot: {problem}");
+                    continue;
+                }
+            }
+            placed.remove(&tab);
+            let mut bridge = self.bridge.lock();
+            if bridge.engine_active.get(window) == Some(&tab) {
+                bridge.engine_active.remove(window);
+            }
+        }
+        for &(_, tab) in live {
+            let Some(frame) = wanted.get(&tab).copied() else {
+                continue;
+            };
+            if placed.get(&tab) == Some(&frame) {
+                continue;
+            }
+            match engine.set_tab_slot(engine_window, tab, Some(frame)) {
+                Ok(()) => {
+                    if placed.insert(tab, frame).is_none() {
+                        self.touch(window.clone());
+                    }
+                }
+                Err(problem) => log::debug!("{tab} couldn't take its page slot: {problem}"),
+            }
+        }
+        let mut bridge = self.bridge.lock();
+        if placed.is_empty() {
+            bridge.placed_slots.remove(window);
+        } else {
+            bridge.placed_slots.insert(window.clone(), placed);
+        }
+    }
+
     fn close_vanished_windows(&self, state: &BrowserState, engine: &Arc<dyn BrowserEngine>) {
         let gone: Vec<(WindowId, EngineWindowId)> = {
             let bridge = self.bridge.lock();
@@ -685,6 +751,8 @@ impl AppCoordinator {
                 bridge.engine_active.remove(&window);
                 bridge.strip_follow.forget(&window);
                 bridge.shown.remove(&window);
+                bridge.page_slots.remove(&window);
+                bridge.placed_slots.remove(&window);
                 bridge.window_profiles.remove(&window);
                 bridge.placeholders.remove(&window);
                 bridge.gpui_requested.remove(&window);
@@ -780,10 +848,23 @@ impl AppCoordinator {
                 live.push((tab.clone(), engine_tab));
             }
         }
+        let app_owned = engine.app_owns_windows();
+        if app_owned {
+            self.reconcile_page_slots(&window.id, engine_window, &live, engine.as_ref());
+        }
         let active = window
             .active_tab()
             .and_then(|tab| live.iter().find(|(shown, _)| shown == tab))
-            .map(|(_, engine_tab)| *engine_tab);
+            .map(|(_, engine_tab)| *engine_tab)
+            .filter(|tab| {
+                !app_owned
+                    || self
+                        .bridge
+                        .lock()
+                        .placed_slots
+                        .get(&window.id)
+                        .is_some_and(|slots| slots.contains_key(tab))
+            });
         if let Some(engine_tab) = active {
             let current = self.bridge.lock().engine_active.get(&window.id).copied();
             if current != Some(engine_tab) {
@@ -845,7 +926,9 @@ impl AppCoordinator {
             self.note_tab_left_screen(tab);
             if let Some(engine_tab) = self.engine_tab(tab) {
                 self.cancel_scroll_for_engine_tab(engine_tab);
-                let _ = engine.note_shown(engine_tab, false);
+                if !app_owned {
+                    let _ = engine.note_shown(engine_tab, false);
+                }
                 let _ =
                     engine.tab_command(engine_tab, ardia_engine::TabCommand::ExitExclusiveAccess);
             }

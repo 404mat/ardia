@@ -356,6 +356,41 @@ mod fake {
     }
 
     #[cfg(target_os = "windows")]
+    fn resize_natively(window: u64, width: u32, height: u32) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
+        };
+        let resized = unsafe {
+            SetWindowPos(
+                window as usize as _,
+                std::ptr::null_mut(),
+                0,
+                0,
+                width as i32,
+                height as i32,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER,
+            )
+        };
+        assert_ne!(resized, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn resize_natively(window: u64, width: u32, height: u32) {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt};
+        let (connection, _) = x11rb::connect(None).expect("an X connection for the resize");
+        connection
+            .configure_window(
+                window.try_into().unwrap(),
+                &ConfigureWindowAux::new().width(width).height(height),
+            )
+            .expect("send the resize")
+            .check()
+            .expect("resize succeeded");
+        connection.flush().expect("flush the resize");
+    }
+
+    #[cfg(target_os = "windows")]
     fn close_natively(window: u64) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
         let posted = unsafe { PostMessageW(window as usize as _, WM_CLOSE, 0, 0) };
@@ -662,6 +697,18 @@ mod fake {
             "tab.show places the page in a real frame: {}",
             shown.args
         );
+        assert_eq!(shown.args["unit"], "px");
+        assert!(shown.args["x"].as_f64().unwrap() > 0.0 || shown.args["y"].as_f64().unwrap() > 0.0);
+        resize_natively(tab_window, 937, 657);
+        pump_until("tab.show follows the resized web slot", 15, || {
+            calls("tab.show").iter().any(|call| {
+                call.args["key"] == key
+                    && call.args["unit"] == "px"
+                    && call.args["visible"] == true
+                    && call.args["width"] != shown.args["width"]
+                    && call.args["height"] != shown.args["height"]
+            })
+        });
         eprintln!("fake_engine: tab.show {key} in {tab_window}");
 
         send_event(
