@@ -30,7 +30,10 @@ object PageMediaScript {
       try { order = parse(data.slice(prefix.length)); } catch (_) { return; }
       if (!order || typeof order !== "object") return;
       const value = command(order.token, order.name, order.seconds, order.stamp, order.clock);
-      if (typeof order.answer === "number") post(prefix + stringify({ type: "answer", token: order.token, answer: order.answer, value: typeof value === "number" ? value : value === true ? 1 : 0 }));
+      if (typeof order.answer !== "number") return;
+      const reply = (settled) => post(prefix + stringify({ type: "answer", token: order.token, answer: order.answer, value: typeof settled === "number" ? settled : settled === true ? 1 : 0 }));
+      if (value && typeof value.then === "function") value.then(reply, () => reply(0));
+      else reply(value);
     }),
   };
 })()

@@ -18,7 +18,10 @@ object PageMediaSessionHub {
     var pageTitle: (String) -> String = { "" }
 
     @Volatile
-    var command: (pageId: String, name: String, seconds: Double?) -> Boolean = { _, _, _ -> false }
+    var command: (pageId: String, name: String, seconds: Double?, playback: Int) -> Boolean = { _, _, _, _ -> false }
+
+    @Volatile
+    var playAsked: (pageId: String, playback: Int, done: (Boolean) -> Unit) -> Unit = { _, _, done -> done(false) }
 
     @Volatile
     var serviceChanged: () -> Unit = { }
@@ -84,7 +87,12 @@ object PageMediaSessionHub {
     }
 
     fun send(name: String, seconds: Double? = null): Boolean {
-        val pageId = item?.pageId ?: return false
-        return command(pageId, name, seconds)
+        val shown = item ?: return false
+        return command(shown.pageId, name, seconds, shown.playback)
+    }
+
+    fun play(done: (Boolean) -> Unit) {
+        val shown = item?.takeIf { it.resumable && it.playback > 0 } ?: return done(false)
+        playAsked(shown.pageId, shown.playback, done)
     }
 }

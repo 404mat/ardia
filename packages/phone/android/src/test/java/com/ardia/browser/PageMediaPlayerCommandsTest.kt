@@ -27,6 +27,18 @@ class PageMediaPlayerCommandsTest {
     }
 
     @Test
+    fun aBareSoundingPageGetsPauseAndStopOnlyAndAPausedRecordWithoutProvenanceGetsNoPlay() {
+        val bare = PageMediaPlayerCommands.of(view().copy(bare = true))
+        assertTrue(Player.COMMAND_PLAY_PAUSE in bare && Player.COMMAND_STOP in bare)
+        assertFalse(listOf(Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD, Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_PREVIOUS).any { it in bare })
+        val stranger = PageMediaPlayerCommands.of(view(canPrevious = true, canNext = true).copy(playing = false))
+        assertFalse(Player.COMMAND_PLAY_PAUSE in stranger || Player.COMMAND_SEEK_FORWARD in stranger || Player.COMMAND_SEEK_TO_NEXT in stranger)
+        assertTrue(Player.COMMAND_STOP in stranger)
+        val resumable = PageMediaPlayerCommands.of(view(canNext = true).copy(playing = false, canPlay = true))
+        assertTrue(Player.COMMAND_PLAY_PAUSE in resumable && Player.COMMAND_SEEK_FORWARD in resumable && Player.COMMAND_SEEK_TO_NEXT in resumable)
+    }
+
+    @Test
     fun theHubDropsAWatcherOnceItIsUnwatchedSoOnlyTheDeviceLogShowsMedia3CallsRelease() {
         val before = PageMediaSessionHub.watching
         repeat(50) {

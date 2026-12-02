@@ -23,6 +23,7 @@ data class PageMediaReport(
     val canNext: Boolean = false,
     val plays: Int = 0,
     val ended: Boolean = false,
+    val playback: Int = 0,
 )
 
 enum class PageMediaLeaveOutcome(val wire: String) {
@@ -131,6 +132,7 @@ sealed interface PageMediaMessage {
                 canNext = flag(fields.opt("canNext")),
                 plays = (finite(fields.opt("plays")) ?: 0.0).coerceIn(0.0, MOST_PLAYS.toDouble()).toInt(),
                 ended = state == PageMediaState.Paused && flag(fields.opt("ended")),
+                playback = exactCount(fields.opt("playback")),
             )
         }
 

@@ -4933,10 +4933,18 @@ titles and phrases that post links instead.
         sends can stretch, then Down. So a page's claim alone (a silent video-only stream, a stalled player, a page
         posting `sound:1` over nothing) starts nothing.
       - **What the controls show.** The page media records (`PageMediaNowPlaying`, the mini player's own) give the
-        title, artwork, position, rate and track buttons. While Heard the controls show a playing record whose page
-        sounds, and when none has one (a detached `new Audio()`, a frame the media script doesn't pick) the sounding
-        page by its tab title and host, playing, so media3 keeps the foreground. During the grace they show Play only
-        for a record paused within those 30 s and never for an ended track; afterwards nothing.
+        title, artwork, position, rate and track buttons, each with the playback id the script gives an element (renewed
+        when its source empties). While Heard the controls show a playing record whose page sounds, and when none has
+        one (a detached `new Audio()`, a frame the media script doesn't pick) the sounding page by its tab title and
+        host as a bare item, playing, so media3 keeps the foreground. Through the grace the playlist stays non-empty:
+        the item that was sounding, shown paused, so media3 keeps the notification and the foreground for the 30 s;
+        Down empties it and the service stops.
+      - **Play has provenance.** Play is offered only for the record the controls showed playing when that same
+        playback paused, while it is paused and not ended. Another report for that page with another playback, a
+        refused Play, or the hold going Down withdraws it. Play is sent as `playChecked` naming the playback, and the
+        page answers whether the element played (no answer in 2 s is no, native gives up at 3 s); `handleSetPlayWhenReady`
+        returns that answer and a no withdraws Play. Skip and the track buttons also name the playback, and a page
+        whose current element is another playback does nothing. A bare item offers Pause and Stop only.
       - **The service itself.** A media3 `MediaSessionService` (`PageMediaSessionService`, `androidx.media3:media3-session`
         1.9.1) with a `SimpleBasePlayer` (`PageMediaPlayer`) is the only foreground service (#5889's
         `PageSoundService` is gone). It runs only with Keep playing on, starts only while Ardia is in front and the
@@ -4952,8 +4960,10 @@ titles and phrases that post links instead.
         and stops) is started again the next time Ardia is in front with sound. The player offers `COMMAND_RELEASE`
         in every state, since media3's `release()` does nothing without it; the service logs the hub's watcher count
         on each start.
-      - **Controls.** Pause pauses every audible player in every reporting frame (`sound:pause`) and the shown page's
-        own record; Play, skip and the track buttons go to the shown page's record. The service is not exported and
+      - **One Pause.** The controls' Pause, media3's `onTaskRemoved` (it pauses the player) and leaving with Keep
+        playing off each first send every known frame `standDown`, which ends the script's 4 s leave window so its
+        recovery can't undo the pause, then `sound:pause` to every frame that said it sounds, which pauses every
+        audible player, those outside the document and in shadow trees included. The service is not exported and
         answers only Ardia and the system's trusted controllers (`onGetSession` and `onConnect` take Ardia's own uid
         or what media3 marks trusted: the system, SystemUI, apps holding `MEDIA_CONTENT_CONTROL` and enabled
         notification listeners), and the media id it hands them is an opaque counter, never the page id. Media
@@ -4963,8 +4973,10 @@ titles and phrases that post links instead.
         play, pause and skip by the Skip length; an Incognito tab shows "Playing in Incognito", with no site, title
         or artwork. A media notification needs no notification permission. Chromium in the WebView already takes
         audio focus and pauses on losing it, so Ardia adds no focus code.
-      - **Timers.** One rule, `WebViewLifecyclePause`: page timers keep running while Android lists a player, through
-        the 30 s grace, while a held video's view is live, and while anything else holds them.
+      - **Timers.** One rule, `WebViewLifecyclePause`: with Keep playing on, page timers keep running while Android lists
+        a player and through the 30 s grace; with it on or off, while a held video's view is live and while anything
+        else holds them. A page that starts a navigation ends its media records at once, so a held video's window is
+        released without waiting for its claim to lapse.
       - **Count.** `media_kept_playing_background` once, 5 s after leaving, only when the service is in the
         foreground and the hold is Heard, and never while any private tab is live (the device's player list can't
         say whose a player is), with the consent window read when it happens (`PendingCounts.counter`).

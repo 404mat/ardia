@@ -80,6 +80,15 @@
   let holdVersion = 0;
   let holdWhy = "";
   let leaving = null;
+  const PLAY_ANSWER_MS = 2000;
+  const playbackIds = new WeakMap();
+  let playbacks = 0;
+  const playbackOf = (element) => {
+    if (!element) return 0;
+    if (!playbackIds.has(element)) { playbacks = playbacks >= 2147483646 ? 1 : playbacks + 1; playbackIds.set(element, playbacks); }
+    return playbackIds.get(element);
+  };
+  const otherPlayback = (element, stamp) => generationOf(stamp) > 0 && generationOf(stamp) !== playbackOf(element);
   let departed = null;
   const ASKED_PAUSE_MS = 1000;
   const CAUGHT_PAUSE_MS = 2000;
@@ -216,6 +225,7 @@
       body.rate = Number(read(elementRate, element, 1)) || 0;
       body.canPrevious = actions.has("previoustrack");
       body.canNext = actions.has("nexttrack");
+      body.playback = playbackOf(element);
       body.canPictureInPicture = canPictureInPicture(element);
       body.inPictureInPicture = inPictureInPicture(element);
       body.isFullscreen = element.webkitDisplayingFullscreen === true;
@@ -337,8 +347,9 @@
         started(element);
       } else if (kind === "pause" && leaving && leaving.element === element && !leaving.resumed && Date.now() < leaving.until && !isEnded(element)) {
         queueMicrotask(() => resume(element, 0));
-      } else if (kind === "emptied" && !element.currentSrc) {
-        forgetElement(element);
+      } else if (kind === "emptied") {
+        playbackIds.delete(element);
+        if (!element.currentSrc) forgetElement(element);
       }
       schedule();
     };
@@ -496,8 +507,23 @@
         leaving = null;
         return paused;
       }
+      case "standDown":
+        leaving = null;
+        return true;
+      case "playChecked": {
+        if (!element || generationOf(stamp) === 0 || otherPlayback(element, stamp) || isEnded(element) || !isPaused(element)) return false;
+        leaving = null;
+        let asked;
+        try { asked = originalPlay.call(element); } catch (_) { return false; }
+        if (!asked || typeof asked.then !== "function") return true;
+        return new Promise((done) => {
+          const timer = setTimeout(() => done(false), PLAY_ANSWER_MS);
+          asked.then(() => { clearTimeout(timer); done(true); }, () => { clearTimeout(timer); lastSent = ""; schedule(); done(false); });
+        });
+      }
       case "previous":
       case "next": {
+        if (otherPlayback(element, stamp)) return false;
         const handler = actions.get(name === "previous" ? "previoustrack" : "nexttrack");
         if (!handler) return false;
         try { handler.call(navigator.mediaSession, { action: name === "previous" ? "previoustrack" : "nexttrack" }); } catch (_) {}
@@ -520,6 +546,7 @@
         try { originalPause.call(element); } catch (_) {}
         return true;
       case "skip": {
+        if (otherPlayback(element, stamp)) return false;
         const step = Number(seconds);
         if (!isFinite(step) || Math.abs(step) > 30) return false;
         const duration = Number(read(elementDuration, element, 0));

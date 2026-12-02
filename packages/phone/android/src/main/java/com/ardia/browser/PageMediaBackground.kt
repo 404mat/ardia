@@ -33,6 +33,8 @@ internal class PageMediaBackground(
     private var inFront = true
     private var departure = 0
     private val askedAt = HashMap<PageMediaServiceOrder, Long>()
+    private var shownPlaying: PageMediaSessionItem? = null
+    private var provenance: PageMediaSessionItem? = null
 
     val departures: Int get() = departure
 
@@ -40,12 +42,31 @@ internal class PageMediaBackground(
 
     fun took(payload: Map<String, Any?>) {
         nowPlaying.take(payload)
+        (payload["pageId"] as? String)?.let(::reckon)
         settle()
     }
 
     fun forgot(pageId: String) {
         nowPlaying.forget(pageId)
+        reckon(pageId)
         settle()
+    }
+
+    fun playRefused() {
+        provenance = null
+        settle()
+    }
+
+    private fun reckon(pageId: String) {
+        val record = nowPlaying.of(pageId)
+        val shown = shownPlaying
+        if (shown != null && shown.pageId == pageId && !shown.bare && record != null && !record.playing && !record.ended && record.playback > 0 && record.playback == shown.playback) {
+            provenance = record
+            return
+        }
+        val held = provenance ?: return
+        if (held.pageId != pageId) return
+        if (record == null || record.playing || record.ended || record.playback != held.playback) provenance = null else provenance = record
     }
 
     fun serviceChanged() {
@@ -85,20 +106,28 @@ internal class PageMediaBackground(
     }
 
     private fun shown(sound: SoundHold.State): PageMediaSessionItem? {
-        val sounding = soundingPages()
-        val heard = sounding.map { it.pageId }.toSet()
-        return when (sound) {
-            SoundHold.State.Heard -> nowPlaying.front { it.playing && it.pageId in heard } ?: sounding.firstOrNull()?.let(::plain)
-            SoundHold.State.Lingering -> nowPlaying.front { (it.playing && it.pageId in heard) || resumable(it) }
-            SoundHold.State.Down -> null
+        when (sound) {
+            SoundHold.State.Heard -> {
+                val sounding = soundingPages()
+                val heard = sounding.map { it.pageId }.toSet()
+                val playing = nowPlaying.front { it.playing && it.pageId in heard } ?: sounding.firstOrNull()?.let(::plain)
+                if (playing != null) shownPlaying = playing
+                return playing
+            }
+            SoundHold.State.Lingering -> {
+                provenance?.let { return it.copy(resumable = true) }
+                return shownPlaying?.copy(playing = false, resumable = false)
+            }
+            SoundHold.State.Down -> {
+                shownPlaying = null
+                provenance = null
+                return null
+            }
         }
     }
 
-    private fun resumable(item: PageMediaSessionItem): Boolean =
-        !item.playing && !item.ended && wallClock() - item.sampledAtWallMs in 0.0..SoundHold.GRACE_MILLIS.toDouble()
-
     private fun plain(page: PageMediaSoundingPage): PageMediaSessionItem =
-        PageMediaSessionItem(page.pageId, page.isPrivate, true, false, "", "", null, null, 0, 0f, wallClock(), wallClock(), false, false)
+        PageMediaSessionItem(page.pageId, page.isPrivate, true, false, "", "", null, null, 0, 0f, wallClock(), wallClock(), false, false, bare = true)
 
     private fun settle() {
         val now = clock()

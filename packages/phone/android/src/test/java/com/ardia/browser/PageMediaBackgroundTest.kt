@@ -45,6 +45,11 @@ class PageMediaBackgroundTest {
 
         fun state() = PageMediaServiceState(exists, exists && foreground)
 
+        fun published(item: PageMediaSessionItem?) {
+            if (!exists) return
+            if (item == null) foreground = false else if (item.playing && !foreground && bench.inFront && promotionsAllowedInFront) foreground = true
+        }
+
         fun runMainThread() {
             if (creating) {
                 creating = false
@@ -98,7 +103,7 @@ class PageMediaBackgroundTest {
             scheduleAt = { scheduled = it },
             service = { android.order(it) },
             serviceState = { android.state() },
-            session = { next, seconds -> item = next; skip = seconds },
+            session = { next, seconds -> item = next; skip = seconds; android.published(next) },
             sound = { sound },
             soundingPages = { sounding.toList() },
         )
@@ -126,8 +131,8 @@ class PageMediaBackgroundTest {
             background.soundChanged()
         }
 
-        fun media(pageId: String, state: String, startedAt: Double = 1.0, isPrivate: Boolean = false, ended: Boolean = false) {
-            background.took(mapOf("name" to "pages.media", "pageId" to pageId, "state" to state, "isPrivate" to isPrivate, "title" to "Song", "artist" to "Band", "startedAt" to startedAt, "at" to wall, "position" to 3.0, "rate" to 1.0, "duration" to 200.0, "ended" to ended))
+        fun media(pageId: String, state: String, startedAt: Double = 1.0, isPrivate: Boolean = false, ended: Boolean = false, playback: Int = 7, title: String = "Song") {
+            background.took(mapOf("name" to "pages.media", "pageId" to pageId, "state" to state, "isPrivate" to isPrivate, "title" to title, "artist" to "Band", "startedAt" to startedAt, "at" to wall, "position" to 3.0, "rate" to 1.0, "duration" to 200.0, "ended" to ended, "playback" to playback))
         }
 
         fun runScheduled() {
@@ -316,35 +321,103 @@ class PageMediaBackgroundTest {
     }
 
     @Test
-    fun duringTheGracePlayIsOfferedOnlyForWhatWasPausedInItNeverForAnOldPauseOrAnEndedTrack() {
+    fun playIsOfferedOnlyForTheShownPlayingRecordOnceThatSamePlaybackPauses() {
         val bench = Bench()
-        bench.media("old", "paused", startedAt = 1.0)
-        bench.wall += SoundHold.GRACE_MILLIS + 1
-        bench.media("music", "playing", startedAt = 2.0)
+        bench.media("music", "playing", playback = 3)
         bench.heard("music")
-        bench.media("music", "paused", startedAt = 2.0)
+        bench.media("music", "paused", playback = 3)
         bench.lingering()
         assertEquals("music", bench.item?.pageId)
-        assertFalse(bench.item!!.playing)
-        bench.media("music", "paused", startedAt = 2.0, ended = true)
-        assertNull(bench.item)
-        bench.media("music", "paused", startedAt = 2.0)
-        bench.wall += SoundHold.GRACE_MILLIS + 1
-        bench.background.fire()
+        assertTrue(bench.item!!.resumable && !bench.item!!.playing)
+        bench.media("music", "paused", playback = 3, title = "Next title")
+        assertTrue(bench.item!!.resumable)
+        bench.media("music", "paused", playback = 4)
+        assertFalse(bench.item!!.resumable)
+    }
+
+    @Test
+    fun playStartingATrackTheUserNeverPausedIsNotOfferedEvenForARecentPauseElsewhere() {
+        val bench = Bench()
+        bench.media("b", "paused", startedAt = 2.0, playback = 9)
+        bench.media("a", "playing", startedAt = 1.0, playback = 3)
+        bench.heard("a")
+        assertEquals("a", bench.item?.pageId)
+        bench.media("a", "paused", startedAt = 1.0, playback = 3, ended = true)
+        bench.lingering()
+        assertEquals("a", bench.item?.pageId)
+        assertFalse(bench.item!!.resumable)
+        bench.media("b", "paused", startedAt = 2.0, playback = 9, title = "Updated")
+        assertEquals("a", bench.item?.pageId)
+        assertFalse(bench.item!!.resumable)
+    }
+
+    @Test
+    fun aTrackThatEndedJustBeforePauseIsNeverOffered() {
+        val bench = Bench()
+        bench.media("music", "playing", playback = 3)
+        bench.heard("music")
+        bench.media("music", "paused", playback = 3, ended = true)
+        bench.lingering()
+        assertFalse(bench.item!!.resumable)
+    }
+
+    @Test
+    fun aQueuedQuietReportCannotEraseAPauseBecauseNoPauseIsRecordedButTheShownPlayback() {
+        val bench = Bench()
+        bench.media("music", "playing", playback = 3)
+        bench.heard("music")
+        bench.media("music", "paused", playback = 3)
+        bench.lingering()
+        bench.background.soundChanged()
+        assertTrue(bench.item!!.resumable)
+        bench.heard()
         assertNull(bench.item)
     }
 
     @Test
-    fun aPauseThePageUndidItselfShowsPauseAgain() {
+    fun aRefusedPlayWithdrawsPlayAtOnce() {
         val bench = Bench()
-        bench.media("music", "playing")
+        bench.media("music", "playing", playback = 3)
         bench.heard("music")
-        bench.media("music", "paused")
+        bench.media("music", "paused", playback = 3)
         bench.lingering()
-        assertFalse(bench.item!!.playing)
-        bench.media("music", "playing")
+        assertTrue(bench.item!!.resumable)
+        bench.background.playRefused()
+        assertEquals("music", bench.item?.pageId)
+        assertFalse(bench.item!!.resumable)
+    }
+
+    @Test
+    fun theGraceKeepsANonEmptyPlaylistSoMedia3KeepsTheForegroundAndDownEmptiesIt() {
+        val bench = Bench()
+        bench.heard("clip")
+        bench.android.runMainThread()
+        assertTrue(bench.android.foreground)
+        bench.leave()
+        bench.lingering()
+        assertEquals("clip", bench.item?.pageId)
+        assertTrue(bench.item!!.bare && !bench.item!!.resumable && !bench.item!!.playing)
+        assertTrue(bench.android.foreground)
+        bench.heard("clip")
+        assertTrue(bench.android.foreground)
+        bench.heard()
+        assertNull(bench.item)
+        assertEquals(stop, bench.service.last())
+    }
+
+    @Test
+    fun media3PromotesOnAPublishedPlayingItemOnlyWhereAndroidAllowsItAndThatIsBoundToSound() {
+        val bench = Bench()
         bench.heard("music")
-        assertTrue(bench.item!!.playing)
+        bench.android.runMainThread()
+        bench.leave()
+        bench.lingering()
+        bench.android.refuseForeground()
+        bench.heard("music")
+        assertFalse(bench.android.foreground)
+        assertEquals(listOf(start), bench.service)
+        bench.back()
+        assertTrue(bench.android.foreground)
     }
 
     @Test

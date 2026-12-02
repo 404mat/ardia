@@ -2,7 +2,6 @@ package com.ardia.browser
 
 class PageMediaAway<R : Any>(private val frames: PageMediaFrames<R>) {
     enum class Outcome(val wire: String) {
-        PlayingInBackground("playingInBackground"),
         ResumeRefused("resumeRefused"),
         PausedOnLeaving("pausedOnLeaving"),
         AnswerLate("answerLate"),
@@ -19,7 +18,7 @@ class PageMediaAway<R : Any>(private val frames: PageMediaFrames<R>) {
     private val asked = LinkedHashMap<Int, Asked>()
     private val unconfirmed = LinkedHashSet<Pair<R, String>>()
     private val leftAsked = HashSet<Pair<Any, String>>()
-    private val undoAsked = HashMap<String, Int>()
+    private val undoAsked = HashMap<Pair<Any, String>, Int>()
     private val counted = HashSet<Outcome>()
     private var answersDueAt: Long? = null
     private var nextAsk = 0
@@ -80,7 +79,7 @@ class PageMediaAway<R : Any>(private val frames: PageMediaFrames<R>) {
         answersDueAt = null
         val undo = unconfirmed.toList()
         unconfirmed.clear()
-        for ((_, token) in undo) undoAsked[token] = departure
+        for ((owner, token) in undo) undoAsked[owner to token] = departure
         val reporting = frames.knownFrames.filter { it !in undo }
         val orders = reporting.map { (owner, token) -> frames.returnedOrder(owner, token, 0, clock) } +
             undo.map { (owner, token) -> frames.returnedOrder(owner, token, departure, clock) }
@@ -89,7 +88,7 @@ class PageMediaAway<R : Any>(private val frames: PageMediaFrames<R>) {
 
     fun heard(owner: R, message: PageMediaMessage, keepsPlaying: Boolean, clock: Long): Step<R> = when (message) {
         is PageMediaMessage.Left -> left(owner, message)
-        is PageMediaMessage.Undone -> undone(message)
+        is PageMediaMessage.Undone -> undone(owner, message)
         is PageMediaMessage.Hello -> Step(listOf(frames.syncOrder(owner, message.token, clock)) + catchUp(owner, message.token, message.keepsPlaying, keepsPlaying, clock))
         is PageMediaMessage.Report -> Step(catchUp(owner, message.token, message.keepsPlaying, keepsPlaying, clock))
         else -> Step()
@@ -108,9 +107,10 @@ class PageMediaAway<R : Any>(private val frames: PageMediaFrames<R>) {
         return if (message.outcome == PageMediaLeaveOutcome.Refused) once(Outcome.ResumeRefused) else Step()
     }
 
-    private fun undone(message: PageMediaMessage.Undone): Step<R> {
-        if (undoAsked[message.token] != message.generation) return Step()
-        undoAsked -= message.token
+    private fun undone(owner: R, message: PageMediaMessage.Undone): Step<R> {
+        val expected = owner to message.token
+        if (undoAsked[expected] != message.generation) return Step()
+        undoAsked -= expected
         val outcomes = ArrayList<Outcome>()
         if (message.resumed > 0) outcomes += once(Outcome.DepartureUndone).outcomes
         if (message.refused > 0) outcomes += once(Outcome.DepartureUndoRefused).outcomes

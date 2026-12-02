@@ -152,7 +152,7 @@ class DevelopmentWebViewEngine(
         resumeView = WebView::onResume,
         pauseTimers = WebView::pauseTimers,
         resumeTimers = WebView::resumeTimers,
-        timersHeld = { WebViewTimerHolds.held || soundIsPlaying || sound.state == SoundHold.State.Lingering },
+        timersHeld = { WebViewTimerHolds.held || (mediaKeepsPlaying() && (soundIsPlaying || sound.state == SoundHold.State.Lingering)) },
         keepsRunning = { (it as? PageMediaWebView)?.holdsWindowVisible == true },
     )
 
@@ -182,16 +182,12 @@ class DevelopmentWebViewEngine(
         holdPlayingVideo(SystemClock.uptimeMillis())
         webViewLifecycle.leaveFront()
         sound.left()
+        if (!mediaKeepsPlaying()) sound.pause()
     }
 
     internal fun soundChanged() = sound.soundChanged()
 
-    private fun sessionCommand(pageId: String, command: String, seconds: Double?): Boolean {
-        if (command != "pause") return mediaCommand(pageId, command, seconds)
-        sound.pause()
-        mediaCommand(pageId, command, seconds)
-        return true
-    }
+    private val sessionCommands = PageMediaSessionCommands(mainHandler, { roster.allPages }, roster::page, { sound.pause() }, { parkForPlay(it) }) { mediaAway.playRefused() }
 
     private fun recoverIfWaiting(id: String) {
         if (roster.page(id)?.revivesWhenShown == true) roster.activate(id)
@@ -296,7 +292,8 @@ class DevelopmentWebViewEngine(
         session = { item, skip ->
             PageMediaSessionHub.host = { id -> roster.page(id)?.state?.value?.url?.let(BrowserUrl::host) ?: "" }
             PageMediaSessionHub.pageTitle = { id -> roster.page(id)?.state?.value?.title ?: "" }
-            PageMediaSessionHub.command = ::sessionCommand
+            PageMediaSessionHub.command = sessionCommands::command
+            PageMediaSessionHub.playAsked = sessionCommands::play
             PageMediaSessionHub.publish(item, skip)
         },
         sound = { sound.state },
@@ -332,13 +329,15 @@ class DevelopmentWebViewEngine(
 
     fun parksMedia(view: android.view.View): Boolean = mediaParking.holds(view)
 
+    private fun parkForPlay(page: WebViewPage) {
+        val now = SystemClock.uptimeMillis()
+        mediaKeeper.playAsked(page.id, now)
+        settleParking(page, now)
+    }
+
     fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean {
         val page = roster.page(pageId) ?: return false
-        val now = SystemClock.uptimeMillis()
-        if (command == "play") {
-            mediaKeeper.playAsked(pageId, now)
-            settleParking(page, now)
-        }
+        if (command == "play") parkForPlay(page)
         val sent = page.media.command(command, seconds)
         if (!sent && command == "play") mediaKeeper.playRefused(pageId)
         mediaSettleSoon()

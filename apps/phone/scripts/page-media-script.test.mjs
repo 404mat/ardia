@@ -152,12 +152,13 @@ function page({ keepsPlaying = true, android = false } = {}) {
     if (text.startsWith(androidPrefix)) sent.push(JSON.parse(text.slice(androidPrefix.length)));
   }, addEventListener: (name, listener) => { if (name === "message") bridgeListeners.push(listener); } };
   const deliver = (order) => bridgeListeners.forEach((listener) => listener({ data: androidPrefix + JSON.stringify(order) }));
-  const context = vm.createContext({ ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => timers.push({ run, at: clock + delay }), Date: class extends Date {
+  const context = vm.createContext({ ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => { timerIds += 1; timers.push({ id: timerIds, run, at: clock + delay }); return timerIds; }, clearTimeout: (id) => { const at = timers.findIndex((one) => one.id === id); if (at >= 0) timers.splice(at, 1); }, Date: class extends Date {
     static now() {
       return clock;
     }
   } });
   vm.runInContext(android ? androidBody : scriptFor(keepsPlaying), context);
+  let timerIds = 0;
   const flush = (ms = 0) => {
     const end = clock + ms;
     for (let guard = 0; guard < 10_000; guard += 1) {
@@ -845,4 +846,49 @@ test("iPhone's report parser reads fields by name, so the ended field reaches iP
   const parser = readFileSync(join(repository, "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaReport.swift"), "utf8");
   assert.match(parser, /guard let fields = body as\? \[String: Any\]/);
   assert.equal(/"ended"/.test(parser), false);
+});
+
+test("the controls' Pause stands every frame down first, so the sound path's pause in two frames inside the leave window is not undone", async () => {
+  const frames = [keptPlaying(), keptPlaying()];
+  for (const frame of frames) frame.command("leave", 0);
+  for (const frame of frames) frame.wait(500);
+  let plays = 0;
+  for (const frame of frames) Object.defineProperty(frame.video, "refuses", { configurable: true, get() { plays += 1; return false; } });
+  for (const frame of frames) assert.equal(frame.command("standDown", 0), true);
+  for (const frame of frames) frame.pausedByWebKit();
+  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
+  for (const frame of frames) frame.flush(1000);
+  assert.equal(plays, 0);
+  for (const frame of frames) assert.equal(frame.video.paused, true);
+  const unstood = keptPlaying();
+  unstood.command("leave", 0);
+  unstood.wait(500);
+  let replayed = 0;
+  Object.defineProperty(unstood.video, "refuses", { configurable: true, get() { replayed += 1; return false; } });
+  unstood.pausedByWebKit();
+  for (let turn = 0; turn < 4; turn += 1) await new Promise(setImmediate);
+  assert.equal(replayed, 1);
+});
+
+test("a checked play names its playback: another playback or a refused or unanswered play says no, the same paused one plays", async () => {
+  const one = keptPlaying();
+  one.video.pause();
+  one.flush();
+  const playback = one.sent.filter((body) => body.type === "media").at(-1).playback;
+  assert.ok(Number.isInteger(playback) && playback > 0);
+  assert.equal(one.command("playChecked", 0, playback + 1), false);
+  assert.equal(one.command("playChecked", 0, 0), false);
+  assert.equal(await one.command("playChecked", 0, playback), true);
+  assert.equal(one.video.paused, false);
+  assert.equal(one.command("playChecked", 0, playback), false);
+  one.video.pause();
+  Object.defineProperty(one.video, "refuses", { configurable: true, get() { return true; } });
+  assert.equal(await one.command("playChecked", 0, playback), false);
+  one.video.play = () => new Promise(() => {});
+  const waiting = one.command("playChecked", 0, playback);
+  one.wait(2000);
+  assert.equal(await waiting, false);
+  one.video.dispatchEvent(new one.Event("emptied"));
+  one.flush();
+  assert.notEqual(one.sent.filter((body) => body.type === "media").at(-1).playback, playback);
 });

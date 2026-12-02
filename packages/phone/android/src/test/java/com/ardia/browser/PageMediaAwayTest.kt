@@ -208,6 +208,43 @@ class PageMediaAwayTest {
     }
 
     @Test
+    fun anUndoneCountsOnlyFromTheFrameNativeAskedNotFromAnotherThatLaterHoldsItsToken() {
+        val bench = Bench(keepsPlaying = false)
+        bench.hear("player", report("pppppppp"))
+        bench.page.leave(departure = 4, keepsPlaying = false)
+        bench.advance(PageMediaAway.ANSWER_LIMIT_MS + 5)
+        bench.page.returned()
+        bench.hear("player", PageMediaScript.PREFIX + JSONObject().put("type", "gone").put("token", "pppppppp"))
+        bench.hear("adopter", report("pppppppp"))
+        bench.hear("adopter", undone("pppppppp", 4, 1, 1))
+        assertEquals(listOf("answerLate"), bench.outcomes)
+    }
+
+    @Test
+    fun aCheckedPlayNamesTheShownPlaybackAndIsAnsweredOnlyByThatFrameAndAsk() {
+        val bench = Bench(keepsPlaying = true)
+        val answers = ArrayList<Boolean>()
+        bench.hear("player", report("pppppppp").removePrefix(PageMediaScript.PREFIX).let { PageMediaScript.PREFIX + JSONObject(it).put("playback", 5) })
+        assertEquals(false, bench.page.playChecked(6) { answers += it })
+        assertEquals(true, bench.page.playChecked(5) { answers += it })
+        val order = bench.sent("playChecked").single()
+        assertEquals(5, order.second.getInt("stamp"))
+        val asked = order.second.getInt("answer")
+        assertTrue(asked > PageMediaPublisher.PLAY_ASK_BASE)
+        bench.hear("intruder", hello("iiiiiiii"))
+        bench.hear("intruder", answer("pppppppp", asked, 1))
+        bench.hear("player", answer("pppppppp", asked + 1, 1))
+        assertTrue(answers.isEmpty())
+        bench.hear("player", answer("pppppppp", asked, 0))
+        bench.hear("player", answer("pppppppp", asked, 1))
+        assertEquals(listOf(false), answers)
+        assertTrue(bench.page.playChecked(5) { answers += it })
+        bench.page.ended()
+        assertEquals(listOf(false, false), answers)
+        bench.page.standDown()
+    }
+
+    @Test
     fun aMessageNamingAnotherFramesTokenIsIgnored() {
         val bench = Bench(keepsPlaying = false)
         bench.hear("player", report("pppppppp"))

@@ -9,6 +9,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 
 class PageMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
     private val changed: () -> Unit = { invalidateState() }
@@ -46,8 +47,13 @@ class PageMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
     private fun commandsOf(commands: Set<Int>): Player.Commands = Player.Commands.Builder().addAll(*commands.toIntArray()).build()
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
-        PageMediaSessionHub.send(if (playWhenReady) "play" else "pause")
-        return Futures.immediateVoidFuture()
+        if (!playWhenReady) {
+            PageMediaSessionHub.send("pause")
+            return Futures.immediateVoidFuture()
+        }
+        val answered = SettableFuture.create<Boolean>()
+        PageMediaSessionHub.play { accepted -> answered.set(accepted) }
+        return answered
     }
 
     override fun handleStop(): ListenableFuture<*> {
