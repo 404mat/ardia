@@ -844,6 +844,7 @@ impl Drop for BrowserStore {
 
 struct SaveOutcome {
     failed: Dirty,
+    session_primary_written: bool,
     error: Option<String>,
     downloads_written: Option<usize>,
     pin_backup: PinBackupOutcome,
@@ -859,6 +860,7 @@ fn save_dirty(
     now: Millis,
 ) -> SaveOutcome {
     let mut failed = Dirty::default();
+    let mut session_primary_written = false;
     let mut error = None;
     let mut downloads_written = None;
     let mut pin_backup = PinBackupOutcome::None;
@@ -876,6 +878,7 @@ fn save_dirty(
                 let json = state.session_json();
                 match files.write_session(&json, now) {
                     Ok(()) => {
+                        session_primary_written = true;
                         pin_guard.commit(Arc::clone(state));
                         #[cfg(test)]
                         fence_tests::pause_before_daily_backup(dir.root());
@@ -935,6 +938,7 @@ fn save_dirty(
     }
     SaveOutcome {
         failed,
+        session_primary_written,
         error,
         downloads_written,
         pin_backup,
@@ -999,6 +1003,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
             }));
             let outcome = saved.unwrap_or_else(|_| SaveOutcome {
                 failed: dirty,
+                session_primary_written: false,
                 error: Some("saving panicked".to_owned()),
                 downloads_written: None,
                 pin_backup: PinBackupOutcome::None,
@@ -1009,6 +1014,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
         } else {
             SaveOutcome {
                 failed: Dirty::default(),
+                session_primary_written: false,
                 error: None,
                 downloads_written: None,
                 pin_backup: PinBackupOutcome::None,
@@ -1038,7 +1044,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
             if dirty.any() {
                 queue.saves += 1;
             }
-            if dirty.session && !outcome.failed.session {
+            if dirty.session && outcome.session_primary_written {
                 queue.persisted_session_revision =
                     queue.persisted_session_revision.max(saving_session_rev);
             }
@@ -1323,5 +1329,61 @@ mod fence_tests {
             before,
             "session.json is never overwritten when the pin backup fails even though session.json is writable"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn primary_session_write_releases_callbacks_even_if_daily_backup_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) =
+            BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+        store.hold_saves();
+        let (reached, resume) = pause_next_daily_backup_in(dir.path());
+        store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: Some("https://primary-only.example/".into()),
+                frame: None,
+            })
+            .unwrap();
+        let target_rev = store.session_revision();
+        let seen = Arc::new(AtomicU64::new(0));
+        let seen_cb = Arc::clone(&seen);
+        store.after_session_saved(target_rev, move |persisted| {
+            seen_cb.store(persisted, Ordering::Release);
+        });
+        let waiter = std::thread::spawn({
+            let path = dir.path().to_path_buf();
+            move || {
+                reached.recv_timeout(Duration::from_secs(10)).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o500)).unwrap();
+                let _ = resume.send(());
+            }
+        });
+        store.release_saves();
+        assert!(
+            !store.flush(Duration::from_secs(30)),
+            "daily backup failure keeps session dirty for retry"
+        );
+        waiter.join().unwrap();
+        let err = store.last_save_error();
+        assert!(
+            err.as_deref().is_some_and(|e| e.contains("session backup")),
+            "daily backup failure is still recorded for retry: {err:?}"
+        );
+        assert!(
+            seen.load(Ordering::Acquire) >= target_rev,
+            "primary session.json write still released after_session_saved callback"
+        );
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            store.flush(Duration::from_secs(30)),
+            "backup retry succeeds once directory is writable again"
+        );
+        assert!(store.last_save_error().is_none());
     }
 }

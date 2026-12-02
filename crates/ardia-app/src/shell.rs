@@ -719,6 +719,7 @@ impl Shell {
         if let Some(opening) = opening {
             opening.opened(opened.as_ref().map_or(0, |h| h.window_id().as_u64()));
         }
+        let opened_real = opened.is_ok();
         let handle = match opened {
             Ok(handle) => {
                 let background = self.coordinator.config().background;
@@ -761,7 +762,7 @@ impl Shell {
             });
         }
         self.utility.insert(kind, handle);
-        true
+        opened_real
     }
 
     #[cfg(target_os = "macos")]

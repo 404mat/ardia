@@ -841,7 +841,7 @@ impl QueuedRecordTracker {
     pub(crate) fn sync_persisted(
         &self,
         persisted_rev: u64,
-        coordinator: &crate::coordinator::AppCoordinator,
+        records: &crate::coordinator::QueuedRecordRegistry,
     ) {
         #[cfg(unix)]
         {
@@ -898,19 +898,25 @@ impl QueuedRecordTracker {
                     count_once();
                     self.inner.lock().unlinked = true;
                     self.done.notify_all();
-                    coordinator.mark_queued_record_done(&key, self.batch_id());
+                    records.mark_done(&key, self.batch_id());
                     return;
                 }
                 match remove_queued_matching(&queue, key.dir, &key.name, file_id) {
-                    RemoveOutcome::Removed | RemoveOutcome::Replaced => {
+                    RemoveOutcome::Removed => {
                         count_once();
                         self.inner.lock().unlinked = true;
                         self.done.notify_all();
-                        coordinator.mark_queued_record_done(&key, self.batch_id());
+                        records.mark_done(&key, self.batch_id());
+                    }
+                    RemoveOutcome::Replaced => {
+                        count_once();
+                        self.inner.lock().unlinked = true;
+                        self.done.notify_all();
+                        records.forget(&key, self.batch_id());
                     }
                     RemoveOutcome::TransientError => {
                         count_once();
-                        coordinator.mark_queued_record_pending_unlink(
+                        records.mark_pending_unlink(
                             QueuedRecordRef {
                                 queue,
                                 key,
@@ -949,7 +955,7 @@ impl QueuedRecordTracker {
                         inner.pending_rewrite_rev = None;
                         drop(inner);
                         self.done.notify_all();
-                        coordinator.mark_queued_record_done(&key, self.batch_id());
+                        records.forget(&key, self.batch_id());
                     }
                     RewriteOutcome::TransientError => {
                         let mut inner = self.inner.lock();
@@ -964,7 +970,7 @@ impl QueuedRecordTracker {
         }
         #[cfg(not(unix))]
         {
-            let _ = (persisted_rev, coordinator);
+            let _ = (persisted_rev, records);
         }
     }
 
@@ -1096,7 +1102,7 @@ fn stage_in(
     match coordinator.lookup_queued_record(&key) {
         ExistingQueuedRecord::InFlight(tracker) => {
             if let Some(rev) = tracker.pending_rewrite_rev() {
-                tracker.sync_persisted(rev, coordinator);
+                tracker.sync_persisted(rev, coordinator.queued_records());
             }
             return StageResult::AlreadyClaimed(Some(tracker));
         }
@@ -1104,18 +1110,23 @@ fn stage_in(
             return StageResult::AlreadyClaimed(None);
         }
         ExistingQueuedRecord::PendingUnlink(record_ref) => {
-            if matches!(
-                remove_queued_matching(
-                    &record_ref.queue,
-                    record_ref.key.dir,
-                    &record_ref.key.name,
-                    record_ref.file_id,
-                ),
-                RemoveOutcome::Removed | RemoveOutcome::Replaced
+            match remove_queued_matching(
+                &record_ref.queue,
+                record_ref.key.dir,
+                &record_ref.key.name,
+                record_ref.file_id,
             ) {
-                coordinator.mark_queued_record_done(&record_ref.key, 0);
+                RemoveOutcome::Removed => {
+                    coordinator.queued_records().mark_done(&record_ref.key, 0);
+                    return StageResult::AlreadyClaimed(None);
+                }
+                RemoveOutcome::Replaced => {
+                    coordinator.queued_records().forget(&record_ref.key, 0);
+                }
+                RemoveOutcome::TransientError => {
+                    return StageResult::AlreadyClaimed(None);
+                }
             }
-            return StageResult::AlreadyClaimed(None);
         }
         ExistingQueuedRecord::Missing => {}
     }
@@ -3707,5 +3718,61 @@ mod tests {
         );
         assert!(after_retry.contains("https://ask.test/rewrite-second"));
         crate::control_events::closed(connection);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replaced_queued_record_is_not_marked_recently_opened() {
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let data = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let queue = queue_in(cache.path(), data.path());
+        let file = enqueue(
+            &queue,
+            &["https://example.com/original-before-replace".to_owned()],
+        )
+        .unwrap();
+        let name = file.file_name().unwrap().to_str().unwrap().to_owned();
+
+        let app = disk_coordinator(data.path(), &queue);
+        app.start();
+        app.dispatch_action(ardia_state::actions::Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("openLinksInLittleArdia", false),
+            from_sync: false,
+        })
+        .unwrap();
+        app.store().hold_saves();
+        assert_eq!(deliver_queued_in(&queue, Some(&name), &app).links, 1);
+        app.pump();
+
+        let staged = queue.join(".replacement-record.json");
+        let replacement = serde_json::json!({
+            "version": QUEUE_VERSION,
+            "queuedAt": now_ms(),
+            "urls": ["https://example.com/replacement-after-replace"]
+        })
+        .to_string();
+        std::fs::write(&staged, &replacement).unwrap();
+        std::fs::rename(&staged, &file).unwrap();
+
+        app.store().release_saves();
+        assert!(app.store().flush(Duration::from_secs(30)));
+        assert!(file.exists(), "replacement record is preserved on disk");
+
+        let delivery = deliver_queued_in(&queue, Some(&name), &app);
+        assert!(delivery.accepted);
+        assert_eq!(
+            delivery.links, 1,
+            "replacement record with new inode is staged rather than skipped as recently opened"
+        );
+        app.pump();
+        assert!(app.store().flush(Duration::from_secs(30)));
+        assert!(
+            tab_urls(&app).contains(&"https://example.com/replacement-after-replace".to_owned())
+        );
+        assert!(
+            !file.exists(),
+            "replacement record is removed once opened and saved"
+        );
     }
 }
