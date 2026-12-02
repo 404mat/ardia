@@ -24,7 +24,8 @@ internal class WebViewLifecyclePause<W>(
 
     fun keepsRunningChanged() {
         if (!paused) return
-        for (view in live()) {
+        val views = live()
+        for (view in views) {
             val running = keepsRunning(view)
             val held = pausedViews.any { it === view }
             if (running && held) {
@@ -35,6 +36,7 @@ internal class WebViewLifecyclePause<W>(
                 pausedViews += view
             }
         }
+        views.firstOrNull()?.let(::settleTimers)
     }
 
     private fun pauseUnlessRunning(view: W) {
@@ -81,7 +83,7 @@ internal class WebViewLifecyclePause<W>(
     }
 
     private fun settleTimers(view: W) {
-        val held = timersHeld()
+        val held = timersHeld() || live().any(keepsRunning)
         if (!held && !timersPaused) {
             pauseTimers(view)
             timersPaused = true

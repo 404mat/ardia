@@ -35,7 +35,10 @@ class PageMediaNowPlaying {
         return front() != before
     }
 
-    fun front(): PageMediaSessionItem? = latest.values.maxWithOrNull(compareBy<PageMediaSessionItem> { it.startedAtWallMs }.thenBy { it.playing })
+    fun front(valid: (PageMediaSessionItem) -> Boolean = { true }): PageMediaSessionItem? =
+        latest.values.filter(valid).maxWithOrNull(compareBy<PageMediaSessionItem> { it.playing }.thenBy { it.startedAtWallMs })
+
+    fun playingPages(): List<String> = latest.values.filter { it.playing }.map { it.pageId }
 
     private fun item(pageId: String, payload: Map<String, Any?>): PageMediaSessionItem? {
         val state = payload["state"]
@@ -70,21 +73,25 @@ data class PageMediaSessionView(
     val skipMs: Long,
     val canPrevious: Boolean,
     val canNext: Boolean,
+    val speed: Float = 1f,
+    val moving: Boolean = false,
 ) {
     companion object {
         const val INCOGNITO_TITLE = "Playing in Incognito"
 
         fun of(item: PageMediaSessionItem, skipSeconds: Int, host: (String) -> String, pageTitle: (String) -> String, nowWallMs: Double): PageMediaSessionView {
-            val moved = if (item.playing) ((nowWallMs - item.sampledAtWallMs).coerceAtLeast(0.0) * item.rate).toLong() else 0L
+            val moving = item.playing && item.rate > 0f
+            val speed = if (item.rate > 0f) item.rate else 1f
+            val moved = if (moving) ((nowWallMs - item.sampledAtWallMs).coerceAtLeast(0.0) * item.rate).toLong() else 0L
             val position = (item.positionMs + moved).let { at -> item.durationMs?.let { at.coerceAtMost(it) } ?: at }
             val skip = (PageMediaFrames.skipSeconds(skipSeconds.toDouble()) ?: PageMediaFrames.SKIP_CHOICES[1]) * 1000L
             if (item.isPrivate) {
-                return PageMediaSessionView(INCOGNITO_TITLE, null, null, item.durationMs, position, item.playing, skip, item.canPrevious, item.canNext)
+                return PageMediaSessionView(INCOGNITO_TITLE, null, null, item.durationMs, position, item.playing, skip, item.canPrevious, item.canNext, speed, moving)
             }
             val site = host(item.pageId)
             val title = item.title.ifEmpty { pageTitle(item.pageId) }.ifEmpty { site }
             val artist = item.artist.ifEmpty { site }.takeIf { it.isNotEmpty() && it != title }
-            return PageMediaSessionView(title, artist, item.artworkUrl, item.durationMs, position, item.playing, skip, item.canPrevious, item.canNext)
+            return PageMediaSessionView(title, artist, item.artworkUrl, item.durationMs, position, item.playing, skip, item.canPrevious, item.canNext, speed, moving)
         }
     }
 }

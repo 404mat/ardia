@@ -16,9 +16,10 @@ class PageMediaBackground(
     private val targets: () -> List<PageMediaAwayTarget>,
     private val clock: () -> Long,
     private val scheduleAt: (Long?) -> Unit,
-    private val service: (run: Boolean) -> Unit,
+    private val service: (run: Boolean) -> Boolean,
     private val session: (item: PageMediaSessionItem?, skipSeconds: Int) -> Unit,
-    private val playingNow: (now: Long) -> Boolean,
+    private val playingPages: (now: Long) -> Set<String>,
+    private val lapsesAt: (pageId: String) -> Long?,
     private val outcome: (Map<String, Any?>) -> Unit,
 ) {
     private val nowPlaying = PageMediaNowPlaying()
@@ -26,11 +27,13 @@ class PageMediaBackground(
     private var departure = 0
     private var keptCheckAt: Long? = null
     private var stopAt: Long? = null
-    private var serviceRuns = false
+    private var serviceAlive = false
+    private var startAsked = false
+    private var stopAsked = false
 
     val departures: Int get() = departure
 
-    val runsService: Boolean get() = serviceRuns
+    val runsService: Boolean get() = serviceAlive
 
     fun took(payload: Map<String, Any?>) {
         nowPlaying.take(payload)
@@ -42,13 +45,33 @@ class PageMediaBackground(
         settle()
     }
 
+    fun serviceCreated() {
+        serviceAlive = true
+        startAsked = false
+        stopAsked = false
+        settle()
+    }
+
+    fun serviceDestroyed() {
+        serviceAlive = false
+        startAsked = false
+        stopAsked = false
+        settle()
+    }
+
+    fun serviceRefused() {
+        serviceAlive = false
+        startAsked = false
+        settle()
+    }
+
     fun left() {
         if (!inFront) return
         inFront = false
         departure = if (departure >= Int.MAX_VALUE - 1) 1 else departure + 1
         val keeps = settings().keepsPlaying
         for (target in targets()) target.leave(departure, keeps)
-        keptCheckAt = if (keeps && playingNow(clock())) clock() + KEPT_PLAYING_CHECK_MS else null
+        keptCheckAt = if (keeps && playingPages(clock()).isNotEmpty()) clock() + KEPT_PLAYING_CHECK_MS else null
         settle()
     }
 
@@ -74,41 +97,48 @@ class PageMediaBackground(
         keptCheckAt?.let { at ->
             if (now >= at) {
                 keptCheckAt = null
-                if (!inFront && settings().keepsPlaying && playingNow(now)) {
-                    outcome(mapOf("name" to PageMediaPublisher.WEB_VIDEO_EVENT, "outcome" to PageMediaAway.Outcome.PlayingInBackground.wire, "isPrivate" to targets().any { it.isPrivate }))
+                val playing = playingPages(now)
+                if (!inFront && settings().keepsPlaying && playing.isNotEmpty()) {
+                    val private = targets().any { it.pageId in playing && it.isPrivate }
+                    outcome(mapOf("name" to PageMediaPublisher.WEB_VIDEO_EVENT, "outcome" to PageMediaAway.Outcome.PlayingInBackground.wire, "isPrivate" to private))
                 }
             }
         }
         settle()
     }
 
+    private fun valid(item: PageMediaSessionItem, now: Long): Boolean = !item.playing || (lapsesAt(item.pageId)?.let { now < it } ?: false)
+
     private fun settle() {
         val now = clock()
         val keeps = settings().keepsPlaying
-        val front = nowPlaying.front()
-        val wanted = keeps && front != null && (serviceRuns || (inFront && front.playing))
+        val front = nowPlaying.front { valid(it, now) }
+        val playing = front?.playing == true
+        val running = (serviceAlive && !stopAsked) || startAsked
         when {
             !keeps -> stop()
-            wanted -> {
+            front != null && (running || (inFront && playing)) -> {
                 stopAt = null
-                if (!serviceRuns) {
-                    serviceRuns = true
-                    service(true)
+                if (!running && inFront && playing) {
+                    stopAsked = false
+                    startAsked = service(true)
                 }
             }
-            serviceRuns -> {
+            running -> {
                 val due = stopAt ?: (now + STOP_AFTER_MS).also { stopAt = it }
                 if (now >= due) stop()
             }
         }
         session(if (keeps) front else null, settings().skipSeconds)
-        scheduleAt(listOfNotNull(keptCheckAt, stopAt.takeIf { serviceRuns }).minOrNull())
+        val lapse = nowPlaying.playingPages().mapNotNull(lapsesAt).filter { it > now }.minOrNull()
+        scheduleAt(listOfNotNull(keptCheckAt, stopAt.takeIf { running }, lapse).minOrNull())
     }
 
     private fun stop() {
         stopAt = null
-        if (!serviceRuns) return
-        serviceRuns = false
+        if ((!serviceAlive || stopAsked) && !startAsked) return
+        startAsked = false
+        stopAsked = true
         service(false)
     }
 

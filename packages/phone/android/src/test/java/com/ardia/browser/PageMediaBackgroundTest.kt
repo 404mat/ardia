@@ -24,10 +24,12 @@ class PageMediaBackgroundTest {
     private class Bench(keepsPlaying: Boolean = true) {
         var now = 0L
         var settings = PageMediaSettings(keepsPlaying = keepsPlaying)
-        var playing = false
+        val playing = HashSet<String>()
+        val lapses = HashMap<String, Long>()
         var scheduled: Long? = null
-        val targets = mutableListOf(Target("music"), Target("secret", isPrivate = true))
+        val targets = mutableListOf(Target("music"), Target("secret", isPrivate = true), Target("idle", isPrivate = true))
         val service = ArrayList<Boolean>()
+        var startsAccepted = true
         var item: PageMediaSessionItem? = null
         var skip = 0
         val outcomes = ArrayList<Map<String, Any?>>()
@@ -36,13 +38,21 @@ class PageMediaBackgroundTest {
             targets = { targets.toList() },
             clock = { now },
             scheduleAt = { scheduled = it },
-            service = { service += it },
+            service = { run -> service += run; if (run) startsAccepted else true },
             session = { next, seconds -> item = next; skip = seconds },
-            playingNow = { playing },
+            playingPages = { playing.toSet() },
+            lapsesAt = { id -> lapses[id] },
             outcome = { outcomes += it },
         )
 
         fun media(pageId: String, state: String, startedAt: Double = 1.0, isPrivate: Boolean = false) {
+            if (state == "playing") {
+                playing += pageId
+                lapses[pageId] = now + PageMediaKeeper.CLAIM_LIFETIME_MS
+            } else {
+                playing -= pageId
+                lapses -= pageId
+            }
             background.took(mapOf("name" to "pages.media", "pageId" to pageId, "state" to state, "isPrivate" to isPrivate, "title" to "Song", "artist" to "Band", "startedAt" to startedAt, "at" to now.toDouble(), "position" to 3.0, "rate" to 1.0, "duration" to 200.0))
         }
 
@@ -59,6 +69,7 @@ class PageMediaBackgroundTest {
         assertEquals(emptyList<Boolean>(), bench.service)
         bench.media("music", "playing")
         assertEquals(listOf(true), bench.service)
+        bench.background.serviceCreated()
         bench.background.left()
         bench.media("music", "paused")
         bench.media("music", "playing")
@@ -77,6 +88,41 @@ class PageMediaBackgroundTest {
     }
 
     @Test
+    fun aServiceStoppedFromRecentsIsStartedAgainWhenArdiaIsBackAndPlaying() {
+        val bench = Bench()
+        bench.media("music", "playing")
+        bench.background.serviceCreated()
+        bench.background.left()
+        bench.background.serviceDestroyed()
+        assertFalse(bench.background.runsService)
+        assertEquals(listOf(true), bench.service)
+        bench.background.cameBack()
+        assertEquals(listOf(true, true), bench.service)
+        bench.background.serviceCreated()
+        assertTrue(bench.background.runsService)
+    }
+
+    @Test
+    fun aRefusedStartOrForegroundIsTriedAgainOnlyWhileArdiaIsInFront() {
+        val bench = Bench()
+        bench.startsAccepted = false
+        bench.media("music", "playing")
+        assertEquals(listOf(true), bench.service)
+        assertFalse(bench.background.runsService)
+        bench.startsAccepted = true
+        bench.media("music", "playing", startedAt = 2.0)
+        assertEquals(listOf(true, true), bench.service)
+        bench.background.serviceCreated()
+        bench.background.left()
+        bench.background.serviceRefused()
+        assertFalse(bench.background.runsService)
+        bench.media("music", "playing", startedAt = 3.0)
+        assertEquals(listOf(true, true), bench.service)
+        bench.background.cameBack()
+        assertEquals(listOf(true, true, true), bench.service)
+    }
+
+    @Test
     fun withKeepPlayingOffNoServiceRunsAndTurningItOffStopsOneAtOnce() {
         val off = Bench(keepsPlaying = false)
         off.media("music", "playing")
@@ -84,6 +130,7 @@ class PageMediaBackgroundTest {
         assertNull(off.item)
         val on = Bench()
         on.media("music", "playing")
+        on.background.serviceCreated()
         on.settings = on.settings.copy(keepsPlaying = false)
         on.background.settingsChanged(keepsPlayingChanged = true)
         assertEquals(listOf(true, false), on.service)
@@ -95,19 +142,51 @@ class PageMediaBackgroundTest {
     fun theServiceStopsTenSecondsAfterNothingIsLeftToShowUnlessMediaComesBack() {
         val bench = Bench()
         bench.media("music", "playing")
+        bench.background.serviceCreated()
         bench.background.left()
+        bench.runScheduled()
         bench.media("music", "none")
-        assertEquals(PageMediaBackground.STOP_AFTER_MS, bench.scheduled)
-        bench.now = 5_000
+        assertEquals(PageMediaBackground.KEPT_PLAYING_CHECK_MS + PageMediaBackground.STOP_AFTER_MS, bench.scheduled)
+        bench.now = 8_000
         bench.media("music", "playing")
-        bench.now = PageMediaBackground.STOP_AFTER_MS
+        bench.now = PageMediaBackground.KEPT_PLAYING_CHECK_MS + PageMediaBackground.STOP_AFTER_MS
         bench.background.fire()
         assertEquals(listOf(true), bench.service)
         bench.media("music", "none")
         bench.runScheduled()
-        assertEquals(PageMediaBackground.STOP_AFTER_MS + PageMediaBackground.STOP_AFTER_MS, bench.now)
         assertEquals(listOf(true, false), bench.service)
+        bench.background.serviceDestroyed()
         assertFalse(bench.background.runsService)
+    }
+
+    @Test
+    fun aPlayingItemThatStopsReportingLapsesWithItsClaimAndTheServiceLetsGo() {
+        val bench = Bench()
+        bench.media("music", "playing")
+        bench.background.serviceCreated()
+        bench.background.left()
+        bench.runScheduled()
+        assertEquals(PageMediaKeeper.CLAIM_LIFETIME_MS, bench.scheduled)
+        bench.runScheduled()
+        assertNull(bench.item)
+        assertEquals(PageMediaKeeper.CLAIM_LIFETIME_MS + PageMediaBackground.STOP_AFTER_MS, bench.scheduled)
+        bench.runScheduled()
+        assertEquals(listOf(true, false), bench.service)
+        bench.lapses["music"] = bench.now + PageMediaKeeper.CLAIM_LIFETIME_MS
+        bench.background.fire()
+        assertEquals("music", bench.item?.pageId)
+    }
+
+    @Test
+    fun theControlsShowWhatIsPlayingWhenANewerPageIsPaused() {
+        val bench = Bench()
+        bench.media("music", "playing", startedAt = 1.0)
+        bench.media("secret", "playing", startedAt = 2.0, isPrivate = true)
+        bench.media("secret", "paused", startedAt = 2.0, isPrivate = true)
+        assertEquals("music", bench.item?.pageId)
+        assertTrue(bench.item!!.playing)
+        bench.media("music", "paused", startedAt = 1.0)
+        assertEquals("secret", bench.item?.pageId)
     }
 
     @Test
@@ -124,33 +203,38 @@ class PageMediaBackgroundTest {
     }
 
     @Test
-    fun mediaStillPlayingFiveSecondsAfterLeavingIsCountedOnce() {
+    fun mediaStillPlayingFiveSecondsAfterLeavingIsCountedOnceAndPrivateOnlyWhenAPrivatePagePlays() {
         val bench = Bench()
-        bench.playing = true
+        bench.playing += "music"
         bench.background.left()
         assertEquals(PageMediaBackground.KEPT_PLAYING_CHECK_MS, bench.scheduled)
         bench.runScheduled()
         assertEquals(listOf("playingInBackground"), bench.outcomes.map { it["outcome"] })
-        assertEquals(true, bench.outcomes.single()["isPrivate"])
+        assertEquals(false, bench.outcomes.single()["isPrivate"])
         bench.background.fire()
         assertEquals(1, bench.outcomes.size)
+        val secret = Bench()
+        secret.playing += "secret"
+        secret.background.left()
+        secret.runScheduled()
+        assertEquals(true, secret.outcomes.single()["isPrivate"])
     }
 
     @Test
     fun mediaThatStoppedOrAReturnBeforeTheCheckCountsNothing() {
         val stopped = Bench()
-        stopped.playing = true
+        stopped.playing += "music"
         stopped.background.left()
-        stopped.playing = false
+        stopped.playing.clear()
         stopped.runScheduled()
         val back = Bench()
-        back.playing = true
+        back.playing += "music"
         back.background.left()
         back.background.cameBack()
         back.now = PageMediaBackground.KEPT_PLAYING_CHECK_MS
         back.background.fire()
         val off = Bench(keepsPlaying = false)
-        off.playing = true
+        off.playing += "music"
         off.background.left()
         assertNull(off.scheduled)
         assertTrue(stopped.outcomes.isEmpty() && back.outcomes.isEmpty() && off.outcomes.isEmpty())
@@ -175,6 +259,7 @@ class PageMediaBackgroundTest {
     @Test
     fun aPageWithoutMediaMetadataShowsItsTabTitleAndHostAsTheMiniPlayerDoes() {
         val bench = Bench()
+        bench.lapses["music"] = PageMediaKeeper.CLAIM_LIFETIME_MS
         bench.background.took(mapOf("name" to "pages.media", "pageId" to "music", "state" to "playing", "isPrivate" to false, "title" to "", "artist" to "", "startedAt" to 1.0, "at" to 0.0, "position" to 3.0, "rate" to 1.0))
         val bare = PageMediaSessionView.of(bench.item!!, 15, { "example.com" }, { "Tab A video" }, 0.0)
         assertEquals("Tab A video", bare.title)
@@ -186,5 +271,19 @@ class PageMediaBackgroundTest {
         val tagged = PageMediaSessionView.of(bench.item!!, 15, { "example.com" }, { "Tab A video" }, 0.0)
         assertEquals("Song", tagged.title)
         assertEquals("Band", tagged.artist)
+    }
+
+    @Test
+    fun theSessionRunsAtThePagesSpeedAndStandsStillAtRateZero() {
+        val bench = Bench()
+        bench.media("music", "playing")
+        val fast = PageMediaSessionView.of(bench.item!!.copy(rate = 1.5f), 15, { "" }, { "" }, 2_000.0)
+        assertEquals(1.5f, fast.speed)
+        assertTrue(fast.moving)
+        assertEquals(3_000L + 3_000L, fast.positionMs)
+        val stopped = PageMediaSessionView.of(bench.item!!.copy(rate = 0f), 15, { "" }, { "" }, 2_000.0)
+        assertFalse(stopped.moving)
+        assertEquals(1f, stopped.speed)
+        assertEquals(3_000L, stopped.positionMs)
     }
 }

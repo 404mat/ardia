@@ -3,6 +3,7 @@ package com.ardia.browser
 import android.view.View
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PageMediaHoldTest {
@@ -57,17 +58,48 @@ class PageMediaHoldTest {
         assertNull(keeper.visibleHold(100 + PageMediaKeeper.PAUSED_FOR_MS, keepsPlaying = true))
     }
 
+    private fun report(state: String, position: Int) =
+        PageMediaScript.PREFIX + org.json.JSONObject().put("type", "media").put("token", "vvvvvvvv").put("state", state).put("plays", 1).put("duration", 90).put("position", position).put("hasVideo", true)
+
     @Test
-    fun aVideoThatEndedOrWentAwayIsReleasedOneSecondLater() {
+    fun aVideoThatEndsIsReleasedOneSecondAfterItsEndedReportWhileAPausedOneIsHeldTenMinutes() {
+        val keeper = PageMediaKeeper()
+        val intake = PageMediaIntake<String>()
+        keeper.take("video", intake.offer("frame", report("playing", 10), 0, 0.0)!!, 0)
+        keeper.take("video", intake.offer("frame", report("paused", 90), 500, 500.0)!!, 500)
+        assertEquals("video", keeper.visibleHold(500 + PageMediaKeeper.LINGER_MS - 1, keepsPlaying = true))
+        assertEquals(500 + PageMediaKeeper.LINGER_MS, keeper.nextCheckAt(600))
+        assertNull(keeper.visibleHold(500 + PageMediaKeeper.LINGER_MS, keepsPlaying = true))
+        keeper.take("video", intake.offer("frame", report("playing", 0), 5_000, 5_000.0)!!, 5_000)
+        keeper.take("video", intake.offer("frame", report("paused", 40), 6_000, 6_000.0)!!, 6_000)
+        assertEquals("video", keeper.visibleHold(6_000 + PageMediaKeeper.LINGER_MS, keepsPlaying = true))
+        assertEquals("video", keeper.visibleHold(6_000 + PageMediaKeeper.PAUSED_FOR_MS - 1, keepsPlaying = true))
+    }
+
+    @Test
+    fun aVideoThatGoesAwayIsReleasedOneSecondLater() {
         val keeper = PageMediaKeeper()
         keeper.claim("video", video(startedAt = 0), now = 0)
         keeper.claim("video", null, now = 500)
         assertEquals("video", keeper.visibleHold(500 + PageMediaKeeper.LINGER_MS - 1, keepsPlaying = true))
-        assertEquals(500 + PageMediaKeeper.LINGER_MS, keeper.nextCheckAt(600))
         assertNull(keeper.visibleHold(500 + PageMediaKeeper.LINGER_MS, keepsPlaying = true))
         keeper.claim("video", video(startedAt = 2_000), now = 2_000)
         keeper.forget("video")
         assertNull(keeper.visibleHold(2_000, keepsPlaying = true))
+    }
+
+    @Test
+    fun theSessionsMediaIdNeverNamesThePageAndChangesOnlyWithIt() {
+        fun item(pageId: String) = PageMediaSessionItem(pageId, pageId == "secret-tab", true, true, "", "", null, null, 0, 1f, 0.0, 1.0, false, false)
+        PageMediaSessionHub.publish(item("tab-123"), 15)
+        val first = PageMediaSessionHub.mediaId
+        PageMediaSessionHub.publish(item("tab-123").copy(positionMs = 9), 15)
+        assertEquals(first, PageMediaSessionHub.mediaId)
+        PageMediaSessionHub.publish(item("secret-tab"), 15)
+        val second = PageMediaSessionHub.mediaId
+        assertTrue(first != second)
+        for (id in listOf(first, second)) assertTrue(id, !id.contains("tab"))
+        PageMediaSessionHub.publish(null, 15)
     }
 
     @Test
@@ -83,18 +115,18 @@ class PageMediaHoldTest {
             keepsRunning = { it in held },
         )
         lifecycle.leaveFront()
-        assertEquals(listOf("pause:text", "pauseTimers"), events)
+        assertEquals(listOf("pause:text"), events)
         events.clear()
         held.clear()
         lifecycle.keepsRunningChanged()
-        assertEquals(listOf("pause:video"), events)
+        assertEquals(listOf("pause:video", "pauseTimers"), events)
         events.clear()
         held += "video"
         lifecycle.keepsRunningChanged()
-        assertEquals(listOf("resume:video"), events)
+        assertEquals(listOf("resume:video", "resumeTimers"), events)
         events.clear()
         lifecycle.enterFront()
-        assertEquals(listOf("resumeTimers", "resume:video", "resume:text"), events)
+        assertEquals(listOf("resume:video", "resume:text"), events)
         events.clear()
         lifecycle.keepsRunningChanged()
         assertEquals(emptyList<String>(), events)

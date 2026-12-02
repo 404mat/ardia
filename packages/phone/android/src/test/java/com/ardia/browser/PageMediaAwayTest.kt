@@ -122,16 +122,60 @@ class PageMediaAwayTest {
     }
 
     @Test
-    fun aResumeThePageRefusedIsCountedAndUndoneDeparturesCountOncePerGeneration() {
+    fun aRefusedResumeCountsOnlyAfterALeaveAndOncePerFramePerDeparture() {
         val bench = Bench(keepsPlaying = true)
         bench.hear("player", report("pppppppp"))
+        bench.hear("player", left("pppppppp", "refused"))
+        assertEquals(emptyList<String>(), bench.outcomes)
+        bench.page.leave(departure = 1, keepsPlaying = true)
         bench.hear("player", left("pppppppp", "held"))
         bench.hear("player", left("pppppppp", "refused"))
+        bench.hear("player", left("pppppppp", "refused"))
+        assertEquals(listOf("resumeRefused"), bench.outcomes)
+        bench.page.returned()
+        bench.page.leave(departure = 2, keepsPlaying = true)
+        bench.hear("player", left("pppppppp", "refused"))
+        assertEquals(listOf("resumeRefused", "resumeRefused"), bench.outcomes)
+    }
+
+    @Test
+    fun anUndoneDepartureCountsOnlyForTheGenerationNativeAskedToUndoOnce() {
+        val bench = Bench(keepsPlaying = false)
+        bench.hear("player", report("pppppppp"))
+        bench.hear("player", undone("pppppppp", Int.MAX_VALUE, 1, 1))
+        bench.hear("player", undone("pppppppp", 4, 1, 1))
+        assertEquals(emptyList<String>(), bench.outcomes)
+        bench.page.leave(departure = 4, keepsPlaying = false)
+        bench.advance(PageMediaAway.ANSWER_LIMIT_MS + 5)
+        bench.page.returned()
+        assertEquals(4, bench.sent("returned").single().second.getInt("stamp"))
+        bench.hear("player", undone("pppppppp", 3, 1, 1))
+        bench.hear("player", undone("pppppppp", 4, 1, 1))
+        bench.hear("player", undone("pppppppp", 4, 1, 1))
+        assertEquals(listOf("answerLate", "departureUndone", "departureUndoRefused"), bench.outcomes)
+    }
+
+    @Test
+    fun aFrameThatAnsweredInTimeIsNeverAskedToUndoSoItsUndoneCountsNothing() {
+        val bench = Bench(keepsPlaying = false)
+        bench.hear("player", report("pppppppp"))
+        bench.page.leave(departure = 2, keepsPlaying = false)
+        val asked = bench.sent("depart").single().second.getInt("answer")
+        bench.hear("player", answer("pppppppp", asked, 1))
+        bench.page.returned()
         bench.hear("player", undone("pppppppp", 2, 1, 0))
-        bench.hear("player", undone("pppppppp", 2, 1, 1))
-        bench.hear("player", undone("pppppppp", 2, 1, 1))
-        bench.hear("player", undone("pppppppp", 3, 1, 0))
-        assertEquals(listOf("resumeRefused", "departureUndone", "departureUndoRefused", "departureUndone"), bench.outcomes)
+        assertEquals(listOf("pausedOnLeaving"), bench.outcomes)
+    }
+
+    @Test
+    fun aDocumentChangeForgetsWhatWasAskedAndCounted() {
+        val bench = Bench(keepsPlaying = true)
+        bench.hear("player", report("pppppppp"))
+        bench.page.leave(departure = 1, keepsPlaying = true)
+        bench.page.ended()
+        bench.hear("player", report("pppppppp"))
+        bench.hear("player", left("pppppppp", "refused"))
+        assertEquals(emptyList<String>(), bench.outcomes)
     }
 
     @Test

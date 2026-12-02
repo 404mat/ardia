@@ -16,6 +16,12 @@ class PageMediaSessionService : MediaSessionService() {
             builder.setSessionActivity(PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         }
         session = builder.build().also(::addSession)
+        setListener(object : Listener {
+            override fun onForegroundServiceStartNotAllowedException() {
+                PageMediaSessionHub.serviceEvents(PageMediaServiceEvent.Refused)
+            }
+        })
+        PageMediaSessionHub.serviceEvents(PageMediaServiceEvent.Created)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
@@ -31,6 +37,8 @@ class PageMediaSessionService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        clearListener()
+        PageMediaSessionHub.serviceEvents(PageMediaServiceEvent.Destroyed)
         session?.let { held ->
             held.player.release()
             held.release()

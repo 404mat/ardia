@@ -18,11 +18,10 @@ class PageMediaAway<R : Any>(private val frames: PageMediaFrames<R>) {
     private var departure = 0
     private val asked = LinkedHashMap<Int, Asked>()
     private val unconfirmed = LinkedHashSet<Pair<R, String>>()
+    private val leftAsked = HashSet<String>()
+    private val undoAsked = HashMap<String, Int>()
+    private val counted = HashSet<Outcome>()
     private var answersDueAt: Long? = null
-    private var pausedCounted = 0
-    private var lateCounted = 0
-    private var undoneCounted = 0
-    private var undoRefusedCounted = 0
     private var nextAsk = 0
 
     val dueAt: Long? get() = answersDueAt
@@ -34,8 +33,15 @@ class PageMediaAway<R : Any>(private val frames: PageMediaFrames<R>) {
         departure = generation
         asked.clear()
         unconfirmed.clear()
+        leftAsked.clear()
+        undoAsked.clear()
+        counted.clear()
         answersDueAt = null
-        if (keepsPlaying) return Step(frames.playingFrames.map { (owner, token) -> frames.leaveOrder(owner, token, clock) })
+        if (keepsPlaying) {
+            val playing = frames.playingFrames
+            leftAsked += playing.map { it.second }
+            return Step(playing.map { (owner, token) -> frames.leaveOrder(owner, token, clock) })
+        }
         val orders = frames.knownFrames.map { (owner, token) ->
             nextAsk = if (nextAsk >= Int.MAX_VALUE - 1) 1 else nextAsk + 1
             asked[nextAsk] = Asked(owner, token)
@@ -53,9 +59,7 @@ class PageMediaAway<R : Any>(private val frames: PageMediaFrames<R>) {
         if (!away) return Step()
         unconfirmed -= owner to answer.token
         if (asked.isEmpty()) answersDueAt = null
-        if (answer.value <= 0 || pausedCounted == departure) return Step()
-        pausedCounted = departure
-        return Step(outcomes = listOf(Outcome.PausedOnLeaving))
+        return if (answer.value > 0) once(Outcome.PausedOnLeaving) else Step()
     }
 
     fun answersDue(now: Long): Step<R> {
@@ -64,18 +68,19 @@ class PageMediaAway<R : Any>(private val frames: PageMediaFrames<R>) {
         answersDueAt = null
         val overdue = asked.isNotEmpty()
         asked.clear()
-        if (!away || !overdue || lateCounted == departure) return Step()
-        lateCounted = departure
-        return Step(outcomes = listOf(Outcome.AnswerLate))
+        if (!away || !overdue) return Step()
+        return once(Outcome.AnswerLate)
     }
 
     fun returned(clock: Long): Step<R> {
         if (!away) return Step()
         away = false
         asked.clear()
+        leftAsked.clear()
         answersDueAt = null
         val undo = unconfirmed.toList()
         unconfirmed.clear()
+        for ((_, token) in undo) undoAsked[token] = departure
         val reporting = frames.knownFrames.filter { it !in undo }
         val orders = reporting.map { (owner, token) -> frames.returnedOrder(owner, token, 0, clock) } +
             undo.map { (owner, token) -> frames.returnedOrder(owner, token, departure, clock) }
@@ -83,7 +88,7 @@ class PageMediaAway<R : Any>(private val frames: PageMediaFrames<R>) {
     }
 
     fun heard(owner: R, message: PageMediaMessage, keepsPlaying: Boolean, clock: Long): Step<R> = when (message) {
-        is PageMediaMessage.Left -> Step(outcomes = if (message.outcome == PageMediaLeaveOutcome.Refused) listOf(Outcome.ResumeRefused) else emptyList())
+        is PageMediaMessage.Left -> left(message)
         is PageMediaMessage.Undone -> undone(message)
         is PageMediaMessage.Hello -> Step(listOf(frames.syncOrder(owner, message.token, clock)) + catchUp(owner, message.token, message.keepsPlaying, keepsPlaying, clock))
         is PageMediaMessage.Report -> Step(catchUp(owner, message.token, message.keepsPlaying, keepsPlaying, clock))
@@ -96,23 +101,30 @@ class PageMediaAway<R : Any>(private val frames: PageMediaFrames<R>) {
     private fun catchUp(owner: R, token: String, reported: Boolean?, keepsPlaying: Boolean, clock: Long): List<PageMediaFrames.Order<R>> =
         if (reported == null || reported == keepsPlaying) emptyList() else listOf(frames.keepPlayingOrder(owner, token, keepsPlaying, clock))
 
+    private fun left(message: PageMediaMessage.Left): Step<R> {
+        if (message.outcome == PageMediaLeaveOutcome.Held || message.token !in leftAsked) return Step()
+        leftAsked -= message.token
+        return if (message.outcome == PageMediaLeaveOutcome.Refused) once(Outcome.ResumeRefused) else Step()
+    }
+
     private fun undone(message: PageMediaMessage.Undone): Step<R> {
+        if (undoAsked[message.token] != message.generation) return Step()
+        undoAsked -= message.token
         val outcomes = ArrayList<Outcome>()
-        if (message.resumed > 0 && message.generation > undoneCounted) {
-            undoneCounted = message.generation
-            outcomes += Outcome.DepartureUndone
-        }
-        if (message.refused > 0 && message.generation > undoRefusedCounted) {
-            undoRefusedCounted = message.generation
-            outcomes += Outcome.DepartureUndoRefused
-        }
+        if (message.resumed > 0) outcomes += once(Outcome.DepartureUndone).outcomes
+        if (message.refused > 0) outcomes += once(Outcome.DepartureUndoRefused).outcomes
         return Step(outcomes = outcomes)
     }
+
+    private fun once(outcome: Outcome): Step<R> = if (counted.add(outcome)) Step(outcomes = listOf(outcome)) else Step()
 
     fun forget() {
         away = false
         asked.clear()
         unconfirmed.clear()
+        leftAsked.clear()
+        undoAsked.clear()
+        counted.clear()
         answersDueAt = null
     }
 

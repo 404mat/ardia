@@ -4905,8 +4905,10 @@ titles and phrases that post links instead.
       again 2 ms later (the iPhone restart, tried with the page's own `play()` at 0 to 1500 ms: the media clock stayed
       at 13.46 s for 60 s). So the WebView that holds the newest playing video (`PageMediaWebView`) keeps telling
       Chromium its window is visible while Ardia is away (`PageMediaWindow`, `PageMediaKeeper.visibleHold`): only with
-      Keep playing on, only for a playing video, kept 10 minutes after a pause and 1 s after the video ends or goes,
-      and dropped at once when the setting goes off; that view also skips the #5571 `onPause`. Held, the video played
+      Keep playing on, only for a playing video, kept 10 minutes after a pause and 1 s after the video ends or goes
+      (the script reports an ended video as paused with its position at its duration, so native treats a pause within
+      0.25 s of the end as ended), and dropped at once when the setting goes off; that view also skips the #5571
+      `onPause`, and while it is held the process-wide WebView timers keep running so a stream can buffer. Held, the video played
       through Home (61 s of media in 61 s), YouTube with its sound on too (31 s in 31 s), and for 10 minutes with
       three apps in front and the screen locked (593 s in 600 s); nothing drew (`gfxinfo` frames unchanged) and it
       cost 2.7% of one core over 2 minutes against 0.8% for audio alone.
@@ -4921,7 +4923,13 @@ titles and phrases that post links instead.
       player's front rule) keeps Ardia a foreground service while media plays, so Android doesn't freeze it (10
       minutes, three apps in front and the screen locked: never frozen). It runs only with Keep playing on, starts
       only while Ardia is in front and something plays (never from the background), and stops 10 s after nothing is
-      left to show, at once when the setting goes off (`PageMediaBackground`). Its notification, the lock screen and
+      left to show, at once when the setting goes off (`PageMediaBackground`). It follows the service's real life:
+      created, destroyed (a swipe from Recents) and a refused start or foreground are reported back, and a service
+      that went away is started again the next time Ardia is in front with something playing. A playing item lasts
+      as long as its page's claim (60 s from its last report), so a page that falls silent lets the service go. The
+      controls show a page that is playing whenever one is, the newest started first, and run at the page's rate.
+      The service is not exported and answers only Ardia and the system's trusted controllers, and the media id it
+      hands them is an opaque counter, never the page id. Its notification, the lock screen and
       Bluetooth show the page's title and host and play, pause and skip by the Skip length; an Incognito tab shows
       "Playing in Incognito", with no site, title or artwork, and its controls still work. A media notification needs
       no notification permission, so there is no prompt. Chromium in the WebView already takes audio focus and pauses

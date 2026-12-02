@@ -2,7 +2,9 @@ package com.ardia.browser
 
 import android.net.Uri
 import android.os.Looper
+import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import com.google.common.util.concurrent.Futures
@@ -17,8 +19,7 @@ class PageMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
 
     override fun getState(): State {
         val view = PageMediaSessionHub.view(System.currentTimeMillis().toDouble())
-        val pageId = PageMediaSessionHub.item?.pageId
-        if (view == null || pageId == null) {
+        if (view == null) {
             return State.Builder().setAvailableCommands(Player.Commands.EMPTY).setPlaybackState(Player.STATE_IDLE).build()
         }
         val metadata = MediaMetadata.Builder()
@@ -26,20 +27,21 @@ class PageMediaPlayer(looper: Looper) : SimpleBasePlayer(looper) {
             .setArtist(view.artist)
             .setArtworkUri(view.artworkUrl?.let(Uri::parse))
             .build()
-        val item = MediaItemData.Builder(pageId).setMediaMetadata(metadata)
+        val mediaId = PageMediaSessionHub.mediaId
+        val item = MediaItemData.Builder(mediaId).setMediaItem(MediaItem.Builder().setMediaId(mediaId).build()).setMediaMetadata(metadata)
         view.durationMs?.let { item.setDurationUs(it * 1000) }
         val commands = Player.Commands.Builder()
             .addAll(Player.COMMAND_PLAY_PAUSE, Player.COMMAND_GET_CURRENT_MEDIA_ITEM, Player.COMMAND_GET_METADATA, Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD, Player.COMMAND_STOP)
         if (view.canNext) commands.add(Player.COMMAND_SEEK_TO_NEXT)
         if (view.canPrevious) commands.add(Player.COMMAND_SEEK_TO_PREVIOUS)
-        val rate = PageMediaSessionHub.item?.rate ?: 1f
         return State.Builder()
             .setAvailableCommands(commands.build())
             .setPlaylist(listOf(item.build()))
             .setCurrentMediaItemIndex(0)
             .setPlaybackState(Player.STATE_READY)
             .setPlayWhenReady(view.playing, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
-            .setContentPositionMs(if (view.playing) PositionSupplier.getExtrapolating(view.positionMs, rate) else PositionSupplier.getConstant(view.positionMs))
+            .setPlaybackParameters(PlaybackParameters(view.speed))
+            .setContentPositionMs(if (view.moving) PositionSupplier.getExtrapolating(view.positionMs, view.speed) else PositionSupplier.getConstant(view.positionMs))
             .setSeekBackIncrementMs(view.skipMs)
             .setSeekForwardIncrementMs(view.skipMs)
             .build()

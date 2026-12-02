@@ -270,14 +270,26 @@ class DevelopmentWebViewEngine(
             mainHandler.removeCallbacks(mediaAwayCheck)
             if (at != null) mainHandler.postAtTime(mediaAwayCheck, at)
         },
-        service = { run -> PageMediaServiceControl.run(appContext, run) },
+        service = { run ->
+            PageMediaSessionHub.serviceEvents = { event ->
+                mainHandler.post {
+                    when (event) {
+                        PageMediaServiceEvent.Created -> mediaAway.serviceCreated()
+                        PageMediaServiceEvent.Destroyed -> mediaAway.serviceDestroyed()
+                        PageMediaServiceEvent.Refused -> mediaAway.serviceRefused()
+                    }
+                }
+            }
+            PageMediaServiceControl.run(appContext, run)
+        },
         session = { item, skip ->
             PageMediaSessionHub.host = { id -> roster.page(id)?.state?.value?.url?.let(BrowserUrl::host) ?: "" }
             PageMediaSessionHub.pageTitle = { id -> roster.page(id)?.state?.value?.title ?: "" }
             PageMediaSessionHub.command = ::mediaCommand
             PageMediaSessionHub.publish(item, skip)
         },
-        playingNow = { now -> mediaKeeper.kept(now).firm.isNotEmpty() },
+        playingPages = { now -> mediaKeeper.playingPages(now) },
+        lapsesAt = { id -> mediaKeeper.lapsesAt(id) },
         outcome = { onPageMedia?.invoke(it) },
     )
 

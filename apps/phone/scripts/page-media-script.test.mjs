@@ -94,7 +94,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
       return this.stopped;
     }
     get ended() {
-      return false;
+      return this.finished === true;
     }
     get muted() {
       return false;
@@ -103,7 +103,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
       return 1;
     }
     get currentTime() {
-      return 0;
+      return this.time ?? 0;
     }
     get duration() {
       return this.length;
@@ -754,4 +754,26 @@ test("on Android a depart order is answered with what it paused, and its generat
   flush();
   assert.deepEqual(sent.filter((message) => message.type === "answer").at(-1), { type: "answer", token: "someoneelse", answer: 9, value: 0 });
   assert.equal(one.paused, false);
+});
+
+test("on Android a video that ends is reported paused with its position at its duration, which is how native tells ended from paused", () => {
+  const { Media, Event, flush, sent } = page({ android: true });
+  const one = new Media(90);
+  one.play();
+  flush();
+  one.time = 3;
+  one.stopped = true;
+  one.finished = true;
+  one.time = 90;
+  one.dispatchEvent(new Event("pause"));
+  one.dispatchEvent(new Event("ended"));
+  flush(0);
+  const reports = () => sent.filter((message) => message.type === "media");
+  const ending = reports().at(-1);
+  assert.equal(ending.state, "paused");
+  assert.equal(ending.position, 90);
+  assert.equal(ending.duration, 90);
+  assert.equal("ended" in ending, false);
+  flush(60_000);
+  assert.equal(reports().at(-1).state, "paused");
 });
