@@ -93,7 +93,12 @@ class KeystoreLoginsTest {
         val entry = store.offers(PageOrigin("shop.example", null)).single()
         val wrapped = java.util.Base64.getDecoder().decode(Regex("\"wrapped\":\"([^\"]+)\"").find(File(directory, LoginFiles.KEY).readText())!!.groupValues[1])
         val refused = runCatching { keys.decrypter(activation).doFinal(wrapped) }.exceptionOrNull()
-        assertTrue(refused.toString(), refused is android.security.keystore.UserNotAuthenticatedException)
+        val causes = generateSequence(refused) { it.cause }.toList()
+        val needsTheUser = causes.any { cause ->
+            cause is android.security.keystore.UserNotAuthenticatedException ||
+                (android.os.Build.VERSION.SDK_INT >= 33 && cause is android.security.KeyStoreException && cause.requiresUserAuthentication())
+        }
+        assertTrue(causes.joinToString(" <- "), needsTheUser)
         assertNull(store.dispatch(entry, keys.decrypter(activation)) { String(it) })
         assertTrue(keys.exists(activation))
         assertTrue(store.revoke())
