@@ -587,7 +587,10 @@ impl AppCoordinator {
                     pin,
                 })
             }
-            "duplicateTab" => act(Action::DuplicateTab { tab: need_tab()? }),
+            "duplicateTab" => act(Action::DuplicateTab {
+                tab: need_tab()?,
+                background: false,
+            }),
             "newGroupWithTabs" => {
                 let window = need_window()?;
                 let selected = state

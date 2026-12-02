@@ -301,6 +301,7 @@ pub struct Bridge {
     pub cast_screens: HashSet<i32>,
     pub imported_folders: Option<crate::bookmark_merge::ImportedFolders>,
     pub window_failures: HashMap<WindowId, u32>,
+    pub unattached: HashMap<WindowId, (u64, ardia_engine::Rect)>,
     pub menu_signature: Option<u64>,
     pub replace_notes: HashMap<TabId, ardia_ui::host::ReplaceNote>,
     pub pin_handoffs: crate::pin_handoff::Handoffs,
@@ -807,6 +808,7 @@ impl AppCoordinator {
         crate::webkit::content_rules::start(self.config.data_dir.as_deref(), None);
         self.install_webkit_services();
         crate::mouse_shortcuts::install(self.weak());
+        crate::scroll_phase::install();
         crate::scroll_zoom::install(self.weak());
         crate::page_window_drag::install(self.weak());
         crate::peek_links::watch_mouse();
@@ -1813,11 +1815,11 @@ impl AppCoordinator {
         }
     }
 
-    pub fn open_url(&self, url: &str) {
-        self.open_url_at(url, Batch::SINGLE);
+    pub fn open_url(&self, url: &str) -> bool {
+        self.open_url_at(url, Batch::SINGLE)
     }
 
-    pub fn open_url_at(&self, url: &str, batch: Batch) {
+    pub fn open_url_at(&self, url: &str, batch: Batch) -> bool {
         let state = self.store.snapshot();
         let scripted =
             state.settings.allow_javascript_from_apple_events && crate::links::runs_javascript(url);
@@ -1827,7 +1829,8 @@ impl AppCoordinator {
         else {
             ardia_telemetry::counts::count("incoming_links_refused");
             log::info!("refused a link from another app that Ardia doesn't open");
-            return self.settle_link(batch, None);
+            self.settle_link(batch, None);
+            return false;
         };
         let source = crate::link_sources::take(&url);
         if let Some(dir) = self.config.data_dir.as_deref() {
@@ -1868,6 +1871,7 @@ impl AppCoordinator {
             }
             me.route_external_link(url, source, batch, return_to);
         });
+        true
     }
 
     fn route_external_link(
@@ -2946,7 +2950,7 @@ impl Intent {
         match action {
             Action::Navigate { tab, .. } => Intent::Navigate(tab.clone()),
             Action::SetPinnedUrl { url: Some(_), .. } => Intent::NavigateIfMoved,
-            Action::DuplicateTab { tab } => Intent::Duplicate(tab.clone()),
+            Action::DuplicateTab { tab, .. } => Intent::Duplicate(tab.clone()),
             Action::DeleteProfile { profile } => {
                 let state = coordinator.store.snapshot();
                 let folder = crate::reconcile::canonical_profile_folder(&state, profile);
@@ -4636,9 +4640,13 @@ impl UiHost for AppCoordinator {
     fn onboarding_system(&self) -> ardia_ui::OnboardingSystem {
         #[cfg(target_os = "macos")]
         {
-            crate::system_setup::probe(&crate::system_setup::mac::MacSystem)
+            crate::system_setup::probe(&crate::system_setup::PlatformSystem)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            crate::system_setup::background::probed()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             ardia_ui::OnboardingSystem::default()
         }
@@ -4647,9 +4655,11 @@ impl UiHost for AppCoordinator {
     fn apply_onboarding_system(&self, choice: ardia_ui::OnboardingSystemChoice) {
         let allowed = !self.config.background && !self.config.scratch;
         let dir = self.config.data_dir.clone();
+        #[cfg(any(target_os = "linux", windows))]
+        crate::system_setup::background::apply(choice, allowed, dir);
         #[cfg(target_os = "macos")]
         {
-            let calls = crate::system_setup::mac::MacSystem;
+            let calls = crate::system_setup::PlatformSystem;
             let before = crate::system_setup::probe(&calls);
             let applied = crate::system_setup::apply(&calls, choice, before, allowed);
             if applied.became_default
@@ -4659,7 +4669,7 @@ impl UiHost for AppCoordinator {
                 crate::onboarding_doc::record_trial(&dir, ardia_state::store::now_ms());
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             let _ = (choice, allowed, dir);
         }

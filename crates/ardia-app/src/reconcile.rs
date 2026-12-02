@@ -224,6 +224,25 @@ impl AppCoordinator {
             if failures >= WINDOW_ATTEMPTS {
                 continue;
             }
+            if engine.app_owns_windows() {
+                let retry = {
+                    let bridge = self.bridge.lock();
+                    bridge
+                        .unattached
+                        .get(&window.id)
+                        .copied()
+                        .filter(|_| bridge.gpui.contains_key(&window.id))
+                };
+                match retry {
+                    Some((native, content)) => self.attach_app_window(
+                        &window.id,
+                        ardia_engine::NativeWindowHandle(native as usize as *mut std::ffi::c_void),
+                        content,
+                    ),
+                    None => self.request_gpui_window(&window.id, window.kind, None),
+                }
+                continue;
+            }
             let fallback = if window.kind == WindowKind::LittleArdia {
                 little_ardia_frame(state.settings.little_ardia_size)
             } else {
@@ -292,6 +311,55 @@ impl AppCoordinator {
             crate::acted_full_screen::join_full_screen_spaces(native.handle());
         }
         self.request_gpui_window(window, kind, host);
+    }
+
+    pub fn attach_app_window(
+        &self,
+        window: &WindowId,
+        native: ardia_engine::NativeWindowHandle,
+        content: Rect,
+    ) {
+        let Some(engine) = self.engine().filter(|engine| engine.app_owns_windows()) else {
+            return;
+        };
+        if self.engine_window(window).is_some() {
+            return;
+        }
+        match engine.attach_app_window(native, Some(content)) {
+            Ok(engine_window) => {
+                let mut bridge = self.bridge.lock();
+                bridge.unattached.remove(window);
+                bridge.windows.insert(window.clone(), engine_window);
+                drop(bridge);
+                self.mark_dirty();
+            }
+            Err(problem) => {
+                log::warn!("{window} couldn't take page content: {problem}");
+                let mut bridge = self.bridge.lock();
+                *bridge.window_failures.entry(window.clone()).or_default() += 1;
+                bridge
+                    .unattached
+                    .insert(window.clone(), (native.as_ptr() as usize as u64, content));
+                drop(bridge);
+                self.mark_dirty();
+            }
+        }
+    }
+
+    pub fn detach_app_windows(&self) {
+        let Some(engine) = self.engine().filter(|engine| engine.app_owns_windows()) else {
+            return;
+        };
+        let windows: Vec<EngineWindowId> = self
+            .bridge
+            .lock()
+            .windows
+            .iter()
+            .map(|(_, window)| *window)
+            .collect();
+        for window in windows {
+            engine.detach_app_window(window);
+        }
     }
 
     pub(crate) fn frame_sink(&self) -> crate::window_frames::FrameSink {
@@ -619,6 +687,7 @@ impl AppCoordinator {
                 bridge.window_profiles.remove(&window);
                 bridge.placeholders.remove(&window);
                 bridge.gpui_requested.remove(&window);
+                bridge.unattached.remove(&window);
             }
             self.forget_closed_window(&window);
             self.rehome_waiting_links(&window, state, engine);
@@ -717,6 +786,9 @@ impl AppCoordinator {
         if let Some(engine_tab) = active {
             let current = self.bridge.lock().engine_active.get(&window.id).copied();
             if current != Some(engine_tab) {
+                if let Some(previous) = current {
+                    self.cancel_scroll_for_engine_tab(previous);
+                }
                 let now = std::time::Instant::now();
                 self.bridge
                     .lock()
@@ -771,6 +843,7 @@ impl AppCoordinator {
             }
             self.note_tab_left_screen(tab);
             if let Some(engine_tab) = self.engine_tab(tab) {
+                self.cancel_scroll_for_engine_tab(engine_tab);
                 let _ = engine.note_shown(engine_tab, false);
                 let _ =
                     engine.tab_command(engine_tab, ardia_engine::TabCommand::ExitExclusiveAccess);
@@ -1765,6 +1838,27 @@ impl AppCoordinator {
         self.mark_dirty();
     }
 
+    fn cancel_scroll_for_engine_tab(&self, engine_tab: EngineTabId) {
+        #[cfg(target_os = "macos")]
+        {
+            let Some(side) = self.side() else {
+                return;
+            };
+            let handle = side
+                .borrow()
+                .views
+                .get(&engine_tab)
+                .map(|view| view.handle().0.cast_const());
+            if let Some(handle) = handle {
+                unsafe {
+                    crate::scroll_phase::cancel_for_ancestor_view_ptr(handle);
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = engine_tab;
+    }
+
     pub(crate) fn unbind_tab(&self, tab: &TabId) {
         let engine_tab = {
             let mut bridge = self.bridge.lock();
@@ -1794,6 +1888,7 @@ impl AppCoordinator {
             self.clear_page_media(tab);
         }
         if let Some(engine_tab) = engine_tab {
+            self.cancel_scroll_for_engine_tab(engine_tab);
             self.drop_tab_held_prompts(engine_tab);
             if let Some(side) = self.side() {
                 let (view, devtools) = {
@@ -1826,8 +1921,9 @@ impl AppCoordinator {
         let (Some(listed), Some(engine)) = (state.tab(copy.as_str()), self.engine()) else {
             return;
         };
+        let live = ardia_state::pin_share::live_page_of(&state, source);
         let (Some(source_tab), Some(engine_window), Some(profile)) = (
-            self.engine_tab(source),
+            self.engine_tab(&live),
             self.engine_window(&listed.window_id),
             self.engine_profile(&listed.profile_id),
         ) else {
