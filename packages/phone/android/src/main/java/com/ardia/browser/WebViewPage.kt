@@ -1238,7 +1238,10 @@ internal class WebViewPage(
         if (Looper.myLooper() == Looper.getMainLooper()) block() else engine.mainHandler.post(block)
     }
 
-    private inline fun update(transform: (PageState) -> PageState) = mutableState.update(transform)
+    private inline fun update(transform: (PageState) -> PageState) = mutableState.update { previous ->
+        val next = transform(previous)
+        if (previous.isLoading && !next.isLoading) next.copy(loadCompletions = previous.loadCompletions + 1) else next
+    }
 
     companion object {
         private const val ROOT_SCROLLER = "root"
