@@ -49,6 +49,19 @@ impl CaptureRect {
     pub fn copies(&self) -> bool {
         self.w > SMALLEST_DRAG && self.h > SMALLEST_DRAG
     }
+
+    pub fn in_frame(&self, pane: (f32, f32), frame: (f32, f32)) -> CaptureRect {
+        if pane.0 <= 0.0 || pane.1 <= 0.0 || frame.0 <= 0.0 || frame.1 <= 0.0 {
+            return *self;
+        }
+        let (across, down) = (frame.0 / pane.0, frame.1 / pane.1);
+        CaptureRect {
+            x: self.x * across,
+            y: self.y * down,
+            w: self.w * across,
+            h: self.h * down,
+        }
+    }
 }
 
 pub fn frame_fits(pane: (f32, f32), picture_points: (f32, f32)) -> bool {
@@ -178,6 +191,27 @@ mod tests {
         };
         assert_eq!(size_label(rect, 1600.0, 800.0), "400 \u{d7} 201");
         assert_eq!(size_label(rect, 0.0, 800.0), "200 \u{d7} 101");
+    }
+
+    #[test]
+    fn an_area_over_a_stretched_frame_maps_into_that_frame() {
+        let rect = CaptureRect {
+            x: 900.0,
+            y: 60.0,
+            w: 80.0,
+            h: 40.0,
+        };
+        assert_eq!(
+            rect.in_frame((1000.0, 600.0), (800.0, 600.0)),
+            CaptureRect {
+                x: 720.0,
+                y: 60.0,
+                w: 64.0,
+                h: 40.0
+            }
+        );
+        assert_eq!(rect.in_frame((800.0, 600.0), (800.0, 600.0)), rect);
+        assert_eq!(rect.in_frame((1000.0, 600.0), (0.0, 0.0)), rect);
     }
 
     #[test]

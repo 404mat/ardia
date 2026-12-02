@@ -69,9 +69,13 @@ impl BrowserWindowView {
         let pane = scene.pane;
         let size = pane_points(pane);
         let pixels_wide = scene.picture.size(0).width.0 as f32;
-        let label = scene
-            .drag
-            .map(|rect| size_label(rect, pixels_wide, scene.picture_points.0));
+        let label = scene.drag.map(|rect| {
+            size_label(
+                rect.in_frame(size, scene.picture_points),
+                pixels_wide,
+                scene.picture_points.0,
+            )
+        });
         div()
             .id("capture-overlay")
             .debug_selector(|| "capture-overlay".into())

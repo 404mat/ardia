@@ -181,8 +181,13 @@ impl BrowserWindowView {
         };
         press.move_to(page_point(pane, event.position));
         if let Some(rect) = press.rect().filter(CaptureRect::copies) {
+            let frame = self
+                .host
+                .capture_shown(&self.window_id)
+                .map_or(press.bounds, |shown| shown.picture_points);
             self.capture.ending = true;
-            self.host.capture_area(&self.window_id, rect);
+            self.host
+                .capture_area(&self.window_id, rect.in_frame(press.bounds, frame));
         }
         cx.notify();
     }

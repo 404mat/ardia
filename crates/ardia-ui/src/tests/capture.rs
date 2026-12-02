@@ -269,4 +269,20 @@ fn a_frame_that_no_longer_fits_the_page_is_retaken_once(cx: &mut TestAppContext)
         vec![HostCall::RefreshCapture(browser.window.clone())]
     );
     assert_eq!(overlay(&browser, cx), Some(pane));
+    let from = pane.origin + point(px(100.0), px(80.0));
+    drag(&browser, cx, from, from + point(px(200.0), px(100.0)));
+    let width = f32::from(pane.size.width);
+    let across = (width + 40.0) / width;
+    assert_eq!(
+        capture_calls(&browser),
+        vec![HostCall::CaptureArea {
+            window: browser.window.clone(),
+            area: CaptureRect {
+                x: 100.0 * across,
+                y: 80.0,
+                w: 200.0 * across,
+                h: 100.0,
+            },
+        }]
+    );
 }

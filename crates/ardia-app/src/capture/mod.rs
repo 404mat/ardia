@@ -93,12 +93,15 @@ impl AppCoordinator {
     }
 
     fn capture_frame_arrived(&self, window: WindowId, attempt: u64, frame: Option<CaptureFrame>) {
+        let kept = frame.as_ref().map(|frame| frame.frame);
         let taken = frame.and_then(picture_of);
-        let outcome = self
+        let unreadable = kept.filter(|_| taken.is_none());
+        let mut outcome = self
             .bridge
             .lock()
             .capture
             .frame_arrived(&window, attempt, taken);
+        outcome.released.extend(unreadable);
         if let Some(engine) = self.engine() {
             for frame in &outcome.released {
                 engine.release_capture(*frame);
@@ -196,6 +199,10 @@ impl AppCoordinator {
     }
 
     pub(crate) fn capture_document_committed(&self, tab: &TabId) {
+        self.end_captures_of_tab(tab);
+    }
+
+    pub(crate) fn end_captures_of_tab(&self, tab: &TabId) {
         let windows = self.bridge.lock().capture.windows_of(tab);
         for window in windows {
             self.end_capture_in(&window);
@@ -217,5 +224,34 @@ impl AppCoordinator {
             window: window.clone(),
             toast,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ardia_state::WindowId;
+
+    use crate::tab_lifecycle::tests::World;
+
+    #[test]
+    fn a_closed_window_or_an_unbound_tab_ends_its_capture() {
+        let world = World::new(1);
+        let window = world.app.store().snapshot().window_order[0].clone();
+        let other = WindowId::new("capture-other");
+        let hidden = world.hidden[0].clone();
+        assert!(
+            world
+                .app
+                .bridge
+                .lock()
+                .capture
+                .begin(&window, &world.front, None)
+        );
+        assert!(world.app.bridge.lock().capture.begin(&other, &hidden, None));
+        world.app.unbind_tab(&hidden);
+        assert!(world.app.capture_shown_in(&other).is_none());
+        assert!(world.app.capture_shown_in(&window).is_some());
+        world.app.forget_closed_window(&window);
+        assert!(world.app.capture_shown_in(&window).is_none());
     }
 }
