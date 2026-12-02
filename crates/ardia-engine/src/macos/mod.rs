@@ -376,6 +376,18 @@ fn payload(completion: Completion) -> EngineResult<Value> {
     completion.into_json()
 }
 
+fn captured_frame(reply: &Value, frame: u64, bgra: Vec<u8>) -> Option<crate::CaptureFrame> {
+    let frame = crate::CaptureFrame {
+        frame,
+        width: field(reply, "width").ok()?,
+        height: field(reply, "height").ok()?,
+        points_width: field(reply, "pointsWidth").ok()?,
+        points_height: field(reply, "pointsHeight").ok()?,
+        bgra,
+    };
+    frame.is_whole().then_some(frame)
+}
+
 fn page_window_drag_eligible(reply: &Value) -> EngineResult<bool> {
     field(reply, "eligible")
 }
@@ -1466,30 +1478,20 @@ impl BrowserEngine for MacEngine {
     }
 
     fn capture_frame(&self, tab: EngineTabId) -> Reply<Option<crate::CaptureFrame>> {
-        self.tab_async(tab, &json!({ "op": "captureFrame" }), |completion| {
-            let bgra = completion.bytes.clone().unwrap_or_default();
+        self.tab_async(tab, &json!({ "op": "captureFrame" }), |mut completion| {
+            let bgra = completion.bytes.take().unwrap_or_default();
             let reply = payload(completion)?;
             if !field::<bool>(&reply, "taken")? {
                 return Ok(None);
             }
-            let frame = crate::CaptureFrame {
-                frame: field(&reply, "frame")?,
-                width: field(&reply, "width")?,
-                height: field(&reply, "height")?,
-                points_width: field(&reply, "pointsWidth")?,
-                points_height: field(&reply, "pointsHeight")?,
-                bgra,
-            };
-            if frame.is_whole() {
-                Ok(Some(frame))
-            } else {
-                if frame.frame > 0 {
-                    let _ = unsafe { ffi::ardia_bridge_capture_release(frame.frame) };
-                }
-                Err(EngineError::BadReply(
-                    "the frame's pixels don't fill it".into(),
-                ))
+            let kept: u64 = field(&reply, "frame")?;
+            let frame = captured_frame(&reply, kept, bgra);
+            if frame.is_none() && kept > 0 {
+                let _ = unsafe { ffi::ardia_bridge_capture_release(kept) };
             }
+            frame
+                .map(Some)
+                .ok_or_else(|| EngineError::BadReply("the frame's pixels don't fill it".into()))
         })
     }
 
@@ -1497,8 +1499,8 @@ impl BrowserEngine for MacEngine {
         submit_async(
             |json, id| unsafe { ffi::ardia_bridge_capture_copy(frame, json, id) },
             &area,
-            |completion| {
-                let png = completion.bytes.clone().unwrap_or_default();
+            |mut completion| {
+                let png = completion.bytes.take().unwrap_or_default();
                 let reply = payload(completion)?;
                 Ok(crate::CapturedImage {
                     width: field(&reply, "width")?,

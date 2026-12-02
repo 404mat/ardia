@@ -6,13 +6,7 @@ pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
 pub const SWIPE_STEP: f32 = 32.0;
 pub const SWIPE_PAUSE: Duration = Duration::from_millis(300);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Asking {
-    #[default]
-    Idle,
-    Busy,
-    BusyAgain,
-}
+pub type Viewport = (f32, f32, f32, f32);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ask {
@@ -24,7 +18,7 @@ pub struct Ask {
 struct Asked {
     ask: u64,
     point: (f32, f32),
-    scrolls: u64,
+    generation: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -49,24 +43,47 @@ pub enum Wheel {
     Notch(f32),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Blocks {
-    asking: Asking,
     asks: u64,
+    generation: u64,
+    viewport: Option<Viewport>,
+    ready: bool,
     asked: Option<Asked>,
     hover: Option<(f32, f32)>,
     last_pointer: Option<(f32, f32)>,
     click: Option<(f32, f32)>,
     answered: Option<(f32, f32)>,
+    gave_up: Option<(f32, f32)>,
     candidates: Vec<CaptureRect>,
     level: Option<usize>,
     pinned: Option<CaptureRect>,
     lens: Option<CaptureRect>,
-    lens_scrolls: u64,
-    scrolls: u64,
-    awaiting_frame: bool,
     wheel: f32,
     wheel_at: Option<Duration>,
+}
+
+impl Default for Blocks {
+    fn default() -> Blocks {
+        Blocks {
+            asks: 0,
+            generation: 0,
+            viewport: None,
+            ready: true,
+            asked: None,
+            hover: None,
+            last_pointer: None,
+            click: None,
+            answered: None,
+            gave_up: None,
+            candidates: Vec::new(),
+            level: None,
+            pinned: None,
+            lens: None,
+            wheel: 0.0,
+            wheel_at: None,
+        }
+    }
 }
 
 impl Blocks {
@@ -89,10 +106,38 @@ impl Blocks {
         !(self.candidates.is_empty() && self.lens.is_none() && self.hover.is_some())
     }
 
+    pub fn sync(
+        &mut self,
+        viewport: Viewport,
+        ready: bool,
+        pointer: Option<(f32, f32)>,
+    ) -> Outcome {
+        let moved = self.viewport.is_some_and(|before| before != viewport);
+        if moved || (self.ready && !ready) {
+            self.invalidate();
+        }
+        let opened = ready && (moved || !self.ready || self.viewport.is_none());
+        self.viewport = Some(viewport);
+        self.ready = ready;
+        if !opened {
+            return Outcome::default();
+        }
+        if let Some(point) = pointer {
+            self.hover = Some(point);
+            self.last_pointer = Some(point);
+        }
+        Outcome::asking(self.pump())
+    }
+
+    pub fn scrolled(&mut self) {
+        self.invalidate();
+        self.ready = false;
+    }
+
     pub fn hover_at(&mut self, point: (f32, f32)) -> Outcome {
         self.hover = Some(point);
         self.last_pointer = Some(point);
-        Outcome::asking(self.request())
+        Outcome::asking(self.pump())
     }
 
     pub fn left(&mut self, point: Option<(f32, f32)>) {
@@ -111,26 +156,23 @@ impl Blocks {
     }
 
     pub fn click(&mut self, point: (f32, f32)) -> Outcome {
-        if let Some(lens) = self
-            .lens
-            .filter(|lens| lens.contains(point) && self.current())
-        {
+        if let Some(lens) = self.settled().filter(|lens| lens.contains(point)) {
             return Outcome::copying(Some(lens));
         }
         self.click = Some(point);
         self.hover = Some(point);
-        Outcome::asking(self.request())
+        Outcome::asking(self.pump())
     }
 
     pub fn confirm(&mut self) -> Outcome {
-        if let Some(lens) = self.lens.filter(|_| self.current()) {
-            return Outcome::copying(Some(lens));
-        }
         let Some(point) = self.hover else {
             return Outcome::default();
         };
+        if let Some(lens) = self.settled() {
+            return Outcome::copying(Some(lens));
+        }
         self.click = Some(point);
-        Outcome::asking(self.request())
+        Outcome::asking(self.pump())
     }
 
     pub fn step(&mut self, outward: bool) -> bool {
@@ -146,7 +188,6 @@ impl Blocks {
         self.level = Some(next);
         self.pinned = Some(self.candidates[next]);
         self.lens = self.pinned;
-        self.lens_scrolls = self.scrolls;
         true
     }
 
@@ -177,112 +218,78 @@ impl Blocks {
         }
     }
 
-    pub fn scrolled(&mut self) {
-        self.pinned = None;
-        self.candidates.clear();
-        self.level = None;
-        self.answered = None;
-        self.click = None;
-        self.scrolls += 1;
-        self.awaiting_frame = true;
-    }
-
-    pub fn resized(&mut self) {
-        self.scrolled();
-    }
-
-    pub fn frame_arrived(&mut self, pointer: Option<(f32, f32)>) -> Outcome {
-        let waited = std::mem::take(&mut self.awaiting_frame);
-        if let Some(point) = pointer {
-            self.hover = Some(point);
-            self.last_pointer = Some(point);
-        }
-        if !waited && pointer.is_none() {
-            return Outcome::default();
-        }
-        Outcome::asking(self.request())
-    }
-
     pub fn answer(&mut self, lookup: &CaptureLookup, pressing: bool) -> Outcome {
         let Some(asked) = self.asked.filter(|asked| asked.ask == lookup.ask) else {
             return Outcome::default();
         };
         if lookup.timed_out {
-            return self.timed_out(asked.ask);
+            return self.timed_out(asked.ask, pressing);
         }
         self.asked = None;
-        let copy = if asked.scrolls == self.scrolls && !pressing {
-            self.answered(lookup, asked.point)
-        } else {
-            None
-        };
-        if copy.is_some() {
-            self.asking = Asking::Idle;
-            return Outcome::copying(copy);
+        if asked.generation == self.generation {
+            let copy = self.answered(lookup, asked.point);
+            if pressing {
+                self.click = None;
+            } else if copy.is_some() {
+                return Outcome::copying(copy);
+            }
         }
-        if self.asking == Asking::BusyAgain {
-            self.asking = Asking::Busy;
-            Outcome::asking(self.ask_page())
-        } else {
-            self.asking = Asking::Idle;
-            Outcome::default()
-        }
+        Outcome::asking(self.pump())
     }
 
-    pub fn timed_out(&mut self, ask: u64) -> Outcome {
-        if self.asked.is_none_or(|asked| asked.ask != ask) {
+    pub fn timed_out(&mut self, ask: u64, pressing: bool) -> Outcome {
+        let Some(asked) = self.asked.filter(|asked| asked.ask == ask) else {
             return Outcome::default();
-        }
-        self.asked = None;
-        let taken = self.click.and_then(|point| {
-            self.lens
-                .filter(|lens| lens.contains(point) && self.lens_scrolls == self.scrolls)
-        });
-        if taken.is_some() {
-            self.click = None;
-            self.asking = Asking::Idle;
-            return Outcome::copying(taken);
-        }
-        if self.asking == Asking::BusyAgain {
-            self.asking = Asking::Busy;
-            return Outcome::asking(self.ask_page());
-        }
-        self.click = None;
-        self.asking = Asking::Idle;
-        Outcome::default()
-    }
-
-    fn current(&self) -> bool {
-        self.pinned.is_some() || (self.asking == Asking::Idle && self.answered == self.hover)
-    }
-
-    fn request(&mut self) -> Option<Ask> {
-        if self.awaiting_frame {
-            return None;
-        }
-        match self.asking {
-            Asking::Idle => {
-                self.asking = Asking::Busy;
-                self.ask_page()
-            }
-            Asking::Busy => {
-                self.asking = Asking::BusyAgain;
-                None
-            }
-            Asking::BusyAgain => None,
-        }
-    }
-
-    fn ask_page(&mut self) -> Option<Ask> {
-        let Some(point) = self.click.or(self.hover).filter(|_| !self.awaiting_frame) else {
-            self.asking = Asking::Idle;
-            return None;
         };
+        self.asked = None;
+        if asked.generation == self.generation {
+            self.gave_up = Some(asked.point);
+        }
+        if let Some(point) = self.click {
+            let held = self.lens.filter(|lens| lens.contains(point));
+            if held.is_some() && !pressing {
+                self.click = None;
+                return Outcome::copying(held);
+            }
+            if pressing || self.gave_up == Some(point) {
+                self.click = None;
+            }
+        }
+        Outcome::asking(self.pump())
+    }
+
+    fn invalidate(&mut self) {
+        self.generation += 1;
+        self.candidates.clear();
+        self.level = None;
+        self.pinned = None;
+        self.lens = None;
+        self.answered = None;
+        self.gave_up = None;
+        self.click = None;
+    }
+
+    fn settled(&self) -> Option<CaptureRect> {
+        let answered =
+            self.asked.is_none() && self.answered.is_some() && self.answered == self.hover;
+        self.lens
+            .filter(|_| self.ready && (self.pinned.is_some() || answered))
+    }
+
+    fn pump(&mut self) -> Option<Ask> {
+        if !self.ready || self.asked.is_some() {
+            return None;
+        }
+        let point = self.click.or(self.hover)?;
+        let done = self.answered == Some(point) || self.gave_up == Some(point);
+        if done && self.click.is_none() {
+            return None;
+        }
         self.asks += 1;
         self.asked = Some(Asked {
             ask: self.asks,
             point,
-            scrolls: self.scrolls,
+            generation: self.generation,
         });
         Some(Ask {
             ask: self.asks,
@@ -293,6 +300,7 @@ impl Blocks {
     fn answered(&mut self, lookup: &CaptureLookup, point: (f32, f32)) -> Option<CaptureRect> {
         let clicked = self.click == Some(point);
         self.answered = Some(point);
+        self.gave_up = None;
         if clicked {
             self.click = None;
         }
@@ -310,14 +318,12 @@ impl Blocks {
                 Some(kept) => self.level = Some(kept),
                 None => {
                     self.lens = Some(held);
-                    self.lens_scrolls = self.scrolls;
                     return clicked.then_some(held);
                 }
             },
             None => self.pinned = None,
         }
         self.lens = self.level.map(|level| self.candidates[level]);
-        self.lens_scrolls = self.scrolls;
         if clicked { self.lens } else { None }
     }
 }
@@ -325,6 +331,16 @@ impl Blocks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const VIEW: Viewport = (0.0, 0.0, 800.0, 600.0);
+    const WIDER: Viewport = (0.0, 0.0, 1000.0, 600.0);
+    const MOVED: Viewport = (40.0, 0.0, 800.0, 600.0);
+
+    fn ready() -> Blocks {
+        let mut blocks = Blocks::default();
+        blocks.sync(VIEW, true, None);
+        blocks
+    }
 
     fn block(x: f32, y: f32, w: f32, h: f32) -> CaptureRect {
         CaptureRect { x, y, w, h }
@@ -350,7 +366,7 @@ mod tests {
 
     #[test]
     fn one_lookup_goes_out_at_a_time_and_the_latest_spot_follows() {
-        let mut blocks = Blocks::default();
+        let mut blocks = ready();
         let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
         assert_eq!(blocks.hover_at((120.0, 120.0)).ask, None);
         assert_eq!(blocks.hover_at((130.0, 120.0)).ask, None);
@@ -367,9 +383,9 @@ mod tests {
 
     #[test]
     fn an_old_answer_is_dropped() {
-        let mut blocks = Blocks::default();
+        let mut blocks = ready();
         let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
-        blocks.timed_out(first.ask);
+        blocks.timed_out(first.ask, false);
         let second = blocks.hover_at((120.0, 110.0)).ask.expect("asks again");
         assert_eq!(
             blocks.answer(&answer(first, nested(), Some(0)), false),
@@ -382,7 +398,7 @@ mod tests {
 
     #[test]
     fn a_chosen_depth_holds_while_the_pointer_stays_inside_it() {
-        let mut blocks = Blocks::default();
+        let mut blocks = ready();
         let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
         blocks.answer(&answer(first, nested(), Some(0)), false);
         assert!(blocks.step(true));
@@ -396,7 +412,7 @@ mod tests {
 
     #[test]
     fn a_precise_swipe_steps_once_per_thirty_two_points() {
-        let mut blocks = Blocks::default();
+        let mut blocks = ready();
         let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
         blocks.answer(&answer(first, nested(), Some(0)), false);
         let at = Duration::from_secs(5);
@@ -412,7 +428,7 @@ mod tests {
 
     #[test]
     fn a_scroll_waits_for_the_new_frame_before_asking_again() {
-        let mut blocks = Blocks::default();
+        let mut blocks = ready();
         let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
         blocks.scrolled();
         assert_eq!(
@@ -422,7 +438,7 @@ mod tests {
         assert!(!blocks.step(true));
         assert_eq!(blocks.hover_at((115.0, 110.0)).ask, None);
         assert_eq!(
-            blocks.frame_arrived(None).ask,
+            blocks.sync(VIEW, true, None).ask,
             Some(Ask {
                 ask: 2,
                 point: (115.0, 110.0)
@@ -432,23 +448,23 @@ mod tests {
 
     #[test]
     fn a_waiting_click_takes_the_outline_it_is_inside_when_the_lookup_times_out() {
-        let mut blocks = Blocks::default();
+        let mut blocks = ready();
         let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
         blocks.answer(&answer(first, nested(), Some(1)), false);
         let moved = blocks.hover_at((150.0, 150.0)).ask.expect("asks");
         assert_eq!(blocks.click((150.0, 150.0)).copy, None);
-        assert_eq!(blocks.timed_out(moved.ask).copy, Some(nested()[1]));
+        assert_eq!(blocks.timed_out(moved.ask, false).copy, Some(nested()[1]));
     }
 
     #[test]
     fn a_resize_drops_the_answer_and_asks_again_once_the_new_frame_is_in() {
-        let mut blocks = Blocks::default();
+        let mut blocks = ready();
         let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
         blocks.answer(&answer(first, nested(), Some(1)), false);
-        blocks.resized();
+        blocks.sync(WIDER, false, None);
         assert_eq!(blocks.confirm(), Outcome::default());
         assert_eq!(
-            blocks.frame_arrived(None).ask,
+            blocks.sync(WIDER, true, None).ask,
             Some(Ask {
                 ask: 2,
                 point: (110.0, 110.0)
@@ -458,26 +474,80 @@ mod tests {
 
     #[test]
     fn a_lookup_that_times_out_after_a_scroll_copies_nothing_from_before_it() {
-        let mut blocks = Blocks::default();
+        let mut blocks = ready();
         let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
         blocks.answer(&answer(first, nested(), Some(1)), false);
         let moving = blocks.hover_at((150.0, 150.0)).ask.expect("asks");
         assert_eq!(blocks.click((150.0, 150.0)).copy, None);
         blocks.scrolled();
-        assert_eq!(blocks.timed_out(moving.ask), Outcome::default());
+        assert_eq!(blocks.timed_out(moving.ask, false), Outcome::default());
     }
 
     #[test]
     fn a_timed_out_lookup_asks_for_where_the_pointer_went() {
-        let mut blocks = Blocks::default();
+        let mut blocks = ready();
         let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
         assert_eq!(blocks.hover_at((500.0, 300.0)).ask, None);
         assert_eq!(
-            blocks.timed_out(first.ask).ask,
+            blocks.timed_out(first.ask, false).ask,
             Some(Ask {
                 ask: 2,
                 point: (500.0, 300.0)
             })
         );
+    }
+
+    #[test]
+    fn a_moved_page_area_drops_the_outline_and_asks_where_the_pointer_is() {
+        let mut blocks = ready();
+        let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
+        blocks.answer(&answer(first, nested(), Some(0)), false);
+        assert_eq!(blocks.lens(), Some(nested()[0]));
+        assert_eq!(
+            blocks.sync(MOVED, true, Some((70.0, 110.0))).ask,
+            Some(Ask {
+                ask: 2,
+                point: (70.0, 110.0)
+            })
+        );
+        assert_eq!(blocks.lens(), None);
+    }
+
+    #[test]
+    fn a_timeout_during_a_press_copies_nothing() {
+        let mut blocks = ready();
+        let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
+        blocks.answer(&answer(first, nested(), Some(1)), false);
+        let moved = blocks.hover_at((150.0, 150.0)).ask.expect("asks");
+        assert_eq!(blocks.click((150.0, 150.0)).copy, None);
+        assert_eq!(blocks.timed_out(moved.ask, true), Outcome::default());
+    }
+
+    #[test]
+    fn a_click_whose_lookup_gives_up_lets_the_pointer_be_asked() {
+        let mut blocks = ready();
+        let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
+        assert_eq!(blocks.click((110.0, 110.0)).ask, None);
+        assert_eq!(blocks.hover_at((400.0, 300.0)).ask, None);
+        assert_eq!(
+            blocks.timed_out(first.ask, false),
+            Outcome {
+                ask: Some(Ask {
+                    ask: 2,
+                    point: (400.0, 300.0)
+                }),
+                copy: None
+            }
+        );
+    }
+
+    #[test]
+    fn return_copies_nothing_once_the_pointer_left() {
+        let mut blocks = ready();
+        let first = blocks.hover_at((110.0, 110.0)).ask.expect("asks");
+        blocks.answer(&answer(first, nested(), Some(0)), false);
+        assert!(blocks.step(true));
+        blocks.left(Some((900.0, 110.0)));
+        assert_eq!(blocks.confirm(), Outcome::default());
     }
 }
