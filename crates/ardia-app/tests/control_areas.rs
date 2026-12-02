@@ -112,7 +112,12 @@ impl Rig {
         loop {
             self.app.pump();
             if let Ok(reply) = self.lines.try_recv() {
-                let reply = reply.expect("a reply line");
+                let reply = reply.unwrap_or_else(|| {
+                    panic!(
+                        "the socket closed while {method} waited for its reply (cliControl {})",
+                        self.app.store().snapshot().settings.cli_control
+                    )
+                });
                 assert_eq!(reply["id"], json!(self.next_id));
                 return reply;
             }
@@ -156,7 +161,12 @@ impl Rig {
         loop {
             self.app.pump();
             if let Ok(reply) = self.lines.try_recv() {
-                let reply = reply.expect("a reply line");
+                let reply = reply.unwrap_or_else(|| {
+                    panic!(
+                        "the socket closed while {method} waited for its reply (cliControl {})",
+                        self.app.store().snapshot().settings.cli_control
+                    )
+                });
                 assert_eq!(reply["id"], json!(self.next_id));
                 return reply;
             }
