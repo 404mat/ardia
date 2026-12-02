@@ -118,8 +118,9 @@ pub fn bundled_extension_in(resources: &Path) -> Option<PathBuf> {
 
 pub fn bundled_extension() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let contents = exe.parent()?.parent()?;
-    bundled_extension_in(&contents.join("Resources"))
+    let dir = exe.parent()?;
+    bundled_extension_in(&dir.join("Resources"))
+        .or_else(|| bundled_extension_in(&dir.parent()?.join("Resources")))
 }
 
 pub fn bundled_version(extension: Option<&Path>) -> String {

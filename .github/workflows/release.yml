@@ -11,6 +11,10 @@ on:
         description: Dry run, a release candidate that publishes nothing
         type: boolean
         default: true
+      windows:
+        description: Build and ship the GPUI Windows installers (x64 and arm64).
+        type: boolean
+        default: false
       gpui_ref:
         description: The full 40-character commit SHA of the Mac app (crates/ardia-app) to build, the dispatched commit when empty. A full GPUI run from a main or release-tag push must have passed on it and no check on it may have failed. Use the same SHA for the dry run and the release.
         type: string
@@ -452,8 +456,18 @@ jobs:
           { echo "### GPUI smoke"; echo '```'; grep -E '^(PASS|FAIL|INFO|SKIP)' "$RUNNER_TEMP/gpui-smoke.log" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
 
+  windows:
+    needs: preflight
+    if: ${{ inputs.windows }}
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/windows.yml
+    with:
+      version: ${{ inputs.version }}
+
   publish:
-    needs: [preflight, checks, sign, gpui-smoke]
+    needs: [preflight, checks, sign, gpui-smoke, windows]
     if: ${{ !cancelled() && needs.checks.result == 'success' && needs.sign.result == 'success' && needs.gpui-smoke.result == 'success' }}
     runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 30
@@ -467,6 +481,19 @@ jobs:
         with:
           name: release
           path: dist/${{ inputs.version }}
+      - if: needs.windows.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: windows-release-*
+          merge-multiple: true
+          path: dist/${{ inputs.version }}/windows
+      - name: Windows assets
+        if: needs.windows.result != 'success'
+        env:
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+        run: |
+          echo "::warning::the Windows job ended $WINDOWS_RESULT, so v$VERSION ships without the Windows installers"
+          echo "- Windows: skipped (the windows job ended $WINDOWS_RESULT)" >> "$GITHUB_STEP_SUMMARY"
       - name: The app's symbols
         run: |
           for file in "dist/$VERSION/Ardia-$VERSION-symbols.tar.xz" "dist/$VERSION/Ardia-$VERSION-uuids.txt"; do

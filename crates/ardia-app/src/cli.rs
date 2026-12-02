@@ -151,10 +151,19 @@ pub fn same_folder(a: &Path, b: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
         return first.dev() == second.dev() && first.ino() == second.ino();
     }
-    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let resolved = |path: &Path| {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if cfg!(target_os = "windows") {
+            let text = path.to_string_lossy();
+            if let Some(stripped) = text.strip_prefix(r"\\?\") {
+                return PathBuf::from(stripped);
+            }
+        }
+        path
+    };
     let trimmed = |path: PathBuf| path.components().collect::<PathBuf>();
     let (first, second) = (trimmed(resolved(a)), trimmed(resolved(b)));
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
         first.to_string_lossy().to_lowercase() == second.to_string_lossy().to_lowercase()
     } else {
         first == second
@@ -210,11 +219,11 @@ pub fn default_data_dir(home: Option<&Path>, env: &dyn Fn(&str) -> Option<String
         home.join("Library/Application Support")
             .join(mac_data_folder(main_bundle_id().as_deref()))
     } else if cfg!(target_os = "windows") {
-        env("APPDATA")
+        env("LOCALAPPDATA")
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("AppData/Roaming"))
-            .join("Ardia GPUI")
+            .unwrap_or_else(|| home.join("AppData/Local"))
+            .join("Ardia")
     } else {
         env("XDG_DATA_HOME")
             .filter(|dir| !dir.is_empty())
@@ -335,7 +344,14 @@ pub fn parse(
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from)
     });
-    let installed = default_data_dir(env("HOME").map(PathBuf::from).as_deref(), env);
+    let home = env("HOME")
+        .or_else(|| {
+            cfg!(target_os = "windows")
+                .then(|| env("USERPROFILE"))
+                .flatten()
+        })
+        .map(PathBuf::from);
+    let installed = default_data_dir(home.as_deref(), env);
     let scratch = named
         .as_deref()
         .is_some_and(|named| !same_folder(named, &installed));
@@ -374,7 +390,11 @@ fn is_symlink(path: &Path) -> bool {
 
 impl LaunchConfig {
     pub fn chromium_data_dir(&self) -> PathBuf {
-        self.data_dir.join("Chromium")
+        if cfg!(target_os = "windows") && !self.scratch {
+            self.data_dir.join("User Data")
+        } else {
+            self.data_dir.join("Chromium")
+        }
     }
 
     pub fn socket_path(&self) -> PathBuf {
@@ -927,5 +947,29 @@ mod tests {
             None,
             Some("0.2.50-nightly.3")
         ));
+    }
+
+    #[test]
+    fn installed_and_scratch_chromium_dirs_match_the_platform_engine() {
+        let installed = config(&[], &[("HOME", "/Users/x"), ("LOCALAPPDATA", r"C:\Local")]);
+        assert!(!installed.scratch);
+        if cfg!(target_os = "windows") {
+            assert_eq!(installed.data_dir, PathBuf::from(r"C:\Local").join("Ardia"));
+            assert_eq!(
+                installed.chromium_data_dir(),
+                installed.data_dir.join("User Data")
+            );
+        } else {
+            assert_eq!(
+                installed.chromium_data_dir(),
+                installed.data_dir.join("Chromium")
+            );
+        }
+        let scratch = config(&[], &[("HOME", "/Users/x"), ("ARDIA_DATA_DIR", "/tmp/s")]);
+        assert!(scratch.scratch);
+        assert_eq!(
+            scratch.chromium_data_dir(),
+            scratch.data_dir.join("Chromium")
+        );
     }
 }
