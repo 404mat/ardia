@@ -66,7 +66,7 @@ inline std::string DataDirSwitchValue(const std::vector<std::string>& argv,
     }
     if (arg == kFlag && i + 1 < argv.size()) {
       const std::string_view next(argv[i + 1]);
-      if (!next.empty()) {
+      if (!next.empty() && next != "--" && !next.starts_with("--")) {
         found.assign(next);
         ++i;
       }
@@ -89,7 +89,7 @@ inline std::optional<std::string> ResolveAppDataDir(
   if (!env_data_dir.empty()) {
     return TrimTrailingSlashes(env_data_dir);
   }
-  if (!xdg_data_home.empty()) {
+  if (!xdg_data_home.empty() && xdg_data_home.front() == '/') {
     return JoinPath(xdg_data_home, kDefaultAppDataFolder);
   }
   if (!home.empty()) {

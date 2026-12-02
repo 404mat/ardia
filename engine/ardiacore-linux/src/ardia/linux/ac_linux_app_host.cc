@@ -31,6 +31,7 @@
 #include "ardia/linux/ac_linux_x11_host.h"
 #include "ardia/linux/public/ardia_engine_api.h"
 #include "base/auto_reset.h"
+#include "base/callback_list.h"
 #include "base/command_line.h"
 #include "base/containers/span.h"
 #include "base/files/file_path.h"
@@ -95,6 +96,7 @@
 #include "components/input/native_web_keyboard_event.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
+#include "components/prefs/pref_service.h"
 #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/tabs/public/tab_interface.h"
@@ -774,7 +776,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
     if (!browser_observation_.IsObserving()) {
       browser_observation_.Observe(GlobalBrowserCollection::GetInstance());
+      GlobalBrowserCollection::GetInstance()->ForEach(
+          [this](BrowserWindowInterface* browser) {
+            OnBrowserCreated(browser);
+            return true;
+          });
     }
+    closing_all_browsers_subscription_ = chrome::AddClosingAllBrowsersCallback(
+        base::BindRepeating(&LinuxAppHost::OnClosingAllBrowsers,
+                            weak_factory_.GetWeakPtr()));
 
     dlerror();
     library_handle_ = dlopen(library_path.value().c_str(), RTLD_NOW | RTLD_LOCAL);
@@ -841,6 +851,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void StopLibrary() {
+    closing_all_browsers_subscription_ = {};
     terminate_check_timer_.Stop();
     pending_terminate_attempt_.reset();
     quit_committed_ = true;
@@ -1400,6 +1411,19 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
   }
 
+  void OnClosingAllBrowsers(bool closing) {
+    if (closing) {
+      return;
+    }
+    quit_committed_ = false;
+    if (!keep_alive_ &&
+        (TheLifecycle().phase() == AppPhase::kRunning ||
+         TheLifecycle().phase() == AppPhase::kStarting)) {
+      keep_alive_ = std::make_unique<ScopedKeepAlive>(
+          KeepAliveOrigin::APP_CONTROLLER, KeepAliveRestartOption::DISABLED);
+    }
+  }
+
   void CheckTerminateHeld(uint64_t attempt) {
     if (!pending_terminate_attempt_ || *pending_terminate_attempt_ != attempt) {
       terminate_check_timer_.Stop();
@@ -1408,6 +1432,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
     base::DictValue question;
     question.Set("question", "holdsTerminate");
     const std::optional<std::string> answer_json = AskQuestion(question);
+    if (!pending_terminate_attempt_ || *pending_terminate_attempt_ != attempt) {
+      terminate_check_timer_.Stop();
+      return;
+    }
     bool held = false;
     if (answer_json) {
       std::optional<base::Value> parsed =
@@ -1515,35 +1543,44 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return nullptr;
   }
 
-  content::WebContents* FindOffered(const std::string& adopt) const {
+  std::optional<int> ParseOfferId(const std::string& adopt) const {
     const std::string_view prefix = kOfferedPrefix;
     if (!adopt.starts_with(prefix)) {
-      return nullptr;
+      return std::nullopt;
     }
     int id = 0;
     if (!base::StringToInt(adopt.substr(prefix.size()), &id)) {
+      return std::nullopt;
+    }
+    return id;
+  }
+
+  content::WebContents* FindOffered(const std::string& adopt) const {
+    const std::optional<int> id = ParseOfferId(adopt);
+    if (!id) {
       return nullptr;
     }
-    std::vector<Browser*> browsers;
-    for (const auto& [browser, hosted] : hosted_) {
-      browsers.push_back(browser);
+    auto found = offers_.find(*id);
+    if (found == offers_.end()) {
+      return nullptr;
     }
-    browsers.insert(browsers.end(), foreign_.begin(), foreign_.end());
-    for (Browser* browser : browsers) {
-      TabStripModel* model = browser->GetTabStripModel();
-      for (int i = 0; i < model->count(); ++i) {
-        content::WebContents* contents = model->GetWebContentsAt(i);
-        const AppTabObserver* observer = AppTabObserver::FromWebContents(contents);
-        if (AppTabObserver::TabIdOf(contents) == id &&
-            !(observer && observer->closed_by_host())) {
-          return contents;
-        }
-      }
+    content::WebContents* contents = found->second.contents.get();
+    if (!contents) {
+      return nullptr;
     }
-    return nullptr;
+    const AppTabObserver* observer = AppTabObserver::FromWebContents(contents);
+    if (observer && (observer->closed_by_host() || !observer->key().empty())) {
+      return nullptr;
+    }
+    return contents;
   }
 
   Browser* NewPage(uint64_t parent, Profile* profile) {
+    if (PrefService* prefs = profile->GetPrefs()) {
+      if (prefs->FindPreference("helium.browser.rounded_frame")) {
+        prefs->SetBoolean("helium.browser.rounded_frame", false);
+      }
+    }
     Browser* browser = nullptr;
     {
       base::AutoReset<bool> creating(&creating_browser_, true);
@@ -1662,18 +1699,41 @@ class LinuxAppHost : public BrowserCollectionObserver,
       reply.SendError("missing key");
       return;
     }
+    if (parent != 0 && !attached_windows_.Contains(parent)) {
+      reply.SendError("the window closed");
+      return;
+    }
     const std::string adopt = StringArg(args, "adopt");
     if (!adopt.empty()) {
+      const std::optional<int> adopt_id = ParseOfferId(adopt);
+      if (!adopt_id) {
+        reply.SendError("no such offered tab");
+        return;
+      }
+      if (content::WebContents* existing = FindTab(key)) {
+        if (AppTabObserver::TabIdOf(existing) != *adopt_id) {
+          reply.SendError("tab key already in use");
+          return;
+        }
+        if (!PlaceTabInParent(existing, parent, key)) {
+          reply.SendError("the tab could not move");
+          return;
+        }
+        base::DictValue result;
+        result.Set("tab", AppTabObserver::TabIdOf(existing));
+        reply.SendDict(std::move(result));
+        return;
+      }
       content::WebContents* offered = FindOffered(adopt);
       if (!offered) {
         reply.SendError("no such offered tab");
         return;
       }
-      offers_.erase(AppTabObserver::TabIdOf(offered));
       if (!PlaceTabInParent(offered, parent, key)) {
         reply.SendError("the offered tab could not move");
         return;
       }
+      offers_.erase(*adopt_id);
       tabs_[key] = offered;
       AppTabObserver* observer = AppTabObserver::Bind(offered, key);
       observer->NoteNavigation();
@@ -1707,6 +1767,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
                        Profile* profile) {
     if (!profile) {
       reply.SendError("profile not loaded");
+      return;
+    }
+    if (parent != 0 && !attached_windows_.Contains(parent)) {
+      reply.SendError("the window closed");
       return;
     }
     if (content::WebContents* existing = FindTab(key)) {
@@ -1802,6 +1866,19 @@ class LinuxAppHost : public BrowserCollectionObserver,
       }
       if (!ShowX11PageInParent(page_xid, static_cast<uint32_t>(parent), rect->x,
                                rect->y, rect->width, rect->height, browser)) {
+        if (!hosted.shown.empty()) {
+          const bool restored =
+              hosted.parent != 0 && hosted.parent <= 0xFFFFFFFFu &&
+              hosted.parent != parent && hosted.place.width > 0 &&
+              hosted.place.height > 0 &&
+              ShowX11PageInParent(page_xid, static_cast<uint32_t>(hosted.parent),
+                                  hosted.place.x, hosted.place.y,
+                                  hosted.place.width, hosted.place.height,
+                                  browser);
+          if (!restored) {
+            HidePage(browser, hosted, false);
+          }
+        }
         return ErrorDict("could not place X11 page window");
       }
       placed_rect = *rect;
@@ -2712,6 +2789,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   uint64_t terminate_attempt_ = 0;
   std::optional<uint64_t> pending_terminate_attempt_;
   base::RepeatingTimer terminate_check_timer_;
+  base::CallbackListSubscription closing_all_browsers_subscription_;
 
   std::unique_ptr<ScopedKeepAlive> keep_alive_;
   scoped_refptr<base::SingleThreadTaskRunner> ui_task_runner_;

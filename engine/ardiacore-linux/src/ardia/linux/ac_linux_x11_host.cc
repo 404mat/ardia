@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <set>
 #include <string_view>
 
 #include "base/environment.h"
@@ -298,7 +299,8 @@ bool X11WindowIsDescendantOf(uint32_t child_xid, uint32_t ancestor_xid) {
   }
   const auto target = static_cast<x11::Window>(ancestor_xid);
   auto current = static_cast<x11::Window>(child_xid);
-  for (int depth = 0; depth < 32; ++depth) {
+  std::set<x11::Window> visited;
+  while (visited.insert(current).second) {
     auto tree = connection->QueryTree({current}).Sync();
     if (!tree || tree->parent == x11::Window::None) {
       return false;

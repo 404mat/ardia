@@ -1,12 +1,14 @@
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'src'
+DESKTOP_SOURCE = ROOT.parent / 'ardiacore-desktop/src'
 LINUX = SOURCE / 'ardia/linux'
 REPO = ROOT.parents[1]
 
@@ -68,7 +70,7 @@ class LinuxAppHostTests(unittest.TestCase):
             subprocess.run(
                 [compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
                  '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
-                 '-I', str(SOURCE),
+                 '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE),
                  str(ROOT / 'tests/app_host_core_test.cc'),
                  str(LINUX / 'ac_linux_app_core.cc'),
                  *link_dl, '-o', str(binary)],
@@ -76,6 +78,41 @@ class LinuxAppHostTests(unittest.TestCase):
             )
             result = subprocess.run(
                 [str(binary), str(plugin_lib)],
+                text=True, timeout=60, capture_output=True,
+                env={**os.environ, 'UBSAN_OPTIONS': 'halt_on_error=1'},
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout, 'ok\n')
+
+    def test_glib_fd_watcher_readiness_unwatch_and_stop_all(self):
+        pkg_config = shutil.which('pkg-config')
+        if not pkg_config:
+            if platform.system() == 'Linux':
+                self.fail('pkg-config is required on Linux')
+            self.skipTest('pkg-config is unavailable')
+        glib = subprocess.run(
+            [pkg_config, '--cflags', '--libs', 'glib-2.0'],
+            capture_output=True, text=True, timeout=30,
+        )
+        if glib.returncode != 0:
+            if platform.system() == 'Linux':
+                self.fail(f'glib-2.0 is required on Linux: {glib.stderr}')
+            self.skipTest('glib-2.0 is unavailable')
+        compiler = os.environ.get('CXX', 'c++')
+        with tempfile.TemporaryDirectory(prefix='ardia-linux-fd-watch-') as directory:
+            binary = Path(directory) / 'fd-watch-test'
+            subprocess.run(
+                [compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
+                 '-DUSE_GLIB', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                 '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE),
+                 str(ROOT / 'tests/fd_watch_test.cc'),
+                 str(LINUX / 'ac_linux_fd_watch.cc'),
+                 str(LINUX / 'ac_linux_app_core.cc'),
+                 *glib.stdout.split(), '-o', str(binary)],
+                check=True, text=True, timeout=180,
+            )
+            result = subprocess.run(
+                [str(binary)],
                 text=True, timeout=60, capture_output=True,
                 env={**os.environ, 'UBSAN_OPTIONS': 'halt_on_error=1'},
             )

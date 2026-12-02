@@ -42,6 +42,7 @@ bool TakeLinuxLaunchUrls(const base::CommandLine& command_line, const std::vecto
   launch.process_startup = process_startup;
   launch.has_window = !process_startup && Sink().has_window && Sink().has_window.Run();
   const bool app_library = ardiacore::LinuxAppLibraryMode();
+  if (app_library && process_startup) return false;
   for (const auto& [name, value] : command_line.GetSwitches()) {
     if (app_library && name == "no-startup-window") continue;
     launch.switches.push_back(name);

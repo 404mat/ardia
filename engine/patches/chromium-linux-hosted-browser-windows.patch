@@ -11,7 +11,7 @@
  DEFINE_USER_DATA(WindowFeatureController);
  
  WindowFeatureController::WindowFeatureController(
-@@ -160,6 +164,12 @@
+@@ -166,6 +170,12 @@
  bool WindowFeatureController::SupportsWindowFeatureImpl(
      WindowFeature feature,
      bool check_can_support) const {
@@ -82,28 +82,3 @@
    return host_->SupportsClientFrameShadow() && UseCustomFrame();
  }
  
---- a/chrome/browser/ui/views/frame/multi_contents_view.cc
-+++ b/chrome/browser/ui/views/frame/multi_contents_view.cc
-@@ -52,6 +52,10 @@
- #include "ui/views/layout/proposed_layout.h"
- #include "ui/views/view_class_properties.h"
- 
-+#if BUILDFLAG(IS_LINUX)
-+extern bool g_ardia_linux_hosts_normal_windows;
-+#endif
-+
- #if BUILDFLAG(IS_MAC)
- #include "chrome/browser/ui/fullscreen_util_mac.h"
- #endif
-@@ -882,6 +886,11 @@
- }
- 
- bool MultiContentsView::ShouldUseRoundedFrame() const {
-+#if BUILDFLAG(IS_LINUX)
-+  if (g_ardia_linux_hosts_normal_windows && browser_view_->GetIsNormalType()) {
-+    return false;
-+  }
-+#endif
- #if BUILDFLAG(IS_MAC)
-   const bool is_fullscreen =
-       fullscreen_utils::IsInContentFullscreen(browser_view_->browser());

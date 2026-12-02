@@ -9018,10 +9018,10 @@ void StartLinuxHost() {
                                         : base::BindOnce(&DeliverOpenUrls));
   });
   ardia::SetLinuxOpenUrlsSink(std::move(open_urls));
+  ardia::desktop::Platform().InstallReauth();
   if (ardiacore::StartLinuxAppHost()) return;
   ardia::InstallCliVisibleTabs();
   ardia::InstallCliConsoleRing();
-  ardia::desktop::Platform().InstallReauth();
   ardia::desktop::Platform().InstallLocationProvider();
   g_ardia_linux_tab_shown = [](content::WebContents* contents) {
     for (const auto& [id, host] : Hosts()) {

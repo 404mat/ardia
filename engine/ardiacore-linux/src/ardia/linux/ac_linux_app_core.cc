@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <unordered_map>
 #include <utility>
 
 namespace ardiacore::linux_app {
@@ -197,7 +198,8 @@ size_t AttachedWindows::Count() const {
 }
 
 std::optional<int> CheckedInt(double value) {
-  if (!std::isfinite(value) || value < std::numeric_limits<int>::min() ||
+  if (!std::isfinite(value) || std::trunc(value) != value ||
+      value < std::numeric_limits<int>::min() ||
       value > std::numeric_limits<int>::max()) {
     return std::nullopt;
   }
@@ -231,16 +233,39 @@ std::optional<FrameRect> ScaleFrameRect(double x,
       !CheckedInt(bottom)) {
     return std::nullopt;
   }
+  const int64_t end_x = static_cast<int64_t>(*px_x) + *px_width;
+  const int64_t end_y = static_cast<int64_t>(*px_y) + *px_height;
+  if (end_x > std::numeric_limits<int>::max() ||
+      end_y > std::numeric_limits<int>::max()) {
+    return std::nullopt;
+  }
   return FrameRect{*px_x, *px_y, *px_width, *px_height};
 }
 
+struct QuestionExchange::ActiveRegistry {
+  std::mutex mutex;
+  uintptr_t next_token = 1;
+  std::unordered_map<uintptr_t, AnswerSlot*> open;
+};
+
+QuestionExchange::ActiveRegistry& QuestionExchange::Registry() {
+  static ActiveRegistry registry;
+  return registry;
+}
+
 void ARDIA_CALL QuestionExchange::OnAnswer(void* context, const char* json) {
-  auto* slot = static_cast<AnswerSlot*>(context);
-  if (!slot || !slot->open || slot->answered || !json) {
+  const uintptr_t token = reinterpret_cast<uintptr_t>(context);
+  if (token == 0 || !json) {
     return;
   }
-  slot->answered = true;
-  slot->json = json;
+  ActiveRegistry& registry = Registry();
+  std::lock_guard<std::mutex> lock(registry.mutex);
+  auto found = registry.open.find(token);
+  if (found == registry.open.end() || !found->second || found->second->answered) {
+    return;
+  }
+  found->second->answered = true;
+  found->second->json = json;
 }
 
 std::optional<std::string> QuestionExchange::Ask(
@@ -252,8 +277,32 @@ std::optional<std::string> QuestionExchange::Ask(
   }
   std::string payload(question_json);
   AnswerSlot slot;
-  handler(context, payload.c_str(), &QuestionExchange::OnAnswer, &slot);
-  slot.open = false;
+  ActiveRegistry& registry = Registry();
+  uintptr_t token = 0;
+  {
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    do {
+      token = registry.next_token++;
+      if (token == 0) {
+        token = registry.next_token++;
+      }
+    } while (registry.open.contains(token));
+    registry.open.emplace(token, &slot);
+  }
+  struct ScopedClose {
+    ActiveRegistry* registry;
+    uintptr_t token;
+    ~ScopedClose() {
+      std::lock_guard<std::mutex> lock(registry->mutex);
+      registry->open.erase(token);
+    }
+  } close_guard{&registry, token};
+  handler(context, payload.c_str(), &QuestionExchange::OnAnswer,
+          reinterpret_cast<void*>(token));
+  {
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    registry.open.erase(token);
+  }
   if (!slot.answered) {
     return std::nullopt;
   }

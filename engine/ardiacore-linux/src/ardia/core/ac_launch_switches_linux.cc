@@ -1,5 +1,7 @@
 #include "ardia/core/ac_launch_switches.h"
 
+#include <sys/stat.h>
+
 #include <map>
 #include <string>
 #include <utility>
@@ -296,7 +298,10 @@ void InitializeLinuxLaunchConfig() {
         command->HasSwitch(std::string(linux_app::kHeadlessSwitchName));
     launch_env.shell_switch =
         command->GetSwitchValueASCII(std::string(linux_app::kShellSwitch));
-    launch_env.library_exists = base::PathExists(library_path);
+    struct stat library_stat = {};
+    launch_env.library_exists =
+        ::stat(library_path.value().c_str(), &library_stat) == 0 &&
+        S_ISREG(library_stat.st_mode);
     if (linux_app::ShouldLoadAppLibrary(launch_env)) {
       AppLibraryStorage().active = true;
       AppLibraryStorage().path = library_path;

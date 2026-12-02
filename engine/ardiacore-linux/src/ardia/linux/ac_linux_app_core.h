@@ -11,6 +11,7 @@
 #include <string_view>
 #include <thread>
 
+#include "ardia/desktop/ac_desktop_layout_sync.h"
 #include "ardia/linux/public/ardia_engine_api.h"
 
 namespace ardiacore::linux_app {
@@ -95,12 +96,7 @@ class AttachedWindows {
   std::set<uint64_t> handles_;
 };
 
-struct FrameRect {
-  int x = 0;
-  int y = 0;
-  int width = 0;
-  int height = 0;
-};
+using FrameRect = ardia::desktop_layout_sync::PixelRect;
 
 std::optional<int> CheckedInt(double value);
 
@@ -119,11 +115,12 @@ class QuestionExchange {
 
  private:
   struct AnswerSlot {
-    bool open = true;
     bool answered = false;
     std::string json;
   };
+  struct ActiveRegistry;
 
+  static ActiveRegistry& Registry();
   static void ARDIA_CALL OnAnswer(void* context, const char* json);
 };
 

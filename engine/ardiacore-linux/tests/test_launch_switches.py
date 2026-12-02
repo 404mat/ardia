@@ -316,6 +316,8 @@ int main(int argc, char** argv) {
     assert(expected != nullptr);
     assert(command->GetSwitchValueNative("ardia-data-dir") == std::string(expected));
     assert(command->GetSwitchValueNative("user-data-dir") == std::string(expected) + "/Chromium");
+  } else if (scenario == "app-library-inactive") {
+    assert(!ardiacore::LinuxAppLibraryMode());
   } else {
     assert(false);
   }
@@ -500,5 +502,41 @@ class LaunchSwitchTests(unittest.TestCase):
                 'FIXTURE_EXE_DIR': str(bundle),
                 'ARDIA_DATA_DIR': '/tmp/ardia-env',
                 'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-env',
+            },
+        )
+        self.run_case(
+            'app-library-data-dir',
+            environment={
+                'FIXTURE_EXE_DIR': str(bundle),
+                'XDG_DATA_HOME': 'cache',
+                'HOME': '/home/lee',
+                'FIXTURE_EXPECTED_DATA_DIR': '/home/lee/.local/share/ardia-gpui',
+            },
+        )
+
+    def test_app_library_mode_requires_a_regular_file_or_symlink_to_one(self):
+        dir_bundle = self.root / 'app-library-dir-entry'
+        dir_bundle.mkdir(exist_ok=True)
+        (dir_bundle / 'libardia_app.so').mkdir(exist_ok=True)
+        self.run_case('app-library-inactive', environment={'FIXTURE_EXE_DIR': str(dir_bundle)})
+
+        symlink_dir_bundle = self.root / 'app-library-symlink-dir'
+        symlink_dir_bundle.mkdir(exist_ok=True)
+        target_dir = self.root / 'app-library-target-dir'
+        target_dir.mkdir(exist_ok=True)
+        (symlink_dir_bundle / 'libardia_app.so').symlink_to(target_dir, target_is_directory=True)
+        self.run_case('app-library-inactive', environment={'FIXTURE_EXE_DIR': str(symlink_dir_bundle)})
+
+        symlink_file_bundle = self.root / 'app-library-symlink-file'
+        symlink_file_bundle.mkdir(exist_ok=True)
+        target_file = self.root / 'app-library-real.so'
+        target_file.write_text('stub')
+        (symlink_file_bundle / 'libardia_app.so').symlink_to(target_file)
+        self.run_case(
+            'app-library-data-dir',
+            environment={
+                'FIXTURE_EXE_DIR': str(symlink_file_bundle),
+                'ARDIA_DATA_DIR': '/tmp/ardia-symlink',
+                'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-symlink',
             },
         )

@@ -231,6 +231,9 @@ void TestLaunchPolicyAndGeometry() {
                             "") == "/tmp/second");
   assert(DataDirSwitchValue({"ardia", "--", "--data-dir", "/tmp/after"}, "") ==
          "");
+  assert(DataDirSwitchValue({"ardia", "--data-dir", "--", "--data-dir=/tmp/after"},
+                            "") == "");
+  assert(DataDirSwitchValue({"ardia", "--data-dir", "--background"}, "") == "");
   assert(DataDirSwitchValue({"ardia"}, "/tmp/fallback") == "/tmp/fallback");
 
   assert(ResolveAppDataDir("/tmp/cli/", "/tmp/env", "/tmp/xdg", "/home/u") ==
@@ -239,6 +242,8 @@ void TestLaunchPolicyAndGeometry() {
          std::optional<std::string>("/tmp/env"));
   assert(ResolveAppDataDir("", "", "/tmp/xdg/", "/home/u") ==
          std::optional<std::string>("/tmp/xdg/ardia-gpui"));
+  assert(ResolveAppDataDir("", "", "cache", "/home/lee") ==
+         std::optional<std::string>("/home/lee/.local/share/ardia-gpui"));
   assert(ResolveAppDataDir("", "", "", "/home/u/") ==
          std::optional<std::string>("/home/u/.local/share/ardia-gpui"));
   assert(ChromiumUserDataDirFor("/tmp/scratch") == "/tmp/scratch/Chromium");
@@ -258,12 +263,17 @@ void TestLaunchPolicyAndGeometry() {
   const double nan = std::numeric_limits<double>::quiet_NaN();
   assert(CheckedInt(max_int) == std::numeric_limits<int>::max());
   assert(CheckedInt(min_int) == std::numeric_limits<int>::min());
-  assert(CheckedInt(-2.5) == -2);
+  assert(CheckedInt(-2.0) == -2);
+  assert(!CheckedInt(-2.5));
+  assert(!CheckedInt(1.5));
+  assert(!CheckedInt(1e20));
   assert(!CheckedInt(max_int + 1));
   assert(!CheckedInt(min_int - 1));
   assert(!CheckedInt(nan));
   assert(!CheckedInt(infinity));
   assert(!ScaleFrameRect(max_int, 0, 1, 1, true, 1));
+  assert(!ScaleFrameRect(max_int, 0, 0.1, 1, true, 1));
+  assert(!ScaleFrameRect(0, max_int, 1, 0.1, true, 1));
   assert(!ScaleFrameRect(0, min_int, 1, max_int + 1, true, 1));
   assert(!ScaleFrameRect(min_int, 0, max_int - min_int, 1, true, 1));
   assert(!ScaleFrameRect(0, max_int, 1, 1, false, 2));
@@ -290,6 +300,20 @@ void ARDIA_CALL AnsweringHandler(void*,
 
 void ARDIA_CALL SilentHandler(void*, const char*, ArdiaEngineReply, void*) {}
 
+struct CapturedAnswer {
+  ArdiaEngineReply answer = nullptr;
+  void* ctx = nullptr;
+};
+
+void ARDIA_CALL CapturingHandler(void* state,
+                                 const char*,
+                                 ArdiaEngineReply answer,
+                                 void* ctx) {
+  auto* captured = static_cast<CapturedAnswer*>(state);
+  captured->answer = answer;
+  captured->ctx = ctx;
+}
+
 void TestQuestionExchange() {
   QuestionExchange exchange;
   auto answered =
@@ -298,6 +322,16 @@ void TestQuestionExchange() {
   assert(*answered == "true");
   auto silent = exchange.Ask(&SilentHandler, nullptr, "{}");
   assert(!silent.has_value());
+  CapturedAnswer captured;
+  auto deferred = exchange.Ask(&CapturingHandler, &captured, "{}");
+  assert(!deferred.has_value());
+  assert(captured.answer != nullptr);
+  captured.answer(captured.ctx, "true");
+  captured.answer(captured.ctx, "false");
+  auto follow_up =
+      exchange.Ask(&AnsweringHandler, nullptr, "{\"question\":\"holdsTerminate\"}");
+  assert(follow_up.has_value());
+  assert(*follow_up == "true");
   auto none = exchange.Ask(nullptr, nullptr, "{}");
   assert(!none.has_value());
 }
