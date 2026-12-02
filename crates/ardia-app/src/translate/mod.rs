@@ -972,6 +972,14 @@ impl AppCoordinator {
     }
 
     async fn detect(self: &Arc<Self>, tab: &TabId, generation: u64) {
+        if self
+            .store
+            .snapshot()
+            .tab(tab.as_str())
+            .is_some_and(|tab| tab.live.loading)
+        {
+            return;
+        }
         let url = self
             .store
             .snapshot()
@@ -989,11 +997,10 @@ impl AppCoordinator {
         let Some((language, active)) = self.page_language(tab).await else {
             return;
         };
-        if !self.detection_current(tab, generation) {
+        if !self.detection_current(tab, generation) || active {
             return;
         }
-        if !active
-            && let Some(token) = before.token()
+        if let Some(token) = before.token()
             && self.translate_holds(tab, token)
         {
             self.set_translate_state(tab, TranslateState::default());
@@ -1286,6 +1293,7 @@ impl AppCoordinator {
     }
 
     async fn revert_page(self: &Arc<Self>, tab: &TabId, quiet: bool) {
+        self.bridge.lock().translate.detections.remove(tab);
         let before = self.translate_state(tab);
         let loading = self
             .store

@@ -44,7 +44,11 @@ impl Translator for FakeTranslator {
     }
 
     fn detect(&self, text: &str) -> Option<String> {
-        text.contains("Bonjour").then(|| "fr".to_owned())
+        if text.contains("Bonjour") {
+            Some("fr".to_owned())
+        } else {
+            text.contains("Hello").then(|| "en".to_owned())
+        }
     }
 
     fn status(&self, _source: &str, _target: &str) -> Answer<LanguageStatus> {
@@ -124,6 +128,10 @@ impl Harness {
         let shared: Arc<dyn BrowserEngine> = engine.clone();
         let app = AppCoordinator::new(store, shared, CoordinatorConfig::default());
         app.set_waker(|| {});
+        engine.set_policy(Arc::new(ardia_app::policy::AppPolicy::new(
+            app.weak(),
+            Vec::new(),
+        )));
         app.start();
         let model = Arc::new(Model {
             broken,
@@ -141,7 +149,11 @@ impl Harness {
             let answer = match op {
                 PageOp::Sample => json!({
                     "lang": "fr",
-                    "text": "Bonjour tout le monde, voici une page en français.",
+                    "text": if page.active {
+                        "Hello everyone, here is a page that was translated into English."
+                    } else {
+                        "Bonjour tout le monde, voici une page en français."
+                    },
                     "active": page.active
                 }),
                 PageOp::Holds => json!(page.active),
@@ -331,11 +343,6 @@ fn never_translating_a_site_hides_the_offer_and_languages_list_loads() {
 #[test]
 fn the_page_menu_offers_translate_then_show_original() {
     let h = Harness::new(false);
-    h.engine
-        .set_policy(Arc::new(ardia_app::policy::AppPolicy::new(
-            h.app.weak(),
-            Vec::new(),
-        )));
     let tab = h.open("https://lemonde.fr/");
     let engine_tab = h.app.engine_tab(&tab).expect("an engine tab");
     let titles = |engine_tab| {
@@ -422,4 +429,77 @@ fn the_page_menu_offers_translate_then_show_original() {
     );
     h.loaded(&tab);
     assert_eq!(titles(engine_tab), offer);
+}
+
+#[test]
+fn never_translate_refresh_waits_for_navigation_to_finish() {
+    let h = Harness::new(false);
+    let tab = h.open("https://lemonde.fr/");
+    let other = h.open("https://lemonde.fr/monde/");
+    h.loaded(&tab);
+    h.loaded(&other);
+    let engine_tab = h.app.engine_tab(&other).expect("an engine tab");
+    let menu = || {
+        h.engine.simulate_context_menu(
+            engine_tab,
+            ContextMenuTarget::Page("https://lemonde.fr/monde/".into()),
+        )
+    };
+    h.app
+        .site_answer(tab.clone(), SiteAnswer::NeverTranslate(true));
+    h.pump();
+    h.engine.emit(EngineEvent::LoadingChanged {
+        tab: engine_tab,
+        loading: true,
+    });
+    h.pump();
+    h.app.site_answer(tab, SiteAnswer::NeverTranslate(false));
+    h.pump();
+    assert!(
+        menu().is_empty(),
+        "preference refresh must not detect the old document while another tab navigates"
+    );
+    h.loaded(&other);
+    assert_eq!(menu()[0].id, "translatePage");
+}
+
+#[test]
+fn show_original_drops_detection_of_the_translated_document() {
+    let h = Harness::new(false);
+    let tab = h.open("https://lemonde.fr/");
+    let engine_tab = h.app.engine_tab(&tab).expect("an engine tab");
+    let pick = |item: &str| {
+        h.engine.emit(EngineEvent::ContextMenuCommand {
+            tab: engine_tab,
+            item: item.into(),
+            text: String::new(),
+            modifiers: json!({}),
+        });
+        h.pump();
+    };
+    h.loaded(&tab);
+    pick("translatePage");
+    assert!(h.app.translate_view(&tab).translated);
+    h.engine.gate().hold(move |kind| {
+        matches!(kind, ardia_engine::mock_gate::HeldKind::DevTools { tab, method }
+            if *tab == engine_tab && method == "Runtime.evaluate")
+    });
+    h.loaded(&tab);
+    assert_eq!(h.engine.gate().held().len(), 1);
+    h.engine.gate().stop_holding();
+    pick("showOriginal");
+    assert!(!h.app.translate_view(&tab).translated);
+    assert_eq!(h.app.translate_view(&tab).source.as_deref(), Some("fr"));
+    assert_eq!(h.engine.gate().release_all(), 1);
+    h.pump();
+    assert_eq!(
+        h.app.translate_view(&tab).source.as_deref(),
+        Some("fr"),
+        "a late sample of translated text must not clear the restored document's language"
+    );
+    let menu = h.engine.simulate_context_menu(
+        engine_tab,
+        ContextMenuTarget::Page("https://lemonde.fr/".into()),
+    );
+    assert_eq!(menu[0].id, "translatePage");
 }
