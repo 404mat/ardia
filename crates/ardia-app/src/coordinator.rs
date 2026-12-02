@@ -1931,7 +1931,7 @@ impl AppCoordinator {
             .clone()
             .filter(|home| !home.is_empty())
             .ok_or(ActionError::Invalid("this tab has no pinned address"))?;
-        if ardia_state::omnibox::url::same_page(&listed.url, &home) {
+        if ardia_state::tabs::same_page_key(&listed.url, &home) {
             return Err(ActionError::Invalid(
                 "the tab is already at its pinned address",
             ));

@@ -552,6 +552,10 @@ own sign-ins instead.
 Chrome's own extension system: every window's tabs are a real Chrome tab strip, so `chrome.tabs` / `chrome.windows`,
 actions, commands and the Web Store are Chrome's (ledger items 1–14, 22, W1–W3).
 
+On macOS GPUI, `chrome://extensions` and `ardia://extensions` open Chromium's extension manager even in WebKit mode.
+Settings opens Chromium's extension commands and Settings pages in the browser. Links from Chromium pages to
+`ardia://settings/cookies` stay in the tab. Bare `ardia://settings` and recognized Ardia panes open native Settings. (#6126)
+
 | Feature | Dia | Ardia | Gap |
 |---|---|---|---|
 | Chrome Web Store MV3 extensions | ✓ | ✅ | installed by Chrome's WebstoreInstaller (location FROM_STORE, clients2 update URL), per profile; verified with Bitwarden and Dark Reader (W1). Auto-update verified end to end (W3): our build had
