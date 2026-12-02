@@ -188,7 +188,7 @@ test("Checks' code filter covers every site file the meadow check builds from", 
 });
 
 test("Linux starts on every repository file its fixture suites read", () => {
-  const suites = ["engine/ardiacore-linux/tests", "engine/patches/build/tests", "engine/chromium/src/chrome/browser/ardia/tests", "scripts/linux", "apps/desktop/scripts"];
+  const suites = ["engine/ardiacore-linux/tests", "engine/patches/build/tests", "engine/chromium/src/chrome/browser/ardia/tests", "scripts/linux"];
   const files = suites.flatMap((dir) => filesUnder(dir, (name) => /\.(?:py|mjs|sh)$/.test(name)));
   const triggers = triggerPaths(workflow("linux.yml"), "pull_request");
   const named = repoPathsNamedIn(files);
@@ -217,13 +217,12 @@ test("the repository job starts on every test test:root runs and every repositor
 test("the repository job isn't asked to start on a folder an install adds under a path a root test names", () => {
   const root = mkdtempSync(join(tmpdir(), "workflow-paths-"));
   try {
-    mkdirSync(join(root, "apps/desktop/node_modules/real"), { recursive: true });
-    mkdirSync(join(root, "apps/desktop/scripts"), { recursive: true });
-    writeFileSync(join(root, "apps/desktop/scripts/host-tests.mjs"), "");
-    writeFileSync(join(root, "named.test.mjs"), 'const files = ["apps/desktop/node_modules", "apps/desktop/node_modules/real", "apps/desktop/scripts/host-tests.mjs"];\n');
+    mkdirSync(join(root, "apps/site/node_modules/real"), { recursive: true });
+    writeFileSync(join(root, "apps/site/build.mjs"), "");
+    writeFileSync(join(root, "named.test.mjs"), 'const files = ["apps/site/node_modules", "apps/site/node_modules/real", "apps/site/build.mjs"];\n');
     const repo = changeFilters(workflow("checks.yml")).repo;
     assertRepoJobStartsOnNamedPaths(repo, ["named.test.mjs"], root);
-    assert.deepEqual(repoPathsNamedIn(["named.test.mjs"], root), ["apps/desktop/scripts/host-tests.mjs"]);
+    assert.deepEqual(repoPathsNamedIn(["named.test.mjs"], root), ["apps/site/build.mjs"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

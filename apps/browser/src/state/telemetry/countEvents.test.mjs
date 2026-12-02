@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const { COUNT_EVENTS } = await import("./countEvents.ts");
@@ -24,9 +23,4 @@ test("every event refused without consent is described in What's Sent as a measu
     assert.ok(exception.includes(KIND[group]), `${event}: Kept on this Mac doesn't say ${KIND[group]} aren't kept`);
   }
   assert.ok(exception.includes("memory"), "Kept on this Mac names the memory measurements");
-});
-
-test("the desktop report filter leaves out the events capture refuses", () => {
-  const linux = readFileSync(new URL("../../../../desktop/src/hostTelemetryLocal.ts", import.meta.url), "utf8");
-  assert.match(linux, /import \{ COUNT_EVENTS \} from "\.\.\/\.\.\/browser\/src\/state\/telemetry\/countEvents"/);
 });

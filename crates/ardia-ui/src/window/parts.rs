@@ -159,7 +159,7 @@ pub fn on_reuse(hook: impl FnOnce() -> ReuseHook) {
     }
 }
 
-pub fn part(
+pub(crate) fn sidebar_part(
     c: &Chrome,
     key: impl Into<SharedString>,
     deps: u64,
@@ -240,7 +240,7 @@ impl Render for Part {
             .flex_col()
             .relative()
             .child(in_part(cx.entity_id(), || {
-                props.with_window(window, |chrome, _| build(chrome))
+                props.with_window(window, |chrome, _| build(&chrome.ink()))
             }))
             .child(
                 canvas(
@@ -330,15 +330,14 @@ impl Element for PartElement {
             entity.update(cx, |part, _| part.props = None);
             let build = self.build.take();
             let mut element = in_inline_part(|| {
+                let contents = build.map(|build| props.with_window(window, |c, _| build(&c.ink())));
                 div()
                     .id(ElementId::View(entity.entity_id()))
                     .w_full()
                     .flex()
                     .flex_col()
                     .relative()
-                    .children(
-                        build.map(|build| props.with_window(window, |chrome, _| build(chrome))),
-                    )
+                    .children(contents)
                     .into_any_element()
             });
             let layout = in_inline_part(|| element.request_layout(window, cx));
