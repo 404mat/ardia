@@ -78,6 +78,86 @@ fn find_of(browser: &Browser, tab: &TabId) -> FindState {
 }
 
 #[gpui::test]
+fn the_quit_shortcut_dispatches_through_the_browser_window(cx: &mut TestAppContext) {
+    use crate::mock::HostCall;
+    let browser = Browser::open(cx);
+    browser.host.take_calls();
+    browser.keys(
+        cx,
+        if cfg!(target_os = "macos") {
+            "cmd-q"
+        } else {
+            "ctrl-shift-q"
+        },
+    );
+    let quit_calls = browser
+        .host
+        .take_calls()
+        .into_iter()
+        .filter(
+            |call| matches!(call, HostCall::AppCommand { command, .. } if command == "std:quit:"),
+        )
+        .count();
+    assert_eq!(quit_calls, usize::from(!cfg!(target_os = "macos")));
+}
+
+#[gpui::test]
+#[cfg(not(target_os = "macos"))]
+fn a_custom_desktop_quit_shortcut_replaces_the_default(cx: &mut TestAppContext) {
+    use crate::mock::HostCall;
+    let browser = Browser::open_with(cx, |host| {
+        host.dispatch(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set(
+                "shortcuts",
+                serde_json::json!({"std:quit:": ["q", "command", "option"]}),
+            ),
+            from_sync: false,
+        });
+    });
+    let quit_calls = || {
+        browser.host.take_calls().into_iter().filter(|call| {
+        matches!(call, HostCall::AppCommand { command, .. } if command == "std:quit:")
+    }).count()
+    };
+    quit_calls();
+    browser.keys(cx, "ctrl-shift-q");
+    assert_eq!(quit_calls(), 0);
+    browser.keys(cx, "ctrl-alt-q");
+    assert_eq!(quit_calls(), 1);
+}
+
+#[gpui::test]
+#[cfg(not(target_os = "macos"))]
+fn assigning_ctrl_shift_q_to_settings_opens_settings_instead_of_quitting(cx: &mut TestAppContext) {
+    use crate::host::UtilityWindowKind;
+    use crate::mock::HostCall;
+    let browser = Browser::open_with(cx, |host| {
+        host.dispatch(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set(
+                "shortcuts",
+                serde_json::json!({"openSettings": ["q", "control", "shift"]}),
+            ),
+            from_sync: false,
+        });
+    });
+    browser.host.take_calls();
+    browser.keys(cx, "ctrl-shift-q");
+    let calls = browser.host.take_calls();
+    let quit_calls = calls
+        .iter()
+        .filter(
+            |call| matches!(call, HostCall::AppCommand { command, .. } if command == "std:quit:"),
+        )
+        .count();
+    let settings_calls = calls
+        .iter()
+        .filter(|call| matches!(call, HostCall::Utility(UtilityWindowKind::Settings)))
+        .count();
+    assert_eq!(quit_calls, 0);
+    assert_eq!(settings_calls, 1);
+}
+
+#[gpui::test]
 fn close_tab_dismisses_an_open_command_bar_first(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.new_tab(cx, "https://two.example");
