@@ -745,8 +745,15 @@ fn a_synced_profile_from_another_device_is_added_and_removed_through_the_socket(
         (status["enabled"] == true && status["status"] == "updated").then_some(())
     });
     let cycle = |rig: &mut Rig| {
+        let before = rig.result("sync.status", json!({}))["lastSyncedAt"].as_f64();
         let mut ran = ui_bridge::action(&rig.app, SyncAction::SyncNow);
-        rig.until("a sync cycle", |_| ran.try_recv().ok().flatten());
+        rig.until("a sync cycle to be asked for", |_| {
+            ran.try_recv().ok().flatten()
+        });
+        rig.until("a sync cycle to finish", |rig| {
+            let after = rig.result("sync.status", json!({}))["lastSyncedAt"].as_f64();
+            (after.is_some() && after > before).then_some(())
+        });
     };
     let made = rig.result("profiles.create", json!({ "name": "Work" }));
     let work = made["id"].as_str().expect("a profile id").to_owned();

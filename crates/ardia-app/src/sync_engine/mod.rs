@@ -2276,7 +2276,6 @@ impl SyncEngine {
     }
 
     pub fn send_tab(&self, tab: &ardia_state::TabId, device: &str) -> bool {
-        let _remote_edits = self.remote_edits.lock();
         if self.stopping() || self.status().state == SyncState::Locked {
             return false;
         }
@@ -2313,11 +2312,14 @@ impl SyncEngine {
         still_wanted: impl FnOnce() -> bool,
     ) -> Option<ProfileId> {
         let _remote_edits = self.remote_edits.lock();
-        if self.stopping() || !self.enabled() || !still_wanted() {
+        if self.stopping() || !self.enabled() {
             return None;
         }
         let added = {
             let mut inner = self.inner.lock();
+            if !still_wanted() {
+                return None;
+            }
             inner
                 .writer
                 .consent_from(ardia_telemetry::counts::consent_in_scope());
@@ -2383,11 +2385,13 @@ impl SyncEngine {
         still_wanted: impl FnOnce() -> bool,
     ) -> Option<bool> {
         let _remote_edits = self.remote_edits.lock();
-        if self.stopping() || !self.enabled() || !still_wanted() {
+        if self.stopping() || !self.enabled() {
             return None;
         }
         let state = self.host.state();
-        self.edit_doc_saved(|doc, scopes| links::mark_removed(doc, scopes, &state, sync_id))
+        self.edit_doc_saved(|doc, scopes| {
+            still_wanted() && links::mark_removed(doc, scopes, &state, sync_id)
+        })
     }
 
     pub fn remove_device(&self, id: &str) -> bool {
