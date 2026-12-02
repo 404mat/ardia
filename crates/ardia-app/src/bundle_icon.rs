@@ -383,8 +383,19 @@ pub trait IconDisk: Send + Sync {
 
 pub const CHOSEN_KEY: &str = "ACAppIconChosen";
 
+pub const PICK_SERIAL_KEY: &str = "ACAppIconPickSerial";
+
 pub fn chosen_key(bundle: &Path) -> String {
     format!("{CHOSEN_KEY}:{}", bundle.display())
+}
+
+pub fn pending_pick_value(id: &str, serial: i64) -> String {
+    format!("{serial}:{id}")
+}
+
+pub fn pending_pick(stored: Option<&str>, serial: i64) -> Option<String> {
+    let (at, id) = stored?.split_once(':')?;
+    (at.parse::<i64>().ok()? == serial && !id.is_empty()).then(|| id.to_owned())
 }
 
 #[derive(Default)]
@@ -589,6 +600,7 @@ impl BundleIconWriter {
         let step = step(shown, &disk, chosen);
         let can_write = step == Step::Keep || self.disk.writable();
         let mut cleared_damaged = false;
+        let mut unrecorded = false;
         let ok = match step {
             Step::Keep => true,
             Step::Write => {
@@ -598,20 +610,30 @@ impl BundleIconWriter {
                     if disk == Disk::Damaged {
                         cleared_damaged = self.disk.set_icon(None);
                     }
-                    let ok = self.disk.set_icon(Some(shown));
-                    match self.disk.fingerprint() {
-                        Some(written) if ok => {
-                            self.disk
-                                .remember(remembered(&self.disk.written(), &written, shown));
-                            true
-                        }
-                        _ => false,
-                    }
+                    let set = self.disk.set_icon(Some(shown));
+                    let recorded = set
+                        && match self.disk.fingerprint() {
+                            Some(written) => {
+                                self.disk.remember(remembered(
+                                    &self.disk.written(),
+                                    &written,
+                                    shown,
+                                ));
+                                true
+                            }
+                            None => false,
+                        };
+                    unrecorded = set && !recorded;
+                    recorded
                 }
             }
             Step::Clear => can_write && self.disk.set_icon(None),
         };
-        if !ok && can_write {
+        if unrecorded {
+            log::warn!(
+                "set the {shown} app icon on the bundle but couldn't read it back, so it isn't recorded as Ardia's yet"
+            );
+        } else if !ok && can_write {
             if cleared_damaged {
                 log::warn!(
                     "cleared the damaged app icon on the bundle, but couldn't set {shown}; Finder shows the default icon"
@@ -801,6 +823,24 @@ mod tests {
             Some(Step::Keep)
         );
         assert_eq!(relaunched.state_now("plum"), "other");
+    }
+
+    #[test]
+    fn a_pending_pick_counts_only_while_no_newer_pick_was_made() {
+        let picked_in_copy_a = pending_pick_value("plum", 1);
+        assert_eq!(
+            pending_pick(Some(&picked_in_copy_a), 1).as_deref(),
+            Some("plum")
+        );
+        let after_copy_b_picked_ocean_then_plum = 3;
+        assert_eq!(
+            pending_pick(Some(&picked_in_copy_a), after_copy_b_picked_ocean_then_plum),
+            None
+        );
+        assert_eq!(pending_pick(Some("plum"), 0), None);
+        assert_eq!(pending_pick(Some("x:plum"), 0), None);
+        assert_eq!(pending_pick(Some("0:"), 0), None);
+        assert_eq!(pending_pick(None, 0), None);
     }
 
     #[test]
@@ -1606,7 +1646,7 @@ mod tests {
     #[test]
     fn out_of_order_enqueue_keeps_newer_ticket() {
         let queue = SyncQueue::new();
-        let disk = fake(None, true);
+        let disk = fake(Some("the user's own icon"), true);
         let writer = BundleIconWriter::new(disk.clone());
 
         let t1 = writer.ticket(Some("plum"));
