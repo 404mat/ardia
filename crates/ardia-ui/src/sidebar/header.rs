@@ -228,6 +228,11 @@ fn indicator_plate(c: &Chrome, id: &'static str, incognito: bool) -> gpui::State
         .flex()
         .items_center()
         .justify_center()
+        .when(incognito, |this| {
+            this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        })
         .when(!incognito, |this| {
             this.hover(move |style| style.bg(p.tab_hover))
                 .active(move |style| style.bg(p.tab_pressed))

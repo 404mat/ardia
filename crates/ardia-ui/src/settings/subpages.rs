@@ -1754,7 +1754,7 @@ fn new_field(
         window,
         |view, _, event: &InputEvent, window, cx| match event {
             InputEvent::Submit(_) => save_sheet(view, window, cx),
-            InputEvent::Cancel => close_sheet(view, window, cx),
+            InputEvent::Cancel => view.dismiss_top(window, cx),
             InputEvent::Changed { .. } => {
                 match view.sub.sheet.as_mut() {
                     Some(Sheet::Card { error, .. }) | Some(Sheet::Engine { error, .. }) => {
