@@ -444,6 +444,7 @@ pub struct BookmarkPlace {
 pub struct RemovedBookmarks {
     pub nodes: Vec<BookmarkNode>,
     pub places: Vec<BookmarkPlace>,
+    pub looks: Vec<(BookmarkId, crate::groups::FolderLook)>,
 }
 
 impl BookmarkTree {

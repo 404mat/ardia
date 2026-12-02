@@ -5,7 +5,7 @@ use ardia_engine::Services;
 use ardia_state::bookmarks::{BookmarkNode, BookmarkTree};
 use ardia_state::ids::BookmarkId;
 use ardia_state::sync_engine::IndexMap;
-use ardia_state::{BrowserState, ProfileId};
+use ardia_state::{Action, BrowserState, ProfileId};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
@@ -743,6 +743,7 @@ impl AppCoordinator {
             }
         };
         let Some(read) = take else { return };
+        let consent = crate::counted::token();
         let Some(profile) = profile_of(&self.store.snapshot(), engine) else {
             self.finish_bookmark_work(engine, false);
             return;
@@ -792,6 +793,7 @@ impl AppCoordinator {
                 adopt(&me, &engine, &merged);
                 mark_read(&engine);
                 if edits.is_empty() {
+                    me.forget_gone_looks(&engine, &merged, consent);
                     me.finish_bookmark_work(&engine, false);
                     return;
                 }
@@ -805,6 +807,9 @@ impl AppCoordinator {
                     } else {
                         entry.need_read = true;
                     }
+                }
+                if sent {
+                    me.read_again_for_looks(&engine);
                 }
                 me.finish_bookmark_work(&engine, false);
             });
@@ -834,6 +839,7 @@ impl AppCoordinator {
             diff_started.elapsed().as_millis() as u64,
         );
         if ops.is_empty() {
+            self.read_again_for_looks(&engine);
             self.finish_bookmark_work(&engine, false);
             return;
         }
@@ -850,8 +856,44 @@ impl AppCoordinator {
                     entry.need_read = true;
                 }
             }
+            if sent {
+                me.read_again_for_looks(&engine);
+            }
             me.finish_bookmark_work(&engine, false);
         });
+    }
+
+    fn forget_gone_looks(&self, engine: &str, chrome: &Flat, consent: crate::counted::Token) {
+        let folders: Vec<BookmarkId> = self
+            .store
+            .snapshot()
+            .orphaned_folder_looks(engine)
+            .into_iter()
+            .filter(|folder| !chrome.nodes.contains_key(folder.as_str()))
+            .collect();
+        if folders.is_empty() {
+            return;
+        }
+        let gone = folders.len() as u64;
+        self.dispatch_quietly(Action::ForgetFolderLooks {
+            engine: engine.to_owned(),
+            folders,
+        });
+        ardia_telemetry::counts::add_for(consent.as_ref(), "folder_looks_pruned", gone);
+    }
+
+    fn read_again_for_looks(&self, engine: &str) {
+        if self
+            .store
+            .snapshot()
+            .orphaned_folder_looks(engine)
+            .is_empty()
+        {
+            return;
+        }
+        if let Some(entry) = self.bridge.lock().bookmark_sync.engines.get_mut(engine) {
+            entry.need_read = true;
+        }
     }
 
     fn finish_bookmark_work(&self, engine: &str, _failed: bool) {

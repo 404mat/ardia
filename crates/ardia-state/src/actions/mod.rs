@@ -668,6 +668,10 @@ impl<'a> Tx<'a> {
                 self.remember_folder_looks(looks);
                 Ok(())
             }
+            Action::ForgetFolderLooks { engine, folders } => {
+                self.forget_folder_looks(&engine, &folders);
+                Ok(())
+            }
             Action::SetSyncMark { mark } => {
                 self.set_sync_mark(mark);
                 Ok(())
