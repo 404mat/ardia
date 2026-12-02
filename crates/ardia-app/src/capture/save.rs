@@ -16,6 +16,12 @@ const KEPT_FOR_MS: i64 = 60_000;
 const MOST_KEPT: usize = 6;
 
 #[derive(Clone)]
+pub struct CaptureSource {
+    pub profile: ProfileId,
+    pub url: String,
+}
+
+#[derive(Clone)]
 pub struct KeptCapture {
     pub png: Arc<Vec<u8>>,
     pub profile: ProfileId,
@@ -106,7 +112,11 @@ pub fn write_unique(folder: &Path, name: &str, png: &[u8]) -> std::io::Result<Pa
             .open(&file)
         {
             Ok(mut out) => {
-                out.write_all(png)?;
+                if let Err(problem) = out.write_all(png) {
+                    drop(out);
+                    let _ = std::fs::remove_file(&file);
+                    return Err(problem);
+                }
                 return Ok(file);
             }
             Err(problem) if problem.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -117,18 +127,26 @@ pub fn write_unique(folder: &Path, name: &str, png: &[u8]) -> std::io::Result<Pa
 }
 
 impl AppCoordinator {
+    pub(crate) fn capture_source(&self, tab: &TabId) -> Option<CaptureSource> {
+        let state = self.store.snapshot();
+        let listed = state.tab(tab.as_str())?;
+        Some(CaptureSource {
+            profile: listed.profile_id.clone(),
+            url: listed.url.clone(),
+        })
+    }
+
     pub(crate) fn keep_capture(
         &self,
         window: &WindowId,
-        tab: &TabId,
+        source: Option<CaptureSource>,
         png: Vec<u8>,
     ) -> Option<String> {
-        let state = self.store.snapshot();
-        let listed = state.tab(tab.as_str())?;
+        let source = source?;
         let capture = KeptCapture {
             png: Arc::new(png),
-            profile: listed.profile_id.clone(),
-            url: listed.url.clone(),
+            profile: source.profile,
+            url: source.url,
             window: window.clone(),
         };
         let id = self

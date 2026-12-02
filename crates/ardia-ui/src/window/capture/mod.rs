@@ -4,20 +4,30 @@ mod overlay;
 pub use model::{CaptureMsg, CapturePress, CaptureRect, CaptureShown, DRAG_SLOP, SMALLEST_DRAG};
 pub use overlay::{CAPTURE_HINT, CaptureScene};
 
+use std::sync::Arc;
+
+use ardia_state::TabId;
 use gpui::{
     Context, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollEvent, Window,
+    RenderImage, ScrollEvent, Window,
 };
 
 use crate::window::browser_window::BrowserWindowView;
 use crate::window::layout::Rect;
+
+struct Painted {
+    frame: u64,
+    picture: Arc<RenderImage>,
+    points: (f32, f32),
+}
 
 pub struct CaptureUi {
     focus: FocusHandle,
     press: Option<CapturePress>,
     held_focus: bool,
     ending: bool,
-    refreshed_for: Option<(f32, f32)>,
+    refreshes: model::Refreshes,
+    painted: Option<Painted>,
 }
 
 impl CaptureUi {
@@ -27,7 +37,8 @@ impl CaptureUi {
             press: None,
             held_focus: false,
             ending: false,
-            refreshed_for: None,
+            refreshes: model::Refreshes::default(),
+            painted: None,
         }
     }
 
@@ -82,7 +93,8 @@ impl BrowserWindowView {
         let Some(shown) = self.host.capture_shown(&self.window_id) else {
             self.capture.press = None;
             self.capture.ending = false;
-            self.capture.refreshed_for = None;
+            self.capture.refreshes.settled();
+            self.forget_painted(window);
             self.give_back_capture_focus(window, cx);
             return None;
         };
@@ -91,20 +103,17 @@ impl BrowserWindowView {
             self.end_capture();
         }
         if self.capture.ending {
+            self.forget_painted(window);
             self.give_back_capture_focus(window, cx);
             return None;
         }
         let picture = shown.picture.clone()?;
-        let pane = self.active_pane(page, &shown.tab);
+        self.paint(shown.frame, &picture, shown.picture_points, window);
+        let pane = self.capture_viewport(page, &shown.tab);
         let size = pane_points(pane);
         if model::frame_fits(size, shown.picture_points) {
-            self.capture.refreshed_for = None;
-        } else if self
-            .capture
-            .refreshed_for
-            .is_none_or(|asked| !model::frame_fits(size, asked))
-        {
-            self.capture.refreshed_for = Some(size);
+            self.capture.refreshes.settled();
+        } else if self.capture.refreshes.asks_again(size, shown.frame) {
             self.host.refresh_capture(&self.window_id);
         }
         if let Some(press) = self.capture.press.as_mut() {
@@ -120,6 +129,50 @@ impl BrowserWindowView {
             drag: self.capture.press.and_then(|press| press.rect()),
             pressing: self.capture.press.is_some(),
         })
+    }
+
+    fn capture_viewport(&self, page: Rect, tab: &TabId) -> Rect {
+        let pane = self.active_pane(page, tab);
+        let docked = self
+            .host
+            .tab_native_views(tab.clone())
+            .is_some_and(|views| views.devtools_view.is_some());
+        if !docked {
+            return pane;
+        }
+        let scale = crate::scale::current();
+        let size = pane_points(pane);
+        let layout = self.host.devtools_layout(tab.clone(), [size.0, size.1]);
+        let (x, y, w, h) = crate::content::web_slot::page_area(size, layout);
+        Rect::new(pane.x + x / scale, pane.y + y / scale, w / scale, h / scale)
+    }
+
+    fn paint(
+        &mut self,
+        frame: u64,
+        picture: &Arc<RenderImage>,
+        points: (f32, f32),
+        window: &mut Window,
+    ) {
+        let same = self
+            .capture
+            .painted
+            .as_ref()
+            .is_some_and(|painted| Arc::ptr_eq(&painted.picture, picture));
+        if !same {
+            self.forget_painted(window);
+        }
+        self.capture.painted = Some(Painted {
+            frame,
+            picture: Arc::clone(picture),
+            points,
+        });
+    }
+
+    fn forget_painted(&mut self, window: &mut Window) {
+        if let Some(painted) = self.capture.painted.take() {
+            let _ = window.drop_image(painted.picture);
+        }
     }
 
     fn take_capture_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -180,14 +233,18 @@ impl BrowserWindowView {
             return;
         };
         press.move_to(page_point(pane, event.position));
-        if let Some(rect) = press.rect().filter(CaptureRect::copies) {
-            let frame = self
+        let painted = self
+            .capture
+            .painted
+            .as_ref()
+            .map(|painted| (painted.frame, painted.points));
+        if let (Some(rect), Some((frame, points))) =
+            (press.rect().filter(CaptureRect::copies), painted)
+            && self
                 .host
-                .capture_shown(&self.window_id)
-                .map_or(press.bounds, |shown| shown.picture_points);
+                .capture_area(&self.window_id, frame, rect.in_frame(press.bounds, points))
+        {
             self.capture.ending = true;
-            self.host
-                .capture_area(&self.window_id, rect.in_frame(press.bounds, frame));
         }
         cx.notify();
     }

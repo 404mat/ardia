@@ -68,12 +68,13 @@ impl BrowserWindowView {
     ) -> AnyElement {
         let pane = scene.pane;
         let size = pane_points(pane);
-        let pixels_wide = scene.picture.size(0).width.0 as f32;
+        let drawn = scene.picture.size(0);
+        let pixels = (drawn.width.0 as f32, drawn.height.0 as f32);
         let label = scene.drag.map(|rect| {
             size_label(
                 rect.in_frame(size, scene.picture_points),
-                pixels_wide,
-                scene.picture_points.0,
+                pixels,
+                scene.picture_points,
             )
         });
         div()

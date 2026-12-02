@@ -128,23 +128,26 @@ impl AppCoordinator {
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
     }
 
-    pub(crate) fn capture_area_in(&self, window: &WindowId, rect: CaptureRect) {
-        let Some(ended) = self.bridge.lock().capture.end(window) else {
-            return;
+    pub(crate) fn capture_area_in(&self, window: &WindowId, shown: u64, rect: CaptureRect) -> bool {
+        let Some(ended) = self.bridge.lock().capture.end_showing(window, shown) else {
+            return false;
         };
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
         let (Some(engine), Some(frame), Some(area)) =
             (self.engine(), ended.frame, ended.area(rect))
         else {
+            if let (Some(engine), Some(frame)) = (self.engine(), ended.frame) {
+                engine.release_capture(frame);
+            }
             ardia_telemetry::counts::add_for(ended.consent.as_ref(), FAILED, 1);
             self.capture_toast(window, NOT_CAPTURED.to_owned(), FAILED_SYMBOL, None);
-            return;
+            return true;
         };
         let reply = engine.copy_capture(frame, area);
         let me = self.weak();
         let window = window.clone();
         let consent = ended.consent;
-        let tab = ended.tab;
+        let source = self.capture_source(&ended.tab);
         self.spawn(async move {
             let copied = reply.await;
             let Some(me) = me.upgrade() else {
@@ -156,7 +159,7 @@ impl AppCoordinator {
             match copied {
                 Ok(image) => {
                     ardia_telemetry::counts::add_for(consent.as_ref(), OF_AREAS, 1);
-                    let save = me.keep_capture(&window, &tab, image.png);
+                    let save = me.keep_capture(&window, source, image.png);
                     me.capture_toast(
                         &window,
                         format!("{COPIED}\n{} × {}", image.width, image.height),
@@ -171,6 +174,7 @@ impl AppCoordinator {
                 }
             }
         });
+        true
     }
 
     pub(crate) fn capture_scrolled_in(&self, window: &WindowId) {
@@ -183,8 +187,8 @@ impl AppCoordinator {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = tab;
-        self.take_capture_frame(window);
         let settle = self.bridge.lock().capture.note_scroll(window);
+        self.take_capture_frame(window);
         let window = window.clone();
         self.later_under(
             "ardia-capture-settle",

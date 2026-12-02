@@ -779,7 +779,14 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn end_capture(&self, _window_id: &WindowId) {}
 
-    fn capture_area(&self, _window_id: &WindowId, _area: crate::window::capture::CaptureRect) {}
+    fn capture_area(
+        &self,
+        _window_id: &WindowId,
+        _frame: u64,
+        _area: crate::window::capture::CaptureRect,
+    ) -> bool {
+        false
+    }
 
     fn capture_scrolled(&self, _window_id: &WindowId) {}
 
