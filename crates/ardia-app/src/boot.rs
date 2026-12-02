@@ -64,13 +64,46 @@ fn prepare_environment(config: &LaunchConfig) {
 pub struct OwnerWrites {
     data_dir: std::path::PathBuf,
     mark_onboarding: bool,
+    has_saved_session: bool,
 }
 
 impl OwnerWrites {
-    pub fn run(self) {
-        crate::ntp_extras::preload(&self.data_dir);
-        if self.mark_onboarding {
-            crate::onboarding_doc::mark_completed_for_existing_session(&self.data_dir);
+    pub fn run(self, coordinator: &Arc<AppCoordinator>) {
+        let dir = self.data_dir;
+        let mark_onboarding = self.mark_onboarding;
+        let has_saved_session = self.has_saved_session;
+        let weak = coordinator.weak();
+        let version = coordinator
+            .config()
+            .app_version
+            .clone()
+            .unwrap_or_else(crate::cli::current_app_version);
+        let carried = crate::counted::carried();
+        coordinator.begin_release_notes_io();
+        if std::thread::Builder::new()
+            .name("ardia-ntp-extras".into())
+            .spawn(move || {
+                let _counting = carried.enter();
+                let inspected = crate::ntp_extras::inspect_release_notes_for_launch(
+                    &dir,
+                    &version,
+                    has_saved_session,
+                );
+                let doc = inspected.doc.clone();
+                if let Some(coordinator) = weak.upgrade() {
+                    coordinator.post(move |me| {
+                        me.receive_release_notes_launch(inspected);
+                        me.end_release_notes_io();
+                    });
+                }
+                if mark_onboarding {
+                    crate::onboarding_doc::mark_completed_for_existing_session(&dir);
+                }
+                crate::ntp_extras::preload_from_release_notes(&dir, &doc);
+            })
+            .is_err()
+        {
+            coordinator.end_release_notes_io();
         }
     }
 }
@@ -103,7 +136,8 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
         report.windows_realigned_to_auto_hide_tabs as u64,
         std::sync::atomic::Ordering::Relaxed,
     );
-    let mark_onboarding = saved.is_none() && report.source != SessionSource::Fresh;
+    let has_saved_session = report.source != SessionSource::Fresh;
+    let mark_onboarding = saved.is_none() && has_saved_session;
     if mark_onboarding {
         onboarding = false;
     }
@@ -119,6 +153,7 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
         OwnerWrites {
             data_dir: config.data_dir.clone(),
             mark_onboarding,
+            has_saved_session,
         },
     ))
 }
@@ -274,8 +309,86 @@ fn start_telemetry_end(
         .map(|_| ended)
 }
 
+pub(crate) fn start_release_notes_rollback(
+    coordinator: &Arc<AppCoordinator>,
+) -> Option<std::sync::mpsc::Receiver<bool>> {
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+    let writer = Arc::clone(coordinator);
+    let carried = crate::counted::carried();
+    std::thread::Builder::new()
+        .name("ardia-drain-release-notes".into())
+        .spawn(move || {
+            let _counting = carried.enter();
+            let _ = done_tx.send(writer.rollback_pending_release_notes());
+        })
+        .ok()
+        .map(|_| done_rx)
+}
+
+const STANDALONE_RELEASE_NOTES_DRAIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+pub(crate) enum StandaloneReleaseNotesRollback {
+    Skipped,
+    Running {
+        coordinator: Arc<AppCoordinator>,
+        receiver: Option<std::sync::mpsc::Receiver<bool>>,
+    },
+}
+
+pub(crate) fn start_standalone_release_notes_rollback(
+    coordinator: &Arc<AppCoordinator>,
+) -> StandaloneReleaseNotesRollback {
+    if !coordinator.claim_standalone_release_notes_rollback() {
+        return StandaloneReleaseNotesRollback::Skipped;
+    }
+    let receiver = start_release_notes_rollback(coordinator);
+    if receiver.is_none() {
+        coordinator.release_standalone_release_notes_rollback();
+    }
+    StandaloneReleaseNotesRollback::Running {
+        coordinator: Arc::clone(coordinator),
+        receiver,
+    }
+}
+
+pub(crate) fn settle_release_notes_rollback(
+    rollback: Option<&std::sync::mpsc::Receiver<bool>>,
+    deadline: std::time::Instant,
+) -> ardia_state::settled::Settled {
+    use ardia_state::settled::Settled;
+    match rollback {
+        Some(rx) => {
+            match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                Ok(succeeded) => Settled::of(true, succeeded),
+                Err(_) => Settled::RUNNING,
+            }
+        }
+        None => Settled::RUNNING,
+    }
+}
+
+pub(crate) fn finish_standalone_release_notes_rollback(rollback: StandaloneReleaseNotesRollback) {
+    let StandaloneReleaseNotesRollback::Running {
+        coordinator,
+        receiver,
+    } = rollback
+    else {
+        return;
+    };
+    let settled = settle_release_notes_rollback(
+        receiver.as_ref(),
+        std::time::Instant::now() + STANDALONE_RELEASE_NOTES_DRAIN,
+    );
+    if !settled.finished {
+        log::warn!("release-notes rollback was still running at the shutdown deadline");
+    } else if !settled.succeeded {
+        coordinator.release_standalone_release_notes_rollback();
+        log::warn!("release-notes rollback failed before quitting");
+    }
+}
+
 fn persist_and_stop_by(
-    coordinator: &AppCoordinator,
+    coordinator: &Arc<AppCoordinator>,
     budget: DrainBudget,
     deadline: std::time::Instant,
     done: &std::sync::mpsc::SyncSender<bool>,
@@ -291,6 +404,8 @@ fn persist_and_stop_by(
             let _ = stored_tx.send(store.save_and_close_by(deadline));
         })
         .is_ok();
+    let release_notes = start_release_notes_rollback(coordinator);
+    crate::sync_engine::ui_bridge::note_cold_start_at_quit(coordinator);
     let telemetry = start_telemetry_end(budget, deadline);
     use ardia_state::settled::Settled;
     let services = coordinator.stop_sync_by(deadline);
@@ -300,37 +415,72 @@ fn persist_and_stop_by(
     } else {
         Settled::RUNNING
     };
+    let release_notes = settle_release_notes_rollback(release_notes.as_ref(), deadline);
     let fenced = coordinator.store().close_files_by(deadline);
     let required = services
         .and(history)
         .and(stored)
-        .and(Settled::of(fenced, true));
-    let finished = required.finished && crate::shutdown_watchdog::finished_by(deadline);
-    let _ = done.send(finished);
+        .and(Settled::of(fenced, true))
+        .and(release_notes);
     if !required.finished {
         log::warn!(
-            "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, folder closed {fenced})"
+            "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, folder closed {fenced}, release notes {release_notes:?})"
         );
     } else if !required.succeeded {
         log::warn!(
-            "a profile write finished but failed (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?})"
+            "a profile write finished but failed (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, release notes {release_notes:?})"
         );
         ardia_telemetry::counts::add(budget.failed_counter, 1);
     }
-    if !finished {
+    if !required.finished {
+        ardia_telemetry::seal_writes_by(deadline);
+        let _ = done.send(false);
         return;
     }
-    coordinator.stop_extras();
-    crate::profiling::stop();
-    let ending = telemetry.and_then(|ended| ended.recv_timeout(left()).ok().flatten());
+    let seal_reserve = std::time::Duration::from_millis(500).min(left() / 2);
+    let telemetry_deadline = deadline - seal_reserve;
+    let ending = telemetry.and_then(|ended| {
+        ended
+            .recv_timeout(telemetry_deadline.saturating_duration_since(std::time::Instant::now()))
+            .ok()
+            .flatten()
+    });
     if let Some((end, snapshot_saved)) = ending {
-        let finished_saved = end.finish_by(budget.finished_counter, deadline);
+        let finished_saved = finish_telemetry_by(end, budget.finished_counter, telemetry_deadline);
         if !(snapshot_saved && finished_saved) {
             log::warn!(
                 "telemetry's quit counts weren't saved in time (started {snapshot_saved}, finished {finished_saved})"
             );
         }
     }
+    let sealed = ardia_telemetry::seal_writes_by(deadline);
+    if !sealed {
+        log::warn!("a telemetry write was still running at the deadline");
+    }
+    let _ = done.send(sealed && crate::shutdown_watchdog::finished_by(deadline));
+    coordinator.stop_extras();
+    crate::profiling::stop();
+}
+
+fn finish_telemetry_by(
+    end: ardia_telemetry::SessionEnd,
+    counter: &'static str,
+    deadline: std::time::Instant,
+) -> bool {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let carried = crate::counted::carried();
+    let spawned = std::thread::Builder::new()
+        .name("ardia-drain-telemetry-end".into())
+        .spawn(move || {
+            let _counting = carried.enter();
+            let _ = tx.send(end.finish_by(counter, deadline));
+        })
+        .is_ok();
+    if !spawned {
+        return false;
+    }
+    rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        .unwrap_or(false)
 }
 
 pub fn end_if_undrained(drained: bool, end: impl FnOnce(i32)) {
@@ -360,16 +510,51 @@ fn note_session_counts(store: &Arc<BrowserStore>) {
     let store = Arc::clone(store);
     let last = std::sync::atomic::AtomicU64::new(store.saves());
     let download_history = download_history_counts(&store);
+    let pin_backups = pin_backup_counts(&store);
     ardia_telemetry::counts::register_source(move |_| {
         let now = store.saves();
         let before = last.swap(now, std::sync::atomic::Ordering::Relaxed);
         let mut fields = download_history();
+        fields.extend(pin_backups());
         fields.insert(
             "session_saves".to_owned(),
             serde_json::json!(now.saturating_sub(before)),
         );
         fields
     });
+}
+
+fn pin_backup_counts(
+    store: &Arc<BrowserStore>,
+) -> impl Fn() -> serde_json::Map<String, serde_json::Value> + Send + Sync + 'static {
+    let store = Arc::clone(store);
+    let last = parking_lot::Mutex::new(store.pin_backup_stats());
+    move || {
+        let (before, now) = {
+            let mut last = last.lock();
+            let now = store.pin_backup_stats();
+            let before = std::mem::replace(&mut *last, now);
+            (before, now)
+        };
+        serde_json::Map::from_iter([
+            (
+                "session_pin_backups".to_owned(),
+                serde_json::json!(now.backups.saturating_sub(before.backups)),
+            ),
+            (
+                "session_pins_backed_up".to_owned(),
+                serde_json::json!(now.pins_backed_up.saturating_sub(before.pins_backed_up)),
+            ),
+            (
+                "session_pin_backup_failures".to_owned(),
+                serde_json::json!(now.failures.saturating_sub(before.failures)),
+            ),
+            (
+                "session_pin_backups_beside".to_owned(),
+                serde_json::json!(now.beside.saturating_sub(before.beside)),
+            ),
+        ])
+    }
 }
 
 fn download_history_counts(
@@ -394,7 +579,7 @@ fn download_history_counts(
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn start_ipc(
     config: &LaunchConfig,
     coordinator: &Arc<AppCoordinator>,
@@ -404,7 +589,7 @@ fn start_ipc(
     }
     match crate::ipc::socket::ControlServer::start(config.socket_path(), coordinator) {
         Ok(server) => {
-            crate::instance::deliver_queued(&config.data_dir, coordinator);
+            crate::instance::deliver_queued(&config.data_dir, None, coordinator);
             Some(server)
         }
         Err(problem) => {
@@ -414,16 +599,30 @@ fn start_ipc(
     }
 }
 
-#[cfg(not(unix))]
-fn start_ipc(_: &LaunchConfig, _: &Arc<AppCoordinator>) -> Option<()> {
+#[cfg(not(any(unix, windows)))]
+fn start_ipc(config: &LaunchConfig, _: &Arc<AppCoordinator>) -> Option<()> {
+    if config.ipc {
+        log::warn!("the ardia command's control socket needs Ardia on macOS or Linux for now");
+    }
     None
 }
 
-fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
+fn launch(mut config: LaunchConfig) -> anyhow::Result<i32> {
     let _instance = match crate::instance::claim(&config.data_dir)? {
         crate::instance::Claim::Ours(lock) => lock,
         crate::instance::Claim::Taken { pid } => {
-            return Ok(crate::instance::hand_off(&config, pid));
+            let exit = crate::instance::hand_off(&mut config, pid);
+            #[cfg(windows)]
+            if exit != 0
+                && let crate::instance::Claim::Ours(lock) =
+                    crate::instance::claim(&config.data_dir)?
+            {
+                lock
+            } else {
+                return Ok(exit);
+            }
+            #[cfg(not(windows))]
+            return Ok(exit);
         }
     };
     let test_hooks = cli::test_hooks_allowed(config.scratch);
@@ -482,37 +681,76 @@ pub fn take_adoption(
     Ok(())
 }
 
+#[allow(clippy::arc_with_non_send_sync)]
 fn standalone_engine(config: &LaunchConfig) -> (Arc<dyn BrowserEngine>, bool) {
-    if config.engine == EngineChoice::Auto {
-        #[cfg(target_os = "linux")]
-        match unsafe { ardia_engine::linux::load() } {
-            Ok(engine) => return (Arc::new(engine), true),
-            Err(problem) => log::warn!("the Linux engine isn't available: {problem}"),
-        }
-        #[cfg(target_os = "windows")]
-        match windows_engine() {
-            Ok(engine) => return (Arc::new(engine), true),
-            Err(problem) => log::warn!("the Windows engine isn't available: {problem}"),
-        }
+    if config.engine == EngineChoice::Auto && !cfg!(target_os = "macos") {
+        log::warn!(
+            "on Linux and Windows the engine loads this app as a library; the ardia binary runs only on the mock engine"
+        );
     }
     (Arc::new(MockBrowserEngine::started()), false)
 }
 
-#[cfg(target_os = "windows")]
-fn windows_engine() -> ardia_engine::EngineResult<ardia_engine::windows::WindowsEngine> {
-    use ardia_engine::EngineError;
-    use ardia_engine::loader::{EngineLibrary, LoaderEnvironment, Platform, describe_attempts};
-    let library = unsafe {
-        EngineLibrary::find(
-            Platform::Windows,
-            &LoaderEnvironment::current(Platform::Windows),
-        )
-    }
-    .map_err(|attempts| EngineError::NotLoaded(describe_attempts(&attempts)))?;
-    let entry = library
-        .api_entry()
-        .ok_or_else(|| EngineError::NotLoaded("the engine has no ardia_engine_api".into()))?;
-    unsafe { ardia_engine::windows::from_api(entry()) }
+pub type Owned = Box<dyn FnOnce() -> Vec<Box<dyn std::any::Any>>>;
+
+pub struct HostedBoot {
+    pub coordinator: Arc<AppCoordinator>,
+    pub once_owned: Owned,
+}
+
+pub fn hosted_coordinator(
+    config: &LaunchConfig,
+    engine: Arc<dyn BrowserEngine>,
+    hosts_native_windows: bool,
+    reserved: Vec<ardia_engine::KeyChord>,
+) -> anyhow::Result<HostedBoot> {
+    let (store, onboarding, owner_writes) = open_store(config)?;
+    let coordinator = AppCoordinator::new(
+        store,
+        engine.clone(),
+        CoordinatorConfig {
+            hosts_native_windows,
+            background: config.background,
+            onboarding,
+            data_dir: Some(config.data_dir.clone()),
+            scratch: config.scratch,
+            favicon_dir: Some(config.data_dir.join("Favicons")),
+            delays_new_tab_pages: true,
+            reads_config_at_launch: true,
+            force_release_notes: config.force_release_notes,
+            ..CoordinatorConfig::default()
+        },
+    );
+    engine.set_policy(Arc::new(AppPolicy::new(coordinator.weak(), reserved)));
+    ardia_telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
+    coordinator.queue_urls(config.open_urls.clone());
+    let once_owned: Owned = {
+        let coordinator = coordinator.clone();
+        let config = config.clone();
+        Box::new(move || {
+            let store = coordinator.store().clone();
+            crate::telemetry::start(
+                &config.data_dir,
+                config.scratch,
+                owner_writes.has_saved_session,
+            );
+            let mut kept: Vec<Box<dyn std::any::Any>> = vec![
+                Box::new(crate::telemetry::watch_store(&store)),
+                Box::new(crate::telemetry_snapshot::start(&store, &config.data_dir)),
+            ];
+            note_session_counts(&store);
+            crate::telemetry::started(&coordinator);
+            kept.push(Box::new(crate::auto_clean_up::start(&store)));
+            owner_writes.run(&coordinator);
+            coordinator.start_plugins(&config.data_dir, config.scratch);
+            kept.push(Box::new(start_ipc(&config, &coordinator)));
+            kept
+        })
+    };
+    Ok(HostedBoot {
+        coordinator,
+        once_owned,
+    })
 }
 
 fn run_standalone(
@@ -534,8 +772,11 @@ fn run_standalone(
     }
     crate::telemetry_events::mark_engine_started();
     let (store, onboarding, owner_writes) = open_store(&config)?;
-    owner_writes.run();
-    crate::telemetry::start(&config.data_dir, config.scratch);
+    crate::telemetry::start(
+        &config.data_dir,
+        config.scratch,
+        owner_writes.has_saved_session,
+    );
     let _usage = crate::telemetry::watch_store(&store);
     let _snapshot = crate::telemetry_snapshot::start(&store, &config.data_dir);
     note_session_counts(&store);
@@ -551,9 +792,11 @@ fn run_standalone(
             favicon_dir: Some(config.data_dir.join("Favicons")),
             delays_new_tab_pages: true,
             reads_config_at_launch: true,
+            force_release_notes: config.force_release_notes,
             ..CoordinatorConfig::default()
         },
     );
+    owner_writes.run(&coordinator);
     engine.set_policy(Arc::new(AppPolicy::new(coordinator.weak(), Vec::new())));
     crate::telemetry::started(&coordinator);
     let _clean_up = crate::auto_clean_up::start(coordinator.store());
@@ -581,10 +824,15 @@ fn run_standalone(
     let shell_coordinator = coordinator.clone();
     app.run(move |cx| shell::install(cx, shell_coordinator, wakes, ShellMode::Standalone));
     coordinator.begin_shutdown();
+    let rollback = start_standalone_release_notes_rollback(&coordinator);
     crate::telemetry::quit();
     crate::profiling::stop();
     coordinator.flush();
+    finish_standalone_release_notes_rollback(rollback);
+    #[cfg(unix)]
     drop(control);
+    #[cfg(not(unix))]
+    let _ = control;
     Ok(0)
 }
 
@@ -632,15 +880,13 @@ mod chromium {
     use ardia_engine::{BrowserEngine, EngineResult};
     use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 
-    use super::{main_queue, open_store, start_ipc};
+    use super::{HostedBoot, Owned, main_queue};
     use crate::cli::LaunchConfig;
-    use crate::coordinator::{AppCoordinator, CoordinatorConfig};
+    use crate::coordinator::AppCoordinator;
     use crate::hosted_input::GpuiInputRoutes;
     use crate::menu_bridge::native;
-    use crate::policy::{AppPolicy, reserved_chords};
+    use crate::policy::reserved_chords;
     use crate::shell::{self, ShellMode};
-
-    type Owned = Box<dyn FnOnce() -> Vec<Box<dyn std::any::Any>>>;
 
     struct Boot {
         coordinator: Arc<AppCoordinator>,
@@ -736,46 +982,12 @@ mod chromium {
         config: &LaunchConfig,
         engine: &Arc<MacEngine>,
     ) -> anyhow::Result<(Arc<AppCoordinator>, Arc<AtomicBool>)> {
-        let (store, onboarding, owner_writes) = open_store(config)?;
         let shared: Arc<dyn BrowserEngine> = engine.clone();
-        let coordinator = AppCoordinator::new(
-            store,
-            shared,
-            CoordinatorConfig {
-                hosts_native_windows: true,
-                background: config.background,
-                onboarding,
-                data_dir: Some(config.data_dir.clone()),
-                scratch: config.scratch,
-                favicon_dir: Some(config.data_dir.join("Favicons")),
-                delays_new_tab_pages: true,
-                reads_config_at_launch: true,
-                ..CoordinatorConfig::default()
-            },
-        );
         let reserved = reserved_chords(&native::menu_bar(&MenuContext::default()));
-        engine.set_policy(Arc::new(AppPolicy::new(coordinator.weak(), reserved)));
-        ardia_telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
-        coordinator.queue_urls(config.open_urls.clone());
-        let once_owned: Owned = {
-            let coordinator = coordinator.clone();
-            let config = config.clone();
-            Box::new(move || {
-                let store = coordinator.store().clone();
-                crate::telemetry::start(&config.data_dir, config.scratch);
-                let mut kept: Vec<Box<dyn std::any::Any>> = vec![
-                    Box::new(crate::telemetry::watch_store(&store)),
-                    Box::new(crate::telemetry_snapshot::start(&store, &config.data_dir)),
-                ];
-                super::note_session_counts(&store);
-                crate::telemetry::started(&coordinator);
-                kept.push(Box::new(crate::auto_clean_up::start(&store)));
-                owner_writes.run();
-                coordinator.start_plugins(&config.data_dir, config.scratch);
-                kept.push(Box::new(start_ipc(&config, &coordinator)));
-                kept
-            })
-        };
+        let HostedBoot {
+            coordinator,
+            once_owned,
+        } = super::hosted_coordinator(config, shared, true, reserved)?;
         let (sender, wakes) = unbounded();
         let booted = Arc::new(AtomicBool::new(false));
         BOOT.with_borrow_mut(|slot| {
@@ -955,6 +1167,43 @@ mod tests {
         assert_eq!(again["download_history_writes"], 0);
         assert_eq!(again["download_history_kb_written"], 0);
     }
+
+    #[test]
+    fn each_pin_backup_is_counted_with_pins_and_beside_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) =
+            BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).expect("a store");
+        let store = Arc::new(store);
+        let take = super::pin_backup_counts(&store);
+        let win = store
+            .dispatch(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("https://pin.example/".into()),
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        let tab = store.snapshot().windows[&win].tab_ids[0].clone();
+        store
+            .dispatch(Action::SetPin {
+                tab: tab.clone(),
+                pin: Some(ardia_state::model::TabPin::TILE),
+            })
+            .unwrap();
+        assert!(store.flush(Duration::from_secs(5)));
+        store.dispatch(Action::SetPin { tab, pin: None }).unwrap();
+        assert!(store.flush(Duration::from_secs(5)));
+        let fields = take();
+        assert_eq!(fields["session_pin_backups"], 1);
+        assert_eq!(fields["session_pins_backed_up"], 1);
+        assert_eq!(fields["session_pin_backup_failures"], 0);
+        assert_eq!(fields["session_pin_backups_beside"], 0);
+        let again = take();
+        assert_eq!(again["session_pin_backups"], 0);
+        assert_eq!(again["session_pins_backed_up"], 0);
+    }
 }
 
 #[cfg(test)]
@@ -976,6 +1225,7 @@ mod launch_session_counts {
             framework: None,
             onboarding: false,
             ipc: false,
+            force_release_notes: false,
         }
     }
 

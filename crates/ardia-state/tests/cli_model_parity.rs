@@ -24,7 +24,10 @@ fn a_duplicated_tab_adopts_its_page_until_it_loses_it() {
     let win = w.open();
     let tab = w.open_tab(&win, "https://a.test/");
     let copy = w
-        .act(Action::DuplicateTab { tab: tab.clone() })
+        .act(Action::DuplicateTab {
+            tab: tab.clone(),
+            background: false,
+        })
         .tab
         .expect("a copy");
     assert_eq!(w.state.tabs[&copy].page.kind, PageKind::Adopted);
@@ -48,6 +51,34 @@ fn a_duplicated_tab_adopts_its_page_until_it_loses_it() {
         tabs: vec![copy.clone()],
     });
     assert_eq!(w.state.tabs[&copy].page.kind, PageKind::Asleep);
+    check_invariants(&w.state);
+}
+
+#[test]
+fn a_copy_of_a_grouped_tab_stays_beside_it_in_its_group() {
+    let mut w = World::new();
+    let win = w.open();
+    let a = w.open_tab(&win, "https://a.test/");
+    let b = w.open_tab(&win, "https://b.test/");
+    w.act(Action::CreateGroup {
+        tabs: vec![a.clone(), b.clone()],
+        name: "Work".into(),
+    });
+    w.act(Action::ActivateTab { tab: a.clone() });
+    let copy = w
+        .act(Action::DuplicateTab {
+            tab: a.clone(),
+            background: true,
+        })
+        .tab
+        .expect("a copy");
+    let order = w.order(&win);
+    let at = |t: &ardia_state::TabId| order.iter().position(|id| id == t).expect("listed");
+    assert_eq!(at(&copy), at(&a) + 1);
+    assert_eq!(at(&b), at(&copy) + 1);
+    let group = w.state.group_of(a.as_str()).expect("the group");
+    assert_eq!(group.tab_ids, vec![a.clone(), copy, b]);
+    assert_eq!(w.active(&win), a);
     check_invariants(&w.state);
 }
 

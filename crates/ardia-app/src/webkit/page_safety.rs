@@ -638,6 +638,7 @@ fn script_prompt(
 fn run_open_panel(
     delegate: &PageDelegate,
     parameters: &AnyObject,
+    frame: &AnyObject,
     handler: RcBlock<dyn Fn(*mut AnyObject)>,
 ) {
     use crate::webkit::file_panel::{self, mac as panels};
@@ -660,7 +661,8 @@ fn run_open_panel(
     if with_safety(delegate, |s| s.file_panel.is_some()) {
         return answer.give(None);
     }
-    let ask = panels::ask_of(parameters);
+    let mut ask = panels::ask_of(parameters, frame);
+    ask.documents = Some(delegate.ivars().committed_document.get());
     crate::webkit::telemetry::note_webkit_count("filePanel");
     match file_panel::armed(&tab, &ask) {
         ArmedPanel::Chose(paths) => return answer.give(file_panel::picks(paths, ask.multiple)),
@@ -695,7 +697,7 @@ fn run_open_panel(
     let picked = answer.clone();
     let shown = panels::show(
         &window,
-        ask,
+        &ask,
         parameters,
         Box::new(move |paths| {
             release();
@@ -1026,6 +1028,9 @@ fn load_failed(delegate: &PageDelegate, web: &WKWebView, error: &NSError, commit
     let (domain, code, failing) = error_parts(error);
     let failing = failing.unwrap_or_else(|| current_url(web));
     if text::is_cancelled(&domain, code) || committed || failing.is_empty() {
+        if !unsafe { web.isLoading() } {
+            reveal_initial_page(web);
+        }
         delegate.queue_navigation();
         return;
     }
@@ -1621,7 +1626,10 @@ struct ExceptionCheck {
     print: String,
 }
 
-unsafe fn exception_check(delegate: &PageDelegate, challenge: &AnyObject) -> Option<ExceptionCheck> {
+unsafe fn exception_check(
+    delegate: &PageDelegate,
+    challenge: &AnyObject,
+) -> Option<ExceptionCheck> {
     unsafe {
         let space: Option<Retained<AnyObject>> =
             msg_send![challenge, performSelector: sel!(protectionSpace)];
@@ -1652,6 +1660,7 @@ unsafe fn exception_check(delegate: &PageDelegate, challenge: &AnyObject) -> Opt
 }
 
 fn adopt_download(delegate: &PageDelegate, web: &WKWebView, download: &AnyObject) {
+    reveal_initial_page(web);
     let (_, private) = store_key(delegate);
     let profile = delegate.ivars().profile.borrow().clone();
     downloads::adopt(download, &profile, private, web);
@@ -1783,10 +1792,7 @@ fn remove_entries(folder: &crate::plugins::beneath::Folder) -> std::io::Result<(
     Ok(())
 }
 
-fn remove_trash(
-    parent: &crate::plugins::beneath::Folder,
-    trash: &str,
-) -> std::io::Result<()> {
+fn remove_trash(parent: &crate::plugins::beneath::Folder, trash: &str) -> std::io::Result<()> {
     let Some(entry) = parent.entry(trash)? else {
         return Ok(());
     };
@@ -2910,6 +2916,7 @@ mod history_tests {
 
     #[test]
     fn a_clear_removes_history_written_before_it_once_the_queue_drains() {
+        let _alone = drain_alone();
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("pQUEUED");
         let file = folder.join("TAB");
@@ -3240,14 +3247,24 @@ mod history_tests {
             "history from before the clear stayed where restore reads"
         );
         let trash = trash_in(&tabs);
-        assert_eq!(trash.len(), 1, "the cleared history waits in one trash folder");
+        assert_eq!(
+            trash.len(),
+            1,
+            "the cleared history waits in one trash folder"
+        );
         assert!(trash[0].join("BEFORE").exists());
-        queue_history(HistoryJob::Write(snapshot(&folder, "https://after-the-clear.example")));
+        queue_history(HistoryJob::Write(snapshot(
+            &folder,
+            "https://after-the-clear.example",
+        )));
         assert!(
             !history_saved_by(soon()).succeeded,
             "the drain keeps reporting the history still on disk"
         );
-        assert!(folder.join("TAB").exists(), "history after the clear is saved");
+        assert!(
+            folder.join("TAB").exists(),
+            "history after the clear is saved"
+        );
         unlock_trash(&tabs);
         let lookalike = tabs.join("backup.trash-notes");
         std::fs::create_dir_all(&lookalike).unwrap();
@@ -3263,8 +3280,14 @@ mod history_tests {
         );
         std::fs::remove_dir_all(&lookalike).unwrap();
         set_history_dir(None);
-        assert!(trash_in(&tabs).is_empty(), "the cleared history was left on disk");
-        assert!(folder.join("TAB").exists(), "history saved after the clear was removed");
+        assert!(
+            trash_in(&tabs).is_empty(),
+            "the cleared history was left on disk"
+        );
+        assert!(
+            folder.join("TAB").exists(),
+            "history saved after the clear was removed"
+        );
         queue_history(HistoryJob::Remove(folder));
         assert!(history_saved_by(soon()).succeeded);
     }
@@ -3284,7 +3307,10 @@ mod history_tests {
         }
         assert!(!history_marker(&folder, "cleared").exists());
         std::fs::create_dir_all(&folder).unwrap();
-        queue_history(HistoryJob::Write(snapshot(&folder, "https://after-a-failed-marker.example")));
+        queue_history(HistoryJob::Write(snapshot(
+            &folder,
+            "https://after-a-failed-marker.example",
+        )));
         let _ = history_saved_by(soon());
         set_history_dir(None);
         assert!(
@@ -3375,7 +3401,9 @@ mod history_tests {
         let _alone = drain_alone();
         let dir = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
+        let soon = || std::time::Instant::now() + std::time::Duration::from_secs(5);
         set_history_dir(Some(dir.path().to_path_buf()));
+        assert!(history_saved_by(soon()).succeeded);
         let folder = history_folder("Default").unwrap();
         let name = folder.file_name().unwrap().to_owned();
         let target = elsewhere.path().join(&name);
@@ -3383,7 +3411,7 @@ mod history_tests {
         std::fs::write(target.join("VICTIM"), "not Ardia's").unwrap();
         std::os::unix::fs::symlink(elsewhere.path(), folder.parent().unwrap()).unwrap();
         clear_history("Default", None);
-        history_saved_by(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        history_saved_by(soon());
         let linked_root_kept = target.join("VICTIM").exists();
         let marker_outside = std::fs::read_dir(elsewhere.path())
             .unwrap()
@@ -3393,7 +3421,7 @@ mod history_tests {
         std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&target, &folder).unwrap();
         clear_history("Default", None);
-        history_saved_by(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        assert!(history_saved_by(soon()).succeeded);
         let linked_folder_kept = target.join("VICTIM").exists();
         set_history_dir(None);
         assert!(
@@ -3416,7 +3444,8 @@ mod challenge_tests {
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
-        fn CFDataCreate(allocator: *const c_void, bytes: *const u8, length: isize) -> *const c_void;
+        fn CFDataCreate(allocator: *const c_void, bytes: *const u8, length: isize)
+        -> *const c_void;
         fn CFGetRetainCount(value: *const c_void) -> isize;
     }
 
@@ -3448,7 +3477,8 @@ mod challenge_tests {
         let replies: Replies = Rc::new(RefCell::new(Vec::new()));
         let seen = Rc::clone(&replies);
         let answer = ChallengeAnswer::new(None, move |reply: Option<HeldTrust>| {
-            seen.borrow_mut().push(reply.as_ref().map(HeldTrust::address));
+            seen.borrow_mut()
+                .push(reply.as_ref().map(HeldTrust::address));
         });
         (replies, answer)
     }
@@ -3489,7 +3519,11 @@ mod challenge_tests {
             inline,
             drop,
         );
-        assert_eq!(watched.extra_holds(), 0, "the dropped job released the trust");
+        assert_eq!(
+            watched.extra_holds(),
+            0,
+            "the dropped job released the trust"
+        );
         assert!(
             replies.borrow().is_empty(),
             "the handler stays on the main thread, parked, instead of going with the job"
