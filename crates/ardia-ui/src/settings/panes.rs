@@ -2496,7 +2496,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
         .flex_wrap()
         .gap_x(px(6.))
         .gap_y(px(10.))
-        .children(view.host.app_icons().into_iter().map(|choice| {
+        .children(view.app_icons().iter().map(|choice| {
             let selected = current.as_deref() == Some(choice.id.as_str());
             let label = SharedString::from(if choice.flat {
                 format!("{}, flat", choice.name)
@@ -2526,7 +2526,6 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                     div()
                         .size(px(APP_ICON_CARD))
                         .rounded(px(16.))
-                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -2542,6 +2541,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                         .children(
                             choice
                                 .preview
+                                .clone()
                                 .map(|image| gpui::img(image).size(px(APP_ICON_SIZE))),
                         ),
                 )
@@ -2558,7 +2558,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                                 .text_size(px(crate::primitives::tokens::type_size::small()))
                                 .text_color(if selected { p.text } else { p.text_secondary })
                                 .truncate()
-                                .child(choice.name),
+                                .child(choice.name.clone()),
                         ),
                 )
         }))
