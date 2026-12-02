@@ -29,7 +29,7 @@ impl Point {
 pub const STEP_DISTANCE: f64 = 24.0;
 pub const MAX_STROKES: usize = 2;
 pub const DOMINANCE: f64 = 1.5;
-pub const STRAYING_STEPS: u32 = 2;
+pub const STRAYING_DISTANCE: f64 = 2.0 * STEP_DISTANCE;
 
 use Direction::{Down, Left, Right, Up};
 
@@ -114,7 +114,7 @@ pub struct Strokes {
     directions: Vec<Direction>,
     is_gesture: bool,
     strayed: bool,
-    diagonal_steps: u32,
+    diagonal_distance: f64,
     anchor: Point,
 }
 
@@ -125,7 +125,7 @@ impl Strokes {
             directions: Vec::new(),
             is_gesture: false,
             strayed: false,
-            diagonal_steps: 0,
+            diagonal_distance: 0.0,
             anchor: start,
         }
     }
@@ -171,13 +171,13 @@ impl Strokes {
         self.anchor = point;
         self.is_gesture = true;
         if major < DOMINANCE * minor {
-            self.diagonal_steps += 1;
-            if !self.directions.is_empty() && self.diagonal_steps >= STRAYING_STEPS {
+            self.diagonal_distance += major;
+            if !self.directions.is_empty() && self.diagonal_distance >= STRAYING_DISTANCE {
                 self.strayed = true;
             }
             return true;
         }
-        self.diagonal_steps = 0;
+        self.diagonal_distance = 0.0;
         let direction = if dx.abs() >= dy.abs() {
             if dx < 0.0 { Left } else { Right }
         } else if dy > 0.0 {
@@ -287,6 +287,15 @@ mod tests {
         assert_eq!(tail.directions(), [Down, Right]);
         assert!(tail.strayed());
         assert_eq!(tail.action(), None);
+    }
+
+    #[test]
+    fn a_coalesced_diagonal_tail_cancels_as_several_small_samples_do() {
+        let coarse = through(&[(0.0, -48.0), (48.0, -48.0), (96.0, 0.0)]);
+        let fine = through(&[(0.0, -48.0), (48.0, -48.0), (72.0, -24.0), (96.0, 0.0)]);
+        assert_eq!(coarse.directions(), fine.directions());
+        assert_eq!(coarse.action(), None);
+        assert_eq!(coarse.action(), fine.action());
     }
 
     #[test]
