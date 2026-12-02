@@ -12,7 +12,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TalkSpeakerTest {
-    private class FakeTrack(val onHead: () -> Unit, private val deadOnPadding: Boolean, private val refuseWith: Int?) : TalkSpeaker.Track {
+    private class FakeTrack(
+        val onHead: () -> Unit,
+        private val deadOnPadding: Boolean,
+        private val refuseWith: Int?,
+        private val startThreshold: Long,
+    ) : TalkSpeaker.Track {
         var head = 0L
         var written = 0L
         var playing = false
@@ -37,6 +42,7 @@ class TalkSpeakerTest {
         override fun head(): Long = head
         override fun setSpeed(rate: Float) {}
         override fun setMarker(frames: Long) {}
+        override fun startThresholdFrames(): Long = startThreshold
     }
 
     private class FakeSeams : TalkSpeaker.Seams {
@@ -48,6 +54,7 @@ class TalkSpeakerTest {
         var trackFails = false
         var deadOnPadding = 0
         var refuseWith: Int? = null
+        var startThreshold = 0L
         var recordingFailsAfterHeader = false
         var recordingFailsAtHeader = false
         var recordingsClosed = 0
@@ -55,7 +62,7 @@ class TalkSpeakerTest {
 
         override fun track(onHead: () -> Unit): TalkSpeaker.Track {
             if (trackFails) throw UnsupportedOperationException("no audio track")
-            return FakeTrack(onHead, deadOnPadding-- > 0, refuseWith).also { tracks += it }
+            return FakeTrack(onHead, deadOnPadding-- > 0, refuseWith, startThreshold).also { tracks += it }
         }
         override fun work(task: () -> Unit): Boolean {
             if (stopped) return false
@@ -128,6 +135,7 @@ class TalkSpeakerTest {
         var onSetVoice: (String) -> Unit = {}
         var duringSpeak: (String) -> Unit = {}
         var speakFails = false
+        val spoken = mutableListOf<String>()
 
         override fun setVoice(name: String) {
             setVoiceCalls += name
@@ -135,6 +143,7 @@ class TalkSpeakerTest {
         }
         override fun speak(text: String, onAudio: (FloatArray) -> Boolean) {
             if (speakFails) throw IllegalStateException("Phonon could not speak")
+            spoken += text
             duringSpeak(text)
             repeat(3) { if (!onAudio(FloatArray(TalkSpeaker.PREROLL_FRAMES) { 0.1f })) return }
         }
@@ -224,6 +233,66 @@ class TalkSpeakerTest {
         assertEquals(listOf("the audio output stopped"), failures)
         assertFalse(speaker.isSpeaking)
         assertTrue(seams.tracks.all { it.released })
+    }
+
+    @Test
+    fun aPauseBetweenTwoWatchTicksDoesNotCountTowardsAStall() {
+        speaker.play(listOf("only"))
+        seams.runAll()
+        val track = seams.tracks.single()
+        track.head = 1
+        seams.advance(TalkSpeaker.WATCH_MILLIS)
+        seams.advance(TalkSpeaker.WATCH_MILLIS)
+        seams.advance(100)
+        speaker.pause()
+        seams.advance(800)
+        speaker.resume()
+        seams.advance(1_100)
+        assertEquals("2.2 s of unpaused stall is not yet a dead track", 1, seams.tracks.size)
+        seams.advance(TalkSpeaker.STALL_MILLIS)
+        assertEquals(2, seams.tracks.size)
+    }
+
+    @Test
+    fun aDeadTrackRestartsFromTheBlockItsHeadHadReached() {
+        val firstBlockFrames = 3L * TalkSpeaker.PREROLL_FRAMES
+        seams.deadOnPadding = 1
+        engine.duringSpeak = { text -> if (text == "third") seams.tracks.first().head = firstBlockFrames + 10 }
+        speaker.play(listOf("first", "second", "third"))
+        seams.runAll()
+        assertEquals(2, seams.tracks.size)
+        assertEquals(1, speaker.currentBlock)
+        assertEquals(listOf("first", "second", "third", "second", "third"), engine.spoken)
+    }
+
+    @Test
+    fun firstAudioIsReportedOnlyOnceTheTrackAcceptsSome() {
+        var reported = false
+        speaker.onFirstAudio = { reported = true }
+        seams.refuseWith = INVALID_OPERATION
+        speaker.play(listOf("only"))
+        seams.runAll()
+        assertFalse(reported)
+        seams.refuseWith = null
+        speaker.play(listOf("again"))
+        seams.runAll()
+        assertTrue(reported)
+    }
+
+    @Test
+    fun aShortAnswerIsPrimedToTheTracksStartThresholdSoPlaybackBegins() {
+        seams.startThreshold = 40_000L
+        var finished = false
+        speaker.onFinished = { finished = true }
+        speaker.play(listOf("short"))
+        seams.runAll()
+        val track = seams.tracks.single()
+        assertTrue("written ${track.written}", track.written >= 40_000L)
+        assertTrue(track.playing)
+        track.head = 3L * TalkSpeaker.PREROLL_FRAMES
+        track.onHead()
+        seams.runAll()
+        assertTrue("the answer ends at its speech, not at the priming", finished)
     }
 
     @Test

@@ -28,8 +28,7 @@ object TalkLab {
         val roots: List<File>,
         val store: File,
         val texts: List<String>,
-        val recording: File?,
-        val blockLog: File?,
+        val outputs: TalkLabSessions.Outputs?,
         val voice: String?,
         val warmUp: Boolean,
         val speed: Float?,
@@ -37,64 +36,32 @@ object TalkLab {
         val switchTo: Pair<String, Double>?,
     )
 
-    private class Session(val id: Int, val launch: Launch) {
-        var speaker: TalkSpeaker? = null
-        private val blocks = StringBuilder()
-        private var asked = 0L
-        private var finished = false
-
-        fun noteBlock(index: Int, text: String) {
-            blocks.append("%.3f\t%d\t%s\n".format((SystemClock.elapsedRealtime() - asked) / 1000.0, index, text))
-        }
-
-        fun began() {
-            asked = SystemClock.elapsedRealtime()
-        }
-
-        fun elapsed(): Long = SystemClock.elapsedRealtime() - asked
-
-        fun finish() {
-            if (finished) return
-            finished = true
-            speaker?.finishRecording()?.onFailure { Log.i(TAG, "TALKTOME recording failed: ${it.message}") }
-            launch.blockLog?.let { file -> runCatching { file.writeText(blocks.toString()) }.onFailure { Log.i(TAG, "TALKTOME block log failed: ${it.message}") } }
-        }
-
-        fun end() {
-            finish()
-            speaker?.close()
-            speaker = null
-        }
-    }
-
     private val main = Handler(Looper.getMainLooper())
-    private var sessions = 0
-    private var current: Session? = null
+    private val sessions = TalkLabSessions(now = { SystemClock.elapsedRealtime() }, report = { Log.i(TAG, "TALKTOME $it") })
 
     fun startIfAsked(activity: Activity) {
         val launch = launchOf(activity) ?: return
         Log.i(TAG, "TALKTOME lab: engine ${Phonon.problem ?: "present"}")
-        current?.let {
-            Log.i(TAG, "TALKTOME lab: a newer launch replaces session ${it.id}")
-            it.end()
-        }
-        val session = Session(++sessions, launch)
-        current = session
+        val session = sessions.begin(launch.outputs)
         Thread({
             val started = SystemClock.elapsedRealtime()
             val wasStaged = TalkVoiceFolder.staged(launch.store) != null
             val folder = runCatching { TalkVoiceFolder.installFrom(launch.models, launch.roots, launch.store) }
             main.post {
-                folder.onFailure { if (current === session) Log.i(TAG, "TALKTOME failed: ${it.message}") }
+                folder.onFailure {
+                    if (session.isLive) Log.i(TAG, "TALKTOME failed: ${it.message}")
+                    session.end()
+                }
                 folder.onSuccess { lease ->
-                    if (current !== session) {
+                    if (!session.isLive) {
                         lease.close()
                         return@post
                     }
                     Log.i(TAG, "TALKTOME voice ${if (wasStaged) "already staged" else "copied and checked"} after ${SystemClock.elapsedRealtime() - started} ms")
-                    runCatching { load(session, lease) }.onFailure {
+                    runCatching { load(session, launch, lease) }.onFailure {
                         lease.close()
                         Log.i(TAG, "TALKTOME failed: ${it.message}")
+                        session.end()
                     }
                 }
             }
@@ -111,17 +78,17 @@ object TalkLab {
             return null
         }
         val recordPath = (arguments[RECORD] as? String)?.takeIf { it.isNotBlank() }
-        val recording = recordPath?.let { inside(File(it), roots) }
-        val blockLog = recordPath?.let { inside(File("$it.txt"), roots) }
-        if (recordPath != null && (recording == null || blockLog == null)) Log.i(TAG, "TALKTOME recording refused: it and its .txt must be inside the app's own storage")
+        val outputs = recordPath?.let { TalkLabSessions.outputs(it, roots) }
+        if (recordPath != null && outputs == null) {
+            Log.i(TAG, "TALKTOME recording refused: it and its .txt must be two different files inside the app's own storage")
+        }
         val switchAfter = number(arguments[SWITCH_AFTER])
         return Launch(
             models = File(models),
             roots = roots,
             store = File(activity.filesDir, STORE),
             texts = texts,
-            recording = recording?.takeIf { blockLog != null },
-            blockLog = blockLog?.takeIf { recording != null },
+            outputs = outputs,
             voice = arguments[VOICE] as? String,
             warmUp = arguments[WARM_UP] != false && arguments[WARM_UP] != "false",
             speed = number(arguments[SPEED])?.toFloat(),
@@ -130,31 +97,33 @@ object TalkLab {
         )
     }
 
-    private fun load(session: Session, lease: TalkVoiceFolder.Lease) {
+    private fun load(session: TalkLabSessions.Session, launch: Launch, lease: TalkVoiceFolder.Lease) {
         val started = SystemClock.elapsedRealtime()
-        val launch = session.launch
         TalkSpeaker.load(lease.folder, launch.voice, launch.warmUp) { result ->
             lease.close()
-            result.onFailure { if (current === session) Log.i(TAG, "TALKTOME failed: ${it.message}") }
+            result.onFailure {
+                if (session.isLive) Log.i(TAG, "TALKTOME failed: ${it.message}")
+                session.end()
+            }
             result.onSuccess { loaded ->
-                if (current !== session) {
-                    loaded.close()
+                val attached = session.attach(object : TalkLabSessions.Speaker {
+                    override fun record(file: File) = loaded.record(file)
+                    override fun finishRecording() = loaded.finishRecording()
+                    override fun close() = loaded.close()
+                })
+                if (!attached) {
                     Log.i(TAG, "TALKTOME lab: session ${session.id} loaded after a newer launch, dropped")
                     return@onSuccess
                 }
                 Log.i(TAG, "TALKTOME loaded after ${SystemClock.elapsedRealtime() - started} ms (warm-up ${if (launch.warmUp) "on" else "off"}, voice ${loaded.voice}, voices ${loaded.voices.joinToString(",")})")
-                session.speaker = loaded
-                speak(session, loaded)
+                speak(session, launch, loaded)
             }
         }
     }
 
-    private fun speak(session: Session, loaded: TalkSpeaker) {
-        val launch = session.launch
-        session.began()
+    private fun speak(session: TalkLabSessions.Session, launch: Launch, loaded: TalkSpeaker) {
         launch.speed?.let { loaded.rate = it }
         loaded.onRecordingFailed = { Log.i(TAG, "TALKTOME recording failed: ${it.message}") }
-        launch.recording?.let { file -> loaded.record(file).onFailure { Log.i(TAG, "TALKTOME recording failed: ${it.message}") } }
         loaded.onFirstAudio = { waited -> Log.i(TAG, "TALKTOME first audio after $waited ms (speaker, rate ${loaded.rate})") }
         loaded.onUtterance = { index, text ->
             Log.i(TAG, "TALKTOME utterance: $index")
@@ -163,17 +132,17 @@ object TalkLab {
         loaded.onProgress = { fraction -> Log.i(TAG, "TALKTOME progress %.2f".format(fraction)) }
         loaded.onFailure = { message ->
             Log.i(TAG, "TALKTOME failed: $message")
-            session.finish()
+            session.end()
         }
         loaded.onStopped = { waited -> Log.i(TAG, "TALKTOME stopped, generation returned after $waited ms") }
         loaded.onFinished = {
             Log.i(TAG, "TALKTOME finished after ${session.elapsed()} ms")
-            session.finish()
+            session.end()
         }
         loaded.play(launch.texts)
         launch.switchTo?.let { (name, seconds) ->
             main.postDelayed({
-                if (current !== session) return@postDelayed
+                if (!session.isLive) return@postDelayed
                 val askedSwitch = SystemClock.elapsedRealtime()
                 Log.i(TAG, "TALKTOME voice change to $name asked at block ${loaded.currentBlock}")
                 loaded.setVoice(name) { result ->
@@ -183,19 +152,13 @@ object TalkLab {
         }
         launch.stopAfter?.let { seconds ->
             main.postDelayed({
-                if (current !== session || !loaded.isSpeaking) return@postDelayed
+                if (!session.isLive || !loaded.isSpeaking) return@postDelayed
                 Log.i(TAG, "TALKTOME stopping after $seconds s")
                 loaded.stop()
-                session.finish()
+                session.end()
             }, (seconds * 1000).toLong())
         }
     }
 
     private fun number(value: Any?): Double? = (value as? Number)?.toDouble() ?: (value as? String)?.toDoubleOrNull()
-
-    private fun inside(file: File, roots: List<File>): File? {
-        val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return null
-        val allowed = roots.any { root -> runCatching { canonical.path.startsWith(root.canonicalPath + File.separator) }.getOrDefault(false) }
-        return canonical.takeIf { allowed }
-    }
 }

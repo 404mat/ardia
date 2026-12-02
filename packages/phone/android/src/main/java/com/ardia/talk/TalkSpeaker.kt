@@ -44,6 +44,7 @@ class TalkSpeaker internal constructor(
         fun head(): Long
         fun setSpeed(rate: Float)
         fun setMarker(frames: Long)
+        fun startThresholdFrames(): Long
     }
 
     interface Seams {
@@ -86,6 +87,7 @@ class TalkSpeaker internal constructor(
     private var playback: Playback? = null
     private var needsRestart = false
     private var deadRestarts = 0
+    private var stallSince = 0L
     private var closed = false
     private var recorder: Recorder? = null
 
@@ -139,6 +141,7 @@ class TalkSpeaker internal constructor(
     fun resume() {
         if (!isSpeaking || !isPaused) return
         isPaused = false
+        stallSince = seams.now()
         val current = playback
         if (needsRestart || current == null) {
             start(blocks, currentBlock)
@@ -186,7 +189,8 @@ class TalkSpeaker internal constructor(
             failed(current, "Talk to Me is closed")
             return
         }
-        watch(current, -1L, seams.now())
+        stallSince = seams.now()
+        watch(current, -1L)
     }
 
     private fun halt() {
@@ -244,26 +248,26 @@ class TalkSpeaker internal constructor(
         request.waiters.forEach { it(Result.failure(IllegalStateException(message))) }
     }
 
-    private fun watch(current: Playback, lastHead: Long, since: Long) {
+    private fun watch(current: Playback, lastHead: Long) {
         seams.mainAfter(WATCH_MILLIS) {
             if (playback !== current) return@mainAfter
             heard(current)
             if (playback !== current) return@mainAfter
             val now = seams.now()
             val head = current.head()
-            when {
-                isPaused || head != lastHead || !current.hasQueuedAudio(head) -> watch(current, head, now)
-                now - since >= STALL_MILLIS -> {
-                    current.markDead()
-                    restartAfterDeadTrack(current)
-                }
-                else -> watch(current, lastHead, since)
+            if (isPaused || head != lastHead || !current.hasQueuedAudio(head)) stallSince = now
+            if (now - stallSince >= STALL_MILLIS) {
+                current.markDead()
+                restartAfterDeadTrack(current)
+            } else {
+                watch(current, head)
             }
         }
     }
 
     private fun restartAfterDeadTrack(current: Playback) {
         if (playback !== current || !isSpeaking) return
+        current.blockAt(current.head())?.takeIf { it > currentBlock }?.let { currentBlock = it }
         deadRestarts += 1
         if (deadRestarts > MAX_DEAD_RESTARTS) {
             failed(current, "the audio output stopped")
@@ -354,11 +358,6 @@ class TalkSpeaker internal constructor(
             lock.withLock {
                 if (ended) return false
                 if (starts.lastOrNull()?.second != block) starts += written to block
-                if (!firstReported) {
-                    firstReported = true
-                    val waited = seams.now() - askedAt
-                    seams.main { firstAudio(this, waited) }
-                }
             }
             recorder?.write(pcm)
             return push(pcm)
@@ -384,6 +383,11 @@ class TalkSpeaker internal constructor(
                 }
                 offset += count
                 lock.withLock {
+                    if (!firstReported && count > 0) {
+                        firstReported = true
+                        val waited = seams.now() - askedAt
+                        seams.main { firstAudio(this, waited) }
+                    }
                     written += count
                     if (!started && !paused && written >= PREROLL_FRAMES) startLocked()
                     if (ended) return false
@@ -396,6 +400,8 @@ class TalkSpeaker internal constructor(
         fun finishWriting(): Boolean {
             val end = lock.withLock { written }
             if (!push(FloatArray(PAD_FRAMES))) return false
+            val unprimed = lock.withLock { if (released) 0L else runCatching { track.startThresholdFrames() }.getOrDefault(0L) - written }
+            if (unprimed > 0 && !push(FloatArray(unprimed.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()))) return false
             lock.withLock {
                 total = end
                 if (!started && !paused) startLocked()
@@ -545,6 +551,8 @@ class TalkSpeaker internal constructor(
             track.setPlaybackPositionUpdateListener(null)
             track.release()
         }
+        override fun startThresholdFrames(): Long =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PREROLL_FRAMES.toLong() else track.bufferSizeInFrames.toLong()
     }
 
     private class PhononEngine(private val tts: Phonon) : Engine {

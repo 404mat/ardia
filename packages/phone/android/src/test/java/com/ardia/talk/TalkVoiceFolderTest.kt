@@ -193,6 +193,17 @@ class TalkVoiceFolderTest {
         root.deleteRecursively()
     }
 
+    @Test
+    fun aStoreAnotherLaunchCreatedFirstIsAcceptedButAFileInItsPlaceIsNot() {
+        val root = Files.createTempDirectory("talk-store-race").toFile()
+        val store = File(root, "store")
+        TalkVoiceFolder.makeStore(store) { racing -> racing.mkdirs(); false }
+        assertTrue(store.isDirectory)
+        val occupied = File(root, "occupied").apply { writeText("not a folder") }
+        assertTrue(runCatching { TalkVoiceFolder.makeStore(occupied) { false } }.isFailure)
+        root.deleteRecursively()
+    }
+
     private fun entries(store: File): List<String> = store.listFiles().orEmpty().map { it.name }.filter { !it.startsWith(".") }.sorted()
 
     @Test

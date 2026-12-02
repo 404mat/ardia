@@ -86,8 +86,13 @@ object TalkVoiceFolder {
 
     private fun stateOf(store: File): StoreState = synchronized(stores) { stores.getOrPut(store.absoluteFile.normalize().path) { StoreState() } }
 
+    internal fun makeStore(store: File, makeDirectories: (File) -> Boolean = { it.mkdirs() }) {
+        if (store.isDirectory) return
+        if (!makeDirectories(store) && !store.isDirectory) throw IllegalStateException("the voice store can't be made")
+    }
+
     private fun <T> exclusive(store: File, work: (StoreState) -> T): T {
-        if (!store.isDirectory && !store.mkdirs()) throw IllegalStateException("the voice store can't be made")
+        makeStore(store)
         val state = stateOf(store)
         synchronized(state) {
             RandomAccessFile(File(store, LOCK), "rw").use { file ->

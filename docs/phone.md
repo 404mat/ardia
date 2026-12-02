@@ -2267,10 +2267,11 @@ xn-ptts' C library `libptts_ffi.so`.
   `pause`, `resume`, `stop`, `setVoice`, `rate` (0.5 to 2), `record`, and the callbacks. One worker thread runs
   Phonon, a block at a time, two Rayon threads (`RAYON_NUM_THREADS`, set once before the first load); each play has
   its own float `AudioTrack` (24 kHz mono, media, speech) whose `PlaybackParams` set the speed with pitch kept. It
-  starts after 100 ms of audio is queued, so 1.5× keeps ahead, writes without blocking so pause and stop never wait
+  starts after 100 ms of audio is queued, so 1.5× keeps ahead (below Android 12, which can't lower the start
+  threshold, a short answer is followed by silence up to the track's buffer size so playback always begins), writes without blocking so pause and stop never wait
   on the track, and follows the block being heard from the playback head. A track whose write reports a dead
-  object (the final padding included) or that stops consuming queued audio for 3 s is replaced, restarting at the
-  block being heard; the third time in one answer it gives up with `onFailure`. Any other write error ends the answer
+  object (the final padding included) or that stops consuming queued audio for 3 s of unpaused time is replaced,
+  restarting at the block its playback head last reached; the third time in one answer it gives up with `onFailure`. Any other write error ends the answer
   with `onFailure` at once, without a retry. A voice change is queued with its own callback and
   applied before the next block, or once generation ends when it comes during the last one; a later change cancels
   an earlier one still waiting. A track that can't be made or a recording that can't be opened is reported, never
@@ -2302,12 +2303,15 @@ xn-ptts' C library `libptts_ffi.so`.
   external files folder, and reads `ArdiaTalkToMeSay` (blocks split by ` | `, else a sample line) aloud;
   `ArdiaTalkToMeRecord <path.wav>` records the PCM Phonon generated, as it was generated: it is written before the
   `AudioTrack` takes it, so a failed track write can leave samples that never played, and it leaves out the track's
-  final padding. It is not proof of what played. `<path.wav>.txt` lists each block; both paths must resolve inside
-  the app's own storage, or neither is written;
+  final padding. It is not proof of what played. `<path.wav>.txt` lists each block; both paths must resolve to two
+  different files inside the app's own storage, or neither is written, and the list is written only for a session
+  whose recording opened;
   `ArdiaTalkToMeVoice`, `ArdiaTalkToMeSpeed`, `ArdiaTalkToMeWarmUp false` and `ArdiaTalkToMeStopAfter <s>`, and `ArdiaTalkToMeSwitchVoice <name>` with `ArdiaTalkToMeSwitchAfter <s>` set the
-  rest. The log has `TALKTOME` lines: loaded, first audio, utterance, progress, finished, stopped.
-  One lab session runs at a time: a newer launch ends the older one (finishing its recording and block list), and
-  a voice that finishes loading after a newer launch is closed without playing.
+  rest. The log has `TALKTOME` lines: loaded, first audio (when the track first accepts audio), utterance,
+  progress, finished, stopped. `TalkLabSessions` owns the lab's lifecycle, one session at a time: a newer launch
+  ends the older one, and a session's one end (finished, failed, stopped or replaced) finishes its recording and
+  block list and closes its speaker; a voice that finishes loading after a newer launch is closed without playing.
+  `TalkLabSessionsTest` covers it.
 
 ## Pinch to Summarize
 
