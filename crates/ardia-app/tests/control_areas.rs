@@ -728,6 +728,7 @@ fn a_synced_profile_from_another_device_is_added_and_removed_through_the_socket(
     use ardia_app::sync_engine::ui_bridge;
     use ardia_ui::sync_api::{SyncAction, SyncAnswer};
     let mut rig = Rig::new();
+    rig.writer.set_read_timeout(None).expect("no read timeout");
     let folder = tempfile::tempdir().expect("sync folder");
     let mut turned = ui_bridge::action(
         &rig.app,
@@ -768,7 +769,6 @@ fn a_synced_profile_from_another_device_is_added_and_removed_through_the_socket(
     delete(&mut rig, &work);
     let sync_id = rig.until("Work to be offered", offered);
 
-    rig.writer.set_read_timeout(None).expect("no read timeout");
     let asked = Instant::now();
     rig.next_id += 1;
     let line = json!({ "id": rig.next_id, "method": "sync.addRemoteProfile", "params": { "syncId": sync_id } });
