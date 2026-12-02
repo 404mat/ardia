@@ -128,6 +128,10 @@ dsym="$archive/dSYMs/Ardia.app.dSYM"
 ditto "$dsym_src" "$dsym"
 mv "$dsym/Contents/Resources/DWARF/ardia" "$dsym/Contents/Resources/DWARF/Ardia"
 plutil -replace CFBundleIdentifier -string com.apple.xcode.dsym.com.ardia.browser "$dsym/Contents/Info.plist" 2>/dev/null || true
+codesign --remove-signature "$app/Contents/MacOS/Ardia" 2>/dev/null || true
+codesign --remove-signature "$app/Contents/Helpers/ArdiaPluginHost" 2>/dev/null || true
+strip "$app/Contents/MacOS/Ardia" || die "strip failed on Contents/MacOS/Ardia"
+strip "$app/Contents/Helpers/ArdiaPluginHost" || die "strip failed on Contents/Helpers/ArdiaPluginHost"
 binary_uuids="$(dwarfdump --uuid "$app/Contents/MacOS/Ardia" | awk '{ print $2 }' | sort)"
 dsym_uuids="$(dwarfdump --uuid "$dsym/Contents/Resources/DWARF/Ardia" | awk '{ print $2 }' | sort)"
 [ -n "$binary_uuids" ] && [ "$binary_uuids" = "$dsym_uuids" ] || die "the dSYM ($dsym_uuids) isn't the executable's ($binary_uuids)"
