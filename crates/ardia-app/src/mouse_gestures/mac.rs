@@ -11,7 +11,7 @@ use objc2_app_kit::{NSEvent, NSEventType};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use serde_json::{Value, json};
 
-use super::{Kind, Point, Release, Site, Verdict, coordinator, enabled, tracker};
+use super::{Kind, Point, Release, Site, Tracker, Verdict, coordinator, enabled, tracker};
 use crate::coordinator::AppCoordinator;
 
 const RIGHT_BUTTON: usize = 1 << 1;
@@ -127,19 +127,17 @@ fn passes(event: NonNull<NSEvent>) -> bool {
         NSEventType::RightMouseUp => Kind::Up,
         _ => return true,
     };
-    {
-        let mut tracker = tracker();
-        if tracker.lets_through(kind, shown.timestamp()) {
-            return true;
-        }
-        if kind == Kind::Down && !enabled() && !tracker.is_tracking() {
-            return true;
-        }
+    let untouched = tracker(|tracker| {
+        tracker.lets_through(kind, shown.timestamp())
+            || (kind == Kind::Down && !enabled() && !tracker.is_tracking())
+    });
+    if untouched {
+        return true;
     }
     let Some(me) = me() else {
         return true;
     };
-    if kind == Kind::Down && me.is_shutting_down() && !tracker().is_tracking() {
+    if kind == Kind::Down && me.is_shutting_down() && !tracker(|t| t.is_tracking()) {
         return true;
     }
     match kind {
@@ -224,19 +222,16 @@ fn began(me: &AppCoordinator, event: NonNull<NSEvent>) -> bool {
         .as_deref()
         .filter(|_| clean && enabled())
         .and_then(|window| site_at(me, window, at));
-    let verdict = tracker().press(
-        shown.timestamp(),
-        site,
-        point(at),
-        screen_point(shown),
-        DRIVING.get(),
-    );
+    let screen = screen_point(shown);
+    let driving = DRIVING.get();
+    let verdict = tracker(|t| t.press(shown.timestamp(), site, point(at), screen, driving));
     if verdict == Verdict::Pass {
         return true;
     }
     PRESS.set(unsafe { Retained::retain(event.as_ptr()) });
-    PAGE.set(tracker().site().map(|site| {
-        let page = unsafe { &*(site.page as *const AnyObject) };
+    let page = tracker(|t| t.site().map(|site| site.page));
+    PAGE.set(page.map(|page| {
+        let page = unsafe { &*(page as *const AnyObject) };
         objc2::rc::Weak::new(page)
     }));
     CLOSING.set(
@@ -257,7 +252,8 @@ fn moved(event: &NSEvent) -> bool {
     if !enabled() {
         cancel();
     }
-    let verdict = tracker().drag(screen_point(event));
+    let screen = screen_point(event);
+    let verdict = tracker(|t| t.drag(screen));
     match verdict {
         Verdict::Pass => true,
         Verdict::Swallow => false,
@@ -291,7 +287,7 @@ fn ended(me: &AppCoordinator, event: &NSEvent) -> bool {
     let press = PRESS.take();
     let screen = screen_point(event);
     let serial = GESTURE.get();
-    let pressed = tracker().pressed();
+    let pressed = tracker(|t| t.pressed());
     let there = pressed
         .as_ref()
         .is_some_and(|(site, at)| still_there(me, window.as_deref(), site, *at));
@@ -299,7 +295,7 @@ fn ended(me: &AppCoordinator, event: &NSEvent) -> bool {
         return false;
     }
     let live = enabled() && !me.is_shutting_down();
-    let release = tracker().release(event.timestamp(), screen, live, |_, _| there);
+    let release = tracker(|t| t.release(event.timestamp(), screen, live, |_, _| there));
     finish();
     match release {
         Release::Pass => true,
@@ -310,7 +306,7 @@ fn ended(me: &AppCoordinator, event: &NSEvent) -> bool {
         }
         Release::Run { site, action } => {
             let ran = me.run_mouse_gesture(&site, action);
-            tracker().ran(action, ran);
+            tracker(|t| t.ran(action, ran));
             false
         }
     }
@@ -332,13 +328,13 @@ fn replay(press: Option<&NSEvent>, release: &NSEvent) {
 }
 
 pub fn cancel() {
-    if tracker().cancel() {
+    if tracker(Tracker::cancel) {
         close_trail();
     }
 }
 
 pub fn shut_down() {
-    tracker().clear();
+    tracker(Tracker::clear);
     GESTURE.set(GESTURE.get().wrapping_add(1));
     finish();
 }
@@ -368,11 +364,12 @@ fn watch_release(serial: u64) {
         if GESTURE.get() != serial {
             return;
         }
-        let (abandoned, tracking) = {
-            let mut tracker = tracker();
-            let abandoned = tracker.watch(uptime(), right_button_down());
+        let now = uptime();
+        let held = right_button_down();
+        let (abandoned, tracking) = tracker(|tracker| {
+            let abandoned = tracker.watch(now, held);
             (abandoned, tracker.is_tracking())
-        };
+        });
         if abandoned || !tracking {
             finish();
         } else {

@@ -6,13 +6,14 @@ mod mac;
 mod tests;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{OnceLock, Weak};
 
 use ardia_state::commands::Command;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, BrowserState, TabId, WindowId};
 use serde_json::{Value, json};
 
+use crate::control_scope::PerScope;
 use crate::coordinator::{AppCoordinator, ShellEffect};
 pub use strokes::{GestureAction, Point, Strokes};
 
@@ -328,12 +329,10 @@ pub fn little_target(site: &Site, command: &str) -> (WindowId, Option<TabId>) {
     (site.window.clone(), tab)
 }
 
-pub fn tracker() -> MutexGuard<'static, Tracker> {
-    static TRACKER: OnceLock<Mutex<Tracker>> = OnceLock::new();
-    TRACKER
-        .get_or_init(|| Mutex::new(Tracker::default()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+static TRACKER: PerScope<Tracker> = PerScope::new();
+
+pub fn tracker<R>(run: impl FnOnce(&mut Tracker) -> R) -> R {
+    TRACKER.with(run)
 }
 
 fn coordinator() -> &'static OnceLock<Weak<AppCoordinator>> {
@@ -355,7 +354,7 @@ pub fn shut_down() {
         if objc2::MainThreadMarker::new().is_some() {
             mac::shut_down();
         } else {
-            tracker().clear();
+            tracker(Tracker::clear);
             crate::counted::main_queue::later_under(
                 crate::counted::token(),
                 std::time::Duration::ZERO,
@@ -364,7 +363,7 @@ pub fn shut_down() {
         }
     }
     #[cfg(not(target_os = "macos"))]
-    tracker().clear();
+    tracker(Tracker::clear);
 }
 
 pub fn cancel() {
@@ -375,7 +374,7 @@ pub fn cancel() {
             return;
         }
     }
-    tracker().cancel();
+    tracker(Tracker::cancel);
 }
 
 #[cfg(target_os = "macos")]
@@ -389,8 +388,7 @@ pub fn driving<R>(run: impl FnOnce() -> R) -> R {
 }
 
 pub fn test_report() -> Value {
-    let (outcome, tracking, replays, site) = {
-        let tracker = tracker();
+    let (outcome, tracking, replays, site) = tracker(|tracker| {
         (
             tracker.outcome().label(),
             tracker.is_tracking(),
@@ -399,7 +397,7 @@ pub fn test_report() -> Value {
                 .site()
                 .map(|site| json!({ "window": site.window.as_str(), "tab": site.tab.as_str() })),
         )
-    };
+    });
     #[cfg(target_os = "macos")]
     let trail = mac::trail_report();
     #[cfg(not(target_os = "macos"))]
