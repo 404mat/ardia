@@ -43,11 +43,6 @@ class PageMediaKeeper {
 
     private fun fresh(heard: Heard, now: Long): Boolean = heard.claim.playing && now - heard.at < CLAIM_LIFETIME_MS
 
-    fun playing(now: Long): List<String> = claims.entries
-        .filter { fresh(it.value, now) }
-        .sortedByDescending { it.value.claim.startedAt }
-        .map { it.key }
-
     fun kept(now: Long): Kept {
         val firm = claims.entries
             .filter { fresh(it.value, now) }

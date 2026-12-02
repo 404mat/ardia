@@ -26,18 +26,6 @@ class PageMediaKeeperTest {
     }
 
     @Test
-    fun everyPageWithAFreshPlayingClaimIsListedNewestFirst() {
-        val keeper = PageMediaKeeper()
-        for (index in 0 until 4) keeper.claim("t$index", playing(startedAt = index.toLong()), now = 0)
-        keeper.claim("t1", paused(at = 10), now = 10)
-        assertEquals(listOf("t3", "t2", "t0"), keeper.playing(10))
-        keeper.claim("t0", playing(startedAt = 0), now = 30_000)
-        assertEquals(listOf("t0"), keeper.playing(PageMediaKeeper.CLAIM_LIFETIME_MS))
-        keeper.forget("t0")
-        assertEquals(emptyList<String>(), keeper.playing(PageMediaKeeper.CLAIM_LIFETIME_MS))
-    }
-
-    @Test
     fun theNewestPlayingPageIsAskedToRenewItsClaimBeforeItLapses() {
         val keeper = PageMediaKeeper()
         keeper.claim("music", playing(startedAt = 0, video = false), now = 0)

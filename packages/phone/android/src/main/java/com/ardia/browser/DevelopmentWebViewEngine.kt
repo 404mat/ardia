@@ -142,13 +142,13 @@ class DevelopmentWebViewEngine(
     private val shownPage = ShownPage()
     private val audio: AudioManager? = appContext.getSystemService(AudioManager::class.java)
     private val soundIsPlaying: Boolean get() = audio?.activePlaybackConfigurations?.isNotEmpty() == true
-    private val playingPages: List<WebViewPage> get() = mediaKeeper.playing(SystemClock.uptimeMillis()).mapNotNull(roster::page)
-    private val pagesSounding: Boolean get() = playingPages.isNotEmpty()
+    private val pagesSounding: Boolean get() = roster.allPages.any { it.isSounding }
     private val soundHold = SoundHold(SystemClock::elapsedRealtime)
     private val soundGraceEnded = Runnable { soundChanged() }
     private var watchingSound = false
     private val checkSound = object : Runnable {
         override fun run() {
+            for (page in roster.allPages) page.forgetSilentSound()
             soundChanged()
             watchingSound = pagesSounding || soundHold.state != SoundHold.State.Down
             if (watchingSound) mainHandler.postDelayed(this, SOUND_CHECK_MILLIS)
@@ -186,6 +186,7 @@ class DevelopmentWebViewEngine(
     fun hostStarted() {
         mainHandler.removeCallbacks(checkKeptPlaying)
         webViewLifecycle.enterFront()
+        for (page in roster.allPages) page.forgetSilentSound()
         soundChanged()
     }
 
@@ -212,10 +213,10 @@ class DevelopmentWebViewEngine(
         webViewLifecycle.holdsChanged()
     }
 
-    private fun soundingHost(): String? = playingPages.firstOrNull { !it.isPrivate }?.state?.value?.url?.let(BrowserUrl::host)
+    private fun soundingHost(): String? = roster.allPages.firstOrNull { it.isSounding && !it.isPrivate }?.state?.value?.url?.let(BrowserUrl::host)
 
     private fun pauseSound() {
-        for (page in playingPages) mediaCommand(page.id, "pause", null)
+        for (page in roster.allPages) page.pauseSound()
     }
 
     private fun recoverIfWaiting(id: String) {
@@ -275,10 +276,7 @@ class DevelopmentWebViewEngine(
 
     private val mediaParking = PageMediaParking({ hostActivity() }, { pageSize })
 
-    private val mediaSettle: Runnable = Runnable {
-        mediaSettler.settle()
-        soundChanged()
-    }
+    private val mediaSettle: Runnable = Runnable { mediaSettler.settle() }
 
     private val mediaSettler: PageMediaSettler = PageMediaSettler(
         keeper = mediaKeeper,
@@ -328,7 +326,6 @@ class DevelopmentWebViewEngine(
 
     override fun close(id: String) {
         mediaKeeper.forget(id)
-        soundChanged()
         val page = roster.remove(id) ?: return
         page.release()
         if (page.isPrivate && roster.allPages.none { it.isPrivate }) endPrivateBrowsing()
