@@ -49,3 +49,13 @@ test("the download's file name, address, size and hash are pinned together", () 
   assert.match(pack, /const val BYTES = [0-9_]+L/);
   assert.match(pack, /const val SHA256 = "[0-9a-f]{64}"/);
 });
+
+test("every download the script makes has a connect timeout and a total deadline", () => {
+  const script = readFileSync(SCRIPT, "utf8");
+  const calls = script.split("\n").filter((line) => /\bcurl\b/.test(line));
+  assert.ok(calls.length >= 2);
+  for (const call of calls) {
+    assert.match(call, /--connect-timeout \d+/, call);
+    assert.match(call, /--max-time \d+/, call);
+  }
+});

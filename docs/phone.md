@@ -2253,16 +2253,22 @@ rules are the ported `SpokenAnswer` and `EarListening` (#5852).
   writes the entries in pinned order with fixed dates and attributes (the same files give the same bytes) and prints
   the name, size and SHA-256 (`scripts/ci/voice-pack-android.test.mjs`). Model files are never committed.
   `TalkVoiceDownload` checks room for the pack, the unpacked voice and 32 MB first, follows at most five redirects by
-  hand (each https with a host and no login; plain http only when the pinned address itself is a lab address on
-  http), reads only a 200, refuses a Content-Length other than the pin, reads at most one byte past the pinned size
+  hand (each https with a host and no login, the `Location` and the resolved address each at most 4,096 characters;
+  plain http only when the pinned address itself is a lab address on http), reads only a 200, refuses a Content-Length other than the pin, reads at most one byte past the pinned size
   into `filesDir/talk-to-me-download/` while hashing it, and fails on anything but exactly the pinned size and
   SHA-256. Only then is the ZIP opened: its central directory must list exactly the pinned entries, each once, by
-  exact name, at its pinned size, stored or deflated, and `TalkVoiceFolder.install` copies each into the store,
-  hashing it against its pin. Any failure leaves no archive and no staged voice, and Cancel stops the transfer and
+  exact name, at its pinned size, stored or deflated (an entry's link or permission metadata isn't read: each is
+  written as an ordinary file), and `TalkVoiceFolder.install` copies each into the store in 1 MiB reads, refusing
+  it once a read passes its pinned size, and hashes it against its pin. Any failure leaves no archive and no staged voice, and Cancel stops the transfer and
   the copy (`TalkVoiceDownloadTest`, which also runs the shared hostile strings as entry names). Nothing downloads
   before the switch. The voice counts as in only when the staged copy's marker matches the pinned set, so pinning a
-  new voice treats the old copy as absent and deletes it (`TalkVoiceFolder.removeOutdated`). Disk work runs on a
-  worker, never the main thread (`TalkToMeVoice`, `TalkToMeVoiceTest`).
+  new voice treats the old copy as absent and deletes it (`TalkVoiceFolder.removeOutdated`). A copy that Remove or a
+  new pin wants gone while a voice is still loading from it stops counting as in at once and is deleted when that
+  load lets go; downloading the same voice again before then keeps it. An archive a killed download left behind is
+  reclaimed on the next check and on Remove. With the switch on and no voice (turned on while the check runs, or at
+  startup after a pin change or a killed download) the download starts once the check finds the voice missing, as
+  iPhone's `refresh()` does. Disk work runs on a worker, never the main thread (`TalkToMeVoice`,
+  `TalkToMeVoiceTest`).
 - **Settings › Browse for Me › Talk to Me** (`components/settings/TalkToMeSettings.tsx`, through
   `ArdiaPhoneBrowseForMe`'s Talk to Me functions and its `talkToMeState` event). The same rows and order as iPhone:
   the switch (off by default) starts the download and shows Download Voice with its size, the progress with Cancel
@@ -2271,7 +2277,8 @@ rules are the ported `SpokenAnswer` and `EarListening` (#5852).
   Again or the switch. With the voice in: Speed (0.8× to 1.5×), the six voices with their accents (a tap chooses
   one and plays a short sample out loud), the voice's size and Remove Voice Download (confirmed; it turns Talk to
   Me off). The footer is iPhone's with "phone" for "iPhone". Settings are in the `talk_to_me` SharedPreferences
-  under iPhone's names (`ArdiaTalkToMeOn`, `ArdiaTalkToMeVoice`, `ArdiaTalkToMeSpeed`). Phonon is the only voice.
+  under iPhone's names (`ArdiaTalkToMeOn`, `ArdiaTalkToMeVoice`, `ArdiaTalkToMeSpeed`), the speed as text so 0.8
+  reads back as 0.8. Phonon is the only voice.
 - **Nothing reads on its own.** Reading starts only from the speaker button or from raising the phone to the ear.
 - **The listen bar and hold to your ear** (`ListenBar.kt` on the answer page, `TalkToMe.kt` the rules,
   `TalkToMeHost.kt` the Android side). While the answer page is open, Talk to Me is on and the voice is in, the
@@ -2287,9 +2294,12 @@ rules are the ported `SpokenAnswer` and `EarListening` (#5852).
   is turned off instead. That is the platform's way to reach the receiver on every version from API 29 to 36, and a
   phone without an earpiece (a tablet) refuses the route, so raising it pauses rather than playing out loud. Out
   loud is a `USAGE_MEDIA` speech track holding `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`, so other audio ducks; the
-  earpiece holds `AUDIOFOCUS_GAIN_TRANSIENT`. Losing focus (a call, another app) or `ACTION_AUDIO_BECOMING_NOISY`
-  (headphones unplugged) pauses it, as does the activity stopping, which also turns the sensor off; a new search,
-  opening a source, Search the Web or closing the page stop it and turn the sensor off. The language comes from
+  earpiece holds `AUDIOFOCUS_GAIN_TRANSIENT`. Losing focus in any way, a loss that would only duck it (a navigation
+  prompt) included, or `ACTION_AUDIO_BECOMING_NOISY` (headphones unplugged) pauses it, and getting focus back never
+  resumes it. A route that fails gives back everything it took: the focus, the call mode, the communication device
+  and the unplug watch (`TalkAudioRoute`, `TalkAudioRouteTest`). Ardia leaving the foreground (its last activity
+  stopping, counted app-wide by `TalkForeground`) pauses a reading, stops a voice sample and turns the sensor off; a
+  new search, opening a source, Search the Web or closing the page stop it and turn the sensor off. The language comes from
   the platform's `TextClassifier.detectLanguage` (part of Android since API 29, on the phone, with no Google Play
   services and no download), taking its top locale at a confidence of 0.5 or more; an answer under 40 letters, or
   one the classifier gives no answer for (a phone whose text classifier is off returns none), counts as English
@@ -2381,8 +2391,10 @@ rules are the ported `SpokenAnswer` and `EarListening` (#5852).
   progress, finished, stopped. `TalkLabSessions` owns the lab's lifecycle, one session at a time: a newer launch
   ends the older one, and a session's one end (finished, failed, stopped or replaced) finishes its recording and
   block list and closes its speaker; a voice that finishes loading after a newer launch is closed without playing.
-  `TalkLabSessionsTest` covers it. A block replayed on a new track is cut from the recording first, so the WAV holds
-  each block once. The recording's checks are by name when the launch arrives; the files are opened by path when
+  `TalkLabSessionsTest` covers it. Each playback writes to the recording under its own generation: starting a new
+  one (a new answer, a move between the ear and out loud, a replaced track) retires the old generation and cuts the
+  recording back to the block being replayed in one step under the recorder's lock, so audio the old worker writes
+  afterwards is dropped and the WAV holds each block once. The recording's checks are by name when the launch arrives; the files are opened by path when
   the voice has loaded. A phone with no external files folder gets no recording, and the log says so. For the
   feature itself, lab and debug builds take `ArdiaTalkToMeVoiceUrl <url>` (the download from another address, such
   as a server on the Mac through `adb reverse`), `ArdiaTalkToMeOn true`, `ArdiaProximity "4:near,12:far"`

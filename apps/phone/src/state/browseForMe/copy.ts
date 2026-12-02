@@ -1,3 +1,5 @@
+import type { TalkToMeDownload } from "../../platform/browseForMe";
+
 const EFFORT_NAMES: Record<string, string> = { none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra High" };
 
 export const chatGPTEffortName = (effort: string) => EFFORT_NAMES[effort] ?? effort.charAt(0).toUpperCase() + effort.slice(1);
@@ -15,9 +17,9 @@ export const talkToMeSize = (bytes: number) => (bytes >= MEGABYTE ? `${(bytes / 
 
 export const talkToMeSpeedLabel = (speed: number) => `${Number(speed.toFixed(2))}×`;
 
-export function talkToMeFooter(on: boolean, absentBytes: number | null) {
+export function talkToMeFooter(on: boolean, download: TalkToMeDownload) {
   const parts = ["When an answer is done, the bar at its end plays it out loud, or hold your phone to your ear to listen. Phonon, an on-device voice, speaks it on this phone, and nothing you hear leaves it."];
-  if (!on) parts.push(absentBytes ? `Turning it on downloads the voice (${talkToMeSize(absentBytes)}).` : "Turning it on downloads the voice.");
+  if (!on && download.kind !== "ready") parts.push(download.kind === "absent" ? `Turning it on downloads the voice (${talkToMeSize(download.bytes)}).` : "Turning it on downloads the voice.");
   parts.push("English only for now: answers in other languages aren’t read aloud.");
   return parts.join(" ");
 }

@@ -45,11 +45,11 @@ if [ -z "$from" ]; then
   download="$out/download"
   mkdir -p "$from/voices" "$download"
   for name in config.json tokenizer.json model.q8.gguf; do
-    [ -f "$from/$name" ] || { curl -fL --retry 3 -o "$from/$name.partial" "$modelUrl/$name" && mv "$from/$name.partial" "$from/$name"; }
+    [ -f "$from/$name" ] || { curl -fL --retry 3 --connect-timeout 30 --max-time 1800 -o "$from/$name.partial" "$modelUrl/$name" && mv "$from/$name.partial" "$from/$name"; }
   done
   voicesZip="$download/phonon-31m-en-coreml.zip"
   if [ ! -f "$voicesZip" ] || [ "$(sha "$voicesZip")" != "$voicesZipSha" ]; then
-    curl -fL --retry 3 -o "$voicesZip.partial" "$voicesUrl"
+    curl -fL --retry 3 --connect-timeout 30 --max-time 1800 -o "$voicesZip.partial" "$voicesUrl"
     mv "$voicesZip.partial" "$voicesZip"
   fi
   [ "$(sha "$voicesZip")" = "$voicesZipSha" ] || die "$voicesZip is not the pinned xn-ptts release"

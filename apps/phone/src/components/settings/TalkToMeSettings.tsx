@@ -19,7 +19,7 @@ export function TalkToMeSettings() {
   const ready = download.kind === "ready";
   return (
     <>
-      <Group footer={talkToMeFooter(state.on, download.kind === "absent" ? download.bytes : null)}>
+      <Group footer={talkToMeFooter(state.on, download)}>
         <ToggleRow title="Talk to Me" value={state.on} divider={state.on && !ready} onChange={(on) => void setTalkToMeOn(on)} />
         {state.on ? <DownloadRows download={download} /> : null}
       </Group>
