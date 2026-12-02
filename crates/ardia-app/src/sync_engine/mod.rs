@@ -2306,13 +2306,13 @@ impl SyncEngine {
         }
         let queued = {
             let inner = self.inner.lock();
+            let mut doc = inner.doc.lock();
             let state = self.host.state();
             let moved = checked_url
                 .is_some_and(|url| state.tab(tab.as_str()).is_none_or(|now| now.url != url));
             if moved || !still_wanted() {
                 return false;
             }
-            let mut doc = inner.doc.lock();
             adapters::tabs::queue_send(&mut doc, &inner.scopes, &state, tab, device, now_ms())
         };
         if queued {

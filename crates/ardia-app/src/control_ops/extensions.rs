@@ -258,7 +258,7 @@ fn uninstall(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
             },
         );
         drop(c);
-        let answer = super::kit::answered_while_connected(weak.clone(), connection, asked).await;
+        let answer = asked.await.ok().flatten();
         let c = still_serving(&weak, connection)?;
         let Some(yes) = answer else {
             return Err(super::kit::unseen(format!(

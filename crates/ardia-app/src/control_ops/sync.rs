@@ -543,7 +543,7 @@ fn remove_remote(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
     );
     let weak = c.weak();
     later(c, done, async move {
-        let answer = super::kit::answered_while_connected(weak.clone(), connection, answer).await;
+        let answer = answer.await.ok().flatten();
         let c = upgraded(&weak)?;
         if !c.program_control_on() || !c.control_connection_live(connection) {
             return Err(failed(super::kit::STOPPED));

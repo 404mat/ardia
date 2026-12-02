@@ -309,7 +309,7 @@ fn delete(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
     let answer = c.ask_in_window_seen(&window, ardia_ui::settings::delete_profile_question(&name));
     let weak = c.weak();
     c.spawn(async move {
-        let answer = super::kit::answered_while_connected(weak.clone(), connection, answer).await;
+        let answer = answer.await.ok().flatten();
         let Some(c) = weak.upgrade() else {
             return done(Err(failed(crate::ipc::LEFT_BEFORE_ANSWER)));
         };

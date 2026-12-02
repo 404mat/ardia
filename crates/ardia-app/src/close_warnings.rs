@@ -69,7 +69,7 @@ pub struct WarningAsk(std::sync::Arc<std::sync::atomic::AtomicU64>);
 const NO_SHEET: u64 = u64::MAX;
 
 impl WarningAsk {
-    pub(crate) fn showing(&self, request: Option<u64>) {
+    fn showing(&self, request: Option<u64>) {
         self.0
             .store(request.unwrap_or(0), std::sync::atomic::Ordering::Release);
     }

@@ -781,11 +781,7 @@ impl AppCoordinator {
         &self,
         window: &WindowId,
         question: Confirmation,
-    ) -> (
-        oneshot::Receiver<Option<bool>>,
-        crate::close_warnings::WarningAsk,
-    ) {
-        let asked = crate::close_warnings::WarningAsk::default();
+    ) -> oneshot::Receiver<Option<bool>> {
         let (answer, reply) = oneshot::channel();
         let given = self.test_confirm_titled(&question, "Cancel").or_else(|| {
             let mut bridge = self.bridge.lock();
@@ -798,12 +794,11 @@ impl AppCoordinator {
             self.spawn_under(crate::counted::token(), async move {
                 let _ = answer.send(given.await.ok());
             });
-            return (reply, asked);
+            return reply;
         }
         #[cfg(target_os = "macos")]
         {
             let shown = self.confirm_alert(window, &question, "Cancel");
-            asked.showing(shown.request());
             self.spawn_under(crate::counted::token(), async move {
                 let _ = answer.send(
                     shown
@@ -819,7 +814,7 @@ impl AppCoordinator {
             let _ = (window, question);
             let _ = answer.send(None);
         }
-        (reply, asked)
+        reply
     }
 
     #[cfg(target_os = "macos")]
