@@ -1,7 +1,6 @@
 package com.ardia.phone
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -16,7 +15,6 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -69,17 +67,11 @@ internal class TalkToMeHost private constructor(context: Context) : TalkToMe.Sea
 
     val talk = TalkToMe(this, voice)
 
-    private val foreground = TalkForeground(left = { talk.wentToBackground() }, came = { talk.cameToForeground() })
-
     init {
-        (app as? Application)?.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
-            override fun onActivityStarted(activity: Activity) = foreground.started()
-            override fun onActivityStopped(activity: Activity) = foreground.stopped()
-            override fun onActivityCreated(activity: Activity, state: Bundle?) {}
-            override fun onActivityResumed(activity: Activity) {}
-            override fun onActivityPaused(activity: Activity) {}
-            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
-            override fun onActivityDestroyed(activity: Activity) {}
+        (app as? Application)?.let { AppForeground.install(it) }
+        AppForeground.activities.listen(object : TalkForeground.Listener {
+            override fun left() = talk.wentToBackground()
+            override fun came() = talk.cameToForeground()
         })
         if (TalkToMeLab.turnOn) talk.setOn(true)
         talk.refresh()

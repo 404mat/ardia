@@ -2369,13 +2369,14 @@ rules are the ported `SpokenAnswer` and `EarListening` (#5852).
   `tokenizer.json` and `model.q8.gguf` from `gradium/phonon-31m-en` at the commit xn-ptts pins, and iPhone's six voice
   files from `voices.tsv`, which the CPU engine reads as they are (`TalkVoiceFolderTest` keeps the two lists equal).
   `install` copies each into `filesDir/talk-to-me/incoming-<uuid>/`, hashing the bytes it writes, refuses any file
-  that differs from its pin, and moves a complete copy into `voice-<key>` (the key hashes the pinned list) with a
-  `voice.sha256` marker; Phonon loads only that copy, and a later load reuses it without reading the source. One
+  that differs from its pin, and moves a complete copy into `voice-<key>-<uuid>` (the key hashes the pinned list)
+  with a `voice.sha256` marker; Phonon loads only that copy, and a later load reuses it without reading the source. One
   rule owns the store, and the download reuses it: every install holds the store's lock (in-process and a file
   lock), checks for a staged copy again inside it, reclaims `incoming-*` folders an interrupted copy left behind,
   refuses to start without room for the files and 16 MB, then copies, hashes and publishes with one rename. A load
   reads through a lease (`use` or `install` returns one), and no cleanup removes a `voice-*` folder while a lease on
-  it is open, so a newer install never deletes a copy that is still being loaded. The lab
+  it is open, so a newer install never deletes a copy that is still being loaded. The marker is the only thing that
+  says a copy is in: nothing about a removed copy is kept in memory except the count of open leases. The lab
   folder must sit in the app's own storage with exactly the pinned layout (`installFrom`), and the download hands
   `install` its archive's entries the same way. Those are its rows in `boundaries.json` (`phone-talk:voiceFolder`,
   `phone-talk:voiceDownload`, `phone-talk:voicePack`).
