@@ -183,6 +183,22 @@ impl SubState {
     pub fn sheet_open(&self) -> bool {
         self.sheet.is_some()
     }
+
+    pub fn set_style(
+        &self,
+        style: crate::primitives::text_input::InputStyle,
+        cx: &mut Context<SettingsWindowView>,
+    ) {
+        if let Some(search) = &self.search {
+            search.update(cx, |input, cx| input.set_style(style, cx));
+        }
+        if let Some(list_input) = &self.list_input {
+            list_input.update(cx, |input, cx| input.set_style(style, cx));
+        }
+        for field in &self.fields {
+            field.update(cx, |input, cx| input.set_style(style, cx));
+        }
+    }
 }
 
 fn cmd(text: impl Into<String>) -> Msg {
@@ -1574,11 +1590,14 @@ fn extension_page(view: &SettingsWindowView, profile: &ProfileId, id: &str) -> A
         settings_rows.push(
             row("ext-options", &p)
                 .title_line("Extension options")
-                .child(button(
-                    view,
-                    "ext-options-open",
-                    "Open",
-                    panes::open_page_owned(view, url.clone()),
+                .child(tagged(
+                    "ext-options-open".into(),
+                    button(
+                        view,
+                        "ext-options-open",
+                        "Open",
+                        panes::open_page_in_profile(profile, url.clone()),
+                    ),
                 ))
                 .into_any_element(),
         );
@@ -1587,16 +1606,19 @@ fn extension_page(view: &SettingsWindowView, profile: &ProfileId, id: &str) -> A
         settings_rows.push(
             row("ext-store", &p)
                 .title_line("View in Chrome Web Store")
-                .child(button(
-                    view,
-                    "ext-store-open",
-                    "Open",
-                    panes::open_page_owned(view, url.clone()),
+                .child(tagged(
+                    "ext-store-open".into(),
+                    button(
+                        view,
+                        "ext-store-open",
+                        "Open",
+                        panes::open_page_in_profile(profile, url.clone()),
+                    ),
                 ))
                 .into_any_element(),
         );
     }
-    if !ext.from_web_store {
+    if ext.source == ardia_state::extension_rules::ExtensionInstallSource::Unpacked {
         let mut reload = row("ext-reload", &p).title_line("Reload");
         if let Some(path) = &ext.path {
             reload = reload.description(path.clone());
@@ -1748,7 +1770,7 @@ fn new_field(
         window,
         |view, _, event: &InputEvent, window, cx| match event {
             InputEvent::Submit(_) => save_sheet(view, window, cx),
-            InputEvent::Cancel => close_sheet(view, window, cx),
+            InputEvent::Cancel => view.dismiss_top(window, cx),
             InputEvent::Changed { .. } => {
                 match view.sub.sheet.as_mut() {
                     Some(Sheet::Card { error, .. }) | Some(Sheet::Engine { error, .. }) => {
@@ -2439,6 +2461,7 @@ pub fn run(
                     origin: saved.origin,
                     username: saved.username,
                 },
+                window,
                 cx,
             );
         }
@@ -2451,6 +2474,7 @@ pub fn run(
                     profile,
                     id: saved.id,
                 },
+                window,
                 cx,
             ),
             Some(Sheet::Card {
@@ -2463,6 +2487,7 @@ pub fn run(
                     profile,
                     id: saved.id,
                 },
+                window,
                 cx,
             ),
             _ => {}
@@ -2525,6 +2550,7 @@ pub fn run(
                     view,
                     question,
                     SettingsCall::UninstallExtension { profile, id },
+                    window,
                     cx,
                 );
             }
@@ -3086,6 +3112,7 @@ fn ask_delete(
     title: String,
     message: &str,
     settings_call: SettingsCall,
+    window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) {
     let question = crate::host::Confirmation {
@@ -3094,19 +3121,17 @@ fn ask_delete(
         confirm: "Delete".to_owned(),
         destructive: true,
     };
-    confirm_then(view, question, settings_call, cx);
+    confirm_then(view, question, settings_call, window, cx);
 }
 
 fn confirm_then(
     view: &mut SettingsWindowView,
     question: crate::host::Confirmation,
     settings_call: SettingsCall,
+    window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) {
-    let Some(window) = view.state.main_window_for(None).cloned() else {
-        return;
-    };
-    let answer = view.host.confirm_in_window(window, question);
+    let answer = view.host.confirm_attached(window, question);
     let host = view.host.clone();
     cx.spawn(async move |this, cx| {
         if !answer.await.unwrap_or(false) {

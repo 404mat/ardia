@@ -212,6 +212,37 @@ fn painted_text_colors(
 }
 
 #[gpui::test]
+fn cached_sidebar_rows_paint_with_the_sidebar_ink(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, |host| seed(host, "dark", "dark"));
+    let first = browser.active();
+    let second = browser.new_tab(cx, "https://two.example");
+    browser.act(
+        cx,
+        Action::CreateGroup {
+            tabs: vec![first, second],
+            name: "Folder".into(),
+        },
+    );
+    let inactive = browser.new_tab(cx, "");
+    let active = browser.new_tab(cx, "");
+    settle(&browser, cx);
+
+    let inactive: &'static str =
+        Box::leak(format!("tab-row:{}", inactive.as_str()).into_boxed_str());
+    let active: &'static str = Box::leak(format!("tab-row:{}", active.as_str()).into_boxed_str());
+    for selector in ["folder-title", inactive, active] {
+        let colors: Vec<_> = painted_text_colors(&browser, cx, selector)
+            .into_iter()
+            .filter(|color| color.a > 0.)
+            .collect();
+        assert!(
+            !colors.is_empty() && colors.iter().all(|color| color.l < 0.1),
+            "{selector} paints with the dark sidebar ink: {colors:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn an_active_strip_chip_and_split_chip_keep_readable_titles_on_a_bright_dark_theme(
     cx: &mut TestAppContext,
 ) {
@@ -247,5 +278,262 @@ fn an_active_strip_chip_and_split_chip_keep_readable_titles_on_a_bright_dark_the
     assert!(
         !split_colors.is_empty() && split_colors.iter().all(|c| c.l > 0.9),
         "active split chip title stays light on the dark card: {split_colors:?}"
+    );
+}
+
+#[gpui::test]
+fn incognito_light_visual_effect_popovers_use_dark_appearance(cx: &mut TestAppContext) {
+    cx.update(bind_global_keybindings);
+    let host = MockUiHost::fresh();
+    host.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new()
+            .set("appearance", "light")
+            .set("interfaceStyle", "classic"),
+        from_sync: false,
+    });
+    let incognito = host
+        .open_window(WindowKind::Incognito, Some("https://private.example/page"))
+        .expect("incognito window");
+    let shared: Arc<dyn UiHost> = host;
+    let handle = cx
+        .update(|cx| {
+            crate::open_browser_window(
+                shared,
+                crate::OpenWindowTarget {
+                    window_id: incognito,
+                    ..crate::OpenWindowTarget::default()
+                },
+                cx,
+            )
+        })
+        .expect("incognito opens")
+        .downcast::<crate::BrowserWindowView>()
+        .expect("browser view");
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.set_composites_visual_effects(true);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    })
+    .expect("initial draw");
+    handle
+        .update(cx, |view, window, cx| {
+            view.handle(
+                crate::msg::Msg::TogglePopover(ardia_state::windows::Popover::SiteControls),
+                window,
+                cx,
+            );
+        })
+        .expect("open");
+    for _ in 0..20 {
+        cx.executor().advance_clock(FRAME);
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .expect("draw");
+    }
+    let (dark, surface_dark, regions) = handle
+        .read_with(cx, |view, _| (view.look().dark, view.look().p.surface_dark))
+        .map(|(dark, surface_dark)| {
+            let regions = cx
+                .update_window(handle.into(), |_, window, _| {
+                    window
+                        .rendered_scene()
+                        .visual_effect_regions
+                        .iter()
+                        .map(|region| region.appearance)
+                        .collect::<Vec<_>>()
+                })
+                .expect("scene");
+            (dark, surface_dark, regions)
+        })
+        .expect("open");
+    assert!(dark && surface_dark, "incognito stays dark in Light mode");
+    assert!(
+        !regions.is_empty()
+            && regions
+                .iter()
+                .all(|appearance| *appearance == gpui::BackdropAppearance::Dark),
+        "incognito popovers pin their NSVisualEffectView appearance to dark in Light mode: {regions:?}"
+    );
+}
+
+#[gpui::test]
+fn settings_opened_from_incognito_light_stays_light_and_confirms_without_main_window(
+    cx: &mut TestAppContext,
+) {
+    cx.update(bind_global_keybindings);
+    let host = MockUiHost::fresh();
+    host.dispatch(Action::CreateProfile {
+        name: "Work".into(),
+        color: None,
+        icon: None,
+    });
+    host.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new()
+            .set("appearance", "light")
+            .set("interfaceStyle", "classic"),
+        from_sync: false,
+    });
+    let incognito = host
+        .open_window(WindowKind::Incognito, Some("https://private.example/"))
+        .expect("incognito window");
+    host.dispatch(Action::FocusWindow { window: incognito });
+    let shared: Arc<dyn UiHost> = host.clone();
+    let handle = cx
+        .update(|cx| open_settings_window(shared, cx))
+        .expect("settings open")
+        .downcast::<SettingsWindowView>()
+        .expect("settings view");
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.set_composites_visual_effects(true);
+    let appearance_pane = crate::settings::rows::Pane::ALL
+        .iter()
+        .position(|pane| *pane == crate::settings::rows::Pane::Appearance)
+        .expect("appearance pane");
+    handle
+        .update(cx, |view, window, cx| {
+            view.handle(crate::msg::Msg::SettingsPane(appearance_pane), window, cx);
+            view.handle(
+                crate::msg::Msg::Command("settings:interfaceSizeMenu".into()),
+                window,
+                cx,
+            );
+        })
+        .expect("open");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    })
+    .expect("draw");
+    let (dark, surface_dark, text, backdrop_appearance, search_text) = handle
+        .read_with(cx, |view, app| {
+            (
+                view.look.dark,
+                view.look.p.surface_dark,
+                view.look.p.text,
+                view.look.backdrop(true).appearance,
+                view.search.read(app).style().text,
+            )
+        })
+        .expect("open");
+    let popover_appearances = cx
+        .update_window(handle.into(), |_, window, _| {
+            window
+                .rendered_scene()
+                .visual_effect_regions
+                .iter()
+                .map(|region| region.appearance)
+                .collect::<Vec<_>>()
+        })
+        .expect("scene");
+    assert!(
+        !dark && !surface_dark && text.l < 0.2 && search_text.l < 0.2,
+        "Settings stays light when opened from an Incognito-only Light session: dark={dark} surface_dark={surface_dark} text={text:?} search={search_text:?}"
+    );
+    assert_eq!(backdrop_appearance, gpui::BackdropAppearance::Light);
+    assert!(
+        !popover_appearances.is_empty()
+            && popover_appearances
+                .iter()
+                .all(|appearance| *appearance == gpui::BackdropAppearance::Light),
+        "Settings popovers pin their NSVisualEffectView appearance to light: {popover_appearances:?}"
+    );
+    handle
+        .update(cx, |view, window, cx| {
+            view.handle(
+                crate::msg::Msg::Command("settings:deleteProfile".into()),
+                window,
+                cx,
+            );
+        })
+        .expect("delete confirm");
+    cx.run_until_parked();
+    assert!(
+        host.calls()
+            .iter()
+            .any(|call| matches!(call, crate::mock::HostCall::Confirm { .. })),
+        "Settings confirmation attaches even when only an Incognito window is open"
+    );
+}
+
+#[gpui::test]
+fn settings_and_people_inputs_restyle_when_appearance_changes(cx: &mut TestAppContext) {
+    cx.update(bind_global_keybindings);
+    let host = MockUiHost::fresh();
+    host.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new()
+            .set("appearance", "light")
+            .set("interfaceStyle", "classic"),
+        from_sync: false,
+    });
+    let shared: Arc<dyn UiHost> = host.clone();
+    let handle = cx
+        .update(|cx| open_settings_window(shared, cx))
+        .expect("settings open")
+        .downcast::<SettingsWindowView>()
+        .expect("settings view");
+    handle
+        .update(cx, |view, window, cx| {
+            view.handle(
+                crate::msg::Msg::People(crate::profiles::layer::PeopleMsg::CreateProfile),
+                window,
+                cx,
+            );
+        })
+        .expect("open people sheet");
+    let read_colors = |cx: &mut TestAppContext| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .expect("draw");
+        handle
+            .read_with(cx, |view, app| {
+                (
+                    view.search.read(app).style().text,
+                    view.automations.fields.test_link.read(app).style().text,
+                    view.extras.setup_input.read(app).style().text,
+                    view.people
+                        .read(app)
+                        .active_input()
+                        .expect("create input")
+                        .read(app)
+                        .style()
+                        .text,
+                )
+            })
+            .expect("open")
+    };
+    let light = read_colors(cx);
+    assert!(
+        light.0.l < 0.2 && light.1.l < 0.2 && light.2.l < 0.2 && light.3.l < 0.2,
+        "Light appearance uses dark input text: {light:?}"
+    );
+    host.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("appearance", "dark"),
+        from_sync: false,
+    });
+    cx.run_until_parked();
+    let dark = read_colors(cx);
+    assert!(
+        dark.0.l > 0.85 && dark.1.l > 0.85 && dark.2.l > 0.85 && dark.3.l > 0.85,
+        "Dark appearance restyles all Settings and People inputs to light text: {dark:?}"
+    );
+    host.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("appearance", "light"),
+        from_sync: false,
+    });
+    cx.run_until_parked();
+    let light_again = read_colors(cx);
+    assert!(
+        light_again.0.l < 0.2
+            && light_again.1.l < 0.2
+            && light_again.2.l < 0.2
+            && light_again.3.l < 0.2,
+        "Returning to Light restores dark input text: {light_again:?}"
     );
 }

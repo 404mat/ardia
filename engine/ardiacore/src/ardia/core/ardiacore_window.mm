@@ -112,7 +112,7 @@
                         profile:(ArdiaCoreProfile*)profile
                            kind:(NSString*)kind {
   content::WebContents* contents = ardiacore::OpenExtensionView(
-      _host->BrowserFor(profile.chromeProfile), GURL(base::SysNSStringToUTF8(url)),
+      _host->ExistingBrowserFor(profile.chromeProfile), GURL(base::SysNSStringToUTF8(url)),
       [kind isEqualToString:@"sidePanel"] ? ardiacore::ExtensionViewKind::kSidePanel
                                           : ardiacore::ExtensionViewKind::kPopup);
   return contents ? ardiacore::TabBridge::GetOrCreate(contents)->tab() : nil;
@@ -125,7 +125,6 @@
 
 - (void)setActiveProfile:(ArdiaCoreProfile*)profile {
   if (profile.chromeProfile) {
-    _host->BrowserFor(profile.chromeProfile);
     _host->SetActiveProfile(profile.chromeProfile);
   }
 }
@@ -224,12 +223,15 @@
   if (holder && holder->automation()) {
     return ArdiaCoreAdoptionRefused;
   }
-  if (!_host->AdmitsTabsFor(profile) ||
+  using TabAdmission = ardiacore::WindowHost::TabAdmission;
+  const auto admission = _host->AdmitTabsFor(profile);
+  if (admission == TabAdmission::kRefused ||
       !ardiacore::WindowHost::LetsTabsGo(from, contents)) {
     return ArdiaCoreAdoptionRefused;
   }
-  return ardiacore::IsNotifyingTabStrip() ? ArdiaCoreAdoptionBusy
-                                          : ArdiaCoreAdoptionAdopted;
+  return admission == TabAdmission::kBusy || ardiacore::IsNotifyingTabStrip()
+             ? ArdiaCoreAdoptionBusy
+             : ArdiaCoreAdoptionAdopted;
 }
 
 - (ArdiaCoreAdoption)adoptTab:(ArdiaCoreTab*)tab {
@@ -305,8 +307,7 @@
   }
   std::optional<std::vector<uint8_t>> bytes =
       state ? base::Base64Decode(base::SysNSStringToUTF8(state)) : std::nullopt;
-  Browser* browser = profile.chromeProfile ? _host->BrowserFor(profile.chromeProfile) : nullptr;
-  if (!bytes || bytes->empty() || !browser) {
+  if (!bytes || bytes->empty()) {
     return nil;
   }
   base::Pickle pickle = base::Pickle::WithUnownedBuffer(*bytes);
@@ -325,6 +326,10 @@
     navigations.push_back(std::move(entry));
   }
   selected = std::clamp(selected, 0, count - 1);
+  Browser* browser = _host->BrowserFor(profile.chromeProfile);
+  if (!browser) {
+    return nil;
+  }
   auto pending = _host->ScopedPendingOpen(
       {foreground ? WindowOpenDisposition::kNewForegroundTab
                   : WindowOpenDisposition::kNewBackgroundTab,
@@ -368,8 +373,8 @@
 }
 
 - (void)prepareProfile:(ArdiaCoreProfile*)profile {
-  if (profile.chromeProfile) {
-    _host->BrowserFor(profile.chromeProfile);
+  if (!_host->active_profile()) {
+    [self setActiveProfile:profile];
   }
 }
 

@@ -90,5 +90,27 @@ int main() {
   assert(bounded.frame.x >= smallScreen.x && bounded.frame.maxX() <= smallScreen.maxX());
   assert(bounded.frame.y >= frame.y && bounded.frame.maxY() <= smallScreen.maxY());
 
+  CornerBend bend;
+  bend.start(7.5, 9.0, 10.0, 0.2);
+  assert(bend.current == 7.5 && !bend.settled());
+  assert(!bend.aim(9.0, 10.02, 0.2));
+  assert(bend.advance(10.0));
+  assert(std::abs(bend.current - 7.5) < 1e-9);
+  assert(bend.advance(10.1));
+  assert(bend.current > 7.5 && bend.current < 9.0 && !bend.settled());
+  assert(bend.advance(10.2));
+  assert(bend.current == 9.0 && bend.settled());
+  assert(!bend.advance(10.25));
+  assert(bend.aim(6.0, 10.3, 0.2));
+  assert(!bend.settled());
+  assert(bend.advance(10.4));
+  assert(bend.current < 9.0 && bend.current > 6.0);
+  assert(bend.advance(10.5));
+  assert(bend.current == 6.0 && bend.settled());
+
+  CornerBend flat;
+  flat.start(9.0, 9.0, 1.0, 0.2);
+  assert(flat.settled() && !flat.advance(1.05));
+
   std::puts("pip-zoom: ok");
 }

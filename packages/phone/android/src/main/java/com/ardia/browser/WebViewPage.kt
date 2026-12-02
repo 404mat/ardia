@@ -97,6 +97,7 @@ internal class WebViewPage(
     private var isNavigatingHistory = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val blobs = PageBlobs({ mainHandler.post(it) })
+    internal val media = PageMedia(id, isPrivate, mainHandler, engine::mediaHeard, engine::mediaEvent)
     private val clearHistoryNavigationRunnable = Runnable {
         isNavigatingHistory = false
         webView?.let {
@@ -531,12 +532,19 @@ internal class WebViewPage(
         if (engine.supportsDocumentStartScripts && engine.supportsMessageListener) {
             WebViewCompat.addDocumentStartJavaScript(web, TouchScrollers.script, setOf("*"))
             WebViewCompat.addDocumentStartJavaScript(web, PageBlobs.script, setOf("*"))
+            PageMediaScript.load(engine.appContext.assets)?.let { WebViewCompat.addDocumentStartJavaScript(web, it, setOf("*")) }
+            PageMediaParking.watch(web) {
+                media.transferring()
+                engine.mediaSettleSoon()
+            }
         }
         if (engine.supportsMessageListener) {
+            val mediaGeneration = media.generation
             WebViewCompat.addWebMessageListener(web, PageScripts.BRIDGE_NAME, setOf("*")) { _, message, origin, isMainFrame, reply ->
                 val data = message.data
                 when {
                     blobs.heard(data, origin.toString(), isMainFrame, reply) { reply.postMessage(it) } -> Unit
+                    media.heard(data, reply, mediaGeneration) -> Unit
                     data == PageScripts.NIGHT_SHADE_MESSAGE -> {
                         val host = BrowserUrl.host(origin.toString())
                         val sites = engine.sitePreferences
@@ -616,6 +624,7 @@ internal class WebViewPage(
     }
 
     private fun tearDown(web: WebView) {
+        media.ended()
         mutableRequest.value?.dismiss()
         mutableRequest.value = null
         mutableFullscreen.value?.exit()
@@ -662,7 +671,7 @@ internal class WebViewPage(
     }
 
     private fun installScriptlets(web: WebView, url: String) {
-        if (web === webView && engine.supportsDocumentStartScripts) scriptlets.show(url)
+        if (web === webView && engine.supportsDocumentStartScripts) scriptlets.pageStarted(url)
     }
 
     internal fun refreshScriptlets() {
@@ -1226,7 +1235,10 @@ internal class WebViewPage(
         if (Looper.myLooper() == Looper.getMainLooper()) block() else engine.mainHandler.post(block)
     }
 
-    private inline fun update(transform: (PageState) -> PageState) = mutableState.update(transform)
+    private inline fun update(transform: (PageState) -> PageState) = mutableState.update { previous ->
+        val next = transform(previous)
+        if (previous.isLoading && !next.isLoading) next.copy(loadCompletions = previous.loadCompletions + 1) else next
+    }
 
     companion object {
         private const val ROOT_SCROLLER = "root"

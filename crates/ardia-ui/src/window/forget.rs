@@ -34,10 +34,9 @@ pub(crate) fn count_window_pairs<K, V>(map: &HashMap<(String, K), V>, window: &s
 pub fn forget_window(window: &WindowId, cx: &mut App) {
     let key = window.as_str();
     if let Some(handle) = crate::window::WindowRegistry::get(window, cx) {
-        crate::sidebar::group_list::motion::forget_window(
-            gpui::AnyWindowHandle::from(handle).window_id(),
-            cx,
-        );
+        let gpui_window = gpui::AnyWindowHandle::from(handle).window_id();
+        crate::sidebar::group_list::motion::forget_window(gpui_window, cx);
+        crate::primitives::hover_fill::forget_window(gpui_window);
     }
     crate::sidebar::tab_strip::forget_window(window);
     crate::sidebar::selected_pill::forget_window(key);

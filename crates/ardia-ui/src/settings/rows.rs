@@ -121,6 +121,7 @@ impl Pane {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
     Url(&'static str),
+    ProfileUrl(&'static str),
     Utility(UtilityWindowKind),
     Command(&'static str),
     DeleteProfile,
@@ -747,7 +748,7 @@ pub const ROWS: &[Row] = &[
     row("profiles.extensions", Profiles, "Extensions", "Installed extensions", Control::Custom(C::InstalledExtensions))
         .says("From the Chrome Web Store. Each profile has its own.")
         .keys("add ons plugins installed extensions install extension url add from a link developer mode load unpacked extension"),
-    row("profiles.webStore", Profiles, "Extensions", "Get extensions", Button("Open Web Store", Act::Url("https://chromewebstore.google.com")))
+    row("profiles.webStore", Profiles, "Extensions", "Get extensions", Button("Open Web Store", Act::ProfileUrl("https://chromewebstore.google.com")))
         .says("Add to Ardia installs into this profile.")
         .keys("install extension chrome web store"),
     row("profiles.exportBookmarks", Profiles, "Data", "Export bookmarks", Control::Custom(C::ExportBookmarks))
@@ -1177,16 +1178,12 @@ pub fn custom_new_tab_url(typed: &str) -> Option<String> {
 }
 
 pub fn keys_for(text: &str, platform: ardia_state::shortcuts::Platform) -> String {
-    use ardia_state::shortcuts::Platform;
     if platform.is_mac() {
         return text.to_owned();
     }
-    let text = text.replace("⌃Tab", "Ctrl+Tab");
-    let text = if platform == Platform::Linux {
-        text.replace("Quitting with ⌘Q", "Quitting with Ctrl+Shift+Q")
-    } else {
-        text
-    };
+    let text = text
+        .replace("⌃Tab", "Ctrl+Tab")
+        .replace("Quitting with ⌘Q", "Quitting with Ctrl+Shift+Q");
     ardia_state::shortcuts::key_text(&text, platform).into_owned()
 }
 
@@ -1572,7 +1569,10 @@ mod tests {
             .map(|(_, label)| *label)
             .expect("the quit row");
         assert_eq!(keys_for(quit, Platform::Mac), "Quitting with ⌘Q");
-        assert_eq!(keys_for(quit, Platform::Windows), "Quitting with Ctrl+Q");
+        assert_eq!(
+            keys_for(quit, Platform::Windows),
+            "Quitting with Ctrl+Shift+Q"
+        );
         assert_eq!(
             keys_for(quit, Platform::Linux),
             "Quitting with Ctrl+Shift+Q"

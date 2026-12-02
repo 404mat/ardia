@@ -118,7 +118,7 @@ impl<A> Returns<A> {
         }
     }
 
-    pub fn app_link_launched(&mut self, window: &WindowId) {
+    pub fn disarm(&mut self, window: &WindowId) {
         self.apps.remove(window);
         self.asked.remove(window);
     }
@@ -221,6 +221,12 @@ pub fn closed(window: &WindowId) {
     mac::closed(window);
 }
 
+pub fn promoted(window: &WindowId) {
+    forget_opening(window);
+    #[cfg(target_os = "macos")]
+    mac::disarm(window);
+}
+
 pub fn engine_close_asked(
     coordinator: &crate::coordinator::AppCoordinator,
     engine_window: ardia_engine::EngineWindowId,
@@ -268,6 +274,11 @@ impl crate::coordinator::AppCoordinator {
         ardia_telemetry::counts::count("little_ardia_app_link_closes");
         ardia_ui::UiHost::request_window_close(self, window.clone());
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn activate_other_app(app: &objc2::runtime::AnyObject) -> bool {
+    mac::activate(app)
 }
 
 #[cfg(target_os = "macos")]
@@ -539,6 +550,15 @@ mod mac {
         }
     }
 
+    pub fn disarm(window: &WindowId) {
+        if on_main_thread() {
+            with(|h| {
+                h.returns.disarm(window);
+                h.close_consent.remove(window);
+            });
+        }
+    }
+
     pub fn closed(window: &WindowId) {
         if !on_main_thread() {
             return;
@@ -565,7 +585,7 @@ mod mac {
         ardia_telemetry::counts::add_for(consent.as_ref(), "little_ardia_returns_to_app", 1);
     }
 
-    fn activate(app: &AnyObject) -> bool {
+    pub(super) fn activate(app: &AnyObject) -> bool {
         let current = current_app();
         let cooperative = current.as_ref().is_some_and(|current| unsafe {
             msg_send![&**current, respondsToSelector: sel!(activateFromApplication:options:)]
@@ -618,11 +638,8 @@ mod mac {
         let Some(little) = little else {
             return;
         };
-        let coordinator = with(|h| {
-            h.returns.app_link_launched(&little);
-            h.coordinator.as_ref().and_then(ArcWeak::upgrade)
-        })
-        .flatten();
+        disarm(&little);
+        let coordinator = with(|h| h.coordinator.as_ref().and_then(ArcWeak::upgrade)).flatten();
         if let Some(coordinator) = coordinator {
             coordinator.close_little_ardia_for_app_link(&little);
         }
@@ -856,9 +873,26 @@ mod tests {
     fn an_app_link_from_the_window_ends_its_way_back() {
         let mut returns = Returns::default();
         returns.opened(&id("w1"), Some("mail"));
-        returns.app_link_launched(&id("w1"));
+        returns.disarm(&id("w1"));
         returns.close_asked(&id("w1"), true, t0());
         assert_eq!(returns.closed(&id("w1"), t0()), Closed::Kept);
+    }
+
+    #[test]
+    fn promotion_disarms_an_already_asked_return_without_affecting_other_windows() {
+        let mut returns = Returns::default();
+        let little = id("little");
+        let other = id("other");
+        returns.opened(&little, Some("mail"));
+        returns.opened(&other, Some("chat"));
+        returns.close_asked(&little, true, t0());
+        returns.close_asked(&other, true, t0());
+
+        returns.disarm(&little);
+
+        assert!(!returns.has_return(&little));
+        assert_eq!(returns.closed(&little, t0()), Closed::Kept);
+        assert_eq!(returns.closed(&other, t0()), Closed::ReturnTo("chat"));
     }
 
     #[test]

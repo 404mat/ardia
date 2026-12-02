@@ -554,7 +554,12 @@
     }
     return el ? ["currentTime", within(el.currentTime, el.duration)] : null;
   };
+  const refreshNowPlaying = () => {
+    lastNowPlaying = null;
+    reportNowPlaying();
+  };
   handlers.media = ({ action: asked, seconds }) => {
+    if (asked === "report") return refreshNowPlaying();
     const target = mediaCommandTarget(asked, pictureInPictureMedia(document), () => pickMedia() || playableMedia([...document.querySelectorAll("video,audio")]));
     if (!target) return;
     const { action, el } = target;
@@ -607,8 +612,7 @@
         call("enterpictureinpicture");
         break;
     }
-    lastNowPlaying = null;
-    reportNowPlaying();
+    refreshNowPlaying();
   };
 
   const fieldProviderKit = (env) => {

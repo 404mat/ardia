@@ -12,6 +12,7 @@
   "update": "a release manifest, its signature and the package the browser downloaded for the self-updater, trusted only once the release key's signature verifies",
   "extension": "a Chrome extension the user installed, through its manifest read from its install folder",
   "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed",
+  "voice-files": "the Talk to Me voice files a lab build names with ArdiaTalkToMeModels (the checked download later), copied into the app's private store before Phonon's Rust parsers read them",
   "filter-list": "a filter list the phone downloaded from its publisher's address (uBlock Origin's own lists, the other catalog lists, or one the user added) or read back from its compiled cache, which a mistaken or compromised publisher could fill with any text"
  },
  "customEvents": {
@@ -124,6 +125,18 @@
    "findings": [
     "B2"
    ]
+  },
+  {
+   "id": "desktop-notification:response",
+   "source": "native",
+   "guard": "Linux accepts notification signals from the current D-Bus service owner and invalidates old records on name handoff. The expected native ID and action identify the displayed post. A bounded Wayland activation token comes from its desktop signal or the portal click. Windows WinRT responses match a retained toast generation, and Action Center COM activations must name Ardia and provide a live per-toast UUID. Site responses can activate a tab only while the current, unremoved post owns the matching engine ID and post token.",
+   "checks": [
+    "crates/ardia-app/src/notifications_freedesktop.rs#fn parse_signal",
+    "crates/ardia-app/src/notifications_toast.rs#fn worker",
+    "crates/ardia-app/src/webkit/notifications.rs#an_old_or_removed_notification_cannot_focus_its_tab",
+    "third_party/gpui/gpui_linux/src/linux/wayland/window.rs#fn activate_with_token"
+   ],
+   "detected": false
   },
   {
    "id": "chromium-page-message:notification",
@@ -1407,7 +1420,7 @@
   {
    "id": "control-socket:devtools-endpoint",
    "source": "socket",
-   "guard": "control.devtoolsEndpoint hands the engine's DevTools port, token and generation only to a connection the control socket admitted (peer UID, then on macOS the bundled ardia, Team-signed code or a doorbell approval; same-user test instances as for every method). Native checks again on the socket queue, before and after reading, that the connection is still open and its approval live (ControlSocket.admits), drops any reply to a connection whose approval ran out (ControlSocket.reply), and checks the approval again before the writer starts each line (ControlConnection mayWrite), so a line queued behind a slow reader never starts after the approval ends. The token is read from the engine's dedicated ac_cli_devtools_endpoint call when the engine has it (callForSecretReply, bytes wiped), never from the shared ac_cli_control status, else from ArdiaControl.json opened O_NOFOLLOW, required a regular file of the user's with no group or other bits and no access list letting others in (PrivateFolder.privateFile), at most 64 KiB, whose port, generation and pid match the running server (DevtoolsEndpoint.read); it must be 16 to 256 base64url characters. Refused while control is off, at arrival and again after the read; turning control off cuts native off synchronously (ControlSocket.cutOff, one lock shared by the writer, replies, admission and the token read) before the asynchronous stop; where the socket has no doorbell (Linux, Windows) the method is unlisted and answers unknown_method. In JS it is a Secret of kind devtoolsToken from the moment it arrives (platform/automation.ts) and is revealed only on that one reply line (socketDevtools.devtoolsEndpointLine). Swift tests in packages/shell/controlpeer-tests, JS in socketDevtools.test.mjs (the shared hostile-input corpus as params, param names, own prototype keys and request ids, checked at the native read and the reply line) and secretContainment.test.mjs The GPUI app asks the engine (ac_cli_devtools_endpoint) for a token bound to the connection's approval: the server's own token only for Ardia's own code and same-user test instances, a token per saved approval (with its 30-minute deadline) for a doorbell-approved program, and a token per connection for Allow Once; a granted connection never falls back to ArdiaControl.json. Removing the approval or closing an Allow Once connection revokes the token in the engine (ac_cli_token_revoke), which refuses it and closes its open DevTools connections; a deadline that passes does the same in the engine (TokenGrants). Tests in crates/ardia-app/tests/control_doorbell.rs and engine/chromium/src/chrome/browser/ardia/tests/test_token_grants.py.",
+   "guard": "control.devtoolsEndpoint hands the engine's DevTools port, token and generation only to a connection the control socket admitted (peer UID, then on macOS the bundled ardia, Team-signed code or a doorbell approval; same-user test instances as for every method). Native checks again on the socket queue, before and after reading, that the connection is still open and its approval live (ControlSocket.admits), drops any reply to a connection whose approval ran out (ControlSocket.reply), and checks the approval again before the writer starts each line (ControlConnection mayWrite), so a line queued behind a slow reader never starts after the approval ends. The token is read from the engine's dedicated ac_cli_devtools_endpoint call when the engine has it (callForSecretReply, bytes wiped), never from the shared ac_cli_control status, else from ArdiaControl.json opened O_NOFOLLOW, required a regular file of the user's with no group or other bits and no access list letting others in (PrivateFolder.privateFile), at most 64 KiB, whose port, generation and pid match the running server (DevtoolsEndpoint.read); it must be 16 to 256 base64url characters. Refused while control is off, at arrival and again after the read; turning control off cuts native off synchronously (ControlSocket.cutOff, one lock shared by the writer, replies, admission and the token read) before the asynchronous stop; where the socket has no doorbell (Linux, Windows) the method is unlisted and answers unknown_method. In JS it is a Secret of kind devtoolsToken from the moment it arrives (platform/automation.ts) and is revealed only on that one reply line (socketDevtools.devtoolsEndpointLine). Legacy desktop tests are archived with their app source. The GPUI app asks the engine (ac_cli_devtools_endpoint) for a token bound to the connection's approval: the server's own token only for Ardia's own code and same-user test instances, a token per saved approval (with its 30-minute deadline) for a doorbell-approved program, and a token per connection for Allow Once and for GPUI Windows named pipes; a granted connection never falls back to ArdiaControl.json. The Windows pipe verifies engine revocation support before requesting a grant and revokes grants when the pipe closes or program control turns off. Removing the approval or closing an Allow Once connection revokes the token in the engine (ac_cli_token_revoke), which refuses it and closes its open DevTools connections; a deadline that passes does the same in the engine (TokenGrants). Tests in crates/ardia-app/tests/control_doorbell.rs and engine/chromium/src/chrome/browser/ardia/tests/test_token_grants.py.",
    "checks": [
     "apps/browser/src/state/automation/socketDevtools.ts#devtoolsEndpointMethod",
     "apps/browser/src/platform/automation.ts#controlDevtoolsEndpoint",
@@ -1549,9 +1562,6 @@
    "guard": "Windows WebUI host (--ardia-shell=webui): ArdiaUpdates.installKind, status, check, update, claimOutcome and restart run only for the live trusted chrome://ardia/ shell document; every call goes through the pure CheckUpdateCall in webui_update_policy.h before it reaches the service: an args value that is present but not a list is refused, installKind, status, check and restart take no arguments, update takes one whole build number from 1 to 2^53-1 (BuildArgument), starts only when it is the build the last verified check offered and the copy is installed (BeginDownload), and says whether this call started the run, so only the window that started it records the consent period, claimOutcome takes one whole run number (RunArgument) and answers with the outcome it consumed, so a window counts and shows only that, anything else is refused with an error; the renderer reads every reply through readEngineStatus and readCheckAnswer in apps/desktop/src/platform/win/hostUpdates.ts, which keep only known phases and kinds, map any reason outside the engine's own set to other, drop an offer unless it is newer than the running build, versions matching ^[0-9][0-9A-Za-z.+-]{0,63}$, safe integer builds above the running build and sizes up to 1 GiB, and messages of at most 200 characters without control characters; apps/browser/src/hostileInputs.test.mjs compiles webui_update_policy_test and sends every shared hostile value, after the same JSON round trip the bridge makes, as each call's only argument, beside a second argument and as the whole args value, asserting that only whole numbers in range ever pass and that none but the valid controls reach BeginDownload or ClaimOutcome; apps/desktop/src/platform/win/hostUpdates.test.mjs runs the shared hostile list through both readers and the saved preferences",
    "checks": [
     "scripts/windows/engine/src/ardia/win/webui/webui_update_policy.h#BeginDownload",
-    "apps/desktop/src/platform/win/hostUpdates.ts#readEngineStatus",
-    "apps/desktop/src/platform/win/hostUpdates.ts#readCheckAnswer",
-    "apps/desktop/src/platform/win/hostUpdates.test.mjs#windows webui update replies refuse every hostile input",
     "scripts/windows/engine/src/ardia/win/webui/webui_update_policy.h#CheckUpdateCall",
     "scripts/windows/engine/src/ardia/win/webui/webui_updates.cc#policy::CheckUpdateCall",
     "scripts/windows/engine/tests/webui_update_policy_test.cc#CheckHostileCall",
@@ -1661,12 +1671,6 @@
     "scripts/windows/engine/src/ardia/win/webui/webui_storage.cc#RemoveStoredDocument",
     "scripts/windows/engine/src/ardia/win/webui/webui_storage.cc#ReadBootstrapDocuments",
     "scripts/windows/engine/src/ardia/win/webui/webui_storage.cc#ReadAsset",
-    "scripts/windows/webui-pilot/bridge.ps1#documents-refuse-hostile-corpus",
-    "scripts/windows/webui-pilot/bridge.ps1#documents-refuse-reparse-point",
-    "scripts/windows/webui-pilot/bridge.ps1#documents-launch-guard-read-only",
-    "scripts/windows/webui-pilot/junction.ps1#asset-junction-escape-refused",
-    "scripts/windows/webui-pilot/junction.ps1#asset-sink-refuses-hostile-corpus",
-    "scripts/windows/webui-pilot/junction.ps1#documents-read-under-junction-app-data-root",
     "scripts/windows/engine/tests/webui_policy_test.cc#TestDocumentNames",
     "scripts/windows/engine/src/ardia/win/webui/webui_host_calls.cc#ValidDocumentRequest",
     "scripts/windows/engine/src/ardia/win/webui/webui_storage.cc#ReadDocumentFile",
@@ -1681,7 +1685,6 @@
    "checks": [
     "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_telemetry_policy.h#PostAcceptable",
     "scripts/windows/engine/src/ardia/win/webui/webui_telemetry.cc#WinTelemetryClient",
-    "scripts/windows/webui-pilot/bridge.ps1#telemetry-refuses-invalid-requests",
     "scripts/windows/engine/tests/webui_policy_test.cc#TestDesktopTelemetryPolicy"
    ],
    "detected": false
@@ -1702,12 +1705,7 @@
     "scripts/windows/engine/src/ardia/win/webui/desktop_platform_win.cc#RawUserInfo",
     "scripts/windows/engine/src/ardia/win/webui/webui_host_calls.cc#CapabilityFor",
     "scripts/windows/engine/src/ardia/win/webui/webui_host_view.cc#Trusted",
-    "scripts/windows/webui-pilot/platform.ps1#set-launch-at-login-refuses-shared-corpus",
-    "scripts/windows/webui-pilot/platform.ps1#set-default-browser-refuses-shared-corpus",
-    "scripts/windows/engine/src/ardia/win/webui/desktop_platform_win.cc#g_default_apps_opens",
-    "scripts/windows/webui-pilot/hostile-corpus.mjs#HOSTILE_VALUES",
-    "scripts/windows/webui-pilot/platform.ps1#open-external-refuses-shared-corpus",
-    "scripts/windows/webui-pilot/platform.ps1#dpapi-case-distinct-accounts"
+    "scripts/windows/engine/src/ardia/win/webui/desktop_platform_win.cc#g_default_apps_opens"
    ],
    "detected": false
   },
@@ -1965,17 +1963,6 @@
    "detected": false
   },
   {
-   "id": "desktop-pager-frames:onPagerFrame",
-   "source": "native",
-   "guard": "Desktop WebUI: ArdiaShell onPagerFrame events from the engine's pager spring reach a pager only through readPagerFrame. It refuses a frame unless key is a 1-256 [A-Za-z0-9_.:-] token, phase is idle, tracking, holding or settling, count is a safe integer of at least 1, selected a safe integer below count, sequence and selectionSequence (or selection_sequence) safe integers of at least 0, frame a safe integer of at least 1, and position finite within 2^20; velocity may be omitted (read as 0) but otherwise must be finite within 2^10; profileId (or profile_id) may be omitted or null, otherwise it must be a 1-256 token; flags count only when exactly true. Pager.applyNativeFrame then drops, without moving its frame watermark, a frame whose number does not exceed the last accepted one, any frame while a local drag is tracking, a frame whose count differs from the pager's, and a frame naming an unknown profileId; a frame whose profileId sits in a different slot than selected is dropped too, and if native owned the motion the JS spring takes it over; after any JS takeover (a JS command, Reduce Motion, a reorder, a diverged profileId or the 250 ms watchdog) every frame is dropped until a fully valid frame marks a new gesture began. apps/desktop/src/pagerMotion.test.mjs sends the shared hostile list as each of the ten fields and as the whole payload, checks at the pager's snapshot that nothing moves, and then sends a valid control that does.",
-   "checks": [
-    "apps/desktop/src/shims/web/motion/pagerFrames.ts#readPagerFrame",
-    "apps/desktop/src/shims/web/motion/pager.ts#applyNativeFrame",
-    "apps/desktop/src/pagerMotion.test.mjs#native pager frames refuse every hostile input and still pass a valid control"
-   ],
-   "detected": false
-  },
-  {
    "id": "desktop-shell:extensions.configure#sites",
    "source": "frame",
    "guard": "Site access changes from the Linux and Windows shell (extensions.configure grantSite and revokeSite): Linux's Configuration takes them only as non-empty strings of at most 2,048 bytes beside known option keys (Windows forwards the shell's JSON as is); the engine refuses a site key that isn't text and checks the site before changing anything (SiteProblem: the extension must be one the user may change, the site must parse as an http(s) or file URLPattern whose path is /*, must not cover every site, and must overlap a host the extension requires or an optional host the user already approved), so a refused request leaves site access as it was; a grant keeps the pattern's own HTTP(S) scheme mask (RuntimeSitePattern) and a remove goes through Chromium's ScriptingPermissionsModifier::RemoveHostPermissions. The shell's own Add Site sheet sends only what extensionSitePattern returns: an http(s) host pattern or nothing",
@@ -1987,7 +1974,6 @@
     "engine/chromium/src/chrome/browser/ardia/ac_extension_sites.cc#RuntimeSitePattern",
     "engine/chromium/src/chrome/browser/ardia/ac_extension_sites.cc#ChangeSite",
     "apps/browser/src/state/extensions/sitePatterns.ts#extensionSitePattern",
-    "engine/ardiacore-linux/tests/test_extension_contract.py#ARDIA_HOSTILE",
     "apps/browser/src/hostileInputs.test.mjs#extensionSitePattern"
    ],
    "detected": false
@@ -2107,6 +2093,28 @@
    "detected": false
   },
   {
+   "id": "phone-page-media:android-ardiaMedia",
+   "source": "main-world",
+   "guard": "Android: the shared page media script (ArdiaShared/Scripts/PageMedia/ardia-page-media.js, with PageMediaScript.transport) posts over the ardiaPage listener from every frame, and the page itself can post on that bridge too, so every field is the page's own claim. Only messages with the ardiaMedia: prefix are read, at most 16,384 characters after it; each message is applied on arrival within a per-page budget (PageMediaBudget): each of the 8 frames holding media may send 20 in any second, all frames holding none share another 20, a frame's first media report has 10 of its own that hellos can't use (classed before parsing by the fixed {\"type\":\"media\",\"token\": head, reading at most 17 characters, PageMediaMessage.firstReportToken), and an asked frame answers on a single-use ticket, 2 a second; a message over budget is dropped before it is parsed, so a page costs at most 192 parses a second, an idle flood never spends a player's budget, and a media frame that lost a message, or up to 16 frames whose first report was refused, are asked to report again by their token once the budget frees (2 asks a second); the pages.media event is coalesced to at most ten a second per page with a trailing send (PageMediaEvents); when the 16 known frames are full, a frame with nothing playing or paused gives way before one that has. PageMediaMessage.parse reads one JSON object and takes only the media, hello and gone types with a 6 to 16 character lowercase token and a known state; titles and artists are one 200-character line without control, format (bar a joining ZWJ), separator, surrogate, private-use or unassigned characters; artwork is only a plain https address of printable ASCII with a host and no credentials; durations are clamped to a week, positions to the duration, rates to 16 and play counts to a million, and flags must be real booleans; Picture in Picture is always reported false. A message is tied to its page by the WebView whose listener heard it and to its frame by that frame's own reply proxy, never by anything it says: each frame holds one current token, a frame can't report, replace or remove a token another frame holds, and a page keeps at most 8 reporting and 16 known frames. What a page claims keeps it live only within bounds (PageMediaKeeper): the newest two playing pages, each for a minute that only a further report renews (native asks the page to report again every 20 s), the two most recently paused for 10 minutes, and under memory pressure only the newest playing one; a play from the mini player parks a video's WebView for at most 3 s unless a playing report confirms it. Commands go back only to the reporting frame's own proxy as a JSON object native builds from the checked token, a fixed command name (play, pause, skip, previous, next, report; previous and next only when that frame said the site offers them) and an offered skip length of 10, 15 or 30 seconds. The shared hostile list runs through the parser into the pages.media event in PageMediaMessageTest",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMediaMessage.kt#fun parse",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMediaMessage.kt#fun cleanText",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMediaMessage.kt#fun artwork",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMediaFrames.kt#fun order",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMediaFrames.kt#fun heard",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMediaBudget.kt#fun allows",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMediaMessage.kt#fun firstReportToken",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMediaKeeper.kt#fun kept",
+    "packages/phone/android/src/main/java/com/ardia/browser/PageMedia.kt#fun heard",
+    "packages/phone/android/src/test/java/com/ardia/browser/PageMediaMessageTest.kt#everySharedHostileValueReachesTheMediaEventCleanOrNotAtAll",
+    "packages/phone/android/src/test/java/com/ardia/browser/PageMediaFramesTest.kt#commandsGoToTheFrameWhoseMediaThePageShows",
+    "packages/phone/android/src/test/java/com/ardia/browser/PageMediaFramesTest.kt#aFrameCanOnlySpeakForItself",
+    "packages/phone/android/src/test/java/com/ardia/browser/PageMediaIntakeTest.kt#aPageAtEveryBudgetParsesAtMostTheWorstCaseInAnySecond",
+    "packages/phone/android/src/test/java/com/ardia/browser/PageMediaKeeperTest.kt#aPagesClaimAloneKeepsItForAMinuteAndOnlyTheNewestTwoPlayingAreKept"
+   ],
+   "detected": false
+  },
+  {
    "id": "rust-webkit-handler:ardia-app/src/webkit/content_rules/scripts.rs",
    "source": "page",
    "guard": "The content blocker's cosmetic lookup (a reply handler in its own content world): lookup_request takes only a dictionary whose hostnames and entities are arrays of at most 64 and 256 strings of at most 255 UTF-16 units each, and anything missing, oversized or of another type gets no reply and never reaches CosmeticIndex::lookup; the reply holds only selectors from the installed lists",
@@ -2129,11 +2137,13 @@
   {
    "id": "rust-webkit-handler:ardia-app/src/webkit/services.rs",
    "source": "page",
-   "guard": "The autofill and services handler: forward parses the body with json_of and parse_body, takes only OWNED_KINDS unless it came through the autofill world, and routes each kind only to the tab that owns the web view (owner_of)",
+   "guard": "The autofill and services handler: forward parses the body with json_of and parse_body, takes only OWNED_KINDS unless it came through the autofill world, routes each kind only to the tab that owns the web view (owner_of), and validates pip messages through webkit::media::pip_report so active is a boolean and ended/unloaded are absent or booleans before mutating AutoPip or media.book",
    "checks": [
     "crates/ardia-app/src/webkit/services.rs#pub fn parse_body",
     "crates/ardia-app/src/webkit/services.rs#pub const OWNED_KINDS",
-    "crates/ardia-app/src/webkit/services.rs#fn forward("
+    "crates/ardia-app/src/webkit/services.rs#fn forward(",
+    "crates/ardia-app/src/webkit/media.rs#pub fn pip_report",
+    "crates/ardia-app/src/webkit/media.rs#hostile_pip_ended_and_unloaded_messages_do_not_mutate_state"
    ],
    "count": 1
   },
@@ -2168,6 +2178,38 @@
     "crates/ardia-app/tests/plugin_page_files.rs#a folder replaced after approval"
    ],
    "count": 1
+  },
+  {
+   "id": "extension-event:extensionInstalled",
+   "detected": false,
+   "source": "extension",
+   "guard": "The engine reports installation, unload and removal for the original profile. GPUI checks the Chromium extension ID, filters control characters and caps the name at 128 characters, then shows it as text in a regular window for that profile. Delayed confirmations require an enabled-extension reply for the current notice. An in-place update retains the notice and invalidates any pending lookup. Other unloads, removals and reinstalls cancel the older notice.",
+   "checks": [
+    "engine/ardiacore/src/ardia/core/ac_installed_bubble.mm#ExtensionInstalled",
+    "engine/chromium/src/chrome/browser/ardia/ac_extension_actions.cc#InvalidateInstallNotice",
+    "crates/ardia-app/src/extensions.rs#extension_install_event_shows_a_toast_only_for_its_regular_profile",
+    "crates/ardia-app/src/extensions.rs#queued_extension_confirmation_is_discarded_if_disabled_or_removed",
+    "crates/ardia-app/src/extensions.rs#queued_extension_confirmation_ignores_an_enabled_snapshot_after_invalidation",
+    "crates/ardia-app/src/extensions.rs#a_reinstall_supersedes_a_queued_or_in_flight_confirmation",
+    "crates/ardia-app/src/extensions.rs#extension_update_preserves_queued_confirmation",
+    "crates/ardia-app/src/extensions.rs#extension_update_rechecks_an_in_flight_confirmation"
+   ]
+  },
+  {
+   "id": "native-messaging:linux-chromium-manifests",
+   "detected": false,
+   "source": "other-app",
+   "guard": "Linux launch sync checks host filenames, checks that each source is a capped regular JSON manifest for the same host with an absolute executable path, keeps existing manual Ardia registrations and leaves runtime authorization to Chromium. Linux opens each destination component without following symlinks and holds the private directory descriptor during writes.",
+   "checks": [
+    "crates/ardia-app/src/native_messaging.rs#fn sync_linux_hosts",
+    "crates/ardia-app/src/native_messaging/tests.rs#linux_sync_preserves_precedence_and_prunes_only_its_own_manifests",
+    "crates/ardia-app/src/native_messaging/tests.rs#private_native_messaging_directory_refuses_writable_modes_and_symlink_ancestors",
+    "crates/ardia-app/src/native_messaging/tests.rs#unreadable_linux_manifest_keeps_its_managed_copy_until_the_source_is_removed",
+    "crates/ardia-app/src/native_messaging/tests.rs#missing_linux_config_root_preserves_managed_manifests",
+    "crates/ardia-app/src/native_messaging/tests.rs#dangling_linux_manifest_link_preserves_its_copy_until_the_link_is_removed",
+    "crates/ardia-app/src/native_messaging/tests.rs#dangling_linux_host_directory_link_preserves_managed_manifests",
+    "crates/ardia-app/src/native_messaging/tests.rs#a_valid_chromium_symlink_allows_pruning_removed_hosts"
+   ]
   },
   {
    "id": "rust-external-drop:ardia-ui/src/window/browser_window.rs",
@@ -2535,7 +2577,7 @@
     "crates/ardia-app/src/control_ops/redact.rs#pub fn redact_text",
     "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
-   "count": 26
+   "count": 27
   },
   {
    "id": "rust-socket-area:test",
@@ -2998,6 +3040,74 @@
     "packages/phone/android/src/test/java/com/ardia/blocking/ScriptletReviewTest.kt#eachSharedHostileValueIsRefusedOrReachesThePageAsData",
     "packages/phone/android/src/main/java/com/ardia/blocking/CompiledListFile.kt#if (id != expectedId) return null",
     "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/ScriptletTests.swift#hostileArgumentTextStaysDataInThePageScript"
+   ],
+   "detected": false
+  },
+  {
+   "id": "import:chromium-secrets-linux-windows",
+   "source": "import",
+   "guard": "GPUI Chromium import on Linux and Windows: Local State is read as a regular file of at most 16 MiB, its os_crypt.encrypted_key must be base64 starting with DPAPI and unseal for this user to exactly 32 bytes; v10 values on Windows open only through AES-256-GCM with a 12-byte nonce and a matching tag, v20 (app-bound) and unknown prefixes are refused, Linux v10 tries Chromium's built-in and empty keys then the keyring key and v11 only the keyring key, both as AES-128-CBC with PKCS#7 checked; a cookie's host digest must match, and keyring answers over 256 KiB are refused",
+   "checks": [
+    "crates/ardia-app/src/import_readers/chromium_secrets.rs#pub fn encrypted_key_in",
+    "crates/ardia-app/src/import_readers/chromium_secrets.rs#pub fn decrypt_bytes",
+    "crates/ardia-app/src/os_secrets/secret_service.rs#pub const MAX_SECRET_BYTES"
+   ],
+   "detected": false
+  },
+  {
+   "id": "native:linux-secret-service-items",
+   "source": "native",
+   "guard": "GPUI on Linux reads connected accounts, plugin secrets and the sync key from Secret Service items any same-user process could write (schemas dev.ardia.linux.ConnectedAccount and dev.ardia.linux.SyncKey, matched by xdg:schema and account): a secret over 256 KiB is refused, connected-account and plugin values must be UTF-8, the sync key must be even-length hex that decodes to exactly 32 bytes before it is used, and a missing Secret Service is an error, never an empty or plaintext store",
+   "checks": [
+    "crates/ardia-app/src/os_secrets/secret_service.rs#pub fn lookup",
+    "crates/ardia-app/src/sync_engine/keys.rs#pub fn hex_decode"
+   ],
+   "detected": false
+  },
+  {
+   "id": "native:windows-sealed-secrets",
+   "source": "native",
+   "guard": "GPUI on Windows keeps connected accounts, plugin secrets and sync keys as DPAPI files in its data folder (Secrets\\\\account-x<hex>.dpapi, Sync\\\\sync-key-x<hex>.dpapi): a file is read only if it is a regular file of at most 256 KiB, it opens only for this Windows user with the entropy that names its purpose, instance and account, so a file renamed onto another account or copied from a test instance doesn't open, and writes are staged then renamed into place",
+   "checks": [
+    "crates/ardia-app/src/os_secrets/sealed_folder.rs#pub fn load",
+    "crates/ardia-app/src/os_secrets/sealed_folder.rs#pub fn entropy"
+   ],
+   "detected": false
+  },
+  {
+   "id": "control-pipe:windows",
+   "source": "socket",
+   "guard": "GPUI on Windows serves the control protocol on \\\\.\\pipe\\ardia-control-<user SID>-<data folder key>, created with PIPE_REJECT_REMOTE_CLIENTS and a protected DACL granting only the current user. Each slot uses FILE_FLAG_FIRST_PIPE_INSTANCE and a separate pipe name with a kernel limit of one instance, including during startup. The primary name is stable and the other slots have independently generated IDs. The app publishes those IDs in ardia.pipes only after reserving all the slots, keeps the primary on publication failure, and validates the bounded list before deriving candidate names; each client's token user must equal Ardia's (GetNamedPipeClientProcessId); a client whose executable is Ardia's own (QueryFullProcessImageNameW and filesystem file identity) is Ardia, and any other same-user program is admitted only while program control is on and is disconnected, with its event subscriptions retired, when control turns off (D3); at most 8 connections are served. Lines go through the same wire code as the Unix socket (ipc_wire.rs: 1 MiB per request, the method table's schemas). A second launch verifies the server SID and rereads the data-folder lock owner's PID on each retry before sending links. Capacity refusals and broken-pipe errors while writing before any link acknowledgment retry within the handoff deadline. The launcher does not retry when it wrote a full request and lost the reply. Only an incoming link accepted by the app is acknowledged. Lock takeover queues only links whose requests were not fully written or were rejected at capacity. The client uses identification-only security quality of service and cancels overlapped I/O at the per-link and total deadlines. The server cancels pending I/O when a peer is retired, and a disconnect while waiting for a reply abandons the request and revokes the connection's DevTools grant.",
+   "checks": [
+    "crates/ardia-app/src/ipc_pipe.rs#pub fn client_is",
+    "crates/ardia-app/src/ipc_pipe.rs#pub fn owner_only_sddl",
+    "crates/ardia-app/src/ipc_pipe.rs#pub fn server_is",
+    "crates/ardia-app/src/ipc_pipe_io.rs#pub(crate) fn peer_left",
+    "crates/ardia-app/src/ipc_wire.rs#pub(crate) fn read_line",
+    "crates/ardia-app/src/ipc_pipe.rs#pub fn client_is_ardia",
+    "crates/ardia-app/src/control_doorbell.rs#pub(crate) fn admit_same_user_peer"
+   ],
+   "findings": [
+    "D3"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-talk:voiceFolder",
+   "source": "voice-files",
+   "guard": "Android's Talk to Me never loads a voice folder in place. TalkVoiceFolder.installFrom takes a source folder only inside the app's own files or external files folder (canonical path) holding exactly the pinned files and folders at their pinned sizes, with no links and nothing else (TalkVoiceFolder.check), then, holding the store's lock, copies each pinned file, opened from the canonical folder that passed the check without following links, into a new incoming folder in the app's private store, hashing exactly the bytes it writes and refusing any file that is longer, shorter or hashes differently from config.json, tokenizer.json, model.q8.gguf and the six voices of iPhone's voices.tsv (TalkVoiceFolder.install); only a complete copy is moved into place, by one rename, with a marker naming the pinned set. Phonon.load itself takes any folder; its one caller, TalkLab (and the download after it), loads only the folder of the lease install or use returns, which no cleanup removes while it is open, so nothing that changes the source after the hash reaches the parsers. A staged copy is reused only when its marker matches the pinned set and its layout and sizes still do (TalkVoiceFolder.staged). Voice names are taken only from that list (TalkVoiceFolder.voiceName); text, paths and names reach the native shim as UTF-8 with NUL replaced (Phonon.plain), and the shim refuses a NUL, overlapping or re-entrant calls, and a callback on another thread. The shared hostile list runs through the folder check, the install and the voice names in TalkVoiceFolderTest",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun check",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun install",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun installFrom",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun staged",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun use",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun voiceName",
+    "packages/phone/android/src/main/java/com/ardia/talk/Phonon.kt#fun plain",
+    "packages/phone/android/src/main/cpp/ardia_talk.cpp#onFrame",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceFolderTest.kt#everySharedHostileValueIsRefusedAsAFolderAndAVoice",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceFolderTest.kt#theStagedCopyHoldsTheBytesThatWereHashedAndALaterLoadReadsNothing",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceFolderTest.kt#bytesThatDifferFromThePinsAreRefusedAndLeaveNothingStaged"
    ],
    "detected": false
   }

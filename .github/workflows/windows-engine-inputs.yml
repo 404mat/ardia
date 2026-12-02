@@ -12,8 +12,6 @@ on:
       - "packages/ardiacore/prebuilt-engines.tsv"
       - "packages/ardiacore/prebuilt-engines-linux.tsv"
       - "scripts/windows/engine/**"
-      - "apps/browser/windows/Ardia/EngineApi.h"
-      - "apps/browser/windows/Ardia/Ardia.ico"
       - "apps/browser/assets/offline-game/**"
       - "apps/browser/assets/offline-game-pipeline/**"
       - ".github/workflows/windows-engine-inputs.yml"
@@ -44,6 +42,8 @@ jobs:
         run: python3 scripts/windows/engine/check_inputs_test.py
       - name: A Windows tree an earlier plan patched is refused, and rewind takes it back
         run: python3 scripts/windows/engine/series_win_test.py
+      - name: Background launches suppress startup dialogs
+        run: python3 -m unittest discover -s scripts/windows/engine -p startup_background_test.py
       - name: prebuilt.json pins the Windows engine key of its source commit
         run: python3 scripts/windows/engine/prebuilt_test.py
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1

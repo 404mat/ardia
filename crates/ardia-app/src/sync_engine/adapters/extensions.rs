@@ -889,6 +889,9 @@ impl Adapter for ExtensionsAdapter {
     }
 
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
+        if !data_engine::profile_open(&self.cx, &self.profile) {
+            return None;
+        }
         let local = self.read().filter(|l| l.ready)?;
         let (intents, unreadable) = self.intents_state();
         let unsettled = self.with_memory(|m| m.unsettled.clone());
@@ -1058,6 +1061,9 @@ impl Adapter for ExtensionsAdapter {
 }
 
 pub fn reconcile(cx: &CycleContext, profile: &ProfileId, visible: &IndexMap<String, Value>) {
+    if !data_engine::profile_open(cx, profile) {
+        return;
+    }
     let adapter = ExtensionsAdapter::new(cx, profile);
     let Some(local) = adapter.read().filter(|l| l.ready) else {
         return;

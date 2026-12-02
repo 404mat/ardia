@@ -5,6 +5,8 @@ description: Cut and ship an Ardia release end to end, stable or nightly — wri
 
 # Releasing Ardia
 
+The GPUI release workflow runs on `main`. The legacy React Native and WebUI gate, JS ratchet, and packaging instructions refer to the legacy desktop release sources.
+
 A release is: notes → version bump → `scripts/release.sh` → smoke test → GitHub release → site deploy.
 The build and the publishing run in GitHub Actions: the **Release** workflow (`.github/workflows/release.yml`,
 `docs/releasing.md` › CI releases) runs `release.sh`, signs, notarizes and publishes.
@@ -58,7 +60,7 @@ For each fix:
      ```bash
      .claude/skills/release/scripts/nightly-gate.sh <version> <dry-run id>    # about 15 min on mini
      ```
-     It runs `apps/browser/scripts/perf/quick-gate.sh` on mini under the perflab lock: CI's signed candidate against
+     It runs `scripts/benchmarks/desktop/quick-gate.sh` on mini under the perflab lock: CI's signed candidate against
      the previous published nightly (its DMG from GitHub), two interleaved rounds, five rows (launch → window with
      its content, tab switch → shown, idle wakeups at 1 tab in the browser process, profile swipe → main-thread turn
      p99, new window → on screen; `docs/perf/README.md` › The quick nightly gate). The smoke test of the same
@@ -395,11 +397,11 @@ V=<version>; A=dist/$V-rc/export/Ardia.app   # dist/$V/export without an rc
 X=$HOME/ardia-scratch/xbench-$V-$(plutil -extract CFBundleVersion raw $A/Contents/Info.plist)-$(codesign -dvvv $A 2>&1 | sed -n 's/^CDHash=//p' | cut -c1-12)
 mkdir -p $X/apps/ardia && { [ -e $X/apps/ardia/Ardia.app ] || cp -Rc $A $X/apps/ardia/; }
 codesign --force --deep --sign - $X/apps/ardia/Ardia.app   # ad hoc, as the stored rows' Ardia and Helium ran
-node apps/browser/scripts/perf/xbench.mjs run --out $X/out --apps $X/apps --browsers ardia --rounds 3 --launches 2 \
+node scripts/benchmarks/desktop/xbench.mjs run --out $X/out --apps $X/apps --browsers ardia --rounds 3 --launches 2 \
   --gate off --deadline 60   # run_in_background, about 35 min; exit 75 means items are left: run it again
-node apps/browser/scripts/perf/xbench.mjs report --out $X/out --apps $X/apps --browsers ardia \
+node scripts/benchmarks/desktop/xbench.mjs report --out $X/out --apps $X/apps --browsers ardia \
   --rivals-from apps/site/src/data/bench.json --json apps/site/src/data/bench.json --md $X/table.md
-node apps/browser/scripts/perf/xbench.mjs clean --out $X/out --apps $X/apps --browsers ardia && rm -rf $X
+node scripts/benchmarks/desktop/xbench.mjs clean --out $X/out --apps $X/apps --browsers ardia && rm -rf $X
 ```
 
 - The folder is named after the candidate's version, build and code signature hash, so running it again after exit 75
@@ -556,23 +558,8 @@ run `scripts/linux/release.sh <version>` and the `gh release upload` line it pri
 
 ### 5e. Windows installers
 
-The Release workflow's `windows` job calls `windows.yml` at the release commit with the version: the x64 and arm64
-builds with the engine pinned in `scripts/windows/engine/prebuilt.json` (a draft release in ardia-browser/ardia, read
-with the run's token), the same launch, tour and install checks as CI, and `Ardia-<version>-windows-<cpu>-setup.exe`
-with a `.sha256` for each, and the engine's source `Ardia-<version>-windows-source.tar.xz` with its `.sha256`
-(`scripts/windows/engine-source.sh`). `publish.sh` attaches the six files to the release, nightly or stable, and
-refuses the installers without their source. After `publish`, the
-`windows-update` job runs `scripts/windows/publish-alpha.sh --installers` on them, which puts them on the
-`windows-alpha` prerelease and points `windows-update.json` at them, so installed Windows apps offer the release. A dry
-run checks the files in `publish.sh --dry-run` and packs the feed with `publish-alpha.sh --dry-run`; nothing goes up.
-
-`-f windows=false` on the dispatch skips the `windows` job when the owner wants a Mac-focused release: `publish` ships without the
-installers and `windows-update` leaves the feed on the build before, as after a failed job. A failed `windows` job never blocks the Mac: `publish` warns, the release ships without Windows and the feed stays on
-the build before. Say so in the report. Don't re-run the release's failed jobs for it (that re-runs `publish`). If the
-cause is outside the code, dispatch `windows.yml` at `v<version>` with `-f version=<version>`, then upload its
-`windows-release-*` files and run `publish-alpha.sh --installers` (`docs/windows.md` › Releases has the four lines). If it's
-in the code, fix it on `main` and Windows ships with the next release. If only `windows-update` failed, re-run that
-job alone.
+None until Windows runs on the GPUI app (#5416): the Release workflow has no Windows job, and installed Windows apps
+stay on the last `windows-alpha` build. Say so in the report.
 
 ## 6. Deploy the site
 
