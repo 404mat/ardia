@@ -1217,6 +1217,16 @@ pub fn utility_native(window: &mut gpui::Window) -> Option<NativeWindowHandle> {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn restore_minimized(window: NativeWindowHandle) {
+    let window = unsafe { window.0.cast::<objc2_app_kit::NSWindow>().as_ref() };
+    if let Some(window) = window
+        && window.isMiniaturized()
+    {
+        window.deminiaturize(None);
+    }
+}
+
 pub fn remember_utility_frame(window: &mut gpui::Window, kind: UtilityWindowKind) {
     #[cfg(target_os = "macos")]
     {

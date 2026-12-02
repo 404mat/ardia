@@ -113,12 +113,6 @@ export default function App() {
     const frame = requestAnimationFrame(() => beginInteraction("launch", INTERACTION_WINDOW_MS.launch));
     return () => cancelAnimationFrame(frame);
   }, [ready]);
-  const drawnSomething = ready || importFailed;
-  useEffect(() => {
-    if (!drawnSomething) return;
-    const frame = requestAnimationFrame(markInterfaceDrawn);
-    return () => cancelAnimationFrame(frame);
-  }, [drawnSomething]);
   const dark = useDarkScheme();
   const look = useLook(PROFILE_PRESETS, DEFAULT_PROFILE_COLOR);
   useLaunchLook(PROFILE_PRESETS, DEFAULT_PROFILE_COLOR);
@@ -140,11 +134,20 @@ export default function App() {
         <ScreenLayoutProbe onLayoutChange={reportScreenLayout} />
         <ProfileLookContext.Provider value={look}>
           <OverlayHost>{ready ? <DuoCanvasFrame><Surfaces /></DuoCanvasFrame> : importFailed ? <ImportFailedView /> : null}</OverlayHost>
+          {ready || importFailed ? <InterfaceDrawnSignal /> : null}
           {interactionPerfEnabled() ? <FrameProbe /> : null}
         </ProfileLookContext.Provider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );
+}
+
+function InterfaceDrawnSignal() {
+  useEffect(() => {
+    const frame = requestAnimationFrame(markInterfaceDrawn);
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  return null;
 }
 
 const SYSTEM_SHEETS = Platform.OS === "ios";

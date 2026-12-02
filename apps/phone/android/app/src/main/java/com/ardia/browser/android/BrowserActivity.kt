@@ -3,16 +3,19 @@ package com.ardia.browser.android
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.ardia.phone.AppIcons
 import com.ardia.phone.FirstScreenDrawn
 import com.ardia.phone.InsetHold
 import com.ardia.phone.InsetsLab
 import com.ardia.phone.JsProfiler
+import com.ardia.phone.LaunchSplash
 import com.ardia.phone.LookBudget
 import com.ardia.phone.PhoneSystemLinks
 import com.ardia.phone.ReactBack
 import com.ardia.phone.RestorableState
 import com.ardia.phone.SystemBars
+import com.ardia.talk.TalkLab
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
@@ -27,6 +30,9 @@ class BrowserActivity : ReactActivity() {
     private var away = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
+        LaunchSplash.begin()
+        splashScreen.setKeepOnScreenCondition { LaunchSplash.shouldKeepOnScreen(this) }
         JsProfiler.profileStart(this)
         RestorableState.restore(savedInstanceState)
         super.onCreate(null)
@@ -36,6 +42,7 @@ class BrowserActivity : ReactActivity() {
         InsetHold.install(this)
         SystemBars.apply(window)
         PhoneSystemLinks.activityStarted(intent, restored = savedInstanceState != null)
+        if (savedInstanceState == null) TalkLab.startIfAsked(this)
         AppIcons.markTask(this)
     }
 
@@ -71,6 +78,7 @@ class BrowserActivity : ReactActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         PhoneSystemLinks.receive(intent)
+        TalkLab.startIfAsked(this)
     }
 
     override fun getMainComponentName(): String = "main"

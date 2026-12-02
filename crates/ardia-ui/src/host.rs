@@ -1430,6 +1430,20 @@ pub enum UtilityWindowKind {
     Intro,
 }
 
+impl UtilityWindowKind {
+    pub fn from_app_url(url: &str) -> Option<Self> {
+        let page = url
+            .strip_prefix("ardia://")?
+            .split(['/', '?', '#'])
+            .next()?;
+        match page {
+            "import" => Some(Self::Import),
+            "onboarding" | "welcome" => Some(Self::Onboarding),
+            _ => None,
+        }
+    }
+}
+
 pub fn bind_global_keybindings(cx: &mut App) {
     crate::keybindings::bind_defaults(cx);
 }

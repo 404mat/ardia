@@ -1,5 +1,6 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ardia_state::{GroupId, TabId, WindowId};
@@ -139,6 +140,9 @@ pub struct CrossDrag {
     pub from: Option<WindowId>,
     pub point: Option<(f32, f32)>,
     pub windows: HashMap<WindowId, ScreenRect>,
+    window_order: Arc<Vec<WindowId>>,
+    floating_windows: HashSet<WindowId>,
+    hidden_windows: HashSet<WindowId>,
     pub inserts: HashMap<WindowId, usize>,
     pub external: HashMap<WindowId, ((f32, f32), Instant)>,
     pub snapshots: HashMap<WindowId, StripSnapshot>,
@@ -157,6 +161,8 @@ pub fn with<R>(f: impl FnOnce(&mut CrossDrag) -> R) -> R {
 pub(crate) fn forget_window(window: &WindowId) {
     with(|c| {
         c.windows.remove(window);
+        c.floating_windows.remove(window);
+        c.hidden_windows.remove(window);
         c.inserts.remove(window);
         c.external.remove(window);
         c.snapshots.remove(window);
@@ -200,6 +206,31 @@ pub(crate) fn kept_for(window: &WindowId) -> Vec<(&'static str, usize)> {
 pub fn note_bounds(window: &WindowId, rect: ScreenRect) {
     with(|c| {
         c.windows.insert(window.clone(), rect);
+    });
+}
+
+pub fn note_window_order(front_to_back: Arc<Vec<WindowId>>) {
+    with(|c| c.window_order = front_to_back);
+}
+
+pub fn note_window_visibility(window: &WindowId, visible: bool) {
+    with(|c| {
+        if visible {
+            c.hidden_windows.remove(window);
+        } else {
+            c.hidden_windows.insert(window.clone());
+            c.inserts.remove(window);
+        }
+    });
+}
+
+pub fn note_window_floating(window: &WindowId, floating: bool) {
+    with(|c| {
+        if floating {
+            c.floating_windows.insert(window.clone());
+        } else {
+            c.floating_windows.remove(window);
+        }
     });
 }
 
@@ -811,11 +842,11 @@ pub fn into_group_preview(window: &WindowId, group: &GroupId, now: Instant) -> O
 
 pub fn moved(window: &WindowId, tab: &TabId, point: (f32, f32)) -> bool {
     with(|c| {
-        let was_over = c.point.and_then(|p| over(c, p)).cloned();
+        let was_over = c.point.and_then(|p| over(c, p, &c.window_order)).cloned();
         c.tab = Some(tab.clone());
         c.from = Some(window.clone());
         c.point = Some(point);
-        let now_over = over(c, point).cloned();
+        let now_over = over(c, point, &c.window_order).cloned();
         let entered = now_over.as_ref().filter(|w| *w != window);
         if entered.is_some() && entered != was_over.as_ref().filter(|w| *w != window) {
             crate::primitives::haptics::reorder_tick();
@@ -824,23 +855,34 @@ pub fn moved(window: &WindowId, tab: &TabId, point: (f32, f32)) -> bool {
     })
 }
 
-fn over(c: &CrossDrag, point: (f32, f32)) -> Option<&WindowId> {
-    if let Some(source) = c
-        .from
-        .as_ref()
-        .filter(|w| c.windows.get(*w).is_some_and(|rect| rect.contains(point)))
-    {
+fn over<'a>(c: &'a CrossDrag, point: (f32, f32), order: &[WindowId]) -> Option<&'a WindowId> {
+    if let Some(source) = c.from.as_ref().filter(|id| {
+        !c.hidden_windows.contains(*id)
+            && c.windows.get(*id).is_some_and(|rect| rect.contains(point))
+    }) {
         return Some(source);
     }
     c.windows
         .iter()
-        .find_map(|(id, rect)| rect.contains(point).then_some(id))
+        .filter(|(id, rect)| !c.hidden_windows.contains(*id) && rect.contains(point))
+        .map(|(id, _)| id)
+        .min_by_key(|id| {
+            let priority = order.iter().position(|window| window == *id);
+            (
+                !c.floating_windows.contains(*id),
+                priority.unwrap_or(usize::MAX),
+                *id,
+            )
+        })
 }
 
-pub fn incoming(window: &WindowId) -> Option<(f32, f32)> {
+pub fn incoming(window: &WindowId, focus_order: &[WindowId]) -> Option<(f32, f32)> {
     with(|c| {
         let point = c.point?;
-        if c.from.as_ref() == Some(window) || c.tab.is_none() || over(c, point) != Some(window) {
+        if c.from.as_ref() == Some(window)
+            || c.tab.is_none()
+            || over(c, point, focus_order) != Some(window)
+        {
             return None;
         }
         let rect = c.windows.get(window)?;
@@ -896,28 +938,31 @@ pub enum Release {
     Outside { tab: TabId, at: (f32, f32) },
 }
 
-pub fn release(window: &WindowId) -> Option<Release> {
+pub fn release(window: &WindowId, focus_order: &[WindowId]) -> Option<Release> {
     with(|c| {
         if c.from.as_ref() != Some(window) {
             return None;
         }
         let tab = c.tab.take()?;
         let point = c.point.take();
-        let target = point.and_then(|p| over(c, p)).cloned();
+        let target = point.and_then(|p| over(c, p, focus_order)).cloned();
         let index = target.as_ref().and_then(|w| c.inserts.get(w).copied());
         c.from = None;
         c.inserts.clear();
         let point = point?;
+        if let Some(target) = &target
+            && c.windows.iter().any(|(id, rect)| {
+                id != target && !c.hidden_windows.contains(id) && rect.contains(point)
+            })
+        {
+            ardia_telemetry::counts::count(if target == window {
+                "tab_drag_releases_kept_in_overlapping_windows"
+            } else {
+                "tab_drag_releases_to_frontmost_window"
+            });
+        }
         match target {
-            Some(target) if target == *window => {
-                if c.windows
-                    .iter()
-                    .any(|(id, rect)| id != window && rect.contains(point))
-                {
-                    ardia_telemetry::counts::count("tab_drag_releases_kept_in_overlapping_windows");
-                }
-                None
-            }
+            Some(target) if target == *window => None,
             Some(target) => Some(Release::Across(Landing {
                 tab,
                 window: target,
@@ -1000,17 +1045,17 @@ mod tests {
         );
         let tab = TabId::new("t");
         moved(&a, &tab, (100.0, 20.0));
-        assert_eq!(incoming(&b), None);
+        assert_eq!(incoming(&b, &[]), None);
         assert!(moved(&a, &tab, (700.0, 20.0)));
-        assert_eq!(incoming(&b), Some((100.0, 20.0)));
-        assert_eq!(incoming(&a), None);
+        assert_eq!(incoming(&b, &[]), Some((100.0, 20.0)));
+        assert_eq!(incoming(&a, &[]), None);
         set_insert(&b, Some(2));
-        let landing = match release(&a) {
+        let landing = match release(&a, &[]) {
             Some(Release::Across(l)) => l.index.map(|i| (l.tab, l.window, i)),
             _ => None,
         };
         assert_eq!(landing, Some((tab, b.clone(), 2)));
-        assert_eq!(incoming(&b), None);
+        assert_eq!(incoming(&b, &[]), None);
     }
 
     #[test]
@@ -1031,8 +1076,8 @@ mod tests {
         let tab = TabId::new("moving");
         let results = [(&a, &b), (&b, &a)].map(|(source, other)| {
             moved(source, &tab, (90.0, 120.0));
-            let preview = incoming(other);
-            (release(source), preview)
+            let preview = incoming(other, &[]);
+            (release(source, &[]), preview)
         });
         assert!(
             results.iter().all(|(landing, _)| landing.is_none()),
@@ -1061,7 +1106,7 @@ mod tests {
         let tab = TabId::new("t");
         moved(&a, &tab, (100.0, 120.0));
         moved(&a, &tab, (550.0, 160.0));
-        match release(&a) {
+        match release(&a, &[]) {
             Some(Release::Outside { tab: torn, at }) => {
                 assert_eq!(torn, tab);
                 assert_eq!(
@@ -1074,12 +1119,12 @@ mod tests {
         }
         moved(&a, &tab, (200.0, 150.0));
         assert!(
-            release(&a).is_none(),
+            release(&a, &[]).is_none(),
             "released inside its own window, nothing tears off"
         );
         moved(&a, &tab, (700.0, 150.0));
         assert!(
-            matches!(release(&a), Some(Release::Across(_))),
+            matches!(release(&a, &[]), Some(Release::Across(_))),
             "over another window, it moves there"
         );
         forget_window(&a);

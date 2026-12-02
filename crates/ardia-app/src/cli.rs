@@ -8,6 +8,7 @@ pub const BACKGROUND_ENV: &str = "ARDIA_BACKGROUND";
 pub const MOCK_ENGINE_ENV: &str = "ARDIA_MOCK_ENGINE";
 pub const REMOTE_DEBUGGING_PORT_ENV: &str = "ARDIA_REMOTE_DEBUGGING_PORT";
 pub const FRAMEWORK_ENV: &str = "ARDIACORE_FRAMEWORK";
+pub const FORCE_RELEASE_NOTES_ENV: &str = "ARDIA_FORCE_RELEASE_NOTES";
 
 pub const USAGE: &str = "\
 Usage: ardia [options] [url ...] [-- engine switches]
@@ -48,6 +49,7 @@ pub struct LaunchConfig {
     pub framework: Option<PathBuf>,
     pub onboarding: bool,
     pub ipc: bool,
+    pub force_release_notes: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +90,31 @@ pub fn test_hooks_allowed_for(scratch: bool, debug: bool, bundle_id: Option<&str
 pub fn test_hooks_allowed(scratch: bool) -> bool {
     test_hooks_allowed_for(scratch, cfg!(debug_assertions), main_bundle_id().as_deref())
 }
+
+pub fn is_dev_build_for(
+    debug: bool,
+    macos: bool,
+    bundle_id: Option<&str>,
+    release_version: Option<&str>,
+) -> bool {
+    if debug {
+        return true;
+    }
+    if macos {
+        bundle_id != Some(RELEASE_BUNDLE_ID)
+    } else {
+        release_version.is_none_or(|v| v.trim().is_empty())
+    }
+}
+
+pub fn is_dev_build() -> bool {
+    is_dev_build_for(
+        cfg!(debug_assertions),
+        cfg!(target_os = "macos"),
+        main_bundle_id().as_deref(),
+        option_env!("ARDIA_RELEASE_VERSION"),
+    )
+}
 pub const PREWARM_ENV: &str = "ARDIA_PREWARM";
 pub const APP_VERSION: &str = match option_env!("ARDIA_RELEASE_VERSION") {
     Some(version) => version,
@@ -96,6 +123,22 @@ pub const APP_VERSION: &str = match option_env!("ARDIA_RELEASE_VERSION") {
 
 pub fn app_version() -> &'static str {
     APP_VERSION
+}
+
+fn valid_version(raw: &str) -> Option<&str> {
+    (!raw.is_empty() && !raw.chars().any(|c| c.is_control() || c.is_whitespace())).then_some(raw)
+}
+
+pub fn resolved_app_version(bundle_version: Option<&str>, fallback: &str) -> String {
+    bundle_version
+        .and_then(valid_version)
+        .or_else(|| valid_version(fallback))
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+        .to_owned()
+}
+
+pub fn current_app_version() -> String {
+    resolved_app_version(crate::system_probe::app_version().as_deref(), APP_VERSION)
 }
 
 pub fn prewarm_only(env: &dyn Fn(&str) -> Option<String>) -> bool {
@@ -251,7 +294,7 @@ pub fn parse(
         match name.as_str() {
             "--" => engine_only = true,
             "-h" | "--help" => return exit(0, USAGE),
-            "--version" => return exit(0, format!("Ardia {APP_VERSION}")),
+            "--version" => return exit(0, format!("Ardia {}", current_app_version())),
             "--data-dir" => match value("a folder") {
                 Ok(dir) => data_dir = Some(PathBuf::from(dir)),
                 Err(outcome) => return outcome,
@@ -301,6 +344,8 @@ pub fn parse(
     let allow_audio = ardia_engine::launch::instance_flag(instance.as_deref(), "allowAudio");
     let allow_occlusion =
         ardia_engine::launch::instance_flag(instance.as_deref(), "allowOcclusion");
+    let force_release_notes = flag_on(env(FORCE_RELEASE_NOTES_ENV))
+        || ardia_engine::launch::instance_flag(instance.as_deref(), "releaseNotes");
     CliOutcome::Run(Box::new(LaunchConfig {
         program,
         data_dir,
@@ -319,6 +364,7 @@ pub fn parse(
         framework,
         onboarding,
         ipc,
+        force_release_notes,
     }))
 }
 
@@ -795,5 +841,91 @@ mod tests {
             same_folder(&home.path().join("not-yet"), &home.path().join("NOT-YET")),
             "folders that don't exist yet compare without case on macOS"
         );
+    }
+
+    #[test]
+    fn force_release_notes_flag_honors_env_and_instance_flag() {
+        assert!(!config(&[], &[]).force_release_notes);
+        assert!(config(&[], &[("ARDIA_FORCE_RELEASE_NOTES", "1")]).force_release_notes);
+        assert!(config(&[], &[("ARDIA_FORCE_RELEASE_NOTES", "true")]).force_release_notes);
+        assert!(!config(&[], &[("ARDIA_FORCE_RELEASE_NOTES", "0")]).force_release_notes);
+        assert!(config(&[], &[("ARDIA_INSTANCE", "releaseNotes")]).force_release_notes);
+        assert!(config(&[], &[("ARDIA_INSTANCE", "allowAudio,releaseNotes")]).force_release_notes);
+    }
+
+    #[test]
+    fn resolved_app_version_prefers_bundle_version_and_rejects_control_or_whitespace() {
+        assert_eq!(
+            resolved_app_version(Some("0.2.50-nightly.3"), "0.3.0"),
+            "0.2.50-nightly.3"
+        );
+        assert_eq!(
+            resolved_app_version(Some("0.3.0\n"), "0.2.50-nightly.3"),
+            "0.2.50-nightly.3"
+        );
+        assert_eq!(
+            resolved_app_version(Some("\n0.3.0"), "0.2.50-nightly.3"),
+            "0.2.50-nightly.3"
+        );
+        assert_eq!(
+            resolved_app_version(Some("  0.2.50-nightly.4  "), "0.3.0"),
+            "0.3.0"
+        );
+        assert_eq!(
+            resolved_app_version(Some("0.2.50\nnightly.3"), "0.3.0"),
+            "0.3.0"
+        );
+        assert_eq!(
+            resolved_app_version(Some("0.2.50\r\nX-Injected: 1"), "0.3.0"),
+            "0.3.0"
+        );
+        assert_eq!(
+            resolved_app_version(Some("0.2.50 nightly.3"), "0.3.0"),
+            "0.3.0"
+        );
+        assert_eq!(resolved_app_version(Some("\0bad"), "0.3.0"), "0.3.0");
+        assert_eq!(resolved_app_version(Some("  "), "0.3.0"), "0.3.0");
+        assert_eq!(
+            resolved_app_version(Some("0.3.0\n"), "0.2.50\n"),
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(resolved_app_version(None, "0.3.0"), "0.3.0");
+    }
+
+    #[test]
+    fn dev_build_gate_catches_debug_and_release_mode_dev_bundles() {
+        assert!(is_dev_build_for(
+            true,
+            true,
+            Some(RELEASE_BUNDLE_ID),
+            Some("0.2.50")
+        ));
+        assert!(is_dev_build_for(
+            false,
+            true,
+            Some(DEV_BUNDLE_ID),
+            Some("0.2.50")
+        ));
+        assert!(is_dev_build_for(
+            false,
+            true,
+            Some("com.ardia.browser.dev"),
+            Some("0.2.50")
+        ));
+        assert!(is_dev_build_for(false, true, None, Some("0.2.50")));
+        assert!(!is_dev_build_for(
+            false,
+            true,
+            Some(RELEASE_BUNDLE_ID),
+            None
+        ));
+        assert!(is_dev_build_for(false, false, None, None));
+        assert!(is_dev_build_for(false, false, None, Some("  ")));
+        assert!(!is_dev_build_for(
+            false,
+            false,
+            None,
+            Some("0.2.50-nightly.3")
+        ));
     }
 }

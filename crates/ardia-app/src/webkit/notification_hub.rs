@@ -112,6 +112,7 @@ mod mac {
                     && posted_by_engine(notification)
                 {
                     deliver(NotificationResponse {
+                        activation_token: None,
                         id: ENGINE_RESPONSE_ID.to_owned(),
                         action: String::new(),
                         info: Vec::new(),
@@ -136,6 +137,7 @@ mod mac {
                 if let (Some(notification), Some(action)) = (notification, action_name(&action)) {
                     let (id, info) = identity(&notification);
                     deliver(NotificationResponse {
+                        activation_token: None,
                         id,
                         action: action.to_owned(),
                         info,
