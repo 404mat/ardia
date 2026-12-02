@@ -29,6 +29,33 @@ export function blankFrame(frame) {
   return frame.blank || ["white", "black", "transparent"].find((kind) => frame[kind] >= frame.total * 0.97);
 }
 
+function isSettingsWindow(window) {
+  return window.title === "Settings" || window.nodes?.some((node) => node.role === "AXWindow" && named(node, "Settings"));
+}
+
+export function mainWindow(windows, expectedFrame = null) {
+  const candidates = windows.filter((window) =>
+    window.role !== "AXApplication" &&
+    window.width > 0 &&
+    window.height > 0 &&
+    !isSettingsWindow(window),
+  );
+  if (!candidates.length) return undefined;
+  if (expectedFrame) {
+    const [, , expectedWidth, expectedHeight] = expectedFrame;
+    const matched = candidates.find((window) =>
+      Math.abs(window.width - expectedWidth) <= 4 &&
+      Math.abs(window.height - expectedHeight) <= 4,
+    );
+    if (matched) return matched;
+  }
+  const sized = candidates.filter((window) => window.width >= 400 && window.height >= 300);
+  const pool = sized.length ? sized : candidates;
+  return pool.reduce((best, candidate) =>
+    candidate.width * candidate.height > best.width * best.height ? candidate : best,
+  );
+}
+
 function colorIn(frame, color) {
   return frame[color] >= frame.total * 0.62;
 }
@@ -270,8 +297,10 @@ async function checkWidth(instance, probe, width, fixture, data, runFull, failur
     return target?.title === `Fixture ${page}`;
   };
   await until("loaded local fixture", () => pageReady("page"), 25_000);
+  const geometry = await rpc("windows.geometry", { window: windowId }).catch(() => null);
+  const expectedFrame = geometry?.frame?.[2] > 0 && geometry?.frame?.[3] > 0 ? geometry.frame : null;
   const ax = () => JSON.parse(exec(probe, ["ax", String(instance.pid)], 8_000)).windows;
-  const main = () => ax().find((window) => window.width >= 900);
+  const main = () => mainWindow(ax(), expectedFrame);
   const mainNode = (text) => main()?.nodes.find((node) => named(node, text) && node.w > 0 && node.h > 0);
   const tile = await until("Top App accessibility bounds", () => mainNode("Fixture tile"));
   const row = await until("pinned row accessibility bounds", () => mainNode("Fixture pin"));
