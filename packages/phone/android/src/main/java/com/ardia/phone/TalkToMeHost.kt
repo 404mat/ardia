@@ -1,6 +1,8 @@
 package com.ardia.phone
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -14,6 +16,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -22,6 +25,8 @@ import android.util.Log
 import android.view.textclassifier.TextClassificationManager
 import android.view.textclassifier.TextLanguage
 import com.ardia.research.ListeningOutput
+import com.ardia.talk.TalkAudioRoute
+import com.ardia.talk.TalkForeground
 import com.ardia.talk.TalkLabSessions
 import com.ardia.talk.TalkSpeaker
 import com.ardia.talk.TalkToMe
@@ -45,14 +50,14 @@ internal class TalkToMeHost private constructor(context: Context) : TalkToMe.Sea
     private val store = File(app.filesDir, STORE)
     private val proximityToken = Any()
     private var focus: AudioFocusRequest? = null
-    private var routed: ListeningOutput? = null
     private var setMode = false
     private var noisy: BroadcastReceiver? = null
     private var sensorListener: SensorEventListener? = null
     private var screenOff: PowerManager.WakeLock? = null
     var onCount: ((String) -> Unit)? = null
 
-    val voice = TalkToMeVoice(store, { TalkVoiceDownload(store, File(app.filesDir, DOWNLOADS), TalkVoiceHttp, pin()) }, object : TalkToMeVoice.Seams {
+    private val downloads = File(app.filesDir, DOWNLOADS)
+    val voice = TalkToMeVoice(store, { TalkVoiceDownload(store, downloads, TalkVoiceHttp, pin()) }, object : TalkToMeVoice.Seams {
         override fun work(task: () -> Unit) = worker.execute(task)
         override fun main(task: () -> Unit) {
             main.post(task)
@@ -60,11 +65,22 @@ internal class TalkToMeHost private constructor(context: Context) : TalkToMe.Sea
         override fun now(): Long = SystemClock.elapsedRealtime()
         override fun count(name: String) = this@TalkToMeHost.count(name)
         override fun log(line: String) = this@TalkToMeHost.log(line)
-    })
+    }, scratch = downloads)
 
     val talk = TalkToMe(this, voice)
 
+    private val foreground = TalkForeground(left = { talk.wentToBackground() }, came = { talk.cameToForeground() })
+
     init {
+        (app as? Application)?.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) = foreground.started()
+            override fun onActivityStopped(activity: Activity) = foreground.stopped()
+            override fun onActivityCreated(activity: Activity, state: Bundle?) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
         if (TalkToMeLab.turnOn) talk.setOn(true)
         talk.refresh()
     }
@@ -72,16 +88,9 @@ internal class TalkToMeHost private constructor(context: Context) : TalkToMe.Sea
     private fun pin(): TalkVoicePack.Pin = TalkToMeLab.voiceUrl?.let { TalkVoicePack.PINNED.copy(url = it) } ?: TalkVoicePack.PINNED
 
     override fun flag(key: String) = prefs.getBoolean(key, false)
-    override fun text(key: String): String? = prefs.getString(key, null)
-    override fun number(key: String): Double? = if (prefs.contains(key)) prefs.getFloat(key, 1f).toDouble() else null
+    override fun text(key: String): String? = runCatching { prefs.getString(key, null) }.getOrNull()
     override fun save(key: String, value: Any) {
-        prefs.edit().apply {
-            when (value) {
-                is Boolean -> putBoolean(key, value)
-                is Double -> putFloat(key, value.toFloat())
-                else -> putString(key, value.toString())
-            }
-        }.apply()
+        prefs.edit().apply { if (value is Boolean) putBoolean(key, value) else putString(key, value.toString()) }.apply()
     }
 
     override fun loadSpeaker(voice: String, done: (Result<TalkToMe.Speaker>) -> Unit) {
@@ -108,39 +117,59 @@ internal class TalkToMeHost private constructor(context: Context) : TalkToMe.Sea
         return TalkLabSessions.outputs(name, File(folder, TalkLabSessions.FOLDER))?.recording
     }
 
-    override fun route(output: ListeningOutput): Boolean {
-        val manager = audio ?: return false
-        if (routed != output) {
-            dropFocus()
+    private val audioRoute = TalkAudioRoute(object : TalkAudioRoute.Port {
+        override fun requestFocus(output: ListeningOutput, onChange: (TalkAudioRoute.FocusChange) -> Unit): Boolean {
+            val manager = audio ?: return false
             val attributes = AudioAttributes.Builder()
                 .setUsage(if (output == ListeningOutput.Earpiece) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
             val request = AudioFocusRequest.Builder(if (output == ListeningOutput.Earpiece) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT else AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(attributes)
-                .setOnAudioFocusChangeListener({ change ->
-                    if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) talk.interrupted()
-                }, main)
+                .setOnAudioFocusChangeListener({ change -> onChange(focusChange(change)) }, main)
                 .build()
             if (manager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
                 log("TALKTOME audio route ${name(output)}: focus refused")
                 return false
             }
             focus = request
+            return true
         }
-        val earpieceSet = if (output == ListeningOutput.Earpiece) toEarpiece(manager) else true.also { leaveCommunication(manager) }
-        if (!earpieceSet) {
-            log("TALKTOME audio route earpiece: no earpiece")
-            releaseAudio()
-            return false
+
+        override fun abandonFocus() {
+            focus?.let { audio?.abandonAudioFocusRequest(it) }
+            focus = null
         }
-        routed = output
-        listenForUnplugging()
-        return true
+
+        override fun toEarpiece(): Boolean {
+            val manager = audio ?: return false
+            val reached = earpiece(manager)
+            if (!reached) log("TALKTOME audio route earpiece: no earpiece")
+            return reached
+        }
+
+        override fun leaveCommunication() {
+            audio?.let { leaveCommunication(it) }
+        }
+
+        override fun watchUnplugging(on: Boolean) {
+            if (on) listenForUnplugging() else stopListeningForUnplugging()
+        }
+    }) { talk.interrupted() }
+
+    override fun route(output: ListeningOutput): Boolean = audioRoute.route(output)
+
+    override fun releaseAudio() = audioRoute.release()
+
+    private fun focusChange(change: Int): TalkAudioRoute.FocusChange = when (change) {
+        AudioManager.AUDIOFOCUS_LOSS -> TalkAudioRoute.FocusChange.Loss
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> TalkAudioRoute.FocusChange.LossTransient
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> TalkAudioRoute.FocusChange.LossTransientCanDuck
+        else -> TalkAudioRoute.FocusChange.Gain
     }
 
     @Suppress("DEPRECATION")
-    private fun toEarpiece(manager: AudioManager): Boolean {
+    private fun earpiece(manager: AudioManager): Boolean {
         manager.mode = AudioManager.MODE_IN_COMMUNICATION
         setMode = true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -157,17 +186,9 @@ internal class TalkToMeHost private constructor(context: Context) : TalkToMe.Sea
         setMode = false
     }
 
-    override fun releaseAudio() {
-        audio?.let { leaveCommunication(it) }
-        dropFocus()
+    private fun stopListeningForUnplugging() {
         noisy?.let { runCatching { app.unregisterReceiver(it) } }
         noisy = null
-        routed = null
-    }
-
-    private fun dropFocus() {
-        focus?.let { audio?.abandonAudioFocusRequest(it) }
-        focus = null
     }
 
     private fun listenForUnplugging() {

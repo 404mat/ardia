@@ -28,7 +28,6 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
     interface Seams {
         fun flag(key: String): Boolean
         fun text(key: String): String?
-        fun number(key: String): Double?
         fun save(key: String, value: Any)
         fun loadSpeaker(voice: String, done: (Result<Speaker>) -> Unit)
         fun route(output: ListeningOutput): Boolean
@@ -62,9 +61,19 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
     private var fraction = 0.0
     private var sampling: String? = null
     private var declined: Pair<String, String>? = null
+    private var sampleRequest = 0
+    private var startWhenMissing = seams.flag(ON_KEY)
 
     init {
-        download.listen {
+        download.listen { state ->
+            when (state) {
+                is TalkToMeVoice.State.Absent -> if (startWhenMissing && isOn) {
+                    startWhenMissing = false
+                    download.start()
+                }
+                is TalkToMeVoice.State.Ready, is TalkToMeVoice.State.Downloading -> startWhenMissing = false
+                else -> Unit
+            }
             publishSettings()
             publishBar()
         }
@@ -77,12 +86,17 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
         if (on == isOn) return
         seams.save(ON_KEY, on)
         _settings.value = _settings.value.copy(on = on)
-        if (on) startDownloadIfNeeded() else close()
+        if (on) {
+            startDownloadIfNeeded()
+        } else {
+            startWhenMissing = false
+            close()
+        }
     }
 
     fun setSpeed(speed: Double) {
         val chosen = SPEEDS.firstOrNull { it == speed } ?: return
-        seams.save(SPEED_KEY, chosen)
+        seams.save(SPEED_KEY, chosen.toString())
         speaker?.rate = chosen.toFloat()
         publishSettings(speed = chosen)
     }
@@ -92,6 +106,7 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
     fun startDownloadIfNeeded() {
         when (download.state) {
             is TalkToMeVoice.State.Absent, is TalkToMeVoice.State.Failed -> download.start()
+            TalkToMeVoice.State.Checking -> startWhenMissing = true
             else -> Unit
         }
     }
@@ -99,11 +114,13 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
     fun startDownload() = download.start()
 
     fun cancelDownload() {
+        startWhenMissing = false
         download.cancel()
         setOn(false)
     }
 
     fun removeDownload() {
+        startWhenMissing = false
         close()
         speaker?.close()
         speaker = null
@@ -117,16 +134,18 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
         if (!isReady) return
         stop()
         seams.save(VOICE_KEY, chosen)
+        val asked = ++sampleRequest
         sampling = chosen
         publishSettings(voice = chosen)
         withSpeaker { result ->
+            if (asked != sampleRequest) return@withSpeaker
             val made = result.getOrNull()
-            if (made == null || sampling != chosen) {
-                if (made == null) failedToLoad()
-                return@withSpeaker
+            if (made == null) {
+                failedToLoad()
+                return@withSpeaker endSample()
             }
             made.setVoice(chosen) { set ->
-                if (sampling != chosen) return@setVoice
+                if (asked != sampleRequest) return@setVoice
                 if (set.isFailure || !seams.route(ListeningOutput.Speaker)) return@setVoice endSample()
                 made.route(ListeningOutput.Speaker)
                 made.play(listOf("Hi, I’m $chosen. I’ll read your Browse for Me answers aloud."))
@@ -224,6 +243,7 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
     }
 
     private fun stop() {
+        sampleRequest += 1
         sampling = null
         speaker?.stop()
         if (listening.isPlaying) listening.routeFailed()
@@ -254,6 +274,7 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
                     made.resume()
                 } else {
                     listening.routeFailed()
+                    seams.releaseAudio()
                 }
             }
             is EarListening.Command.Reroute -> {
@@ -262,6 +283,7 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
                 } else {
                     speaker?.pause()
                     listening.routeFailed()
+                    seams.releaseAudio()
                 }
             }
             EarListening.Command.Pause -> {
@@ -282,9 +304,10 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
             val made = result.getOrNull()
             preparing = false
             if (made == null) {
-                if (session == id) {
+                if (session == id && request == asked) {
                     failedToLoad()
                     listening.routeFailed()
+                    seams.releaseAudio()
                 }
                 return@withSpeaker publishBar()
             }
@@ -294,6 +317,7 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
                 if (request != asked || session != id || !listening.isPlaying || output == null) return@play publishBar()
                 if (!seams.route(output)) {
                     listening.routeFailed()
+                    seams.releaseAudio()
                     return@play publishBar()
                 }
                 made.route(output)
@@ -375,7 +399,7 @@ class TalkToMe(private val seams: Seams, private val download: TalkToMeVoice) {
 
     private fun savedVoice(): String = TalkVoiceFolder.voiceName(seams.text(VOICE_KEY)) ?: TalkSpeaker.DEFAULT_VOICE
 
-    private fun savedSpeed(): Double = seams.number(SPEED_KEY)?.takeIf { it in SPEEDS } ?: 1.0
+    private fun savedSpeed(): Double = seams.text(SPEED_KEY)?.toDoubleOrNull()?.takeIf { it in SPEEDS } ?: 1.0
 
     companion object {
         const val ON_KEY = "ArdiaTalkToMeOn"

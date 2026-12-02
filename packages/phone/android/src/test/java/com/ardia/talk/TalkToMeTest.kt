@@ -47,7 +47,18 @@ class TalkToMeTest {
         override fun route(output: ListeningOutput) {
             routes += output
         }
+        var deferVoices = false
+        val pendingVoices = mutableListOf<Pair<String, (Result<Unit>) -> Unit>>()
         override fun setVoice(name: String, done: (Result<Unit>) -> Unit) {
+            if (deferVoices) {
+                pendingVoices += name to done
+                return
+            }
+            voice = name
+            done(Result.success(Unit))
+        }
+        fun finishVoice(index: Int = 0) {
+            val (name, done) = pendingVoices.removeAt(index)
             voice = name
             done(Result.success(Unit))
         }
@@ -67,25 +78,37 @@ class TalkToMeTest {
         var language: String? = "en"
         var loads = 0
         var loadFails = false
+        var deferLoads = false
+        val pendingLoads = mutableListOf<(Result<TalkToMe.Speaker>) -> Unit>()
+        var held = false
         val speaker = FakeSpeaker()
         override fun flag(key: String) = saved[key] as? Boolean ?: false
         override fun text(key: String) = saved[key] as? String
-        override fun number(key: String) = saved[key] as? Double
         override fun save(key: String, value: Any) {
             saved[key] = value
         }
         override fun loadSpeaker(voice: String, done: (Result<TalkToMe.Speaker>) -> Unit) {
             loads++
+            if (deferLoads) {
+                pendingLoads += done
+                return
+            }
             if (loadFails) return done(Result.failure(IllegalStateException("no voice")))
             speaker.voice = voice
             done(Result.success(speaker))
         }
         override fun route(output: ListeningOutput): Boolean {
             if (routeWorks) routed += output
+            held = routeWorks
             return routeWorks
         }
         override fun releaseAudio() {
             released++
+            held = false
+        }
+        fun finishLoad(fails: Boolean) {
+            val done = pendingLoads.removeAt(0)
+            if (fails) done(Result.failure(IllegalStateException("no voice"))) else done(Result.success(speaker))
         }
         override fun proximity(on: Boolean) {
             sensor = on
@@ -134,7 +157,7 @@ class TalkToMeTest {
         talk.sample("Maeve")
         talk.sample("Siri")
         assertEquals(true, seams.saved["ArdiaTalkToMeOn"])
-        assertEquals(1.25, seams.saved["ArdiaTalkToMeSpeed"])
+        assertEquals("1.25", seams.saved["ArdiaTalkToMeSpeed"])
         assertEquals("Maeve", seams.saved["ArdiaTalkToMeVoice"])
         val again = TalkToMe(seams, voice)
         assertEquals(TalkToMe.Settings(true, "Maeve", 1.25, voice.state, null), again.settings.value)
@@ -327,6 +350,156 @@ class TalkToMeTest {
                 EarListening.State.Finished,
             ).map(TalkToMe::line),
         )
+    }
+
+    private fun queuedVoice(): Pair<TalkToMeVoice, ArrayDeque<() -> Unit>> {
+        val queue = ArrayDeque<() -> Unit>()
+        val queued = object : TalkToMeVoice.Seams {
+            override fun work(task: () -> Unit) {
+                queue.addLast(task)
+            }
+            override fun main(task: () -> Unit) {
+                queue.addLast(task)
+            }
+            override fun now(): Long = 0
+        }
+        val made = TalkToMeVoice(store, {
+            downloads++
+            TalkVoiceDownload(store, File(root, "scratch"), { TalkVoiceDownload.Response(404, null, null, ByteArrayInputStream(ByteArray(0))) }, TalkVoicePack.Pin("https://v.example/p.zip", 10, "0".repeat(64)), pinned) { Long.MAX_VALUE }
+        }, queued, 10, pinned)
+        return made to queue
+    }
+
+    private fun ArrayDeque<() -> Unit>.drain() {
+        while (isNotEmpty()) removeFirst()()
+    }
+
+    @Test
+    fun theSwitchSavedOnWithNoVoiceStartsTheDownloadOnceTheCheckFindsItMissing() {
+        val (voice, queue) = queuedVoice()
+        seams.saved[TalkToMe.ON_KEY] = true
+        TalkToMe(seams, voice).refresh()
+        assertEquals(0, downloads)
+        queue.drain()
+        assertEquals("the check found no voice, so the download starts", 1, downloads)
+    }
+
+    @Test
+    fun turningItOnWhileTheCheckRunsStartsTheDownloadOnlyIfTheVoiceIsMissing() {
+        val (missing, queue) = queuedVoice()
+        val talk = TalkToMe(seams, missing)
+        talk.refresh()
+        talk.setOn(true)
+        assertEquals(0, downloads)
+        queue.drain()
+        assertEquals(1, downloads)
+
+        root.resolve("store").deleteRecursively()
+        downloads = 0
+        TalkVoiceFolder.install(store, pinned) { "{}".byteInputStream() }.close()
+        val (present, presentQueue) = queuedVoice()
+        val ready = TalkToMe(seams.also { it.saved[TalkToMe.ON_KEY] = false }, present)
+        ready.refresh()
+        ready.setOn(true)
+        presentQueue.drain()
+        assertEquals("a voice already in needs no download", 0, downloads)
+
+        val (cancelled, cancelledQueue) = queuedVoice().also { root.resolve("store").deleteRecursively() }
+        val off = TalkToMe(seams.also { it.saved[TalkToMe.ON_KEY] = false }, cancelled)
+        off.refresh()
+        off.setOn(true)
+        off.setOn(false)
+        cancelledQueue.drain()
+        assertEquals("turning it off drops the pending start", 0, downloads)
+    }
+
+    @Test
+    fun aRouteTakenWhileTheVoiceLoadsIsGivenBackWhenTheLoadFails() {
+        seams.deferLoads = true
+        val talk = talk()
+        talk.watch("a", true, english)
+        seams.finishLoad(fails = false)
+        seams.deferLoads = true
+        talk.removeDownload()
+        TalkVoiceFolder.install(store, pinned) { "{}".byteInputStream() }.close()
+        voice.refresh()
+        talk.setOn(true)
+        talk.watch("b", true, english)
+        talk.toggleSpeaker("b")
+        talk.proximityChanged(true)
+        assertTrue("the ear took focus and the call mode while the voice loads", seams.held)
+        seams.finishLoad(fails = true)
+        assertFalse("a failed load gives back what the route took", seams.held)
+        assertTrue("failed" in seams.counts)
+    }
+
+    @Test
+    fun aFailedMoveToTheEarOrBackGivesBackTheAudio() {
+        val talk = talk()
+        talk.watch("a", true, english)
+        talk.toggleSpeaker("a")
+        assertTrue(seams.held)
+        seams.routeWorks = false
+        talk.proximityChanged(true)
+        assertFalse(seams.held)
+        assertEquals(EarListening.State.Paused(ListeningOutput.Earpiece), talk.bar.value.state)
+        val releasedBefore = seams.released
+        talk.toggleSpeaker("a")
+        assertFalse(seams.held)
+        assertTrue("a failed resume releases too", seams.released > releasedBefore)
+    }
+
+    @Test
+    fun aSampleIsKnownByItsRequestNotByTheVoiceName() {
+        val talk = talk()
+        talk.sample("Harper")
+        seams.speaker.played.clear()
+        seams.speaker.deferVoices = true
+        talk.sample("Hugh")
+        talk.sample("Miles")
+        talk.sample("Hugh")
+        seams.speaker.finishVoice(0)
+        assertTrue("the first Hugh request was replaced, so it plays nothing", seams.speaker.played.isEmpty())
+        seams.speaker.finishVoice(0)
+        assertTrue(seams.speaker.played.isEmpty())
+        seams.speaker.finishVoice(0)
+        assertEquals(listOf(listOf("Hi, I’m Hugh. I’ll read your Browse for Me answers aloud.")), seams.speaker.played)
+        assertEquals("Hugh", talk.settings.value.sampling)
+    }
+
+    @Test
+    fun aSampleWhoseVoiceWontLoadStopsShowingPlayingAndAStaleFailureIsntCounted() {
+        seams.deferLoads = true
+        val talk = talk()
+        talk.sample("Hugh")
+        seams.finishLoad(fails = true)
+        assertNull(talk.settings.value.sampling)
+        assertEquals(listOf("failed"), seams.counts)
+        talk.sample("Maeve")
+        talk.sample("Juniper")
+        seams.finishLoad(fails = true)
+        assertNull(talk.settings.value.sampling)
+        assertEquals("one load failed for the current sample: counted once", listOf("failed", "failed"), seams.counts)
+    }
+
+    @Test
+    fun aSampleStopsWhenArdiaLeavesTheForeground() {
+        val talk = talk()
+        talk.sample("Hugh")
+        assertEquals("Hugh", talk.settings.value.sampling)
+        talk.wentToBackground()
+        assertNull(talk.settings.value.sampling)
+        assertFalse(seams.speaker.isSpeaking)
+        assertFalse(seams.held)
+    }
+
+    @Test
+    fun everySpeedSurvivesARestart() {
+        val talk = talk()
+        for (speed in TalkToMe.SPEEDS) {
+            talk.setSpeed(speed)
+            assertEquals(speed, TalkToMe(seams, voice).settings.value.speed, 0.0)
+        }
     }
 
     private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }

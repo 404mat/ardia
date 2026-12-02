@@ -10,8 +10,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.WindowCompat
-import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.LifecycleOwner
 import com.ardia.design.LocalArdiaDarkTheme
 import com.ardia.talk.TalkToMe
 import com.ardia.talk.TalkToMeVoice
@@ -30,11 +28,6 @@ internal class BrowseForMeHost private constructor(context: Context) {
     private var session: ResearchSession? = null
     private var dialog: ComponentDialog? = null
     val talk = TalkToMeHost.get(app)
-    private var watchedActivity: LifecycleOwner? = null
-    private val foreground = object : DefaultLifecycleObserver {
-        override fun onStart(owner: LifecycleOwner) = talk.talk.cameToForeground()
-        override fun onStop(owner: LifecycleOwner) = talk.talk.wentToBackground()
-    }
 
     init {
         talk.onCount = { count -> send(mapOf("name" to "talkToMe", "count" to count)) }
@@ -91,7 +84,6 @@ internal class BrowseForMeHost private constructor(context: Context) {
         }
         shown.setOnDismissListener { closed(made) }
         shown.show()
-        watchForeground(activity)
         return shown
     }
 
@@ -105,19 +97,12 @@ internal class BrowseForMeHost private constructor(context: Context) {
 
     fun openLink(url: String) = send(mapOf("name" to "openLink", "url" to url))
 
-    private fun watchForeground(activity: Activity) {
-        watchedActivity?.lifecycle?.removeObserver(foreground)
-        watchedActivity = (activity as? LifecycleOwner)?.also { it.lifecycle.addObserver(foreground) }
-    }
-
     private fun closed(ended: ResearchSession) {
         talk.talk.close(ended.id)
         ended.cancel()
         if (session !== ended) return
         session = null
         dialog = null
-        watchedActivity?.lifecycle?.removeObserver(foreground)
-        watchedActivity = null
         send(mapOf("name" to "closed"))
     }
 
