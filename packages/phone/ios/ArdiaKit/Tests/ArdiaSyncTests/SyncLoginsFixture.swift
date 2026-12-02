@@ -25,20 +25,20 @@ extension SyncLoginsFixture {
 
   func key(_ origin: String, _ username: String) -> String { "pws:\(origin)\n\(username)" }
 
-  func seeded(_ sandbox: Sandbox, entropy: Data) throws -> FakeMac {
-    let mac = try FakeMac(folder: sandbox.folder, entropy: entropy)
-    try mac.put("app", "dev:\(mac.device)", #"{"n":"MacBook Pro"}"#)
-    try mac.put("app", "prof:\(Self.personal)", #"{"n":"Personal","c":"blue","i":null,"d":true}"#)
-    try mac.put("app", "prof:\(Self.work)", #"{"n":"Work","c":"red","i":null,"d":false}"#)
-    try mac.put("app", "prof:\(Self.linked)", #"{"n":"Linked","c":"green","i":null,"d":false}"#)
-    try mac.put("app", "share:\(Self.linked)", "{\"o\":\"\(Self.personal)\"}")
+  func seeded(_ sandbox: Sandbox, entropy: Data) async throws -> FakeMac {
+    let mac = try await FakeMac(folder: sandbox.folder, entropy: entropy)
+    try await mac.put("app", "dev:\(mac.device)", #"{"n":"MacBook Pro"}"#)
+    try await mac.put("app", "prof:\(Self.personal)", #"{"n":"Personal","c":"blue","i":null,"d":true}"#)
+    try await mac.put("app", "prof:\(Self.work)", #"{"n":"Work","c":"red","i":null,"d":false}"#)
+    try await mac.put("app", "prof:\(Self.linked)", #"{"n":"Linked","c":"green","i":null,"d":false}"#)
+    try await mac.put("app", "share:\(Self.linked)", "{\"o\":\"\(Self.personal)\"}")
     let p = "p:\(Self.personal)", w = "p:\(Self.work)"
-    try mac.put(p, key("https://shop.example", "ada"), seal(mac, "https://shop.example", "ada", "shop-secret"))
-    try mac.put(p, key("https://bank.example:8443", ""), seal(mac, "https://bank.example:8443", "", "bank-secret"))
-    try mac.put(p, key("http://plain.example", "ada"), seal(mac, "http://plain.example", "ada", "plain-secret"))
-    try mac.put(w, key("https://shop.example", "ada"), seal(mac, "https://shop.example", "ada", "work-secret"))
-    try mac.put(w, key("https://swapped.example", "ada"), seal(mac, "https://swapped.example", "ada", "wrong-binding", boundTo: "https://other.example"))
-    try mac.sync(["app", p, w, "p:\(Self.linked)"])
+    try await mac.put(p, key("https://shop.example", "ada"), seal(mac, "https://shop.example", "ada", "shop-secret"))
+    try await mac.put(p, key("https://bank.example:8443", ""), seal(mac, "https://bank.example:8443", "", "bank-secret"))
+    try await mac.put(p, key("http://plain.example", "ada"), seal(mac, "http://plain.example", "ada", "plain-secret"))
+    try await mac.put(w, key("https://shop.example", "ada"), seal(mac, "https://shop.example", "ada", "work-secret"))
+    try await mac.put(w, key("https://swapped.example", "ada"), seal(mac, "https://swapped.example", "ada", "wrong-binding", boundTo: "https://other.example"))
+    try await mac.sync(["app", p, w, "p:\(Self.linked)"])
     return mac
   }
 

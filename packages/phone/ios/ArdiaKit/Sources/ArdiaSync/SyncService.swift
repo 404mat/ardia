@@ -1215,10 +1215,15 @@ public final class SyncService {
     return await Self.prepare(folder: folder, entropy: entropy)
   }
 
-  @concurrent
+  private static let folderChecks = DispatchQueue(label: "com.ardia.browser.ios.sync.folder-check", qos: .userInitiated)
+
   private static func prepare(folder: URL, entropy: Data) async -> Prepared? {
-    guard let (grant, location) = try? SyncFolderAccess.grant(picked: folder) else { return nil }
-    return Prepared(grant: grant, location: location, check: SyncEngine.check(entropy: entropy, folder: grant.folder))
+    await withCheckedContinuation { continuation in
+      folderChecks.async {
+        guard let (grant, location) = try? SyncFolderAccess.grant(picked: folder) else { return continuation.resume(returning: nil) }
+        continuation.resume(returning: Prepared(grant: grant, location: location, check: SyncEngine.check(entropy: entropy, folder: grant.folder)))
+      }
+    }
   }
 
   private static func opensState(_ files: SyncFiles, entropy: Data) -> Bool {

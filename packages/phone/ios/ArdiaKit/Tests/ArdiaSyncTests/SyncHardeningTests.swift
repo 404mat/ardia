@@ -28,7 +28,7 @@ import Testing
   func joined(timeout: TimeInterval = 20, schedule: SyncCoordination.Schedule? = nil) async throws -> Joined {
     let sandbox = try Sandbox()
     let entropy = RecoveryPhrase.generateEntropy()
-    let mac = try SyncEndToEndTests().seededMac(sandbox, entropy: entropy)
+    let mac = try await SyncEndToEndTests().seededMac(sandbox, entropy: entropy)
     let source = FakeSource()
     source.tabs = [LocalTabRecord(url: "https://phone.example/", title: "Phone", lastActive: .now, profileSyncId: nil)]
     let clock = TestClock()
@@ -57,14 +57,14 @@ import Testing
     #expect(j.sandbox.contents(j.sandbox.state).contains { $0.hasPrefix("sync-state.previous") })
     #expect(await relaunched.addBookmark(url: URL(string: "https://after.example/")!, title: "After") == .pinned)
     await relaunched.syncNow()
-    try j.mac.sync([Self.scope])
-    #expect(try j.mac.store(Self.scope).values.contains { ($0 as? [String: Any])?["u"] as? String == "https://after.example/" })
+    try await j.mac.sync([Self.scope])
+    #expect(try await j.mac.store(Self.scope).values.contains { ($0 as? [String: Any])?["u"] as? String == "https://after.example/" })
     #expect(j.mac.logs(Self.scope, device: fresh).map(\.seq) == Array(1...j.mac.logs(Self.scope, device: fresh).count))
     j.clock.advance(15)
     await relaunched.syncNow()
-    try j.mac.sync(["app", Self.scope])
-    #expect(try j.mac.store("app")["dev:\(j.device)"] == nil)
-    #expect(try j.mac.store(Self.scope)["tabs:\(j.device)"] == nil)
+    try await j.mac.sync(["app", Self.scope])
+    #expect(try await j.mac.store("app")["dev:\(j.device)"] == nil)
+    #expect(try await j.mac.store(Self.scope)["tabs:\(j.device)"] == nil)
     await relaunched.stopSyncing()
   }
 
@@ -167,15 +167,15 @@ import Testing
     defer { j.sandbox.remove() }
     await j.service.close()
     try Data(repeating: 9, count: 4096).write(to: stateFile(j.sandbox))
-    let keysBefore = j.sandbox.contents(j.sandbox.keys).count
+    let keysBefore = Set(j.sandbox.contents(j.sandbox.keys))
 
     let relaunched = makeService(j.sandbox, source: j.source, clock: j.clock)
+    let asked = relaunched.transitionsAskedFor
     relaunched.start()
-    let deadline = ContinuousClock.now + .seconds(10)
-    while j.sandbox.contents(j.sandbox.keys).count <= keysBefore, ContinuousClock.now < deadline {
-      await Task.yield()
-    }
-    try #require(j.sandbox.contents(j.sandbox.keys).count > keysBefore)
+    try #require(await Checkpoint.reached("the unreadable state queued a start-over") { relaunched.transitionsAskedFor > asked })
+    await relaunched.transitionsSettled()
+    let replaced = try #require(relaunched.deviceIdNow)
+    try #require(replaced != j.device && Set(j.sandbox.contents(j.sandbox.keys)) != keysBefore, "start-over replaced the device and its key")
     await relaunched.stopSyncing()
     for _ in 0..<500 { await Task.yield() }
     #expect(relaunched.phase == .off)
@@ -292,11 +292,11 @@ import Testing
     await relaunched.stopSyncing()
   }
 
-  @Test func thereIsOnlyEverOneEngineForADevice() throws {
+  @Test func thereIsOnlyEverOneEngineForADevice() async throws {
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try FakeMac(folder: sandbox.folder, entropy: entropy)
+    _ = try await FakeMac(folder: sandbox.folder, entropy: entropy)
     let (grant, _) = try SyncFolderAccess.grant(picked: sandbox.folder)
     let first = try SyncEngine(directory: sandbox.state, deviceId: "onlyone00000000000000000000", entropy: entropy, folder: grant)
     #expect(throws: SyncError.self) {
@@ -411,8 +411,8 @@ import Testing
     #expect(j.service.phase == .updated)
     let seqs = j.mac.logs(Self.scope, device: j.device).map(\.seq)
     #expect(seqs == Array(1...seqs.count))
-    try j.mac.sync([Self.scope])
-    #expect(try j.mac.store(Self.scope).values.contains { ($0 as? [String: Any])?["u"] as? String == "https://moved.example/" })
+    try await j.mac.sync([Self.scope])
+    #expect(try await j.mac.store(Self.scope).values.contains { ($0 as? [String: Any])?["u"] as? String == "https://moved.example/" })
     await j.service.stopSyncing()
   }
 
@@ -440,14 +440,14 @@ import Testing
     #expect(j.service.phase == .reset)
     await j.service.acknowledgeReset()
 
-    let mac = try SyncEndToEndTests().seededMac(j.sandbox, entropy: j.entropy)
+    let mac = try await SyncEndToEndTests().seededMac(j.sandbox, entropy: j.entropy)
     #expect(await j.service.connect(phrase: RecoveryPhrase.words(for: j.entropy).joined(separator: " "), folder: j.sandbox.root) == .connected)
     await j.service.syncNow()
     let device = try #require(j.service.snapshot.devices.first { $0.isCurrent }).id
     #expect(device != j.device)
-    try mac.sync(["app", Self.scope])
-    #expect(try mac.store("app")["dev:\(device)"] != nil)
-    #expect(try mac.store(Self.scope)["tabs:\(device)"] != nil)
+    try await mac.sync(["app", Self.scope])
+    #expect(try await mac.store("app")["dev:\(device)"] != nil)
+    #expect(try await mac.store(Self.scope)["tabs:\(device)"] != nil)
     await j.service.stopSyncing()
   }
 
@@ -470,7 +470,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try SyncEndToEndTests().seededMac(sandbox, entropy: entropy)
+    _ = try await SyncEndToEndTests().seededMac(sandbox, entropy: entropy)
     let (grant, _) = try SyncFolderAccess.grant(picked: sandbox.folder)
     try SyncEngine.prepareFresh(directory: sandbox.state, deviceId: "retired0000000000000000000", ghosts: [])
     let engine = try SyncEngine(directory: sandbox.state, deviceId: "retired0000000000000000000", entropy: entropy, folder: grant)
@@ -549,10 +549,10 @@ import Testing
     j.source.visits = [LocalVisitRecord(url: url, title: "Gone", visitedAt: [j.clock.now], profileSyncId: nil)]
     j.service.localDidChange()
     await j.service.syncNow()
-    try j.mac.sync([Self.scope])
-    #expect(try j.mac.store(Self.scope)["h:\(url)"] != nil)
-    try j.mac.delete(Self.scope, "h:\(url)")
-    try j.mac.sync([Self.scope])
+    try await j.mac.sync([Self.scope])
+    #expect(try await j.mac.store(Self.scope)["h:\(url)"] != nil)
+    try await j.mac.delete(Self.scope, "h:\(url)")
+    try await j.mac.sync([Self.scope])
     await j.service.syncNow()
     let removals = j.source.removed.filter { $0.urls.contains(url) }
     #expect(removals.map(\.profile) == [SyncEndToEndTests.profile, nil])
@@ -568,9 +568,9 @@ import Testing
     j.source.visits = [LocalVisitRecord(url: url, title: "Kept", visitedAt: [j.clock.now], profileSyncId: nil)]
     j.service.localDidChange()
     await j.service.syncNow()
-    try j.mac.sync([Self.scope])
-    try j.mac.delete(Self.scope, "h:\(url)")
-    try j.mac.sync([Self.scope])
+    try await j.mac.sync([Self.scope])
+    try await j.mac.delete(Self.scope, "h:\(url)")
+    try await j.mac.sync([Self.scope])
     j.source.failsRemovals = true
     await j.service.syncNow()
     #expect(j.service.phase == .stalled(SyncService.localWriteMessage))
@@ -600,16 +600,16 @@ import Testing
     #expect(relaunched.phase == .stalled(SyncService.localNotReadyMessage))
     #expect(importing.reads == 0)
     #expect(j.mac.logs(Self.scope, device: j.device).map(\.seq) == seqs)
-    try j.mac.sync([Self.scope])
-    let held = try #require(try j.mac.store(Self.scope)["tabs:\(j.device)"] as? [String: Any])
+    try await j.mac.sync([Self.scope])
+    let held = try #require(try await j.mac.store(Self.scope)["tabs:\(j.device)"] as? [String: Any])
     #expect((held["tabs"] as? [[String: String]])?.map { $0["u"] } == ["https://before.example/"])
 
     importing.tabs = j.source.tabs + [LocalTabRecord(url: "https://imported.example/", title: "Imported", lastActive: j.clock.now, profileSyncId: nil)]
     importing.ready = true
     await relaunched.syncNow()
     #expect(relaunched.phase == .updated)
-    try j.mac.sync([Self.scope])
-    let published = try #require(try j.mac.store(Self.scope)["tabs:\(j.device)"] as? [String: Any])
+    try await j.mac.sync([Self.scope])
+    let published = try #require(try await j.mac.store(Self.scope)["tabs:\(j.device)"] as? [String: Any])
     #expect((published["tabs"] as? [[String: String]])?.map { $0["u"] } == ["https://before.example/", "https://imported.example/"])
     await relaunched.stopSyncing()
   }
@@ -623,13 +623,13 @@ import Testing
     j.service.localDidChange()
     await j.service.syncNow()
     let theirs = Int(mine.addingTimeInterval(20).millisecondsSince1970)
-    try j.mac.put(Self.scope, "h:\(url)", #"{"t":"Shared","n":1,"vt":[\#(theirs)]}"#)
-    try j.mac.sync([Self.scope])
+    try await j.mac.put(Self.scope, "h:\(url)", #"{"t":"Shared","n":1,"vt":[\#(theirs)]}"#)
+    try await j.mac.sync([Self.scope])
     j.clock.advance(30)
     await j.service.syncNow()
     #expect(j.source.urlFetches.last == [url])
-    try j.mac.sync([Self.scope])
-    let record = try #require(try j.mac.store(Self.scope)["h:\(url)"] as? [String: Any])
+    try await j.mac.sync([Self.scope])
+    let record = try #require(try await j.mac.store(Self.scope)["h:\(url)"] as? [String: Any])
     #expect((record["vt"] as? [Double])?.contains(mine.millisecondsSince1970) == true)
     await j.service.stopSyncing()
   }
@@ -647,9 +647,9 @@ import Testing
     relaunched.start()
     await relaunched.syncNow()
     #expect(relaunched.phase == .off)
-    try j.mac.sync(["app", Self.scope])
-    #expect(try j.mac.store("app")["dev:\(j.device)"] == nil)
-    #expect(try j.mac.store(Self.scope)["tabs:\(j.device)"] == nil)
+    try await j.mac.sync(["app", Self.scope])
+    #expect(try await j.mac.store("app")["dev:\(j.device)"] == nil)
+    #expect(try await j.mac.store(Self.scope)["tabs:\(j.device)"] == nil)
     #expect(j.sandbox.contents(j.sandbox.keys).isEmpty)
   }
 
@@ -658,8 +658,8 @@ import Testing
     defer { j.sandbox.remove() }
     let fetches = j.source.visitFetches.count
     for _ in 0..<3 {
-      try j.mac.put(Self.scope, "bm:remote\(UUID().uuidString.prefix(4))", #"{"k":"u","p":"other","t":"Remote","u":"https://remote.example/","a":1,"pos":"9"}"#)
-      try j.mac.sync([Self.scope])
+      try await j.mac.put(Self.scope, "bm:remote\(UUID().uuidString.prefix(4))", #"{"k":"u","p":"other","t":"Remote","u":"https://remote.example/","a":1,"pos":"9"}"#)
+      try await j.mac.sync([Self.scope])
       j.clock.advance(15)
       await j.service.syncNow()
     }

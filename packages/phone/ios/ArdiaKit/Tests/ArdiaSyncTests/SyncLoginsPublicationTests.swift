@@ -12,7 +12,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    let mac = try seeded(sandbox, entropy: entropy)
+    let mac = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let kit = LoginsKit()
     let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { _ in .on })
@@ -25,8 +25,8 @@ import Testing
       "https://swapped.example ada Work": "refused(ArdiaPasswords.FillRefusal.open)",
     ])
 
-    try mac.delete("p:\(Self.personal)", key("https://shop.example", "ada"))
-    try mac.sync(["p:\(Self.personal)"])
+    try await mac.delete("p:\(Self.personal)", key("https://shop.example", "ada"))
+    try await mac.sync(["p:\(Self.personal)"])
     await service.syncNow()
     await settle(driver)
     #expect(kit.filled().keys.sorted() == ["https://bank.example:8443  Personal", "https://shop.example ada Work", "https://swapped.example ada Work"])
@@ -41,7 +41,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let kit = LoginsKit()
     let held = Gate()
@@ -66,7 +66,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let kit = LoginsKit()
     let publisher = kit.publisher
@@ -102,7 +102,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let kit = LoginsKit()
     let publisher = kit.publisher
@@ -136,7 +136,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    let mac = try seeded(sandbox, entropy: entropy)
+    let mac = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let kit = LoginsKit()
     let held = Gate()
@@ -147,11 +147,13 @@ import Testing
       return await service?.loginsPasswordKey()
     })
     var published: [Int] = []
-    driver.onReport = { _, report in published.append(report.published) }
+    driver.onReport = { _, report in
+      if report.decision == .activate || report.decision == .replace { published.append(report.published) }
+    }
     driver.start()
     try #require(await held.untilWaiting())
-    try mac.delete("p:\(Self.personal)", key("https://shop.example", "ada"))
-    try mac.sync(["p:\(Self.personal)"])
+    try await mac.delete("p:\(Self.personal)", key("https://shop.example", "ada"))
+    try await mac.sync(["p:\(Self.personal)"])
     await service.syncNow()
     guard case .current(let newer) = service.loginsView else { throw CancellationError() }
     #expect(newer.entries.count == 3, "the newer view arrived while the pass waited")
@@ -167,7 +169,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let kit = LoginsKit()
     let publisher = LoginsPublisher(store: kit.store, files: kit.files, lock: kit.lock, lockWait: 0.05)
@@ -198,7 +200,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let kit = LoginsKit()
     let answer = Answer()
@@ -219,7 +221,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let kit = LoginsKit()
     let held = Gate()
@@ -244,7 +246,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let kit = LoginsKit()
     let publisher = kit.publisher
@@ -275,7 +277,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let kit = LoginsKit()
     let unlocked = Counter()
@@ -298,7 +300,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let kit = LoginsKit()
     let answer = Answer()
@@ -330,7 +332,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let kit = LoginsKit()
     let wake = Notification.Name("review3.wake.\(UUID().uuidString)")
@@ -353,7 +355,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let kit = LoginsKit()
     let firstRead = Gate()

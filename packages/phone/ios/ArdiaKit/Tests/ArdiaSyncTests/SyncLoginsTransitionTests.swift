@@ -12,7 +12,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let kit = LoginsKit()
     let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { _ in .on })
@@ -43,7 +43,7 @@ import Testing
       second.remove()
     }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(first, entropy: entropy)
+    _ = try await seeded(first, entropy: entropy)
     let service = try await joined(first, entropy: entropy)
     let kit = LoginsKit()
     let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { _ in .on })
@@ -76,7 +76,7 @@ import Testing
       second.remove()
     }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(first, entropy: entropy)
+    _ = try await seeded(first, entropy: entropy)
     let service = try await joined(first, entropy: entropy)
     try FileManager.default.removeItem(at: second.folder)
     try FileManager.default.copyItem(at: first.folder, to: second.folder)
@@ -109,7 +109,7 @@ import Testing
       second.remove()
     }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(first, entropy: entropy)
+    _ = try await seeded(first, entropy: entropy)
     let service = try await joined(first, entropy: entropy)
     let kit = LoginsKit()
     let publisher = kit.publisher
@@ -153,15 +153,15 @@ import Testing
       second.remove()
     }
     let entropy = RecoveryPhrase.generateEntropy()
-    let mac = try seeded(first, entropy: entropy)
+    let mac = try await seeded(first, entropy: entropy)
     let service = try await joined(first, entropy: entropy)
     let kit = LoginsKit()
     let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { _ in .on })
     driver.start()
     await settle(driver)
     #expect(kit.filled()["https://shop.example ada Personal"] == "shop-secret")
-    try mac.delete("p:\(Self.personal)", key("https://shop.example", "ada"))
-    try mac.sync(["p:\(Self.personal)"])
+    try await mac.delete("p:\(Self.personal)", key("https://shop.example", "ada"))
+    try await mac.sync(["p:\(Self.personal)"])
     try FileManager.default.removeItem(at: second.folder)
     try FileManager.default.copyItem(at: first.folder, to: second.folder)
     let oldFolderCycle = Gate()
@@ -173,7 +173,9 @@ import Testing
     let cycling = Task { @MainActor in await service.syncNow() }
     try #require(await oldFolderCycle.untilWaiting())
     var published: [Int] = []
-    driver.onReport = { _, report in published.append(report.published) }
+    driver.onReport = { _, report in
+      if report.decision == .activate || report.decision == .replace { published.append(report.published) }
+    }
     let changing = Task { @MainActor in await service.changeFolder(second.root) }
     try #require(await Checkpoint.reached("Change Folder dropped the connection and is waiting out the cycle") { service.loginsConnection.id == nil })
     #expect(!service.awaitsFolderRead, "Change Folder waits out the cycle in flight before it switches anything")
@@ -197,14 +199,14 @@ import Testing
       second.remove()
     }
     let entropy = RecoveryPhrase.generateEntropy()
-    let mac = try seeded(first, entropy: entropy)
+    let mac = try await seeded(first, entropy: entropy)
     let service = try await joined(first, entropy: entropy)
     let kit = LoginsKit()
     let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { _ in .on })
     driver.start()
     await settle(driver)
-    try mac.delete("p:\(Self.personal)", key("https://shop.example", "ada"))
-    try mac.sync(["p:\(Self.personal)"])
+    try await mac.delete("p:\(Self.personal)", key("https://shop.example", "ada"))
+    try await mac.sync(["p:\(Self.personal)"])
     await service.syncNow()
     await settle(driver)
     #expect(kit.filled().count == 3)
@@ -212,7 +214,9 @@ import Testing
     try FileManager.default.copyItem(at: first.folder, to: second.folder)
     service.companionForgetsViewOnFolderChange = false
     var published: [Int] = []
-    driver.onReport = { _, report in published.append(report.published) }
+    driver.onReport = { _, report in
+      if report.decision == .activate || report.decision == .replace { published.append(report.published) }
+    }
     #expect(await service.changeFolder(second.root) == .connected)
     await service.syncNow()
     await service.syncNow()
@@ -226,7 +230,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let (service, keys) = try await startingOver(sandbox, entropy: entropy)
     let oldId = try #require(service.deviceIdNow)
     let startOverRevoke = Gate()
@@ -255,7 +259,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let (service, keys) = try await startingOver(sandbox, entropy: entropy)
     let oldId = try #require(service.deviceIdNow)
     let failedCycle = Gate()
@@ -321,7 +325,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let joinedService = try await joined(sandbox, entropy: entropy)
     await joinedService.close()
     let files = SyncFiles(directory: sandbox.state)
@@ -371,7 +375,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let keys = RecordingKeys(FileKeyStore(directory: sandbox.keys))
     let service = SyncService(directory: sandbox.state, keyStore: keys)
     service.withoutWallClockDeadline()
@@ -403,7 +407,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let firstDeadline = firstTransitionTimesOutOn(service)
     defer { firstDeadline.release() }
@@ -428,7 +432,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    let mac = try seeded(sandbox, entropy: entropy)
+    let mac = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let kit = LoginsKit()
     let publisher = kit.publisher
@@ -436,8 +440,8 @@ import Testing
     driver.start()
     await settle(driver)
     #expect(kit.filled()["https://shop.example ada Personal"] == "shop-secret")
-    try mac.delete("p:\(Self.personal)", key("https://shop.example", "ada"))
-    try mac.sync(["p:\(Self.personal)"])
+    try await mac.delete("p:\(Self.personal)", key("https://shop.example", "ada"))
+    try await mac.sync(["p:\(Self.personal)"])
     let oldCycle = Gate()
     defer { oldCycle.release() }
     let cycles = Counter()
@@ -460,7 +464,9 @@ import Testing
       return await publisher.revoke(serial: serial) == .removed
     }
     var published: [Int] = []
-    driver.onReport = { _, report in published.append(report.published) }
+    driver.onReport = { _, report in
+      if report.decision == .activate || report.decision == .replace { published.append(report.published) }
+    }
     let change = Task { @MainActor in await service.changeFolder(sandbox.root) }
     try #require(await never.untilWaiting())
     firstDeadline.release()
@@ -488,7 +494,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let (service, keys) = try await startingOver(sandbox, entropy: entropy)
     let oldId = try #require(service.deviceIdNow)
     let firstDeadline = firstTransitionTimesOutOn(service)
@@ -518,13 +524,13 @@ import Testing
       second.remove()
     }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(first, entropy: entropy)
+    _ = try await seeded(first, entropy: entropy)
     let otherEntropy = RecoveryPhrase.generateEntropy()
-    let other = try FakeMac(folder: second.folder, entropy: otherEntropy)
-    try other.put("app", "dev:\(other.device)", #"{"n":"Mac mini"}"#)
-    try other.put("app", "prof:\(Self.personal)", #"{"n":"Home","c":"blue","i":null,"d":true}"#)
-    try other.put("p:\(Self.personal)", key("https://second.example", "bo"), seal(other, "https://second.example", "bo", "second-secret"))
-    try other.sync(["app", "p:\(Self.personal)"])
+    let other = try await FakeMac(folder: second.folder, entropy: otherEntropy)
+    try await other.put("app", "dev:\(other.device)", #"{"n":"Mac mini"}"#)
+    try await other.put("app", "prof:\(Self.personal)", #"{"n":"Home","c":"blue","i":null,"d":true}"#)
+    try await other.put("p:\(Self.personal)", key("https://second.example", "bo"), seal(other, "https://second.example", "bo", "second-secret"))
+    try await other.sync(["app", "p:\(Self.personal)"])
     let service = try await joined(first, entropy: entropy)
     let kit = LoginsKit()
     let driver = LoginsDriver(service: service, publisher: kit.publisher, provider: { _ in .on })
@@ -547,7 +553,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let syncedBefore = try #require(service.lastSynced)
     let firstDeadline = firstTransitionTimesOutOn(service)
@@ -573,7 +579,7 @@ import Testing
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     let entropy = RecoveryPhrase.generateEntropy()
-    _ = try seeded(sandbox, entropy: entropy)
+    _ = try await seeded(sandbox, entropy: entropy)
     let service = try await joined(sandbox, entropy: entropy)
     let firstDeadline = firstTransitionTimesOutOn(service)
     defer { firstDeadline.release() }

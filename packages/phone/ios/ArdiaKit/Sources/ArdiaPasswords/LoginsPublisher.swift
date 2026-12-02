@@ -2,6 +2,8 @@ import CryptoKit
 import Foundation
 
 public actor LoginsPublisher {
+  private let queue = DispatchSerialQueue(label: "com.ardia.browser.ios.logins", qos: .userInitiated)
+  public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
   public typealias KeySource = @Sendable () async -> Data?
   public typealias LatestView = @Sendable () async -> LoginsView?
 

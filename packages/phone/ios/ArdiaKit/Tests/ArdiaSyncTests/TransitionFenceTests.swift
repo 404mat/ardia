@@ -184,9 +184,12 @@ import Testing
     }
     try #require(await held.untilWaiting(), "\(kind) reached its first await")
     deadline.release()
-    await service.transitionsSettled()
-    for _ in 0..<500 { await Task.yield() }
-    await service.untilIdle()
+    await trigger.value
+    for _ in 0..<3 {
+      await service.transitionsSettled()
+      for _ in 0..<500 { await Task.yield() }
+      await service.untilIdle()
+    }
     let afterRelease = try shared(j, service)
     let ended = Counter()
     service.transitionBodyEnded = { _ = ended.next() }
@@ -195,7 +198,6 @@ import Testing
     for _ in 0..<500 { await Task.yield() }
     await service.untilIdle()
     #expect(try shared(j, service) == afterRelease, "\(kind): the late body changed nothing shared")
-    await trigger.value
     await service.stopSyncing()
   }
 }
