@@ -238,6 +238,20 @@ impl BookmarkTree {
         }
     }
 
+    pub fn with_pending_engine(&self, ids: impl IntoIterator<Item = BookmarkId>) -> Self {
+        let mut pending_engine = self.pending_engine.clone();
+        for id in ids {
+            if !self.is_root(id.as_str()) && self.nodes.contains_key(&id) {
+                pending_engine.insert(id);
+            }
+        }
+        BookmarkTree {
+            engine_profile: self.engine_profile.clone(),
+            nodes: std::sync::Arc::clone(&self.nodes),
+            pending_engine,
+        }
+    }
+
     fn ensure_roots(&mut self, now: Millis) {
         let nodes = std::sync::Arc::make_mut(&mut self.nodes);
         for (root, title) in [(BAR_ROOT, "Bookmarks Bar"), (OTHER_ROOT, "Other Bookmarks")] {
