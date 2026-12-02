@@ -116,6 +116,23 @@ object TalkVoiceFolder {
             staged(store, files)?.let { lease(state, it) }
         }
 
+    fun removeOutdated(store: File, files: List<Pinned> = FILES) {
+        if (!store.isDirectory) return
+        val current = READY_PREFIX + key(files)
+        exclusive(store) { state ->
+            reclaimAbandoned(store)
+            store.listFiles()?.filter { it.name.startsWith(READY_PREFIX) && it.name != current && !state.held(it.name) }?.forEach { it.deleteRecursively() }
+        }
+    }
+
+    fun remove(store: File) {
+        if (!store.isDirectory) return
+        exclusive(store) { state ->
+            reclaimAbandoned(store)
+            store.listFiles()?.filter { it.name.startsWith(READY_PREFIX) && !state.held(it.name) }?.forEach { it.deleteRecursively() }
+        }
+    }
+
     fun install(
         store: File,
         files: List<Pinned> = FILES,

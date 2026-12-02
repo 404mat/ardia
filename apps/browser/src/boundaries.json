@@ -13,6 +13,7 @@
   "extension": "a Chrome extension the user installed, through its manifest read from its install folder",
   "release-list": "GitHub's public API, read unauthenticated by the Android app: the repo's android-v release tags and each release's details, which anyone on the network path or a GitHub outage could make malformed",
   "voice-files": "the Talk to Me voice files a lab build names with ArdiaTalkToMeModels (the checked download later), copied into the app's private store before Phonon's Rust parsers read them",
+  "voice-download": "the Talk to Me voice pack Android downloads from the pinned GitHub release address (or a lab build's ArdiaTalkToMeVoiceUrl), with every server it is redirected to, and the ZIP's entries",
   "filter-list": "a filter list the phone downloaded from its publisher's address (uBlock Origin's own lists, the other catalog lists, or one the user added) or read back from its compiled cache, which a mistaken or compromised publisher could fill with any text"
  },
  "customEvents": {
@@ -3046,6 +3047,33 @@
     "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceFolderTest.kt#everySharedHostileValueIsRefusedAsAFolderAndAVoice",
     "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceFolderTest.kt#theStagedCopyHoldsTheBytesThatWereHashedAndALaterLoadReadsNothing",
     "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceFolderTest.kt#bytesThatDifferFromThePinsAreRefusedAndLeaveNothingStaged"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-talk:voiceDownload",
+   "source": "voice-download",
+   "guard": "TalkVoiceDownload follows at most five redirects by hand, each resolved against the last address and refused unless it is https (plain http only when the pinned address itself is a lab address on http), has a host and no login, and is at most 4,096 characters with no control characters; only a 200 is read. A Content-Length other than the pinned size fails before reading, the body is read at most one byte past the pinned size and hashed as it is written, and anything but exactly the pinned size and SHA-256 deletes the file and fails. A network error and any other failure are told apart (Problem.Offline against the rest), so the setting says which. Room for the pack, the unpacked voice and 32 MB is checked before the first request.",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceDownload.kt#private fun redirected",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceDownload.kt#private fun receive",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceDownload.kt#fun fetch",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceDownloadTest.kt#redirectsAwayFromHttpsOrBeyondTheLimitAreRefused",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceDownloadTest.kt#aBodyOfTheWrongSizeIsRefusedAndLeavesNothing",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceDownloadTest.kt#aBodyWithTheWrongHashIsRefused"
+   ],
+   "detected": false
+  },
+  {
+   "id": "phone-talk:voicePack",
+   "source": "voice-download",
+   "guard": "The downloaded ZIP is opened only after its size and SHA-256 match the pin. Its central directory must list exactly the pinned entries, each once, by exact name (so no path that leaves the folder, no absolute path, no folder, no link and nothing extra), each declaring its pinned size and packed stored or deflated; then TalkVoiceFolder.install copies each entry into a new incoming folder, reading at most its pinned size, hashing it against its pin and publishing only a complete copy with one rename under the store's lock. Any failure leaves no archive and no staged voice. The shared hostile strings are tried as entry names in TalkVoiceDownloadTest.",
+   "checks": [
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceDownload.kt#private fun entriesOf",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceDownload.kt#private fun unpack",
+    "packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceFolder.kt#fun install",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceDownloadTest.kt#anArchiveThatIsntExactlyThePinnedEntriesIsRefused",
+    "packages/phone/android/src/test/java/com/ardia/talk/TalkVoiceDownloadTest.kt#theSharedHostileStringsAsEntryNamesAreRefused"
    ],
    "detected": false
   }
