@@ -227,19 +227,34 @@ class PageMediaBackgroundTest {
     }
 
     @Test
-    fun aStartOrPromotionThatDoesNotTakeIsAskedAgainNoSoonerThanTwoSecondsAndOnlyInFront() {
+    fun aStartAndroidNeverActsOnIsCheckedTwoSecondsLaterFromASingleReportAndAskedAgainOnlyWhileInFront() {
         val bench = Bench()
         bench.android.startsArrive = false
         bench.media("music", "playing")
-        bench.media("music", "playing", startedAt = 2.0)
         assertEquals(listOf(start), bench.service)
         assertEquals(PageMediaBackground.ORDER_SPACING_MS, bench.scheduled)
         bench.runScheduled()
         assertEquals(listOf(start, start), bench.service)
+        assertEquals(2 * PageMediaBackground.ORDER_SPACING_MS, bench.scheduled)
         bench.leave()
-        bench.now += PageMediaBackground.ORDER_SPACING_MS
-        bench.background.fire()
+        bench.runScheduled()
         assertEquals(listOf(start, start), bench.service)
+        bench.media("music", "playing", startedAt = 2.0)
+        assertEquals(listOf(start, start), bench.service)
+    }
+
+    @Test
+    fun aStartAndroidActsOnIsCheckedOnceAndAskedForNothingMore() {
+        val bench = Bench()
+        bench.media("music", "playing")
+        bench.android.runMainThread()
+        bench.runScheduled()
+        assertEquals(listOf(start), bench.service)
+        assertTrue(bench.android.exists && bench.android.foreground)
+    }
+
+    @Test
+    fun aPromotionTheInstanceKeepsRefusingInFrontIsAskedAgainEveryTwoSecondsAndNoSooner() {
         val stubborn = Bench()
         stubborn.android.promotionsAllowedInFront = false
         stubborn.media("music", "playing")

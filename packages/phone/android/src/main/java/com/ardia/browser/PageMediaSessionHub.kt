@@ -51,6 +51,8 @@ object PageMediaSessionHub {
         for (watcher in watchers) watcher()
     }
 
+    val watching: Int get() = watchers.size
+
     fun watch(watcher: () -> Unit) {
         watchers += watcher
     }

@@ -128,7 +128,7 @@ class PageMediaBackground(
         if (order != PageMediaServiceOrder.Stop && last != null && now - last < ORDER_SPACING_MS) return last + ORDER_SPACING_MS
         askedAt[order] = now
         service(order)
-        return null
+        return if (order == PageMediaServiceOrder.Stop) null else now + ORDER_SPACING_MS
     }
 
     companion object {
