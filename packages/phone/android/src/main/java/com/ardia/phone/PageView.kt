@@ -72,6 +72,12 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             field = value
             if (summaryLayer?.visibility == View.VISIBLE || loginChip?.visibility == View.VISIBLE) layOutChildren()
         }
+    var floatingBottomRoom: Double = 0.0
+        set(value) {
+            if (field == value) return
+            field = value
+            if (loginChip?.visibility == View.VISIBLE) layOutChildren()
+        }
     private var appliedObscuredInsets: Pair<Double, Double> = 0.0 to 0.0
     private val insetSettlement = PageInsetSettlement()
     private var insetPage: Page? = null
@@ -346,6 +352,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         super.onAttachedToWindow()
         page?.id?.let(PhonePages::activate)
         (page as? com.ardia.browser.WebViewPage)?.logins?.show(this)
+        page?.view?.value?.let { web -> if (web.parent !== host && (web.parent == null || PhonePages.parksMedia(web))) show(web) }
         viewTreeObserver.addOnPreDrawListener(asksWhenShown)
         viewTreeObserver.addOnScrollChangedListener(pageScrolled)
         applyObscuredInsets()
@@ -668,7 +675,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         val density = resources.displayMetrics.density
         chip.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec((LOGIN_CHIP_HEIGHT_DP * density).roundToInt(), MeasureSpec.EXACTLY))
         val left = (width - chip.measuredWidth) / 2
-        val inset = maxOf(bands.bottom, (toneInsets.second * density).roundToInt(), (summaryBottomInset * density).roundToInt())
+        val inset = maxOf(bands.bottom, (toneInsets.second * density).roundToInt(), (summaryBottomInset * density).roundToInt()) + (floatingBottomRoom * density).roundToInt()
         val bottom = height - inset - (LOGIN_CHIP_MARGIN_DP * density).roundToInt()
         chip.layout(left, bottom - chip.measuredHeight, left + chip.measuredWidth, bottom)
     }

@@ -6,6 +6,7 @@ import { shownTone } from "../../lib/pageTone";
 import { destinationPageFailed, useDestinationCover } from "../../state/browse/destination";
 import { registerPageHandle, type PageState, type PageTone } from "../../state/pages/store";
 import { tabSavedState } from "../../state/tabs/store";
+import { useMiniPlayerRoom } from "../../state/media/store";
 import { useCanReopen } from "../../state/tabs/hooks";
 import type { BrowserTab } from "../../state/tabs/tabModels";
 import { usePreferences } from "../../state/settings/hooks";
@@ -15,6 +16,7 @@ import { PageView, usePageTheme, useProfileLook, useTheme, type PageViewHandle }
 
 export function PageSurface({ tab, toneBottom, obscured, summaryBottomInset, topClearance, pinsSafeArea, parked, onLaidOut, testID }: { tab: BrowserTab; toneBottom: number; obscured?: { top: number; bottom: number }; summaryBottomInset?: number; topClearance?: number; pinsSafeArea?: boolean; parked?: boolean; onLaidOut?: () => void; testID?: string }) {
   const handle = useRef<PageViewHandle>(null);
+  const miniPlayerRoom = useMiniPlayerRoom((s) => s.room);
   const theme = useTheme();
   const pageTheme = usePageTheme();
   const look = useProfileLook();
@@ -83,6 +85,7 @@ export function PageSurface({ tab, toneBottom, obscured, summaryBottomInset, top
       toneInsets={toneInsets}
       obscuredInsets={obscuredInsets}
       summaryBottomInset={summaryBottomInset}
+      floatingBottomRoom={miniPlayerRoom}
       summaryLook={summaryLook}
       obscuredColors={obscuredColors}
       topClearance={topClearance}

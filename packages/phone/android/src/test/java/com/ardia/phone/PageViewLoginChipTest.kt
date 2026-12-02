@@ -82,4 +82,18 @@ class PageViewLoginChipTest {
         assertNotEquals(before, chip.bottom)
         assertTrue(chip.bottom < before)
     }
+
+    @Test
+    fun theChipClearsTheMiniPlayerWhileItShowsAndReturnsWhenItGoes() {
+        val shown = shown()
+        shown.page.toneInsets = 0.0 to 64.0
+        shown.page.offerLoginChip {}
+        val chip = chipOf(shown.page)
+        val alone = chip.bottom
+        val density = activity.resources.displayMetrics.density
+        shown.page.floatingBottomRoom = 66.0
+        assertEquals(alone - Math.round(66 * density), chip.bottom)
+        shown.page.floatingBottomRoom = 0.0
+        assertEquals(alone, chip.bottom)
+    }
 }
