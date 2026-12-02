@@ -40,27 +40,49 @@ pub fn closed_window_title(tabs: usize) -> String {
     }
 }
 
+pub(crate) fn newest_closed_window_in<'a>(
+    state: &'a ardia_state::BrowserState,
+    window: Option<&WindowId>,
+) -> Option<&'a EntryId> {
+    let listed = closed_profile_filter(state, window);
+    state
+        .closed
+        .windows
+        .iter()
+        .rev()
+        .find(|closed| listed(closed.window.profile_id.as_ref()))
+        .map(|closed| &closed.id)
+}
+
+fn closed_profile_filter<'a>(
+    state: &'a BrowserState,
+    window: Option<&WindowId>,
+) -> impl Fn(Option<&ProfileId>) -> bool + 'a {
+    let target = window.and_then(|id| state.window(id.as_str()));
+    let every_profile =
+        target.is_none_or(|w| w.kind == WindowKind::Incognito || w.profile_id.is_incognito());
+    move |profile| {
+        !profile.is_some_and(ProfileId::is_incognito)
+            && (every_profile
+                || target.is_some_and(|w| {
+                    let owner = profile
+                        .filter(|profile| state.profile(profile.as_str()).is_some())
+                        .map(ProfileId::as_str)
+                        .unwrap_or(&state.settings.default_profile_id);
+                    w.profile_id.as_str() == owner
+                }))
+    }
+}
+
 pub fn recently_closed_in(
     state: &BrowserState,
     window: Option<&WindowId>,
 ) -> Vec<(EntryId, String)> {
-    let target = window.and_then(|id| state.window(id.as_str()));
-    let every_profile =
-        target.is_none_or(|w| w.kind == WindowKind::Incognito || w.profile_id.is_incognito());
-    let default_profile = ProfileId::new(&state.settings.default_profile_id);
-    let listed = |profile: Option<&ProfileId>| {
-        if every_profile {
-            return true;
-        }
-        let owner = profile
-            .filter(|profile| state.profile(profile.as_str()).is_some())
-            .unwrap_or(&default_profile);
-        target.is_some_and(|w| &w.profile_id == owner)
-    };
+    let listed = closed_profile_filter(state, window);
     let mut entries: Vec<(ardia_state::Millis, EntryId, String)> = Vec::new();
     for closed in state.closed.tabs.iter() {
         let profile = &closed.tab.profile_id;
-        if profile.is_incognito() || !listed(Some(profile)) {
+        if !listed(Some(profile)) {
             continue;
         }
         let title = if closed.tab.title.is_empty() {
@@ -80,7 +102,7 @@ pub fn recently_closed_in(
     }
     for closed in state.closed.windows.iter() {
         let profile = closed.window.profile_id.as_ref();
-        if profile.is_some_and(ProfileId::is_incognito) || !listed(profile) {
+        if !listed(profile) {
             continue;
         }
         entries.push((
@@ -94,6 +116,49 @@ pub fn recently_closed_in(
         .into_iter()
         .take(RECENTLY_CLOSED_SHOWN)
         .map(|(_, id, title)| (id, title))
+        .collect()
+}
+
+pub const RECENTLY_CLOSED_GROUPS_SHOWN: usize = 10;
+
+fn tabs_word(count: usize) -> String {
+    if count == 1 {
+        "1 Tab".to_owned()
+    } else {
+        format!("{count} Tabs")
+    }
+}
+
+pub fn recently_closed_groups_in(
+    state: &BrowserState,
+    window: Option<&WindowId>,
+) -> Vec<(EntryId, String)> {
+    let target = window.and_then(|id| state.window(id.as_str()));
+    let every_profile = target.is_none_or(|w| w.kind == WindowKind::Incognito);
+    let mut groups: Vec<_> = state
+        .closed
+        .groups
+        .iter()
+        .filter(|closed| {
+            every_profile
+                || target.is_some_and(|w| {
+                    closed
+                        .tabs
+                        .first()
+                        .is_some_and(|tab| tab.profile_id == w.profile_id)
+                })
+        })
+        .collect();
+    groups.sort_by_key(|closed| std::cmp::Reverse(closed.closed_at));
+    groups
+        .into_iter()
+        .take(RECENTLY_CLOSED_GROUPS_SHOWN)
+        .map(|closed| {
+            (
+                closed.id.clone(),
+                format!("{} ({})", closed.group.name, tabs_word(closed.tabs.len())),
+            )
+        })
         .collect()
 }
 
@@ -214,7 +279,7 @@ impl AppCoordinator {
         let state = self.store().snapshot();
         format!(
             "Ardia {}\nengine: {:?}\nwindows: {}\ntabs: {}\nprofiles: {}\n{}",
-            crate::cli::APP_VERSION,
+            crate::cli::current_app_version(),
             self.backend(),
             state.windows.len(),
             state.tabs.len(),
@@ -230,6 +295,7 @@ impl AppCoordinator {
                 window,
                 window_number: None,
                 command: "closeTab".into(),
+                mouse_flags: None,
             });
         } else {
             self.dispatch_quietly(Action::SetCommandBar {
@@ -250,6 +316,22 @@ impl AppCoordinator {
         target_window: Option<WindowId>,
         target_tab: Option<TabId>,
     ) -> Result<CommandOutcome, String> {
+        let mut on_peek = false;
+        let outcome = self.run_command_here(command, arg, target_window, target_tab, &mut on_peek);
+        if on_peek && matches!(outcome, Ok(CommandOutcome::Ran)) {
+            ardia_telemetry::counts::count("peek_page_commands");
+        }
+        outcome
+    }
+
+    fn run_command_here(
+        &self,
+        command: &str,
+        arg: Option<&str>,
+        target_window: Option<WindowId>,
+        target_tab: Option<TabId>,
+        on_peek: &mut bool,
+    ) -> Result<CommandOutcome, String> {
         let (command, arg) = match (command.split_once(':'), arg) {
             (Some((name, inline)), None) if !command.starts_with("std:") && !inline.is_empty() => {
                 (name, Some(inline))
@@ -269,7 +351,13 @@ impl AppCoordinator {
             })
             .cloned();
         let untargeted = target_tab.is_none();
-        let tab = target_tab.or_else(|| {
+        let peek_page = window
+            .as_ref()
+            .filter(|_| Command::from_key(command).is_some_and(|c| c.acts_on_peek()))
+            .and_then(|w| state.shown_peek(w.as_str()))
+            .map(|card| card.tab_id.clone());
+        *on_peek = untargeted && peek_page.is_some();
+        let tab = target_tab.or(peek_page).or_else(|| {
             window
                 .as_ref()
                 .and_then(|w| state.active_tab(w.as_str()))
@@ -302,7 +390,18 @@ impl AppCoordinator {
                 ran
             }
             "openSettings" => {
-                self.effect(ShellEffect::OpenUtility(UtilityWindowKind::Settings));
+                let profile = run_window
+                    .as_ref()
+                    .and_then(|w| state.window(w.as_str()))
+                    .map(|w| w.profile_id.clone());
+                match arg {
+                    Some(section) => {
+                        let destination =
+                            ardia_ui::settings::SettingsDestination::from_section(section, profile);
+                        self.effect(ShellEffect::OpenSettings(destination));
+                    }
+                    None => self.effect(ShellEffect::OpenUtility(UtilityWindowKind::Settings)),
+                }
                 ran
             }
             "importBrowserData" => {
@@ -404,14 +503,8 @@ impl AppCoordinator {
             }
             "reopenClosedTab" => act(Action::ReopenClosed { window }),
             "reopenClosedWindow" => {
-                let offered = recently_closed_in(&state, window.as_ref());
-                let entry = state
-                    .closed
-                    .windows
-                    .iter()
-                    .rev()
-                    .find(|closed| offered.iter().any(|(id, _)| id == &closed.id))
-                    .map(|closed| closed.id.clone())
+                let entry = newest_closed_window_in(&state, window.as_ref())
+                    .cloned()
                     .ok_or("no window was closed")?;
                 act(Action::RestoreClosed {
                     id: entry,
@@ -422,6 +515,7 @@ impl AppCoordinator {
                 let id = EntryId::new(arg.ok_or("which entry?")?);
                 let offered = recently_closed_in(&state, window.as_ref())
                     .iter()
+                    .chain(recently_closed_groups_in(&state, window.as_ref()).iter())
                     .any(|(entry, _)| entry == &id);
                 if !offered {
                     return Err("that entry can't be reopened in this window".into());
@@ -493,7 +587,10 @@ impl AppCoordinator {
                     pin,
                 })
             }
-            "duplicateTab" => act(Action::DuplicateTab { tab: need_tab()? }),
+            "duplicateTab" => act(Action::DuplicateTab {
+                tab: need_tab()?,
+                background: false,
+            }),
             "newGroupWithTabs" => {
                 let window = need_window()?;
                 let selected = state
@@ -796,12 +893,21 @@ impl AppCoordinator {
                 self.find_in_page(tab, query, command == "findNext");
                 ran
             }
-            "viewSource" => self.chrome_command(run_window, IDC_VIEW_SOURCE),
-            "print" | "printWithSystemDialog" | "savePage" => {
+            "zoomIn" | "zoomOut" | "zoomReset" if !untargeted => {
+                let direction = match command {
+                    "zoomIn" => 1,
+                    "zoomOut" => -1,
+                    _ => 0,
+                };
+                self.zoom_step(need_tab()?, direction);
+                ran
+            }
+            "print" | "printWithSystemDialog" | "savePage" | "viewSource" => {
                 let page_command = match command {
                     "print" => PageCommand::Print,
                     "printWithSystemDialog" => PageCommand::PrintWithSystemDialog,
-                    _ => PageCommand::SavePage,
+                    "savePage" => PageCommand::SavePage,
+                    _ => PageCommand::ViewSource,
                 };
                 self.run_page_command(&need_tab()?, page_command)
                     .map(|()| CommandOutcome::Ran)
@@ -944,24 +1050,115 @@ impl AppCoordinator {
 
 #[cfg(target_os = "macos")]
 pub mod native {
+    use std::collections::HashSet;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
     use ardia_engine::Modifiers;
-    use ardia_engine::macos::menu::{MenuBar, MenuContext, MenuEntry, Shortcut, dia_menu_bar};
+    use ardia_engine::macos::menu::{
+        MenuBar, MenuBookmark, MenuBookmarks, MenuContext, MenuEntry, Shortcut, dia_menu_bar,
+    };
     use ardia_state::BrowserState;
+    use ardia_state::shortcuts::{self, ShortcutMap};
 
     use super::focused_window;
+
+    fn menu_bookmark_rows(
+        tree: &ardia_state::bookmarks::BookmarkTree,
+        folder: &str,
+        depth: usize,
+    ) -> Vec<MenuBookmark> {
+        use ardia_state::bookmarks::BookmarkNode;
+        tree.children(folder)
+            .iter()
+            .filter_map(|id| tree.get(id.as_str()))
+            .map(|node| match node {
+                BookmarkNode::Url { id, title, url, .. } => MenuBookmark {
+                    id: id.to_string(),
+                    title: if title.is_empty() {
+                        url.clone()
+                    } else {
+                        title.clone()
+                    },
+                    url: Some(url.clone()),
+                    children: None,
+                },
+                BookmarkNode::Folder { id, title, .. } => MenuBookmark {
+                    id: id.to_string(),
+                    title: title.clone(),
+                    url: None,
+                    children: Some(if depth < ardia_state::bookmarks::MAX_BOOKMARK_DEPTH {
+                        menu_bookmark_rows(tree, id.as_str(), depth + 1)
+                    } else {
+                        Vec::new()
+                    }),
+                },
+            })
+            .collect()
+    }
+
+    pub const RECENT_BOOKMARKS_SHOWN: usize = 5;
+
+    pub fn menu_bookmarks(state: &BrowserState) -> MenuBookmarks {
+        use ardia_state::bookmarks::BookmarkNode;
+        let window = focused_window(state);
+        let profile = crate::menu_marks::bookmark_profile(state, window.as_ref());
+        let Some(tree) = state.bookmarks_of(&profile) else {
+            return MenuBookmarks::default();
+        };
+        let (bar, other) = (tree.bar(), tree.other());
+        let mut recent: Vec<(ardia_state::Millis, MenuBookmark)> = tree
+            .nodes()
+            .filter_map(|node| match node {
+                BookmarkNode::Url {
+                    id,
+                    title,
+                    url,
+                    added_at,
+                    ..
+                } if tree
+                    .ancestors(id.as_str())
+                    .iter()
+                    .any(|a| *a == bar || *a == other) =>
+                {
+                    Some((
+                        *added_at,
+                        MenuBookmark {
+                            id: id.to_string(),
+                            title: if title.is_empty() {
+                                url.clone()
+                            } else {
+                                title.clone()
+                            },
+                            url: Some(url.clone()),
+                            children: None,
+                        },
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        recent.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        MenuBookmarks {
+            recent: recent
+                .into_iter()
+                .take(RECENT_BOOKMARKS_SHOWN)
+                .map(|(_, row)| row)
+                .collect(),
+            bar: menu_bookmark_rows(tree, bar.as_str(), 0),
+            other: menu_bookmark_rows(tree, other.as_str(), 0),
+        }
+    }
 
     pub fn menu_context(
         state: &BrowserState,
         recently_closed: &[(ardia_state::EntryId, String)],
     ) -> MenuContext {
+        use ardia_state::windows::WindowKind;
         let focused = focused_window(state);
-        let current_profile = focused
-            .as_ref()
-            .and_then(|w| state.window(w.as_str()))
-            .map(|w| w.profile_id.clone());
+        let focused_window = focused.as_ref().and_then(|w| state.window(w.as_str()));
+        let current_profile = focused_window.map(|w| w.profile_id.clone());
+        let in_private = focused_window.is_some_and(|w| w.kind == WindowKind::Incognito);
         MenuContext {
             app_name: "Ardia".into(),
             profiles: state
@@ -974,21 +1171,21 @@ pub mod native {
                     current: current_profile.as_ref() == Some(&profile.id),
                 })
                 .collect(),
-            windows: state
-                .window_order
-                .iter()
-                .filter_map(|id| state.window(id.as_str()))
-                .filter(|w| w.kind == ardia_state::windows::WindowKind::Main)
-                .enumerate()
-                .map(|(n, w)| MenuEntry {
-                    id: w.id.to_string(),
-                    title: state
-                        .active_tab(w.id.as_str())
-                        .map(|t| t.display_title())
-                        .unwrap_or_else(|| format!("Window {}", n + 1)),
-                    current: focused.as_ref() == Some(&w.id),
-                })
-                .collect(),
+            windows: if in_private {
+                Vec::new()
+            } else {
+                state
+                    .window_order
+                    .iter()
+                    .filter_map(|id| state.window(id.as_str()))
+                    .filter(|w| w.kind == WindowKind::Main && focused.as_ref() != Some(&w.id))
+                    .map(|w| MenuEntry {
+                        id: w.id.to_string(),
+                        title: ardia_ui::popovers::menu_items::window_title(state, w),
+                        current: false,
+                    })
+                    .collect()
+            },
             recently_closed: recently_closed
                 .iter()
                 .map(|(id, title)| MenuEntry {
@@ -997,25 +1194,109 @@ pub mod native {
                     current: false,
                 })
                 .collect(),
+            recently_closed_groups: super::recently_closed_groups_in(state, focused.as_ref())
+                .into_iter()
+                .map(|(id, title)| MenuEntry {
+                    id: id.to_string(),
+                    title,
+                    current: false,
+                })
+                .collect(),
             extensions: Vec::new(),
-            show_onboarding: true,
+            bookmarks: if state.settings.show_bookmarks {
+                menu_bookmarks(state)
+            } else {
+                MenuBookmarks::default()
+            },
+            bookmarks_hidden: !state.settings.show_bookmarks,
+            show_onboarding: cfg!(debug_assertions),
             video_tour: crate::app_commands::video_tour_url().is_some(),
         }
     }
 
     pub fn signature(context: &MenuContext) -> u64 {
         let mut hasher = DefaultHasher::new();
-        for entry in context
-            .profiles
-            .iter()
-            .chain(&context.windows)
-            .chain(&context.recently_closed)
-        {
-            entry.id.hash(&mut hasher);
-            entry.title.hash(&mut hasher);
-            entry.current.hash(&mut hasher);
+        context.profiles.hash(&mut hasher);
+        context.windows.hash(&mut hasher);
+        context.recently_closed.hash(&mut hasher);
+        context.recently_closed_groups.hash(&mut hasher);
+        context.extensions.hash(&mut hasher);
+        context.bookmarks.hash(&mut hasher);
+        context.bookmarks_hidden.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    pub fn marks_signature(marks: &crate::menu_marks::MenuMarks) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        marks.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    pub fn apply_marks(bar: &mut MenuBar, marks: &crate::menu_marks::MenuMarks) {
+        use ardia_engine::macos::menu::MenuItem;
+        fn walk(items: &mut [MenuItem], marks: &crate::menu_marks::MenuMarks) {
+            for item in items {
+                match item {
+                    MenuItem::Command(command) => {
+                        let arg = command.arg.as_deref();
+                        if marks.is_checked(&command.command, arg) {
+                            command.checked = true;
+                        }
+                        let follows_key_window = command.command == "findInPage" && arg.is_none();
+                        if !follows_key_window && marks.is_disabled(&command.command, arg) {
+                            command.enabled = false;
+                            if crate::menu_marks::HIDDEN_WHEN_DISABLED
+                                .contains(&command.command.as_str())
+                            {
+                                command.hidden = true;
+                            }
+                        }
+                        if let Some(title) = marks.title(&command.command, arg) {
+                            command.title = title.to_owned();
+                        }
+                    }
+                    MenuItem::Submenu(menu) => walk(&mut menu.items, marks),
+                    _ => {}
+                }
+            }
+        }
+        for menu in &mut bar.menus {
+            walk(&mut menu.items, marks);
+        }
+    }
+
+    pub fn availability_signature(
+        bar: &MenuBar,
+        available: &dyn Fn(&str, Option<&str>) -> bool,
+    ) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        for command in bar.commands() {
+            if !available(&command.command, command.arg.as_deref()) {
+                command.command.hash(&mut hasher);
+                command.arg.hash(&mut hasher);
+            }
         }
         hasher.finish()
+    }
+
+    pub fn apply_availability(bar: &mut MenuBar, available: &dyn Fn(&str, Option<&str>) -> bool) {
+        use ardia_engine::macos::menu::MenuItem;
+        fn walk(items: &mut [MenuItem], available: &dyn Fn(&str, Option<&str>) -> bool) {
+            for item in items {
+                match item {
+                    MenuItem::Command(command) => {
+                        if command.enabled && !available(&command.command, command.arg.as_deref()) {
+                            command.enabled = false;
+                        }
+                    }
+                    MenuItem::Submenu(menu) => walk(&mut menu.items, available),
+                    _ => {}
+                }
+            }
+        }
+        for menu in &mut bar.menus {
+            walk(&mut menu.items, available);
+        }
     }
 
     pub fn titled_signature(context: &MenuContext, titles: &[(&str, &str)]) -> u64 {
@@ -1119,6 +1400,80 @@ pub mod native {
         dia_menu_bar(context)
     }
 
+    fn appkit_shortcut(shortcut: &shortcuts::Shortcut) -> Shortcut {
+        let mods = shortcut.modifiers;
+        let modifiers = [
+            (mods.control, Modifiers::CONTROL),
+            (mods.option, Modifiers::OPTION),
+            (mods.shift, Modifiers::SHIFT),
+            (mods.command, Modifiers::COMMAND),
+            (mods.function, Modifiers::FUNCTION),
+        ]
+        .into_iter()
+        .filter_map(|(on, flag)| on.then_some(flag))
+        .fold(Modifiers::NONE, Modifiers::union);
+        Shortcut::new(&shortcut.key.appkit(), modifiers)
+    }
+
+    pub fn apply_shortcuts(bar: &mut MenuBar, map: &ShortcutMap) {
+        use ardia_engine::macos::menu::MenuItem;
+
+        fn walk(items: &mut Vec<MenuItem>, map: &ShortcutMap, seen: &mut HashSet<String>) {
+            let mut aliases = Vec::new();
+            for item in items.iter_mut() {
+                let (id, primary) = match item {
+                    MenuItem::Command(command) => {
+                        let id = match (command.command.as_str(), command.arg.as_deref()) {
+                            ("quit", None) => "std:quit:".to_owned(),
+                            ("closeWindow", None) => "std:closeWindow:".to_owned(),
+                            (command, Some(arg)) => format!("{command}:{arg}"),
+                            (command, None) => command.to_owned(),
+                        };
+                        (id, &mut command.shortcut)
+                    }
+                    MenuItem::Standard(standard) => (
+                        standard_shortcut_id(&standard.action),
+                        &mut standard.shortcut,
+                    ),
+                    MenuItem::Submenu(menu) => {
+                        walk(&mut menu.items, map, seen);
+                        continue;
+                    }
+                    MenuItem::Separator => continue,
+                };
+                let Some(keys) = map.bindings_for(&id) else {
+                    continue;
+                };
+                *primary = keys.first().map(appkit_shortcut);
+                if keys.len() > 1 && seen.insert(id) {
+                    aliases.extend(keys[1..].iter().map(|key| {
+                        let mut alias = item.clone();
+                        match &mut alias {
+                            MenuItem::Command(command) => {
+                                command.shortcut = Some(appkit_shortcut(key));
+                                command.hidden = true;
+                                command.alternate = false;
+                            }
+                            MenuItem::Standard(standard) => {
+                                standard.shortcut = Some(appkit_shortcut(key));
+                                standard.hidden = true;
+                                standard.alternate = false;
+                            }
+                            _ => unreachable!(),
+                        }
+                        alias
+                    }));
+                }
+            }
+            items.extend(aliases);
+        }
+
+        let mut seen = HashSet::new();
+        for menu in &mut bar.menus {
+            walk(&mut menu.items, map, &mut seen);
+        }
+    }
+
     pub fn keystroke(shortcut: &Shortcut) -> Option<String> {
         let key = match shortcut.key.as_str() {
             "\u{F700}" => "up".to_owned(),
@@ -1160,12 +1515,16 @@ pub mod native {
         Some(out)
     }
 
-    pub fn standard_command(action: &str) -> Option<String> {
-        use ardia_ui::window::command_home::{CommandHome, home};
-        let id = match action {
+    fn standard_shortcut_id(action: &str) -> String {
+        match action {
             "arrangeInFront:" => "std:arrangeWindowsInFront:".to_owned(),
             other => format!("std:{other}"),
-        };
+        }
+    }
+
+    pub fn standard_command(action: &str) -> Option<String> {
+        use ardia_ui::window::command_home::{CommandHome, home};
+        let id = standard_shortcut_id(action);
         let command = ardia_state::commands::Command::from_key(&id)?;
         (home(command) != CommandHome::Platform).then_some(id)
     }
@@ -1549,6 +1908,169 @@ mod tests {
                 .any(|(command, arg, keys)| command == "selectTab"
                     && arg.as_deref() == Some("1")
                     && keys == "cmd-1")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_menu_commands_keep_their_primary_and_every_resolved_alias() {
+        use ardia_engine::macos::menu::MenuContext;
+        use ardia_state::shortcuts::{Platform, ShortcutMap, default_sources};
+
+        let map = ShortcutMap::resolve(&default_sources(Platform::Mac, &[]), &Default::default());
+        let mut bar = native::menu_bar(&MenuContext::default());
+        native::apply_shortcuts(&mut bar, &map);
+        assert!(
+            bar.shortcut_conflicts().is_empty(),
+            "{:?}",
+            bar.shortcut_conflicts()
+        );
+        for id in [
+            "back",
+            "forward",
+            "toggleSidebar",
+            "zoomIn",
+            "nextTab",
+            "previousTab",
+            "downloads",
+            "focusCommandBar",
+            "newTabInGroup",
+            "newGroupWithTabs",
+            "openSplitPane",
+            "openSplitPaneBelow",
+            "focusNextPane",
+            "focusPreviousPane",
+        ] {
+            let commands = bar.commands();
+            let items: Vec<_> = commands.iter().filter(|item| item.command == id).collect();
+            assert!(items.len() > 1, "{id}");
+            assert_eq!(items.len(), map.bindings(id).len(), "{id}");
+            assert!(!items[0].hidden, "{id}");
+            for (index, (item, key)) in items.iter().zip(map.bindings(id)).enumerate() {
+                let shortcut = item.shortcut.as_ref().unwrap();
+                assert_eq!(shortcut.key, key.key.appkit(), "{id}");
+                assert_eq!(
+                    native::keystroke(shortcut),
+                    ardia_ui::keybindings::keystroke(key),
+                    "{id}"
+                );
+                assert_eq!(item.hidden, index > 0, "{id}");
+                assert!(!item.alternate, "{id}");
+            }
+        }
+        let reserved = crate::policy::reserved_chords(&bar);
+        for (id, expected) in [("back", false), ("forward", false), ("nextTab", true)] {
+            for item in bar.commands().into_iter().filter(|item| item.command == id) {
+                let shortcut = item.shortcut.as_ref().unwrap();
+                assert_eq!(
+                    reserved.contains(&ardia_engine::KeyChord::new(
+                        &shortcut.key,
+                        ardia_engine::Modifiers(shortcut.modifiers)
+                    )),
+                    expected,
+                    "{id}"
+                );
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn custom_keys_replace_aliases_and_can_claim_another_commands_default() {
+        use ardia_engine::macos::menu::MenuContext;
+        use ardia_state::shortcuts::{
+            Platform, Shortcut, ShortcutMap, default_sources, set_override,
+        };
+
+        let mut overrides = Default::default();
+        for (id, key) in [
+            ("back", Some("⌥⌘B")),
+            ("forward", None),
+            ("downloads", Some("⇧⌘L")),
+            ("nextTab", Some("⌥⌘T")),
+            ("std:copy:", Some("⌃⌘X")),
+        ] {
+            set_override(
+                &mut overrides,
+                id,
+                key.and_then(Shortcut::parse_glyphs).as_ref(),
+            );
+        }
+        let mut bar = native::menu_bar(&MenuContext::default());
+        native::apply_shortcuts(
+            &mut bar,
+            &ShortcutMap::resolve(&default_sources(Platform::Mac, &[]), &overrides),
+        );
+        for (id, expected) in [
+            ("back", vec![Some("alt-cmd-b")]),
+            ("forward", vec![None]),
+            ("downloads", vec![Some("shift-cmd-l")]),
+            ("toggleSidebar", vec![Some("cmd-s"), Some("shift-cmd-f")]),
+            ("nextTab", vec![Some("alt-cmd-t")]),
+            ("newTabInGroup", vec![Some("ctrl-cmd-c")]),
+        ] {
+            let shortcuts: Vec<_> = bar
+                .commands()
+                .into_iter()
+                .filter(|item| item.command == id)
+                .map(|item| item.shortcut.as_ref().and_then(native::keystroke))
+                .collect();
+            assert_eq!(
+                shortcuts.iter().map(Option::as_deref).collect::<Vec<_>>(),
+                expected,
+                "{id}"
+            );
+        }
+        let copy = native::standard_items(&bar)
+            .into_iter()
+            .find(|item| item.action == "copy:")
+            .unwrap();
+        assert_eq!(
+            copy.shortcut
+                .as_ref()
+                .and_then(native::keystroke)
+                .as_deref(),
+            Some("ctrl-cmd-x")
+        );
+        assert!(ardia_ui::keybindings::handled_by_platform("std:copy:"));
+        assert!(
+            bar.shortcut_conflicts().is_empty(),
+            "{:?}",
+            bar.shortcut_conflicts()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn duplicate_menu_rows_share_one_hidden_alias_per_key() {
+        use ardia_engine::macos::menu::MenuContext;
+        use ardia_state::shortcuts::{Platform, Shortcut, ShortcutMap, default_sources};
+
+        let mut sources = default_sources(Platform::Mac, &[]);
+        let bookmark = sources
+            .iter_mut()
+            .find(|source| source.id == "bookmarkPage")
+            .unwrap();
+        let alias = Shortcut::parse_glyphs("⌃⌘B").unwrap();
+        bookmark.keys.extend([alias, alias]);
+        let map = ShortcutMap::resolve(&sources, &Default::default());
+        let mut bar = native::menu_bar(&MenuContext::default());
+        native::apply_shortcuts(&mut bar, &map);
+        let items: Vec<_> = bar
+            .commands()
+            .into_iter()
+            .filter(|item| item.command == "bookmarkPage")
+            .collect();
+        assert_eq!(items.iter().filter(|item| !item.hidden).count(), 2);
+        let aliases: Vec<_> = items.iter().filter(|item| item.hidden).collect();
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(
+            aliases[0]
+                .shortcut
+                .as_ref()
+                .and_then(native::keystroke)
+                .as_deref(),
+            Some("ctrl-cmd-b")
         );
     }
 }

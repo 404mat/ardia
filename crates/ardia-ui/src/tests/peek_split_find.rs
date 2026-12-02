@@ -1015,6 +1015,7 @@ fn option_clicking_a_pane_close_pulls_it_out_of_the_split(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_mac_split_shortcuts_open_splits_through_the_keymap(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let first = browser.active();
@@ -1036,6 +1037,7 @@ fn the_mac_split_shortcuts_open_splits_through_the_keymap(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn the_mac_split_shortcut_opens_a_split_from_an_empty_tab(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.keys(cx, "cmd-t");
@@ -1280,4 +1282,247 @@ fn cmd_w_with_a_peek_open_closes_only_the_peek(cx: &mut TestAppContext) {
         "⌘W closes the Peek, not the tab under it"
     );
     assert_eq!(browser.tab_count(), before);
+}
+
+#[gpui::test]
+fn escape_closes_peeks_find_bar_before_closing_peek(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peek-find-esc.example/".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    let peek_tab = browser
+        .state()
+        .shown_peek(browser.window.as_str())
+        .expect("peek open")
+        .tab_id
+        .clone();
+    browser.act(
+        cx,
+        Action::SetFind {
+            tab: peek_tab.clone(),
+            find: ardia_state::tabs::FindState {
+                open: true,
+                query: "hello".into(),
+                ..ardia_state::tabs::FindState::default()
+            },
+        },
+    );
+    browser.keys(cx, "escape");
+    browser.settle_peek(cx);
+    let after_first = browser.state();
+    assert!(
+        !after_first.tab(peek_tab.as_str()).unwrap().live.find.open,
+        "first Escape closes Peek's find bar"
+    );
+    assert!(
+        after_first.shown_peek(browser.window.as_str()).is_some(),
+        "Peek stays open when its find bar closes"
+    );
+    browser.keys(cx, "escape");
+    browser.settle_peek(cx);
+    assert!(
+        browser
+            .state()
+            .shown_peek(browser.window.as_str())
+            .is_none(),
+        "second Escape closes Peek"
+    );
+}
+
+#[gpui::test]
+fn closing_peek_find_over_new_tab_does_not_focus_the_source_hero(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.keys(cx, "cmd-t");
+    assert!(
+        browser.view(cx, |view| view.panel.is_hero()),
+        "new tab opens the hero search box"
+    );
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peek-over-ntp.example/".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    let peek_tab = browser
+        .state()
+        .shown_peek(browser.window.as_str())
+        .expect("peek open")
+        .tab_id
+        .clone();
+    browser.act(
+        cx,
+        Action::SetFind {
+            tab: peek_tab.clone(),
+            find: ardia_state::tabs::FindState {
+                open: true,
+                query: "needle".into(),
+                ..ardia_state::tabs::FindState::default()
+            },
+        },
+    );
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            window.focus(&view.focus, cx);
+        })
+        .expect("focus window");
+    cx.run_until_parked();
+
+    browser.keys(cx, "escape");
+    browser.settle_peek(cx);
+
+    let after = browser.state();
+    assert!(
+        !after.tab(peek_tab.as_str()).unwrap().live.find.open,
+        "Escape closes Peek's find bar"
+    );
+    assert!(
+        after.shown_peek(browser.window.as_str()).is_some(),
+        "Peek remains open after closing its find bar"
+    );
+    let hero_focused = browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.panel.input.read(cx).is_focused(window)
+        })
+        .expect("read hero focus");
+    assert!(
+        !hero_focused,
+        "closing Peek's find bar must not move focus to the source new-tab hero behind Peek"
+    );
+
+    browser.keys(cx, "escape");
+    browser.settle_peek(cx);
+    assert!(
+        browser
+            .state()
+            .shown_peek(browser.window.as_str())
+            .is_none(),
+        "second Escape closes Peek even over a new-tab hero"
+    );
+}
+
+#[gpui::test]
+fn peek_zoom_bubble_resets_the_zoomed_peek(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let under = browser.new_tab(cx, "https://under-zoom.example/");
+    browser.act(
+        cx,
+        Action::SetZoom {
+            tab: under.clone(),
+            zoom: 1.25,
+        },
+    );
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peeked-zoom.example/".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    let peek = browser
+        .state()
+        .shown_peek(browser.window.as_str())
+        .expect("a peek")
+        .tab_id
+        .clone();
+    browser.act(
+        cx,
+        Action::SetPopover {
+            window: browser.window.clone(),
+            popover: Some(ardia_state::windows::Popover::Custom(
+                "command:zoomIn".into(),
+            )),
+        },
+    );
+    let zoom = |tab: &ardia_state::TabId| browser.state().tab(tab.as_str()).expect("a tab").zoom;
+    assert!(zoom(&peek) > 1.0);
+    assert_eq!(zoom(&under), 1.25);
+    assert!(super::a11y_scenes_browser::press(
+        cx,
+        browser.handle.into(),
+        gpui::accesskit::Role::Button,
+        "Reset",
+    ));
+    assert_eq!(zoom(&peek), 1.0);
+    assert_eq!(zoom(&under), 1.25);
+}
+
+#[gpui::test]
+fn page_commands_with_a_peek_open_act_on_the_peek(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let under = browser.new_tab(cx, "https://under-page-commands.example/");
+    let other = browser.new_tab(cx, "https://selected-too.example/");
+    browser.act(cx, Action::ActivateTab { tab: under.clone() });
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://peeked-page-commands.example/".into(),
+            source: None,
+        },
+    );
+    browser.open_peek_fully(cx);
+    let peek = browser
+        .state()
+        .shown_peek(browser.window.as_str())
+        .expect("a peek")
+        .tab_id
+        .clone();
+    let run = |command: &str, cx: &mut TestAppContext| {
+        browser.act(
+            cx,
+            Action::SetPopover {
+                window: browser.window.clone(),
+                popover: Some(ardia_state::windows::Popover::Custom(format!(
+                    "command:{command}"
+                ))),
+            },
+        );
+        cx.run_until_parked();
+    };
+
+    run("toggleMute", cx);
+    let state = browser.state();
+    assert!(
+        state.tab(peek.as_str()).expect("the peek").muted,
+        "Mute mutes the Peek"
+    );
+    assert!(
+        !state.tab(under.as_str()).expect("the tab under").muted,
+        "the tab under the Peek keeps its sound"
+    );
+
+    run("toggleMute:site", cx);
+    assert_eq!(
+        browser.state().settings.muted_sites,
+        ["peeked-page-commands.example"]
+    );
+
+    browser.act(
+        cx,
+        Action::SelectTabs {
+            window: browser.window.clone(),
+            tabs: vec![under, other],
+        },
+    );
+    run("copyUrl", cx);
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("https://peeked-page-commands.example/"),
+        "Copy URL copies the Peek's address, even with tabs selected under it"
+    );
 }

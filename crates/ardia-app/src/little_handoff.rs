@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::Instant;
 
@@ -7,7 +7,6 @@ use ardia_state::WindowId;
 
 pub const IGNORED_SCHEMES: [&str; 4] = ["http", "https", "file", "x-apple.systempreferences"];
 pub const ACTIVATION_WINDOW_SECONDS: f64 = 3.0;
-pub const SUMMON_PAIRING_SECONDS: f64 = 2.0;
 pub const CLOSE_RETURN_SECONDS: f64 = 1.5;
 
 pub fn is_app_link(url: &str) -> bool {
@@ -119,7 +118,7 @@ impl<A> Returns<A> {
         }
     }
 
-    pub fn app_link_launched(&mut self, window: &WindowId) {
+    pub fn disarm(&mut self, window: &WindowId) {
         self.apps.remove(window);
         self.asked.remove(window);
     }
@@ -135,7 +134,7 @@ impl<A> Returns<A> {
 #[derive(Default)]
 struct Pending {
     link_opens: HashMap<WindowId, Option<LinkReturn>>,
-    summoned_at: Option<Instant>,
+    summons: HashSet<WindowId>,
 }
 
 thread_local! {
@@ -153,23 +152,23 @@ pub fn link_opened(window: &WindowId, return_to: Option<LinkReturn>) {
     PENDING.with(|p| p.borrow_mut().link_opens.insert(window.clone(), return_to));
 }
 
-pub fn summon_pressed() {
-    PENDING.with(|p| p.borrow_mut().summoned_at = Some(Instant::now()));
+pub fn summon_opened(window: &WindowId) {
+    PENDING.with(|p| p.borrow_mut().summons.insert(window.clone()));
 }
 
 pub fn forget_opening(window: &WindowId) {
-    PENDING.with(|p| p.borrow_mut().link_opens.remove(window));
+    PENDING.with(|p| {
+        let mut pending = p.borrow_mut();
+        pending.link_opens.remove(window);
+        pending.summons.remove(window);
+    });
 }
 
 pub fn take_opening(window: &WindowId) -> Opening {
     PENDING.with(|p| {
         let mut pending = p.borrow_mut();
         let link = pending.link_opens.remove(window);
-        let summoned = link.is_none()
-            && pending
-                .summoned_at
-                .take()
-                .is_some_and(|at| at.elapsed().as_secs_f64() < SUMMON_PAIRING_SECONDS);
+        let summoned = pending.summons.remove(window) && link.is_none();
         Opening {
             from_link: link.is_some(),
             summoned,
@@ -222,6 +221,12 @@ pub fn closed(window: &WindowId) {
     mac::closed(window);
 }
 
+pub fn promoted(window: &WindowId) {
+    forget_opening(window);
+    #[cfg(target_os = "macos")]
+    mac::disarm(window);
+}
+
 pub fn engine_close_asked(
     coordinator: &crate::coordinator::AppCoordinator,
     engine_window: ardia_engine::EngineWindowId,
@@ -269,6 +274,11 @@ impl crate::coordinator::AppCoordinator {
         ardia_telemetry::counts::count("little_ardia_app_link_closes");
         ardia_ui::UiHost::request_window_close(self, window.clone());
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn activate_other_app(app: &objc2::runtime::AnyObject) -> bool {
+    mac::activate(app)
 }
 
 #[cfg(target_os = "macos")]
@@ -540,6 +550,15 @@ mod mac {
         }
     }
 
+    pub fn disarm(window: &WindowId) {
+        if on_main_thread() {
+            with(|h| {
+                h.returns.disarm(window);
+                h.close_consent.remove(window);
+            });
+        }
+    }
+
     pub fn closed(window: &WindowId) {
         if !on_main_thread() {
             return;
@@ -566,7 +585,7 @@ mod mac {
         ardia_telemetry::counts::add_for(consent.as_ref(), "little_ardia_returns_to_app", 1);
     }
 
-    fn activate(app: &AnyObject) -> bool {
+    pub(super) fn activate(app: &AnyObject) -> bool {
         let current = current_app();
         let cooperative = current.as_ref().is_some_and(|current| unsafe {
             msg_send![&**current, respondsToSelector: sel!(activateFromApplication:options:)]
@@ -619,11 +638,8 @@ mod mac {
         let Some(little) = little else {
             return;
         };
-        let coordinator = with(|h| {
-            h.returns.app_link_launched(&little);
-            h.coordinator.as_ref().and_then(ArcWeak::upgrade)
-        })
-        .flatten();
+        disarm(&little);
+        let coordinator = with(|h| h.coordinator.as_ref().and_then(ArcWeak::upgrade)).flatten();
         if let Some(coordinator) = coordinator {
             coordinator.close_little_ardia_for_app_link(&little);
         }
@@ -857,9 +873,26 @@ mod tests {
     fn an_app_link_from_the_window_ends_its_way_back() {
         let mut returns = Returns::default();
         returns.opened(&id("w1"), Some("mail"));
-        returns.app_link_launched(&id("w1"));
+        returns.disarm(&id("w1"));
         returns.close_asked(&id("w1"), true, t0());
         assert_eq!(returns.closed(&id("w1"), t0()), Closed::Kept);
+    }
+
+    #[test]
+    fn promotion_disarms_an_already_asked_return_without_affecting_other_windows() {
+        let mut returns = Returns::default();
+        let little = id("little");
+        let other = id("other");
+        returns.opened(&little, Some("mail"));
+        returns.opened(&other, Some("chat"));
+        returns.close_asked(&little, true, t0());
+        returns.close_asked(&other, true, t0());
+
+        returns.disarm(&little);
+
+        assert!(!returns.has_return(&little));
+        assert_eq!(returns.closed(&little, t0()), Closed::Kept);
+        assert_eq!(returns.closed(&other, t0()), Closed::ReturnTo("chat"));
     }
 
     #[test]
@@ -875,7 +908,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_opening_is_taken_once_and_a_late_summon_does_not_count() {
+    fn a_link_or_shortcut_opening_is_taken_only_by_its_window() {
         let mail = LinkReturn::new("com.apple.mail".into());
         link_opened(&id("w1"), Some(mail.clone()));
         assert_eq!(
@@ -887,12 +920,13 @@ mod tests {
             }
         );
         assert!(!take_opening(&id("w1")).from_link);
-        summon_pressed();
+        summon_opened(&id("w2"));
+        assert!(!take_opening(&id("w3")).summoned);
         let opening = take_opening(&id("w2"));
         assert!(opening.summoned && !opening.from_link);
-        assert!(
-            !take_opening(&id("w3")).summoned,
-            "a summon pairs with one window"
-        );
+        assert!(!take_opening(&id("w2")).summoned, "a summon pairs once");
+        summon_opened(&id("w4"));
+        forget_opening(&id("w4"));
+        assert!(!take_opening(&id("w4")).summoned);
     }
 }

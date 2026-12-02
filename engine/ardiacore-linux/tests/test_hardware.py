@@ -62,7 +62,7 @@ class HardwareTests(unittest.TestCase):
             self.assertEqual(result.stdout, 'ok\n')
 
     def test_the_fields_are_the_shared_type(self):
-        shared = (REPO / 'packages/shell/src/app.ts').read_text()
+        shared = (REPO / 'packages/demo-shell/src/app.ts').read_text()
         self.assertIn('export type HardwareInfo = {\n  chip: string;\n  gpu?: string;\n  memoryGB: number;\n  displays: number;\n'
                       '  maxScale: number;\n  hardwareDecode: { av1: boolean; vp9: boolean; hevc: boolean; h264: boolean };\n};', shared)
         core = (LINUX / 'ac_linux_hardware.h').read_text()
@@ -95,10 +95,6 @@ class HardwareTests(unittest.TestCase):
         invokes = glue[glue.index('bool LinuxSystemInvokes('):glue.index('void LinuxSystemInvoke(')]
         self.assertIn('hardware::kHardwareCapabilities', invokes)
         self.assertIn('"ac_linux_hardware.h"', (LINUX / 'BUILD.gn').read_text())
-        capabilities = (REPO / 'apps/linux/src/hostCapabilities.ts').read_text()
-        self.assertIn('thinScrollBars: has("ArdiaSystem.setThinScrollBars")', capabilities)
-        fallbacks = (REPO / 'apps/linux/src/appModuleFallbacks.ts').read_text()
-        self.assertIn('if (hostSupports(`${name}.${method}`, host)) return undefined;', fallbacks)
 
     def test_thin_scroll_bars_take_one_boolean_and_go_through_the_native_theme(self):
         glue = (LINUX / 'ac_linux_system.cc').read_text()

@@ -193,6 +193,7 @@ impl BrowserWindowView {
         self.sidebar_edge.peek.pointer_at_edge()
             || self.ui.peek_hover
             || self.sidebar_edge.empty.shown
+            || (self.panel.is_open() && self.panel.variant == crate::omnibox::Variant::Dropdown)
             || self.peek_holders().hold()
     }
 

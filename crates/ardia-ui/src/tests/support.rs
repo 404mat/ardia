@@ -22,10 +22,18 @@ impl Browser {
     }
 
     pub fn open_with(cx: &mut TestAppContext, prepare: impl FnOnce(&MockUiHost)) -> Browser {
+        Self::open_kind(cx, WindowKind::Main, prepare)
+    }
+
+    pub fn open_kind(
+        cx: &mut TestAppContext,
+        kind: WindowKind,
+        prepare: impl FnOnce(&MockUiHost),
+    ) -> Browser {
         cx.update(bind_global_keybindings);
         let host = MockUiHost::fresh();
         let window = host
-            .open_window(WindowKind::Main, Some("https://example.com/docs/start"))
+            .open_window(kind, Some("https://example.com/docs/start"))
             .expect("a window");
         prepare(&host);
         let shared: Arc<dyn UiHost> = host.clone();

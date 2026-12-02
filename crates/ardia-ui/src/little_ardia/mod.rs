@@ -87,6 +87,7 @@ impl LittleArdiaWindowView {
     ) -> Self {
         let state = host.store().snapshot();
         crate::scale::sync(&state, cx);
+        host.note_system_dark(crate::look::system_dark(window.appearance()));
         let look = Look::new(&state, window_id.as_str(), window.appearance());
         let panel = CommandPanel::new(cx);
         let rename = cx.new(|cx| TextInput::new("", cx).labelled("Name"));
@@ -102,7 +103,9 @@ impl LittleArdiaWindowView {
             cx.subscribe_in(&little_find.input, window, Self::on_find_input),
             cx.subscribe_in(&little_find.replace, window, Self::on_replace_input),
             cx.observe_window_appearance(window, |this, window, cx| {
-                this.sync(Topics::ALL, window, cx)
+                this.host
+                    .note_system_dark(crate::look::system_dark(window.appearance()));
+                this.sync(Topics::ALL, window, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.sync(Topics::ALL, window, cx)
@@ -725,13 +728,30 @@ impl LittleArdiaWindowView {
                     });
                 }
             }
-            other => match other.strip_prefix("switchProfile:") {
-                Some(profile) => self.host.dispatch(Action::SwitchProfile {
-                    window: self.window_id.clone(),
-                    profile: ardia_state::ProfileId::new(profile),
-                }),
-                None => log::debug!("{other} does nothing in Little Ardia"),
-            },
+            other => {
+                if let Some(profile) = other.strip_prefix("switchProfile:") {
+                    self.host.dispatch(Action::SwitchProfile {
+                        window: self.window_id.clone(),
+                        profile: ardia_state::ProfileId::new(profile),
+                    });
+                } else if let Some(target) = ardia_state::commands::Command::parse_id(other)
+                    .and_then(|(cmd, arg)| {
+                        let profile = self
+                            .state
+                            .window(self.window_id.as_str())
+                            .map(|w| w.profile_id.clone());
+                        crate::settings::SettingsDestination::from_command(cmd, arg, profile)
+                    })
+                {
+                    if let Some(destination) = target {
+                        crate::settings::request(destination, cx);
+                    }
+                    self.host
+                        .open_utility_window(crate::host::UtilityWindowKind::Settings);
+                } else {
+                    log::debug!("{other} does nothing in Little Ardia");
+                }
+            }
         }
         self.sync(Topics::ALL, window, cx);
     }
@@ -908,13 +928,22 @@ impl LittleArdiaWindowView {
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_open() {
             self.dismiss_open_panel(window, cx);
+        } else if self.menu.is_some() {
+            self.menu = None;
+            cx.notify();
         } else if self
             .state
             .active_tab(self.window_id.as_str())
             .is_some_and(|tab| tab.live.find.open)
         {
             self.find(crate::msg::FindMsg::Close, window, cx);
-        } else {
+        } else if self.state.fullscreen_tab(self.window_id.as_str()).is_none()
+            && !window.is_fullscreen()
+            && !self
+                .state
+                .window(self.window_id.as_str())
+                .is_some_and(|browser| browser.is_full_screen())
+        {
             let blank = self.is_blank();
             ardia_telemetry::counts::count(if blank {
                 "little_ardia_escape_closes_blank"
@@ -1026,13 +1055,13 @@ impl LittleArdiaWindowView {
         };
         let active = state.active_tab(self.window_id.as_str()).cloned();
         let background = self.look.p.card;
-        let page = match &active {
+        let (page, devtools, dt_layout) = match &active {
             Some(tab) => {
                 let views = self.host.tab_native_views(tab.id.clone());
                 let attached = self.natives.attach(
                     &tab.id,
                     false,
-                    views.and_then(|v| v.page_view),
+                    views.as_ref().and_then(|v| v.page_view),
                     background,
                     window,
                     cx,
@@ -1040,22 +1069,60 @@ impl LittleArdiaWindowView {
                 if let Some(view) = &attached {
                     view.set_scales_by_layer(true);
                 }
-                if attached.is_some() {
-                    self.natives.round(
-                        &tab.id,
-                        false,
-                        SlotCorners {
-                            top: card_top_radius,
-                            bottom: card_bottom_radius,
-                        }
-                        .native(),
-                        window,
-                        cx,
-                    );
+                let devtools = self.natives.attach(
+                    &tab.id,
+                    true,
+                    views.as_ref().and_then(|v| v.devtools_view),
+                    background,
+                    window,
+                    cx,
+                );
+                let shape = SlotCorners {
+                    top: card_top_radius,
+                    bottom: card_bottom_radius,
                 }
-                attached
+                .native();
+                let scale = crate::scale::current();
+                let dt_size = [card.w * scale, card.h * scale];
+                let dt_layout = devtools
+                    .as_ref()
+                    .and_then(|_| self.host.devtools_layout(tab.id.clone(), dt_size));
+                if let Some(dt_layout) = dt_layout
+                    && dt_layout.devtools.width > 0.0
+                    && dt_layout.devtools.height > 0.0
+                {
+                    if attached.is_some() {
+                        self.natives.round(
+                            &tab.id,
+                            false,
+                            crate::content::web_slot::docked_corners(
+                                shape,
+                                dt_layout.page,
+                                dt_size,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }
+                    if devtools.is_some() {
+                        self.natives.round(
+                            &tab.id,
+                            true,
+                            crate::content::web_slot::docked_corners(
+                                shape,
+                                dt_layout.devtools,
+                                dt_size,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }
+                } else if attached.is_some() {
+                    self.natives.round(&tab.id, false, shape, window, cx);
+                }
+                (attached, devtools, dt_layout)
             }
-            None => None,
+            None => (None, None, None),
         };
         let ui = ChromeUi {
             profile_alpha: 1.0,
@@ -1102,7 +1169,8 @@ impl LittleArdiaWindowView {
                 &chrome,
                 tab,
                 page,
-                None,
+                devtools,
+                dt_layout,
                 SlotCorners {
                     top: card_top_radius,
                     bottom: card_bottom_radius,
@@ -1158,6 +1226,14 @@ impl LittleArdiaWindowView {
                             .absolute()
                             .inset_0()
                             .when((zoom - 1.0).abs() > 1e-5, |this| this.scale(zoom))
+                            .children(crate::sidebar::header::frame_drag_strips(
+                                crate::window::layout::little_ardia_frame_drag_rects(
+                                    width,
+                                    height,
+                                    card,
+                                    window.is_fullscreen() || page_full,
+                                ),
+                            ))
                             .child(
                                 div()
                                     .id("little-ardia-card")

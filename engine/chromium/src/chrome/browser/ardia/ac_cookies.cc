@@ -22,7 +22,9 @@
 #include "base/types/expected.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_sensitive_args.h"
+#include "chrome/browser/ardia/ac_storage_clears.h"
 #include "content/public/browser/storage_partition.h"
+#include "net/base/schemeful_site.h"
 #include "net/cookies/canonical_cookie.h"
 #include "net/cookies/cookie_access_result.h"
 #include "net/cookies/cookie_constants.h"
@@ -91,6 +93,10 @@ struct Imported {
   std::unique_ptr<net::CanonicalCookie> cookie;
   GURL source_url;
   bool dated = false;
+  std::string site;
+  StorageClears::Mark mark;
+  std::string partition_site;
+  StorageClears::Mark partition_mark;
 };
 
 std::optional<Imported> ToCookie(const base::Value& entry, base::Time now) {
@@ -168,7 +174,8 @@ std::optional<Imported> ToCookie(const base::Value& entry, base::Time now) {
     return std::nullopt;
   }
   return Imported{std::move(cookie), std::move(source_url),
-                  created.has_value()};
+                  created.has_value(), std::string(), StorageClears::Mark(),
+                  std::string(), StorageClears::Mark()};
 }
 
 struct Counts {
@@ -177,6 +184,7 @@ struct Counts {
   int existing = 0;
   int replaced = 0;
   int same_site_kept = 0;
+  int stopped_by_clear = 0;
 };
 
 enum class Existing { kKeep, kReplaceOlder };
@@ -274,7 +282,8 @@ void Written(base::WeakPtr<Profile> profile,
                            .Set("rejected", counts.rejected)
                            .Set("existing", counts.existing)
                            .Set("replaced", counts.replaced)
-                           .Set("sameSiteKept", counts.same_site_kept));
+                           .Set("sameSiteKept", counts.same_site_kept)
+                           .Set("stoppedByClear", counts.stopped_by_clear));
           },
           std::move(reply), counts));
 }
@@ -283,7 +292,7 @@ bool NewerInBatch(const Imported& candidate, const Imported& held) {
   if (candidate.dated != held.dated) {
     return candidate.dated;
   }
-  return candidate.cookie->CreationDate() >= held.cookie->CreationDate();
+  return candidate.cookie->CreationDate() > held.cookie->CreationDate();
 }
 
 std::vector<Imported*> NewestOfEachCookie(std::vector<Imported>& cookies,
@@ -323,8 +332,16 @@ void WriteNew(base::WeakPtr<Profile> profile,
     by_domain[cookie.Domain()].push_back(&cookie);
   }
   std::vector<Write> writes;
+  const StorageClears& clears = StateFor<StorageClears>(profile.get());
   for (Imported* newest : NewestOfEachCookie(cookies, counts)) {
     Imported& imported = *newest;
+    if (!clears.StillAsMarked(imported.site, imported.mark) ||
+        (!imported.partition_site.empty() &&
+         !clears.StillAsMarked(imported.partition_site,
+                               imported.partition_mark))) {
+      ++counts.stopped_by_clear;
+      continue;
+    }
     const std::vector<const net::CanonicalCookie*>& same_domain =
         by_domain[imported.cookie->Domain()];
     auto equivalent = std::ranges::find_if(
@@ -387,11 +404,25 @@ AC_PROFILE_CALL(ac_cookies_import, ardia::Sensitive{ardia::kMaxArgsBytes}) {
     return call.TakeReply().Error("too many cookies in one call");
   }
   const base::Time now = base::Time::Now();
+  const ardia::StorageClears& clears =
+      ardia::StateFor<ardia::StorageClears>(call.profile());
   cookies.reserve(list->size());
   for (const base::Value& entry : *list) {
     std::optional<ardia::Imported> cookie =
         ardia::ToCookie(entry, now);
     if (cookie) {
+      cookie->site = ardia::RegistrableDomainOf(cookie->source_url);
+      cookie->mark = clears.MarkFor(cookie->site);
+      if (const std::optional<net::CookiePartitionKey>& key =
+              cookie->cookie->PartitionKey();
+          key.has_value() && key->IsSerializeable()) {
+        std::string partition_site =
+            ardia::RegistrableDomainOf(key->site().GetURL());
+        if (!partition_site.empty() && partition_site != cookie->site) {
+          cookie->partition_mark = clears.MarkFor(partition_site);
+          cookie->partition_site = std::move(partition_site);
+        }
+      }
       cookies.push_back(std::move(*cookie));
     } else {
       ++counts.rejected;
@@ -404,7 +435,8 @@ AC_PROFILE_CALL(ac_cookies_import, ardia::Sensitive{ardia::kMaxArgsBytes}) {
                                      .Set("rejected", counts.rejected)
                                      .Set("existing", 0)
                                      .Set("replaced", 0)
-                                     .Set("sameSiteKept", 0));
+                                     .Set("sameSiteKept", 0)
+                                     .Set("stoppedByClear", 0));
   }
   const ardia::Existing existing = call.Bool("replaceOlder")
                                        ? ardia::Existing::kReplaceOlder

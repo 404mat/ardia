@@ -78,6 +78,86 @@ fn find_of(browser: &Browser, tab: &TabId) -> FindState {
 }
 
 #[gpui::test]
+fn the_quit_shortcut_dispatches_through_the_browser_window(cx: &mut TestAppContext) {
+    use crate::mock::HostCall;
+    let browser = Browser::open(cx);
+    browser.host.take_calls();
+    browser.keys(
+        cx,
+        if cfg!(target_os = "macos") {
+            "cmd-q"
+        } else {
+            "ctrl-shift-q"
+        },
+    );
+    let quit_calls = browser
+        .host
+        .take_calls()
+        .into_iter()
+        .filter(
+            |call| matches!(call, HostCall::AppCommand { command, .. } if command == "std:quit:"),
+        )
+        .count();
+    assert_eq!(quit_calls, usize::from(!cfg!(target_os = "macos")));
+}
+
+#[gpui::test]
+#[cfg(not(target_os = "macos"))]
+fn a_custom_desktop_quit_shortcut_replaces_the_default(cx: &mut TestAppContext) {
+    use crate::mock::HostCall;
+    let browser = Browser::open_with(cx, |host| {
+        host.dispatch(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set(
+                "shortcuts",
+                serde_json::json!({"std:quit:": ["q", "command", "option"]}),
+            ),
+            from_sync: false,
+        });
+    });
+    let quit_calls = || {
+        browser.host.take_calls().into_iter().filter(|call| {
+        matches!(call, HostCall::AppCommand { command, .. } if command == "std:quit:")
+    }).count()
+    };
+    quit_calls();
+    browser.keys(cx, "ctrl-shift-q");
+    assert_eq!(quit_calls(), 0);
+    browser.keys(cx, "ctrl-alt-q");
+    assert_eq!(quit_calls(), 1);
+}
+
+#[gpui::test]
+#[cfg(not(target_os = "macos"))]
+fn assigning_ctrl_shift_q_to_settings_opens_settings_instead_of_quitting(cx: &mut TestAppContext) {
+    use crate::host::UtilityWindowKind;
+    use crate::mock::HostCall;
+    let browser = Browser::open_with(cx, |host| {
+        host.dispatch(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set(
+                "shortcuts",
+                serde_json::json!({"openSettings": ["q", "control", "shift"]}),
+            ),
+            from_sync: false,
+        });
+    });
+    browser.host.take_calls();
+    browser.keys(cx, "ctrl-shift-q");
+    let calls = browser.host.take_calls();
+    let quit_calls = calls
+        .iter()
+        .filter(
+            |call| matches!(call, HostCall::AppCommand { command, .. } if command == "std:quit:"),
+        )
+        .count();
+    let settings_calls = calls
+        .iter()
+        .filter(|call| matches!(call, HostCall::Utility(UtilityWindowKind::Settings)))
+        .count();
+    assert_eq!(quit_calls, 0);
+    assert_eq!(settings_calls, 1);
+}
+
+#[gpui::test]
 fn close_tab_dismisses_an_open_command_bar_first(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.new_tab(cx, "https://two.example");
@@ -1040,5 +1120,44 @@ fn link_loaded_and_reopened_little_ardia_windows_keep_search_closed(cx: &mut Tes
     assert!(
         !reopened.chrome.command_bar.open,
         "reopening a closed Little Ardia with a URL keeps search closed"
+    );
+}
+
+#[gpui::test]
+fn little_ardia_escape_stays_open_in_window_fullscreen(cx: &mut TestAppContext) {
+    cx.update(crate::bind_global_keybindings);
+    let host = MockUiHost::fresh();
+    let id = host
+        .open_window(WindowKind::LittleArdia, Some("https://full.example/"))
+        .expect("little window");
+    host.dispatch(Action::SetFullScreen {
+        window: id.clone(),
+        on: true,
+        display: None,
+    });
+    let shared: Arc<dyn UiHost> = host.clone();
+    let handle = cx
+        .update(|cx| {
+            open_little_ardia_window(
+                shared,
+                OpenWindowTarget {
+                    window_id: id.clone(),
+                    ..OpenWindowTarget::default()
+                },
+                cx,
+            )
+        })
+        .expect("little ardia opens")
+        .downcast::<LittleArdiaWindowView>()
+        .expect("a little ardia window");
+    handle
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("open");
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.into(), "escape");
+    cx.run_until_parked();
+    assert!(
+        host.store().snapshot().window(id.as_str()).is_some(),
+        "Escape does not close a window-fullscreen Little Ardia"
     );
 }

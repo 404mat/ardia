@@ -34,6 +34,31 @@ struct PagePanel {
     panel: SitePanel,
 }
 
+pub(crate) fn site_clear_note(outcome: Option<&Value>) -> (String, bool) {
+    let cookies = outcome.and_then(|value| value.get("cookies").and_then(Value::as_u64));
+    let storage = outcome
+        .and_then(|value| value.get("storage").and_then(Value::as_bool))
+        .unwrap_or(false);
+    match (cookies, storage) {
+        (Some(count), true) if count > 0 => (
+            format!(
+                "Cleared {count} cookie{} and site data",
+                if count == 1 { "" } else { "s" }
+            ),
+            true,
+        ),
+        (Some(_), true) => ("Cleared site data".to_owned(), true),
+        (Some(count), false) if count > 0 => (
+            format!(
+                "Cleared {count} cookie{}, but some site data couldn't be cleared",
+                if count == 1 { "" } else { "s" }
+            ),
+            false,
+        ),
+        _ => ("Some site data couldn't be cleared".to_owned(), false),
+    }
+}
+
 impl SiteBook {
     pub fn forget_tab(&mut self, tab: &TabId) {
         self.panels.remove(tab);
@@ -514,6 +539,7 @@ impl AppCoordinator {
             return;
         };
         let host = ardia_state::omnibox::url::host_of(&origin);
+        let carry_profile = state.engine_profile(&current.profile_id);
         let asked = self.ask_in_window(
             &current.window_id,
             Confirmation {
@@ -530,17 +556,12 @@ impl AppCoordinator {
             if !asked.await.unwrap_or(false) {
                 return;
             }
-            let reply = Services::new(engine.as_ref(), &dir)
-                .sites()
-                .clear_data(&origin);
-            let cookies = reply
-                .await
-                .ok()
-                .and_then(|value| value.get("cookies").and_then(Value::as_u64))
-                .unwrap_or(0);
             let Some(me) = me.upgrade() else {
                 return;
             };
+            let reply = me.clear_one_site(engine, dir, carry_profile, origin.clone());
+            let outcome = reply.await.ok().and_then(Result::ok);
+            let (note, _) = site_clear_note(outcome.as_ref());
             let still_there = me
                 .store
                 .snapshot()
@@ -548,17 +569,13 @@ impl AppCoordinator {
                 .is_some_and(|now| model::site_origin(&now.url).as_deref() == Some(&origin));
             if still_there {
                 me.reload(tab.clone(), false);
+                me.note_site_cleared(&tab, note);
             }
-            let note = if cookies > 0 {
-                format!(
-                    "Cleared {cookies} cookie{} and site data",
-                    if cookies == 1 { "" } else { "s" }
-                )
-            } else {
-                "Cleared site data".to_owned()
-            };
-            me.store_panel(&tab, |panel| panel.cleared = Some(note));
         });
+    }
+
+    pub(crate) fn note_site_cleared(&self, tab: &TabId, note: String) {
+        self.store_panel(tab, |panel| panel.cleared = Some(note));
     }
 
     fn answer_popups(&self, tab: &TabId, answer: PopupsAnswer) {

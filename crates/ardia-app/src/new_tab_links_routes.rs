@@ -39,6 +39,8 @@ impl Write for Lines {
     }
 }
 
+static ONE_MOUSE: Mutex<()> = Mutex::new(());
+
 struct Fixture {
     _quiet: Option<ardia_telemetry::counts::CountingNothing>,
     app: Arc<AppCoordinator>,
@@ -47,10 +49,12 @@ struct Fixture {
     buffer: Arc<Mutex<Vec<u8>>>,
     connection: u64,
     hooks: Value,
+    _mouse: parking_lot::MutexGuard<'static, ()>,
 }
 
 impl Fixture {
     fn new(name: &str) -> Self {
+        let mouse = ONE_MOUSE.lock();
         let hooks: Value = serde_json::from_str(HOOKS).expect("hooks");
         let data = std::env::temp_dir().join(format!(
             "feng3-{name}-{}-{}",
@@ -99,6 +103,7 @@ impl Fixture {
             buffer: Arc::new(Mutex::new(Vec::new())),
             connection: NEXT.fetch_add(1, Ordering::Relaxed),
             hooks,
+            _mouse: mouse,
         };
         fixture.pump();
         let writer: Writer = Arc::new(Mutex::new(Box::new(Lines(fixture.buffer.clone()))));
@@ -270,6 +275,141 @@ fn little_ardia_keeps_a_rewritten_link_it_opens_in_place() {
             .collect::<Vec<_>>()
     );
     assert!(f.app.state_tab(link).is_none());
+}
+
+#[test]
+fn a_waiting_click_keeps_its_origin_if_the_opener_moves_to_a_shared_profile() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let f = Fixture::new("link-origin");
+    f.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("newTabLinksOpenIn", "peek"),
+            from_sync: false,
+        })
+        .expect("settings");
+    let main = f.window_of(WindowKind::Main);
+    let personal = ardia_state::ProfileId::default_profile();
+    let work = f
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .expect("create profile")
+        .profile
+        .expect("profile");
+    f.app
+        .dispatch_action(Action::ShareProfileData {
+            profile: work.clone(),
+            with: personal.clone(),
+        })
+        .expect("share data");
+    let opener = page_opener(&f);
+    let link = f.click_link_from(&opener);
+    assert!(f.until(Duration::from_secs(2), || {
+        f.decides()
+            .iter()
+            .any(|request| request["data"]["via"] == "link")
+    }));
+    f.app
+        .dispatch_action(Action::MoveTabsToProfile {
+            tabs: vec![opener.clone()],
+            profile: work.clone(),
+            before: None,
+            background: false,
+        })
+        .expect("move source to Work");
+    assert_eq!(f.app.store().snapshot().tabs[&opener].profile_id, work);
+    crate::peek_links::note_mouse_up(0, Instant::now());
+    crate::race_lab::set_offers_webkit(true);
+    f.answer_each(rewrite_links_only, Duration::from_millis(800));
+    let shown = f.until(Duration::from_secs(2), || f.app.state_tab(link).is_some());
+    crate::race_lab::set_offers_webkit(false);
+    assert!(shown);
+    let state = f.app.store().snapshot();
+    let listed = &state.tabs[&f.app.state_tab(link).expect("listed tab")];
+    assert_eq!(listed.profile_id, personal);
+    assert_eq!(listed.window_id, main);
+    assert!(!listed.live.peek);
+    assert_eq!(
+        listed.page.made_by,
+        Some(ardia_state::model::PageEngine::Chromium)
+    );
+    assert_eq!(state.windows[&main].profile_id, work);
+}
+
+#[test]
+fn a_waiting_click_does_not_replace_the_peek_in_the_space_now_showing() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let f = Fixture::new("link-peek-profile");
+    f.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("newTabLinksOpenIn", "peek")
+                .set("cmdClickCreatesTabGroup", true),
+            from_sync: false,
+        })
+        .expect("settings");
+    let main = f.window_of(WindowKind::Main);
+    let work = f
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .expect("create profile")
+        .profile
+        .expect("profile");
+    let opener = page_opener(&f);
+    let link = f.click_link_from(&opener);
+    assert!(f.until(Duration::from_secs(2), || {
+        f.decides()
+            .iter()
+            .any(|request| request["data"]["via"] == "link")
+    }));
+    f.app
+        .dispatch_action(Action::SwitchProfile {
+            window: main.clone(),
+            profile: work.clone(),
+        })
+        .expect("switch to Work");
+    let peek = f
+        .app
+        .dispatch_action(Action::OpenPeek {
+            window: main.clone(),
+            url: "https://work.example/peek".into(),
+            source: None,
+        })
+        .expect("Work Peek")
+        .tab
+        .expect("peek tab");
+    crate::peek_links::note_mouse_up(0, Instant::now());
+    crate::race_lab::set_offers_webkit(true);
+    f.answer_each(rewrite_links_only, Duration::from_millis(800));
+    let shown = f.until(Duration::from_secs(2), || f.app.state_tab(link).is_some());
+    crate::race_lab::set_offers_webkit(false);
+    assert!(shown);
+    let state = f.app.store().snapshot();
+    let listed = &state.tabs[&f.app.state_tab(link).expect("listed tab")];
+    assert_eq!(listed.profile_id, state.tabs[&opener].profile_id);
+    assert_eq!(listed.window_id, main);
+    assert!(!listed.live.peek);
+    assert!(state.group_of(listed.id.as_str()).is_none());
+    assert_eq!(
+        listed.page.made_by,
+        Some(ardia_state::model::PageEngine::Chromium)
+    );
+    assert_eq!(state.windows[&main].profile_id, work);
+    assert_eq!(
+        state.windows[&main]
+            .chrome
+            .peek
+            .as_ref()
+            .map(|card| &card.tab_id),
+        Some(&peek)
+    );
 }
 
 #[test]
@@ -910,5 +1050,22 @@ fn a_page_opened_tab_waiting_for_its_address_survives_little_ardia_opening_in_ar
         count_of(&counts, "link_tabs_kept_from_closed_window"),
         1,
         "{counts:?}"
+    );
+}
+
+#[test]
+fn async_opening_hook_placeholder_propagates_no_window_error() {
+    let f = Fixture::new("async-hook-no-window");
+    let res = f.app.dispatch_action(Action::NewTab {
+        window: WindowId::new("missing-window"),
+        tab: ardia_state::actions::NewTab {
+            url: Some(ASKED.into()),
+            background: true,
+            ..Default::default()
+        },
+    });
+    assert!(
+        matches!(res, Err(ardia_state::ActionError::NoWindow(_))),
+        "placeholder dispatch failure must propagate Err(NoWindow), got {res:?}"
     );
 }

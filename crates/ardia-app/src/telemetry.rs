@@ -161,8 +161,7 @@ pub fn memory_gb() -> Option<u64> {
 
 pub fn app_info(scratch: bool) -> AppInfo {
     AppInfo {
-        app_version: crate::system_probe::app_version()
-            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned()),
+        app_version: crate::cli::current_app_version(),
         app_build: Some("gpui".to_owned()),
         os_version: os_version(),
         dev: cfg!(debug_assertions),
@@ -174,7 +173,11 @@ pub fn app_info(scratch: bool) -> AppInfo {
     }
 }
 
-pub fn start(data_dir: &Path, scratch: bool) {
+pub(crate) fn existing_install_for_daily(data_dir: &Path, has_saved_session: bool) -> bool {
+    has_saved_session || crate::onboarding_doc::read(data_dir).is_some_and(|o| o.completed)
+}
+
+pub fn start(data_dir: &Path, scratch: bool, has_saved_session: bool) {
     let info = app_info(scratch);
     let url = ardia_telemetry::test_endpoint(
         scratch,
@@ -223,7 +226,7 @@ pub fn start(data_dir: &Path, scratch: bool) {
     share_native_consent();
     ardia_telemetry::crash::install_panic_hook();
     if let Some(client) = ardia_telemetry::client() {
-        let existing = crate::onboarding_doc::read(data_dir).is_some_and(|o| o.completed);
+        let existing = existing_install_for_daily(data_dir, has_saved_session);
         ardia_telemetry::daily::start_daily(client, existing, None);
     }
     if let Some(client) = ardia_telemetry::client() {
@@ -318,7 +321,7 @@ fn show_watch_notice(store: &BrowserStore) -> bool {
         id: ardia_ui::popovers::toast::next_toast_id(),
         kind: ardia_state::windows::ToastKind::Info,
         message: format!("{WATCH_ENDED_TITLE}\n{}", watch_ended_message(&report)),
-        action: Some(ardia_ui::popovers::toast::OPEN_SETTINGS_ACTION.to_owned()),
+        action: Some(ardia_ui::popovers::toast::open_settings_action("general")),
         icon: Some("checkmark.shield".to_owned()),
         created_at: now,
         expires_at: Some(now + ardia_ui::popovers::toast::TOAST_ACTION_MS),
@@ -596,7 +599,7 @@ pub(crate) mod test_client {
             toasts[0].message,
             "Sharing is off again\nThe 14 days you shared for FB-7 are over. Thanks for helping fix it."
         );
-        assert_eq!(toasts[0].action.as_deref(), Some("openSettings"));
+        assert_eq!(toasts[0].action.as_deref(), Some("openSettings:general"));
     }
 
     #[test]
@@ -678,18 +681,61 @@ pub(crate) mod test_client {
         assert_eq!(started.client.saved_text("watchEndedNotice"), None);
     }
 
+    #[test]
+    fn freeze_event_activities_survive_telemetry_sanitization_without_host_masking() {
+        for span in ardia_profile::Span::ALL {
+            let hang = ardia_profile::Hang {
+                at_ns: 1,
+                us: 600_000,
+                culprit: span.name(),
+                input_wait_us: 0,
+                action_in_flight: "none",
+            };
+            let raw =
+                ardia_profile::report::freeze_event(&hang, std::time::Duration::from_secs(10));
+            let clean = ardia_telemetry::sanitize::clean_properties(&raw);
+            let expected = ardia_profile::field_name(span.name());
+            assert_eq!(
+                clean.get("activity").and_then(serde_json::Value::as_str),
+                Some(expected.as_str())
+            );
+        }
+        for slot in ardia_profile::FrameSlot::ALL {
+            let name = slot.trace_name(ardia_profile::FrameMetric::Frame);
+            let hang = ardia_profile::Hang {
+                at_ns: 1,
+                us: 600_000,
+                culprit: name,
+                input_wait_us: 0,
+                action_in_flight: "none",
+            };
+            let raw =
+                ardia_profile::report::freeze_event(&hang, std::time::Duration::from_secs(10));
+            let clean = ardia_telemetry::sanitize::clean_properties(&raw);
+            let expected = ardia_profile::field_name(name);
+            assert_eq!(
+                clean.get("activity").and_then(serde_json::Value::as_str),
+                Some(expected.as_str())
+            );
+        }
+    }
+
     pub(crate) fn serial() -> MutexGuard<'static, ()> {
         SERIAL.lock()
     }
 
     pub(crate) fn start_isolated(sharing: bool) -> Started {
+        start(sharing)
+    }
+
+    pub(crate) fn start(sharing: bool) -> Started {
         let scope = ardia_telemetry::scope::isolated();
-        let mut started = start(sharing);
+        let mut started = start_shared(sharing);
         started._scope = Some(scope);
         started
     }
 
-    pub(crate) fn start(sharing: bool) -> Started {
+    pub(crate) fn start_shared(sharing: bool) -> Started {
         let serial = serial();
         COUNTING_HERE.with(|here| here.set(true));
         ardia_telemetry::counts::drop_counts();
@@ -717,5 +763,19 @@ pub(crate) mod test_client {
             _serial: serial,
             _scope: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod existing_install_tests {
+    use super::existing_install_for_daily;
+
+    #[test]
+    fn saved_session_without_onboarding_doc_counts_as_existing_install() {
+        let dir = tempfile::tempdir().expect("dir");
+        assert!(!existing_install_for_daily(dir.path(), false));
+        assert!(existing_install_for_daily(dir.path(), true));
+        crate::onboarding_doc::mark_completed_for_existing_session(dir.path());
+        assert!(existing_install_for_daily(dir.path(), false));
     }
 }

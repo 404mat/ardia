@@ -1,13 +1,17 @@
 use std::path::{Path, PathBuf};
 
-use ardia_engine::TabAction;
+use ardia_engine::{EngineError, TabAction};
 use ardia_state::actions::{Action, NewTab};
+use ardia_state::engines::tab_engine;
+use ardia_state::model::PageEngine;
 use ardia_state::windows::WindowKind;
 use ardia_state::{TabId, WindowId};
 use ardia_ui::PageCommand;
 
 use crate::coordinator::AppCoordinator;
-use crate::menu_bridge::{IDC_BASIC_PRINT, IDC_PRINT, IDC_SAVE_PAGE, focused_window};
+use crate::menu_bridge::{
+    IDC_BASIC_PRINT, IDC_PRINT, IDC_SAVE_PAGE, IDC_VIEW_SOURCE, focused_window,
+};
 
 pub const MAX_FILES_OPENED_AT_ONCE: usize = 20;
 
@@ -16,6 +20,7 @@ pub fn chrome_command_for(command: PageCommand) -> i32 {
         PageCommand::Print => IDC_PRINT,
         PageCommand::PrintWithSystemDialog => IDC_BASIC_PRINT,
         PageCommand::SavePage => IDC_SAVE_PAGE,
+        PageCommand::ViewSource => IDC_VIEW_SOURCE,
     }
 }
 
@@ -29,24 +34,48 @@ pub fn file_url(path: &Path) -> Option<String> {
 impl AppCoordinator {
     pub fn run_page_command(&self, tab: &TabId, command: PageCommand) -> Result<(), String> {
         if self.internal_page_of(tab).is_some() {
-            return Err("Ardia's own pages can't be printed or saved".into());
+            return Err("Ardia's own pages don't support this command".into());
+        }
+        if command == PageCommand::ViewSource
+            && tab_engine(&self.store.snapshot(), tab.as_str()) == PageEngine::Webkit
+        {
+            return self.open_source_url(tab);
         }
         let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(tab)) else {
             return Err("the page isn't open in the engine".into());
         };
-        let ran = engine
-            .tab_action(
-                engine_tab,
-                TabAction::ExecuteChromeCommand {
-                    command: chrome_command_for(command),
-                },
-            )
-            .map_err(|problem| problem.to_string())?;
-        if ran {
-            Ok(())
-        } else {
-            Err("the page can't do that right now".into())
+        match engine.tab_action(
+            engine_tab,
+            TabAction::ExecuteChromeCommand {
+                command: chrome_command_for(command),
+            },
+        ) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("the page can't do that right now".into()),
+            Err(EngineError::Unsupported(_)) if command == PageCommand::ViewSource => {
+                self.open_source_url(tab)
+            }
+            Err(problem) => Err(problem.to_string()),
         }
+    }
+
+    fn open_source_url(&self, tab: &TabId) -> Result<(), String> {
+        let state = self.store.snapshot();
+        let page = state
+            .tab(tab.as_str())
+            .filter(|page| crate::history_sync::is_web_page_url(&page.url))
+            .ok_or("there's no web page to show source for")?;
+        self.dispatch_action(Action::NewTab {
+            window: page.window_id.clone(),
+            tab: NewTab {
+                url: Some(format!("view-source:{}", page.url)),
+                opener: Some(tab.clone()),
+                profile: Some(page.profile_id.clone()),
+                ..NewTab::default()
+            },
+        })
+        .map(|_| ())
+        .map_err(|problem| problem.to_string())
     }
 
     pub fn choose_files_to_open(&self, window: Option<WindowId>) -> Result<(), String> {
@@ -113,8 +142,8 @@ impl AppCoordinator {
         if urls.peek().is_none() {
             return;
         }
-        let target = match self.files_window(requested, private) {
-            Some(target) => target,
+        let (target, mut last) = match self.files_window(requested, private) {
+            Some(target) => (target, None),
             None if private => {
                 log::debug!("files chosen for a closed private window are dropped");
                 return;
@@ -130,7 +159,15 @@ impl AppCoordinator {
                     frame: None,
                 }) {
                     Ok(outcome) => match outcome.window {
-                        Some(window) => window,
+                        Some(window) => {
+                            let tab = outcome.tab.or_else(|| {
+                                self.store
+                                    .snapshot()
+                                    .window(window.as_str())
+                                    .and_then(|w| w.tab_ids.last().cloned())
+                            });
+                            (window, tab)
+                        }
                         None => return,
                     },
                     Err(problem) => {
@@ -140,12 +177,12 @@ impl AppCoordinator {
                 }
             }
         };
-        let mut last = None;
         for url in urls {
             match self.dispatch_action(Action::NewTab {
                 window: target.clone(),
                 tab: NewTab {
                     url: Some(url),
+                    after: last.clone(),
                     ..NewTab::default()
                 },
             }) {
@@ -164,6 +201,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
     fn files_become_file_urls() {
         assert_eq!(
             file_url(Path::new("/tmp/a b/c#d.html")).as_deref(),

@@ -17,11 +17,7 @@ pub struct AwayTitle {
 }
 
 pub fn same_page(a: &str, b: &str) -> bool {
-    let page = |u: &str| {
-        let without = u.split_once('#').map_or(u, |(page, _)| page);
-        without.strip_suffix('/').unwrap_or(without).to_owned()
-    };
-    page(a) == page(b)
+    ardia_state::tabs::same_page_key(a, b)
 }
 
 pub fn away_from_pin(tab: &Tab) -> bool {
@@ -163,6 +159,26 @@ mod tests {
         assert!(!away_from_pin(&tab(
             "https://a.test/x/#top",
             Some("https://a.test/x"),
+            None
+        )));
+        assert!(!away_from_pin(&tab(
+            "chrome://flags/",
+            Some("ardia://flags"),
+            None
+        )));
+        assert!(!away_from_pin(&tab(
+            "chrome://flags/#experiments",
+            Some("ardia://flags"),
+            None
+        )));
+        assert!(!away_from_pin(&tab(
+            "chrome://settings/cookies/",
+            Some("ardia://settings/cookies"),
+            None
+        )));
+        assert!(away_from_pin(&tab(
+            "chrome://settings/cookies",
+            Some("ardia://flags"),
             None
         )));
         assert!(away_from_pin(&tab(
