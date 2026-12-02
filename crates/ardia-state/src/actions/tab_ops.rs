@@ -835,7 +835,7 @@ impl Tx<'_> {
         }
     }
 
-    pub(super) fn duplicate(&mut self, id: &TabId) -> Result<TabId, ActionError> {
+    pub(super) fn duplicate(&mut self, id: &TabId, background: bool) -> Result<TabId, ActionError> {
         let tab = self.require_listed_tab(id)?;
         let window = tab.window_id.clone();
         let index = self
@@ -852,6 +852,7 @@ impl Tx<'_> {
             &window,
             NewTab {
                 index,
+                background,
                 ..NewTab::restoring(snapshot)
             },
         )?;
@@ -865,8 +866,36 @@ impl Tx<'_> {
                 copied
             };
         }
-        self.activate(&new);
+        self.keep_beside_in_group(&window, id, &new);
+        if !background {
+            self.activate(&new);
+        }
         Ok(new)
+    }
+
+    fn keep_beside_in_group(&mut self, window: &WindowId, source: &TabId, copy: &TabId) {
+        if self.s.split_of(source.as_str()).is_some() {
+            return;
+        }
+        let Some(group) = self
+            .s
+            .group_of(source.as_str())
+            .filter(|g| !g.pinned)
+            .map(|g| g.id.clone())
+        else {
+            return;
+        };
+        self.join_group(&group, copy);
+        if let Some(w) = self.window_mut(window) {
+            w.tab_ids.retain(|t| t != copy);
+            let at = w
+                .tab_ids
+                .iter()
+                .position(|t| t == source)
+                .map_or(w.tab_ids.len(), |i| i + 1);
+            w.tab_ids.insert(at, copy.clone());
+        }
+        self.reorder_window(window);
     }
 
     pub(super) fn return_to_pinned(&mut self, id: &TabId) -> Result<(), ActionError> {
