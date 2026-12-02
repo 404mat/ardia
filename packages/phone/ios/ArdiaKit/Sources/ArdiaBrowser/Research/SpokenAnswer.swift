@@ -41,7 +41,7 @@ public enum SpokenAnswer {
   }
 
   static func isEnglish(_ tag: String) -> Bool {
-    tag.split(whereSeparator: { $0 == "-" || $0 == "_" }).first?.lowercased() == "en"
+    tag.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "-" || $0 == "_" }).first?.lowercased() == "en"
   }
 
   static func block(_ rawLine: String) -> String? {
