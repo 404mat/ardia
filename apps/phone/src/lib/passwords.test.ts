@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { passwordsAfterRefresh, passwordsLeftAfterStop, passwordsLeftByStopAfter, passwordsLeftCopy, passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsStillOnPhone, passwordsTelemetry } from "./passwords.ts";
+import { latestWins, passwordsAfterRefresh, passwordsCopy, passwordsLeftAfterStop, passwordsLeftByStopAfter, passwordsLeftCopy, passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsStillOnPhone, passwordsTelemetry, type PasswordsState, whenSettled } from "./passwords.ts";
 import { buildRecord, EVENT_FIELDS, recordProblems } from "./telemetrySchema.ts";
 
 test("the mirrored count is sent only as a coarse bucket", () => {
@@ -23,11 +23,79 @@ test("the ready line counts what the phone can fill, and asks for AutoFill while
   assert.equal(passwordsReadyLine({ supported: true, providerEnabled: true, count: 1200 }), "1,200 passwords from your Mac are ready.");
 });
 
+test("Android's switch says what it fills and asks for a screen lock when there is none", () => {
+  assert.equal(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0 }, "android"), "Fills only in Ardia’s own tabs.");
+  assert.equal(passwordsReadyLine({ supported: true, providerEnabled: true, count: 0, needsScreenLock: true }, "android"), "Set a screen lock on this phone to fill passwords.");
+  assert.equal(passwordsReadyLine({ supported: true, providerEnabled: true, count: 2 }, "android"), "2 passwords from your desktop are ready.");
+  assert.match(passwordsCopy("android").footerOn, /every synced profile/);
+  assert.match(passwordsCopy("android").footerOn, /never offers them to other apps/);
+});
+
+test("Android says when a switch-off could not remove what this phone holds, and offers the retry instead of turning on", () => {
+  assert.equal(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0, leftOnPhone: true }, "android"), "Passwords are still on this phone. Remove them below.");
+  assert.equal(passwordsStillOnPhone({ supported: true, providerEnabled: false, count: 0, leftOnPhone: true }), true);
+  assert.equal(passwordsStillOnPhone({ supported: false, providerEnabled: false, count: 0, leftOnPhone: true }), true, "after Stop Syncing the Passwords page is gone but the notice still shows on the Sync page");
+  assert.equal(passwordsStillOnPhone({ supported: true, providerEnabled: false, count: 0 }), false);
+  assert.equal(passwordsStillOnPhone(null), false);
+  const left = passwordsLeftCopy("android");
+  assert.equal(left.action, "Remove Passwords");
+  assert.doesNotMatch(left.footer + left.title, /Mac/);
+  assert.match(left.footer, /also turns off filling/, "removing them turns the switch off, so the passwords aren't fetched again at once");
+});
+
+test("Android tells a phone whose lock can't be checked right now to try later, not to set one", () => {
+  const line = passwordsReadyLine({ supported: true, providerEnabled: true, count: 0, lockUnavailable: true }, "android");
+  assert.match(line, /Try again later/);
+  assert.doesNotMatch(line, /Set a screen lock/);
+});
+
+test("Android says when turning off could not be saved", () => {
+  assert.match(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0, offNotSaved: true }, "android"), /couldn’t save this setting/);
+});
+
 test("a phone without the module sends no password fields, and one with AutoFill off sends an empty bucket", () => {
   assert.deepEqual(passwordsTelemetry(null, true), {});
   assert.deepEqual(passwordsTelemetry({ supported: false, providerEnabled: false, count: 0 }, true), {});
   assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: false, count: 40 }, true), { passwords_mirrored_bucket: "0", autofill_provider_enabled: false });
   assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: true, count: 40 }, true), { passwords_mirrored_bucket: "11-100", autofill_provider_enabled: true });
+  assert.deepEqual(passwordsTelemetry({ supported: true, providerEnabled: true, count: 40 }, false), {});
+});
+
+test("the launch report waits for sync to load before it reads whether sync is on, but not past its deadline", async () => {
+  let state = { loaded: false, enabled: false };
+  const listeners = new Set<() => void>();
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const waiting = whenSettled(() => state, (s) => s.loaded, subscribe, 5_000);
+  state = { loaded: true, enabled: true };
+  for (const listener of [...listeners]) listener();
+  assert.deepEqual(await waiting, { loaded: true, enabled: true });
+  assert.equal(listeners.size, 0);
+  assert.deepEqual(await whenSettled(() => state, (s) => s.loaded, subscribe, 5_000), { loaded: true, enabled: true });
+  const never = await whenSettled(() => ({ loaded: false }), (s) => s.loaded, subscribe, 1);
+  assert.deepEqual(never, { loaded: false });
+  assert.equal(listeners.size, 0);
+});
+
+test("a passwords read that started before a newer state, or failed, never replaces it", async () => {
+  const written: string[] = [];
+  const writes = latestWins<string>((value) => written.push(value));
+  let finishOld: (value: string | null) => void = () => undefined;
+  const old = writes.read(() => new Promise<string | null>((resolve) => (finishOld = resolve)));
+  writes.pushed("removed, left on phone");
+  finishOld("filling on");
+  assert.equal(await old, "filling on", "the caller still gets what it read");
+  assert.deepEqual(written, ["removed, left on phone"]);
+  assert.equal(await writes.read(async () => null), null);
+  assert.deepEqual(written, ["removed, left on phone"], "a failed read keeps the last state");
+  await writes.read(async () => "fresh");
+  assert.deepEqual(written, ["removed, left on phone", "fresh"]);
+});
+
+test("Android says when turning filling on could not be saved", () => {
+  assert.match(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0, saveFailed: true }, "android"), /couldn’t save this setting, so filling is still off/);
 });
 
 test("with sync off a launch says nothing about AutoFill, as What's Sent promises", () => {
@@ -79,4 +147,37 @@ test("a refresh that fails keeps the known leftover state, and one that reads a 
   const clean = passwordsAfterRefresh(before, { ...left, leftOnPhone: false });
   assert.equal(passwordsStillOnPhone(clean.state, clean.leftByStop), false);
   assert.equal(passwordsAfterRefresh({ state: null, leftByStop: true }, null).leftByStop, true);
+});
+
+test("iPhone's footers name Safari and Face ID, and Android's name only Ardia's tabs and the phone's lock", () => {
+  const ios = passwordsCopy("ios");
+  assert.match(ios.footerOff, /Settings › General › AutoFill & Passwords/);
+  assert.match(ios.footerOn, /Safari and other apps on this iPhone after Face ID or your passcode/);
+  assert.equal(ios.autofill, "AutoFill Passwords");
+  const android = passwordsCopy("android");
+  assert.equal(android.autofill, "Fill Passwords from Your Desktop");
+  assert.doesNotMatch(android.footerOff + android.footerOn, /iPhone|Face ID|Safari/);
+});
+
+test("a state that leaves leftOnPhone out, as one read from the module after a clean removal is, clears a Stop Syncing's row", () => {
+  const clean: PasswordsState = { supported: true, providerEnabled: false, count: 0 };
+  assert.equal(passwordsLeftByStopAfter(true, clean), false);
+  assert.equal(passwordsStillOnPhone(clean), false);
+  assert.equal(passwordsStillOnPhone(clean, true), true, "until a state arrives, the stop's own result counts");
+});
+
+test("the store's writes keep a Stop Syncing's row through a failed or stale read, and clear it on the newest clean state", async () => {
+  const left: PasswordsState = { supported: true, providerEnabled: false, count: 0, leftOnPhone: true };
+  let store: { state: PasswordsState | null; leftByStop: boolean } = { state: null, leftByStop: true };
+  const writes = latestWins<PasswordsState>((state) => (store = passwordsAfterRefresh(store, state)));
+  await writes.read(async () => null);
+  assert.equal(passwordsStillOnPhone(store.state, store.leftByStop), true, "a failed read keeps the row");
+  let finishOld: (value: PasswordsState | null) => void = () => undefined;
+  const old = writes.read(() => new Promise<PasswordsState | null>((resolve) => (finishOld = resolve)));
+  writes.pushed(left);
+  finishOld({ supported: true, providerEnabled: false, count: 0 });
+  await old;
+  assert.equal(passwordsStillOnPhone(store.state, store.leftByStop), true, "a read that began before the newer state never clears it");
+  writes.pushed({ supported: true, providerEnabled: false, count: 0 });
+  assert.equal(passwordsStillOnPhone(store.state, store.leftByStop), false, "the newest state says the passwords are gone");
 });

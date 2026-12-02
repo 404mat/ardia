@@ -1,16 +1,17 @@
 import { requireOptionalNativeModule } from "expo-modules-core";
 import type { Subscription } from "./pageTypes";
 
-export type LoginsState = { supported: boolean; providerEnabled: boolean; count: number; leftOnPhone: boolean };
+export type LoginsState = { supported: boolean; providerEnabled: boolean; count: number; needsScreenLock?: boolean; lockUnavailable?: boolean; leftOnPhone?: boolean; offNotSaved?: boolean; saveFailed?: boolean };
 
 type LoginsNative = {
   state(): Promise<LoginsState>;
-  removeFromPhone?(): Promise<LoginsState>;
   openProviderSettings(): Promise<void>;
+  setEnabled?(on: boolean): Promise<LoginsState>;
+  removeFromPhone?(): Promise<LoginsState>;
   addListener(eventName: "onLoginsChange", listener: (state: LoginsState) => void): Subscription;
 };
 
-const UNSUPPORTED: LoginsState = { supported: false, providerEnabled: false, count: 0, leftOnPhone: false };
+const UNSUPPORTED: LoginsState = { supported: false, providerEnabled: false, count: 0 };
 
 const native = requireOptionalNativeModule<LoginsNative>("ArdiaLogins");
 
@@ -18,16 +19,18 @@ const count = (value: unknown) => (typeof value === "number" && Number.isSafeInt
 
 export function loginsStateOf(raw: unknown): LoginsState {
   if (!raw || typeof raw !== "object") return UNSUPPORTED;
-  const { supported, providerEnabled, count: total, leftOnPhone } = raw as Partial<Record<keyof LoginsState, unknown>>;
-  if (supported !== true) return UNSUPPORTED;
-  return { supported: true, providerEnabled: providerEnabled === true, count: count(total), leftOnPhone: leftOnPhone === true };
+  const { supported, providerEnabled, count: total, needsScreenLock, lockUnavailable, leftOnPhone, offNotSaved, saveFailed } = raw as Partial<Record<keyof LoginsState, unknown>>;
+  if (supported !== true) return leftOnPhone === true ? { ...UNSUPPORTED, leftOnPhone: true } : UNSUPPORTED;
+  const state: LoginsState = { supported: true, providerEnabled: providerEnabled === true, count: count(total) };
+  return { ...state, ...(needsScreenLock === true ? { needsScreenLock: true } : {}), ...(lockUnavailable === true ? { lockUnavailable: true } : {}), ...(leftOnPhone === true ? { leftOnPhone: true } : {}), ...(offNotSaved === true ? { offNotSaved: true } : {}), ...(saveFailed === true ? { saveFailed: true } : {}) };
 }
 
 export const logins = {
   state: async (): Promise<LoginsState> => (native ? loginsStateOf(await native.state()) : UNSUPPORTED),
-  removeFromPhone: async (): Promise<LoginsState> => (native?.removeFromPhone ? loginsStateOf(await native.removeFromPhone()) : UNSUPPORTED),
   openProviderSettings: async (): Promise<void> => {
     if (native) await native.openProviderSettings();
   },
+  setEnabled: async (on: boolean): Promise<LoginsState> => (native?.setEnabled ? loginsStateOf(await native.setEnabled(on === true)) : UNSUPPORTED),
+  removeFromPhone: async (): Promise<LoginsState> => (native?.removeFromPhone ? loginsStateOf(await native.removeFromPhone()) : UNSUPPORTED),
   onChange: (listener: (state: LoginsState) => void): Subscription => (native ? native.addListener("onLoginsChange", (raw) => listener(loginsStateOf(raw))) : { remove: () => undefined }),
 };
