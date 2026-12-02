@@ -75,7 +75,7 @@ iPhone, as a Safari-like uBlock (`ext_ublock`, `env_safari`, `env_mobile`, `cap_
 hook like dobreprogramy.pl's `RegExp.prototype.test` one never runs there. Android's WebView is Chromium, so its
 `Preparser` reads them as uBlock on Chromium (`env_chromium` in place of `env_safari`), and only for scriptlet rules;
 its network and hiding rules still ignore `!#if`. On Android the table is part of each list's compiled cache
-(`CompiledListFile` format 6, checked again on read), merged by the category switches in `FilterEngine.scriptlets`,
+(`CompiledListFile` format 7, checked again on read), merged by the category switches in `FilterEngine.scriptlets`,
 and registered with `addDocumentStartJavaScript` for all frames before each navigation (`PageScriptlets`, from
 `WebViewPage.prepareNavigation`, before a popup's WebView is handed over, and from the main-frame request for
 navigations that skip `shouldOverrideUrlLoading`, such as a form POST or a redirect). That request waits at most 500 ms
