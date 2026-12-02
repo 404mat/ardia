@@ -73,10 +73,17 @@ impl BrowserWindowView {
         let pixels_wide = picture.size(0).width.0 as f32;
         let now = cx.background_executor().now();
         let capture = &mut self.capture;
-        if let Some(drag) = capture.press.and_then(|press| press.rect()) {
+        if let Some((drag, bounds)) = capture
+            .press
+            .and_then(|press| press.rect().map(|drag| (drag, press.bounds)))
+        {
             capture.lens.jump(drag.grown(RING * scale));
             capture.aimed = None;
-            capture.label = Some(size_label(drag, pixels_wide, picture_points.0));
+            capture.label = Some(size_label(
+                drag.in_frame(bounds, picture_points),
+                pixels_wide,
+                picture_points.0,
+            ));
         } else {
             let target = capture.blocks.lens();
             if capture.aimed != Some(target) {

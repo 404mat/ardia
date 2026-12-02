@@ -227,9 +227,14 @@ impl BrowserWindowView {
         let point = page_point(pane, event.position);
         press.move_to(point);
         if let Some(rect) = press.rect().filter(CaptureRect::copies) {
+            let frame = self
+                .host
+                .capture_shown(&self.window_id)
+                .map_or(press.bounds, |shown| shown.picture_points);
             self.capture.ending = true;
             self.capture.lookup_timer = None;
-            self.host.capture_area(&self.window_id, rect);
+            self.host
+                .capture_area(&self.window_id, rect.in_frame(press.bounds, frame));
         } else {
             if press.dragging {
                 self.capture.blocks.drop_lens();

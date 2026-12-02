@@ -1483,6 +1483,9 @@ impl BrowserEngine for MacEngine {
             if frame.is_whole() {
                 Ok(Some(frame))
             } else {
+                if frame.frame > 0 {
+                    let _ = unsafe { ffi::ardia_bridge_capture_release(frame.frame) };
+                }
                 Err(EngineError::BadReply(
                     "the frame's pixels don't fill it".into(),
                 ))
