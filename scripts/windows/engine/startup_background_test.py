@@ -176,7 +176,7 @@ class StartupBackground(unittest.TestCase):
     def test_background_aliases_suppress_startup_dialogs(self):
         compiler = shutil.which('clang++')
         if compiler is None:
-            if os.getenv('CI'):
+            if 'CI' in os.environ:
                 self.fail('clang++ is required for the startup dialog fixture in CI')
             self.skipTest('requires clang++')
 
