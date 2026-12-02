@@ -66,8 +66,8 @@ class PageMediaPublisher<R : Any>(
     }
 
     private fun show(event: Map<String, Any?>) {
-        shownState = event["state"]
         emit(event)
+        shownState = event["state"]
     }
 
     private fun deliver(result: PageMediaIntake.Heard<R>?) {
