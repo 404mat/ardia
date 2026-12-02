@@ -65,9 +65,12 @@ jobs:
             --jq "[.workflow_runs[] | select(.head_sha == \"$GPUI_REF\" and .path == \".github/workflows/gpui.yml\" and .conclusion == \"success\" and .head_repository.full_name == \"$GITHUB_REPOSITORY\") | .id] | length" 2>&1) \
             || fail "couldn't read the gpui.yml runs of the port commit $GPUI_REF: $passed"
           [ "$passed" -ge 1 ] 2>/dev/null || fail "the port commit $GPUI_REF has no successful full GPUI run from a main or release-tag push"
-          raw_runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GPUI_REF/check-runs?per_page=100" -q '.check_runs[] | "\(.id)\t\(.status)\t\(.conclusion)\t\(.name)"' 2>&1) \
+          release_runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?head_sha=$GPUI_REF&per_page=50" \
+            --jq '[.workflow_runs[].id] | join(" ")' 2>&1) \
+            || fail "couldn't read the release.yml runs of the port commit $GPUI_REF: $release_runs"
+          raw_runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GPUI_REF/check-runs?per_page=100" -q '.check_runs[] | "\(.id)\t\(.status)\t\(.conclusion)\t\(.name)\t\(.details_url)"' 2>&1) \
             || fail "couldn't read the checks of the port commit $GPUI_REF: $raw_runs"
-          runs=$(awk -F'\t' 'NF >= 4 { id = $1 + 0; name = $4; if (name == "evaluate" || name == "Land gate" || name == "sweep") next; if (!(name in best_id) || id > best_id[name]) { best_id[name] = id; best_line[name] = $2 " " $3 " " name } } END { for (name in best_line) print best_line[name] }' <<<"$raw_runs")
+          runs=$(awk -F'\t' -v self_id="${GITHUB_RUN_ID:-}" -v rel="$release_runs" 'BEGIN { n = split(rel, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") skip[a[i]] = 1; if (self_id != "") skip[self_id] = 1 } NF >= 4 { id = $1 + 0; name = $4; url = $5; if (name == "evaluate" || name == "Land gate" || name == "sweep" || name == "Command") next; if (match(url, /\/actions\/runs\/[0-9]+/)) { rid = substr(url, RSTART + 14, RLENGTH - 14); if (rid in skip) next } if (!(name in best_id) || id > best_id[name]) { best_id[name] = id; best_line[name] = $2 " " $3 " " name } } END { for (name in best_line) print best_line[name] }' <<<"$raw_runs")
           unfinished=$(grep -v '^completed ' <<<"$runs" || true)
           [ -z "$unfinished" ] || fail "the port commit $GPUI_REF still has checks running: $(head -3 <<<"$unfinished" | tr '\n' ';')"
           failed=$(grep -vE '^completed (success|skipped|neutral) ' <<<"$runs" || true)
@@ -367,7 +370,7 @@ jobs:
 
   gpui-smoke:
     needs: [preflight, sign]
-    runs-on: blacksmith-6vcpu-macos-27
+    runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 60
     defaults:
       run:

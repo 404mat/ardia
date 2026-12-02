@@ -130,7 +130,7 @@ fn window_of(replay: &Replay) -> WindowId {
 fn context(state: &BrowserState, window: &WindowId, hold: TabHold) -> DropContext {
     let w = state.window(window.as_str()).expect("window");
     let s = sections(state, window.as_str());
-    let (pins, groups, tiles, order, splits, heads) = DropContext::tables_for(state, &s);
+    let (pins, groups, tiles, order, splits, folded) = DropContext::tables_for(state, &s);
     let (profile, current) = page_of(s.profile.as_ref(), &w.profile_id);
     DropContext {
         window: window.as_str().to_owned(),
@@ -144,7 +144,7 @@ fn context(state: &BrowserState, window: &WindowId, hold: TabHold) -> DropContex
         selection: Rc::new(w.chrome.selection.clone()),
         splits,
         hold_groups: hold == TabHold::Group,
-        heads,
+        folded,
     }
 }
 

@@ -94,6 +94,9 @@ jobs:
           manager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$manager" --licenses > /dev/null || true
           "$manager" --install "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.1.12297006" "cmake;3.22.1" > /dev/null
+      - name: Talk to Me's engine (Phonon, built from source or restored)
+        if: ${{ hashFiles('.github/actions/phonon-android/action.yml') != '' }}
+        uses: ./.github/actions/phonon-android
       - name: The phone app's dependencies
         run: (cd apps/phone && pnpm install --frozen-lockfile)
       - name: Build the release APK (lab off, sync not offered)

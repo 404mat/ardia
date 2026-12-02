@@ -67,9 +67,7 @@ void RefuseMissingBundle() {
              << folder << "; quitting";
   NoteForTest("webui shell: the shell UI could not load from " + folder +
               "; quitting");
-  const DWORD background =
-      ::GetEnvironmentVariableW(L"ARDIA_BACKGROUND", nullptr, 0);
-  if (background == 0) {
+  if (!IsBackgroundLaunch()) {
     const std::wstring text = L"Ardia couldn't start: the browser UI is "
                               L"missing from " +
                               base::UTF8ToWide(folder) +
@@ -192,9 +190,7 @@ void RefuseIncompleteMigration(StartupMigrationResult migration) {
              << outcome << "); not opening the shell on a partial copy";
   NoteForTest("webui shell: startup migration incomplete (" + outcome +
               "); quitting");
-  const DWORD background =
-      ::GetEnvironmentVariableW(L"ARDIA_BACKGROUND", nullptr, 0);
-  if (background == 0) {
+  if (!IsBackgroundLaunch()) {
     ::MessageBoxW(nullptr,
                   L"Ardia couldn't finish moving your data from the previous "
                   L"version, so it didn't open, to keep that data safe.\n\n"
