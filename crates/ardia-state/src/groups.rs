@@ -51,16 +51,12 @@ fn bounded_folder_look(row: &Value) -> Option<Value> {
         Some(Value::String(key)) => Some(GroupColor::from_key(key)?),
         _ => return None,
     };
-    let look = FolderLook::new(text("icon")?, color)?;
-    let mut kept = serde_json::Map::new();
-    kept.insert("icon".into(), look.icon.map_or(Value::Null, Value::String));
-    kept.insert(
-        "color".into(),
-        look.color.map_or(Value::Null, |c| Value::from(c.key())),
-    );
-    if let Some(engine) = text("engine")? {
-        kept.insert("engine".into(), Value::String(engine));
-    }
+    FolderLook::new(text("icon")?, color)?;
+    text("engine")?;
+    let kept: serde_json::Map<String, Value> = ["icon", "color", "engine"]
+        .into_iter()
+        .filter_map(|key| Some((key.to_owned(), row.get(key)?.clone())))
+        .collect();
     Some(Value::Object(kept))
 }
 

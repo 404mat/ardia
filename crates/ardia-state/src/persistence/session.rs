@@ -758,6 +758,7 @@ mod tests {
             "folderLooks": {
                 "f1": {"icon": "symbol:star.fill", "color": "blue", "engine": ""},
                 "f2": {"icon": null, "color": "chartreuse"},
+                "f5": {"color": "red", "note": "extra"},
                 "f3": {"icon": null, "color": null},
                 "f4": "not a row"
             }
@@ -780,7 +781,10 @@ mod tests {
         );
         assert_eq!(
             data.extra["folderLooks"],
-            json!({"f1": {"icon": "symbol:star.fill", "color": "blue", "engine": ""}})
+            json!({
+                "f1": {"icon": "symbol:star.fill", "color": "blue", "engine": ""},
+                "f5": {"color": "red"}
+            })
         );
         assert_eq!(data.tabs.len(), 1);
         assert!(!data.row_tables);

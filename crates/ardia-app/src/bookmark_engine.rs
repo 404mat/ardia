@@ -834,7 +834,16 @@ impl AppCoordinator {
                             gone.push(folder);
                         }
                     }
-                    me.forget_folder_looks(&engine, gone, consent);
+                    let reread = me
+                        .bridge
+                        .lock()
+                        .bookmark_sync
+                        .engines
+                        .get(&engine)
+                        .is_none_or(|e| e.need_read);
+                    if !reread {
+                        me.forget_folder_looks(&engine, gone, consent);
+                    }
                     me.finish_bookmark_work(&engine, false);
                     return;
                 }
