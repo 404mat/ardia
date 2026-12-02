@@ -460,6 +460,7 @@ impl AppCoordinator {
                         window: site.window.clone(),
                         window_number: None,
                         command: action.command.to_owned(),
+                        mouse_flags: None,
                     });
                 }
             }
