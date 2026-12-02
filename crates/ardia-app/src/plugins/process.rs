@@ -528,11 +528,8 @@ impl Running {
         unsafe {
             libc::kill(-pid, libc::SIGTERM);
         }
-        std::thread::spawn(move || {
-            std::thread::sleep(grace);
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
-            }
+        crate::counted::schedule_under("plugin-terminate", grace, move || unsafe {
+            libc::kill(-pid, libc::SIGKILL);
         });
     }
 }
