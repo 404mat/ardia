@@ -167,6 +167,7 @@ pub struct SettingsWindowView {
     pub(crate) host: Arc<dyn UiHost>,
     pub(crate) state: Arc<BrowserState>,
     pub(crate) look: Look,
+    app_appearance: Option<ardia_state::settings::Appearance>,
     pub(crate) emit: Emit,
     pub(crate) focus: FocusHandle,
     pub(crate) search: Entity<TextInput>,
@@ -221,6 +222,8 @@ pub struct SettingsWindowView {
     pub(crate) scroll: gpui::ScrollHandle,
     restoring_scroll: Option<(gpui::Pixels, Option<ardia_telemetry::Consent>)>,
     backdrop: BackdropDriver,
+    window_active: bool,
+    holding_theme_key_look: bool,
     interceptor: Option<Subscription>,
     _store: StoreLink,
     _host: HostLink,
@@ -246,14 +249,7 @@ impl SettingsWindowView {
         let new_tab_url = cx.new(|cx| TextInput::new("New Tab page", cx));
         let rename_input = cx.new(|cx| TextInput::new("Profile name", cx));
         let site_input = cx.new(|cx| TextInput::new("youtube.com", cx));
-        let style = InputStyle {
-            text: look.p.text,
-            placeholder: look.p.placeholder,
-            caret: hsla(look.theme.caret_color(ardia_theme::FieldSurface::Field)),
-            selection: look.p.selection,
-            font_size: crate::primitives::tokens::type_size::body(),
-            weight: gpui::FontWeight::NORMAL,
-        };
+        let style = Self::input_style(&look);
         search.update(cx, |input, cx| input.set_style(style, cx));
         shortcut_search.update(cx, |input, cx| input.set_style(style, cx));
         profile_name.update(cx, |input, cx| input.set_style(style, cx));
@@ -280,7 +276,8 @@ impl SettingsWindowView {
             }),
             cx.on_release(|this, cx| {
                 this.host.settings_pane_shown(None);
-                this.save_edits(cx)
+                this.save_edits(cx);
+                crate::window::set_theme_key_look_hold(false, &mut this.holding_theme_key_look, cx);
             }),
             cx.subscribe_in(&search, window, Self::on_search),
             cx.subscribe_in(&shortcut_search, window, Self::on_shortcut_search),
@@ -294,6 +291,8 @@ impl SettingsWindowView {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.report_pane(window.is_window_active());
+                this.window_active = crate::window::looks_active(window);
+                this.sync_theme_key_look(cx);
                 if !window.is_window_active() {
                     this.stop_recording(cx);
                 } else {
@@ -338,6 +337,7 @@ impl SettingsWindowView {
             host,
             state,
             look,
+            app_appearance: None,
             focus: cx.focus_handle(),
             search,
             query: String::new(),
@@ -391,11 +391,14 @@ impl SettingsWindowView {
             scroll: gpui::ScrollHandle::new(),
             restoring_scroll: None,
             backdrop: BackdropDriver::default(),
+            window_active: crate::window::looks_active(window),
+            holding_theme_key_look: false,
             interceptor: None,
             _store: store,
             _host: host_link,
             _subscriptions: subscriptions,
         };
+        view.sync_app_appearance(cx);
         view.backdrop.aim(
             sidebar_material(view.look.backdrop(crate::window::looks_active(window))),
             false,
@@ -412,7 +415,13 @@ impl SettingsWindowView {
         if let Some(destination) = requested {
             view.land(destination, window, cx);
         }
+        view.sync_theme_key_look(cx);
         view
+    }
+
+    fn sync_theme_key_look(&mut self, cx: &mut Context<Self>) {
+        let active = self.window_active && self.pane == Pane::Profiles && self.sub.detail.is_none();
+        crate::window::set_theme_key_look_hold(active, &mut self.holding_theme_key_look, cx);
     }
 
     fn arrive(
@@ -468,6 +477,7 @@ impl SettingsWindowView {
         if let Some(row) = destination.reveal {
             self.reveal(row, cx);
         }
+        self.sync_theme_key_look(cx);
         cx.notify();
     }
 
@@ -483,6 +493,7 @@ impl SettingsWindowView {
         if let Some(row) = destination.reveal {
             self.reveal(row, cx);
         }
+        self.sync_theme_key_look(cx);
         cx.notify();
     }
 
@@ -554,6 +565,7 @@ impl SettingsWindowView {
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         }
         self.pane = pane;
+        self.sync_theme_key_look(cx);
         cx.notify();
     }
 
@@ -592,6 +604,7 @@ impl SettingsWindowView {
             self.restoring_scroll =
                 (scroll.y != px(0.)).then(|| (scroll.y, ardia_telemetry::consent_now()));
             self.scroll.set_offset(scroll);
+            self.sync_theme_key_look(cx);
             cx.notify();
         }
     }
@@ -630,6 +643,7 @@ impl SettingsWindowView {
         self.sub.detail = detail;
         self.menu = None;
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.sync_theme_key_look(cx);
         cx.notify();
     }
 
@@ -638,6 +652,7 @@ impl SettingsWindowView {
             self.history.back.retain(|stop| stop.place.detail.is_none());
             self.history.forward.clear();
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.sync_theme_key_look(cx);
             cx.notify();
         }
     }
@@ -731,8 +746,51 @@ impl SettingsWindowView {
         &self.sync_status
     }
 
+    fn input_style(look: &Look) -> InputStyle {
+        InputStyle {
+            text: look.p.text,
+            placeholder: look.p.placeholder,
+            caret: hsla(look.theme.caret_color(ardia_theme::FieldSurface::Field)),
+            selection: look.p.selection,
+            font_size: crate::primitives::tokens::type_size::body(),
+            weight: gpui::FontWeight::NORMAL,
+        }
+    }
+
+    fn sync_input_styles(&self, cx: &mut Context<Self>) {
+        let style = Self::input_style(&self.look);
+        let field_style = crate::primitives::text_input::text_field_style(&self.look);
+        self.search
+            .update(cx, |input, cx| input.set_style(style, cx));
+        self.shortcut_search
+            .update(cx, |input, cx| input.set_style(style, cx));
+        self.profile_name
+            .update(cx, |input, cx| input.set_style(style, cx));
+        self.sheet_amount
+            .update(cx, |input, cx| input.set_style(style, cx));
+        self.new_tab_url
+            .update(cx, |input, cx| input.set_style(style, cx));
+        self.rename_input
+            .update(cx, |input, cx| input.set_style(style, cx));
+        self.site_input
+            .update(cx, |input, cx| input.set_style(style, cx));
+        self.automations.set_style(style, cx);
+        self.extras.set_style(style, field_style, cx);
+        self.sub.set_style(field_style, cx);
+        self.sync.set_style(field_style, cx);
+    }
+
+    fn sync_app_appearance(&mut self, cx: &mut App) {
+        let setting = self.state.settings.appearance;
+        if self.app_appearance != Some(setting) {
+            self.app_appearance = Some(setting);
+            cx.set_window_appearance(crate::look::app_appearance(setting));
+        }
+    }
+
     fn on_host_data(&mut self, _: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
         if self.look.refresh(&self.state, "", window.appearance()) {
+            self.sync_input_styles(cx);
             self.backdrop.aim(
                 sidebar_material(self.look.backdrop(crate::window::looks_active(window))),
                 false,
@@ -746,7 +804,7 @@ impl SettingsWindowView {
         cx.notify();
     }
 
-    fn confirm_delete_profile(&mut self, cx: &mut Context<Self>) {
+    fn confirm_delete_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(profile) = panes::selected_profile(self) else {
             return;
         };
@@ -756,12 +814,9 @@ impl SettingsWindowView {
         if self.state.profile_order.len() <= 1 {
             return;
         }
-        let Some(window) = self.state.main_window_for(None).cloned() else {
-            return;
-        };
         let answer = self
             .host
-            .confirm_in_window(window, delete_profile_question(&name));
+            .confirm_attached(window, delete_profile_question(&name));
         let host = self.host.clone();
         cx.spawn(async move |_, _| {
             if answer.await.unwrap_or(false) {
@@ -871,7 +926,9 @@ impl SettingsWindowView {
         }
         self.system.top_tabs = Some(self.shows_top_tabs());
         crate::scale::sync(&self.state, cx);
+        self.sync_app_appearance(cx);
         if self.look.refresh(&self.state, "", window.appearance()) {
+            self.sync_input_styles(cx);
             self.backdrop.aim(
                 sidebar_material(self.look.backdrop(crate::window::looks_active(window))),
                 false,
@@ -880,6 +937,7 @@ impl SettingsWindowView {
         }
         self.backdrop.apply(window, std::time::Instant::now());
         keybindings::sync(&self.state, cx);
+        self.sync_theme_key_look(cx);
         cx.notify();
     }
 
@@ -1180,7 +1238,7 @@ impl SettingsWindowView {
             }),
             "delete" => {
                 self.profile = Some(profile);
-                self.confirm_delete_profile(cx);
+                self.confirm_delete_profile(window, cx);
             }
             _ => {}
         }
@@ -1508,6 +1566,11 @@ impl SettingsWindowView {
                 let Some(shortcut) = shortcut_of(&keystroke) else {
                     return;
                 };
+                let shortcut = keybindings::desktop_quit_modifiers(
+                    ardia_state::shortcuts::Platform::current(),
+                    &id,
+                    shortcut,
+                );
                 cx.stop_propagation();
                 let _ = view.update(cx, |view, cx| {
                     let before = view.hide_tabs_keys_here(&id);
@@ -1611,7 +1674,7 @@ impl SettingsWindowView {
                 self.refresh_system();
                 cx.notify();
             }
-            "settings:deleteProfile" => self.confirm_delete_profile(cx),
+            "settings:deleteProfile" => self.confirm_delete_profile(window, cx),
             other if other.starts_with("settings:hoverShortcut:") => {
                 let rest = &other["settings:hoverShortcut:".len()..];
                 let next = match rest.split_once(':') {

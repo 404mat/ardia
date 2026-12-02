@@ -10,7 +10,6 @@ use ardia_state::model::TabLayout;
 use ardia_state::settings::{Settings, SettingsPatch};
 use ardia_state::shortcuts::Platform;
 use ardia_state::{Action, ProfileId};
-use ardia_theme::ProfileTheme;
 use gpui::{
     AnyElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::*, rgb,
@@ -1234,18 +1233,12 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     let Some(profile_id) = selected_profile(view) else {
         return div().into_any_element();
     };
-    let Some(profile) = view.state.profile(profile_id.as_str()) else {
+    let Some(target) =
+        te::ThemeTarget::from_state(&view.state, &profile_id, view.look.system_dark())
+    else {
         return div().into_any_element();
     };
-    let preset = profile.color.preset();
-    let target = te::ThemeTarget {
-        profile: profile_id.clone(),
-        stored: profile.theme.clone(),
-        original: ProfileTheme::starting(preset.spec().swatch),
-        preset,
-        follows_app: view.state.settings.spaces_follow_appearance,
-        app_dark: p.dark,
-    };
+    let preset = target.preset;
     let detail = target.detail();
     let chosen = Some(preset);
     let edited = target
@@ -1339,7 +1332,7 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                 .child(div().flex_none().child({
                     let emit = view.emit.clone();
                     let host = view.host.clone();
-                    let profile = profile_id.clone();
+                    let profile = profile_id;
                     PushButton::new("theme-import-arc", "Import from Arc…", &p).on_click(
                         move |_, window, cx| {
                             te::import_from_arc(
@@ -1987,10 +1980,16 @@ fn shortcut_sections(
 
 fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
     let platform = Platform::current();
-    let map = view.state.shortcut_map(platform);
+    let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
     let overrides = &view.state.settings.shortcuts;
+    let map = crate::keybindings::resolve_bindings(platform, &sources, overrides);
     let paths = menu_paths();
-    let mut listed: Vec<(&'static str, &'static str, Option<String>)> = COMMANDS
+    let mut listed: Vec<(
+        &'static str,
+        &'static str,
+        Option<ardia_state::shortcuts::Shortcut>,
+        Option<String>,
+    )> = COMMANDS
         .iter()
         .filter(|spec| spec.command != Command::TabSwitcher)
         .filter(|spec| {
@@ -2005,17 +2004,23 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
             (SWITCHER_FORWARD, "Tab Switcher (forward)"),
             (SWITCHER_BACKWARD, "Tab Switcher (backward)"),
         ])
-        .map(|(id, title)| (id, title, map.primary(id).map(|s| s.format(platform))))
+        .map(|(id, title)| {
+            let primary = map.primary(id).copied();
+            let shown = primary.map(|s| {
+                crate::keybindings::desktop_quit_modifiers(platform, id, s).format(platform)
+            });
+            (id, title, primary, shown)
+        })
         .collect();
-    listed.sort_by_key(|(id, _, _)| menu_position(id));
+    listed.sort_by_key(|(id, _, _, _)| menu_position(id));
     listed
         .iter()
-        .map(|(id, title, shown)| {
+        .map(|(id, title, primary, shown)| {
             let path = paths.get(*id).cloned().unwrap_or_default();
             let conflicts = listed
                 .iter()
-                .filter(|(other, _, keys)| other != id && keys.is_some() && *keys == *shown)
-                .map(|(_, title, _)| *title)
+                .filter(|(other, _, keys, _)| other != id && keys.is_some() && *keys == *primary)
+                .map(|(_, title, _, _)| *title)
                 .collect();
             ShortcutEntry {
                 id,
@@ -3698,12 +3703,19 @@ fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
         return Vec::new();
     };
     let platform = Platform::current();
-    let map = view.state.shortcut_map(platform);
+    let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
+    let map =
+        crate::keybindings::resolve_bindings(platform, &sources, &view.state.settings.shortcuts);
     let keys = combo.format(platform);
     let paths = menu_paths();
     COMMANDS
         .iter()
-        .filter(|spec| map.primary(spec.command.id()) == Some(&combo))
+        .filter(|spec| {
+            map.primary(spec.command.id()).is_some_and(|primary| {
+                crate::keybindings::desktop_quit_modifiers(platform, spec.command.id(), *primary)
+                    == combo
+            })
+        })
         .map(|spec| {
             let id = spec.command.id();
             let mut path = vec!["Shortcuts".to_owned()];

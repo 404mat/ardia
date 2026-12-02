@@ -1082,6 +1082,14 @@ impl VisualTestContext {
         self.simulate_window_scale_factor_change(self.window, scale_factor)
     }
 
+    #[allow(missing_docs)]
+    pub fn simulate_appearance_change(&self, appearance: crate::WindowAppearance) {
+        self.cx
+            .test_window(self.window)
+            .simulate_appearance_change(appearance);
+        self.background_executor.run_until_parked();
+    }
+
     /// Returns the bounds of the element with the given debug selector.
     ///
     /// Returns `None` in builds without `debug_assertions`, which don't record

@@ -1,4 +1,5 @@
 use ardia_state::model::TabLayout;
+use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, TabId};
 use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px};
 
@@ -123,4 +124,42 @@ fn a_double_click_that_selects_a_strip_tab_does_not_close_it(cx: &mut TestAppCon
         browser.state().tab(second.as_str()).is_none(),
         "a close click that follows no selecting press still closes"
     );
+}
+
+#[gpui::test]
+fn the_selected_strip_tab_meets_its_feet_on_one_device_pixel_at_every_interface_size(
+    cx: &mut TestAppContext,
+) {
+    let browser = top_strip(cx);
+    let tabs: Vec<TabId> = (0..6)
+        .map(|i| browser.new_tab(cx, &format!("https://seam{i}.example/")))
+        .collect();
+    for percent in (80..=150).step_by(5) {
+        let scale = f64::from(percent) / 100.0;
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: SettingsPatch::new().set("interfaceScale", serde_json::json!(scale)),
+                from_sync: false,
+            },
+        );
+        for tab in &tabs {
+            browser.act(cx, Action::ActivateTab { tab: tab.clone() });
+            browser.redraw(cx);
+            let mut drawn = |name: &'static str| {
+                browser
+                    .bounds(cx, name)
+                    .unwrap_or_else(|| panic!("{name} is drawn at {scale}"))
+            };
+            let body = drawn("strip-selected-body");
+            let left = drawn("strip-selected-foot:left");
+            let right = drawn("strip-selected-foot:right");
+            assert_eq!(
+                (left.right(), body.right(), left.bottom(), right.bottom()),
+                (body.left(), right.left(), body.bottom(), body.bottom()),
+                "the feet meet the body at {scale} with the chip at {:?}",
+                body.left()
+            );
+        }
+    }
 }

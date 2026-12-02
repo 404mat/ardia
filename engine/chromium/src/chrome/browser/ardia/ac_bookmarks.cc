@@ -24,6 +24,7 @@
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/bookmarks/browser/bookmark_client.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_model_observer.h"
 #include "components/bookmarks/browser/bookmark_node.h"
@@ -255,7 +256,8 @@ struct BookmarkOp {
   bool folder = false;
   bool if_absent = false;
   double added = 0;
-  std::string key;
+  std::optional<std::string> key;
+  bool invalid_key = false;
 };
 
 std::optional<BookmarkOp> ParseOp(const base::Value& value) {
@@ -288,7 +290,14 @@ std::optional<BookmarkOp> ParseOp(const base::Value& value) {
   op.folder = string_at("k") == "f";
   op.if_absent = dict->FindBool("ifAbsent").value_or(false);
   op.added = dict->FindDouble("a").value_or(0);
-  op.key = string_at("key").value_or("");
+  op.key = string_at("key");
+  if (const base::Value* key = dict->Find("key"); key && !op.key) {
+    if (key->is_none()) {
+      op.key.emplace();
+    } else {
+      op.invalid_key = true;
+    }
+  }
   return op;
 }
 
@@ -318,10 +327,21 @@ Result Apply(BookmarkModel* model, const BookmarkOp& op) {
     return Result::kApplied;
   }
   if (op.kind == Kind::kUpdate) {
-    if (!node || model->is_permanent_node(node)) {
+    if (op.invalid_key) {
+      return Result::kInvalid;
+    }
+    if (!node || model->is_permanent_node(node) ||
+        model->client()->IsNodeManaged(node)) {
       return Result::kFailed;
     }
     Update(model, node, op.title, op.url);
+    if (op.key) {
+      if (op.key->empty()) {
+        model->DeleteNodeMetaInfo(node, kSyncKey);
+      } else {
+        model->SetNodeMetaInfo(node, kSyncKey, *op.key);
+      }
+    }
     return Result::kApplied;
   }
   const BookmarkNode* parent = op.parent ? Find(model, *op.parent) : nullptr;
@@ -358,8 +378,8 @@ Result Apply(BookmarkModel* model, const BookmarkOp& op) {
   }
   const size_t at = Clamp(index, parent);
   BookmarkNode::MetaInfoMap meta;
-  if (!op.key.empty()) {
-    meta[kSyncKey] = op.key;
+  if (op.key && !op.key->empty()) {
+    meta[kSyncKey] = *op.key;
   }
   const std::u16string title16 = base::UTF8ToUTF16(op.title.value_or(""));
   if (op.folder) {

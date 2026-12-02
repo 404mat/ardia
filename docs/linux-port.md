@@ -491,12 +491,9 @@ fake device, "Ardia Test Sink", and records routes without sending anything anyw
   omitted selector means shared. Apply, capture-base, materialize, files and check all use the same selection.
 - **Series bases.** Mac arm64 keeps `series-base`. Other targets use `series-base-<os>-<cpu>`, and recorded platform
   metadata stops one target's base being reused for another.
-- **Split patches.** Three patches that mixed shared and Cocoa changes are split:
-  - `chromium-window-hosted.patch` keeps the shared last-tab and window lifetime changes, and
-    `chromium-window-hosted-mac.patch` carries the Cocoa view behaviour;
-  - CEF carryover and Helium branding have shared, `-mac` and `-linux` parts. Duplicate hunks live only in the
-    platform part.
-  - The Mac series materializes to the same files as before.
+- **Hosted windows.** The Linux Browser owns the shell window, so `chromium-window-hosted.patch`
+  keeps it alive with an empty strip. Extension lookups and tab strip colours handle empty strips.
+  `chromium-window-hosted-mac.patch` carries the Cocoa view behaviour.
 - **Shared engine code.** Linux-only behaviour in shared `ac_*` files sits behind `BUILDFLAG(IS_LINUX)`:
   - the wiped secret reply (`Reply::SendSecret`, `SecretUTF8`);
   - card-number reauthentication;
@@ -1769,10 +1766,16 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
 - **Native messaging hosts.** Ardia looks for `<name>.json` in this order:
   1. `<Ardia data dir>/NativeMessagingHosts` (by default `~/.config/ardia/NativeMessagingHosts`);
   2. `~/.config/google-chrome/NativeMessagingHosts` (Helium's base patch; honours `CHROME_CONFIG_HOME`);
-  3. `~/.config/chromium/NativeMessagingHosts` (`chromium-linux-native-messaging-hosts.patch`; honours
-     `CHROME_CONFIG_HOME`, then `XDG_CONFIG_HOME`);
+  3. `~/.config/chromium/NativeMessagingHosts` for direct Chromium launches;
   4. `/etc/chromium/native-messaging-hosts`;
   5. `/etc/opt/chrome/native-messaging-hosts`.
+
+  At GPUI launch, Ardia syncs usable manifests from `~/.config/chromium/NativeMessagingHosts` into its own
+  user-data directory and watches both browser source directories for changes. The source honors absolute
+  `CHROME_CONFIG_HOME` and `XDG_CONFIG_HOME` overrides, in that order. Ardia keeps
+  manually installed manifests and lets the Chrome user directory win over the Chromium user directory.
+  A temporarily unreadable source manifest keeps its previously synced copy.
+  Chromium handles system manifests directly and applies its native messaging policies.
 
   Hosts installed for Chrome or Chromium, such as Bitwarden and KeePassXC, are found without changes, because Web
   Store installs keep their Chrome ids for `allowed_origins`. Two exceptions:
