@@ -731,10 +731,14 @@ fn a_synced_profile_from_another_device_is_added_and_removed_through_the_socket(
         let status = rig.result("sync.status", json!({}));
         (status["enabled"] == true && status["status"] == "updated").then_some(())
     });
+    let cycle = |rig: &mut Rig| {
+        let mut ran = ui_bridge::action(&rig.app, SyncAction::SyncNow);
+        rig.until("a sync cycle", |_| ran.try_recv().ok().flatten());
+    };
     let made = rig.result("profiles.create", json!({ "name": "Work" }));
     let work = made["id"].as_str().expect("a profile id").to_owned();
-    rig.result("sync.now", json!({}));
-    rig.result("sync.now", json!({}));
+    cycle(&mut rig);
+    cycle(&mut rig);
     let offered = |rig: &mut Rig| -> Option<String> {
         rig.result("sync.status", json!({}))["remoteProfiles"]
             .as_array()?
@@ -748,8 +752,8 @@ fn a_synced_profile_from_another_device_is_added_and_removed_through_the_socket(
                 profile: ardia_state::ProfileId::from(id),
             })
             .expect("delete");
-        rig.result("sync.now", json!({}));
-        rig.result("sync.now", json!({}));
+        cycle(rig);
+        cycle(rig);
     };
     delete(&mut rig, &work);
     let sync_id = rig.until("Work to be offered", offered);
@@ -798,7 +802,7 @@ fn a_synced_profile_from_another_device_is_added_and_removed_through_the_socket(
         true,
     );
     assert_eq!(removed["result"]["removed"], true, "{removed}");
-    rig.result("sync.now", json!({}));
+    cycle(&mut rig);
     assert_eq!(offered(&mut rig), None, "Remove takes it off the list");
     assert_eq!(
         rig.error("sync.removeRemoteProfile", json!({ "syncId": sync_id }))
