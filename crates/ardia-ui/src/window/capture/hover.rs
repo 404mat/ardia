@@ -47,8 +47,9 @@ impl BrowserWindowView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let pointer =
-            Some(page_point(pane, window.mouse_position())).filter(|point| inside(pane, *point));
+        let pointer = (!self.capture.pointer_left)
+            .then(|| page_point(pane, window.mouse_position()))
+            .filter(|point| inside(pane, *point));
         let viewport = (pane.x, pane.y, pane.w, pane.h);
         let outcome = self.capture.blocks.sync(viewport, ready, pointer);
         self.apply_blocks(outcome, cx);
@@ -120,6 +121,7 @@ impl BrowserWindowView {
         event: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
+        self.capture.pointer_left = false;
         if self.capture.press.is_some() || event.pressed_button.is_some() {
             return;
         }
@@ -135,6 +137,7 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn capture_left(&mut self, cx: &mut Context<Self>) {
+        self.capture.pointer_left = true;
         if self.capture.press.is_some() {
             return;
         }

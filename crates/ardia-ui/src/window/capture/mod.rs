@@ -30,6 +30,7 @@ struct Painted {
 pub struct CaptureUi {
     focus: FocusHandle,
     press: Option<CapturePress>,
+    pointer_left: bool,
     held_focus: bool,
     ending: bool,
     refreshes: model::Refreshes,
@@ -47,6 +48,7 @@ impl CaptureUi {
         CaptureUi {
             focus,
             press: None,
+            pointer_left: false,
             held_focus: false,
             ending: false,
             refreshes: model::Refreshes::default(),
@@ -61,6 +63,7 @@ impl CaptureUi {
     }
 
     fn forget_blocks(&mut self) {
+        self.pointer_left = false;
         self.blocks = self.blocks.fresh();
         self.lens = lens::LensSpring::default();
         self.aimed = None;
@@ -236,6 +239,7 @@ impl BrowserWindowView {
     ) {
         cx.stop_propagation();
         window.prevent_default();
+        self.capture.pointer_left = false;
         self.capture.press = Some(CapturePress::at(
             page_point(pane, event.position),
             pane_points(pane),
