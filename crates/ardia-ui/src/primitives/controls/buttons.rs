@@ -126,6 +126,13 @@ fn interactive(
     (element, interaction)
 }
 
+fn block_disabled_mouse(element: Stateful<Div>, enabled: bool) -> Stateful<Div> {
+    element.when(!enabled, |this| {
+        this.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+    })
+}
+
 fn clicks(
     element: Stateful<Div>,
     handler: Option<ClickHandler>,
@@ -331,7 +338,7 @@ impl RenderOnce for IconButton {
             .label
             .or_else(|| self.tip.as_ref().map(|(text, _)| text.clone()));
         let handler = self.on_click.filter(|_| enabled);
-        clicks(element, handler, label)
+        block_disabled_mouse(clicks(element, handler, label), enabled)
             .aria_disabled(!enabled)
             .relative()
             .flex_none()
@@ -565,10 +572,13 @@ impl RenderOnce for TextButton {
             .whitespace_nowrap()
             .when(underline, |this| this.underline())
             .child(div().relative().child(self.title.clone()));
-        clicks(element, self.on_click.filter(|_| enabled), Some(self.title))
-            .aria_disabled(!enabled)
-            .flex_none()
-            .child(press_scaled(body, shown.scale))
+        block_disabled_mouse(
+            clicks(element, self.on_click.filter(|_| enabled), Some(self.title)),
+            enabled,
+        )
+        .aria_disabled(!enabled)
+        .flex_none()
+        .child(press_scaled(body, shown.scale))
     }
 }
 
@@ -782,11 +792,14 @@ impl RenderOnce for PillButton {
                 }
             })
             .child(div().relative().child(self.title.clone()));
-        clicks(element, self.on_click.filter(|_| enabled), Some(self.title))
-            .aria_disabled(!enabled)
-            .flex_none()
-            .when(!enabled, |this| this.opacity(DISABLED_OPACITY))
-            .child(press_scaled(body, shown.scale))
+        block_disabled_mouse(
+            clicks(element, self.on_click.filter(|_| enabled), Some(self.title)),
+            enabled,
+        )
+        .aria_disabled(!enabled)
+        .flex_none()
+        .when(!enabled, |this| this.opacity(DISABLED_OPACITY))
+        .child(press_scaled(body, shown.scale))
     }
 }
 
@@ -859,10 +872,13 @@ impl RenderOnce for StepperButton {
             p.control_hover
         };
         let tip = self.tip;
-        clicks(
-            element,
-            self.on_click.filter(|_| enabled),
-            Some(tip.clone()),
+        block_disabled_mouse(
+            clicks(
+                element,
+                self.on_click.filter(|_| enabled),
+                Some(tip.clone()),
+            ),
+            enabled,
         )
         .aria_disabled(!enabled)
         .relative()
@@ -1485,7 +1501,7 @@ impl RenderOnce for PushButton {
                     press(event, window, cx);
                 })
             });
-        clicks(element, on_click, Some(self.label))
+        block_disabled_mouse(clicks(element, on_click, Some(self.label)), enabled)
             .when_some(focus, |this, focus| {
                 this.track_focus(&focus)
                     .on_key_down(|event: &gpui::KeyDownEvent, _, cx| {

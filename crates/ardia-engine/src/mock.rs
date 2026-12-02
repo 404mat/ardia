@@ -90,6 +90,7 @@ struct MockState {
     next_chrome_tab: i32,
     page_script: Option<String>,
     default_profile: Option<EngineProfileId>,
+    profile_root: Option<String>,
     profiles: BTreeMap<EngineProfileId, MockProfile>,
     windows: BTreeMap<EngineWindowId, MockWindow>,
     tabs: BTreeMap<EngineTabId, MockTab>,
@@ -155,10 +156,11 @@ impl MockState {
 
     fn add_profile(&mut self, name: &str, off_the_record: bool) -> EngineProfileId {
         let id = EngineProfileId::from_raw(self.mint()).expect("ids start at one");
+        let root = self.profile_root.as_deref().unwrap_or("/mock");
         let path = if off_the_record {
-            format!("/mock/{name}/OTR")
+            format!("{root}/{name}/OTR")
         } else {
-            format!("/mock/{name}")
+            format!("{root}/{name}")
         };
         self.profiles.insert(
             id,
@@ -266,6 +268,14 @@ impl MockState {
         {
             entry.title = title_for(&to);
             entry.url = to;
+        }
+        if std::mem::take(&mut tab.info.discarded) {
+            tab.info.discard_reason = None;
+            out.push(EngineEvent::DiscardedChanged {
+                tab: id,
+                discarded: false,
+                reason: None,
+            });
         }
         let Some(entry) = tab.history.get(tab.index).cloned() else {
             return;
@@ -475,6 +485,19 @@ impl MockBrowserEngine {
 
     pub fn set_sleeps_unused_natively(&self, natively: bool) {
         self.state.lock().lacks_sleep_if_unused = !natively;
+    }
+
+    pub fn set_profile_root(&self, root: impl Into<String>) {
+        let root = root.into();
+        let mut state = self.state.lock();
+        for profile in state.profiles.values_mut() {
+            profile.info.path = if profile.info.off_the_record {
+                format!("{root}/{}/OTR", profile.info.name)
+            } else {
+                format!("{root}/{}", profile.info.name)
+            };
+        }
+        state.profile_root = Some(root);
     }
 
     pub fn gate(&self) -> &crate::mock_gate::ReplyGate {
@@ -1712,7 +1735,6 @@ impl BrowserEngine for MockBrowserEngine {
                         current: true,
                     });
                     entry.index = entry.history.len() - 1;
-                    entry.info.discarded = false;
                     state.finish_load(tab, &mut events);
                 }
                 TabCommand::GoBack | TabCommand::GoForward | TabCommand::GoToOffset { .. } => {
@@ -1733,7 +1755,6 @@ impl BrowserEngine for MockBrowserEngine {
                     let entry = state.tab(tab)?;
                     let needed =
                         !matches!(command, TabCommand::LoadIfNeeded) || entry.info.discarded;
-                    entry.info.discarded = false;
                     if needed {
                         state.finish_load(tab, &mut events);
                     }

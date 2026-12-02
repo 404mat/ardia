@@ -426,6 +426,15 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"UNNotificationRequest", "identifier", () -> *mut NSString);
     class!(a, c"NSApplication", "sharedApplication", () -> MaybeGot);
     inst!(a, c"NSApplication", "activateIgnoringOtherApps:", (Bool) -> ());
+    inst!(a, c"NSApplication", "isActive", () -> Bool);
+    class!(a, c"NSRunningApplication", "currentApplication", () -> MaybeGot);
+    inst!(a, c"NSRunningApplication", "activateWithOptions:", (usize) -> Bool);
+    inst!(a, c"NSView", "superview", () -> MaybeGot);
+    inst!(a, c"NSView", "isHidden", () -> Bool);
+    inst!(a, c"NSView", "setHidden:", (Bool) -> ());
+    inst!(a, c"NSWindow", "isMiniaturized", () -> Bool);
+    inst!(a, c"NSWindow", "deminiaturize:", (*const AnyObject) -> ());
+    inst!(a, c"NSWindow", "makeKeyAndOrderFront:", (*const AnyObject) -> ());
     class!(a, ?c"WKWebsiteDataStore", "_sharedServiceWorkerNotificationManager", () -> *const Opaque);
     inst!(a, ?c"WKProcessPool", "_notificationManagerForTesting", () -> *const Opaque);
     let _: Option<(Block, Opaque, &NSEvent, NSString)> = None;

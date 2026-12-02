@@ -1,4 +1,5 @@
 use ardia_state::ProfileId;
+use ardia_state::extension_rules::{ExtensionInstallSource, is_extension_id, web_store_detail_url};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -655,7 +656,7 @@ pub struct InstalledExtension {
     pub may_modify: bool,
     pub errors: Vec<String>,
     pub path: Option<String>,
-    pub from_web_store: bool,
+    pub source: ExtensionInstallSource,
     pub web_store_url: Option<String>,
 }
 
@@ -670,6 +671,13 @@ pub fn extensions_of(value: &Value) -> Vec<InstalledExtension> {
             if id.is_empty() {
                 return None;
             }
+            let source = ExtensionInstallSource::from_engine_row(row);
+            let web_store_url = (source == ExtensionInstallSource::WebStore)
+                .then(|| {
+                    optional(row, "webStoreUrl")
+                        .or_else(|| is_extension_id(&id).then(|| web_store_detail_url(&id)))
+                })
+                .flatten();
             Some(InstalledExtension {
                 name: optional(row, "name").unwrap_or_else(|| id.clone()),
                 id,
@@ -688,8 +696,8 @@ pub fn extensions_of(value: &Value) -> Vec<InstalledExtension> {
                 may_modify: flag(row, "mayModify"),
                 errors: strings(row, "errors"),
                 path: optional(row, "path"),
-                from_web_store: flag(row, "fromWebStore"),
-                web_store_url: optional(row, "webStoreUrl"),
+                source,
+                web_store_url,
             })
         })
         .collect()
@@ -714,10 +722,10 @@ impl InstalledExtension {
         format!(
             "  {}{}",
             self.version,
-            if self.from_web_store {
-                ""
-            } else {
+            if self.source == ExtensionInstallSource::Unpacked {
                 " · Developer"
+            } else {
+                ""
             }
         )
     }
@@ -735,10 +743,10 @@ impl InstalledExtension {
         format!(
             "Version {}{}",
             self.version,
-            if self.from_web_store {
-                " · Chrome Web Store"
-            } else {
-                " · Unpacked"
+            match self.source {
+                ExtensionInstallSource::WebStore => " · Chrome Web Store",
+                ExtensionInstallSource::Unpacked => " · Unpacked",
+                ExtensionInstallSource::Other => "",
             }
         )
     }
@@ -1127,7 +1135,7 @@ mod tests {
         let list = extensions_of(&json!({"extensions": [{
             "id": "abc", "name": "uBlock", "version": "1.2", "enabled": false,
             "errors": ["Broken manifest"], "description": "Blocks", "siteAccess": "ON_CLICK",
-            "fromWebStore": false
+            "location": "UNPACKED"
         }, {"name": "no id"}]}));
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].list_description(), "Broken manifest");
@@ -1139,6 +1147,28 @@ mod tests {
             site_pattern_label("https://a.com:8080/*"),
             "https://a.com:8080"
         );
+    }
+
+    #[test]
+    fn packaged_extensions_are_not_shown_as_unpacked() {
+        let id = "abcdefghijklmnopabcdefghijklmnop";
+        let list = extensions_of(&json!({"extensions": [
+            {"id": id, "location": "FROM_STORE", "version": "2"},
+            {"id": "internal", "location": "INTERNAL", "version": "2", "path": "/some/folder"},
+            {"id": "unknown", "location": "UNKNOWN", "version": "2"},
+            {"id": "explicit", "fromWebStore": true, "webStoreUrl": "https://chromewebstore.google.com/detail/abcdefghijklmnopabcdefghijklmnop"},
+            {"id": "folder", "path": "/some/folder", "version": "2"}
+        ]}));
+        assert_eq!(list[0].list_subtitle(), "  2");
+        assert_eq!(list[0].version_line(), "Version 2 · Chrome Web Store");
+        assert_eq!(list[0].web_store_url, Some(web_store_detail_url(id)));
+        for item in &list[1..3] {
+            assert_eq!(item.list_subtitle(), "  2");
+            assert_eq!(item.version_line(), "Version 2");
+            assert!(item.web_store_url.is_none());
+        }
+        assert_eq!(list[3].web_store_url, list[0].web_store_url);
+        assert_eq!(list[4].version_line(), "Version 2 · Unpacked");
     }
 
     #[test]
