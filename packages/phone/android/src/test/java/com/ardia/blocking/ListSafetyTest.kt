@@ -458,7 +458,7 @@ class ListSafetyTest {
             val good = cache.readBytes()
             val source = File(File(fixture.directory.file, "Lists"), "easylist.txt")
             fun readCache() = CompiledListFile.read(cache, "easylist", source.length(), source.lastModified())
-            assertNotNull(readCache())
+            val goodList = readCache()!!
 
             cache.writeBytes(good.copyOf(good.size / 2))
             assertNull(readCache())
@@ -471,9 +471,11 @@ class ListSafetyTest {
 
             val idLength = "easylist".toByteArray().size
             val forgedCount = good.copyOf()
-            val countOffset = 4 + 4 + 8 + 8 + 4 + idLength + 4 + 4 + 4
+            val countOffset = 4 + 4 + 4 + 8 + 8 + 4 + idLength + 4 + 4 + 4
             val skippedReasons = java.nio.ByteBuffer.wrap(forgedCount, countOffset - 4, 4).int
+            assertEquals("the offset lands on the skip-reason count", goodList.skipped.size, skippedReasons)
             val networkOffset = countOffset + skippedReasons * 8
+            assertEquals("the offset lands on the network count", goodList.network.size, java.nio.ByteBuffer.wrap(forgedCount, networkOffset, 4).int)
             java.nio.ByteBuffer.wrap(forgedCount, networkOffset, 4).putInt(Int.MAX_VALUE)
             cache.writeBytes(resealed(forgedCount))
             assertNull(readCache())
