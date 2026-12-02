@@ -341,11 +341,13 @@ fn coordinator() -> &'static OnceLock<Weak<AppCoordinator>> {
 }
 
 pub fn install(coordinator_ref: Weak<AppCoordinator>) {
-    if coordinator().set(coordinator_ref).is_err() {
-        return;
-    }
+    let first = coordinator().set(coordinator_ref).is_ok();
     #[cfg(target_os = "macos")]
-    mac::install();
+    if first {
+        mac::install();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = first;
 }
 
 pub fn shut_down() {
