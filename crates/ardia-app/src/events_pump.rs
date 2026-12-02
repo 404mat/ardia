@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -27,6 +28,7 @@ pub struct EngineFeed {
     subscription: EventSubscription,
     ready: Mutex<Option<Ready>>,
     control: Arc<Mutex<crate::control_ops::offscreen::ControlIdle>>,
+    pub(crate) clock: crate::clock::Clock,
 }
 
 impl EngineFeed {
@@ -53,13 +55,15 @@ impl EngineFeed {
         store: Arc<BrowserStore>,
         shutting_down: Arc<AtomicBool>,
     ) -> Arc<Self> {
+        let clock = crate::clock::Clock::default();
         let control = Arc::new(Mutex::new(
-            crate::control_ops::offscreen::ControlIdle::default(),
+            crate::control_ops::offscreen::ControlIdle::with_clock(clock.clone()),
         ));
         let feed = Arc::new(Self {
             subscription: engine.subscribe(),
             ready: Mutex::new(None),
             control: control.clone(),
+            clock,
         });
         feed.subscription.set_stamp(crate::counted::stamp);
         feed.subscription.set_tap(move |event| match event {
@@ -107,6 +111,10 @@ impl EngineFeed {
         self.control.lock().idle_for()
     }
 
+    pub(crate) fn control_idle_since(&self) -> Option<std::time::Instant> {
+        self.control.lock().idle_since()
+    }
+
     pub(crate) fn take_counted(&self) -> Vec<crate::counted::Counted<EngineEvent>> {
         self.subscription
             .drain_stamped()
@@ -128,6 +136,32 @@ pub(crate) struct PendingLink {
     opener_engine: Option<EngineTabId>,
     profile: Option<ProfileId>,
     disposition: String,
+}
+
+impl PendingLink {
+    fn current_opener<'a>(
+        &self,
+        state: &'a ardia_state::BrowserState,
+    ) -> Option<&'a ardia_state::tabs::Tab> {
+        state
+            .tab(self.opener.as_str())
+            .map(AsRef::as_ref)
+            .filter(|tab| {
+                tab.window_id == self.window
+                    && self
+                        .profile
+                        .as_ref()
+                        .is_none_or(|profile| *profile == tab.profile_id)
+            })
+    }
+
+    fn opener_is_showing(&self, state: &ardia_state::BrowserState) -> bool {
+        self.current_opener(state).is_some_and(|tab| {
+            state
+                .window(self.window.as_str())
+                .is_some_and(|window| window.profile_id == tab.profile_id)
+        })
+    }
 }
 
 const LINK_URL_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
@@ -211,6 +245,7 @@ fn merge_update(into: &mut PageUpdate, from: PageUpdate) {
         can_go_back,
         can_go_forward,
         audible,
+        discarded,
         theme_color,
         icon_theme,
         security,
@@ -236,6 +271,7 @@ fn merge_update(into: &mut PageUpdate, from: PageUpdate) {
         can_go_back,
         can_go_forward,
         audible,
+        discarded,
         theme_color,
         icon_theme,
         security,
@@ -275,6 +311,27 @@ impl PageBatch {
     }
 }
 
+type MediaReportFrames = HashMap<EngineTabId, HashSet<String>>;
+
+fn drop_retired_media_reports(events: &mut Vec<crate::counted::Counted<EngineEvent>>) {
+    let mut retired = HashSet::new();
+    events.reverse();
+    events.retain(|event| match event.get() {
+        EngineEvent::DiscardedChanged { tab, .. } => {
+            retired.insert(*tab);
+            true
+        }
+        EngineEvent::PageMessage { tab, message } if message.kind == "nowPlaying" => {
+            !retired.contains(tab)
+        }
+        EngineEvent::AudioChanged { tab, .. }
+        | EngineEvent::PipChanged { tab, .. }
+        | EngineEvent::MediaAccessChanged { tab, .. } => !retired.contains(tab),
+        _ => true,
+    });
+    events.reverse();
+}
+
 impl AppCoordinator {
     pub(crate) fn quit_cancel_in_flight(&self) -> bool {
         self.events_ahead
@@ -291,7 +348,33 @@ impl AppCoordinator {
         self.events_ahead.lock().contains(event) || self.feed.is_queued(event)
     }
 
-    pub(crate) fn apply_counted_events(&self, events: Vec<crate::counted::Counted<EngineEvent>>) {
+    pub(crate) fn apply_counted_events(
+        &self,
+        mut events: Vec<crate::counted::Counted<EngineEvent>>,
+    ) {
+        let media_recovery = if let Some(overflow) = events
+            .first()
+            .filter(|event| matches!(event.get(), EngineEvent::EventsDropped { resync: true, .. }))
+        {
+            let _counting = overflow.enter();
+            drop_retired_media_reports(&mut events);
+            let mut media_report_frames = MediaReportFrames::new();
+            for event in &events {
+                if let EngineEvent::PageMessage { tab, message } = event.get()
+                    && message.kind == "nowPlaying"
+                    && !message.main_frame
+                    && !message.frame_id.is_empty()
+                {
+                    media_report_frames
+                        .entry(*tab)
+                        .or_default()
+                        .insert(message.frame_id.clone());
+                }
+            }
+            Some(crate::counted::Counted::new(media_report_frames))
+        } else {
+            None
+        };
         let outer = {
             let mut ahead = self.events_ahead.lock();
             let outer = ahead.clone();
@@ -350,6 +433,9 @@ impl AppCoordinator {
         }
         self.flush_pages(&mut batch);
         self.report_commits(&mut commits);
+        if let Some(recovery) = media_recovery {
+            recovery.run(|frames| self.refresh_resynced_media(&frames));
+        }
     }
 
     fn flush_pages(&self, batch: &mut PageBatch) {
@@ -501,17 +587,13 @@ impl AppCoordinator {
                 log::info!("a shutdown the engine has since cancelled changes nothing");
             }
             EngineEvent::WillShutDown => self.engine_will_shut_down(),
-            EngineEvent::QuitCancelled => {
-                self.quit_cancelled_by_engine();
-                if !self.is_shutting_down() {
-                    self.control_quit_cancelled();
-                }
-            }
+            EngineEvent::QuitCancelled => self.quit_cancelled_by_engine(),
             EngineEvent::EventsDropped { count, resync } => {
                 log::warn!("the engine dropped {count} events");
                 if resync {
                     self.resync();
                 }
+                self.hidden_reconcile();
                 self.post(|coordinator| {
                     crate::control_ops::devtools::reconcile(coordinator);
                     coordinator.reconcile_control_status();
@@ -529,7 +611,8 @@ impl AppCoordinator {
                 opener,
                 disposition,
             } => self.on_tab_inserted(window, tab, opener, &disposition),
-            EngineEvent::TabRemoved { .. } | EngineEvent::RendererGone { .. } => {}
+            EngineEvent::TabRemoved { window, tab } => self.hidden_tab_removed(window, tab),
+            EngineEvent::RendererGone { .. } => {}
             EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
             EngineEvent::ActivationRequested { tab, .. } => {
                 if let Some(tab) = self.state_tab(tab) {
@@ -542,7 +625,10 @@ impl AppCoordinator {
                     }
                 }
             }
-            EngineEvent::TabWillClose { tab } => self.on_tab_will_close(tab),
+            EngineEvent::TabWillClose { tab } => {
+                self.hidden_tab_will_close(tab);
+                self.on_tab_will_close(tab);
+            }
             EngineEvent::FaviconChanged { tab, url } => self.on_favicon(tab, url),
             EngineEvent::AudioChanged {
                 tab,
@@ -704,11 +790,7 @@ impl AppCoordinator {
                 );
             }
             EngineEvent::CastDialog { tab, ref dialog } => {
-                let open = dialog.open;
-                self.hold_or_release(event.clone(), open);
-                self.set_tab_popover(tab, open.then_some(Popover::Cast), |popover| {
-                    *popover == Popover::Cast
-                });
+                self.update_cast_dialog(tab, dialog, event.clone());
                 self.signal.emit(ardia_ui::host_data::HostTopics::CAST);
             }
             EngineEvent::CastRoutes { routes, .. } => {
@@ -716,7 +798,7 @@ impl AppCoordinator {
                 self.signal.emit(ardia_ui::host_data::HostTopics::CAST);
             }
             EngineEvent::MediaAccessChanged { tab, access } => {
-                if let Some(tab) = self.state_tab(tab) {
+                if let Some(tab) = self.engine_media_tab(tab) {
                     let mut bridge = self.bridge.lock();
                     let any = access.camera || access.microphone || access.screen;
                     let changed = if any {
@@ -768,7 +850,10 @@ impl AppCoordinator {
                 count,
                 request,
             } => self.confirm_close_with_downloads(window, count, request, event),
-            EngineEvent::WindowClosed { window } => self.on_window_closed(window),
+            EngineEvent::WindowClosed { window } => {
+                self.hidden_window_closed(window);
+                self.on_window_closed(window);
+            }
             EngineEvent::WindowCloseCancelled { window } => self.on_close_cancelled(window),
             EngineEvent::WindowCanTakeTabs { .. } => self.mark_dirty(),
             EngineEvent::ShowRequested { window, active } => {
@@ -803,7 +888,11 @@ impl AppCoordinator {
                 discarded,
                 ref reason,
             } => {
-                if discarded && let Some(tab) = self.state_tab(tab) {
+                if let Some(tab) = self.state_tab(tab) {
+                    if !discarded {
+                        self.resume_media_after_discard(&tab);
+                        return;
+                    }
                     let pinned = self
                         .store()
                         .snapshot()
@@ -812,13 +901,7 @@ impl AppCoordinator {
                     if pinned && reason.as_deref() == Some("proactive") {
                         ardia_telemetry::counts::count("pinned_tabs_slept_by_memory_saver");
                     }
-                    self.bridge
-                        .lock()
-                        .applied
-                        .entry(tab.clone())
-                        .or_default()
-                        .asleep = true;
-                    self.dispatch_quietly(Action::SleepTabs { tabs: vec![tab] });
+                    self.mark_slept(&tab);
                 }
             }
             EngineEvent::AppUrlRequested { tab, url, .. } => {
@@ -833,13 +916,23 @@ impl AppCoordinator {
                         }
                     }
                     (_, tab) => {
-                        let profile = tab.and_then(|id| {
+                        let profile = tab.as_ref().and_then(|id| {
                             self.store
                                 .snapshot()
                                 .tab(id.as_str())
                                 .map(|t| t.profile_id.clone())
                         });
-                        self.open_app_url(&url, profile);
+                        if !self.open_app_url(&url, profile)
+                            && matches!(
+                                ardia_state::omnibox::url::app_url_route(&url),
+                                Some(ardia_state::omnibox::url::AppRoute::Engine(_))
+                            )
+                            && let Some(tab) = tab
+                            && let Err(problem) =
+                                self.dispatch_action(Action::Navigate { tab, input: url })
+                        {
+                            log::debug!("an engine app page didn't open: {problem}");
+                        }
                     }
                 }
             }
@@ -1096,10 +1189,19 @@ impl AppCoordinator {
             .map(|tab| tab.profile_id.clone())
             .into_iter()
             .chain(state.window(window.as_str()).map(|w| w.profile_id.clone()));
+        let owner_folder = state
+            .profiles
+            .contains_key(&owner)
+            .then(|| crate::reconcile::canonical_profile_folder(&state, &owner));
         let bridge = self.bridge.lock();
         let shares = |profile: &ProfileId| {
             *profile == owner
                 || engine_profile.is_some_and(|id| bridge.profiles.engine_of(profile) == Some(id))
+                || owner_folder.as_deref().is_some_and(|folder| {
+                    !profile.is_incognito()
+                        && state.profiles.contains_key(profile)
+                        && crate::reconcile::canonical_profile_folder(&state, profile) == folder
+                })
         };
         let chosen = candidates.into_iter().find(|profile| shares(profile));
         drop(bridge);
@@ -1128,6 +1230,10 @@ impl AppCoordinator {
                     .first()
                     .and_then(|window| state.window(window.as_str()))
                     .map(|window| window.profile_id.clone());
+                let owner_folder = state
+                    .profiles
+                    .contains_key(owner)
+                    .then(|| crate::reconcile::canonical_profile_folder(&state, owner));
                 let bridge = self.bridge.lock();
                 let front = focused
                     .into_iter()
@@ -1136,6 +1242,12 @@ impl AppCoordinator {
                         profile == owner
                             || (engine_profile.is_some()
                                 && bridge.profiles.engine_of(profile) == engine_profile)
+                            || owner_folder.as_deref().is_some_and(|folder| {
+                                !profile.is_incognito()
+                                    && state.profiles.contains_key(profile)
+                                    && crate::reconcile::canonical_profile_folder(&state, profile)
+                                        == folder
+                            })
                     });
                 drop(bridge);
                 match front {
@@ -1334,6 +1446,7 @@ impl AppCoordinator {
         opener: Option<EngineTabId>,
         disposition: &str,
     ) {
+        self.hidden_tab_inserted(window, tab);
         self.bridge
             .lock()
             .strip_follow
@@ -1350,6 +1463,12 @@ impl AppCoordinator {
         };
         if let Some(known) = self.state_tab(tab) {
             let state = self.store.snapshot();
+            if let Some(listed) = state.tab(known.as_str()) {
+                self.bridge
+                    .lock()
+                    .stale_profile_recoveries
+                    .remove(&listed.profile_id);
+            }
             let moved = state
                 .tab(known.as_str())
                 .is_some_and(|t| t.window_id != state_window);
@@ -1401,23 +1520,6 @@ impl AppCoordinator {
         } else {
             disposition
         };
-        if let Some(opener_engine) = opener.filter(|opener| {
-            crate::link_clicks::waits_for_click(disposition)
-                && !self.link_click_decided(tab)
-                && self.state_tab(*opener).is_some()
-        }) {
-            if is_blank_link(&info.url) {
-                self.note_blank_link_tab(opener_engine, tab);
-            } else {
-                let disposition = disposition.to_owned();
-                self.match_link_click(tab, opener_engine, info.url.clone(), false, 0, move |me| {
-                    if me.link_tab_waiting(tab) {
-                        me.on_tab_inserted(window, tab, Some(opener_engine), &disposition);
-                    }
-                });
-                return;
-            }
-        }
         let owner = known.map(|known| known.owner);
         let placeholder = self.bridge.lock().placeholders.remove(&state_window);
         let state_tab = match placeholder {
@@ -1447,9 +1549,14 @@ impl AppCoordinator {
                         disposition: disposition.to_owned(),
                     };
                     if crate::control_decide::is_gated_url(&info.url) {
-                        return self.gate_link_tab(tab, pending, info);
+                        return self.gate_link_tab_after_click(tab, pending, info, false);
                     }
                     if is_blank_link(&info.url) {
+                        if let Some(engine) = opener_engine
+                            .filter(|_| crate::link_clicks::waits_for_click(disposition))
+                        {
+                            self.note_blank_link_tab(engine, tab);
+                        }
                         self.bridge
                             .lock()
                             .pending_links
@@ -1482,7 +1589,15 @@ impl AppCoordinator {
                 if routed {
                     return;
                 }
-                match self.list_engine_tab(&state_window, profile, opener, disposition, None) {
+                let by_page = opener.is_some();
+                match self.list_engine_tab(
+                    &state_window,
+                    profile,
+                    opener,
+                    disposition,
+                    None,
+                    by_page,
+                ) {
                     Some(created) => created,
                     None => {
                         log::warn!("{tab} couldn't be listed in {state_window}");
@@ -1531,13 +1646,14 @@ impl AppCoordinator {
     }
 
     fn routes_link_in_place(&self, tab: EngineTabId, pending: &PendingLink, url: &str) -> bool {
-        self.opens_in_place(
-            tab,
-            &pending.window,
-            Some(&pending.opener),
-            &pending.disposition,
-            url,
-        )
+        pending.opener_is_showing(&self.store.snapshot())
+            && self.opens_in_place(
+                tab,
+                &pending.window,
+                Some(&pending.opener),
+                &pending.disposition,
+                url,
+            )
     }
 
     fn opens_in_place(
@@ -1632,10 +1748,16 @@ impl AppCoordinator {
         let Some(pending) = self.bridge.lock().pending_links.remove(&tab) else {
             return;
         };
-        pending.run(|pending| self.gate_link_tab_after_click(tab, pending, info));
+        pending.run(|pending| self.gate_link_tab_after_click(tab, pending, info, true));
     }
 
-    fn gate_link_tab_after_click(&self, tab: EngineTabId, pending: PendingLink, info: TabInfo) {
+    fn gate_link_tab_after_click(
+        &self,
+        tab: EngineTabId,
+        pending: PendingLink,
+        info: TabInfo,
+        hidden: bool,
+    ) {
         let opener = pending.opener_engine.filter(|_| {
             crate::link_clicks::waits_for_click(&pending.disposition)
                 && !self.link_click_decided(tab)
@@ -1643,9 +1765,11 @@ impl AppCoordinator {
         match opener {
             Some(opener) => {
                 let first = info.url.clone();
-                self.match_link_click(tab, opener, first, true, 0, move |me| {
-                    let info = me.refreshed_link_info(tab, info);
-                    me.gate_link_tab(tab, pending, info)
+                self.match_link_click(tab, opener, first, hidden, 0, move |me| {
+                    if me.link_tab_waiting(tab) {
+                        let info = me.refreshed_link_info(tab, info);
+                        me.gate_link_tab(tab, pending, info);
+                    }
                 });
             }
             None => self.gate_link_tab(tab, pending, info),
@@ -1742,7 +1866,7 @@ impl AppCoordinator {
         };
         pending.run(|pending| {
             ardia_telemetry::counts::count("link_tabs_listed_blank");
-            self.gate_link_tab_after_click(tab, pending, info);
+            self.gate_link_tab_after_click(tab, pending, info, true);
         });
     }
 
@@ -1753,8 +1877,8 @@ impl AppCoordinator {
         opener: Option<TabId>,
         disposition: &str,
         url: Option<String>,
+        by_page: bool,
     ) -> Option<TabId> {
-        let by_page = opener.is_some();
         let page_opener = opener.clone();
         let outcome = self.store.dispatch(Action::NewTab {
             window: window.clone(),
@@ -1784,6 +1908,9 @@ impl AppCoordinator {
         mut info: TabInfo,
         verdict: Option<crate::control_decide::Opening>,
     ) {
+        let state = self.store.snapshot();
+        let opener_is_current = pending.current_opener(&state).is_some();
+        let opener_is_showing = pending.opener_is_showing(&state);
         let PendingLink {
             window,
             opener,
@@ -1791,8 +1918,10 @@ impl AppCoordinator {
             disposition,
             ..
         } = pending;
-        let (window, opener) = (&window, Some(opener));
-        let gone = self.store.snapshot().window(window.as_str()).is_none()
+        let placement_opener =
+            opener_is_current && (opener_is_showing || opened_behind(&disposition));
+        let (window, opener) = (&window, placement_opener.then_some(opener));
+        let gone = state.window(window.as_str()).is_none()
             || self.state_tab(tab).is_some()
             || self.bridge.lock().closing_tabs.contains(&tab)
             || self
@@ -1801,7 +1930,19 @@ impl AppCoordinator {
         if gone {
             return;
         }
-        let disposition = behind_if_blocked(disposition.as_str(), &info.url);
+        let profile_gone = profile
+            .as_ref()
+            .is_some_and(|p| !state.profiles.contains_key(p));
+        let disposition = if opener_is_showing {
+            behind_if_blocked(disposition.as_str(), &info.url)
+        } else {
+            "background_tab"
+        };
+        let verdict = if profile_gone {
+            Some(crate::control_decide::Opening::Cancel)
+        } else {
+            verdict
+        };
         let rewrite = match verdict {
             Some(crate::control_decide::Opening::Cancel) => {
                 self.bridge.lock().closing_tabs.insert(tab);
@@ -1815,33 +1956,45 @@ impl AppCoordinator {
         };
         let original = std::mem::take(&mut info.url);
         info.url = rewrite.clone().unwrap_or_else(|| original.clone());
-        if self.route_page_link(
-            tab,
-            window,
-            opener.as_ref(),
-            disposition,
-            &original,
-            rewrite.as_deref(),
-        ) {
+        if opener_is_showing
+            && self.route_page_link(
+                tab,
+                window,
+                opener.as_ref(),
+                disposition,
+                &original,
+                rewrite.as_deref(),
+            )
+        {
             if let Some(target) = &rewrite
                 && let Some(routed) = self.state_tab(tab)
                 && let Some(engine) = self.engine()
             {
                 crate::control_events::skip_commit_of(&routed, &original);
-                let _ = engine.load_url(tab, target, false);
+                let target = ardia_state::omnibox::url::to_engine_url(target);
+                let _ = engine.load_url(tab, &target, false);
             }
             return;
         }
-        let Some(created) =
-            self.list_engine_tab(window, profile, opener, disposition, Some(original.clone()))
-        else {
+        if !opener_is_current && profile.is_some() {
+            ardia_telemetry::counts::count("page_tabs_kept_in_their_space");
+        }
+        let Some(created) = self.list_engine_tab(
+            window,
+            profile,
+            opener,
+            disposition,
+            Some(original.clone()),
+            true,
+        ) else {
             log::warn!("{tab} couldn't be listed in {window}");
             return;
         };
         if let Some(target) = &rewrite
             && let Some(engine) = self.engine()
         {
-            let _ = engine.load_url(tab, target, false);
+            let target = ardia_state::omnibox::url::to_engine_url(target);
+            let _ = engine.load_url(tab, &target, false);
         }
         if rewrite.is_some() {
             crate::control_events::skip_commit_of(&created, &original);
@@ -1904,16 +2057,19 @@ impl AppCoordinator {
             }
             return;
         }
-        let (state_tab, ours, window_closing) = {
+        let (state_tab, bound_engine_profile, ours, window_closing) = {
             let mut bridge = self.bridge.lock();
             let ours = bridge.closing_tabs.remove(&tab);
             let state_tab = bridge.tabs.by_right(&tab).cloned();
+            let bound_engine_profile = state_tab
+                .as_ref()
+                .and_then(|t| bridge.tab_engine_profiles.get(t).copied());
             let window_closing = state_tab
                 .as_ref()
                 .and_then(|t| bridge.tab_homes.get(t))
                 .and_then(|w| bridge.windows.by_left(w))
                 .is_some_and(|w| bridge.closing_windows.contains_key(w));
-            (state_tab, ours, window_closing)
+            (state_tab, bound_engine_profile, ours, window_closing)
         };
         let Some(state_tab) = state_tab else {
             return;
@@ -1926,6 +2082,29 @@ impl AppCoordinator {
         let Some(listed) = state.tab(state_tab.as_str()) else {
             return;
         };
+        if let Some((bound_profile, Some(bound_epoch))) = bound_engine_profile
+            && self.bridge.lock().profiles.epoch(bound_profile) != Some(bound_epoch)
+        {
+            self.mark_dirty();
+            return;
+        }
+        if let Some(engine) = self.engine() {
+            let current_profile = self.engine_profile(&listed.profile_id);
+            let check_profile = bound_engine_profile
+                .map(|(engine_profile, _)| engine_profile)
+                .or(current_profile);
+            if let Some(engine_profile) = check_profile
+                && !crate::reconcile::engine_profile_live(engine.as_ref(), engine_profile)
+            {
+                if current_profile == Some(engine_profile) {
+                    self.recover_stale_engine_profile(engine_profile, &listed.profile_id);
+                    let _ = self.resolve_profile(&listed.profile_id);
+                } else {
+                    self.mark_dirty();
+                }
+                return;
+            }
+        }
         let single = state
             .window(listed.window_id.as_str())
             .is_some_and(|w| w.kind == WindowKind::LittleArdia);
@@ -2133,7 +2312,7 @@ impl AppCoordinator {
     }
 
     fn on_audio(&self, tab: EngineTabId, audible: bool, muted: bool) {
-        let Some(state_tab) = self.state_tab(tab) else {
+        let Some(state_tab) = self.engine_media_tab(tab) else {
             return;
         };
         if !muted {
@@ -2432,12 +2611,12 @@ impl AppCoordinator {
         });
     }
 
-    fn open_app_url(&self, url: &str, profile: Option<ardia_state::ProfileId>) {
+    fn open_app_url(&self, url: &str, profile: Option<ardia_state::ProfileId>) -> bool {
         if let Some(destination) =
             ardia_ui::settings::SettingsDestination::from_app_url(url, profile)
         {
             self.effect(ShellEffect::OpenSettings(destination));
-            return;
+            return true;
         }
         let page = url
             .strip_prefix("ardia://")
@@ -2449,9 +2628,10 @@ impl AppCoordinator {
             "settings" => ardia_ui::UtilityWindowKind::Settings,
             "import" => ardia_ui::UtilityWindowKind::Import,
             "onboarding" | "welcome" => ardia_ui::UtilityWindowKind::Onboarding,
-            _ => return,
+            _ => return false,
         };
         self.effect(ShellEffect::OpenUtility(kind));
+        true
     }
 
     pub(crate) fn resync(&self) {
@@ -2486,18 +2666,21 @@ impl AppCoordinator {
                 self.unbind_tab(&tab);
                 continue;
             };
+            if info.discarded {
+                self.mark_slept(&tab);
+            }
             let app_page = self.internal_page_of(&tab).is_some() || self.shows_plugin_page(&tab);
             if !app_page {
                 self.dispatch_quietly(Action::UpdatePage {
                     tab: tab.clone(),
                     update: PageUpdate {
-                        url: (!info.url.is_empty()).then_some(info.url),
+                        url: (!info.discarded && !info.url.is_empty()).then_some(info.url),
                         title: Some(info.title),
                         loading: Some(info.loading),
                         progress: Some(info.progress as f32),
                         can_go_back: Some(info.can_go_back),
                         can_go_forward: Some(info.can_go_forward),
-                        audible: Some(info.audible),
+                        audible: Some(!info.discarded && info.audible),
                         ..PageUpdate::default()
                     },
                 });
@@ -2525,6 +2708,41 @@ impl AppCoordinator {
         }
         self.apply_counted_events(held);
         self.mark_dirty();
+    }
+
+    fn refresh_resynced_media(&self, report_frames: &MediaReportFrames) {
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let waking: Vec<_> = {
+            let bridge = self.bridge.lock();
+            bridge
+                .media
+                .waiting_for_wake
+                .iter()
+                .filter_map(|tab| Some((tab.clone(), *bridge.tabs.by_left(tab)?)))
+                .collect()
+        };
+        for (tab, live) in waking {
+            if self.engine_tab(&tab) != Some(live) {
+                continue;
+            }
+            let Ok(info) = engine.tab_info(live) else {
+                continue;
+            };
+            if info.closed || info.discarded || !self.resume_media_after_discard(&tab) {
+                continue;
+            }
+            if self.engine_media_tab(live).is_none() {
+                continue;
+            }
+            self.on_audio(live, info.audible, info.muted);
+            let report = r#"{"action":"report"}"#;
+            let _ = engine.call_page(live, "media", report);
+            for frame in report_frames.get(&live).into_iter().flatten() {
+                let _ = engine.call_frame(live, frame, "media", report);
+            }
+        }
     }
 }
 

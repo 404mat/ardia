@@ -4,7 +4,68 @@ use base64::Engine as _;
 
 use serde_json::{Map, Value, json};
 
+#[cfg(unix)]
 use crate::plugins::beneath::Folder;
+
+#[cfg(unix)]
+struct PackageFolder(Folder);
+
+#[cfg(unix)]
+impl PackageFolder {
+    fn open(path: &Path) -> Option<Self> {
+        Folder::open_chosen(path).ok().map(Self)
+    }
+
+    fn read_path_bounded(&self, relative: &str, limit: usize) -> Option<Vec<u8>> {
+        self.0.read_path_bounded(relative, limit).ok().flatten()
+    }
+}
+
+#[cfg(not(unix))]
+struct PackageFolder(std::path::PathBuf);
+
+#[cfg(not(unix))]
+impl PackageFolder {
+    fn open(path: &Path) -> Option<Self> {
+        let root = std::fs::canonicalize(path).ok()?;
+        root.is_dir().then_some(Self(root))
+    }
+
+    fn read_path_bounded(&self, relative: &str, limit: usize) -> Option<Vec<u8>> {
+        let mut cur = self.0.clone();
+        let mut parts = 0usize;
+        for component in Path::new(relative).components() {
+            match component {
+                Component::CurDir => {}
+                Component::Normal(part) => {
+                    cur.push(part);
+                    let meta = std::fs::symlink_metadata(&cur).ok()?;
+                    if meta.file_type().is_symlink() {
+                        return None;
+                    }
+                    parts += 1;
+                }
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+            }
+        }
+        if parts == 0 {
+            return None;
+        }
+        let crate::opened_file::Opened::File(file, meta) =
+            crate::opened_file::open(&cur, crate::opened_file::Links::Refuse)
+        else {
+            return None;
+        };
+        if !meta.is_file() || meta.len() > limit as u64 {
+            return None;
+        }
+        let resolved = crate::opened_file::opened_path(&file)?;
+        if !resolved.starts_with(&self.0) {
+            return None;
+        }
+        crate::opened_file::read_limited(file, limit as u64)
+    }
+}
 
 pub const MANIFEST_UNREADABLE: &str = "Manifest file is missing or unreadable";
 const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
@@ -73,11 +134,8 @@ fn strip_relaxed_json(text: &str) -> String {
     out
 }
 
-fn load_object(folder: &Folder, relative: &str) -> Option<Map<String, Value>> {
-    let bytes = folder
-        .read_path_bounded(relative, MAX_MANIFEST_BYTES)
-        .ok()
-        .flatten()?;
+fn load_object(folder: &PackageFolder, relative: &str) -> Option<Map<String, Value>> {
+    let bytes = folder.read_path_bounded(relative, MAX_MANIFEST_BYTES)?;
     let text = String::from_utf8(bytes).ok()?;
     let text = text.trim_start_matches('\u{feff}');
     let value: Value = serde_json::from_str(text)
@@ -95,7 +153,10 @@ fn valid_messages(messages: &Map<String, Value>) -> bool {
         .all(|entry| entry.get("message").is_some_and(Value::is_string))
 }
 
-fn messages(folder: &Folder, manifest: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+fn messages(
+    folder: &PackageFolder,
+    manifest: &Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
     let mut candidates: Vec<String> = vec!["en_US".into(), "en".into()];
     if let Some(default) = manifest.get("default_locale").and_then(Value::as_str) {
         candidates.push(default.to_owned());
@@ -210,11 +271,9 @@ fn icon_preview(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(png)
 }
 
-fn icon_data(folder: &Folder, relative: &str) -> Option<String> {
+fn icon_data(folder: &PackageFolder, relative: &str) -> Option<String> {
     let bytes = folder
         .read_path_bounded(&icon_relative(relative)?, MAX_ICON_BYTES)
-        .ok()
-        .flatten()
         .filter(|bytes| !bytes.is_empty())?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(icon_preview(&bytes)?);
     Some(format!("data:image/png;base64,{encoded}"))
@@ -237,15 +296,14 @@ fn host_pattern(text: &str) -> bool {
 }
 
 pub fn new_tab_page(folder: &Path) -> Option<String> {
-    let folder = Folder::open_chosen(folder).ok()?;
+    let folder = PackageFolder::open(folder)?;
     let manifest = load_object(&folder, "manifest.json")?;
     messages(&folder, &manifest).ok()?;
     ardia_state::new_tab_extensions::manifest_new_tab_page(&Value::Object(manifest))
 }
 
 pub fn inspect_unpacked(path: &Path) -> Value {
-    let Some((folder, manifest)) = Folder::open_chosen(path)
-        .ok()
+    let Some((folder, manifest)) = PackageFolder::open(path)
         .and_then(|folder| load_object(&folder, "manifest.json").map(|found| (folder, found)))
     else {
         return json!({ "error": MANIFEST_UNREADABLE });
@@ -292,7 +350,7 @@ pub fn inspect_unpacked(path: &Path) -> Value {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::path::PathBuf;
@@ -481,7 +539,7 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg"><image href="/etc/hosts"/></svg>"#,
         )
         .unwrap();
-        let opened = Folder::open_chosen(&dir).unwrap();
+        let opened = PackageFolder::open(&dir).unwrap();
         assert_eq!(icon_data(&opened, "big.png"), None);
         assert_eq!(icon_data(&opened, "wide.png"), None, "over the side limit");
         assert_eq!(icon_data(&opened, "noise.png"), None);
@@ -515,7 +573,7 @@ mod tests {
         let dir = folder("icons");
         std::fs::write(dir.join("a.txt"), [1u8]).unwrap();
         std::fs::write(dir.join("empty.png"), []).unwrap();
-        let opened = Folder::open_chosen(&dir).unwrap();
+        let opened = PackageFolder::open(&dir).unwrap();
         assert_eq!(icon_data(&opened, "../x.png"), None);
         assert_eq!(icon_data(&opened, "a.txt"), None);
         assert_eq!(icon_data(&opened, "missing.png"), None);

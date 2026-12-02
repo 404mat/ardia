@@ -218,6 +218,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["page_processes_recovered", "page_process_recoveries_failed"],
       },
       {
+        text: "In the same daily counts, on Android: how often a pull to refresh waited eight seconds for the page to finish. Counts only, never which page, and never while browsing privately",
+        fields: ["pull_refresh_timeouts"],
+      },
+      {
         text: "In the same daily counts, on iPhone: how often you left Ardia while a web video was in Picture in Picture or full screen, and how often it was still playing 5 seconds later with Ardia in the background. Counts only, never which video or page, and never while browsing privately",
         fields: ["web_videos_floated", "web_videos_kept_playing"],
       },

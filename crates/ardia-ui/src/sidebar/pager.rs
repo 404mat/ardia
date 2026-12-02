@@ -119,6 +119,17 @@ impl Pager {
         self.swipe.momentum_ended();
     }
 
+    pub fn follow(&mut self, profile: &ProfileId, index: usize, now: Instant, animate: bool) {
+        let aimed = self.own_switch.as_ref().or(self.profile.as_ref());
+        if aimed.is_none_or(|aimed| aimed == profile) {
+            return;
+        }
+        if animate {
+            ardia_telemetry::counts::count("profile_pager_follow_slides");
+        }
+        self.page_to(profile, index, now, animate);
+    }
+
     pub fn page_to(&mut self, profile: &ProfileId, index: usize, now: Instant, animate: bool) {
         self.position(now);
         self.swipe.drop_gesture();
@@ -300,6 +311,19 @@ pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_back_before_the_next_render_settles_on_the_page_it_came_from() {
+        let (first, second) = (ProfileId::new("a"), ProfileId::new("b"));
+        let start = Instant::now();
+        let mut pager = Pager::default();
+        pager.sync(&first, Some(0), start);
+        pager.follow(&second, 1, start, true);
+        pager.follow(&first, 0, start, true);
+        let late = start + Duration::from_secs(1);
+        assert_eq!(pager.position(late), 0.0);
+        assert_eq!(pager.sync(&first, Some(0), late), 0.0);
+    }
 
     #[test]
     fn the_backdrop_blends_the_two_pages_either_side_of_the_pager() {

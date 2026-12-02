@@ -346,6 +346,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         cancelInsetSettlement()
         insetSettlement.touching = false
         drawn.reset()
+        gestures.detach()
         super.onDetachedFromWindow()
     }
 

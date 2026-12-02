@@ -132,7 +132,13 @@ pub struct FileIdentity {
     modified_ns: Option<u64>,
 }
 
+#[cfg(windows)]
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
 impl FileIdentity {
+    #[cfg(unix)]
     pub fn of(path: &str) -> Option<FileIdentity> {
         if path.is_empty() {
             return None;
@@ -142,6 +148,7 @@ impl FileIdentity {
             .map(|found| Self::from_metadata(&found))
     }
 
+    #[cfg(unix)]
     pub fn without_following(path: &str) -> Option<FileIdentity> {
         if path.is_empty() {
             return None;
@@ -151,14 +158,55 @@ impl FileIdentity {
             .map(|found| Self::from_metadata(&found))
     }
 
+    #[cfg(unix)]
+    pub fn of_file(file: &std::fs::File) -> Option<FileIdentity> {
+        file.metadata()
+            .ok()
+            .map(|found| Self::from_metadata(&found))
+    }
+
+    #[cfg(unix)]
     pub fn from_metadata(found: &std::fs::Metadata) -> FileIdentity {
-        #[cfg(unix)]
-        let (device, inode) = {
-            use std::os::unix::fs::MetadataExt as _;
-            (found.dev(), found.ino())
-        };
-        #[cfg(not(unix))]
-        let (device, inode) = (0, 0);
+        use std::os::unix::fs::MetadataExt as _;
+        Self::with_id(found.dev(), found.ino(), found)
+    }
+
+    #[cfg(windows)]
+    pub fn of(path: &str) -> Option<FileIdentity> {
+        Self::opened(path, 0)
+    }
+
+    #[cfg(windows)]
+    pub fn without_following(path: &str) -> Option<FileIdentity> {
+        Self::opened(path, FILE_FLAG_OPEN_REPARSE_POINT)
+    }
+
+    #[cfg(windows)]
+    fn opened(path: &str, flags: u32) -> Option<FileIdentity> {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        if path.is_empty() {
+            return None;
+        }
+        let file = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | flags)
+            .open(path)
+            .ok()?;
+        Self::of_file(&file)
+    }
+
+    #[cfg(windows)]
+    pub fn of_file(file: &std::fs::File) -> Option<FileIdentity> {
+        let found = file.metadata().ok()?;
+        let info = winapi_util::file::information(winapi_util::HandleRef::from_file(file)).ok()?;
+        Some(Self::with_id(
+            info.volume_serial_number(),
+            info.file_index(),
+            &found,
+        ))
+    }
+
+    fn with_id(device: u64, inode: u64, found: &std::fs::Metadata) -> FileIdentity {
         FileIdentity {
             device,
             inode,
@@ -208,10 +256,43 @@ impl TrashRequest {
     }
 }
 
+fn canonical_profile_folder(raw: &str) -> String {
+    if raw.is_empty() {
+        "Default".to_owned()
+    } else if raw == "Default" || raw.starts_with("Profile ") {
+        raw.to_owned()
+    } else {
+        format!("Profile {raw}")
+    }
+}
+
+fn saved_profile_folder(profile: &str) -> Option<String> {
+    if profile == "." || profile == ".." || profile.contains(['/', '\\', '\0']) {
+        return None;
+    }
+    Some(canonical_profile_folder(profile))
+}
+
+fn download_profile_folder(download: &Download) -> String {
+    let raw = download.profile.as_deref().unwrap_or("");
+    let trimmed = raw.trim_end_matches(['/', '\\']);
+    let folder = trimmed
+        .rsplit_once(['/', '\\'])
+        .map_or(trimmed, |(_, folder)| folder);
+    canonical_profile_folder(folder)
+}
+
+fn strip_profile_prefix(folder: &str) -> &str {
+    match folder.strip_prefix("Profile ") {
+        Some(rest) if !rest.is_empty() => rest,
+        _ => folder,
+    }
+}
+
 pub fn private_session(state: &BrowserState, profile: &ProfileId) -> Option<String> {
     profile
         .is_incognito()
-        .then(|| state.engine_profile(&profile.incognito_original()))
+        .then(|| saved_profile_folder(&state.engine_profile(&profile.incognito_original())))?
 }
 
 pub fn engine_profile_of_folder(profile: &str) -> &str {
@@ -221,7 +302,7 @@ pub fn engine_profile_of_folder(profile: &str) -> &str {
         .map_or(trimmed, |(_, folder)| folder);
     match folder {
         "Default" => "",
-        _ => folder.strip_prefix("Profile ").unwrap_or(folder),
+        _ => strip_profile_prefix(folder),
     }
 }
 
@@ -231,7 +312,7 @@ pub fn download_engine_profile(download: &Download) -> &str {
 
 pub fn download_session(state: &BrowserState, download: &Download) -> Option<String> {
     if download.off_the_record == Some(true) {
-        return Some(download_engine_profile(download).to_owned());
+        return Some(download_profile_folder(download));
     }
     let profile = ProfileId::new(download.profile.as_deref()?);
     private_session(state, &profile)
@@ -244,6 +325,11 @@ pub fn private_session_open(state: &BrowserState, session: &str) -> bool {
     })
 }
 
+pub fn download_belongs_to(state: &BrowserState, download: &Download, profile: &ProfileId) -> bool {
+    saved_profile_folder(&state.engine_profile(profile)).as_deref()
+        == Some(download_profile_folder(download).as_str())
+}
+
 pub fn download_visible_in(state: &BrowserState, download: &Download, window: &WindowId) -> bool {
     let Some(shown) = state.window(window.as_str()) else {
         return false;
@@ -252,8 +338,7 @@ pub fn download_visible_in(state: &BrowserState, download: &Download, window: &W
     if shown.kind == WindowKind::Incognito {
         return session.is_some() && session == private_session(state, &shown.profile_id);
     }
-    session.is_none()
-        && download_engine_profile(download) == state.engine_profile(&shown.profile_id)
+    session.is_none() && download_belongs_to(state, download, &shown.profile_id)
 }
 
 fn finite_start(download: &Download) -> Option<f64> {
@@ -278,7 +363,7 @@ impl DownloadList {
                     return true;
                 };
                 seen.insert((
-                    download_engine_profile(d).to_owned(),
+                    download_profile_folder(d),
                     d.url.clone(),
                     d.path.clone(),
                     start.to_bits(),
@@ -507,7 +592,7 @@ mod tests {
             !request.may_move(Some(&moved), downloaded, downloaded),
             "a new path"
         );
-        std::fs::remove_file(&file).expect("gone");
+        std::fs::rename(&file, dir.join("aside.mp4")).expect("gone");
         assert!(
             !request.may_move(Some(&chosen), downloaded, FileIdentity::of(&chosen.path)),
             "the file is gone"
