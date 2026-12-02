@@ -1773,6 +1773,39 @@ impl BrowserWindowView {
         self.open_into(input, destination, window, cx);
     }
 
+    pub(crate) fn open_native_app_url(
+        &mut self,
+        input: &str,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let is_app_scheme =
+            ardia_state::omnibox::url::scheme_of(input.trim()).is_some_and(|scheme| {
+                scheme.eq_ignore_ascii_case(ardia_state::omnibox::url::APP_SCHEME)
+            });
+        if !is_app_scheme {
+            return false;
+        }
+        if let Some(kind) = crate::host::UtilityWindowKind::from_app_url(url) {
+            self.handle(Msg::Utility(kind), window, cx);
+            return true;
+        }
+        let profile = self
+            .state
+            .window(self.window_id.as_str())
+            .map(|w| w.profile_id.clone());
+        if let Some(target) = crate::settings::SettingsDestination::from_app_url(url, profile) {
+            let msg = match target {
+                Some(destination) => Msg::SettingsTo(destination),
+                None => Msg::Utility(crate::host::UtilityWindowKind::Settings),
+            };
+            self.handle(msg, window, cx);
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn open_into(
         &mut self,
         input: String,
@@ -1782,24 +1815,8 @@ impl BrowserWindowView {
     ) {
         let engine = self.state.default_search_engine();
         let url = resolve_input(&input, &engine.url);
-        let is_app_scheme =
-            ardia_state::omnibox::url::scheme_of(input.trim()).is_some_and(|scheme| {
-                scheme.eq_ignore_ascii_case(ardia_state::omnibox::url::APP_SCHEME)
-            });
-        if is_app_scheme {
-            let profile = self
-                .state
-                .window(self.window_id.as_str())
-                .map(|w| w.profile_id.clone());
-            if let Some(target) = crate::settings::SettingsDestination::from_app_url(&url, profile)
-            {
-                let msg = match target {
-                    Some(destination) => Msg::SettingsTo(destination),
-                    None => Msg::Utility(crate::host::UtilityWindowKind::Settings),
-                };
-                self.handle(msg, window, cx);
-                return;
-            }
+        if self.open_native_app_url(&input, &url, window, cx) {
+            return;
         }
         let target = match &destination {
             Destination::Active => self.active_tab().map(|t| t.id.clone()),

@@ -4,7 +4,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::task::{Context, Poll};
 
 use ardia_engine::{
@@ -117,6 +117,10 @@ pub enum ShellEffect {
     },
     FocusWindow {
         window: WindowId,
+    },
+    ActivateNotification {
+        window: WindowId,
+        token: Option<String>,
     },
     OpenUtility(UtilityWindowKind),
     UtilityCommand {
@@ -361,6 +365,7 @@ pub struct AppCoordinator {
     pub(crate) store: Arc<BrowserStore>,
     backend: EngineBackend,
     pub(crate) config: CoordinatorConfig,
+    pub(crate) web_notifier: OnceLock<Arc<dyn crate::notifications::Notifier>>,
     side: MainThread<RefCell<EngineSide>>,
     pub(crate) bridge: ardia_profile::strict::Mutex<Bridge>,
     #[cfg(not(target_os = "macos"))]
@@ -457,6 +462,7 @@ impl AppCoordinator {
             store,
             backend,
             config,
+            web_notifier: OnceLock::new(),
             side: MainThread::new(RefCell::new(EngineSide {
                 engine,
                 hosted: HashMap::new(),
@@ -1976,7 +1982,7 @@ impl AppCoordinator {
             .clone()
             .filter(|home| !home.is_empty())
             .ok_or(ActionError::Invalid("this tab has no pinned address"))?;
-        if ardia_state::omnibox::url::same_page(&listed.url, &home) {
+        if ardia_state::tabs::same_page_key(&listed.url, &home) {
             return Err(ActionError::Invalid(
                 "the tab is already at its pinned address",
             ));
