@@ -1145,6 +1145,8 @@ fn rescue_pending_ops(
         let folder = queue[next].clone();
         next += 1;
         let kids: &[String] = desired.children.get(&folder).map_or(&[], Vec::as_slice);
+        let had_existing = target.children.get(&folder).is_some_and(|c| !c.is_empty());
+        let mut last_idx: Option<usize> = None;
         for (pos, id) in kids.iter().enumerate() {
             let Some(node) = desired.nodes.get(id) else {
                 continue;
@@ -1160,12 +1162,20 @@ fn rescue_pending_ops(
                         .filter(|p| known_folders.contains(*p))
                         .unwrap_or(other.as_str());
                     let out_kids = working_children.entry(parent.to_owned()).or_default();
-                    let index = if parent == folder {
-                        relative_insert_index(out_kids, kids, pos)
-                    } else {
+                    let index = if parent != folder || !had_existing {
                         out_kids.len()
+                    } else if pos > 0
+                        && let Some(prev) = last_idx
+                        && out_kids.get(prev).map(String::as_str) == Some(kids[pos - 1].as_str())
+                    {
+                        prev + 1
+                    } else {
+                        relative_insert_index(out_kids, kids, pos)
                     };
                     out_kids.insert(index, id.clone());
+                    if parent == folder {
+                        last_idx = Some(index);
+                    }
                     let mut op = Map::new();
                     op.insert("op".into(), "add".into());
                     op.insert("id".into(), id.clone().into());
@@ -1963,14 +1973,21 @@ impl AppCoordinator {
                         .is_some_and(|tree| Self::tree_needs_push(entry, tree))
                 })
                 .map(|(engine, entry)| {
-                    if (!entry.busy && !entry.need_read) || entry.paused_tree.is_some() {
+                    let current_tree = state.bookmarks.get(engine.as_str()).cloned();
+                    let switching_recovery = entry.pending_attempt.is_some()
+                        && entry.recovery_tree.is_some()
+                        && !opt_arc_ptr_eq(&entry.recovery_tree, &current_tree);
+                    if (!entry.busy && !entry.need_read)
+                        || entry.paused_tree.is_some()
+                        || switching_recovery
+                    {
                         entry.apply_failures = 0;
                         entry.paused_tree = None;
                     }
                     if entry.pending_attempt.is_some() {
                         entry.need_read = true;
                         entry.recovery_read = true;
-                        entry.recovery_tree = state.bookmarks.get(engine.as_str()).cloned();
+                        entry.recovery_tree = current_tree;
                         entry.need_push = false;
                     } else {
                         entry.need_push = true;

@@ -354,8 +354,17 @@ pub fn applied_tree(
             pending_engine.insert(id.clone());
         }
     }
-    for id in values.keys() {
-        if tree.get(id.as_str()).is_none() {
+    for (id, v) in &values {
+        let new_sync_key = (!is_bookmark_uuid(&keys[id])).then(|| keys[id].as_str());
+        let new_is_folder = v.k != "u";
+        let same_identity = match tree.get(id.as_str()) {
+            Some(old) => {
+                matches!(old, BookmarkNode::Folder { .. }) == new_is_folder
+                    && sync_key(old).map(String::as_str) == new_sync_key
+            }
+            None => false,
+        };
+        if !same_identity {
             pending_engine.insert(BookmarkId::new(id.as_str()));
         }
     }
@@ -872,5 +881,52 @@ mod tests {
             literal,
             BookmarkNode::Url { sync_key: Some(k), .. } if k == &salted_key
         ));
+    }
+
+    #[test]
+    fn applied_tree_marks_replacement_record_taking_over_existing_uuid_as_pending() {
+        let legacy = "bm-takeover";
+        let uuid = bookmark_uuid_for(legacy);
+        let initial = BookmarkTree::from_nodes(
+            "",
+            vec![
+                BookmarkNode::Folder {
+                    id: BookmarkId::new("bar@default"),
+                    parent_id: None,
+                    title: "Bookmarks Bar".into(),
+                    children: vec![BookmarkId::new(uuid.as_str())],
+                    added_at: 1,
+                    sync_key: None,
+                },
+                BookmarkNode::Url {
+                    id: BookmarkId::new(uuid.as_str()),
+                    parent_id: BookmarkId::new("bar@default"),
+                    title: "Old Legacy".into(),
+                    url: "https://old-legacy.example/".into(),
+                    favicon: None,
+                    added_at: 2,
+                    sync_key: Some(legacy.to_owned()),
+                },
+            ],
+            1,
+        );
+        assert!(!initial.is_pending_engine(&uuid));
+        let same_record_edit: IndexMap<String, Value> = [(
+            format!("bm:{legacy}"),
+            json!({ "k": "u", "p": "bar", "t": "Renamed Legacy", "u": "https://old-legacy.example/", "a": 2, "pos": "V" }),
+        )]
+        .into_iter()
+        .collect();
+        let edited = applied_tree(&initial, &same_record_edit, 5).unwrap();
+        assert!(!edited.is_pending_engine(&uuid));
+
+        let native_takeover: IndexMap<String, Value> = [(
+            format!("bm:{uuid}"),
+            json!({ "k": "u", "p": "bar", "t": "Native Replacement", "u": "https://native.example/", "a": 3, "pos": "V" }),
+        )]
+        .into_iter()
+        .collect();
+        let replaced_tree = applied_tree(&initial, &native_takeover, 6).unwrap();
+        assert!(replaced_tree.is_pending_engine(&uuid));
     }
 }

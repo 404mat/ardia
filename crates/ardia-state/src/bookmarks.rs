@@ -710,6 +710,12 @@ impl BookmarkTree {
                 .or_default()
                 .push(place);
         }
+        by_parent.retain(|parent, _| {
+            matches!(self.nodes.get(parent), Some(BookmarkNode::Folder { .. }))
+        });
+        if by_parent.is_empty() {
+            return 0;
+        }
         let mut restored = 0;
         let nodes = std::sync::Arc::make_mut(&mut self.nodes);
         for (parent, mut list) in by_parent {
@@ -941,5 +947,25 @@ mod tests {
         assert!(!cleaned.is_pending_engine(a.as_str()));
         assert!(cleaned.is_pending_engine(b.as_str()));
         assert!(t.is_pending_engine(a.as_str()));
+
+        let mut shared = cleaned.clone();
+        let removed = RemovedBookmarks {
+            nodes: vec![BookmarkNode::Url {
+                id: BookmarkId::new("missing-restore"),
+                parent_id: BookmarkId::new("gone-folder"),
+                title: "Gone".into(),
+                url: "https://gone.example/".into(),
+                favicon: None,
+                added_at: 4,
+                sync_key: None,
+            }],
+            places: vec![BookmarkPlace {
+                id: BookmarkId::new("missing-restore"),
+                parent: BookmarkId::new("gone-folder"),
+                index: 0,
+            }],
+        };
+        assert_eq!(shared.restore_removed(&removed), 0);
+        assert!(std::sync::Arc::ptr_eq(&shared.nodes, &cleaned.nodes));
     }
 }
