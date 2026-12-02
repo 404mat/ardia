@@ -266,17 +266,14 @@ pub fn folder_identity(path: &Path) -> Option<String> {
         .then(|| format!("{}:{}", meta.dev(), meta.ino()))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 pub fn folder_identity(path: &Path) -> Option<String> {
-    folder_id(path)
+    super::beneath::Folder::open_read_only(path).ok()?.id().ok()
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 pub fn folder_id(path: &Path) -> Option<String> {
-    std::fs::metadata(path)
-        .ok()?
-        .is_dir()
-        .then(|| path.to_string_lossy().into_owned())
+    super::beneath::Folder::open_chosen(path).ok()?.id().ok()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

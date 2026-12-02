@@ -13,9 +13,6 @@ use crate::posix::clear_errno;
 pub const ICLOUD_SUFFIX: &str = ".icloud";
 pub const LEGACY_FOLDER_NAME: &str = "Netnyahoo Sync";
 pub const FOLDER_NAME: &str = "Ardia Sync";
-#[cfg(not(unix))]
-const NEW_FOLDER_UNSUPPORTED: &str =
-    "Making a new sync folder needs Ardia on macOS or Linux for now.";
 pub const MAX_SEALED_FILE_BYTES: usize = (1 << 30) + 4096;
 
 pub fn icloud_drive(home: &Path) -> PathBuf {
@@ -147,6 +144,7 @@ impl Drop for OpenFolder {
     }
 }
 
+#[cfg(unix)]
 fn replacement_folder(parent: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
@@ -205,12 +203,6 @@ fn rename_exclusive(from: &Path, to: &Path) -> Result<(), i32> {
             .raw_os_error()
             .unwrap_or(libc::EIO))
     }
-}
-
-#[cfg(not(unix))]
-fn rename_exclusive(from: &Path, to: &Path) -> Result<(), i32> {
-    let _ = (from, to);
-    Err(libc::ENOTSUP)
 }
 
 #[cfg(test)]
@@ -281,11 +273,24 @@ impl Vault {
     }
 
     pub fn chain_exists(&self) -> bool {
-        is_dir(&self.chain_path())
+        #[cfg(unix)]
+        return is_dir(&self.chain_path());
+        #[cfg(windows)]
+        return self.open_chain().is_ok();
+    }
+
+    #[cfg(windows)]
+    fn open_chain(&self) -> std::io::Result<crate::plugins::beneath::Folder> {
+        crate::plugins::beneath::Folder::open_read_only(&self.folder)?
+            .folder_at(self.keys.chain_tag())
     }
 
     pub fn create_chain(&self) -> std::io::Result<()> {
-        std::fs::create_dir_all(self.chain_path())
+        #[cfg(unix)]
+        return std::fs::create_dir_all(self.chain_path());
+        #[cfg(windows)]
+        return crate::plugins::beneath::Folder::open_read_only(&self.folder)?
+            .create_folder(self.keys.chain_tag());
     }
 
     pub fn status(&self) -> ChainStatus {
@@ -298,6 +303,7 @@ impl Vault {
         }
     }
 
+    #[cfg(unix)]
     pub fn create_chain_in_new_folder(&self) -> Result<(), NewFolderError> {
         let parent = self
             .folder
@@ -339,9 +345,44 @@ impl Vault {
         self.create_chain_in_place()
     }
 
-    #[cfg(not(unix))]
-    fn create_chain_in_place(&self) -> Result<(), NewFolderError> {
-        Err(NewFolderError::Failed(NEW_FOLDER_UNSUPPORTED.to_owned()))
+    #[cfg(windows)]
+    pub fn create_chain_in_new_folder(&self) -> Result<(), NewFolderError> {
+        use crate::plugins::beneath::Folder;
+        use std::io::ErrorKind;
+        let failed = |e: std::io::Error| NewFolderError::Failed(e.to_string());
+        let Some((parent, name)) = self
+            .folder
+            .parent()
+            .zip(self.folder.file_name().and_then(|n| n.to_str()))
+        else {
+            return Err(NewFolderError::Failed("the sync folder has no name".into()));
+        };
+        std::fs::create_dir_all(parent).map_err(failed)?;
+        let parent = Folder::open_read_only(parent).map_err(failed)?;
+        let staging = format!(".ardia-vault-{}", uuid::Uuid::new_v4().simple());
+        let temp = parent.create_folder_new(&staging).map_err(failed)?;
+        let id = temp.identity().map_err(failed)?;
+        let tag = self.keys.chain_tag();
+        let made = temp.create_folder_new(tag).map(drop);
+        drop(temp);
+        let placed = made.and_then(|()| parent.move_entry(&staging, &parent, name, false));
+        if placed.is_err() {
+            if let Ok(temp) = parent.folder_at(&staging)
+                && temp.identity().ok() == Some(id)
+            {
+                let _ = temp.remove_folder(tag);
+            }
+            let _ = parent.remove_folder_if(&staging, |file| {
+                crate::plugins::beneath::file_identity(file).ok() == Some(id)
+            });
+        }
+        placed.map_err(|e| {
+            if e.kind() == ErrorKind::AlreadyExists {
+                NewFolderError::Exists
+            } else {
+                failed(e)
+            }
+        })
     }
 
     #[cfg(unix)]
@@ -390,6 +431,7 @@ impl Vault {
         Ok(())
     }
 
+    #[cfg(unix)]
     pub fn delete_chain(&self) -> std::io::Result<()> {
         if !self.chain_exists() {
             return Ok(());
@@ -401,6 +443,43 @@ impl Vault {
         .map_err(|problem| std::io::Error::other(problem.to_string()))?
     }
 
+    #[cfg(windows)]
+    pub fn delete_chain(&self) -> std::io::Result<()> {
+        use crate::plugins::beneath::{Folder, file_identity};
+        let root = Folder::open_read_only(&self.folder)?;
+        let tag = self.keys.chain_tag();
+        let chain = match root.folder_at(tag) {
+            Ok(chain) => chain,
+            Err(error) if missing(&error) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let identity = chain.identity()?;
+        for scope in chain.limited_names(20_001)? {
+            if !is_tag(&scope) {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            let folder = chain.folder_at(&scope)?;
+            let id = folder.identity()?;
+            for name in folder.limited_names(20_001)? {
+                let suffix = format!(".{}", vault::FILE_EXTENSION);
+                if !name.strip_suffix(&suffix).is_some_and(is_tag) {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                folder.delete_regular(&name)?;
+            }
+            drop(folder);
+            if !chain.remove_folder_if(&scope, |file| file_identity(file).ok() == Some(id))? {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+        }
+        drop(chain);
+        if !root.remove_folder_if(tag, |file| file_identity(file).ok() == Some(identity))? {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
     pub fn write_with_id(
         &self,
         scope: &str,
@@ -460,6 +539,35 @@ impl Vault {
             Err(_) if !self.chain_exists() => Err(TransportError::ChainMissing),
             Err(problem) => Err(failed(problem.to_string())),
         }
+    }
+
+    #[cfg(windows)]
+    pub fn write_with_id(
+        &self,
+        scope: &str,
+        payload: &[u8],
+        id: &str,
+    ) -> Result<(), TransportError> {
+        if !is_tag(id) {
+            return Err(TransportError::Failed("invalid vault record id".into()));
+        }
+        let tag = self.keys.scope_tag(scope);
+        let sealed = self
+            .keys
+            .seal(payload, &tag, id)
+            .map_err(|e| TransportError::Failed(e.code().into()))?;
+        let chain = self.open_chain().map_err(|e| {
+            if missing(&e) {
+                TransportError::ChainMissing
+            } else {
+                TransportError::Failed(e.to_string())
+            }
+        })?;
+        chain
+            .create_folder(&tag)
+            .and_then(|_| chain.folder_at(&tag))
+            .and_then(|folder| folder.replace(&vault::file_name(id), &sealed))
+            .map_err(|e| TransportError::Failed(e.to_string()))
     }
 
     pub fn read_scope(
@@ -554,9 +662,12 @@ impl Vault {
     }
 
     fn open_scope(&self, scope: &str) -> std::io::Result<crate::plugins::beneath::Folder> {
-        crate::plugins::beneath::Folder::open_chosen(&self.folder)?
-            .folder_at(self.keys.chain_tag())?
-            .folder_at(&self.keys.scope_tag(scope))
+        #[cfg(unix)]
+        let chain = crate::plugins::beneath::Folder::open_chosen(&self.folder)?
+            .folder_at(self.keys.chain_tag())?;
+        #[cfg(windows)]
+        let chain = self.open_chain()?;
+        chain.folder_at(&self.keys.scope_tag(scope))
     }
 
     fn chain_checked(&self, listing: Listing) -> Result<Listing, TransportError> {
@@ -567,6 +678,7 @@ impl Vault {
         }
     }
 
+    #[cfg(unix)]
     pub fn remove_files(&self, scope: &str, ids: &[String]) -> Result<(), TransportError> {
         let directory = self.scope_path(scope);
         let mut first: Option<String> = None;
@@ -596,6 +708,20 @@ impl Vault {
             );
         }
         first.map_or(Ok(()), |problem| Err(TransportError::Failed(problem)))
+    }
+    #[cfg(windows)]
+    pub fn remove_files(&self, scope: &str, ids: &[String]) -> Result<(), TransportError> {
+        let folder = match self.open_scope(scope) {
+            Ok(folder) => folder,
+            Err(e) if missing(&e) => return Ok(()),
+            Err(e) => return Err(TransportError::Failed(e.to_string())),
+        };
+        for id in ids.iter().filter(|id| is_tag(id)) {
+            folder
+                .delete_regular(&vault::file_name(id))
+                .map_err(|e| TransportError::Failed(e.to_string()))?;
+        }
+        Ok(())
     }
 }
 
@@ -832,4 +958,35 @@ pub fn file_age_ms(path: &Path) -> i64 {
 
 pub fn clock_now() -> i64 {
     now_ms()
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn desktop_folder_creates_and_uses_a_vault_without_replacing_an_existing_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("Vault");
+    let vault = Vault::new(
+        &path,
+        Arc::new(SyncKeys::new(&[9; 32])),
+        Arc::new(PlainFolders),
+    );
+    vault.create_chain_in_new_folder().unwrap();
+    assert!(matches!(
+        vault.create_chain_in_new_folder(),
+        Err(NewFolderError::Exists)
+    ));
+    let id = ardia_state::sync_engine::sync_core::new_file_id().unwrap();
+    vault
+        .write_with_id("personal", br#"{"records":[]}"#, &id)
+        .unwrap();
+    assert!(
+        vault
+            .write_with_id("personal", b"{}", "../outside")
+            .is_err()
+    );
+    let listing = vault.read_scope("personal", &HashSet::new()).unwrap();
+    assert_eq!(listing.files.len(), 1);
+    assert_eq!(listing.files[0].0, id);
+    vault.delete_chain().unwrap();
+    assert!(!vault.chain_exists());
 }

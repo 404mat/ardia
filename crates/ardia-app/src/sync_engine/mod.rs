@@ -153,8 +153,6 @@ struct TestHooks {
     monotonic: Option<fn() -> f64>,
 }
 
-const SYNC_FOLDERS_UNSUPPORTED: &str = "Sync folders need Ardia on macOS or Linux for now.";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnOnError {
     Unavailable,
@@ -1887,9 +1885,6 @@ impl SyncEngine {
     }
 
     pub fn turn_on(&self, folder: &str) -> Result<(), TurnOnError> {
-        if cfg!(windows) {
-            return Err(TurnOnError::Folder(SYNC_FOLDERS_UNSUPPORTED.to_owned()));
-        }
         let device = ardia_state::sync_engine::sync_core::new_file_id()
             .map_err(|_| TurnOnError::Unavailable)?;
         let entropy = ardia_state::sync_engine::sync_core::phrase::generate_entropy()
@@ -1923,9 +1918,6 @@ impl SyncEngine {
     }
 
     pub fn enter_phrase(&self, folder: &str, text: &str) -> Result<(), PhraseProblem> {
-        if cfg!(windows) {
-            return Err(PhraseProblem::Unavailable);
-        }
         let locked = {
             let inner = self.inner.lock();
             let doc = inner.doc.lock();

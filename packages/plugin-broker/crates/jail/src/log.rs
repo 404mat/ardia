@@ -35,13 +35,17 @@ impl LogPump {
 
     fn open(&mut self) -> io::Result<RawFd> {
         if self.file.is_none() {
-            let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_NOFOLLOW;
-            self.file = Some(sys::openat(
-                self.dir.as_raw_fd(),
-                Path::new(LOG_NAME),
-                flags,
-                0o600,
-            )?);
+            let flags = libc::O_WRONLY
+                | libc::O_APPEND
+                | libc::O_CREAT
+                | libc::O_NOFOLLOW
+                | libc::O_NONBLOCK;
+            let file = sys::openat(self.dir.as_raw_fd(), Path::new(LOG_NAME), flags, 0o600)?;
+            let info = sys::fstat(file.as_raw_fd())?;
+            if info.st_mode & libc::S_IFMT != libc::S_IFREG || info.st_nlink != 1 {
+                return Err(sys::invalid("the plugin log isn't a regular, private file"));
+            }
+            self.file = Some(file);
         }
         Ok(self.file.as_ref().unwrap().as_raw_fd())
     }

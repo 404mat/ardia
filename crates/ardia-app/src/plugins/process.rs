@@ -3,13 +3,16 @@ use std::io::{BufRead, BufReader, Read};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(unix)]
 use parking_lot::{Condvar, Mutex};
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod linux;
 
 pub const CHANNEL_FD: i32 = 3;
 pub const MAX_INCOMING_LINE: usize = 32 << 20;
@@ -21,7 +24,7 @@ pub const SEARCH_PATH: [&str; 6] = [
     "/opt/homebrew/bin",
     "/usr/local/bin",
 ];
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 const LOG_LIMIT: u64 = 4 << 20;
 pub const HOST_ENV: &str = "ARDIA_PLUGIN_HOST";
 
@@ -365,9 +368,15 @@ pub fn host_binary() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
+        #[cfg(target_os = "linux")]
+        candidates.push(dir.join("ardia-plugin-launcher"));
+        #[cfg(not(target_os = "linux"))]
         candidates.push(dir.join("ardia-plugin-host"));
-        candidates.push(dir.join("../Helpers/ardia-plugin-host"));
-        candidates.push(dir.join("../Helpers/ArdiaPluginHost"));
+        #[cfg(target_os = "macos")]
+        {
+            candidates.push(dir.join("../Helpers/ardia-plugin-host"));
+            candidates.push(dir.join("../Helpers/ArdiaPluginHost"));
+        }
     }
     candidates.into_iter().find_map(|c| {
         let real = std::fs::canonicalize(&c).ok()?;
@@ -442,6 +451,8 @@ struct Outbox {
 #[cfg(unix)]
 pub struct Running {
     pub pid: u32,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    run: linux::Run,
     outbox: Mutex<Outbox>,
     ready: Condvar,
     stream: UnixStream,
@@ -523,6 +534,7 @@ impl Running {
         }
     }
 
+    #[cfg(target_os = "macos")]
     pub fn terminate(&self, grace: Duration) {
         let pid = self.pid as i32;
         unsafe {
@@ -532,6 +544,13 @@ impl Running {
             libc::kill(-pid, libc::SIGKILL);
         });
     }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub fn terminate(&self, grace: Duration) {
+        self.run.stop(grace);
+    }
+
+    #[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
+    pub fn terminate(&self, _grace: Duration) {}
 }
 
 #[cfg(unix)]
@@ -611,7 +630,7 @@ fn write_within(writer: &UnixStream, line: &[u8], deadline: Duration) -> bool {
     true
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
     let name = path
         .file_name()
@@ -777,7 +796,10 @@ impl Running {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use linux::spawn;
+
+#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))))]
 pub fn spawn(
     launch: &Launch,
     publish: impl FnOnce(&Arc<Running>) -> bool,

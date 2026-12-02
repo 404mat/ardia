@@ -1322,3 +1322,12 @@ the UI thread), `plugin_state_intent_refusals` against `plugin_state_intents`, `
 `plugin_net_fetches`, `plugin_url_refusals_open` and `plugin_url_refusals_group_create`
 (a plugin trying addresses it may not open), `program_link_failures` against `program_links`, and `program_after_update_quit_kills` against
 `program_after_update_quit_exits` (afterUpdate commands that ignore TERM at quit).
+
+The GPUI Linux x64 host looks for a statically linked `ardia-plugin-launcher`
+beside the application. The launcher reuses the plugin broker's Landlock and
+seccomp policy. Native sidecars also need a compatible bubblewrap at
+`/usr/bin/bwrap`. The native sidecar policy is offline. Script helpers can
+request network operations through the existing permission-checked host API.
+
+Build the Linux launcher with
+`RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --manifest-path packages/plugin-broker/Cargo.toml --target x86_64-unknown-linux-gnu --bin ardia-plugin-launcher`.
