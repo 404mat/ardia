@@ -110,6 +110,7 @@
   "addressBar": "toolbar",
   "compactToolbar": false,
   "addressBarButtons": "hover",
+  "toolbarLook": "dia",
   "pageFrame": 9,
   "borderlessMode": false,
   "tabCornerRadius": null,

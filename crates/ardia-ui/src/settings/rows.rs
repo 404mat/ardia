@@ -539,6 +539,14 @@ const ADDRESS_BAR: Cards = &[
         "Above your tabs; the page gets more room.",
     ),
 ];
+const TOOLBAR_LOOKS: Cards = &[
+    ("dia", "Like Dia", "The address on the left."),
+    (
+        "arc",
+        "Like Arc",
+        "The address centered, Copy URL beside it.",
+    ),
+];
 pub const COMMAND_BAR_PLACES: Cards = &[
     (
         "field",
@@ -940,6 +948,10 @@ pub const ROWS: &[Row] = &[
         .says("In the toolbar or in the sidebar.")
         .keys("url bar location bar toolbar address bar address field omnibox url field address bar in sidebar arc dia")
         .when(When::Sidebar, NEEDS_SIDEBAR),
+    row("appearance.toolbarLook", Appearance, "Toolbar", "Toolbar look", CardChoice("toolbarLook", TOOLBAR_LOOKS))
+        .explains("Like Arc centers the address with Copy URL beside it, and keeps the address bar’s buttons showing where the toolbar has room.")
+        .keys("arc dia arc toolbar arc style arc layout centered centred center middle address centered url centered copy url copy link site controls split view top bar toolbar layout url bar location bar")
+        .when(When::ToolbarAddress, "Put the address bar in the toolbar to use this"),
     row("appearance.commandBarPlacement", Appearance, "Toolbar", "⌘L opens the command bar", Control::Custom(C::CommandBarPlacement))
         .explains("Shows the address over the middle of the page, like Arc.")
         .keys("cmd l command l ctrl l command bar command palette centred centered middle floating arc url bar location bar click click address click url"),

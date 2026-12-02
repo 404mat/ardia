@@ -1564,6 +1564,8 @@
    "toolbar_anchor_moves",
    "toolbar_extension_menu_moves",
    "toolbar_extension_moves",
+   "toolbar_look_picks_arc",
+   "toolbar_look_picks_dia",
    "toolbar_motion_page_hides",
    "toolbar_peek_page_hides",
    "toolbar_peeks",

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::omnibox::url::{breadcrumb_host, display_url};
-use ardia_state::settings::AddressBarButtons;
+use ardia_state::settings::{AddressBarButtons, ToolbarLook};
 use ardia_state::tabs::{SecurityState, Tab};
 use ardia_state::windows::Popover;
 use ardia_state::{ProfileId, TabId};
@@ -31,6 +31,7 @@ pub const LOCK_GAP: f32 = 4.0;
 pub const EXTENSION_GLYPH: f32 = 14.0;
 pub const SPLIT_GLYPH: f32 = 15.0;
 pub const FIELD_MIN_WIDTH: f32 = 160.0;
+pub const ARC_FIELD_MIN_WIDTH: f32 = 240.0;
 pub const DIVIDER: f32 = 0.5;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -246,6 +247,10 @@ pub struct FieldInputs {
     pub insecure: bool,
 }
 
+pub fn arc_field(look: ToolbarLook, width: f32) -> bool {
+    look == ToolbarLook::Arc && width >= ARC_FIELD_MIN_WIDTH
+}
+
 pub fn field_buttons(inputs: &FieldInputs) -> FieldButtons {
     let shown = inputs.hovered || inputs.mode == AddressBarButtons::Always;
     let quiet = !shown;
@@ -422,17 +427,21 @@ fn page_button(bar: &Bar, tab: &Tab) -> AnyElement {
             vec![crate::bookmarks_bar::toggle_message(c, tab)],
         )
     } else {
-        bar.field(
-            "url-copy",
-            Icon::Link,
-            crate::content::find_bar::with_shortcut(
-                "Copy URL",
-                crate::keybindings::hint(c.state, "copyUrl"),
-            ),
-            false,
-            vec![Msg::command("copyUrl")],
-        )
+        copy_url_button(bar)
     }
+}
+
+fn copy_url_button(bar: &Bar) -> AnyElement {
+    bar.field(
+        "url-copy",
+        Icon::Link,
+        crate::content::find_bar::with_shortcut(
+            "Copy URL",
+            crate::keybindings::hint(bar.c.state, "copyUrl"),
+        ),
+        false,
+        vec![Msg::command("copyUrl")],
+    )
 }
 
 pub fn page_host_label(url: &str) -> String {
@@ -497,7 +506,7 @@ pub fn url_trail(url: &str, title: &str, hovered: bool, show_full_url: bool) -> 
     }
 }
 
-fn field_text(c: &Chrome, ink: &ToolbarInk, tab: &Tab, hovered: bool) -> AnyElement {
+fn field_text(c: &Chrome, ink: &ToolbarInk, tab: &Tab, hovered: bool, centred: bool) -> AnyElement {
     let lead = page_host_label(&tab.url);
     let title = if is_web_url(&tab.url) {
         ""
@@ -506,7 +515,7 @@ fn field_text(c: &Chrome, ink: &ToolbarInk, tab: &Tab, hovered: bool) -> AnyElem
     };
     let trail = url_trail(&tab.url, title, hovered, c.state.settings.show_full_url);
     div()
-        .flex_1()
+        .when(!centred, |this| this.flex_1())
         .min_w_0()
         .flex()
         .items_center()
@@ -625,9 +634,10 @@ fn address(
     );
     let reader = c.host.reader_status(&tab.id);
     let translate = c.host.translate_view(&tab.id);
+    let arc = arc_field(c.state.settings.toolbar_look, width);
     let shown = field_buttons(&FieldInputs {
         mode: c.state.settings.address_bar_buttons,
-        hovered,
+        hovered: hovered || arc,
         in_split,
         reader_active: reader.active,
         reader_available: reader.available || feed.reader_available.contains(&tab.id),
@@ -652,9 +662,46 @@ fn address(
     let focus_first = |msg: Msg| -> Vec<Msg> { focus.clone().into_iter().chain([msg]).collect() };
     let menu_emit = c.emit.clone();
     let menu_tab = tab.id.clone();
+    let page = shown.page && (!arc || c.state.settings.show_bookmarks);
+    let plugin_buttons = plugin_bar.as_ref().map_or(0, |plugin_bar| {
+        crate::plugins::page_bar::shown_buttons(
+            &crate::plugins::page_bar::field_buttons(plugin_bar),
+            false,
+            true,
+        )
+        .len()
+    });
+    let developer_buttons = if developer {
+        crate::content::developer_bar::tools_buttons(
+            c,
+            tab,
+            bar.ink,
+            row.field_button,
+            row.field_button_radius,
+            crate::content::developer_bar::FIELD_GLYPH,
+            focus.clone(),
+        )
+    } else {
+        Vec::new()
+    };
+    let trailing_buttons = [
+        page,
+        shown.split,
+        shown.site_controls,
+        capture.any(),
+        shown.reader,
+        shown.translate,
+        shown.zoom,
+        shown.popups,
+    ]
+    .into_iter()
+    .filter(|on| *on)
+    .count()
+        + plugin_buttons
+        + developer_buttons.len();
     let text = if developer {
         div()
-            .flex_1()
+            .when(!arc, |this| this.flex_1())
             .min_w_0()
             .overflow_hidden()
             .whitespace_nowrap()
@@ -666,8 +713,136 @@ fn address(
             )))
             .into_any_element()
     } else {
-        field_text(c, ink, tab, hovered)
+        field_text(c, ink, tab, hovered && !arc, arc)
     };
+    let lock = shown.lock.then(|| {
+        div()
+            .id("url-lock")
+            .a11y_button("Connection is not secure")
+            .debug_selector(|| "url-lock".into())
+            .flex_none()
+            .ml(px(LOCK_LEFT))
+            .w(px(LOCK_WIDTH))
+            .h(px(row.field))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(send_all(
+                c.emit,
+                focus_first(Msg::TogglePopover(Popover::SiteControls)),
+            ))
+            .tooltip(crate::primitives::controls::tooltip(
+                "Connection is not secure".into(),
+                c.p,
+            ))
+            .child(icon(Icon::LockWarning, 12., lock_color))
+            .into_any_element()
+    });
+    let buttons = div()
+        .id("url-field-buttons")
+        .flex_none()
+        .flex()
+        .items_center()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .when(page, |this| this.child(page_button(bar, tab)))
+        .when(shown.split, |this| {
+            this.child(bar.field(
+                "url-split",
+                Icon::Split,
+                crate::content::find_bar::with_shortcut(
+                    "Open Split View",
+                    crate::keybindings::hint(c.state, "openSplitPane"),
+                ),
+                false,
+                vec![Msg::Stores(vec![
+                    ardia_state::Action::ActivateTab {
+                        tab: tab.id.clone(),
+                    },
+                    ardia_state::Action::OpenSplitPane {
+                        window: window.clone(),
+                        side: ardia_state::splits::SplitSide::Right,
+                        url: None,
+                    },
+                ])],
+            ))
+        })
+        .when(shown.site_controls, |this| {
+            this.child(bar.field(
+                "url-site-controls",
+                Icon::Sliders,
+                "Site Controls",
+                site_open,
+                focus_first(Msg::TogglePopover(Popover::SiteControls)),
+            ))
+        })
+        .when_some(plugin_bar, |this, plugin_bar| {
+            this.child(crate::plugins::page_bar::field_buttons_row(
+                c,
+                tab,
+                &plugin_bar,
+                bar.ink,
+                row.field_button,
+                row.field_button_radius,
+            ))
+        })
+        .children(developer_buttons)
+        .when(capture.any(), |this| {
+            this.child(
+                IconButton::new(
+                    "url-capture",
+                    capture_icon(capture.camera, capture.screen),
+                    c.p,
+                )
+                .symbol(
+                    Arc::clone(c.host),
+                    capture_symbol(capture.camera, capture.screen),
+                )
+                .square(row.field_button, row.field_button_radius)
+                .glyph(FIELD_GLYPH)
+                .color(c.p.destructive)
+                .fills(ink.hover, ink.pressed)
+                .tooltip(
+                    capture_tooltip(capture.camera, capture.microphone, capture.screen),
+                    c.p,
+                )
+                .on_click(send_all(
+                    c.emit,
+                    focus_first(Msg::TogglePopover(Popover::SiteControls)),
+                )),
+            )
+        })
+        .when(shown.reader, |this| {
+            this.child(bar.reader_field(reader, focus_first(Msg::command("toggleReader"))))
+        })
+        .when(shown.translate, |this| {
+            this.child(bar.translate_field(tab, &translate, focus.clone()))
+        })
+        .when(shown.zoom, |this| {
+            this.child(bar.field(
+                "url-zoom",
+                if (tab.zoom - 1.0).abs() <= 0.001 {
+                    Icon::Search
+                } else if tab.zoom > 1.0 {
+                    Icon::ZoomIn
+                } else {
+                    Icon::ZoomOut
+                },
+                format!("Zoom: {:.0}%", tab.zoom * 100.0),
+                popover_is(c, &Popover::Zoom),
+                focus_first(Msg::TogglePopover(Popover::Zoom)),
+            ))
+        })
+        .when(shown.popups, |this| {
+            this.child(bar.field(
+                "url-popups",
+                Icon::PopupBlocked,
+                "Pop-ups blocked on this page",
+                popover_is(c, &Popover::BlockedPopups),
+                focus_first(Msg::TogglePopover(Popover::BlockedPopups)),
+            ))
+        });
     div()
         .id("url-field")
         .a11y_button("Edit Address")
@@ -683,7 +858,6 @@ fn address(
         .top(px(toolbar::url_field_top(row)))
         .w(px(width.max(0.0)))
         .h(px(row.field))
-        .pr(px(FIELD_TRAILING_INSET))
         .rounded(px(row.field_radius))
         .flex()
         .items_center()
@@ -736,161 +910,70 @@ fn address(
             color: field_load_color(c),
             radius: row.field_radius,
         })
-        .when(shown.lock, |this| {
-            this.child(
-                div()
-                    .id("url-lock")
-                    .a11y_button("Connection is not secure")
-                    .debug_selector(|| "url-lock".into())
-                    .flex_none()
-                    .ml(px(LOCK_LEFT))
-                    .w(px(LOCK_WIDTH))
-                    .h(px(row.field))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(send_all(
-                        c.emit,
-                        focus_first(Msg::TogglePopover(Popover::SiteControls)),
-                    ))
-                    .tooltip(crate::primitives::controls::tooltip(
-                        "Connection is not secure".into(),
-                        c.p,
-                    ))
-                    .child(icon(Icon::LockWarning, 12., lock_color)),
-            )
-        })
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .items_center()
-                .pl(px(if shown.lock {
-                    LOCK_GAP
+        .map(|this| {
+            if arc {
+                let side = if shown.lock {
+                    LOCK_LEFT + LOCK_WIDTH + LOCK_GAP
                 } else {
                     FIELD_TEXT_LEFT
-                }))
-                .child(text),
-        )
-        .child(
-            div()
-                .id("url-field-buttons")
-                .flex_none()
-                .flex()
-                .items_center()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .when(shown.page, |this| this.child(page_button(bar, tab)))
-                .when(shown.split, |this| {
-                    this.child(bar.field(
-                        "url-split",
-                        Icon::Split,
-                        crate::content::find_bar::with_shortcut(
-                            "Open Split View",
-                            crate::keybindings::hint(c.state, "openSplitPane"),
+                }
+                .max(trailing_buttons as f32 * row.field_button + FIELD_TRAILING_INSET);
+                this.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(side))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .children(lock),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .child(text)
+                        .child(
+                            div()
+                                .flex_none()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                                .child(copy_url_button(bar)),
                         ),
-                        false,
-                        vec![Msg::Stores(vec![
-                            ardia_state::Action::ActivateTab {
-                                tab: tab.id.clone(),
-                            },
-                            ardia_state::Action::OpenSplitPane {
-                                window: window.clone(),
-                                side: ardia_state::splits::SplitSide::Right,
-                                url: None,
-                            },
-                        ])],
-                    ))
-                })
-                .when(shown.site_controls, |this| {
-                    this.child(bar.field(
-                        "url-site-controls",
-                        Icon::Sliders,
-                        "Site Controls",
-                        site_open,
-                        focus_first(Msg::TogglePopover(Popover::SiteControls)),
-                    ))
-                })
-                .when_some(plugin_bar, |this, plugin_bar| {
-                    this.child(crate::plugins::page_bar::field_buttons_row(
-                        c,
-                        tab,
-                        &plugin_bar,
-                        bar.ink,
-                        row.field_button,
-                        row.field_button_radius,
-                    ))
-                })
-                .when(developer, |this| {
-                    this.children(crate::content::developer_bar::tools_buttons(
-                        c,
-                        tab,
-                        bar.ink,
-                        row.field_button,
-                        row.field_button_radius,
-                        crate::content::developer_bar::FIELD_GLYPH,
-                        focus.clone(),
-                    ))
-                })
-                .when(capture.any(), |this| {
-                    this.child(
-                        IconButton::new(
-                            "url-capture",
-                            capture_icon(capture.camera, capture.screen),
-                            c.p,
-                        )
-                        .symbol(
-                            Arc::clone(c.host),
-                            capture_symbol(capture.camera, capture.screen),
-                        )
-                        .square(row.field_button, row.field_button_radius)
-                        .glyph(FIELD_GLYPH)
-                        .color(c.p.destructive)
-                        .fills(ink.hover, ink.pressed)
-                        .tooltip(
-                            capture_tooltip(capture.camera, capture.microphone, capture.screen),
-                            c.p,
-                        )
-                        .on_click(send_all(
-                            c.emit,
-                            focus_first(Msg::TogglePopover(Popover::SiteControls)),
-                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(side))
+                        .h_full()
+                        .pr(px(FIELD_TRAILING_INSET))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .child(buttons),
+                )
+            } else {
+                this.pr(px(FIELD_TRAILING_INSET))
+                    .children(lock)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .pl(px(if shown.lock {
+                                LOCK_GAP
+                            } else {
+                                FIELD_TEXT_LEFT
+                            }))
+                            .child(text),
                     )
-                })
-                .when(shown.reader, |this| {
-                    this.child(bar.reader_field(reader, focus_first(Msg::command("toggleReader"))))
-                })
-                .when(shown.translate, |this| {
-                    this.child(bar.translate_field(tab, &translate, focus.clone()))
-                })
-                .when(shown.zoom, |this| {
-                    this.child(bar.field(
-                        "url-zoom",
-                        if (tab.zoom - 1.0).abs() <= 0.001 {
-                            Icon::Search
-                        } else if tab.zoom > 1.0 {
-                            Icon::ZoomIn
-                        } else {
-                            Icon::ZoomOut
-                        },
-                        format!("Zoom: {:.0}%", tab.zoom * 100.0),
-                        popover_is(c, &Popover::Zoom),
-                        focus_first(Msg::TogglePopover(Popover::Zoom)),
-                    ))
-                })
-                .when(shown.popups, |this| {
-                    this.child(bar.field(
-                        "url-popups",
-                        Icon::PopupBlocked,
-                        "Pop-ups blocked on this page",
-                        popover_is(c, &Popover::BlockedPopups),
-                        focus_first(Msg::TogglePopover(Popover::BlockedPopups)),
-                    ))
-                }),
-        )
+                    .child(buttons)
+            }
+        })
         .into_any_element()
 }
 
@@ -2061,6 +2144,17 @@ mod tests {
             ..base
         });
         assert!(!plain_page.translate);
+        let arc_at_rest = |look: ToolbarLook, width: f32| {
+            field_buttons(&FieldInputs {
+                hovered: arc_field(look, width),
+                ..base
+            })
+        };
+        let wide_arc = arc_at_rest(ToolbarLook::Arc, 400.0);
+        assert!(wide_arc.split && wide_arc.site_controls && wide_arc.reader);
+        let narrow_arc = arc_at_rest(ToolbarLook::Arc, ARC_FIELD_MIN_WIDTH - 1.0);
+        assert_eq!(narrow_arc, rest);
+        assert_eq!(arc_at_rest(ToolbarLook::Dia, 900.0), rest);
         assert_eq!(
             translate_tooltip(&crate::site::model::TranslateView::default()),
             "Translate this page"

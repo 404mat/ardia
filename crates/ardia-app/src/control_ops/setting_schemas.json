@@ -1161,6 +1161,19 @@
   "synced": true
  },
  {
+  "key": "toolbarLook",
+  "schema": {
+   "type": "string",
+   "enum": [
+    "dia",
+    "arc"
+   ]
+  },
+  "default": "dia",
+  "writable": true,
+  "synced": true
+ },
+ {
   "key": "pageFrame",
   "schema": {
    "type": "integer",

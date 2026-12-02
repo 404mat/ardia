@@ -119,6 +119,7 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("addressBar", "must be toolbar or sidebar"),
     ("compactToolbar", "must be true or false"),
     ("addressBarButtons", "must be hover or always"),
+    ("toolbarLook", "must be dia or arc"),
     ("borderlessMode", "must be true or false"),
     ("tabCornerRadius", "must be a number from 0 to 20 or null"),
     ("minimalismMode", "must be true or false"),

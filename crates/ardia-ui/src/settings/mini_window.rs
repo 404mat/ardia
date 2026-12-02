@@ -182,6 +182,7 @@ pub struct MiniWindow {
     pub geometry: Geometry,
     pub overlay: Option<AnyElement>,
     pub body: Option<AnyElement>,
+    pub field_marks: Vec<AnyElement>,
     pub corners: (f32, f32),
 }
 
@@ -200,6 +201,7 @@ impl MiniWindow {
             geometry,
             overlay: None,
             body: None,
+            field_marks: Vec::new(),
             corners: (CARD_INNER_RADIUS, CARD_INNER_RADIUS),
         }
     }
@@ -250,6 +252,11 @@ impl MiniWindow {
         self
     }
 
+    pub fn field_marks(mut self, marks: Vec<AnyElement>) -> Self {
+        self.field_marks = marks;
+        self
+    }
+
     fn chrome_radius(&self, height: f32) -> f32 {
         (CHROME_RADIUS * self.geometry.scale).min(height / 2.)
     }
@@ -290,7 +297,8 @@ impl MiniWindow {
             .when_some(edge, |this, edge| this.border(px(1.)).border_color(edge))
     }
 
-    pub fn render(self) -> AnyElement {
+    pub fn render(mut self) -> AnyElement {
+        let field_marks = std::mem::take(&mut self.field_marks);
         let g = self.geometry;
         let look = self.look;
         let side = (self.layout == Layout::Side).then(|| {
@@ -350,7 +358,13 @@ impl MiniWindow {
                         .rounded(px(g.nav.1 / 2.))
                         .bg(look.bar),
                 )
-                .child(self.field_box(g.toolbar_field).flex_1())
+                .child(
+                    self.field_box(g.toolbar_field)
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .children(field_marks),
+                )
         });
         let page = match self.body {
             Some(body) => body,
@@ -526,6 +540,52 @@ pub fn address_bar(p: &Palette, address_bar: &str) -> AnyElement {
     MiniWindow::new(Layout::Side, Look::settings(p), LARGE)
         .bars(&SHORT_TAB_ROWS)
         .field(field_of(address_bar), true)
+        .render()
+}
+
+pub fn toolbar_look(p: &Palette, toolbar_look: &str) -> AnyElement {
+    let settings = Look::settings(p);
+    let look = Look {
+        field: Some(settings.page),
+        ..settings
+    };
+    let ink = p.form_accent;
+    let host = div()
+        .flex_none()
+        .w(relative(0.3))
+        .h(px(LINE))
+        .mx(px(LINE))
+        .rounded(px(LINE / 2.))
+        .bg(ink);
+    let mark = || {
+        div()
+            .flex_none()
+            .size(px(LINE))
+            .mx(px(LINE / 2.))
+            .rounded(px(LINE / 2.))
+            .bg(ink)
+    };
+    let marks = if toolbar_look == "arc" {
+        vec![
+            div().flex_1().into_any_element(),
+            host.into_any_element(),
+            mark().into_any_element(),
+            div()
+                .flex_1()
+                .flex()
+                .justify_end()
+                .px(px(LINE / 2.))
+                .child(mark())
+                .child(mark())
+                .into_any_element(),
+        ]
+    } else {
+        vec![host.into_any_element()]
+    };
+    MiniWindow::new(Layout::Side, look, LARGE)
+        .bars(&SHORT_TAB_ROWS)
+        .field(Field::Toolbar, false)
+        .field_marks(marks)
         .render()
 }
 
