@@ -532,7 +532,10 @@
       let touched = null;
       for (const r of records) {
         if (r.type === "childList") {
-          if (r.target === document.documentElement) for (const n of r.addedNodes) if (n.nodeName === "HEAD" || n.nodeName === "BODY") return "roots";
+          if (r.target === document.documentElement) {
+            for (const nodes of [r.addedNodes, r.removedNodes])
+              for (const n of nodes) if (n.nodeName === "HEAD" || n.nodeName === "BODY") return "roots";
+          }
           for (const n of r.addedNodes) if (n.nodeName === "META") touched = "meta";
           for (const n of r.removedNodes) if (n.nodeName === "META") touched = "meta";
         } else if (r.target.nodeName === "META") touched = "meta";
@@ -562,7 +565,8 @@
     };
     let themeObserver;
     const watchThemeRoots = () => {
-      themeObserver.observe(document.head || document.documentElement, {
+      themeObserver.disconnect();
+      if (document.head) themeObserver.observe(document.head, {
         childList: true,
         subtree: true,
         attributes: true,
