@@ -47,18 +47,15 @@ impl BrowserWindowView {
         cx: &mut Context<Self>,
     ) {
         let seen = Arc::as_ptr(picture) as usize;
-        let outcome = match self.capture.picture_seen.replace(seen) {
-            None => {
-                let point = page_point(pane, window.mouse_position());
-                if inside(pane, point) {
-                    self.capture.blocks.hover_at(point)
-                } else {
-                    Outcome::default()
-                }
-            }
-            Some(before) if before != seen => self.capture.blocks.frame_arrived(),
-            Some(_) => Outcome::default(),
-        };
+        let before = self.capture.picture_seen.replace(seen);
+        if before == Some(seen) {
+            return;
+        }
+        let pointer = before
+            .is_none()
+            .then(|| page_point(pane, window.mouse_position()))
+            .filter(|point| inside(pane, *point));
+        let outcome = self.capture.blocks.frame_arrived(pointer);
         self.apply_blocks(outcome, cx);
     }
 
