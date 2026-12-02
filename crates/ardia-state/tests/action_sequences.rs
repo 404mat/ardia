@@ -223,7 +223,10 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
         Op::Sleep(t) => Action::SleepTabs {
             tabs: vec![tab(t)?],
         },
-        Op::Duplicate(t) => Action::DuplicateTab { tab: tab(t)? },
+        Op::Duplicate(t) => Action::DuplicateTab {
+            tab: tab(t)?,
+            background: false,
+        },
         Op::Clear(w) => Action::ClearUnpinned { window: window(w)? },
         Op::Undo(w) => Action::UndoClear { window: window(w)? },
         Op::Group(ts) => Action::CreateGroup {

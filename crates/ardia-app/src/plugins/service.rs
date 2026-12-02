@@ -47,6 +47,16 @@ pub trait PluginEnv: Send + Sync {
     fn window_eligible(&self, window: &WindowId) -> bool;
     fn focused_window(&self) -> Option<WindowId>;
     fn open_url(&self, window: &WindowId, url: &str, activate: bool) -> Option<TabId>;
+    fn open_url_after(
+        &self,
+        window: &WindowId,
+        url: &str,
+        activate: bool,
+        after: Option<&TabId>,
+    ) -> Option<TabId> {
+        let _ = after;
+        self.open_url(window, url, activate)
+    }
     fn toast(&self, window: &WindowId, title: &str, message: Option<&str>);
     fn toast_with_icon(
         &self,
@@ -1874,12 +1884,17 @@ impl PluginService {
             return failure("no_window", "No window to open the tabs in.");
         };
         let activate = params.get("activate") == Some(&Value::Bool(true));
-        let tabs: Vec<Value> = checked
-            .iter()
-            .enumerate()
-            .filter_map(|(i, url)| self.env.open_url(&window, url, activate && i == 0))
-            .map(|t| Value::String(t.to_string()))
-            .collect();
+        let mut tabs = Vec::with_capacity(checked.len());
+        let mut after = None;
+        for (i, url) in checked.iter().enumerate() {
+            if let Some(tab) =
+                self.env
+                    .open_url_after(&window, url, activate && i == 0, after.as_ref())
+            {
+                after = Some(tab.clone());
+                tabs.push(Value::String(tab.to_string()));
+            }
+        }
         let _ = name;
         ok(json!({ "ok": true, "tabs": tabs }))
     }

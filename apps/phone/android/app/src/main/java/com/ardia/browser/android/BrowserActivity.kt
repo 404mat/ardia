@@ -13,6 +13,7 @@ import com.ardia.phone.PhoneSystemLinks
 import com.ardia.phone.ReactBack
 import com.ardia.phone.RestorableState
 import com.ardia.phone.SystemBars
+import com.ardia.talk.TalkLab
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
@@ -36,6 +37,7 @@ class BrowserActivity : ReactActivity() {
         InsetHold.install(this)
         SystemBars.apply(window)
         PhoneSystemLinks.activityStarted(intent, restored = savedInstanceState != null)
+        if (savedInstanceState == null) TalkLab.startIfAsked(this)
         AppIcons.markTask(this)
     }
 
@@ -71,6 +73,7 @@ class BrowserActivity : ReactActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         PhoneSystemLinks.receive(intent)
+        TalkLab.startIfAsked(this)
     }
 
     override fun getMainComponentName(): String = "main"

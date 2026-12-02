@@ -1042,6 +1042,7 @@ impl RenderOnce for CloseButton {
                         gpui::VisualEffectMaterial::HudWindow,
                         corner,
                         0.0,
+                        p.surface_dark,
                     ))
                     .child(fill_layer(fill, corner))
                     .child(div().relative().child(scaled_glyph(

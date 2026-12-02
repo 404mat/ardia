@@ -58,16 +58,36 @@ impl Tx<'_> {
         tab.opener_id = spec.opener.clone();
         tab.link_opener_id = spec.opener;
         tab.unseen = spec.background;
-        let index = spec.index.unwrap_or_else(|| {
-            if tab.pin.is_some() {
-                w.tab_ids
-                    .iter()
-                    .rposition(|t| self.s.tabs.get(t).is_some_and(|t| t.is_pinned()))
-                    .map_or(0, |i| i + 1)
-            } else {
-                self.insertion_index(&w, &tab, spec.background)
-            }
-        });
+        let index =
+            spec.index.unwrap_or_else(|| {
+                let same_profile =
+                    |id: &TabId| self.s.tabs.get(id).is_some_and(|t| t.profile_id == profile);
+                if tab.pin.is_some() {
+                    let row_after = tab
+                        .pin
+                        .as_ref()
+                        .is_some_and(TabPin::is_row)
+                        .then_some(spec.after.as_ref())
+                        .flatten()
+                        .filter(|id| {
+                            w.tab_ids.contains(id) && same_profile(id) && self.lane_of(id) == 1
+                        });
+                    if let Some(after) = row_after {
+                        self.outside_split(&w, self.after_panes_in_section(&w, after))
+                    } else {
+                        w.tab_ids
+                            .iter()
+                            .rposition(|t| self.s.tabs.get(t).is_some_and(|t| t.is_pinned()))
+                            .map_or(0, |i| i + 1)
+                    }
+                } else if let Some(after) = spec.after.as_ref().filter(|id| {
+                    w.tab_ids.contains(id) && same_profile(id) && self.lane_of(id) == 2
+                }) {
+                    self.outside_split(&w, self.after_panes_in_section(&w, after))
+                } else {
+                    self.insertion_index(&w, &tab, spec.background)
+                }
+            });
         Arc::make_mut(&mut self.s.tabs).insert(id.clone(), Arc::new(tab));
         self.note_tab(&id, Topics::TABS, false);
         if let Some(w) = self.window_mut(window) {
@@ -835,7 +855,7 @@ impl Tx<'_> {
         }
     }
 
-    pub(super) fn duplicate(&mut self, id: &TabId) -> Result<TabId, ActionError> {
+    pub(super) fn duplicate(&mut self, id: &TabId, background: bool) -> Result<TabId, ActionError> {
         let tab = self.require_listed_tab(id)?;
         let window = tab.window_id.clone();
         let index = self
@@ -852,6 +872,7 @@ impl Tx<'_> {
             &window,
             NewTab {
                 index,
+                background,
                 ..NewTab::restoring(snapshot)
             },
         )?;
@@ -865,8 +886,36 @@ impl Tx<'_> {
                 copied
             };
         }
-        self.activate(&new);
+        self.keep_beside_in_group(&window, id, &new);
+        if !background {
+            self.activate(&new);
+        }
         Ok(new)
+    }
+
+    fn keep_beside_in_group(&mut self, window: &WindowId, source: &TabId, copy: &TabId) {
+        if self.s.split_of(source.as_str()).is_some() {
+            return;
+        }
+        let Some(group) = self
+            .s
+            .group_of(source.as_str())
+            .filter(|g| !g.pinned)
+            .map(|g| g.id.clone())
+        else {
+            return;
+        };
+        self.join_group(&group, copy);
+        if let Some(w) = self.window_mut(window) {
+            w.tab_ids.retain(|t| t != copy);
+            let at = w
+                .tab_ids
+                .iter()
+                .position(|t| t == source)
+                .map_or(w.tab_ids.len(), |i| i + 1);
+            w.tab_ids.insert(at, copy.clone());
+        }
+        self.reorder_window(window);
     }
 
     pub(super) fn return_to_pinned(&mut self, id: &TabId) -> Result<(), ActionError> {
