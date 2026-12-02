@@ -61,6 +61,7 @@ pub struct Warning {
 pub struct WarningAnswer {
     pub confirmed: bool,
     pub suppressed: bool,
+    pub dismissed: bool,
 }
 
 #[derive(Clone, Default)]
@@ -431,6 +432,7 @@ pub fn read_pick(pick: &str) -> WarningAnswer {
     WarningAnswer {
         confirmed: words.contains(&"confirm"),
         suppressed: words.contains(&"suppress"),
+        dismissed: false,
     }
 }
 
@@ -469,6 +471,15 @@ impl AppCoordinator {
         warning: &Warning,
         sheet_only: bool,
     ) -> (oneshot::Receiver<WarningAnswer>, WarningAsk) {
+        self.ask_dismissable_warning(warning, sheet_only, None)
+    }
+
+    pub(crate) fn ask_dismissable_warning(
+        &self,
+        warning: &Warning,
+        sheet_only: bool,
+        dismissable_as: Option<String>,
+    ) -> (oneshot::Receiver<WarningAnswer>, WarningAsk) {
         let ask = WarningAsk::default();
         let (answer, reply) = oneshot::channel();
         let test = std::env::var(crate::control_peer::TEST_ENV).ok();
@@ -485,8 +496,12 @@ impl AppCoordinator {
         #[cfg(target_os = "macos")]
         {
             use ardia_engine::macos::dialogs::Alert;
-            let alert = Alert::confirm(&warning.title, &warning.message, &warning.confirm, CANCEL)
-                .suppression(warning.suppression);
+            let mut alert =
+                Alert::confirm(&warning.title, &warning.message, &warning.confirm, CANCEL)
+                    .suppression(warning.suppression);
+            if let Some(tag) = &dismissable_as {
+                alert = alert.dismissable_as(tag);
+            }
             let parent = warning
                 .window
                 .as_ref()
@@ -522,6 +537,7 @@ impl AppCoordinator {
                     Ok(response) => WarningAnswer {
                         confirmed: response.chose(0),
                         suppressed: response.suppressed,
+                        dismissed: response.dismissed,
                     },
                     Err(problem) => {
                         log::warn!("{kind:?} couldn't be shown ({problem}), so nothing changes");
@@ -533,7 +549,7 @@ impl AppCoordinator {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = sheet_only;
+            let _ = (sheet_only, dismissable_as);
             log::warn!(
                 "{:?} has no dialog on this platform, so nothing changes",
                 warning.kind
@@ -628,27 +644,38 @@ impl AppCoordinator {
             return;
         };
         log::info!("asking before quitting");
-        let reply = self.ask_warning(&warning);
+        let (reply, _) = self.ask_dismissable_warning(
+            &warning,
+            false,
+            Some(crate::coordinator::quit_question_tag(attempt)),
+        );
         let me = self.weak();
         self.spawn(async move {
             let answer = reply.await.unwrap_or_default();
             let Some(me) = me.upgrade() else {
                 return;
             };
+            if answer.dismissed {
+                ardia_telemetry::counts::count("quit_questions_dismissed");
+                log::info!("the quit warning closed because its quit ended");
+                return;
+            }
             log::info!("the quit warning answered {answer:?}");
+            if !me.quit_attempt_is_live(attempt) {
+                ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
+                log::info!("the quit warning was answered for a quit that already ended");
+                return;
+            }
             if answer.suppressed {
                 let _ = me.dispatch_action(Action::UpdateSettings {
                     patch: WarningKind::Quitting.silenced(),
                     from_sync: false,
                 });
             }
-            if !answer.confirmed {
-                me.end_quit_attempt(attempt);
-            } else if me.quit_attempt_is(attempt) {
+            if answer.confirmed {
                 me.continue_quit(attempt);
             } else {
-                ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
-                log::info!("the quit warning was answered for a quit that already ended");
+                me.end_quit_attempt(attempt);
             }
         });
     }
@@ -988,7 +1015,8 @@ mod tests {
             read_pick("confirm,suppress\n"),
             WarningAnswer {
                 confirmed: true,
-                suppressed: true
+                suppressed: true,
+                dismissed: false
             }
         );
         assert_eq!(read_pick("cancel"), WarningAnswer::default());
@@ -996,7 +1024,8 @@ mod tests {
             read_pick("suppress"),
             WarningAnswer {
                 confirmed: false,
-                suppressed: true
+                suppressed: true,
+                dismissed: false
             }
         );
         assert_eq!(read_pick(""), WarningAnswer::default());
@@ -1023,7 +1052,8 @@ mod tests {
             test_answer(&warning, &file),
             Some(WarningAnswer {
                 confirmed: true,
-                suppressed: false
+                suppressed: false,
+                dismissed: false
             })
         );
         assert!(!dir.path().join("dialog.json.pick").exists());
