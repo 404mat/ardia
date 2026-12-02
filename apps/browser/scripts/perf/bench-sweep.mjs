@@ -139,7 +139,7 @@ export function exited(pid) {
     if (process.platform === "linux") return isDeadProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
     return isDeadPsStat(execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
   } catch {
-    return true;
+    return !isAlive(pid);
   }
 }
 
