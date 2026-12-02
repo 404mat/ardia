@@ -33,7 +33,7 @@ use ardia_state::omnibox::suggest::{
     build_suggestions,
 };
 use ardia_state::omnibox::typed_redirects::TypedRedirects;
-use ardia_state::omnibox::url::resolve_input;
+use ardia_state::omnibox::url::{preserve_chrome_scheme, resolve_input};
 use ardia_state::windows::{CommandBarPlacementState, NewTabTarget};
 use ardia_state::{BrowserState, TabId, WindowId};
 use gpui::{AppContext, Entity, Pixels, Point, Window};
@@ -1182,7 +1182,8 @@ impl CommandPanel {
             if let Some(scope) = &self.scope {
                 return self.go(scoped_search_url(scope, &text, engine), disposition);
             }
-            return self.go(resolve_input(&text, &engine.url), disposition);
+            let url = resolve_input(&text, &engine.url);
+            return self.go(preserve_chrome_scheme(&text, url), disposition);
         };
         match s {
             Suggestion::Page {

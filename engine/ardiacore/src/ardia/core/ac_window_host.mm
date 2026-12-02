@@ -189,7 +189,8 @@ bool WindowHost::IsUsersWindow() {
 }
 
 void WindowHost::NoteHostActivated(Browser* browser) {
-  if (!IsActiveBrowser(browser) || !IsUsersWindow()) {
+  if (!IsActiveBrowser(browser) ||
+      !browser->GetTabStripModel()->GetActiveWebContents() || !IsUsersWindow()) {
     return;
   }
   if (GlobalBrowserCollection::GetInstance()->GetLastActiveBrowser() == browser &&
@@ -227,8 +228,9 @@ void WindowHost::OnWidgetActivationChanged(views::Widget* widget, bool active) {
   if (active && !internal_) {
     LastUsersWindow() = GetWeakPtr();
   }
-  Browser* browser = !internal_ && active_profile_ ? ExistingBrowserFor(active_profile_) : nullptr;
-  if (!browser) {
+  Browser* browser =
+      !internal_ && active_profile_ ? ExistingBrowserFor(active_profile()) : nullptr;
+  if (!browser || browser->GetTabStripModel()->empty()) {
     return;
   }
   if (active) {
@@ -264,17 +266,24 @@ bool IsClosing(BrowserWindowInterface* browser) {
 
 }
 
-bool WindowHost::AdmitsTabsFor(Profile* profile) const {
+WindowHost::TabAdmission WindowHost::AdmitTabsFor(Profile* profile) const {
   if (!profile || IsProfileDying(profile) || close_state_ != CloseState::kOpen ||
       !widget_ || widget_close_allowed_ || browser_shutdown::IsTryingToQuit()) {
-    return false;
+    return TabAdmission::kRefused;
   }
   if (Browser* browser = ExistingBrowserFor(profile)) {
-    return !IsClosing(browser);
+    if (!IsClosing(browser)) {
+      return TabAdmission::kReady;
+    }
+    return !profile->IsOffTheRecord() && browser->GetTabStripModel()->empty()
+               ? TabAdmission::kBusy
+               : TabAdmission::kRefused;
   }
   return !IsProfileDeleting(profile) &&
-         GetBrowserWindowCreationStatusForProfile(*profile) ==
-             BrowserWindowInterface::CreationStatus::kOk;
+                 GetBrowserWindowCreationStatusForProfile(*profile) ==
+                     BrowserWindowInterface::CreationStatus::kOk
+             ? TabAdmission::kReady
+             : TabAdmission::kRefused;
 }
 
 bool WindowHost::LetsTabsGo(BrowserWindowInterface* browser,
@@ -287,7 +296,7 @@ bool WindowHost::LetsTabsGo(BrowserWindowInterface* browser,
 }
 
 Browser* WindowHost::BrowserFor(Profile* profile) {
-  if (!AdmitsTabsFor(profile)) {
+  if (AdmitTabsFor(profile) != TabAdmission::kReady) {
     return nullptr;
   }
   if (Browser* browser = ExistingBrowserFor(profile)) {
@@ -302,6 +311,17 @@ Browser* WindowHost::BrowserFor(Profile* profile) {
   Browser* browser = static_cast<Browser*>(CreateBrowserWindow(std::move(params)));
   window->AttachBrowser(browser);
   AddBrowser(browser);
+  if (!profile->IsOffTheRecord()) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostNonNestableTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::WeakPtr<BrowserWindowInterface> browser) {
+                         if (browser && !IsClosing(browser.get()) &&
+                             browser->GetTabStripModel()->empty()) {
+                           browser->GetWindow()->Close();
+                         }
+                       },
+                       browser->GetWeakPtr()));
+  }
   return browser;
 }
 
@@ -341,24 +361,27 @@ void WindowHost::AddBrowser(Browser* browser) {
 }
 
 void WindowHost::SetActiveProfile(Profile* profile) {
-  if (active_profile_ == profile) {
+  if (active_profile() == profile) {
     return;
   }
   Browser* old_browser =
-      active_profile_ ? ExistingBrowserFor(active_profile_) : nullptr;
-  active_profile_ = profile;
+      active_profile_ ? ExistingBrowserFor(active_profile()) : nullptr;
+  active_profile_ = profile ? profile->GetWeakPtr() : base::WeakPtr<Profile>();
   VideoUpscalingInputsChanged();
   if (old_browser) {
     BrowserActiveStateManager::From(old_browser)->DidBecomeInactive();
   }
-  if (Browser* browser = ExistingBrowserFor(profile)) {
+  Browser* browser = profile && profile->IsOffTheRecord()
+                         ? BrowserFor(profile)
+                         : ExistingBrowserFor(profile);
+  if (browser) {
     NoteHostActivated(browser);
   }
 }
 
 bool WindowHost::IsActiveBrowser(const Browser* browser) const {
   return browser && active_profile_ &&
-         ExistingBrowserFor(active_profile_) == browser;
+         ExistingBrowserFor(active_profile()) == browser;
 }
 
 void WindowHost::ShowInactive() {

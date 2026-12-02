@@ -61,10 +61,9 @@ pub(super) struct LayerStack {
     pub(super) overlay_gradient: Retained<AnyObject>,
     pub(super) gradient_group: Retained<AnyObject>,
     pub(super) grain: Retained<AnyObject>,
-    grain_key: Option<(GrainTexture, u32, u64)>,
+    grain_key: Option<(GrainTexture, u32, u64, bool)>,
 }
 
-/// What a [`LayerStack`] draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct LayerContent {
     pub(super) tint: Option<Rgba>,
@@ -73,10 +72,11 @@ pub(super) struct LayerContent {
     pub(super) group_opacity: f32,
     pub(super) grain: GrainLayer,
     pub(super) display_p3: bool,
+    pub(super) dark: bool,
 }
 
 impl LayerContent {
-    pub(super) fn for_effect(layers: &VisualEffectLayers) -> Self {
+    pub(super) fn for_effect(layers: &VisualEffectLayers, appearance: BackdropAppearance) -> Self {
         let gradients = layers.gradients.sanitized();
         let grain = layers.grain.unwrap_or(GrainLayer {
             texture: GrainTexture::Film,
@@ -97,6 +97,7 @@ impl LayerContent {
                 ..grain
             },
             display_p3: layers.display_p3,
+            dark: appearance == BackdropAppearance::Dark,
         }
     }
 }
@@ -155,6 +156,17 @@ impl Backdrop {
     pub(super) fn set_key(&self, is_key: bool) {
         if let Some(overlay) = &self.overlay {
             overlay.layers.view.setAlphaValue(overlay.opacity(is_key));
+        }
+    }
+
+    pub(super) fn set_keeps_key(&self, keeps_key: bool) {
+        let state = if keeps_key {
+            NSVisualEffectState::Active
+        } else {
+            NSVisualEffectState::FollowsWindowActiveState
+        };
+        if self.blur.state() != state {
+            self.blur.setState(state);
         }
     }
 
@@ -242,6 +254,7 @@ impl Overlay {
                     seed: spec.grain_seed,
                 },
                 display_p3: spec.display_p3,
+                dark: spec.appearance == BackdropAppearance::Dark,
             },
             scale_factor,
         );
@@ -320,9 +333,15 @@ impl LayerStack {
             );
         }
         let grain = content.grain;
-        let grain_key = (grain.texture, grain.seed, scale_factor.to_bits());
+        let grain_key = (
+            grain.texture,
+            grain.seed,
+            scale_factor.to_bits(),
+            content.dark,
+        );
         if grain.intensity > 0. && self.grain_key != Some(grain_key) {
-            let pattern = cached_grain_pattern(grain.texture, grain.seed, scale_factor);
+            let pattern =
+                cached_grain_pattern(grain.texture, grain.seed, scale_factor, content.dark);
             unsafe { set_layer_color(&self.grain, pattern.as_deref()) };
             self.grain_key = Some(grain_key);
         }
@@ -337,13 +356,14 @@ fn cached_grain_pattern(
     texture: GrainTexture,
     seed: u32,
     scale_factor: f64,
+    dark: bool,
 ) -> Option<Retained<NSColor>> {
-    const CACHED_PATTERNS: usize = 8;
-    type Patterns = Vec<((GrainTexture, u32, u64), Retained<NSColor>)>;
+    const CACHED_PATTERNS: usize = 16;
+    type Patterns = Vec<((GrainTexture, u32, u64, bool), Retained<NSColor>)>;
     thread_local! {
         static PATTERNS: RefCell<Patterns> = const { RefCell::new(Vec::new()) };
     }
-    let key = (texture, seed, scale_factor.to_bits());
+    let key = (texture, seed, scale_factor.to_bits(), dark);
     PATTERNS.with_borrow_mut(|patterns| {
         if let Some(index) = patterns.iter().position(|(cached, _)| *cached == key) {
             let entry = patterns.remove(index);
@@ -351,7 +371,7 @@ fn cached_grain_pattern(
             patterns.push(entry);
             return Some(pattern);
         }
-        let pattern = grain_pattern(texture, seed, scale_factor)?;
+        let pattern = grain_pattern(texture, seed, scale_factor, dark)?;
         if patterns.len() >= CACHED_PATTERNS {
             patterns.remove(0);
         }
@@ -435,8 +455,24 @@ fn grain_points(texture: GrainTexture) -> f64 {
     }
 }
 
-fn grain_pattern(texture: GrainTexture, seed: u32, scale_factor: f64) -> Option<Retained<NSColor>> {
+fn grain_dark_pivot(alpha: &[u8]) -> u8 {
+    if alpha.is_empty() {
+        return 0;
+    }
+    let min = *alpha.iter().min().unwrap_or(&0);
+    let sum: u64 = alpha.iter().map(|&value| u64::from(value)).sum();
+    let mean = (sum / alpha.len() as u64) as u8;
+    min.max(mean / 3)
+}
+
+fn grain_pattern(
+    texture: GrainTexture,
+    seed: u32,
+    scale_factor: f64,
+    dark: bool,
+) -> Option<Retained<NSColor>> {
     let alpha = grain_alpha(texture, seed);
+    let pivot = if dark { grain_dark_pivot(&alpha) } else { 0 };
     let points = grain_points(texture);
     let side = (points * scale_factor).round().clamp(1., MAX_GRAIN_PIXELS) as usize;
     let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?;
@@ -461,8 +497,12 @@ fn grain_pattern(texture: GrainTexture, seed: u32, scale_factor: f64) -> Option<
         for x in 0..side {
             let texel = (y * GRAIN_TILE / side) * GRAIN_TILE + x * GRAIN_TILE / side;
             let pixel = y * row + x * 4;
-            pixels[pixel..pixel + 3].fill(0);
-            pixels[pixel + 3] = alpha[texel];
+            let a = alpha[texel];
+            let rgb = if dark { a.saturating_sub(pivot) } else { 0 };
+            pixels[pixel] = rgb;
+            pixels[pixel + 1] = rgb;
+            pixels[pixel + 2] = rgb;
+            pixels[pixel + 3] = a;
         }
     }
     let image = CGBitmapContextCreateImage(Some(&context))?;
@@ -778,7 +818,9 @@ mod tests {
             let layers = &backdrop.overlay.as_ref().unwrap().layers;
             let color: *const CGColor = unsafe { msg_send![&*layers.grain, backgroundColor] };
             (
-                layers.grain_key.map(|(_, _, scale)| f64::from_bits(scale)),
+                layers
+                    .grain_key
+                    .map(|(_, _, scale, _)| f64::from_bits(scale)),
                 color,
             )
         };
@@ -882,5 +924,108 @@ mod tests {
         assert!(floor(&tiles[2]) >= (0.068f32 * 255.) as u8);
         assert!(floor(&tiles[3]) >= (0.261f32 * 255.) as u8);
         assert_eq!(grain_alpha(GrainTexture::Grain, 0), tiles[0]);
+    }
+
+    fn render_grain_pixels(layer: &AnyObject, side: usize) -> Vec<u8> {
+        let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).expect("sRGB");
+        let context = unsafe {
+            CGBitmapContextCreate(
+                ptr::null_mut(),
+                side,
+                side,
+                8,
+                side * 4,
+                Some(&space),
+                CGImageAlphaInfo::PremultipliedLast.0,
+            )
+        }
+        .expect("bitmap context");
+        unsafe {
+            let _: () = msg_send![layer, renderInContext: &*context];
+        }
+        let data = CGBitmapContextGetData(Some(&context)).cast::<u8>();
+        let row = CGBitmapContextGetBytesPerRow(Some(&context));
+        let raw = unsafe { std::slice::from_raw_parts(data, row * side) };
+        let mut pixels = Vec::with_capacity(side * side * 4);
+        for y in 0..side {
+            pixels.extend_from_slice(&raw[y * row..y * row + side * 4]);
+        }
+        pixels
+    }
+
+    #[test]
+    fn dark_backdrop_rebuilds_grain_pattern_and_keeps_key_activates_blur() {
+        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(320., 180.));
+        let host: Retained<NSView> =
+            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
+        let light = BackdropLayerSpec {
+            grain_intensity: 0.8,
+            grain_texture: GrainTexture::Grain,
+            appearance: BackdropAppearance::Light,
+            ..BackdropLayerSpec::default()
+        };
+        let dark = BackdropLayerSpec {
+            appearance: BackdropAppearance::Dark,
+            ..light
+        };
+        let mut backdrop = Backdrop::new(&host);
+        backdrop.update(&host, Some(&light), &BackdropGradients::default(), 2., true);
+        let grain = |backdrop: &Backdrop| {
+            let layers = &backdrop.overlay.as_ref().unwrap().layers;
+            let color: *const CGColor = unsafe { msg_send![&*layers.grain, backgroundColor] };
+            (layers.grain_key.map(|(_, _, _, is_dark)| is_dark), color)
+        };
+        let (is_dark, light_color) = grain(&backdrop);
+        assert_eq!(is_dark, Some(false));
+        assert!(!light_color.is_null());
+        let light_pixels =
+            render_grain_pixels(&backdrop.overlay.as_ref().unwrap().layers.grain, 64);
+        assert!(
+            light_pixels
+                .chunks_exact(4)
+                .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0),
+            "light grain paints pure black darkening"
+        );
+        assert!(
+            light_pixels.chunks_exact(4).any(|px| px[3] > 0),
+            "light grain carries non-zero alpha"
+        );
+
+        backdrop.update(&host, Some(&dark), &BackdropGradients::default(), 2., true);
+        let (is_dark, dark_color) = grain(&backdrop);
+        assert_eq!(is_dark, Some(true));
+        assert_ne!(dark_color, light_color);
+        let dark_pixels = render_grain_pixels(&backdrop.overlay.as_ref().unwrap().layers.grain, 64);
+        let max_rgb = dark_pixels
+            .chunks_exact(4)
+            .map(|px| px[0].max(px[1]).max(px[2]))
+            .max()
+            .unwrap_or(0);
+        let min_rgb = dark_pixels
+            .chunks_exact(4)
+            .map(|px| px[0].min(px[1]).min(px[2]))
+            .min()
+            .unwrap_or(255);
+        assert!(
+            max_rgb >= 15 && min_rgb == 0,
+            "dark grain paints luminous highlights over dark valleys: min={min_rgb} max={max_rgb}"
+        );
+        assert!(
+            dark_pixels
+                .chunks_exact(4)
+                .all(|px| px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]),
+            "dark grain pixels remain valid premultiplied RGBA"
+        );
+
+        backdrop.set_keeps_key(true);
+        backdrop.set_keeps_key(true);
+        assert_eq!(backdrop.blur.state(), NSVisualEffectState::Active);
+        backdrop.set_keeps_key(false);
+        backdrop.set_keeps_key(false);
+        assert_eq!(
+            backdrop.blur.state(),
+            NSVisualEffectState::FollowsWindowActiveState
+        );
+        backdrop.remove();
     }
 }

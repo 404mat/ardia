@@ -648,7 +648,7 @@ fn settings_sections_arrive_and_default_keybindings_build_cleanly(cx: &mut TestA
     let state = shared.store().snapshot();
     let platform = ardia_state::shortcuts::Platform::current();
     let sources = ardia_state::shortcuts::default_sources(platform, &state.profile_order);
-    let map = state.shortcut_map(platform);
+    let map = crate::keybindings::resolve_bindings(platform, &sources, &state.settings.shortcuts);
     let bindings = cx.read(|cx| command_bindings(&sources, &map, cx));
     assert!(
         !bindings.is_empty(),
@@ -1163,16 +1163,16 @@ fn no_new_unsorted_hashmap_window_rect_hit_test_in_ardia_ui() {
         );
         strip_drag::moved(&front, &tab, (200.0, 50.0));
         assert!(
-            strip_drag::incoming(&behind).is_none(),
+            strip_drag::incoming(&behind, &[]).is_none(),
             "point inside overlapping source window ({first_id}) must not route to behind window ({second_id})"
         );
         strip_drag::moved(&front, &tab, (500.0, 50.0));
         assert_eq!(
-            strip_drag::incoming(&behind),
+            strip_drag::incoming(&behind, &[]),
             Some((400.0, 50.0)),
             "point outside source window ({first_id}) must fall back to behind window ({second_id})"
         );
-        let _ = strip_drag::release(&front);
+        let _ = strip_drag::release(&front, &[]);
         strip_drag::forget_window(&front);
         strip_drag::forget_window(&behind);
     }
