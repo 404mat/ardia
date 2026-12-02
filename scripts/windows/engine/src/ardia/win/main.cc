@@ -259,13 +259,12 @@ void AddLaunchSwitches(base::CommandLine* command_line) {
          (data_dir.back() == L'\\' || data_dir.back() == L'/')) {
     data_dir.pop_back();
   }
-  const bool background = Set(Environment(L"ARDIA_BACKGROUND"));
   if (!data_dir.empty()) {
     command_line->AppendSwitchNative(ardiacore::kDataDirSwitch, data_dir);
     command_line->AppendSwitchNative(switches::kUserDataDir,
                                      data_dir + L"\\Chromium");
   }
-  if (background) {
+  if (IsBackgroundLaunch()) {
     command_line->AppendSwitch(ardiacore::kBackgroundSwitch);
     command_line->AppendSwitch(switches::kMuteAudio);
     command_line->AppendSwitch(switches::kUseFakeDeviceForMediaStream);
@@ -730,7 +729,7 @@ void BeforeWebUIChromeMain(base::CommandLine* command_line) {
   command_line->AppendSwitch(switches::kHideCrashRestoreBubble);
   AddFeatures(command_line, switches::kDisableFeatures,
               "CalculateNativeWinOcclusion");
-  if (Set(Environment(L"ARDIA_BACKGROUND"))) {
+  if (IsBackgroundLaunch()) {
     command_line->AppendSwitch(ardiacore::kBackgroundSwitch);
     command_line->AppendSwitch(switches::kMuteAudio);
   }
