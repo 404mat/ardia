@@ -145,10 +145,17 @@ pub enum BookmarkError {
     Root,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct BookmarkTree {
     pub engine_profile: String,
     nodes: IndexMap<BookmarkId, BookmarkNode>,
+    pending_engine: std::collections::HashSet<BookmarkId>,
+}
+
+impl PartialEq for BookmarkTree {
+    fn eq(&self, other: &Self) -> bool {
+        self.engine_profile == other.engine_profile && self.nodes == other.nodes
+    }
 }
 
 fn root_id(root: &str, engine_profile: &str) -> BookmarkId {
@@ -165,6 +172,7 @@ impl BookmarkTree {
         let mut tree = BookmarkTree {
             engine_profile: engine_profile.to_owned(),
             nodes: IndexMap::new(),
+            pending_engine: std::collections::HashSet::new(),
         };
         tree.ensure_roots(now);
         tree
@@ -174,10 +182,45 @@ impl BookmarkTree {
         let mut tree = BookmarkTree {
             engine_profile: engine_profile.to_owned(),
             nodes: nodes.into_iter().map(|n| (n.id().clone(), n)).collect(),
+            pending_engine: std::collections::HashSet::new(),
         };
         tree.ensure_roots(now);
         tree.repair();
         tree
+    }
+
+    pub fn from_nodes_with_pending(
+        engine_profile: &str,
+        nodes: Vec<BookmarkNode>,
+        pending_engine: std::collections::HashSet<BookmarkId>,
+        now: Millis,
+    ) -> Self {
+        let mut tree = BookmarkTree {
+            engine_profile: engine_profile.to_owned(),
+            nodes: nodes.into_iter().map(|n| (n.id().clone(), n)).collect(),
+            pending_engine,
+        };
+        tree.ensure_roots(now);
+        tree.repair();
+        tree
+    }
+
+    pub fn pending_engine(&self) -> &std::collections::HashSet<BookmarkId> {
+        &self.pending_engine
+    }
+
+    pub fn is_pending_engine(&self, id: &str) -> bool {
+        self.pending_engine.contains(id)
+    }
+
+    pub fn mark_pending_engine(&mut self, id: BookmarkId) {
+        if !self.is_root(id.as_str()) && self.nodes.contains_key(&id) {
+            self.pending_engine.insert(id);
+        }
+    }
+
+    pub fn clear_pending_engine(&mut self, mut predicate: impl FnMut(&BookmarkId) -> bool) {
+        self.pending_engine.retain(|id| !predicate(id));
     }
 
     fn ensure_roots(&mut self, now: Millis) {
@@ -236,6 +279,10 @@ impl BookmarkTree {
                 *children = unique;
             }
         }
+        let bar = self.bar();
+        let other = self.other();
+        self.pending_engine
+            .retain(|id| *id != bar && *id != other && self.nodes.contains_key(id));
     }
 
     pub fn bar(&self) -> BookmarkId {
@@ -289,6 +336,7 @@ impl BookmarkTree {
             None => return Err(BookmarkError::Missing),
         }
         self.nodes.insert(id.clone(), node);
+        self.pending_engine.insert(id.clone());
         Ok(id)
     }
 
@@ -380,6 +428,7 @@ impl BookmarkTree {
         let mut removed = 0;
         while let Some(at) = stack.pop() {
             if let Some(node) = self.nodes.shift_remove(&at) {
+                self.pending_engine.remove(&at);
                 removed += 1;
                 if let BookmarkNode::Folder { children, .. } = node {
                     stack.extend(children);
@@ -662,7 +711,8 @@ impl BookmarkTree {
                 if let BookmarkNode::Folder { children, .. } = node {
                     stack.extend(children.iter().cloned());
                 }
-                self.nodes.insert(id, node.clone());
+                self.nodes.insert(id.clone(), node.clone());
+                self.pending_engine.insert(id);
                 restored += 1;
             }
         }

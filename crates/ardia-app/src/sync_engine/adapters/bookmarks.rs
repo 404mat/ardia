@@ -112,9 +112,8 @@ pub fn extract_values(
                 if !key.is_empty()
                     && key != BAR_KEY
                     && key != OTHER_KEY
-                    && (bookmark_uuid_for(key) == id.as_str()
-                        || (key_counts.get(key.as_str()).copied().unwrap_or(0) == 1
-                            && tree.get(&bookmark_uuid_for(key)).is_some())) =>
+                    && (key_counts.get(key.as_str()).copied().unwrap_or(0) == 1
+                        || bookmark_uuid_for(key) == id.as_str()) =>
             {
                 key.clone()
             }
@@ -208,13 +207,46 @@ pub fn applied_tree(
             deferred.push((key, value));
         }
     }
-    for (key, value) in deferred {
-        let mut id = bookmark_uuid_for(&key);
-        let mut salt = 1u64;
-        while !used.insert(id.clone()) {
-            id = bookmark_uuid_for(&format!("{key}#{salt}"));
-            salt += 1;
+    let mut existing_key_counts: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
+    for node in tree.nodes() {
+        if *node.id() == bar || *node.id() == other {
+            continue;
         }
+        if let Some(key) = sync_key(node)
+            && !key.is_empty()
+            && key != BAR_KEY
+            && key != OTHER_KEY
+        {
+            *existing_key_counts.entry(key.as_str()).or_default() += 1;
+        }
+    }
+    let mut existing_id_for_key: std::collections::HashMap<&str, String> =
+        std::collections::HashMap::new();
+    for node in tree.nodes() {
+        let id = node.id().as_str();
+        if id == bar.as_str() || id == other.as_str() || !is_bookmark_uuid(id) {
+            continue;
+        }
+        if let Some(key) = sync_key(node)
+            && existing_key_counts.get(key.as_str()).copied().unwrap_or(0) == 1
+        {
+            existing_id_for_key.insert(key.as_str(), id.to_owned());
+        }
+    }
+    for (key, value) in deferred {
+        let id = match existing_id_for_key.get(key.as_str()) {
+            Some(established) if used.insert(established.clone()) => established.clone(),
+            _ => {
+                let mut candidate = bookmark_uuid_for(&key);
+                let mut salt = 1u64;
+                while !used.insert(candidate.clone()) {
+                    candidate = bookmark_uuid_for(&format!("{key}#{salt}"));
+                    salt += 1;
+                }
+                candidate
+            }
+        };
         id_of_key.insert(key.clone(), id.clone());
         keys.insert(id.clone(), key);
         values.insert(id, value);
@@ -228,17 +260,11 @@ pub fn applied_tree(
     for (id, v) in &values {
         let parent = match root_of(&v.p) {
             Some(root) => root,
-            None => {
-                let parent = id_of_key
-                    .get(&v.p)
-                    .cloned()
-                    .unwrap_or_else(|| bookmark_uuid_for(&v.p));
-                if values.get(&parent).is_some_and(|p| p.k == "f") {
-                    parent
-                } else {
-                    other.as_str().to_owned()
-                }
-            }
+            None => id_of_key
+                .get(&v.p)
+                .filter(|parent| values.get(*parent).is_some_and(|p| p.k == "f"))
+                .cloned()
+                .unwrap_or_else(|| other.as_str().to_owned()),
         };
         parent_of.insert(id.clone(), parent);
     }
@@ -647,6 +673,7 @@ mod tests {
             salted,
             BookmarkNode::Url { sync_key: Some(k), .. } if k == legacy
         ));
+        let salted_id = salted.id().as_str().to_owned();
         let extracted = extract_values(&next, &|_| None);
         assert_eq!(extracted.len(), 2);
         assert_eq!(
@@ -654,5 +681,63 @@ mod tests {
             json!("Native UUID")
         );
         assert_eq!(extracted[&format!("bm:{legacy}")]["t"], json!("Legacy Key"));
+
+        let mut after_local_delete = next.clone();
+        after_local_delete.remove(&hashed).unwrap();
+        let extracted_after_delete = extract_values(&after_local_delete, &|_| None);
+        assert_eq!(extracted_after_delete.len(), 1);
+        assert!(extracted_after_delete.contains_key(&format!("bm:{legacy}")));
+        assert!(!extracted_after_delete.contains_key(&format!("bm:{salted_id}")));
+
+        let mut remote_without_native = visible;
+        remote_without_native.shift_remove(&format!("bm:{hashed}"));
+        let after_remote_delete = applied_tree(&next, &remote_without_native, 1).unwrap();
+        assert!(after_remote_delete.get(&hashed).is_none());
+        assert!(matches!(
+            after_remote_delete.get(&salted_id),
+            Some(BookmarkNode::Url { title, sync_key: Some(k), .. })
+                if title == "Legacy Key" && k == legacy
+        ));
+        let extracted_after_remote = extract_values(&after_remote_delete, &|_| None);
+        assert_eq!(extracted_after_remote.len(), 1);
+        assert!(extracted_after_remote.contains_key(&format!("bm:{legacy}")));
+    }
+
+    #[test]
+    fn missing_parent_key_matching_salted_folder_uuid_lands_in_other_bookmarks() {
+        let legacy_folder = "bf-collision-folder";
+        let hashed = bookmark_uuid_for(legacy_folder);
+        let salted = bookmark_uuid_for(&format!("{legacy_folder}#1"));
+        let t = tree(vec![]);
+        let visible: IndexMap<String, Value> = [
+            (
+                format!("bm:{hashed}"),
+                json!({ "k": "u", "p": "bar", "t": "Native Collision", "u": "https://native.example/", "a": 1, "pos": "V" }),
+            ),
+            (
+                format!("bm:{legacy_folder}"),
+                json!({ "k": "f", "p": "bar", "t": "Legacy Folder", "a": 2, "pos": "l" }),
+            ),
+            (
+                format!("bm:{A}"),
+                json!({ "k": "u", "p": salted, "t": "Orphan Naming Salted UUID", "u": "https://orphan.example/", "a": 3, "pos": "V" }),
+            ),
+            (
+                format!("bm:{C}"),
+                json!({ "k": "u", "p": legacy_folder, "t": "Real Child", "u": "https://child.example/", "a": 4, "pos": "V" }),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let next = applied_tree(&t, &visible, 0).unwrap();
+        assert!(matches!(
+            next.get(&salted),
+            Some(BookmarkNode::Folder { sync_key: Some(k), .. }) if k == legacy_folder
+        ));
+        assert_eq!(next.children(&salted), &[BookmarkId::new(C)]);
+        assert!(
+            next.children(next.other().as_str())
+                .contains(&BookmarkId::new(A))
+        );
     }
 }
