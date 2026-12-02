@@ -87,13 +87,13 @@ function plistValue(app, key) {
 
 test("a release bundle compiles AppIcon.icon into its asset catalog, so the icon follows the Dark, Clear and Tinted styles", onMac, (t) => {
   const steps = dryRun(t, "--brand", "release");
-  assert.match(steps, /actool --compile .* --app-icon AppIcon .*Ardia-macOS\/AppIcon\.icon/);
+  assert.match(steps, /actool --compile .* --app-icon AppIcon .*crates\/ardia-app\/resources\/AppIcon\.icon/);
   assert.doesNotMatch(steps, /Ardia\\? Dev/);
 });
 
 test("a dev bundle compiles the Debug icon instead and is named Ardia Dev", onMac, (t) => {
   const steps = dryRun(t);
-  assert.match(steps, /actool --compile .* --app-icon AppIcon-Dev .*Ardia-macOS\/AppIcon-Dev\.icon/);
+  assert.match(steps, /actool --compile .* --app-icon AppIcon-Dev .*crates\/ardia-app\/resources\/AppIcon-Dev\.icon/);
   assert.match(steps, /CFBundleDisplayName -string Ardia\\ Dev/);
 });
 

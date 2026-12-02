@@ -1,12 +1,13 @@
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
 use crate::mock::HostCall;
+use crate::msg::{MenuTarget, Msg};
 use crate::site::SitePage;
 use crate::site::model::PermissionAsk;
 use crate::tests::support::Browser;
 use crate::tests::usage_sharing::sharing_on;
-use ardia_state::Action;
 use ardia_state::windows::Popover;
+use ardia_state::{Action, TabId};
 
 fn popover(browser: &Browser) -> Option<Popover> {
     browser
@@ -157,4 +158,195 @@ fn a_press_on_the_button_that_slid_off_does_not_swallow_the_next_click(cx: &mut 
     assert_eq!(popover(&browser), None);
     browser.click(cx, "downloads-button");
     assert_eq!(popover(&browser), Some(Popover::Downloads));
+}
+
+fn page_holds_focus(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) -> bool {
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.natives
+                .focus_handle(tab, cx)
+                .is_some_and(|handle| handle.is_focused(window))
+        })
+        .expect("the window is open")
+}
+
+fn attach_and_focus_page(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) {
+    let raw = std::ptr::NonNull::<u32>::dangling().as_ptr() as usize;
+    browser.host.set_native_views(
+        tab.clone(),
+        Some(ardia_engine::NativeViewHandle(raw as *mut std::ffi::c_void)),
+        None,
+    );
+    browser.redraw(cx);
+    let focused = browser
+        .handle
+        .update(cx, |view, window, cx| view.natives.focus(tab, window, cx))
+        .expect("the window is open");
+    assert!(focused, "the page's native view takes focus");
+    assert!(page_holds_focus(browser, cx, tab));
+}
+
+#[gpui::test]
+fn opening_downloads_in_arc_sidebar_keeps_page_focus_and_passes_clicks_through(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("addressBar", "sidebar"),
+            from_sync: false,
+        },
+    );
+    let tab = browser.new_tab(cx, "https://images.example/");
+    attach_and_focus_page(&browser, cx, &tab);
+    open_downloads_as_a_download_does(&browser, cx);
+    let panel = browser
+        .bounds(cx, "downloads-popover")
+        .expect("the Downloads panel shows");
+    assert!(
+        f32::from(panel.origin.y) > 300.0,
+        "in ArcSidebar the Downloads panel opens in the bottom-left corner"
+    );
+    assert!(
+        page_holds_focus(&browser, cx, &tab),
+        "auto-opening Downloads must not steal focus from the page"
+    );
+    let page = browser.bounds(cx, "page").expect("the page is laid out");
+    assert!(
+        cx.hit_test_native_view(browser.handle.into(), page.center())
+            .is_some(),
+        "a click on the page outside the panel reaches the native view in one click"
+    );
+    press(&browser, cx, page.center());
+    assert_eq!(popover(&browser), None);
+    assert!(
+        page_holds_focus(&browser, cx, &tab),
+        "dismissing Downloads by clicking the page keeps focus on the page"
+    );
+}
+
+#[gpui::test]
+fn clicking_inside_downloads_keeps_it_open_and_escape_closes_it_when_window_focused(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let tab = browser.new_tab(cx, "https://images.example/");
+    attach_and_focus_page(&browser, cx, &tab);
+    open_downloads_as_a_download_does(&browser, cx);
+    let panel = browser
+        .bounds(cx, "downloads-popover")
+        .expect("the Downloads panel shows");
+    let header_point = gpui::point(
+        panel.origin.x + gpui::px(24.0),
+        panel.origin.y + gpui::px(14.0),
+    );
+    press(&browser, cx, header_point);
+    assert_eq!(
+        popover(&browser),
+        Some(Popover::Downloads),
+        "clicking inside the Downloads panel keeps it open"
+    );
+    assert!(
+        page_holds_focus(&browser, cx, &tab),
+        "clicking inside the Downloads panel does not steal keyboard focus from the page"
+    );
+    let plain = Browser::open(cx);
+    open_downloads_as_a_download_does(&plain, cx);
+    plain.keys(cx, "escape");
+    assert_eq!(
+        popover(&plain),
+        None,
+        "Escape closes the Downloads panel when the window has focus"
+    );
+}
+
+#[gpui::test]
+fn a_press_outside_a_download_row_menu_closes_only_the_menu(cx: &mut TestAppContext) {
+    let sharing = sharing_on("downloads-row-menu");
+    let browser = Browser::open(cx);
+    let _tab = browser.new_tab(cx, "https://images.example/");
+    open_downloads_as_a_download_does(&browser, cx);
+    let panel = browser
+        .bounds(cx, "downloads-popover")
+        .expect("the Downloads panel shows");
+    let menu_at = gpui::point(
+        panel.origin.x + panel.size.width - gpui::px(8.0),
+        panel.origin.y + gpui::px(40.0),
+    );
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(
+                Msg::Menu(Some((MenuTarget::Download("image-1".into()), menu_at))),
+                window,
+                cx,
+            );
+        })
+        .expect("open");
+    browser.redraw(cx);
+    let page = browser.bounds(cx, "page").expect("the page is laid out");
+    let _ = sharing.taken();
+    press(&browser, cx, page.center());
+    let menu_open = browser
+        .handle
+        .update(cx, |view, _, _| view.ui.menu.is_some())
+        .expect("open");
+    assert!(
+        !menu_open,
+        "the outside press closes the row's context menu"
+    );
+    assert_eq!(
+        popover(&browser),
+        Some(Popover::Downloads),
+        "while a row's context menu is open, an outside press belongs to the menu"
+    );
+    assert_eq!(
+        sharing.take_one("downloads_panel_press_closes"),
+        0,
+        "closing the row's context menu is not a press-through close of the Downloads panel"
+    );
+    press(&browser, cx, page.center());
+    assert_eq!(popover(&browser), None);
+    assert_eq!(sharing.take_one("downloads_panel_press_closes"), 1);
+}
+
+#[gpui::test]
+fn a_press_on_the_close_confirmation_dialog_keeps_the_downloads_panel_open(
+    cx: &mut TestAppContext,
+) {
+    let sharing = sharing_on("downloads-confirm-close");
+    let browser = Browser::open(cx);
+    let _tab = browser.new_tab(cx, "https://images.example/");
+    open_downloads_as_a_download_does(&browser, cx);
+    browser
+        .handle
+        .update(cx, |view, _, cx| {
+            view.confirm_close = true;
+            cx.notify();
+        })
+        .expect("open");
+    browser.redraw(cx);
+    let _ = sharing.taken();
+    browser.click(cx, "close-downloads-cancel");
+    let confirming = browser
+        .handle
+        .update(cx, |view, _, _| view.confirm_close)
+        .expect("open");
+    assert!(!confirming, "Keep Window closes the confirmation dialog");
+    assert_eq!(
+        popover(&browser),
+        Some(Popover::Downloads),
+        "pressing the close-confirmation dialog does not dismiss the Downloads panel"
+    );
+    assert_eq!(
+        sharing.take_one("downloads_panel_press_closes"),
+        0,
+        "pressing the close-confirmation dialog is not a press-through close of Downloads"
+    );
+    let page = browser.bounds(cx, "page").expect("the page is laid out");
+    press(&browser, cx, page.center());
+    assert_eq!(popover(&browser), None);
+    assert_eq!(sharing.take_one("downloads_panel_press_closes"), 1);
 }

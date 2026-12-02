@@ -63,6 +63,34 @@ fn leaving_a_playing_tab_shows_the_sidebar_player_and_going_back_ends_it(cx: &mu
 }
 
 #[gpui::test]
+fn the_sidebar_player_has_room_above_it_with_new_tab_at_the_top(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("newTabButtonPosition", "top"),
+            from_sync: false,
+        },
+    );
+    let first = browser.active();
+    let music = browser.new_tab(cx, "https://music.example.com/play");
+    for n in 0..20 {
+        browser.new_tab(cx, &format!("https://example.com/{n}"));
+    }
+    browser.act(cx, Action::ActivateTab { tab: music.clone() });
+    browser
+        .host
+        .set_now_playing(&music, Some(playing()), crate::media::mini_player::now_ms());
+    browser.act(cx, Action::ActivateTab { tab: first });
+    browser.redraw(cx);
+
+    let list = browser.bounds(cx, "sidebar-list").expect("sidebar list");
+    let card = browser.bounds(cx, "sidebar-player").expect("media card");
+    let gap = crate::scale::points(card.top() - list.bottom());
+    assert!((gap - crate::media::sidebar_player::SLOT_PAD).abs() < 0.5);
+}
+
+#[gpui::test]
 fn dismissing_the_player_hides_it_without_pausing(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let first = browser.active();
@@ -568,16 +596,20 @@ fn a_drop_installs_nothing_unless_every_file_is_a_crx_on_disk(cx: &mut TestAppCo
     std::fs::write(&page, b"<p>").unwrap();
     let folder = root.join("folder.crx");
     std::fs::create_dir(&folder).unwrap();
-    let socket = root.join("socket.crx");
-    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    let refused: [Vec<std::path::PathBuf>; 6] = [
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut refused: Vec<Vec<std::path::PathBuf>> = vec![
         vec![crx, page],
         vec![root.join("missing.crx")],
         vec![folder],
-        vec![socket],
         vec![std::path::PathBuf::from("relative.crx")],
         vec![],
     ];
+    #[cfg(unix)]
+    let socket = root.join("socket.crx");
+    #[cfg(unix)]
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    #[cfg(unix)]
+    refused.push(vec![socket]);
     for paths in refused {
         assert!(
             drop_paths(cx, &paths).is_empty(),
@@ -686,4 +718,186 @@ fn the_sidebar_players_close_button_sits_concentric_in_the_cards_corner(cx: &mut
         (top - want).abs() < 0.5 && (right - want).abs() < 0.5,
         "close button insets: top {top}, right {right}, want {want} on both"
     );
+}
+
+fn meet_call() -> NowPlaying {
+    NowPlaying::sanitized(&serde_json::json!({
+        "title": "Meet - abc-defg-hij",
+        "playbackState": "playing",
+        "position": 0.0,
+        "duration": null,
+        "playbackRate": 1.0,
+        "timestamp": crate::media::mini_player::now_ms(),
+        "hasVideo": true,
+        "actions": [],
+        "controllable": true,
+    }))
+    .expect("a report")
+}
+
+fn on_a_call(browser: &Browser, tab: &ardia_state::TabId) {
+    browser.host.set_media_access(
+        tab,
+        crate::host_data::MediaCapture {
+            camera: true,
+            microphone: true,
+            screen: false,
+        },
+    );
+}
+
+fn leaked(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+#[gpui::test]
+fn a_call_card_trades_pause_and_skips_for_the_tabs_mute(cx: &mut TestAppContext) {
+    let sharing = super::page_chrome_counts::sharing_on("call-card");
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    let meet = browser.new_tab(cx, "https://meet.google.com/abc-defg-hij");
+    browser.act(cx, Action::ActivateTab { tab: meet.clone() });
+    on_a_call(&browser, &meet);
+    browser.host.set_now_playing(
+        &meet,
+        Some(meet_call()),
+        crate::media::mini_player::now_ms(),
+    );
+    browser.act(cx, Action::ActivateTab { tab: first });
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "sidebar-player").is_some());
+    let profile = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    let key = format!("sidebar-player:{}:{}", browser.window, profile);
+    for gone in ["back", "ahead", "play:true", "play:false"] {
+        assert!(
+            browser
+                .bounds(cx, leaked(format!("{key}:{gone}")))
+                .is_none(),
+            "a call has no {gone} button"
+        );
+    }
+    browser.click(cx, leaked(format!("{key}:call-mute")));
+    let state = browser.state();
+    let tab = state.tab(meet.as_str()).expect("the call's tab");
+    assert!(
+        ardia_state::mute::silenced(&state, tab),
+        "the call card's button mutes the tab"
+    );
+    assert!(
+        !browser
+            .host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::MediaAction { .. })),
+        "the call is never paused or skipped"
+    );
+    let taken = super::page_chrome_counts::taken(&sharing);
+    assert_eq!(taken("media_card_call_mutes"), 1);
+}
+
+#[gpui::test]
+fn a_live_stream_sharing_the_screen_keeps_its_playback_controls(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    let radio = browser.new_tab(cx, "https://radio.example.com/live");
+    browser.act(cx, Action::ActivateTab { tab: radio.clone() });
+    browser.host.set_media_access(
+        &radio,
+        crate::host_data::MediaCapture {
+            camera: false,
+            microphone: false,
+            screen: true,
+        },
+    );
+    let mut stream = meet_call();
+    stream.actions = vec!["play".into(), "pause".into()];
+    browser
+        .host
+        .set_now_playing(&radio, Some(stream), crate::media::mini_player::now_ms());
+    browser.act(cx, Action::ActivateTab { tab: first });
+    browser.redraw(cx);
+    let profile = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    let key = format!("sidebar-player:{}:{}", browser.window, profile);
+    for kept in ["play:true", "play:false", "back", "ahead"] {
+        assert!(
+            browser
+                .bounds(cx, leaked(format!("{key}:{kept}")))
+                .is_some(),
+            "a live stream keeps its {kept} button"
+        );
+    }
+    assert!(
+        browser
+            .bounds(cx, leaked(format!("{key}:call-mute")))
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn a_pinned_calls_hover_player_shows_mute_not_pause_or_skips(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let meet = browser.new_tab(cx, "https://meet.google.com/abc-defg-hij");
+    browser.new_tab(cx, "https://example.org/");
+    browser.act(
+        cx,
+        Action::SetPin {
+            tab: meet.clone(),
+            pin: Some(TabPin::TILE),
+        },
+    );
+    on_a_call(&browser, &meet);
+    browser.host.set_now_playing(
+        &meet,
+        Some(meet_call()),
+        crate::media::mini_player::now_ms(),
+    );
+    browser.settle_rows(cx);
+    let tile = browser
+        .bounds(cx, leaked(format!("tile:{}", meet.as_str())))
+        .expect("the tile");
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(tile.center(), None, gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_move(
+        tile.center() + gpui::point(gpui::px(2.), gpui::px(0.)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    let mut waited = 0;
+    while visual.debug_bounds("mini-player").is_none() {
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(10));
+        visual.run_until_parked();
+        waited += 10;
+        assert!(
+            waited < 3000,
+            "the hover player shows once the pointer rests"
+        );
+    }
+    let key = format!("mini:{}:{}", browser.window, meet);
+    assert!(
+        visual
+            .debug_bounds(leaked(format!("{key}:call-mute")))
+            .is_some(),
+        "the call's hover player offers the tab's mute"
+    );
+    for gone in ["back", "play", "ahead"] {
+        assert!(
+            visual
+                .debug_bounds(leaked(format!("{key}:{gone}")))
+                .is_none(),
+            "a call's hover player has no {gone} button"
+        );
+    }
 }

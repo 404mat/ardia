@@ -10,7 +10,6 @@ use gpui::{Image, ImageFormat};
 
 pub const MAX_ICON_BYTES: usize = 512 * 1024;
 pub const MAX_ICON_SIDE: u32 = 1024;
-const MAX_DECODE_ALLOC: u64 = 32 * 1024 * 1024;
 pub const MAX_ICON_URL: usize = 2048;
 pub const MAX_CACHED_ICONS: usize = 512;
 pub const MAX_FAILED_ICONS: usize = 1024;
@@ -55,15 +54,7 @@ pub fn decode(bytes: &[u8]) -> Option<DecodedIcon> {
     if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES || looks_like_svg(bytes) {
         return None;
     }
-    let mut reader = image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_ICON_SIDE);
-    limits.max_image_height = Some(MAX_ICON_SIDE);
-    limits.max_alloc = Some(MAX_DECODE_ALLOC);
-    reader.limits(limits);
-    let image = reader.decode().ok()?.to_rgba8();
+    let image = ardia_ui::primitives::web_image::thumbnail(bytes, MAX_ICON_SIDE)?;
     let (width, height) = image.dimensions();
     (width > 0 && height > 0).then(|| DecodedIcon {
         width: width as usize,
@@ -240,6 +231,7 @@ pub struct IconEntry {
     pub image: Arc<Image>,
     pub theme: IconTheme,
     pub template: Option<Arc<image::RgbaImage>>,
+    pub dark_contrast: Option<Arc<Image>>,
 }
 
 pub const MAX_INKED_ICONS: usize = 256;
@@ -281,9 +273,22 @@ pub fn prepare(bytes: &[u8]) -> Option<IconEntry> {
     });
     let mut png = Cursor::new(Vec::new());
     raster.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    let dark_contrast = match theme {
+        IconTheme::Template { mean, .. }
+            if mean.luminance() < ardia_theme::icon_theme::NEAR_BLACK_LUMINANCE
+                && raster.pixels().any(|pixel| pixel[3] == 0) =>
+        {
+            ink_image(&raster, [240, 240, 240, 255])
+        }
+        _ => None,
+    };
+    if dark_contrast.is_some() {
+        ardia_telemetry::counts::count("favicon_dark_contrast_assets");
+    }
     Some(IconEntry {
         image: Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner())),
         theme,
+        dark_contrast,
         template: is_white_template(theme).then(|| Arc::new(raster)),
     })
 }
@@ -401,6 +406,15 @@ impl IconCache {
                 self.failed.insert(url.to_owned(), now);
             }
         }
+    }
+
+    pub(crate) fn remove_ready(&mut self, url: &str) -> bool {
+        if self.ready.remove(url).is_none() {
+            return false;
+        }
+        self.order.retain(|cached| cached != url);
+        self.inked.retain(|(cached, _), _| cached != url);
+        true
     }
 
     pub fn len(&self) -> usize {
@@ -659,10 +673,13 @@ pub(crate) mod tests {
         let image = RgbaImage::from_fn(16, 16, |_, _| Rgba([10, 120, 240, 255]));
         let mut ico = Cursor::new(Vec::new());
         image.write_to(&mut ico, ImageFormat::Ico).unwrap();
+        #[cfg(target_os = "macos")]
         assert!(matches!(
             theme_for_bytes(ico.get_ref()),
             IconTheme::Template { .. }
         ));
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(theme_for_bytes(ico.get_ref()), IconTheme::Default);
         let mut bmp = Cursor::new(Vec::new());
         image.write_to(&mut bmp, ImageFormat::Bmp).unwrap();
         assert_eq!(
@@ -686,8 +703,18 @@ pub(crate) mod tests {
             IconTheme::Default
         );
         assert_eq!(theme_for_bytes(&[]), IconTheme::Default);
-        let huge = png(MAX_ICON_SIDE + 1, 1, |_, _| [1, 1, 1, 255]);
-        assert!(decode(&huge).is_none(), "oversized icons aren't decoded");
+        let large = png(MAX_ICON_SIDE * 2, 4, |_, _| [1, 1, 1, 255]);
+        let fitted = decode(&large).expect("a large icon is decoded at the icon size");
+        assert_eq!(fitted.width, MAX_ICON_SIDE as usize);
+        let huge = png(
+            ardia_ui::primitives::web_image::MAX_SOURCE_SIDE + 1,
+            1,
+            |_, _| [1, 1, 1, 255],
+        );
+        assert!(
+            decode(&huge).is_none(),
+            "icons past the source budget aren't decoded"
+        );
         assert!(decode(&vec![0u8; MAX_ICON_BYTES + 1]).is_none());
     }
 
@@ -985,6 +1012,18 @@ pub(crate) mod tests {
         }))
         .unwrap();
         assert!(colorful.template.is_none(), "colourful icons blur instead");
+    }
+
+    #[test]
+    fn near_black_glyphs_with_transparent_backgrounds_get_a_contrast_asset() {
+        let outline = prepare(&png(8, 8, |x, _| {
+            if x < 4 { [8, 8, 8, 255] } else { [0, 0, 0, 0] }
+        }))
+        .unwrap();
+        assert!(outline.dark_contrast.is_some());
+        assert!(outline.template.is_none());
+        let solid = prepare(&png(8, 8, |_, _| [8, 8, 8, 255])).unwrap();
+        assert!(solid.dark_contrast.is_none());
     }
 
     #[test]

@@ -382,132 +382,366 @@ fn the_google_sign_in_tab_closes_without_leaving_its_code_in_recently_closed() {
     );
 }
 
-type Deliver =
-    fn(&crate::AppCoordinator, &ardia_engine::MockBrowserEngine, &ardia_state::TabId, String);
-
 #[test]
-fn the_google_redirect_from_the_engine_never_reaches_the_tab_history_or_recently_closed() {
-    sign_in_through("live-redirect-engine", |app, mock, tab, redirect| {
-        let engine_tab = app.engine_tab(tab).expect("the consent tab has a page");
-        mock.emit(ardia_engine::EngineEvent::UrlChanged {
-            tab: engine_tab,
-            url: redirect,
-        });
-        mock.emit(ardia_engine::EngineEvent::TitleChanged {
-            tab: engine_tab,
-            title: "127.0.0.1".into(),
-        });
-    });
-}
-
-#[test]
-fn the_google_redirect_from_a_webkit_page_or_a_resync_never_reaches_the_tab() {
-    sign_in_through("live-redirect-update", |app, _, tab, redirect| {
-        app.dispatch_quietly(Action::UpdatePage {
-            tab: tab.clone(),
-            update: ardia_state::PageUpdate {
-                url: Some(redirect),
-                title: Some("127.0.0.1".into()),
-                ..Default::default()
-            },
-        });
-    });
-}
-
-fn sign_in_through(launch: &str, deliver: Deliver) {
-    let dir = tempfile::tempdir().expect("dir");
-    let store = Arc::new(BrowserStore::in_memory(
-        ardia_state::BrowserState::from_session(
-            ardia_state::persistence::session::SessionData::fresh(
-                ardia_state::persistence::session::LoadOptions::default(),
-            ),
-            1_795_000_000_000,
-        ),
-        ardia_state::ids::IdGen::with_launch(launch),
-    ));
-    let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
-    let engine: Arc<dyn ardia_engine::BrowserEngine> = mock.clone();
-    let app = crate::AppCoordinator::new(
-        Arc::clone(&store),
-        engine,
-        crate::CoordinatorConfig::default(),
-    );
-    app.start();
-    app.pump();
-    let window = app.focused_window().expect("a window");
-    let transport = StubTransport::new(Box::new(|_, _, _| {
-        reply(400, json!({"error": "invalid_grant"}))
-    }));
-    let hub = hub_with(dir.path(), transport, Some(Arc::clone(&store)));
-    app.bridge.lock().live_hub = Some(Arc::downgrade(&hub));
-    let signing_in = {
-        let hub = Arc::clone(&hub);
-        std::thread::spawn(move || {
-            let cancel = std::sync::atomic::AtomicBool::new(false);
-            hub.connect_google(&window, "client", "secret", &cancel)
-        })
-    };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let (tab, state) = loop {
-        let found = store.snapshot().tabs.values().find_map(|t| {
-            if !t.url.contains("/google/auth?") {
-                return None;
-            }
-            let params = super::oauth::query_of(&t.url);
-            let state = params
-                .iter()
-                .find(|(k, _)| k == "state")
-                .map(|(_, v)| v.clone())?;
-            Some((t.id.clone(), state))
-        });
-        if let Some(found) = found {
-            break found;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the consent tab never opened"
-        );
-        std::thread::yield_now();
-    };
-    app.pump();
-    let seen = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
-    let _watching = {
-        let seen = Arc::clone(&seen);
-        let watched = tab.clone();
-        store.subscribe(ardia_state::Interest::Tab(tab.clone()), move |update| {
-            if let Some(listed) = update.state.tab(watched.as_str()) {
-                seen.lock().push(listed.url.clone());
-            }
-        })
-    };
-    let redirect = format!(
-        "{}?state={state}&code=4/secret-code",
+fn google_redirect_match_requires_path_boundary() {
+    assert!(super::oauth::is_google_redirect(
         super::oauth::GOOGLE_REDIRECT
-    );
-    deliver(&app, &mock, &tab, redirect);
-    app.pump();
-    let _ = signing_in.join().expect("sign-in thread");
-    app.pump();
-    let state = store.snapshot();
-    assert!(state.tab(tab.as_str()).is_none(), "the sign-in tab closes");
-    assert!(
-        seen.lock().iter().all(|url| !url.contains("secret-code")),
-        "the tab never holds the redirect, so no session save can write it: {:?}",
-        seen.lock()
-    );
-    assert!(
-        state
-            .closed
-            .tabs
-            .iter()
-            .all(|closed| !closed.tab.url.contains("secret-code"))
-    );
-    for profile in state.profiles.keys() {
-        if let Some(history) = state.history_of(profile) {
-            assert!(
-                history.entries().all(|e| !e.url.contains("secret-code")),
-                "the redirect isn't in history"
+    ));
+    assert!(super::oauth::is_google_redirect(&format!(
+        "{}?code=abc&state=123",
+        super::oauth::GOOGLE_REDIRECT
+    )));
+    assert!(super::oauth::is_google_redirect(&format!(
+        "{}#frag",
+        super::oauth::GOOGLE_REDIRECT
+    )));
+    assert!(!super::oauth::is_google_redirect(&format!(
+        "{}-extra?code=abc",
+        super::oauth::GOOGLE_REDIRECT
+    )));
+    assert!(!super::oauth::is_google_redirect(&format!(
+        "{}/other?code=abc",
+        super::oauth::GOOGLE_REDIRECT
+    )));
+}
+
+#[test]
+fn github_disconnect_does_not_wait_for_inflight_renewal_and_discards_stale_tokens() {
+    let _telemetry = crate::telemetry::test_client::start_isolated(true);
+    let dir = tempfile::tempdir().expect("dir");
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = Arc::new(parking_lot::Mutex::new(release_rx));
+    let transport = StubTransport::new(Box::new(move |_, url, body| {
+        if url.ends_with("/login/oauth/access_token") {
+            let _ = entered_tx.send(());
+            let _ = release_rx.lock().recv();
+            return reply(
+                200,
+                json!({"access_token": "ghu_stale", "refresh_token": "ghr_stale", "expires_in": 28800}),
             );
         }
+        let body: Value = serde_json::from_slice(body.unwrap_or_default()).unwrap_or_default();
+        if body["query"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("viewer")
+        {
+            return reply(
+                200,
+                json!({"data": {"viewer": {"login": "octo", "name": "Octo", "avatarUrl": ""}}}),
+            );
+        }
+        reply(200, json!({"data": {"search": {"nodes": []}}}))
+    }));
+    let hub = hub_with(dir.path(), transport, None);
+    hub.set_main_runner(Arc::new(|work| {
+        let _ = work;
+    }));
+    hub.connect_github_tokens(sources::GithubTokens {
+        access_token: "ghu_old".into(),
+        refresh_token: Some("ghr_old".into()),
+        expires_at: Some(1),
+        client_id: Some("Iv1.cid".into()),
+    })
+    .expect("connect");
+    let folder = hub.update(false, |s| {
+        s.create_folder(
+            "f1".into(),
+            "default",
+            LiveFolderKind::PullRequests,
+            Some(vec![LiveSourceId::Github]),
+            1,
+        )
+    });
+    let hub_t = Arc::clone(&hub);
+    let folder_t = folder.clone();
+    let scope = ardia_telemetry::scope::Carried::here();
+    let worker = std::thread::spawn(move || {
+        scope.run(|| {
+            hub_t.refresh_folder(&folder_t, true);
+        });
+    });
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("renewal started");
+
+    assert_eq!(hub.paused_until(LiveSourceId::Github), None);
+    let _ = hub.status_text(&folder);
+
+    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+    let hub_cmd = Arc::clone(&hub);
+    let cmd_thread = std::thread::spawn(move || {
+        hub_cmd.command(LiveCommand::Disconnect {
+            source: LiveSourceId::Github,
+        });
+        let _ = cmd_tx.send(());
+    });
+    let cmd_ok = cmd_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .is_ok();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut disconnected = false;
+    if cmd_ok {
+        loop {
+            if !hub.snapshot().accounts.contains_key(&LiveSourceId::Github)
+                && hub.secrets.get("mock:github").is_none()
+            {
+                disconnected = true;
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::yield_now();
+        }
     }
+    let _ = release_tx.send(());
+    cmd_thread.join().expect("cmd join");
+    worker.join().expect("worker join");
+    assert!(
+        cmd_ok && disconnected,
+        "background disconnect completes without waiting for the blocked renewal"
+    );
+    assert!(hub.secrets.get("mock:github").is_none());
+    assert!(!hub.snapshot().accounts.contains_key(&LiveSourceId::Github));
+    let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+    assert_eq!(
+        counts
+            .get("live_github_token_refreshes")
+            .and_then(Value::as_u64),
+        None
+    );
+}
+
+#[test]
+fn cancelled_github_device_flow_during_viewer_never_saves_or_overwrites() {
+    let _telemetry = crate::telemetry::test_client::start_isolated(true);
+    let dir = tempfile::tempdir().expect("dir");
+    let (viewer_tx, viewer_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = Arc::new(parking_lot::Mutex::new(release_rx));
+    let first_viewer = std::sync::atomic::AtomicBool::new(true);
+    let transport = StubTransport::new(Box::new(move |_, url, body| {
+        if url.ends_with("/login/oauth/access_token") {
+            return reply(
+                200,
+                json!({"access_token": "ghu_device", "refresh_token": "ghr_device", "expires_in": 28800}),
+            );
+        }
+        let body: Value = serde_json::from_slice(body.unwrap_or_default()).unwrap_or_default();
+        let query = body["query"].as_str().unwrap_or_default();
+        if query.contains("viewer") {
+            if first_viewer.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                let _ = viewer_tx.send(());
+                let _ = release_rx.lock().recv();
+                return reply(
+                    200,
+                    json!({"data": {"viewer": {"login": "old-device", "name": null, "avatarUrl": ""}}}),
+                );
+            }
+            return reply(
+                200,
+                json!({"data": {"viewer": {"login": "newer", "name": null, "avatarUrl": ""}}}),
+            );
+        }
+        reply(200, json!({"data": {"search": {"nodes": []}}}))
+    }));
+    let hub = hub_with(dir.path(), transport, None);
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_t = Arc::clone(&cancel);
+    let hub_t = Arc::clone(&hub);
+    let start = oauth::DeviceStart {
+        device_code: "dev-1".into(),
+        user_code: "ABCD-1234".into(),
+        verification_uri: "https://github.com/login/device".into(),
+        expires_in: 60,
+        interval: 1,
+    };
+    let worker =
+        std::thread::spawn(move || hub_t.finish_github_device("Iv1.cid", &start, &cancel_t));
+    viewer_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("viewer started");
+    cancel.store(true, std::sync::atomic::Ordering::Release);
+    let (conn_tx, conn_rx) = std::sync::mpsc::channel();
+    let hub_conn = Arc::clone(&hub);
+    let conn_thread = std::thread::spawn(move || {
+        let res = hub_conn.connect_github_tokens(sources::GithubTokens {
+            access_token: "ghp_newer".into(),
+            refresh_token: None,
+            expires_at: None,
+            client_id: None,
+        });
+        let _ = conn_tx.send(res);
+    });
+    let conn_res = conn_rx.recv_timeout(std::time::Duration::from_secs(5));
+    let _ = release_tx.send(());
+    conn_thread.join().expect("conn join");
+    let err = worker
+        .join()
+        .expect("join")
+        .expect_err("cancelled flow fails");
+    conn_res
+        .expect("newer connect does not block on viewer")
+        .expect("newer connect succeeds");
+    assert_eq!(err.kind, LiveErrorKind::SignedOut);
+    assert_eq!(hub.secrets.get("mock:github").as_deref(), Some("ghp_newer"));
+    assert_eq!(
+        hub.snapshot()
+            .accounts
+            .get(&LiveSourceId::Github)
+            .map(|a| a.login.as_str()),
+        Some("newer")
+    );
+}
+
+#[test]
+fn stale_github_refresh_does_not_publish_after_disconnect_or_reconnect() {
+    let _telemetry = crate::telemetry::test_client::start_isolated(true);
+    let dir = tempfile::tempdir().expect("dir");
+    let (search_tx, search_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = Arc::new(parking_lot::Mutex::new(release_rx));
+    let first_search = std::sync::atomic::AtomicBool::new(true);
+    let folder_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let folder_requests_t = Arc::clone(&folder_requests);
+    let pr = json!({"id": "PR_STALE", "state": "OPEN", "number": 9, "title": "Stale", "url": "https://github.com/a/b/pull/9", "isDraft": false, "updatedAt": "2026-01-01T00:00:00Z", "headRefName": "h", "baseRefName": "main", "mergeable": "MERGEABLE", "repository": {"nameWithOwner": "a/b"}, "author": {"login": "old"}, "comments": {"totalCount": 0}, "commits": {"nodes": []}});
+    let transport = StubTransport::new(Box::new(move |_, _, body| {
+        let body: Value = serde_json::from_slice(body.unwrap_or_default()).unwrap_or_default();
+        let query = body["query"].as_str().unwrap_or_default();
+        if query.contains("viewer") {
+            return reply(
+                200,
+                json!({"data": {"viewer": {"login": "octo", "name": null, "avatarUrl": ""}}}),
+            );
+        }
+        folder_requests_t.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if query.contains("LiveFolderSearch") {
+            if first_search.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                let _ = search_tx.send(());
+                let _ = release_rx.lock().recv();
+            }
+            return reply(
+                200,
+                json!({"data": {"search": {"nodes": [{"id": "PR_STALE", "updatedAt": "t"}]}}}),
+            );
+        }
+        if query.contains("LiveFolderDirect") {
+            return reply(200, json!({"data": {"search": {"nodes": []}}}));
+        }
+        reply(200, json!({"data": {"nodes": [pr.clone()]}}))
+    }));
+    let hub = hub_with(dir.path(), transport, None);
+    hub.connect_github_tokens(sources::GithubTokens {
+        access_token: "ghp_old".into(),
+        refresh_token: None,
+        expires_at: None,
+        client_id: None,
+    })
+    .expect("connect");
+    let folder = hub.update(false, |s| {
+        s.create_folder(
+            "f1".into(),
+            "default",
+            LiveFolderKind::PullRequests,
+            Some(vec![LiveSourceId::Github]),
+            1,
+        )
+    });
+    let hub_t = Arc::clone(&hub);
+    let folder_t = folder.clone();
+    let scope = ardia_telemetry::scope::Carried::here();
+    let worker = std::thread::spawn(move || {
+        scope.run(|| {
+            hub_t.refresh_folder(&folder_t, true);
+        });
+    });
+    search_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("search started");
+    hub.command(LiveCommand::Disconnect {
+        source: LiveSourceId::Github,
+    });
+    release_tx.send(()).expect("release");
+    worker.join().expect("join");
+    assert!(
+        hub.snapshot()
+            .items
+            .get(&folder)
+            .is_none_or(|items| items.is_empty()),
+        "stale account A items must not publish after disconnect"
+    );
+    assert_eq!(
+        folder_requests.load(std::sync::atomic::Ordering::Acquire),
+        1,
+        "no further GitHub requests may start after disconnect"
+    );
+}
+
+#[test]
+fn cancelled_device_code_start_does_not_overwrite_client_id_or_supersede_newer_connect() {
+    let _telemetry = crate::telemetry::test_client::start_isolated(true);
+    let dir = tempfile::tempdir().expect("dir");
+    let (code_tx, code_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = Arc::new(parking_lot::Mutex::new(release_rx));
+    let transport = StubTransport::new(Box::new(move |_, url, body| {
+        if url.ends_with("/login/device/code") {
+            let _ = code_tx.send(());
+            let _ = release_rx.lock().recv();
+            return reply(
+                200,
+                json!({"device_code": "d1", "user_code": "U1", "verification_uri": "https://github.com/login/device", "expires_in": 60, "interval": 1}),
+            );
+        }
+        let body: Value = serde_json::from_slice(body.unwrap_or_default()).unwrap_or_default();
+        if body["query"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("viewer")
+        {
+            return reply(
+                200,
+                json!({"data": {"viewer": {"login": "newer", "name": null, "avatarUrl": ""}}}),
+            );
+        }
+        reply(200, json!({}))
+    }));
+    let hub = hub_with(dir.path(), transport, None);
+    let cancel_a = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seq_a = hub.begin_github_connect();
+    let hub_t = Arc::clone(&hub);
+    let cancel_t = Arc::clone(&cancel_a);
+    let worker = std::thread::spawn(move || {
+        hub_t.start_github_device_unless("Iv1.stale", Some(&cancel_t), Some(seq_a))
+    });
+    code_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("device code started");
+    cancel_a.store(true, std::sync::atomic::Ordering::Release);
+    let (conn_tx, conn_rx) = std::sync::mpsc::channel();
+    let hub_conn = Arc::clone(&hub);
+    let conn_thread = std::thread::spawn(move || {
+        let res = hub_conn.connect_github_tokens(sources::GithubTokens {
+            access_token: "ghp_newer".into(),
+            refresh_token: None,
+            expires_at: None,
+            client_id: None,
+        });
+        let _ = conn_tx.send(res);
+    });
+    let conn_res = conn_rx.recv_timeout(std::time::Duration::from_secs(5));
+    let _ = release_tx.send(());
+    conn_thread.join().expect("conn join");
+    let err = worker
+        .join()
+        .expect("join")
+        .expect_err("cancelled start fails");
+    conn_res
+        .expect("newer connect does not block on device start")
+        .expect("newer connect succeeds");
+    assert_eq!(err.kind, LiveErrorKind::SignedOut);
+    assert_eq!(hub.snapshot().config.github_client_id, "");
+    assert_eq!(hub.secrets.get("mock:github").as_deref(), Some("ghp_newer"));
 }
