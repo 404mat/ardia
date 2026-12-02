@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 
 use super::Tx;
 use super::changes::Topics;
-use crate::groups::{FOLDER_LOOKS, FolderLook, GroupColor, MAX_FOLDER_LOOKS};
+use crate::groups::{FOLDER_LOOKS, FolderLook, GroupColor};
 use crate::ids::BookmarkId;
 use crate::state::BrowserState;
 
@@ -53,11 +53,7 @@ impl BrowserState {
 }
 
 impl Tx<'_> {
-    pub(super) fn remember_folder_looks(
-        &mut self,
-        looks: Vec<(BookmarkId, FolderLook)>,
-        within_cap: bool,
-    ) {
+    pub(super) fn remember_folder_looks(&mut self, looks: Vec<(BookmarkId, FolderLook)>) {
         let looks: Vec<_> = looks
             .into_iter()
             .filter_map(|(folder, look)| {
@@ -79,10 +75,6 @@ impl Tx<'_> {
             return;
         };
         for (folder, look, engine) in looks {
-            if within_cap && table.len() >= MAX_FOLDER_LOOKS && !table.contains_key(folder.as_str())
-            {
-                continue;
-            }
             let mut row = Map::new();
             row.insert("icon".into(), look.icon.map_or(Value::Null, Value::String));
             row.insert(

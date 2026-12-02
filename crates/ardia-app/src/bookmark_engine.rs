@@ -599,6 +599,7 @@ pub struct BookmarkSync {
 }
 
 static READ: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+const LOOK_PROBES_PER_TURN: usize = 64;
 
 pub fn engine_read(engine: &str) -> bool {
     READ.lock()
@@ -793,25 +794,19 @@ impl AppCoordinator {
                 adopt(&me, &engine, &merged);
                 mark_read(&engine);
                 if edits.is_empty() {
-                    let mut left = me.looks_missing_from(&engine, &merged);
                     let mut gone = Vec::new();
-                    while !left.is_empty() {
-                        let probes = left
-                            .iter()
-                            .map(|folder| json!({ "op": "update", "id": folder.as_str() }))
-                            .collect();
+                    let candidates = me.looks_missing_from(&engine, &merged);
+                    for (at, folder) in candidates.into_iter().enumerate() {
+                        if at > 0 && at % LOOK_PROBES_PER_TURN == 0 {
+                            next_turn().await;
+                        }
                         let reply = Services::new(apply_core.as_ref(), &dir)
                             .bookmarks()
-                            .apply(Value::Array(probes))
+                            .apply(json!([{ "op": "update", "id": folder.as_str() }]))
                             .await;
-                        let Some(first_missing) = reply.ok().and_then(|r| first_missing(&r)) else {
-                            break;
-                        };
-                        let Some(folder) = left.get(first_missing).cloned() else {
-                            break;
-                        };
-                        gone.push(folder);
-                        left.drain(..=first_missing);
+                        if reply.ok().is_some_and(|r| missing_in_chrome(&r)) {
+                            gone.push(folder);
+                        }
                     }
                     me.forget_folder_looks(&engine, gone, consent);
                     me.finish_bookmark_work(&engine, false);
@@ -946,14 +941,26 @@ impl AppCoordinator {
     }
 }
 
-fn first_missing(reply: &Value) -> Option<usize> {
-    let invalid = reply
+fn missing_in_chrome(reply: &Value) -> bool {
+    let none_invalid = reply
         .get("invalid")
         .and_then(Value::as_array)
-        .is_some_and(|i| !i.is_empty());
-    let skipped = reply.get("skipped").and_then(Value::as_u64)?;
-    let applied = reply.get("applied").and_then(Value::as_u64)?;
-    (!invalid && skipped > 0).then_some(applied as usize)
+        .is_some_and(Vec::is_empty);
+    none_invalid
+        && reply.get("applied").and_then(Value::as_u64) == Some(0)
+        && reply.get("skipped").and_then(Value::as_u64) == Some(1)
+}
+
+fn next_turn() -> impl std::future::Future<Output = ()> {
+    let mut yielded = false;
+    futures::future::poll_fn(move |cx| {
+        if yielded {
+            return std::task::Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
 }
 
 fn applied_cleanly(reply: &Value) -> bool {

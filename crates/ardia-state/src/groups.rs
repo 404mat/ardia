@@ -27,7 +27,6 @@ fn group_color<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Grou
 }
 
 pub const FOLDER_LOOKS: &str = "folderLooks";
-pub(crate) const MAX_FOLDER_LOOKS: usize = 4096;
 const MAX_FOLDER_LOOK_TEXT: usize = 1024;
 
 pub(crate) fn bounded_folder_looks(table: &Value) -> Option<Value> {
@@ -36,7 +35,6 @@ pub(crate) fn bounded_folder_looks(table: &Value) -> Option<Value> {
         .iter()
         .filter(|(folder, _)| !folder.is_empty() && folder.len() <= MAX_FOLDER_LOOK_TEXT)
         .filter_map(|(folder, row)| Some((folder.clone(), bounded_folder_look(row)?)))
-        .take(2 * MAX_FOLDER_LOOKS)
         .collect();
     (!rows.is_empty()).then_some(Value::Object(rows))
 }

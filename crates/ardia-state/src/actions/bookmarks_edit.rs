@@ -150,7 +150,7 @@ impl Tx<'_> {
             return Ok(());
         }
         self.bookmarks_mut(&profile).restore_removed(&removed);
-        self.remember_folder_looks(removed.looks, false);
+        self.remember_folder_looks(removed.looks);
         Ok(())
     }
 }
