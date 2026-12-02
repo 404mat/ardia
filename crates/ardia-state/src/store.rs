@@ -427,6 +427,55 @@ impl BrowserStore {
         self.deliver();
     }
 
+    pub fn replace_bookmarks_if_current(
+        &self,
+        engine: &str,
+        expected: Option<&Arc<crate::bookmarks::BookmarkTree>>,
+        tree: Arc<crate::bookmarks::BookmarkTree>,
+    ) -> Result<bool, Mismatch> {
+        let stamp = self.stamp_now();
+        {
+            let mut current = self.shared.state.write();
+            if !self.admits() {
+                return Ok(false);
+            }
+            let same = match (current.bookmarks.get(engine), expected) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                return Err(Mismatch);
+            }
+            let mut next = (**current).clone();
+            Arc::make_mut(&mut next.bookmarks).insert(engine.to_owned(), tree);
+            let next = Arc::new(next);
+            *current = Arc::clone(&next);
+            self.committed(&next);
+            self.mark_dirty(
+                Dirty {
+                    bookmarks: true,
+                    ..Dirty::default()
+                },
+                SAVE_DELAY,
+            );
+            let revision = self.shared.revision.fetch_add(1, Ordering::AcqRel) + 1;
+            let changes = ChangeSet {
+                topics: Topics::BOOKMARKS,
+                cosmetic_only: false,
+                ..ChangeSet::default()
+            };
+            self.shared.pending.lock().push_back(Update {
+                revision,
+                changes: Arc::new(changes),
+                state: next,
+                stamp,
+            });
+        }
+        self.deliver();
+        Ok(true)
+    }
+
     fn install(
         &self,
         current: &mut Arc<BrowserState>,

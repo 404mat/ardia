@@ -637,6 +637,12 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn has_spawner(&self) -> bool {
+        self.side
+            .get()
+            .is_some_and(|side| side.borrow().spawner.is_some())
+    }
+
     pub(crate) fn spawn(&self, task: impl Future<Output = ()> + 'static) {
         self.spawn_under(crate::counted::token(), task);
     }
@@ -740,7 +746,9 @@ impl AppCoordinator {
             self.post(|coordinator| coordinator.sync_control_server());
             self.post(|coordinator| coordinator.note_lifecycle_settings());
         }
-        if update.changes.topics.intersects(Topics::BOOKMARKS) {
+        if update.changes.topics.intersects(Topics::BOOKMARKS)
+            && self.bookmarks_need_push(&update.state)
+        {
             self.post(|coordinator| coordinator.push_engine_bookmarks());
         }
         if update.changes.topics.intersects(Topics::TABS) {

@@ -10,60 +10,9 @@ use serde_json::{Map, Value};
 
 use super::{BOOKMARK, CycleContext, InTodaysNames, data_engine, record_id};
 
-pub const LEGACY_BOOKMARK_SEED: &str = "netnyahoo-bookmark:";
+pub use ardia_state::bookmarks::{LEGACY_BOOKMARK_SEED, bookmark_uuid_for, is_bookmark_uuid};
 pub const BAR_KEY: &str = "bar";
 pub const OTHER_KEY: &str = "other";
-
-pub fn is_bookmark_uuid(id: &str) -> bool {
-    let groups = [8, 4, 4, 4, 12];
-    let parts: Vec<&str> = id.split('-').collect();
-    parts.len() == 5
-        && parts.iter().zip(groups).all(|(p, n)| {
-            p.len() == n
-                && p.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
-}
-
-fn uuid_from(words: [u32; 4]) -> String {
-    let hex: String = words.iter().map(|w| format!("{w:08x}")).collect();
-    let nibble = u8::from_str_radix(&hex[16..17], 16).unwrap_or(0);
-    let v = format!("{:x}", (nibble & 0x3) | 0x8);
-    format!(
-        "{}-{}-4{}-{}{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[13..16],
-        v,
-        &hex[17..20],
-        &hex[20..32]
-    )
-}
-
-pub fn bookmark_uuid_for(id: &str) -> String {
-    if is_bookmark_uuid(id) {
-        return id.to_owned();
-    }
-    let text = format!("{LEGACY_BOOKMARK_SEED}{id}");
-    let (mut h1, mut h2, mut h3, mut h4): (u32, u32, u32, u32) =
-        (1779033703, 3144134277, 1013904242, 2773480762);
-    for k in text.encode_utf16() {
-        let k = u32::from(k);
-        h1 = h2 ^ (h1 ^ k).wrapping_mul(597399067);
-        h2 = h3 ^ (h2 ^ k).wrapping_mul(2869860233);
-        h3 = h4 ^ (h3 ^ k).wrapping_mul(951274213);
-        h4 = h1 ^ (h4 ^ k).wrapping_mul(2716044179);
-    }
-    h1 = (h3 ^ (h1 >> 18)).wrapping_mul(597399067);
-    h2 = (h4 ^ (h2 >> 22)).wrapping_mul(2869860233);
-    h3 = (h1 ^ (h3 >> 17)).wrapping_mul(951274213);
-    h4 = (h2 ^ (h4 >> 19)).wrapping_mul(2716044179);
-    h1 ^= h2 ^ h3 ^ h4;
-    h2 ^= h1;
-    h3 ^= h1;
-    h4 ^= h1;
-    uuid_from([h1, h2, h3, h4])
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BookmarkValue {

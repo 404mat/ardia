@@ -698,3 +698,29 @@ fn settled_replacements_keep_cleanup_on_the_store_clock() {
         });
     }
 }
+
+#[test]
+fn replace_bookmarks_if_current_emits_only_bookmarks_topic_and_detects_stale_base() {
+    let store = memory_store();
+    let seen = Arc::new(Mutex::new(Vec::<Topics>::new()));
+    let capture = Arc::clone(&seen);
+    let _sub = store.subscribe(Interest::Topics(Topics::ALL), move |update| {
+        capture.lock().push(update.changes.topics);
+    });
+    let first = Arc::new(ardia_state::bookmarks::BookmarkTree::new("", 1));
+    assert_eq!(
+        store.replace_bookmarks_if_current("", None, Arc::clone(&first)),
+        Ok(true)
+    );
+    assert_eq!(*seen.lock(), vec![Topics::BOOKMARKS]);
+    let second = Arc::new(ardia_state::bookmarks::BookmarkTree::new("", 2));
+    assert_eq!(
+        store.replace_bookmarks_if_current("", None, Arc::clone(&second)),
+        Err(Mismatch)
+    );
+    assert_eq!(
+        store.replace_bookmarks_if_current("", Some(&first), Arc::clone(&second)),
+        Ok(true)
+    );
+    assert_eq!(*seen.lock(), vec![Topics::BOOKMARKS, Topics::BOOKMARKS]);
+}
