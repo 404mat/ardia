@@ -4729,8 +4729,9 @@ titles and phrases that post links instead.
   by the script's fixed `{"type":"media","token":"…"` head, reading at most 17 characters for the token), and a frame
   asked to report again answers on a single-use ticket, 2 a second; a message over budget is dropped before it is
   parsed, so a page costs at most 192 parses a second. A media frame that lost a message is asked to report again
-  (`report`) once its budget frees, and so are up to 16 frames whose first report was refused, by the token the peek
-  read, at most 2 asks a second. Only the `pages.media` event is coalesced (`PageMediaEvents`): at most ten a second
+  (`report`) once its budget frees, so those asks follow each frame's own 20 a second (at most 160 per page). Up to 16
+  frames whose first report was refused are asked again by the token the peek read, at most 2 asks a second per
+  page. Only the `pages.media` event is coalesced (`PageMediaEvents`): at most ten a second
   per page, the latest payload, with a trailing send so the last state always arrives. When a page's WebView is torn
   down (`PageMediaPublisher.ended`), its clear is sent at once, its pending event and timers are cancelled, and
   messages from that WebView carry an old generation and are dropped, so a page replaced under the same id is never

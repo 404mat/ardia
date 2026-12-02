@@ -15,6 +15,7 @@ class PageMediaPublisher<R : Any>(
     private val intake = PageMediaIntake<R>()
     private val events = PageMediaEvents<Map<String, Any?>>()
     private var generation = 0
+    private var shownState: Any? = PageMediaState.None.wire
 
     val currentGeneration: Int get() = generation
 
@@ -34,7 +35,7 @@ class PageMediaPublisher<R : Any>(
                 scheduleIntake()
             }
             Timer.Event -> {
-                events.due(now)?.let(emit)
+                events.due(now)?.let(::show)
                 timers(Timer.Event, events.dueAt)
             }
         }
@@ -60,9 +61,13 @@ class PageMediaPublisher<R : Any>(
         events.clear()
         for (timer in Timer.values()) timers(timer, null)
         val heard = intake.end()
-        if (!heard.publish) return
-        heardBy(pageId, heard)
-        emit(payload(pageId, isPrivate, heard.frame))
+        if (heard.publish) heardBy(pageId, heard)
+        if (shownState != PageMediaState.None.wire) show(payload(pageId, isPrivate, null))
+    }
+
+    private fun show(event: Map<String, Any?>) {
+        shownState = event["state"]
+        emit(event)
     }
 
     private fun deliver(result: PageMediaIntake.Heard<R>?) {
@@ -71,7 +76,7 @@ class PageMediaPublisher<R : Any>(
         if (!result.publish && !result.renewed) return
         heardBy(pageId, result)
         if (!result.publish) return
-        events.offer(payload(pageId, isPrivate, result.frame), clock())?.let(emit)
+        events.offer(payload(pageId, isPrivate, result.frame), clock())?.let(::show)
         timers(Timer.Event, events.dueAt)
     }
 

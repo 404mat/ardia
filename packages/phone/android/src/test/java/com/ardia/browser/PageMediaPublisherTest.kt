@@ -151,4 +151,20 @@ class PageMediaPublisherTest {
         bench.runUntil(200)
         assertEquals(listOf(0L to 1.0, 100L to 4.0), bench.emitted.map { it.first to it.second["position"] })
     }
+
+    @Test
+    fun aClearStillWaitingToBeSentIsSentWhenThePageIsTornDown() {
+        val bench = Bench()
+        val page = bench.publisher("page")
+        page.heard(report("aaaaaaaa"), "player", page.currentGeneration)
+        bench.now = 5
+        page.heard(report("aaaaaaaa", state = "none"), "player", page.currentGeneration)
+        assertEquals(listOf("playing"), bench.emitted.map { it.second["state"] })
+        bench.now = 10
+        page.ended()
+        assertEquals(listOf(0L to "playing", 10L to "none"), bench.emitted.map { it.first to it.second["state"] })
+        assertTrue(bench.due.isEmpty())
+        bench.runUntil(1_000)
+        assertEquals(2, bench.emitted.size)
+    }
 }

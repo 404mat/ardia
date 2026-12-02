@@ -13,15 +13,22 @@ const iphoneTransport = swift.split('static let transport = #"""\n')[1].split('\
 const core = readFileSync(join(repository, "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/PageMedia/ardia-page-media.js"), "utf8");
 const body = core.replace("__ARDIA_MEDIA_TRANSPORT__", iphoneTransport).replaceAll("__ARDIA_MEDIA_PAUSED_HOLD_MS__", "600000");
 const scriptFor = (keepsPlaying) => body.replaceAll("__ARDIA_MEDIA_KEEPS_PLAYING__", String(keepsPlaying));
+const androidSource = (name) => readFileSync(join(repository, `packages/phone/android/src/main/java/com/ardia/browser/${name}.kt`), "utf8");
+const androidScript = androidSource("PageMediaScript");
+const androidPrefix = androidScript.match(/const val PREFIX = "([^"]+)"/)[1];
+const androidTransport = androidScript.split('val transport: String = """\n')[1].split('\n""".trim()')[0].replaceAll("$PREFIX", androidPrefix);
+const androidBody = core.replace("__ARDIA_MEDIA_TRANSPORT__", androidTransport).replaceAll("__ARDIA_MEDIA_PAUSED_HOLD_MS__", "600000").replaceAll("__ARDIA_MEDIA_KEEPS_PLAYING__", "false");
+const firstReportHead = androidPrefix + JSON.parse(`"${androidSource("PageMediaMessage").match(/FIRST_REPORT_HEAD = PageMediaScript\.PREFIX \+ "((?:[^"\\]|\\.)*)"/)[1]}"`);
 
 v8.setFlagsFromString("--expose-gc");
 const collect = vm.runInNewContext("gc");
 
-function page({ keepsPlaying = true } = {}) {
+function page({ keepsPlaying = true, android = false } = {}) {
   let hidden = true;
   const timers = [];
   let clock = 0;
   const sent = [];
+  const posted = [];
   class Event {
     constructor(type, options = {}) {
       this.type = type;
@@ -139,12 +146,16 @@ function page({ keepsPlaying = true } = {}) {
   window.MediaSession = MediaSession;
   window.webkit = { messageHandlers: { ardiaMedia: { postMessage: (body) => sent.push({ ...body }) } } };
   window.HTMLMediaElement = Media;
-  const context = vm.createContext({ window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => timers.push({ run, at: clock + delay }), Date: class extends Date {
+  const ardiaPage = { postMessage: (text) => {
+    posted.push(text);
+    if (text.startsWith(androidPrefix)) sent.push(JSON.parse(text.slice(androidPrefix.length)));
+  }, addEventListener: () => {} };
+  const context = vm.createContext({ ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => timers.push({ run, at: clock + delay }), Date: class extends Date {
     static now() {
       return clock;
     }
   } });
-  vm.runInContext(scriptFor(keepsPlaying), context);
+  vm.runInContext(android ? androidBody : scriptFor(keepsPlaying), context);
   const flush = (ms = 0) => {
     const end = clock + ms;
     for (let guard = 0; guard < 10_000; guard += 1) {
@@ -173,7 +184,7 @@ function page({ keepsPlaying = true } = {}) {
     event.target = document;
     window.dispatchEvent(event);
   };
-  return { Media, Video, Event, flush, sent, command, now: () => clock, wait, mediaSession, show, hide };
+  return { Media, Video, Event, flush, sent, posted, command, now: () => clock, wait, mediaSession, show, hide };
 }
 
 async function retained(refs) {
@@ -689,4 +700,20 @@ test("a refused resume is not tried again once the leave window has closed", asy
   one.flush(1000);
   assert.equal(plays, 1);
   assert.ok(one.sent.some((body) => body.type === "left" && body.outcome === "refused"));
+});
+
+test("on Android every media report starts with the head the Kotlin first-report peek reads, and nothing else does", () => {
+  const { Media, flush, posted } = page({ android: true });
+  assert.equal(firstReportHead, 'ardiaMedia:{"type":"media","token":"');
+  const one = new Media();
+  one.play();
+  flush();
+  one.pause();
+  flush();
+  const media = posted.filter((text) => JSON.parse(text.slice(androidPrefix.length)).type === "media");
+  assert.ok(media.length >= 2, `${posted.length} messages, ${media.length} media reports`);
+  for (const text of media) assert.ok(text.startsWith(firstReportHead), text.slice(0, 60));
+  for (const text of posted.filter((one) => !media.includes(one))) assert.ok(!text.startsWith(firstReportHead), text.slice(0, 60));
+  const token = media[0].slice(firstReportHead.length).split('"')[0];
+  assert.match(token, /^[0-9a-z]{6,16}$/);
 });

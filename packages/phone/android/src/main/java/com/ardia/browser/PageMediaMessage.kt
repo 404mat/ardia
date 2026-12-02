@@ -44,13 +44,19 @@ sealed interface PageMediaMessage {
         const val MOST_PLAYS = 1_000_000
 
         private const val FIRST_REPORT_HEAD = PageMediaScript.PREFIX + "{\"type\":\"media\",\"token\":\""
+        private const val SHORTEST_TOKEN = 6
         private const val LONGEST_TOKEN = 16
 
         fun firstReportToken(data: String): String? {
             if (!data.startsWith(FIRST_REPORT_HEAD)) return null
-            val window = data.substring(FIRST_REPORT_HEAD.length, minOf(data.length, FIRST_REPORT_HEAD.length + LONGEST_TOKEN + 1))
-            return token(window.substringBefore('"', missingDelimiterValue = ""))
+            val start = FIRST_REPORT_HEAD.length
+            var end = start
+            while (end < data.length && end - start <= LONGEST_TOKEN && isTokenChar(data[end])) end += 1
+            if (end >= data.length || data[end] != '"' || end - start < SHORTEST_TOKEN || end - start > LONGEST_TOKEN) return null
+            return data.substring(start, end)
         }
+
+        private fun isTokenChar(char: Char): Boolean = char in '0'..'9' || char in 'a'..'z'
 
         fun parse(data: String?): PageMediaMessage? {
             if (data == null || !data.startsWith(PageMediaScript.PREFIX) || data.length > LONGEST_MESSAGE + PageMediaScript.PREFIX.length) return null
@@ -85,7 +91,7 @@ sealed interface PageMediaMessage {
 
         fun token(value: Any?): String? {
             val text = value as? String ?: return null
-            return text.takeIf { it.length in 6..16 && it.all { char -> char in '0'..'9' || char in 'a'..'z' } }
+            return text.takeIf { it.length in SHORTEST_TOKEN..LONGEST_TOKEN && it.all(::isTokenChar) }
         }
 
         fun cleanText(value: Any?): String {
