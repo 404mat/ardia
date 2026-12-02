@@ -22,11 +22,12 @@ const documentListeners = {};
 const windowListeners = {};
 const intervals = new Map();
 let intervalIds = 0;
+let clock = 1000;
 class EventTarget {
   addEventListener(type, listener) { this.listeners = this.listeners || {}; (this.listeners[type] = this.listeners[type] || []).push(listener); }
 }
 class HTMLMediaElement extends EventTarget {
-  constructor(attached) { super(); this.attached = attached; this.paused = true; this.ended = false; this.muted = false; this.volume = 1; this.error = null; this.pauses = 0; this.plays = 0; this.listeners = {}; }
+  constructor(attached) { super(); this.attached = attached; this.paused = true; this.ended = false; this.muted = false; this.volume = 1; this.error = null; this.readyState = 4; this.pauses = 0; this.plays = 0; this.listeners = {}; }
   fire(type) {
     const event = { type, target: this };
     if (this.attached) for (const listener of documentListeners[type] || []) listener(event);
@@ -43,6 +44,7 @@ const context = {
   addEventListener: (type, listener) => { windowListeners[type] = listener; },
   setInterval: (run) => { intervals.set(++intervalIds, run); return intervalIds; },
   clearInterval: (id) => { intervals.delete(id); },
+  Date: { now: () => clock },
 };
 context.window = context;
 vm.createContext(context);
@@ -102,6 +104,37 @@ finished.ended = true;
 tell("sound:pause");
 seen.finishedPauses = finished.pauses;
 seen.finishedSaid = posted[posted.length - 1];
+const stream = new HTMLMediaElement(true);
+stream.readyState = 0;
+context.HTMLMediaElement.prototype.play.call(stream);
+seen.loadingSaid = posted[posted.length - 1];
+clock += 29000;
+tick();
+seen.stillLoadingSaid = posted[posted.length - 1];
+clock += 2000;
+tick();
+seen.neverStartedSaid = posted[posted.length - 1];
+stream.readyState = 4;
+stream.fire("playing");
+seen.startedLateSaid = posted[posted.length - 1];
+stream.readyState = 2;
+tick();
+clock += 20000;
+tick();
+seen.bufferingSaid = posted[posted.length - 1];
+stream.readyState = 4;
+tick();
+stream.readyState = 2;
+tick();
+clock += 20000;
+tick();
+seen.secondBufferingSaid = posted[posted.length - 1];
+clock += 11000;
+tick();
+seen.stalledSaid = posted[posted.length - 1];
+stream.pause();
+context.HTMLMediaElement.prototype.play.call(stream);
+seen.playedAgainSaid = posted[posted.length - 1];
 console.log(JSON.stringify(seen));
 """.trimIndent()
 
@@ -168,6 +201,22 @@ console.log(JSON.stringify(seen));
     fun aPlayingPageRepeatsItsReport() {
         assertEquals("sound:1", seen.getString("recheckRepeated"))
         assertEquals(7, seen.getInt("afterRepeat"))
+    }
+
+    @Test
+    fun aPlayerStillLoadingCountsAsSoundForHalfAMinuteOnly() {
+        assertEquals("sound:1", seen.getString("loadingSaid"))
+        assertEquals("sound:1", seen.getString("stillLoadingSaid"))
+        assertEquals("sound:0", seen.getString("neverStartedSaid"))
+        assertEquals("sound:1", seen.getString("startedLateSaid"))
+    }
+
+    @Test
+    fun bufferingKeepsThePageSoundingUntilItHasLastedHalfAMinute() {
+        assertEquals("sound:1", seen.getString("bufferingSaid"))
+        assertEquals("sound:1", seen.getString("secondBufferingSaid"))
+        assertEquals("sound:0", seen.getString("stalledSaid"))
+        assertEquals("sound:1", seen.getString("playedAgainSaid"))
     }
 
     @Test

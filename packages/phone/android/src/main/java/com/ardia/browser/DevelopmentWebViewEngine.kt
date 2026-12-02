@@ -183,6 +183,7 @@ class DevelopmentWebViewEngine(
     fun hostStarted() {
         mainHandler.removeCallbacks(checkKeptPlaying)
         webViewLifecycle.enterFront()
+        for (page in roster.allPages) page.forgetSilentSound()
         if (pagesSounding) soundChanged()
     }
 

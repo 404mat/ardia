@@ -54,6 +54,8 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
         private const val QUIET = "0"
         private const val PAUSE = "pause"
         private const val RECHECK_MILLIS = 5_000
+        private const val BUFFERING_MILLIS = 30_000
+        private const val HAS_DATA_TO_PLAY = 3
         const val SILENT_AFTER_MILLIS = 90_000L
         const val GRACE_MILLIS = 10_000L
 
@@ -68,9 +70,15 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
   const listen = EventTarget.prototype.addEventListener;
   const watched = new WeakSet();
   const sounding = new Set();
+  const waitingSince = new WeakMap();
   let said = "$QUIET";
   let recheck = 0;
-  const audible = (media) => !media.paused && !media.ended && !media.muted && media.volume > 0 && !media.error;
+  const hasData = (media) => {
+    if (media.readyState >= $HAS_DATA_TO_PLAY) { waitingSince.delete(media); return true; }
+    if (!waitingSince.has(media)) waitingSince.set(media, Date.now());
+    return Date.now() - waitingSince.get(media) < $BUFFERING_MILLIS;
+  };
+  const audible = (media) => !media.paused && !media.ended && !media.muted && media.volume > 0 && !media.error && hasData(media);
   const say = (always) => {
     for (const media of Array.from(sounding)) if (!audible(media)) sounding.delete(media);
     const playing = sounding.size > 0;
@@ -84,6 +92,7 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
   const heard = (event) => {
     const media = event.target;
     if (!(media instanceof HTMLMediaElement)) return;
+    if (event.type === "play" || event.type === "emptied") waitingSince.delete(media);
     if (audible(media)) sounding.add(media);
     say();
   };
