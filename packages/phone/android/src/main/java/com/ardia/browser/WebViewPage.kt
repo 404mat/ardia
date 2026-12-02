@@ -97,7 +97,7 @@ internal class WebViewPage(
     private var isNavigatingHistory = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val blobs = PageBlobs({ mainHandler.post(it) })
-    internal val media = PageMedia(id, isPrivate, mainHandler, engine::mediaHeard)
+    internal val media = PageMedia(id, isPrivate, mainHandler, engine::mediaHeard, engine::mediaEvent)
     private val clearHistoryNavigationRunnable = Runnable {
         isNavigatingHistory = false
         webView?.let {

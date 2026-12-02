@@ -170,7 +170,7 @@ class DevelopmentWebViewEngine(
     }
 
     private fun recoverIfWaiting(id: String) {
-        if (roster.page(id)?.revivesWhenShown == true) activate(id)
+        if (roster.page(id)?.revivesWhenShown == true) roster.activate(id)
     }
 
     init {
@@ -207,7 +207,7 @@ class DevelopmentWebViewEngine(
         val existing = roster.page(id)
         if (existing == null && setup.isPrivate && !separatesPrivatePages) throw PrivatePagesUnavailableException()
         val page = existing ?: WebViewPage(id, setup.isPrivate, this, setup, popup = null).also { roster.register(it, id) }
-        activate(id)
+        roster.activate(id)
         return page
     }
 
@@ -218,7 +218,7 @@ class DevelopmentWebViewEngine(
         roster.page(id)?.let { close(id) }
         val page = WebViewPage(id, popup.isPrivate, this, PageSetup(url = popup.url, isPrivate = popup.isPrivate), popup)
         roster.register(page, id)
-        activate(id)
+        roster.activate(id)
         return page
     }
 
@@ -238,22 +238,14 @@ class DevelopmentWebViewEngine(
         },
         parkAll = { now -> for (page in roster.allPages) settleParking(page, now) },
         refresh = { id -> roster.page(id)?.media?.refresh() },
-        catchUp = { ids -> for (id in ids) roster.page(id)?.media?.catchUp() },
     )
 
-    private fun catchUpClaimedLiveMedia() {
-        for (id in roster.liveIds) if (mediaKeeper.holds(id)) roster.page(id)?.media?.catchUp()
+    internal fun mediaHeard(pageId: String, heard: PageMediaIntake.Heard<*>) {
+        if (mediaKeeper.take(pageId, heard, android.os.SystemClock.uptimeMillis())) mediaSettleSoon()
     }
 
-    private fun activate(id: String) {
-        catchUpClaimedLiveMedia()
-        roster.activate(id)
-    }
-
-    internal fun mediaHeard(pageId: String, heard: PageMediaIntake.Heard<*>, payload: Map<String, Any?>?) {
-        val settles = mediaKeeper.take(pageId, heard, android.os.SystemClock.uptimeMillis())
-        payload?.let { onPageMedia?.invoke(it) }
-        if (settles) mediaSettleSoon()
+    internal fun mediaEvent(payload: Map<String, Any?>) {
+        onPageMedia?.invoke(payload)
     }
 
     internal fun mediaSettleSoon() {
@@ -290,7 +282,6 @@ class DevelopmentWebViewEngine(
     }
 
     override fun discardBackgroundPages() {
-        catchUpClaimedLiveMedia()
         roster.discardAll(except = roster.mostRecent)
     }
 

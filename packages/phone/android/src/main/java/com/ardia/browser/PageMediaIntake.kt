@@ -4,55 +4,43 @@ class PageMediaIntake<R : Any> {
     data class Heard<R>(val publish: Boolean, val renewed: Boolean, val frame: PageMediaFrames.Frame<R>?)
 
     val frames = PageMediaFrames<R>()
-    private val gate = PageMediaGate<R>(holdsMedia = frames::holds)
+    private val budget = PageMediaBudget<R>(frames::holds)
+    private val owed = LinkedHashSet<R>()
     private var sent: Pair<PageMediaReport, Double>? = null
     private var answeredUntil = Long.MIN_VALUE
 
-    val drainAt: Long? get() = gate.drainAt
-
     val settleAt: Long? get() = frames.nextSettle
+
+    fun owedAt(now: Long): Long? = owed.minOfOrNull { budget.freeAt(it, now) }
 
     fun answerExpected(until: Long) {
         answeredUntil = until
     }
 
     fun offer(sender: R, data: String, now: Long, wallMs: Double): Heard<R>? {
-        if (!gate.offer(sender, data, now)) return null
-        return take(listOf(PageMediaGate.Arrival(sender, data, now)), now, wallMs)
-    }
-
-    fun drain(now: Long, wallMs: Double): Heard<R>? {
-        val due = gate.drain(now)
-        if (due.isEmpty()) return null
-        return take(due, now, wallMs)
-    }
-
-    fun settleWindow(now: Long, wallMs: Double): Heard<R>? {
-        val end = frames.nextSettle ?: return null
-        return if (now < end) null else catchUp(now, wallMs)
-    }
-
-    fun catchUp(now: Long, wallMs: Double): Heard<R>? {
-        val arrived = gate.takeAll(now)
-        if (arrived.isNotEmpty()) return take(arrived, now, wallMs)
-        return if (frames.settle(now)) heard(renewed = false, answering = false) else null
-    }
-
-    fun end(): Heard<R>? {
-        gate.clear()
-        frames.clear()
-        return heard(renewed = false, answering = false)
-    }
-
-    private fun take(arrivals: List<PageMediaGate.Arrival<R>>, now: Long, wallMs: Double): Heard<R> {
-        val reported = HashSet<R>()
-        for (arrival in arrivals) {
-            val message = PageMediaMessage.parse(arrival.data) ?: continue
-            frames.heard(message, arrival.sender, arrival.at, wallMs - (now - arrival.at))
-            if (message is PageMediaMessage.Report) reported += arrival.sender
+        if (!budget.allows(sender, now)) {
+            if (frames.holds(sender)) owed += sender
+            return null
         }
+        val message = PageMediaMessage.parse(data) ?: return null
         frames.settle(now)
-        return heard(frames.best()?.reply in reported, arrivals.any { it.at < answeredUntil })
+        frames.heard(message, sender, now, wallMs)
+        if (message is PageMediaMessage.Report) owed -= sender
+        return heard(message is PageMediaMessage.Report && frames.best()?.reply == sender, now < answeredUntil)
+    }
+
+    fun settle(now: Long): Heard<R>? = if (frames.settle(now)) heard(renewed = false, answering = false) else null
+
+    fun owedOrders(now: Long): List<PageMediaFrames.Order<R>> {
+        val due = owed.filter { budget.freeAt(it, now) <= now }
+        owed -= due.toSet()
+        return due.mapNotNull { frames.refreshOrder(it) }
+    }
+
+    fun end(): Heard<R> {
+        frames.clear()
+        owed.clear()
+        return heard(renewed = false, answering = false)
     }
 
     private fun heard(renewed: Boolean, answering: Boolean): Heard<R> {

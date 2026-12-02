@@ -141,6 +141,8 @@ class PageMediaFrames<R : Any> {
 
     fun refreshOrder(): Order<R>? = best()?.let { build(it, REFRESH_COMMAND, null) }
 
+    fun refreshOrder(owner: R): Order<R>? = frames[owner]?.let { build(it, REFRESH_COMMAND, null) }
+
     private fun build(frame: Frame<R>, command: String, seconds: Int?): Order<R> {
         val body = JSONObject().put("token", frame.report.token).put("name", command)
         if (seconds != null) body.put("seconds", seconds)

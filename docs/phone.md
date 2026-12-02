@@ -4718,8 +4718,12 @@ titles and phrases that post links instead.
   posts `ardiaMedia:<json>` over the `ardiaPage` listener, `PageMediaMessage` validates it, `PageMediaFrames` keeps
   the page's frames and picks the one shown as `WebMedia` does, and a command goes back only to that frame's own
   `JavaScriptReplyProxy`, so a cross-origin iframe player is controlled where it plays. Each frame holds one current
-  token and can't speak for another frame's, and messages pass a per-page gate (`PageMediaGate`: one batch per 100 ms,
-  the latest message of each frame). `mediaCommand` takes play,
+  token and can't speak for another frame's. Each message is applied on arrival, never held back, within a per-page
+  budget (`PageMediaBudget`): each of the 8 frames holding media may send 20 in any second, all frames holding none
+  share another 20, and a message over budget is dropped before it is parsed, so a page costs at most 180 parses a
+  second and an idle flood never touches a player's budget; a media frame that lost a message is asked to report
+  again (`report`) once its budget frees. Only the `pages.media` event is coalesced (`PageMediaEvents`): at most ten a
+  second per page, the latest payload, with a trailing send so the last state always arrives. `mediaCommand` takes play,
   pause, skip, previous and next; Picture in Picture is reported unavailable (#5791). The script runs with Keep
   playing off, so a page hidden by a tab switch decides for itself whether to pause, and there is no Settings page
   yet (#5790). What a page says keeps it live only within bounds (`PageMediaKeeper`, `LivePageRoster`): the newest two
@@ -4738,15 +4742,10 @@ titles and phrases that post links instead.
     page's messages: when the move begins it notes which frame was playing and since when, and a playing report from that
     frame within 600 ms keeps that session whatever was reported in between, so a closed mini player stays closed and
     `mini_player_shown` isn't counted again. A pause still standing when the 600 ms end ends the session. A real pause
-    and play inside those 600 ms also counts as the same session; that is accepted. Messages wait in the per-page
-    gate for at most 100 ms, and the gate delays delivery, never time: each message keeps its own arrival time, which
-    is what the move window, the session start, which frame started last, claim renewal, the answer window and the
-    payload's `at` are judged by. A decision at a deadline first takes that page's messages that have already arrived
-    (`PageMediaIntake.catchUp`), then decides: the move window's end (only once it has really ended), a claim's lapse,
-    a paused page's 10 minutes or a play confirmation's end (only for the pages whose deadline just passed), and a
-    tab change's or memory warning's trim (only for live pages holding a claim). A settle that one page's report
-    caused takes nothing from other pages. A forced take counts as the gate's pass, so a page gets at most 12
-    batches in any second: 10 by the interval and at most 2 move-window ends, which are 600 ms apart. Every
+    and play inside those 600 ms also counts as the same session; that is accepted. Since nothing is held back,
+    native's picture of every frame is current when a timed step (the move window's end, a claim's lapse, the
+    keeper's settle, a trim) reads the clock, so each decides from its one reading of the clock and the state as it
+    is. Every
     other background page stays detached and hidden as before, and leaving Ardia still pauses every WebView (#5571).
   - The System WebView has no Media Session API, so the mini player shows the tab's title and host, and no track
     buttons. Its buttons draw Material Symbols Rounded (`materialMiniPlayerGlyph`); Material has no 15 s skip glyph,

@@ -8,11 +8,14 @@ internal class PageMedia(
     private val pageId: String,
     private val isPrivate: Boolean,
     private val handler: Handler,
-    private val deliverTo: (pageId: String, heard: PageMediaIntake.Heard<*>, payload: Map<String, Any?>?) -> Unit,
+    private val heardBy: (pageId: String, heard: PageMediaIntake.Heard<*>) -> Unit,
+    private val emit: (Map<String, Any?>) -> Unit,
 ) {
     private val intake = PageMediaIntake<JavaScriptReplyProxy>()
-    private val drain = Runnable { drainIntake() }
-    private val settle = Runnable { deliver(intake.settleWindow(SystemClock.uptimeMillis(), System.currentTimeMillis().toDouble())) }
+    private val events = PageMediaEvents<Map<String, Any?>>()
+    private val settle = Runnable { deliver(intake.settle(SystemClock.uptimeMillis())) }
+    private val askOwed = Runnable { askOwedFrames() }
+    private val sendDue = Runnable { sendDueEvent() }
 
     fun heard(data: String?, reply: JavaScriptReplyProxy): Boolean {
         if (data == null || !data.startsWith(PageMediaScript.PREFIX)) return false
@@ -22,22 +25,36 @@ internal class PageMedia(
         return true
     }
 
-    private fun drainIntake() {
-        deliver(intake.drain(SystemClock.uptimeMillis(), System.currentTimeMillis().toDouble()))
+    private fun askOwedFrames() {
+        for (order in intake.owedOrders(SystemClock.uptimeMillis())) runCatching { order.reply.postMessage(order.message) }
+        scheduleTimers()
     }
 
-    fun catchUp() {
-        deliver(intake.catchUp(SystemClock.uptimeMillis(), System.currentTimeMillis().toDouble()))
+    private fun sendDueEvent() {
+        events.due(SystemClock.uptimeMillis())?.let(emit)
+        scheduleEvent()
     }
 
     private fun deliver(result: PageMediaIntake.Heard<JavaScriptReplyProxy>?) {
-        handler.removeCallbacks(drain)
-        intake.drainAt?.let { handler.postAtTime(drain, it) }
-        handler.removeCallbacks(settle)
-        intake.settleAt?.let { handler.postAtTime(settle, it) }
+        scheduleTimers()
         result ?: return
         if (!result.publish && !result.renewed) return
-        deliverTo(pageId, result, if (result.publish) payload(pageId, isPrivate, result.frame) else null)
+        heardBy(pageId, result)
+        if (!result.publish) return
+        events.offer(payload(pageId, isPrivate, result.frame), SystemClock.uptimeMillis())?.let(emit)
+        scheduleEvent()
+    }
+
+    private fun scheduleTimers() {
+        handler.removeCallbacks(settle)
+        intake.settleAt?.let { handler.postAtTime(settle, it) }
+        handler.removeCallbacks(askOwed)
+        intake.owedAt(SystemClock.uptimeMillis())?.let { handler.postAtTime(askOwed, it) }
+    }
+
+    private fun scheduleEvent() {
+        handler.removeCallbacks(sendDue)
+        events.dueAt?.let { handler.postAtTime(sendDue, it) }
     }
 
     fun transferring() {
@@ -56,8 +73,6 @@ internal class PageMedia(
     }
 
     fun ended() {
-        handler.removeCallbacks(drain)
-        handler.removeCallbacks(settle)
         deliver(intake.end())
     }
 
