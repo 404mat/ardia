@@ -153,8 +153,9 @@ class DevelopmentWebViewEngine(
         }
     }
     private val checkKeptPlaying = Runnable {
+        soundChanged()
         val heard = PageSoundService.isKeepingAppAlive && soundHold.state == SoundHold.State.Heard
-        if (heard && roster.allPages.none { it.isSounding && it.isPrivate }) onSoundKeptPlaying?.invoke()
+        if (heard && roster.allPages.none { it.isPrivate && it.isLive }) onSoundKeptPlaying?.invoke()
     }
 
     internal val soundHoldsPages: Boolean get() = soundHold.state != SoundHold.State.Down
@@ -185,7 +186,7 @@ class DevelopmentWebViewEngine(
         mainHandler.removeCallbacks(checkKeptPlaying)
         webViewLifecycle.enterFront()
         for (page in roster.allPages) page.forgetSilentSound()
-        if (pagesSounding) soundChanged()
+        soundChanged()
     }
 
     fun hostStopped() {

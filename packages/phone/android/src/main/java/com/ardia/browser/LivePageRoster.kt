@@ -57,7 +57,7 @@ class LivePageRoster<P : DiscardablePage>(limit: Int) {
     private fun trim(keeping: String) {
         val live = liveIds.toMutableList()
         while (live.size > limit) {
-            val oldest = live.firstOrNull { it != keeping && pages[it]?.keepsLive != true } ?: live.firstOrNull { it != keeping } ?: break
+            val oldest = live.firstOrNull { it != keeping } ?: break
             pages[oldest]?.discard()
             recency.remove(oldest)
             live.remove(oldest)

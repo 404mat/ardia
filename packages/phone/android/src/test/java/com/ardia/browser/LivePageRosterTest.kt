@@ -93,16 +93,13 @@ class LivePageRosterTest {
     }
 
     @Test
-    fun aPagePlayingSoundIsDroppedOnlyAfterTheQuietOnes() {
-        val (roster, pages) = roster(limit = 2, count = 4)
+    fun theLiveLimitDropsTheOldestPageEvenWhenItReportsSound() {
+        val (roster, pages) = roster(limit = 2, count = 3)
         roster.activate("t0")
         pages[0].keepsLive = true
         roster.activate("t1")
         roster.activate("t2")
-        assertEquals(listOf("t0", "t2"), roster.liveIds)
-        pages[2].keepsLive = true
-        roster.activate("t3")
-        assertEquals(listOf("t2", "t3"), roster.liveIds)
+        assertEquals(listOf("t1", "t2"), roster.liveIds)
     }
 
     @Test
