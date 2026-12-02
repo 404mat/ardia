@@ -1,6 +1,7 @@
 package com.ardia.talk
 
 import java.io.File
+import java.nio.file.Files
 
 internal class TalkLabSessions(private val now: () -> Long, private val report: (String) -> Unit) {
     interface Speaker {
@@ -72,10 +73,14 @@ internal class TalkLabSessions(private val now: () -> Long, private val report: 
         fun outputs(path: String, roots: List<File>): Outputs? {
             val recording = inside(File(path), roots) ?: return null
             val blockLog = inside(File("$path.txt"), roots) ?: return null
-            return Outputs(recording, blockLog).takeIf { recording != blockLog }
+            return Outputs(recording, blockLog).takeIf { !sameFile(recording, blockLog) }
         }
 
+        private fun sameFile(one: File, other: File): Boolean =
+            one == other || (one.exists() && other.exists() && runCatching { Files.isSameFile(one.toPath(), other.toPath()) }.getOrDefault(true))
+
         private fun inside(file: File, roots: List<File>): File? {
+            if (runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(true)) return null
             val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return null
             val allowed = roots.any { root -> runCatching { canonical.path.startsWith(root.canonicalPath + File.separator) }.getOrDefault(false) }
             return canonical.takeIf { allowed }

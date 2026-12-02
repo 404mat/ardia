@@ -111,6 +111,9 @@ class TalkLabSessionsTest {
         val wav = File(root, "same.wav").apply { writeText("wav") }
         Files.createSymbolicLink(File(root, "same.wav.txt").toPath(), wav.toPath())
         assertNull(TalkLabSessions.outputs(wav.path, listOf(root)))
+        val linked = File(root, "linked.wav").apply { writeText("wav") }
+        Files.createLink(File(root, "linked.wav.txt").toPath(), linked.toPath())
+        assertNull(TalkLabSessions.outputs(linked.path, listOf(root)))
         val outside = Files.createTempDirectory("talk-lab-outside").toFile()
         assertNull(TalkLabSessions.outputs(File(outside, "out.wav").path, listOf(root)))
         Files.createSymbolicLink(File(root, "away.wav.txt").toPath(), File(outside, "log.txt").toPath())
