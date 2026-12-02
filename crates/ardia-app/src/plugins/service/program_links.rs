@@ -357,7 +357,7 @@ impl PluginService {
             .find(|e| e.name == name)?
             .legacy_install
             .clone()?;
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let home = super::super::folders::home_dir();
         let isolated = self.state.lock().isolated;
         super::super::legacy_install::resolve(
             name,
@@ -377,7 +377,7 @@ impl PluginService {
                 .filter(|e| state.active(&e.name).is_none())
                 .filter_map(|e| {
                     let spec = e.legacy_install.as_ref()?;
-                    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                    let home = super::super::folders::home_dir();
                     super::super::legacy_install::resolve(
                         &e.name,
                         spec,

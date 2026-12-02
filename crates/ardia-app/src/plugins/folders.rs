@@ -13,7 +13,18 @@ pub const OFFICIAL_PREFIX: &str = "official-";
 pub const BUNDLED_FOLDER_ID: &str = "bundled";
 pub(crate) const MANIFEST_LIMIT: u64 = 256 * 1024;
 const PIN_TEXT: &str = include_str!("../../../../apps/browser/official-plugins.json");
-const PLATFORM_ARTIFACT: &str = "macos-arm64";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub const PLATFORM_ARTIFACT: &str = "macos-arm64";
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+pub const PLATFORM_ARTIFACT: &str = "macos-x64";
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub const PLATFORM_ARTIFACT: &str = "linux-x64";
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub const PLATFORM_ARTIFACT: &str = "linux-arm64";
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub const PLATFORM_ARTIFACT: &str = "windows-x64";
+#[cfg(all(windows, target_arch = "aarch64"))]
+pub const PLATFORM_ARTIFACT: &str = "windows-arm64";
 const TRUSTED_HISTORY: [&str; 3] = [
     "076c2139d35b59acc826ea4db8dbce4526f6406bc8e3b2ef5de440d0d28be022",
     "5f6442242c0a7d42d9ec592c599a167faa3675dbbc18999ef2cf34fc2336339e",
@@ -238,6 +249,19 @@ pub struct PluginFolders {
     pub data_dir: PathBuf,
     pub config_dir: PathBuf,
     pub pin: Vec<PinEntry>,
+}
+
+pub fn home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME").map(PathBuf::from)
+    }
 }
 
 pub fn config_dir_for(data_dir: &Path, scratch: bool, home: Option<&Path>) -> PathBuf {
@@ -570,15 +594,12 @@ impl PluginFolders {
     }
 
     fn official_listing(&self, entry: &PinEntry) -> Option<Listing> {
-        let root = self.official_root().join(&entry.name);
-        let active = std::fs::read_link(root.join("active")).ok()?;
-        let sha = active.file_name()?.to_str()?.to_owned();
-        if !is_sha(&sha) || !entry.trusts(&sha) {
+        let store = super::official::Store::new(self.official_root());
+        let sha = store.active_sha(&entry.name)?;
+        if !entry.trusts(&sha) {
             return None;
         }
-        let copy = super::official::Store::new(self.official_root())
-            .verified_copy(&entry.name, &sha, false)
-            .ok()?;
+        let copy = store.verified_copy(&entry.name, &sha, false).ok()?;
         Some(official_copy_listing(
             &entry.name,
             copy.path,

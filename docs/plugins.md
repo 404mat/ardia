@@ -1324,10 +1324,23 @@ the UI thread), `plugin_state_intent_refusals` against `plugin_state_intents`, `
 `program_after_update_quit_exits` (afterUpdate commands that ignore TERM at quit).
 
 The GPUI Linux x64 host looks for a statically linked `ardia-plugin-launcher`
-beside the application. The launcher reuses the plugin broker's Landlock and
-seccomp policy. Native sidecars also need a compatible bubblewrap at
-`/usr/bin/bwrap`. The native sidecar policy is offline. Script helpers can
-request network operations through the existing permission-checked host API.
+beside the application (or `../lib/ardia/ardia-plugin-launcher`; pass
+`--plugin-launcher` to `scripts/linux/package.py` to bundle it). The launcher
+reuses the plugin broker's Landlock and seccomp policy. Native sidecars also
+need a compatible bubblewrap (`ARDIA_PLUGIN_BWRAP`, `ardia-bwrap` beside the
+app, or `/usr/bin/bwrap`). Script hosts stay offline; native sidecars stay
+offline by default and, when granted `permissions.network`, receive IPv4/IPv6
+stream and datagram sockets with read-only resolver files while `AF_UNIX`,
+`AF_PACKET`, and raw sockets stay denied.
 
 Build the Linux launcher with
 `RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --manifest-path packages/plugin-broker/Cargo.toml --target x86_64-unknown-linux-gnu --bin ardia-plugin-launcher`.
+
+The GPUI Windows x64/arm64 host looks for `ardia-plugin-host.exe` beside
+`ardia.exe` (or `ARDIA_PLUGIN_HOST`), launches helpers inside a per-plugin
+AppContainer and Job Object (`KILL_ON_JOB_CLOSE`, UI restrictions, single
+process for script hosts) over an overlapped duplex named pipe passed via
+`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, and grants network capabilities only to
+native sidecars with `permissions.network`. Once Windows GPUI packaging
+(`scripts/windows/assemble-gpui.ps1`, #6200) lands, copy `ardia-plugin-host.exe`
+beside `ardia.exe` in the assembled directory.

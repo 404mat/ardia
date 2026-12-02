@@ -3114,11 +3114,34 @@
   {
    "id": "desktop-folder:linux-plugin-launch",
    "source": "plugin",
-   "guard": "The Linux launch opens executable and folder grants by descriptor. The shared jail checks the approved parent folders and confines the plugin host before it executes a script. Native helpers use the offline sidecar filter.",
+   "guard": "The Linux launch opens executable and folder grants by descriptor through the shared process seam. The shared jail checks the approved parent folders, confines the plugin host before executing a script, keeps script hosts offline, and restricts networked native sidecars to IPv4/IPv6 stream and datagram sockets while denying AF_UNIX and raw sockets.",
    "checks": [
-    "crates/ardia-app/src/plugins/process/linux.rs#pub fn spawn",
+    "crates/ardia-app/src/plugins/process.rs#pub fn spawn",
+    "crates/ardia-app/src/plugins/process/linux.rs#pub(super) fn launch",
     "packages/plugin-broker/crates/jail/src/supervise.rs#pub fn spawn",
+    "packages/plugin-broker/crates/jail/src/seccomp.rs#pub fn sidecar_online",
     "packages/plugin-broker/crates/integration/src/launcher.rs#fn main"
+   ],
+   "detected": false
+  },
+  {
+   "id": "desktop-folder:windows-plugin-launch",
+   "source": "plugin",
+   "guard": "The Windows launch confines plugins in a per-plugin AppContainer and a Job Object with KILL_ON_JOB_CLOSE and UI restrictions, passes only the overlapped duplex pipe and log handles via PROC_THREAD_ATTRIBUTE_HANDLE_LIST, grants filesystem ACLs solely to the approved plugin and program folders, keeps script hosts offline and single-process, and reads script entries via handle-relative NtCreateFile refusing reparse points and alternate data streams.",
+   "checks": [
+    "crates/ardia-app/src/plugins/process/windows.rs#pub(super) fn launch",
+    "crates/ardia-app/src/plugins/process/windows.rs#fn create_job",
+    "packages/plugin-broker/crates/host/src/platform/windows.rs#pub fn read_entry_from_dir"
+   ],
+   "detected": false
+  },
+  {
+   "id": "desktop-folder:windows-legacy-adoption",
+   "source": "plugin",
+   "guard": "Windows legacy CLI adoption opens the known root relative to a held owner-checked Folder, takes a non-blocking exclusive LockFileEx on .lock, checks active process leases with GetProcessTimes, swaps the current pointer atomically, and removes only unleased version folders without following reparse points.",
+   "checks": [
+    "crates/ardia-app/src/plugins/legacy_install.rs#pub fn lock",
+    "crates/ardia-app/src/plugins/legacy_install.rs#pub fn adopt_locked"
    ],
    "detected": false
   },

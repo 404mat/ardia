@@ -753,7 +753,7 @@ fn enter(policy: OwnedFd) -> Result<HostHandoff, Failure> {
     if let Some(fd) = &program_fd {
         rules.push((fd.as_raw_fd(), landlock::READ_FILE | landlock::EXECUTE));
     }
-    landlock::restrict_self(frame.landlock_abi, &rules).map_err(fail("landlock"))?;
+    landlock::restrict_self(frame.landlock_abi, &rules, frame.network).map_err(fail("landlock"))?;
     drop(opened);
     if frame.kind == RunKind::Sidecar {
         let program = seccomp::from_bytes(&frame.final_filter).map_err(fail("final-invalid"))?;

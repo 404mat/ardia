@@ -359,7 +359,7 @@ pub fn start(
     data_dir: &Path,
     scratch: bool,
 ) -> Arc<PluginService> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let home = folders::home_dir();
     let config = folders::config_dir_for(data_dir, scratch, home.as_deref());
     let secrets = if scratch {
         secrets::PluginSecrets::isolated(data_dir.to_path_buf())

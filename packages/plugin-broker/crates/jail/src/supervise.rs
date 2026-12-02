@@ -321,6 +321,7 @@ pub struct SpawnRequest {
     pub channel: OwnedFd,
     pub env: Vec<(String, String)>,
     pub memory_mb: u64,
+    pub network: bool,
 }
 
 pub enum PolicyDelivery {
@@ -716,14 +717,18 @@ impl Supervisor {
         Ok((code, String::from_utf8_lossy(&output).into_owned()))
     }
 
-    fn namespace_flags() -> Vec<OsString> {
-        strings(&[
+    fn namespace_flags(network: bool) -> Vec<OsString> {
+        let mut flags = strings(&[
             "--unshare-user",
             "--unshare-ipc",
             "--unshare-pid",
             "--unshare-uts",
             "--unshare-cgroup",
-            "--unshare-net",
+        ]);
+        if !network {
+            flags.push(OsString::from("--unshare-net"));
+        }
+        flags.extend(strings(&[
             "--disable-userns",
             "--die-with-parent",
             "--new-session",
@@ -734,7 +739,8 @@ impl Supervisor {
             "--cap-add",
             "CAP_SETPCAP",
             "--clearenv",
-        ])
+        ]));
+        flags
     }
 
     fn probe_full_isolation(&mut self) -> Result<FolderScripts, String> {
@@ -756,7 +762,7 @@ impl Supervisor {
             }
         }
         let mut argv = vec![OsString::from("ardia-bwrap")];
-        argv.extend(Self::namespace_flags());
+        argv.extend(Self::namespace_flags(false));
         let mut entries = plan::system_entries(RunKind::Host);
         entries.push(plan::Entry {
             dest: "/proc".into(),
@@ -878,6 +884,11 @@ impl Supervisor {
                 "the plugin's name isn't a folder name".into(),
             ));
         }
+        if matches!(request.work, Work::Host { .. }) && request.network {
+            return Err(SpawnError::Refused(
+                "the extension host is always offline".into(),
+            ));
+        }
         if matches!(request.work, Work::Host { .. }) && !request.env.is_empty() {
             return Err(SpawnError::Refused(
                 "the extension host takes no environment from the request".into(),
@@ -962,6 +973,7 @@ impl Supervisor {
             mount_checks: Vec::new(),
             expected_mounts: Vec::new(),
             private_mounts: false,
+            network: request.network,
         };
         let plugin_path = sys::fd_path(request.plugin_dir.as_raw_fd())?;
         let mut program_file = None;
@@ -999,8 +1011,12 @@ impl Supervisor {
                         0
                     },
                 });
-                frame.final_filter =
-                    seccomp::to_bytes(&seccomp::compile(&seccomp::sidecar_offline(abi))?);
+                let sidecar_filter = if request.network {
+                    seccomp::sidecar_online(abi)
+                } else {
+                    seccomp::sidecar_offline(abi)
+                };
+                frame.final_filter = seccomp::to_bytes(&seccomp::compile(&sidecar_filter)?);
                 if !pin_with_overlay {
                     frame.expected_mounts.push(jail_path.clone());
                     fds.push((
@@ -1073,6 +1089,7 @@ impl Supervisor {
         fds.push((self.broker_exe.as_raw_fd(), 12));
         let plan = plan::build(&plan::Input {
             kind,
+            network: request.network,
             plugin: 9,
             data,
             program_folder,
@@ -1083,7 +1100,7 @@ impl Supervisor {
         frame.mount_checks = plan.mount_checks();
         frame.private_mounts = true;
         let mut argv = vec![OsString::from("ardia-bwrap")];
-        argv.extend(Self::namespace_flags());
+        argv.extend(Self::namespace_flags(request.network));
         for (name, value) in &launcher_env {
             argv.extend([
                 OsString::from("--setenv"),

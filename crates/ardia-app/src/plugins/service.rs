@@ -661,7 +661,8 @@ impl PluginService {
             )
         } else if let Some(sidecar) = &manifest.sidecar {
             let first = &sidecar.run[0];
-            let local = !first.starts_with('/') && first.contains('/');
+            let local = !std::path::Path::new(first).is_absolute()
+                && (first.contains('/') || (cfg!(windows) && first.contains('\\')));
             let checked = if local { pinned_entry(first)? } else { None };
             let launched = match &checked {
                 Some(path) => path.to_string_lossy().into_owned(),
@@ -686,9 +687,7 @@ impl PluginService {
         } else {
             return Err("it names no program".into());
         };
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/"));
+        let home = super::folders::home_dir().unwrap_or_else(|| self.folders.data_dir.clone());
         let data_path = resolve(&data);
         Ok(Launch {
             name: listing.name.clone(),

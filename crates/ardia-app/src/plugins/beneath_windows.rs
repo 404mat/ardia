@@ -294,6 +294,19 @@ impl Folder {
         )
     }
 
+    pub(crate) fn open_owned_lock(&self, name: &str) -> io::Result<File> {
+        let file = self.entry(
+            name,
+            fs::FILE_GENERIC_READ | fs::FILE_GENERIC_WRITE | fs::READ_CONTROL,
+            nt::FILE_OPEN_IF,
+            nt::FILE_NON_DIRECTORY_FILE,
+        )?;
+        if !file.metadata()?.is_file() || !ours(&file) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(file)
+    }
+
     pub fn read_bounded(&self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
         absent(self.open_regular(name))?
             .map(|file| contents(file, limit))
