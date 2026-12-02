@@ -11,7 +11,7 @@ final class HeldLock: @unchecked Sendable {
   }
 }
 
-func holdLock(_ lock: VaultLock, events: EventLog, label: String = "extension") async -> HeldLock {
+func holdLock(_ lock: VaultLock, events: EventLog, label: String = "extension", sourceLocation: SourceLocation = #_sourceLocation) async -> HeldLock {
   let held = HeldLock()
   Thread {
     _ = lock.held(within: 60) {
@@ -20,6 +20,6 @@ func holdLock(_ lock: VaultLock, events: EventLog, label: String = "extension") 
       events.add("\(label) done")
     }
   }.start()
-  for _ in 0..<10_000_000 where events.index("\(label) holds") == nil { await Task.yield() }
+  await Checkpoint.reached("\(label) holds the lock", sourceLocation: sourceLocation) { events.index("\(label) holds") != nil }
   return held
 }

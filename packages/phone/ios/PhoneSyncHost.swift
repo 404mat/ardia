@@ -171,11 +171,16 @@ public final class PhoneSyncHost {
       service.labFolderCheckDelay = .seconds(slow)
       NSLog("PAGELAB lab folder checks wait %.0f s", slow)
     }
+    let scheduledFor = ObjectIdentifier(service)
     if let after = seconds("ArdiaLabStopSyncingAfter") {
       DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
         Task { @MainActor [weak self] in
+          guard let self, !self.isDemo, ObjectIdentifier(self.service) == scheduledFor else {
+            NSLog("PAGELAB lab stop syncing skipped: the service changed")
+            return
+          }
           NSLog("PAGELAB lab stop syncing begins")
-          let removed = await self?.stopSyncing() ?? false
+          let removed = await self.stopSyncing()
           NSLog("PAGELAB lab stop syncing done removed=%@", removed ? "yes" : "no")
         }
       }
@@ -183,8 +188,12 @@ public final class PhoneSyncHost {
     if let after = seconds("ArdiaLabSyncNowAfter") {
       DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
         Task { @MainActor [weak self] in
+          guard let self, !self.isDemo, ObjectIdentifier(self.service) == scheduledFor else {
+            NSLog("PAGELAB lab sync now skipped: the service changed")
+            return
+          }
           NSLog("PAGELAB lab sync now begins")
-          await self?.service.syncNow()
+          await self.service.syncNow()
           NSLog("PAGELAB lab sync now done")
         }
       }

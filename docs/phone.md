@@ -6226,7 +6226,7 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   most 8 KiB) and a username at most 512 escaped bytes. The companion view applies one budget across owners: 5,000
   logins and 4 MiB, each login charged the escaped bytes of its origin, username and seal, with `loginsTruncated`.
   The numbers are shared (`packages/sync/src/companion/logins.ts` and `LoginRecords`, checked against each other and
-  the shipped bundle by `SyncLoginsTests`): each row's own fields (id, owner, a profile name of at most 192 UTF-8 and
+  the shipped bundle by `SyncLoginsParityTests`): each row's own fields (id, owner, a profile name of at most 192 UTF-8 and
   384 escaped bytes, keys and punctuation) fit `ROW_OVERHEAD` (640), the header and AES-GCM framing fit
   `INDEX_HEADER_BYTES` (1,024), and the file cap is `MOST_INDEX_BYTES` = 4 MiB + 5,000 × 640 + 1,024, so any list the
   companion emits fits the file; a test builds the worst list at the limits and a flood sized by raw bytes. Natively,
@@ -6237,10 +6237,10 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
 - **Origins.** Only canonical https origins (`fillableOrigin` in `packages/sync/src/companion/logins.ts`: lowercase
   host labels or a dotted quad, an optional non-default port; a last label counts as numeric only when it is an actual
   decimal or hex number, so `shop.0xg` is a name). The native sink (`LoginOrigin.fillable`) applies the same rule plus a
-  Foundation round trip, and `SyncLoginsTests` checks it against the shipped bundle on the shared hostile inputs. http
+  Foundation round trip, and `SyncLoginsParityTests` checks it against the shipped bundle on the shared hostile inputs. http
   logins are left out: a network attacker can serve the http form.
 - **Opening, in the extension.** `SealedPassword.open` is the Swift opener the shared vectors name as the reference
-  (`packages/core-rs/tests/password-read-cases.json`, checked by `SyncLoginsTests`): Base64 as Foundation reads it,
+  (`packages/core-rs/tests/password-read-cases.json`, checked by `SyncLoginsParityTests`): Base64 as Foundation reads it,
   version byte, 12-byte nonce, AES-256-GCM with `NNS1password/` + the origin's length + origin + username as additional
   data, then the 4-byte length frame, decoded straight from the plaintext buffer. The wipe covers the decoded seal and
   the plaintext buffer; the password string handed to iOS, and any copies CryptoKit or iOS make, can't be wiped. There
@@ -6252,8 +6252,8 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   began in. A read that passes a caller's deadline is set aside as the one abandoned read, and later callers start a
   fresh one; at most one abandoned read and one running read exist at a time, and a caller that times out leaves
   nothing waiting.
-- **The extension** holds no sync key, replica or JavaScript engine. A password goes only to a request whose `.URL`
-  service identifiers all canonicalize (`RequestedOrigin`: https, no userinfo, no percent-encoded or non-ASCII host,
+- **The extension** holds no sync key, replica or JavaScript engine. A password goes only to a request with at least one
+  `.URL` service identifier (domain hints are ignored) whose `.URL` identifiers all canonicalize (`RequestedOrigin`: https, no userinfo, no percent-encoded or non-ASCII host,
   lowercase, a written port only as 1 to 65535 with no leading zero, the default port dropped) to one origin that
   equals the saved login's exactly. The list reads the state and the index (no user presence), builds the exact-origin
   rows (at most 500, no sealed values) and drops the decoded index and its key; otherwise it says "No passwords from
@@ -6301,7 +6301,7 @@ saved for; the keyboard bar's own suggestions (identities) wait for a device run
   kinds, the decision and counts, never a site) and `PAGELAB autofill request …` per list request (the
   identifier types and whether they carry a port and a path, never the site). Keychain rows can be counted read-only in
   `data/Library/Keychains/keychain-2-debug.db` (`genp`, `agrp`, `pdmn`).
-- **Tests.** `swift test --package-path packages/phone/ios/ArdiaKit --filter 'ArdiaPasswordsTests|SyncLoginsTests'`:
+- **Tests.** `swift test --package-path packages/phone/ios/ArdiaKit --filter 'ArdiaPasswordsTests|SyncLogins'`:
   the origin rule and hostile inputs, exact destinations and ports, the opener against the shared vectors, Base64 and
   UTF-8 bounds, the rule table, activation failures at each step, delete-and-recreate, revoke waiting for or deferring
   to a fill holding the lock, the deny cascade, the provider-off revoke, transient read errors, rolled-back and

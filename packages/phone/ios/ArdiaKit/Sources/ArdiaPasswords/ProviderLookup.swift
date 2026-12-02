@@ -3,15 +3,23 @@ import Foundation
 public actor ProviderLookup {
   public static let seconds: Double = 5
 
+  public struct Observation: Sendable, Equatable {
+    public let state: ProviderState
+    public let read: Int
+  }
+
   private struct NativeRead: Equatable {
     let id: UUID
     let epoch: Int
+    let order: Int
   }
 
   private let read: @Sendable () async -> Bool
   private var running: NativeRead?
   private var abandoned: NativeRead?
   private var waiting: [UUID: [UUID: CheckedContinuation<Bool?, Never>]] = [:]
+  private var reads = 0
+  private var newestOn = 0
 
   public init(_ read: @escaping @Sendable () async -> Bool) {
     self.read = read
@@ -21,6 +29,14 @@ public actor ProviderLookup {
   public var nativeReadsInFlight: Int { (running == nil ? 0 : 1) + (abandoned == nil ? 0 : 1) }
 
   public func state(epoch: Int, within seconds: Double = ProviderLookup.seconds) async -> ProviderState {
+    await observe(epoch: epoch, within: seconds).state
+  }
+
+  public func offIsNewest(_ observation: Observation) -> Bool {
+    observation.state == .off && observation.read > newestOn
+  }
+
+  public func observe(epoch: Int, within seconds: Double = ProviderLookup.seconds) async -> Observation {
     let deadline = ContinuousClock.now + .seconds(seconds)
     while ContinuousClock.now < deadline {
       guard let current = running else {
@@ -33,15 +49,16 @@ public actor ProviderLookup {
           abandoned = current
           running = nil
         }
-        return .unknown
+        return Observation(state: .unknown, read: 0)
       }
-      if current.epoch == epoch { return enabled ? .on : .off }
+      if current.epoch == epoch { return Observation(state: enabled ? .on : .off, read: current.order) }
     }
-    return .unknown
+    return Observation(state: .unknown, read: 0)
   }
 
   private func start(epoch: Int) -> NativeRead {
-    let native = NativeRead(id: UUID(), epoch: epoch)
+    reads += 1
+    let native = NativeRead(id: UUID(), epoch: epoch, order: reads)
     let read = read
     Task { [weak self] in
       let enabled = await read()
@@ -62,6 +79,7 @@ public actor ProviderLookup {
   }
 
   private func finished(_ native: NativeRead, enabled: Bool) {
+    if enabled { newestOn = max(newestOn, native.order) }
     if running == native { running = nil }
     if abandoned == native { abandoned = nil }
     for continuation in (waiting.removeValue(forKey: native.id) ?? [:]).values {

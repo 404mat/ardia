@@ -24,16 +24,11 @@ final class Gate: @unchecked Sendable {
     }
   }
 
-  func untilWaiting(within limit: Duration = .seconds(30), sourceLocation: SourceLocation = #_sourceLocation) async {
-    let start = ContinuousClock.now
-    while lock.withLock({ waiting == 0 }) {
-      guard ContinuousClock.now - start < limit else {
-        Issue.record("the gated call never arrived", sourceLocation: sourceLocation)
-        release()
-        return
-      }
-      await Task.yield()
-    }
+  @discardableResult
+  func untilWaiting(sourceLocation: SourceLocation = #_sourceLocation) async -> Bool {
+    let arrived = await Checkpoint.reached("the gated call", sourceLocation: sourceLocation) { lock.withLock { waiting > 0 } }
+    if !arrived { release() }
+    return arrived
   }
 
   func release() {

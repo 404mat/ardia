@@ -49,9 +49,11 @@ final class PhoneLogins {
 
   func providerState(epoch: Int) async -> ProviderState {
     if Self.assumesProvider { return .on }
-    let state = await lookup.state(epoch: epoch)
-    if state == .off, let publisher { _ = await publisher.providerTurnedOff() }
-    return state
+    let seen = await lookup.observe(epoch: epoch)
+    guard seen.state == .off else { return seen.state }
+    guard await lookup.offIsNewest(seen) else { return .unknown }
+    if let publisher { _ = await publisher.providerTurnedOff() }
+    return .off
   }
 
   func drive(_ service: SyncService?) {
@@ -64,6 +66,7 @@ final class PhoneLogins {
     }
     let next = LoginsDriver(service: service, publisher: publisher, provider: { [weak self] epoch in await self?.providerState(epoch: epoch) ?? .unknown })
     next.canRun = { UIApplication.shared.isProtectedDataAvailable }
+    next.wakeOn = UIApplication.protectedDataDidBecomeAvailableNotification
     next.onReport = { [weak self, weak next] inputs, report in
       if PhoneTestBuild.isOn {
         let view = switch inputs.view { case .unread: "unread"; case .current(let offered): "current \(offered.entries.count)" }

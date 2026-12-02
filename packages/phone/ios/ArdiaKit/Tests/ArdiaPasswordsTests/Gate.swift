@@ -21,8 +21,11 @@ final class Gate: @unchecked Sendable {
     }
   }
 
-  func untilWaiting() async {
-    for _ in 0..<1_000_000 where lock.withLock({ waiting == 0 }) { await Task.yield() }
+  @discardableResult
+  func untilWaiting(sourceLocation: SourceLocation = #_sourceLocation) async -> Bool {
+    let arrived = await Checkpoint.reached("the gated call", sourceLocation: sourceLocation) { lock.withLock { waiting > 0 } }
+    if !arrived { release() }
+    return arrived
   }
 
   func release() {

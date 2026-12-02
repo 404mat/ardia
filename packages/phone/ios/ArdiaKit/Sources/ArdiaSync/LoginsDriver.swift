@@ -17,6 +17,8 @@ public final class LoginsDriver {
   private var retry: Task<Void, Never>?
   public var retryAfter: Duration = .seconds(10)
   public var canRun: () -> Bool = { true }
+  public var wakeOn: Notification.Name?
+  private var wakeObserver: NSObjectProtocol?
   public var onReport: ((LoginsInputs, PublishReport) -> Void)?
   public private(set) var lastInputs: LoginsInputs?
   public private(set) var lastReport = PublishReport()
@@ -31,6 +33,11 @@ public final class LoginsDriver {
   public func start() {
     generation += 1
     service.loginsRevoker = { [publisher] serial in await publisher.revoke(serial: serial) == .removed }
+    if let wakeOn, wakeObserver == nil {
+      wakeObserver = NotificationCenter.default.addObserver(forName: wakeOn, object: nil, queue: nil) { [weak self] _ in
+        Task { @MainActor [weak self] in self?.refresh() }
+      }
+    }
     track(generation)
     refresh()
   }
@@ -39,6 +46,8 @@ public final class LoginsDriver {
     generation += 1
     retry?.cancel()
     retry = nil
+    if let wakeObserver { NotificationCenter.default.removeObserver(wakeObserver) }
+    wakeObserver = nil
     service.loginsRevoker = nil
   }
 
@@ -51,13 +60,20 @@ public final class LoginsDriver {
     running = true
     let owner = generation
     let service = service
-    let latestView: LoginsPublisher.LatestView = { @MainActor [weak service] in service?.loginsView }
+    let latestView: LoginsPublisher.LatestView = { @MainActor [weak self, weak service] in
+      guard let self, self.generation == owner else { return nil }
+      return service?.loginsView
+    }
     Task { @MainActor in
       var unsettled = false
       repeat {
         again = false
         let begun = await publisher.currentEpoch
         let state = await provider(begun)
+        guard generation == owner else {
+          again = false
+          break
+        }
         let inputs = LoginsInputs(provider: state, connection: service.loginsConnection, view: service.loginsView)
         let report = await publisher.run(inputs, key: key, since: begun, latestView: latestView)
         guard generation == owner else {

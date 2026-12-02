@@ -72,6 +72,7 @@ import Testing
     })
     await kit.pass(Kit.view([Self.shop]))
     let fill = await holdLock(kit.lock, events: kit.events)
+    defer { fill.release() }
     let publisher = kit.publisher
     let revoking = Task { await publisher.revoke(serial: 2) }
     let waitingSince = ContinuousClock.now
@@ -87,6 +88,7 @@ import Testing
   @Test func review_aLockThatComesFreeOnlyAfterTheDeadlineNeverRunsTheBody() async throws {
     let kit = Kit()
     let holder = await holdLock(kit.lock, events: kit.events)
+    defer { holder.release() }
     var lock = kit.lock
     lock.pause = {
       holder.release()
@@ -129,6 +131,7 @@ import Testing
     let settled = EventLog()
     await kit.publisher.onRevokeSettled { settled.add("settled") }
     let fill = await holdLock(kit.lock, events: kit.events)
+    defer { fill.release() }
     #expect(await kit.publisher.revoke(serial: 2) == .pending, "never removed while a fill holds the lock")
     #expect(kit.store.state == nil && kit.store.keyTagStored == nil, "denied without the lock: a fresh request finds no state")
     #expect(kit.shelf == nil && kit.fill(pick, lockWait: 0.01).0 != .filled)
@@ -138,9 +141,7 @@ import Testing
       #expect(await kit.publisher.leftOnPhone && settled.events.isEmpty, "still owed while the lock is held")
     }
     fill.release()
-    for _ in 0..<6000 where settled.count("settled") == 0 {
-      try await Task.sleep(for: .milliseconds(5))
-    }
+    await Checkpoint.reached("the owed revoke settled") { settled.count("settled") > 0 }
     #expect(settled.events == ["settled"], "the retry held the lock once and told the app")
     let cleared = await kit.publisher.leftOnPhone
     #expect(!cleared && !kit.indexExists())
@@ -232,9 +233,10 @@ import Testing
   @Test func round5_finding4_aPassCapturesItsEpochBeforeItsFirstSuspension() async throws {
     let kit = Kit()
     let gate = Gate()
+    defer { gate.release() }
     let publisher = kit.publisher
     let running = Task { await kit.pass(Kit.view([Self.shop]), key: { await gate.wait(); return TestSealer.key }) }
-    await gate.untilWaiting()
+    try #require(await gate.untilWaiting())
     #expect(await publisher.providerTurnedOff() == .removed)
     gate.release()
     #expect(await running.value.superseded)

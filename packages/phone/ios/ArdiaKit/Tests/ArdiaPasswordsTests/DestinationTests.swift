@@ -26,11 +26,19 @@ import Testing
     #expect(Self.origin([("https://shop.example:1/", true)]) == "https://shop.example:1")
   }
 
+  @Test func review2_aDomainHintBesideAURLIsIgnoredAndTheURLDecides() {
+    #expect(Self.origin([("https://shop.example:8443/login", true), ("shop.example", false)]) == "https://shop.example:8443")
+    #expect(Self.origin([("shop.example", false), ("https://shop.example:8443/login", true)]) == "https://shop.example:8443", "the order of the identifiers doesn't matter")
+    #expect(Self.origin([("evil.example", false), ("https://shop.example/", true), ("other.example", false)]) == "https://shop.example", "a domain hint never adds an origin")
+    #expect(Self.origin([("shop.example", false)]) == nil && Self.origin([("shop.example", false), ("news.example", false)]) == nil, "domain hints alone give no origin")
+    #expect(Self.origin([("https://shop.example/", true), ("shop.example", false), ("https://evil.example/", true)]) == nil, "two URL origins are still refused")
+    #expect(Self.origin([("https://shop.example/", true), ("shop.example", false), ("http://shop.example/", true)]) == nil, "an unusable URL identifier still refuses the request")
+  }
+
   @Test func http_domainHints_emptyLists_mixedOrigins_andUnicodeGetNoRequestOrigin() {
     #expect(Self.origin([]) == nil)
     #expect(Self.origin([("http://shop.example:8443/login", true)]) == nil)
     #expect(Self.origin([("shop.example", false)]) == nil)
-    #expect(Self.origin([("https://shop.example:8443/", true), ("shop.example", false)]) == nil)
     #expect(Self.origin([("https://shop.example:8443/", true), ("https://evil.example/", true)]) == nil)
     #expect(Self.origin([("https://b\u{fc}cher.example/", true)]) == nil)
     #expect(Self.origin([("b\u{fc}cher.example", false)]) == nil)

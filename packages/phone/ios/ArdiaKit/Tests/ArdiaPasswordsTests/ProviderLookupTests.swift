@@ -12,9 +12,10 @@ import Testing
     #expect(await ProviderLookup { false }.state(epoch: 0, within: 5) == .off)
   }
 
-  @Test func round7_blocker3_anAnswerFromALookupThatBeganInAnOlderEpochIsNeverUsed() async {
+  @Test func round7_blocker3_anAnswerFromALookupThatBeganInAnOlderEpochIsNeverUsed() async throws {
     let reads = EventLog()
     let slowOn = Gate()
+    defer { slowOn.release() }
     let lookup = ProviderLookup {
       reads.add("read")
       if reads.count("read") == 1 {
@@ -23,10 +24,11 @@ import Testing
       }
       return false
     }
+    defer { slowOn.release() }
     let before = Task { await lookup.state(epoch: 0, within: 5) }
-    for _ in 0..<100_000 where reads.count("read") == 0 { await Task.yield() }
+    try #require(await Checkpoint.reached("the old epoch's read started") { reads.count("read") == 1 })
     let after = Task { await lookup.state(epoch: 1, within: 5) }
-    for _ in 0..<100_000 where await lookup.waiters < 2 { await Task.yield() }
+    try #require(await Checkpoint.reached("both epochs' callers wait on the old read") { await lookup.waiters == 2 })
     slowOn.release()
     #expect(await before.value == .on, "the caller of the old epoch gets its own answer")
     #expect(await after.value == .off, "a caller of the new epoch waits for the old read to end and reads again")
@@ -36,6 +38,7 @@ import Testing
   @Test func round7_blocker3_aNativeCallThatNeverAnswersDoesNotBlockLaterCallers() async {
     let reads = EventLog()
     let never = Gate()
+    defer { never.release() }
     let lookup = ProviderLookup {
       reads.add("read")
       if reads.count("read") == 1 { await never.wait() }
@@ -48,9 +51,29 @@ import Testing
     never.release()
   }
 
-  @Test func round7_atMostOneAbandonedReadStaysOutstanding() async {
+  @Test func review2_anOffAnswerOlderThanAnOnAnswerNeverCountsAsTheNewest() async {
+    let reads = EventLog()
+    let answers = [false, true, false]
+    let lookup = ProviderLookup {
+      reads.add("read")
+      return answers[min(reads.count("read"), answers.count) - 1]
+    }
+    let older = await lookup.observe(epoch: 0, within: 5)
+    #expect(older.state == .off)
+    #expect(await lookup.offIsNewest(older), "nothing newer has answered yet")
+    let newer = await lookup.observe(epoch: 1, within: 5)
+    #expect(newer.state == .on && newer.read > older.read)
+    #expect(!(await lookup.offIsNewest(older)), "an off answer from a read older than an on answer never revokes")
+    let latest = await lookup.observe(epoch: 2, within: 5)
+    let latestIsNewest = await lookup.offIsNewest(latest)
+    #expect(latest.state == .off && latestIsNewest, "an off answer newer than every on answer still revokes")
+    #expect(!(await lookup.offIsNewest(newer)), "an on answer is never an off")
+  }
+
+  @Test func round7_atMostOneAbandonedReadStaysOutstanding() async throws {
     let reads = EventLog()
     let answer = Gate()
+    defer { answer.release() }
     let lookup = ProviderLookup {
       reads.add("read")
       await answer.wait()
@@ -63,10 +86,10 @@ import Testing
     #expect(await lookup.nativeReadsInFlight == 2)
     #expect(await lookup.waiters == 0, "a caller that timed out leaves nothing waiting")
     async let shared = lookup.state(epoch: 0, within: 5)
-    for _ in 0..<1000 where await lookup.waiters == 0 { await Task.yield() }
+    try #require(await Checkpoint.reached("the new caller joined the running read") { await lookup.waiters == 1 })
     answer.release()
     #expect(await shared == .on && reads.count("read") == 2)
-    for _ in 0..<1000 where await lookup.nativeReadsInFlight > 0 { await Task.yield() }
+    try #require(await Checkpoint.reached("both native reads ended") { await lookup.nativeReadsInFlight == 0 })
     #expect(await lookup.state(epoch: 0, within: 5) == .on && reads.count("read") == 3, "a finished read starts fresh")
   }
 

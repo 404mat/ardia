@@ -103,6 +103,7 @@ public final class SyncService {
   @ObservationIgnored var afterLoginsRevoked: (@MainActor () async -> Void)?
   @ObservationIgnored var cycleReturned: (@MainActor () async -> Void)?
   @ObservationIgnored var retirementWillForget: (@MainActor () async -> Void)?
+  @ObservationIgnored var startOverWillRetire: (@MainActor () async -> Void)?
   @ObservationIgnored var transitionDeadlineElapsed: @Sendable () async -> Void = { try? await Task.sleep(for: SyncService.transitionDeadline) }
   @ObservationIgnored var companionForgetsViewOnFolderChange = true
   var hasPendingRetirement: Bool { meta.retiringDeviceId != nil }
@@ -1002,9 +1003,20 @@ public final class SyncService {
       set(\.phase, .stalled(Self.stalledMessage))
       return
     }
+    await startOverWillRetire?()
     await broken.retire()
     keyStore.delete(account: oldId)
-    guard unchanged(since: generation), isEnabled else { return }
+    guard unchanged(since: generation), isEnabled else {
+      if self.engine === broken, !stopping, meta.deviceId == deviceId {
+        engine = nil
+        clearSnapshot()
+        Task { [weak self] in
+          await self?.transitionsSettled()
+          self?.start()
+        }
+      }
+      return
+    }
     engine = nil
     clearSnapshot()
     visitsDue = true

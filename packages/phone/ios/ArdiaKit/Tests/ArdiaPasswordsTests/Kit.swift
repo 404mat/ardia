@@ -10,12 +10,24 @@ final class Kit: @unchecked Sendable {
   let lock: VaultLock
   let counts = CountLog()
   let publisher: LoginsPublisher
+  static let scratch: URL = {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "ardia-logins-tests-\(getpid())", directoryHint: .isDirectory)
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    atexit { Kit.removeScratch() }
+    return folder
+  }()
+
+  static func removeScratch() {
+    guard let names = try? FileManager.default.contentsOfDirectory(atPath: scratch.path) else { return }
+    for name in names { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scratch.appending(path: name).path) }
+    try? FileManager.default.removeItem(at: scratch)
+  }
 
   init(store: MemoryStore? = nil, files: LoginFiles? = nil, lockWait: Double = 1, retryEvery: Duration = LoginsPublisher.retryEvery, lockPause: (@Sendable () -> Void)? = nil) {
     let events = store?.events ?? EventLog()
     self.events = events
     self.store = store ?? MemoryStore(events: events)
-    self.files = files ?? LoginFiles(directory: FileManager.default.temporaryDirectory.appending(path: "logins-\(UUID().uuidString)", directoryHint: .isDirectory))
+    self.files = files ?? LoginFiles(directory: Self.scratch.appending(path: "logins-\(UUID().uuidString)", directoryHint: .isDirectory))
     var lock = VaultLock(url: self.files.directory.deletingLastPathComponent().appending(path: "\(self.files.directory.lastPathComponent).lock"))
     if let lockPause { lock.pause = lockPause }
     self.lock = lock

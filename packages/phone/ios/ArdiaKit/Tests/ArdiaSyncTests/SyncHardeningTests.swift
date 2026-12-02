@@ -210,6 +210,7 @@ import Testing
     let j = try await joined()
     defer { j.sandbox.remove() }
     let gate = Gate()
+    defer { gate.open() }
     j.service.holdFolderCheck = { await gate.wait() }
     let change = Task { await j.service.changeFolder(j.sandbox.root) }
     while gate.arrived == 0 { await Task.yield() }
@@ -229,6 +230,7 @@ import Testing
     let j = try await joined()
     defer { j.sandbox.remove() }
     let gate = Gate()
+    defer { gate.open() }
     j.service.holdFolderCheck = { await gate.wait() }
     let words = RecoveryPhrase.words(for: j.entropy).joined(separator: " ")
     let connect = Task { await j.service.connect(phrase: words, folder: j.sandbox.root) }
@@ -329,10 +331,13 @@ import Testing
     let scopeFolder = j.mac.scopeFolder(Self.scope)
     let held = DispatchSemaphore(value: 0)
     let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    let holderLetGo = Counter()
     Thread.detachNewThread {
       NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: scopeFolder, options: .forReplacing, error: nil) { _ in
         held.signal()
-        _ = release.wait(timeout: .now() + 10)
+        _ = release.wait(timeout: .now() + 600)
+        _ = holderLetGo.next()
       }
     }
     await withCheckedContinuation { continuation in
@@ -341,9 +346,8 @@ import Testing
         continuation.resume()
       }
     }
-    let started = Date.now
     await j.service.syncNow()
-    #expect(Date.now.timeIntervalSince(started) < 3)
+    #expect(holderLetGo.value == 0, "the cycle ended while the coordinated write still held the folder")
     #expect(j.service.phase == .offline)
     release.signal()
     await j.service.syncNow()
@@ -477,6 +481,7 @@ import Testing
     defer { j.sandbox.remove() }
     let service = j.service
     let gate = Gate()
+    defer { gate.open() }
     service.holdFolderCheck = { await gate.wait() }
     let connecting = Task { await service.connect(phrase: RecoveryPhrase.words(for: j.entropy).joined(separator: " "), folder: j.sandbox.root) }
     let held = ContinuousClock.now

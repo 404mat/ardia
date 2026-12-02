@@ -5,9 +5,11 @@ public enum RequestedOrigin {
   public static let longestIdentifier = 2048
 
   public static func of(_ identifiers: [RequestIdentifier]) -> String? {
-    guard !identifiers.isEmpty, identifiers.count <= mostIdentifiers, identifiers.allSatisfy(\.isURL) else { return nil }
+    guard identifiers.count <= mostIdentifiers else { return nil }
+    let urls = identifiers.filter(\.isURL)
+    guard !urls.isEmpty else { return nil }
     var origins = Set<String>()
-    for request in identifiers {
+    for request in urls {
       guard let origin = canonical(request.identifier) else { return nil }
       origins.insert(origin)
     }
