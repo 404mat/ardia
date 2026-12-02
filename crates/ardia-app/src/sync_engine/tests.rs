@@ -1699,8 +1699,10 @@ fn a_send_checks_its_request_and_its_page_only_once_it_holds_the_document() {
         "a request that ended while it waited sends nothing"
     );
 
+    let doc = a.engine.doc.clone();
     assert!(
-        a.engine.send_tab_if(&tab, &b_id, Some(url), || true),
-        "the same send, still wanted and on the checked page, goes"
+        a.engine
+            .send_tab_if(&tab, &b_id, Some(url), || doc.try_lock().is_none()),
+        "the same send goes, and it asks whether it's still wanted only with the document held"
     );
 }

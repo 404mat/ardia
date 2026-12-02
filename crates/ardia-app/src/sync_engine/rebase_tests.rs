@@ -1150,4 +1150,20 @@ fn an_add_queued_behind_another_profile_edit_checks_its_request_only_once_it_may
         a.remote_names().contains(&"Work".to_owned()),
         "Work is still offered"
     );
+    let doc = a.engine.doc.clone();
+    let work_sync = a
+        .engine
+        .published()
+        .view
+        .remote_profiles
+        .iter()
+        .find(|p| p.name == "Work")
+        .map(|p| p.sync_id.clone())
+        .unwrap();
+    assert!(
+        a.engine
+            .add_remote_profile_if(&work_sync, || doc.try_lock().is_none())
+            .is_some(),
+        "the add goes, and it asks whether it's still wanted only with the document held"
+    );
 }
