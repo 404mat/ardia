@@ -233,7 +233,9 @@ pub struct Bridge {
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub(crate) page_slots: HashMap<WindowId, Vec<(TabId, Rect)>>,
-    pub(crate) placed_slots: HashMap<WindowId, HashMap<EngineTabId, Rect>>,
+    pub(crate) placed_slots:
+        HashMap<WindowId, HashMap<EngineTabId, crate::reconcile::SlotPlacement>>,
+    pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
     pub hidden: crate::hidden_windows::HiddenWindows,
     pub confirm_hold: Option<Vec<futures::channel::oneshot::Sender<bool>>>,
