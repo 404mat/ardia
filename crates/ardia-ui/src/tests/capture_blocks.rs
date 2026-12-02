@@ -271,6 +271,27 @@ fn a_plain_scroll_drops_the_blocks_until_the_new_frame_is_in(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_resize_drops_the_blocks_until_a_fitting_frame_is_in(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let pane = still(&browser, cx);
+    hover(&browser, cx, pane, (120.0, 90.0));
+    answer(&browser, cx, 1, (120.0, 90.0), &[INNER, MIDDLE], Some(0));
+    capture_calls(&browser);
+    let size = (f32::from(pane.size.width), f32::from(pane.size.height));
+    show(&browser, cx, (size.0 + 40.0, size.1));
+    browser.keys(cx, "enter");
+    assert_eq!(
+        capture_calls(&browser),
+        vec![HostCall::RefreshCapture(browser.window.clone())]
+    );
+    show(&browser, cx, size);
+    assert_eq!(
+        capture_calls(&browser),
+        vec![lookup(&browser, 2, (120.0, 90.0))]
+    );
+}
+
+#[gpui::test]
 fn a_waiting_click_takes_the_outlined_block_when_the_lookup_times_out(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = still(&browser, cx);

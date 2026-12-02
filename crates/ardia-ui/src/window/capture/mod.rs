@@ -130,7 +130,8 @@ impl BrowserWindowView {
         let picture = shown.picture.clone()?;
         let pane = self.active_pane(page, &shown.tab);
         let size = pane_points(pane);
-        if model::frame_fits(size, shown.picture_points) {
+        let fits = model::frame_fits(size, shown.picture_points);
+        if fits {
             self.capture.refreshed_for = None;
         } else if self
             .capture
@@ -138,7 +139,7 @@ impl BrowserWindowView {
             .is_none_or(|asked| !model::frame_fits(size, asked))
         {
             self.capture.refreshed_for = Some(size);
-            self.capture.blocks.unpin();
+            self.capture.blocks.resized();
             self.host.refresh_capture(&self.window_id);
         }
         if let Some(press) = self.capture.press.as_mut() {
@@ -147,7 +148,9 @@ impl BrowserWindowView {
         if !self.capture.held_focus || self.natives.holds_focus(window, cx) {
             self.take_capture_focus(window, cx);
         }
-        self.follow_frame(pane, &picture, window, cx);
+        if fits {
+            self.follow_frame(pane, &picture, window, cx);
+        }
         if let Some(lookup) = shown.lookup.as_ref() {
             let pressing = self.capture.press.is_some();
             let outcome = self.capture.blocks.answer(lookup, pressing);
@@ -227,9 +230,14 @@ impl BrowserWindowView {
         let point = page_point(pane, event.position);
         press.move_to(point);
         if let Some(rect) = press.rect().filter(CaptureRect::copies) {
+            let frame = self
+                .host
+                .capture_shown(&self.window_id)
+                .map_or(press.bounds, |shown| shown.picture_points);
             self.capture.ending = true;
             self.capture.lookup_timer = None;
-            self.host.capture_area(&self.window_id, rect);
+            self.host
+                .capture_area(&self.window_id, rect.in_frame(press.bounds, frame));
         } else {
             if press.dragging {
                 self.capture.blocks.drop_lens();

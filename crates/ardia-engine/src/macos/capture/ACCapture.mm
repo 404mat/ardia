@@ -1,7 +1,6 @@
 #import "ACCapture.h"
 
 static const NSTimeInterval kCapturePictureTimeout = 1.0;
-static const NSUInteger kMostKeptFrames = 6;
 
 static dispatch_queue_t CaptureWork(void) {
   static dispatch_queue_t queue;
@@ -22,25 +21,11 @@ static NSMutableDictionary<NSNumber *, id> *KeptFrames(void) {
   return frames;
 }
 
-static NSMutableArray<NSNumber *> *KeptOrder(void) {
-  static NSMutableArray<NSNumber *> *order;
-  static dispatch_once_t once;
-  dispatch_once(&once, ^{
-    order = [NSMutableArray array];
-  });
-  return order;
-}
-
 static uint64_t gLastFrame = 0;
 
 static uint64_t KeepFrame(CGImageRef image) {
   const uint64_t frame = ++gLastFrame;
   KeptFrames()[@(frame)] = (__bridge id)image;
-  [KeptOrder() addObject:@(frame)];
-  while (KeptOrder().count > kMostKeptFrames) {
-    [KeptFrames() removeObjectForKey:KeptOrder().firstObject];
-    [KeptOrder() removeObjectAtIndex:0];
-  }
   return frame;
 }
 
@@ -176,5 +161,4 @@ void ACCaptureCopyImage(NSData *encoded, CGFloat backing, ACCaptureReply reply) 
 
 void ACCaptureRelease(uint64_t frame) {
   [KeptFrames() removeObjectForKey:@(frame)];
-  [KeptOrder() removeObject:@(frame)];
 }

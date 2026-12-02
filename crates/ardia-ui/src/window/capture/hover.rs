@@ -47,18 +47,15 @@ impl BrowserWindowView {
         cx: &mut Context<Self>,
     ) {
         let seen = Arc::as_ptr(picture) as usize;
-        let outcome = match self.capture.picture_seen.replace(seen) {
-            None => {
-                let point = page_point(pane, window.mouse_position());
-                if inside(pane, point) {
-                    self.capture.blocks.hover_at(point)
-                } else {
-                    Outcome::default()
-                }
-            }
-            Some(before) if before != seen => self.capture.blocks.frame_arrived(),
-            Some(_) => Outcome::default(),
-        };
+        let before = self.capture.picture_seen.replace(seen);
+        if before == Some(seen) {
+            return;
+        }
+        let pointer = before
+            .is_none()
+            .then(|| page_point(pane, window.mouse_position()))
+            .filter(|point| inside(pane, *point));
+        let outcome = self.capture.blocks.frame_arrived(pointer);
         self.apply_blocks(outcome, cx);
     }
 
@@ -73,10 +70,17 @@ impl BrowserWindowView {
         let pixels_wide = picture.size(0).width.0 as f32;
         let now = cx.background_executor().now();
         let capture = &mut self.capture;
-        if let Some(drag) = capture.press.and_then(|press| press.rect()) {
+        if let Some((drag, bounds)) = capture
+            .press
+            .and_then(|press| press.rect().map(|drag| (drag, press.bounds)))
+        {
             capture.lens.jump(drag.grown(RING * scale));
             capture.aimed = None;
-            capture.label = Some(size_label(drag, pixels_wide, picture_points.0));
+            capture.label = Some(size_label(
+                drag.in_frame(bounds, picture_points),
+                pixels_wide,
+                picture_points.0,
+            ));
         } else {
             let target = capture.blocks.lens();
             if capture.aimed != Some(target) {
