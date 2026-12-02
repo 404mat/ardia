@@ -893,6 +893,17 @@ pub fn add_remote_profile(
     })
 }
 
+pub fn send_tab(
+    coordinator: &AppCoordinator,
+    tab: ardia_state::TabId,
+    device: String,
+    still_wanted: impl FnOnce() -> bool + Send + 'static,
+) -> futures::channel::oneshot::Receiver<bool> {
+    on_sync_thread(coordinator, false, move |engine| {
+        still_wanted() && engine.send_tab(&tab, &device)
+    })
+}
+
 pub fn remove_remote_profile(
     coordinator: &AppCoordinator,
     sync_id: String,

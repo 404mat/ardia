@@ -359,7 +359,23 @@ fn devices(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError>
     Ok(Value::Array(targets_of(&s, &profile)))
 }
 
-fn send_tab(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
+fn send_tab(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
+    let checked = sendable(c, &p);
+    let (tab, device) = match checked {
+        Ok(found) => found,
+        Err(e) => return done(Err(e)),
+    };
+    let device_id = device["id"].as_str().unwrap_or_default().to_owned();
+    let queued = ui_bridge::send_tab(c, tab, device_id, still_wanted(c, connection));
+    later(c, done, async move {
+        if !queued.await.unwrap_or(false) {
+            return Err(didnt("the tab wasn't queued for the device."));
+        }
+        Ok(json!({ "ok": true, "device": device }))
+    });
+}
+
+fn sendable(c: &AppCoordinator, p: &Value) -> Result<(ardia_state::TabId, Value), ControlError> {
     let s = writable(c, "sending a tab")?;
     let t = tab_of(&now(c), p.get("tab"))?;
     let lower = t.url.to_ascii_lowercase();
@@ -380,12 +396,7 @@ fn send_tab(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError
             ),
         ));
     };
-    let queued = ui_bridge::running(c)
-        .is_some_and(|engine| engine.send_tab(&t.id, device["id"].as_str().unwrap_or_default()));
-    if !queued {
-        return Err(didnt("the tab wasn't queued for the device."));
-    }
-    Ok(json!({ "ok": true, "device": device }))
+    Ok((t.id.clone(), device))
 }
 const ADDING: &str = "adding a profile from your other devices";
 const REMOVING: &str = "removing a profile from sync";
@@ -658,8 +669,8 @@ pub const METHODS: &[SocketMethod] = &[
         description: "Send a tab to another device, as the tab menu's Send to Device does",
         params: || old::params("sync.sendTab"),
         result: "{ok, device}",
-        run: Run::Now(send_tab),
-        wait: None,
+        run: Run::Later(send_tab),
+        wait: Some(ACKNOWLEDGED_ANSWER),
     },
 ];
 
