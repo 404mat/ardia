@@ -2306,7 +2306,7 @@ xn-ptts' C library `libptts_ffi.so`.
   final padding. It is not proof of what played. `<path.wav>.txt` lists each block; both paths must resolve to two
   different files inside the app's own storage, or neither is written, and the list is written only for a session
   whose recording opened;
-  `ArdiaTalkToMeVoice`, `ArdiaTalkToMeSpeed`, `ArdiaTalkToMeWarmUp false` and `ArdiaTalkToMeStopAfter <s>`, and `ArdiaTalkToMeSwitchVoice <name>` with `ArdiaTalkToMeSwitchAfter <s>` set the
+  `ArdiaTalkToMeVoice`, `ArdiaTalkToMeSpeed`, `ArdiaTalkToMeWarmUp false` and `ArdiaTalkToMeStopAfter <s>`, and `ArdiaTalkToMeSwitchVoice <name>` with `ArdiaTalkToMeSwitchAfter <s>`, and `ArdiaTalkToMePauseAfter <s>` with `ArdiaTalkToMePauseFor <s>` set the
   rest. The log has `TALKTOME` lines: loaded, first audio (when the track first accepts audio), utterance,
   progress, finished, stopped. `TalkLabSessions` owns the lab's lifecycle, one session at a time: a newer launch
   ends the older one, and a session's one end (finished, failed, stopped or replaced) finishes its recording and

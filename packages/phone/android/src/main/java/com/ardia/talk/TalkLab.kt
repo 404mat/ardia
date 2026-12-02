@@ -18,6 +18,8 @@ object TalkLab {
     const val STOP_AFTER = "ArdiaTalkToMeStopAfter"
     const val SWITCH_VOICE = "ArdiaTalkToMeSwitchVoice"
     const val SWITCH_AFTER = "ArdiaTalkToMeSwitchAfter"
+    const val PAUSE_AFTER = "ArdiaTalkToMePauseAfter"
+    const val PAUSE_FOR = "ArdiaTalkToMePauseFor"
     const val BLOCK_SEPARATOR = " | "
     const val STORE = "talk-to-me"
     private const val TAG = "TALKTOME"
@@ -34,6 +36,7 @@ object TalkLab {
         val speed: Float?,
         val stopAfter: Double?,
         val switchTo: Pair<String, Double>?,
+        val pause: Pair<Double, Double>?,
     )
 
     private val main = Handler(Looper.getMainLooper())
@@ -94,6 +97,7 @@ object TalkLab {
             speed = number(arguments[SPEED])?.toFloat(),
             stopAfter = number(arguments[STOP_AFTER]),
             switchTo = (arguments[SWITCH_VOICE] as? String)?.let { name -> name to (switchAfter ?: 0.0) },
+            pause = number(arguments[PAUSE_AFTER])?.let { after -> after to (number(arguments[PAUSE_FOR]) ?: 1.0) },
         )
     }
 
@@ -149,6 +153,18 @@ object TalkLab {
                     Log.i(TAG, "TALKTOME voice change to $name ${if (result.isSuccess) "applied" else "failed: ${result.exceptionOrNull()?.message}"} after ${SystemClock.elapsedRealtime() - askedSwitch} ms")
                 }
             }, (seconds * 1000).toLong())
+        }
+        launch.pause?.let { (after, length) ->
+            main.postDelayed({
+                if (!session.isLive || !loaded.isSpeaking) return@postDelayed
+                Log.i(TAG, "TALKTOME pausing for $length s at block ${loaded.currentBlock}")
+                loaded.pause()
+                main.postDelayed({
+                    if (!session.isLive) return@postDelayed
+                    Log.i(TAG, "TALKTOME resuming at block ${loaded.currentBlock}")
+                    loaded.resume()
+                }, (length * 1000).toLong())
+            }, (after * 1000).toLong())
         }
         launch.stopAfter?.let { seconds ->
             main.postDelayed({
