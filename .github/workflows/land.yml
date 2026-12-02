@@ -19,6 +19,7 @@ on:
       - Rust
       - Stale pull requests
       - Vouch
+      - Windows
       - Windows engine inputs
   check_run:
     types: [created, rerequested, completed]
