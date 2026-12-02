@@ -1254,4 +1254,66 @@ fn clicking_noise_at_zero_before_redraw_preserves_newly_synced_theme(cx: &mut Te
         "clicking Noise at 0 in Settings before redraw must preserve a newly synced theme"
     );
     assert!(!after_settings.theme_cleared);
+
+    let mut tweed =
+        crate::theme_editor::preset_starting_theme(ardia_theme::ProfileColor::Plum.spec().swatch);
+    tweed.look.grain = 0.0;
+    tweed.look.texture = ardia_theme::ThemeTexture::Tweed;
+    let mut synced_denim =
+        crate::theme_editor::preset_starting_theme(ardia_theme::ProfileColor::Plum.spec().swatch);
+    synced_denim.look.grain = 0.55;
+    synced_denim.look.texture = ardia_theme::ThemeTexture::Denim;
+    let synced_denim = Arc::new(synced_denim);
+
+    browser.host.dispatch(Action::UpdateProfile {
+        profile: profile.clone(),
+        patch: ProfilePatch {
+            theme: Some(Some(Arc::new(tweed))),
+            ..Default::default()
+        },
+    });
+    settings_visual.run_until_parked();
+    let settings_slider = settings_visual
+        .debug_bounds("settings-theme-noise")
+        .expect("Settings Noise slider for Tweed");
+    let settings_zero = point(settings_slider.left() + px(1.), settings_slider.center().y);
+    let host = browser.host.clone();
+    let profile_sync = profile.clone();
+    let synced_tweed_settings = Arc::clone(&synced_denim);
+    settings_visual.update(|window, cx| {
+        host.dispatch(Action::UpdateProfile {
+            profile: profile_sync,
+            patch: ProfilePatch {
+                theme: Some(Some(synced_tweed_settings)),
+                ..Default::default()
+            },
+        });
+        window.dispatch_event(
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position: settings_zero,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position: settings_zero,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: 1,
+            }),
+            cx,
+        );
+    });
+    settings_visual.run_until_parked();
+    let after_tweed = browser.state().profile(profile.as_str()).cloned().unwrap();
+    assert_eq!(
+        after_tweed.theme.as_deref(),
+        Some(synced_denim.as_ref()),
+        "clicking Noise at 0 on a custom Tweed theme before redraw must preserve a newly synced theme"
+    );
+    assert!(!after_tweed.theme_cleared);
 }

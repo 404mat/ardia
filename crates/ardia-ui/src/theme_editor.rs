@@ -95,7 +95,7 @@ pub fn should_write_theme(
     current: Option<&ProfileTheme>,
     kept: Option<&ProfileTheme>,
 ) -> bool {
-    if kept.is_none() && (expected.is_none() || current != expected.as_ref()) {
+    if kept == expected.as_ref() || current != expected.as_ref() {
         return false;
     }
     *expected = kept.cloned();
@@ -957,18 +957,41 @@ mod tests {
         let start = preset_starting_theme(ardia_theme::ProfileColor::Blue.spec().swatch);
         let mut local = start.clone();
         local.look.grain = 0.7;
+        let mut tweed = start.clone();
+        tweed.look.texture = ardia_theme::ThemeTexture::Tweed;
         let mut synced = start;
         synced.look.grain = 0.4;
-        synced.look.texture = ardia_theme::ThemeTexture::Tweed;
+        synced.look.texture = ardia_theme::ThemeTexture::Denim;
 
         let mut expected = None;
         assert!(!should_write_theme(&mut expected, None, None));
         assert!(!should_write_theme(&mut expected, Some(&synced), None));
+        assert!(!should_write_theme(
+            &mut expected,
+            Some(&synced),
+            Some(&local)
+        ));
         assert!(should_write_theme(&mut expected, None, Some(&local)));
         assert_eq!(expected.as_ref(), Some(&local));
+        assert!(!should_write_theme(
+            &mut expected,
+            Some(&local),
+            Some(&local)
+        ));
         assert!(!should_write_theme(&mut expected, Some(&synced), None));
         assert!(should_write_theme(&mut expected, Some(&local), None));
         assert_eq!(expected, None);
         assert!(!should_write_theme(&mut expected, None, None));
+
+        let mut custom = Some(tweed.clone());
+        assert!(!should_write_theme(&mut custom, Some(&tweed), Some(&tweed)));
+        assert!(!should_write_theme(
+            &mut custom,
+            Some(&synced),
+            Some(&tweed)
+        ));
+        assert_eq!(custom.as_ref(), Some(&tweed));
+        assert!(should_write_theme(&mut custom, Some(&tweed), Some(&local)));
+        assert_eq!(custom.as_ref(), Some(&local));
     }
 }
