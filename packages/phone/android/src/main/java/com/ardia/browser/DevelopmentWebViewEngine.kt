@@ -146,7 +146,7 @@ class DevelopmentWebViewEngine(
 
     var onSoundKeptPlaying by sound::onKeptPlaying
 
-    private val webViewLifecycle: WebViewLifecyclePause = WebViewLifecyclePause(
+    private val webViewLifecycle: WebViewLifecyclePause<WebView> = WebViewLifecyclePause(
         live = { roster.allPages.mapNotNull { it.webViewOrNull } },
         pauseView = WebView::onPause,
         resumeView = WebView::onResume,
