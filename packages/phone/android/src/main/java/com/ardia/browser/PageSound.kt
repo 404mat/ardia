@@ -55,7 +55,7 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
         private const val PAUSE = "pause"
         private const val RECHECK_MILLIS = 5_000
         const val SILENT_AFTER_MILLIS = 90_000L
-        const val GRACE_MILLIS = 10_000L
+        const val GRACE_MILLIS = 30_000L
 
         val script: String = """
 (() => {
@@ -96,7 +96,7 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
   const listenIn = (tree) => { for (const name of names) listen.call(tree, name, heard, true); };
   listenIn(document);
   const attachShadow = typeof Element === "undefined" ? undefined : Element.prototype.attachShadow;
-  if (attachShadow) Element.prototype.attachShadow = function () {
+  if (attachShadow) Element.prototype.attachShadow = function (options) {
     const tree = attachShadow.apply(this, arguments);
     try { listenIn(tree); } catch (error) {}
     return tree;

@@ -12,6 +12,7 @@ import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
@@ -140,36 +141,30 @@ class DevelopmentWebViewEngine(
     private val audio: AudioManager? = appContext.getSystemService(AudioManager::class.java)
     private val soundIsPlaying: Boolean get() = audio?.activePlaybackConfigurations?.isNotEmpty() == true
     private val pagesSounding: Boolean get() = roster.allPages.any { it.isSounding }
-    private val soundIsHeard: Boolean get() = pagesSounding && soundIsPlaying
-    private var soundLingers = false
-    private var lingersUnheard = false
-    private var shownHeard = false
-    private val soundGraceEnded = Runnable {
-        soundLingers = false
-        webViewLifecycle.holdsChanged()
-        PageSoundService.stop()
-    }
-    private var watchingForSilence = false
-    private var shownSoundHost: String? = null
-    private val forgetSilentSound = object : Runnable {
+    private val soundHold = SoundHold(SystemClock::elapsedRealtime)
+    private val soundGraceEnded = Runnable { soundChanged() }
+    private var watchingSound = false
+    private val checkSound = object : Runnable {
         override fun run() {
             for (page in roster.allPages) page.forgetSilentSound()
-            watchingForSilence = pagesSounding
-            if (!watchingForSilence) return
-            if (soundIsHeard != shownHeard || (shownHeard && soundingHost() != shownSoundHost)) soundChanged()
-            mainHandler.postDelayed(this, SILENCE_CHECK_MILLIS)
+            soundChanged()
+            watchingSound = pagesSounding || soundHold.state != SoundHold.State.Down
+            if (watchingSound) mainHandler.postDelayed(this, SOUND_CHECK_MILLIS)
         }
     }
     private val checkKeptPlaying = Runnable {
-        if (PageSoundService.isKeepingAppAlive && roster.allPages.any { it.isSounding && !it.isPrivate }) onSoundKeptPlaying?.invoke()
+        val heard = PageSoundService.isKeepingAppAlive && soundHold.state == SoundHold.State.Heard
+        if (heard && roster.allPages.none { it.isSounding && it.isPrivate }) onSoundKeptPlaying?.invoke()
     }
+
+    internal val soundHoldsPages: Boolean get() = soundHold.state != SoundHold.State.Down
     private val webViewLifecycle = WebViewLifecyclePause(
         live = { roster.allPages.mapNotNull { it.webViewOrNull } },
         pauseView = WebView::onPause,
         resumeView = WebView::onResume,
         pauseTimers = WebView::pauseTimers,
         resumeTimers = WebView::resumeTimers,
-        timersHeld = { WebViewTimerHolds.held || soundIsPlaying || soundLingers },
+        timersHeld = { WebViewTimerHolds.held || soundIsPlaying || soundHold.state == SoundHold.State.Lingering },
     )
 
     fun isShown(id: String): Boolean = shownPage.isShown(id)
@@ -200,28 +195,20 @@ class DevelopmentWebViewEngine(
     }
 
     internal fun soundChanged() {
-        if (pagesSounding && !watchingForSilence) {
-            watchingForSilence = true
-            mainHandler.postDelayed(forgetSilentSound, SILENCE_CHECK_MILLIS)
-        }
-        shownHeard = soundIsHeard
-        if (!shownHeard) {
-            val unheard = pagesSounding
-            if (!soundLingers || (unheard && !lingersUnheard)) {
-                mainHandler.removeCallbacks(soundGraceEnded)
-                soundLingers = true
-                lingersUnheard = unheard
-                mainHandler.postDelayed(soundGraceEnded, if (unheard) UNHEARD_GRACE_MILLIS else PageSound.GRACE_MILLIS)
-            }
-            PageSoundService.paused()
-            webViewLifecycle.holdsChanged()
-            return
+        if (pagesSounding && !watchingSound) {
+            watchingSound = true
+            mainHandler.postDelayed(checkSound, SOUND_CHECK_MILLIS)
         }
         mainHandler.removeCallbacks(soundGraceEnded)
-        soundLingers = false
+        when (soundHold.update(pagesSounding, soundIsPlaying)) {
+            SoundHold.State.Heard -> PageSoundService.playing(appContext, soundingHost(), ::pauseSound) { Log.w(LOG_TAG, "page sound could not keep the app running") }
+            SoundHold.State.Lingering -> {
+                PageSoundService.paused()
+                mainHandler.postDelayed(soundGraceEnded, soundHold.lingerLeft)
+            }
+            SoundHold.State.Down -> PageSoundService.stop()
+        }
         webViewLifecycle.holdsChanged()
-        shownSoundHost = soundingHost()
-        PageSoundService.playing(appContext, shownSoundHost, ::pauseSound) { Log.w(LOG_TAG, "page sound could not keep the app running") }
     }
 
     private fun soundingHost(): String? = roster.allPages.firstOrNull { it.isSounding && !it.isPrivate }?.state?.value?.url?.let(BrowserUrl::host)
@@ -238,8 +225,7 @@ class DevelopmentWebViewEngine(
         WebViewTimerHolds.changed = { mainHandler.post { webViewLifecycle.holdsChanged() } }
         audio?.registerAudioPlaybackCallback(object : AudioManager.AudioPlaybackCallback() {
             override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
-                webViewLifecycle.holdsChanged()
-                if (pagesSounding) soundChanged()
+                soundChanged()
             }
         }, mainHandler)
         Executors.newSingleThreadExecutor().also { executor ->
@@ -535,8 +521,7 @@ class DevelopmentWebViewEngine(
         const val LIVE_LIMIT = 6
         private const val PRIVATE_PROFILE_PREFIX = "ardia-private-"
         private const val LOG_TAG = "ArdiaPageSound"
-        private const val SILENCE_CHECK_MILLIS = 30_000L
-        private const val UNHEARD_GRACE_MILLIS = 30_000L
+        private const val SOUND_CHECK_MILLIS = 10_000L
         private const val KEPT_PLAYING_CHECK_MILLIS = 5_000L
     }
 }
