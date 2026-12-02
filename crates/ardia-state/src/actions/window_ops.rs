@@ -1168,7 +1168,7 @@ impl Tx<'_> {
         }
     }
 
-    pub(super) fn promote_little(&mut self, window: &WindowId) -> Result<TabId, ActionError> {
+    pub(super) fn promote_little(&mut self, window: &WindowId) -> Result<(), ActionError> {
         let w = self.require_window(window)?;
         if w.kind != WindowKind::LittleArdia {
             return Err(ActionError::Invalid(
@@ -1211,7 +1211,9 @@ impl Tx<'_> {
             self.close_window(window, false);
         }
         self.focus_window(&target)?;
-        Ok(tab)
+        self.out.tab = Some(tab);
+        self.out.window = Some(target);
+        Ok(())
     }
 
     pub(super) fn push_toast(&mut self, window: WindowId, toast: Toast) -> Result<(), ActionError> {
