@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use ardia_state::model::PageKind;
+use ardia_state::tabs::Tab;
 use ardia_state::{BrowserState, ProfileId, TabId, WindowId};
 
 use crate::host_data::MediaCapture;
@@ -389,8 +391,12 @@ pub fn is_tab_shown(state: &BrowserState, tab: &TabId, profile: Option<&ProfileI
             .is_some_and(|split| split.contains(tab.as_str()))
 }
 
+pub fn can_report_media(tab: &Tab) -> bool {
+    !matches!(tab.page.kind, PageKind::Asleep | PageKind::Frozen { .. }) && !tab.live.discarded
+}
+
 fn is_hidden_player_tab(state: &BrowserState, tab: &TabId) -> bool {
-    let Some(t) = state.tab(tab.as_str()) else {
+    let Some(t) = state.tab(tab.as_str()).filter(|t| can_report_media(t)) else {
         return false;
     };
     let Some(w) = state.window(t.window_id.as_str()) else {
@@ -406,7 +412,9 @@ fn is_hidden_player_tab(state: &BrowserState, tab: &TabId) -> bool {
 
 fn pinned_with_media_controls(state: &BrowserState, tab: &TabId) -> bool {
     state.settings.sidebar_media_controls
-        && state.tab(tab.as_str()).is_some_and(|t| t.pin.is_some())
+        && state
+            .tab(tab.as_str())
+            .is_some_and(|t| t.pin.is_some() && can_report_media(t))
 }
 
 fn mini_player_candidate(session: &Session) -> bool {
@@ -416,6 +424,18 @@ fn mini_player_candidate(session: &Session) -> bool {
 }
 
 impl MediaBook {
+    pub fn forget(&mut self, tab: &TabId) -> bool {
+        let had_session = self.sessions.remove(tab).is_some();
+        self.dismissed.remove(tab);
+        self.left_paused.remove(tab);
+        self.pip_open.remove(tab);
+        self.hidden_before.remove(tab);
+        self.own_players.retain(|_, picked| picked != tab);
+        self.shared_players
+            .retain(|_, picked| picked.as_ref() != Some(tab));
+        had_session
+    }
+
     pub fn session(&self, tab: &TabId) -> Option<&Session> {
         self.sessions.get(tab)
     }

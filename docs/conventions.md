@@ -285,7 +285,7 @@ writeDocument(DOC, versionedJson(data, VERSION));
 
 ## Workspaces
 
-- Two pnpm workspaces. The root one is the shared web UI and its packages (`apps/browser`, `apps/desktop`, `packages/*`
+- Two pnpm workspaces. The root one is the website demo and its packages (`apps/browser`, `packages/*`
   but `packages/phone`), on react-native-web; the Mac app is Rust (`crates/`, Cargo). `apps/phone` is its own workspace with `packages/phone`,
   on the phone's Expo and React Native, with its own lockfile (docs/phone.md › Layout). They share only `@ardia/core`,
   plain TypeScript linked into the phone.
@@ -295,9 +295,8 @@ writeDocument(DOC, versionedJson(data, VERSION));
 
 - Components are `PascalCase.tsx`; every other module is `camelCase.ts`. Tests sit next to the code as
   `camelCase.test.mjs` (or `PascalCase.test.mjs` for a component). A platform's twin of a file adds its suffix:
-  `.macos`, `.ios`, `.windows`, `.linux`, `.win`, `.mac`, `.desktop`, `.web`, `.native`. `apps/desktop` resolves
-  `.linux.*` (`--mode linux`) or `.win.*` (`--mode win`), then `.desktop.*` (the Chromium desktop host, shared by
-  both), ahead of `.web.*`.
+  `.macos`, `.ios`, `.windows`, `.linux`, `.win`, `.mac`, `.desktop`, `.web`, `.native`. The site demo
+  (`packages/demo`) resolves `.web.*` first.
 - At most 400 lines per TS/TSX file (`apps/browser/src`, `packages/*/src`), 600 per native file (`crates/**/*.rs`,
   `packages/phone`, `engine/ardiacore/src`, `engine/chromium/src`). Tests, fixtures and generated files (`packages/core/src/bangList.ts`,
   `packages/demo/src/shims/web/symbols/data.ts`, `apps/browser/src/lib/emojiData.ts` from `apps/browser/scripts/emoji-data.mjs`)
@@ -391,7 +390,7 @@ still counts:
 `apps/browser/src/conventions.test.mjs` runs in `pnpm -C apps/browser test` and in `.github/workflows/conventions.yml`
 on every pull request and push to `main` (plain `node`, no install, no paths filter), and checks, per file. Every rule above `comments` covers `apps/browser/src`,
 `packages/*/{src,ios}` and `engine/{ardiacore,chromium}/src`. `comments`, `bare-sleep` and `expiring-skip` cover every
-file git tracks in a language the scanners read (`apps/browser/scripts/conventions/scanners.mjs`): JS/TS (and
+file git tracks in a language the scanners read (`scripts/ci/conventions/scanners.mjs`): JS/TS (and
 `tsconfig*.json`), Swift, C/C++/Objective-C/Mojo/Java, Kotlin and Gradle, Rust, CSS, shell (by extension or shebang),
 PowerShell, Python, YAML (in a workflow or `action.yml`, `run:` as the shell that step uses and an
 `actions/github-script` `script:` as JS; elsewhere a block scalar is text), TOML, GN, Ruby

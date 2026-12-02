@@ -54,6 +54,7 @@ class CoverageTest(unittest.TestCase):
         portable = "loader::tests::desktop_candidates_sit_next_to_the_executable"
         self.assertEqual(gpui.owner("ardia-engine", "ardia_engine", macos), "macos")
         self.assertEqual(gpui.owner("ardia-engine", "ardia_engine", portable), "support")
+        self.assertEqual(gpui.owner("ardia-engine", "pip_zoom", "pip_magnification_keeps_one_session_and_respects_the_video_bounds"), "macos")
 
     def test_macos_keyboard_cases_are_preserved(self):
         macos = "tests::menus::holding_option_in_the_profiles_menu_opens_a_profile_in_a_new_window"
@@ -125,6 +126,7 @@ class ScopeTest(unittest.TestCase):
     def test_app_only_and_macos_only(self):
         scope = self.plan("crates/ardia-app/src/webkit/pane.rs")
         self.assertEqual(scope["crates"], ["ardia-app"])
+        self.assertFalse(scope["full"])
         self.assertFalse(scope["desktop"])
         self.assertFalse(scope["bundle"])
 
@@ -151,6 +153,7 @@ class ScopeTest(unittest.TestCase):
         self.assertTrue(scope["desktop"])
         for scope in (self.plan("Cargo.lock"), self.plan(full=True)):
             self.assertEqual(len(scope["crates"]), 3)
+            self.assertTrue(scope["full"])
             self.assertTrue(scope["bundle"])
             self.assertTrue(scope["desktop"])
 

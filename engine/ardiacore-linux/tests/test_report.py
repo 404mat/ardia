@@ -207,8 +207,8 @@ class ReportHostTests(unittest.TestCase):
         progress = self.body('  void OnProgress(', '  void OnLoaded(')
         self.assertIn('.Set("type", "upload").Set("id", id_)', progress)
         self.assertIn('if (done_) std::move(done_).Run(true, Reply(0, std::string(), "cancelled"));', self.service)
-        self.assertIn('| { type: "upload"; id: string; sent: number; total: number }', (REPO / 'packages/shell/src/report.ts').read_text())
-        self.assertIn('export type UploadReply = { status: number; body: string; error?: string | null };', (REPO / 'packages/shell/src/report.ts').read_text())
+        self.assertIn('| { type: "upload"; id: string; sent: number; total: number }', (REPO / 'packages/demo-shell/src/report.ts').read_text())
+        self.assertIn('export type UploadReply = { status: number; body: string; error?: string | null };', (REPO / 'packages/demo-shell/src/report.ts').read_text())
 
     def test_the_host_routes_report_calls_with_its_documents_and_cancels_a_closed_windows_transfers(self):
         route = self.host[self.host.index('if (ardiacore::LinuxReportInvokes(method)) {'):]
@@ -230,9 +230,7 @@ class ReportHostTests(unittest.TestCase):
             self.assertNotIn(refused, self.service)
         self.assertIn('std::ranges::any_of(report::kReportCalls,', self.service)
 
-    def test_the_shell_keeps_its_own_answers_until_it_opts_in(self):
-        fallbacks = (REPO / 'apps/linux/src/appModuleFallbacks.ts').read_text()
-        self.assertIn('if (hostSupports(`${name}.${method}`, host)) return undefined;', fallbacks)
+    def test_the_host_does_not_advertise_the_report_calls(self):
         header = (DESKTOP / 'ac_desktop_report_core.h').read_text()
         advertised = header[header.index('kReportCapabilities[] = {'):header.index('};')]
         self.assertNotIn('ArdiaReport.', advertised)

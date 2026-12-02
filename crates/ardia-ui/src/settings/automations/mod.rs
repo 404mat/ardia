@@ -112,6 +112,7 @@ pub struct Automations {
     pub test_typed: String,
     pub rule_sheet: Option<RuleSheet>,
     pub connect_sheet: Option<ConnectSheet>,
+    pub connect_attempt: u64,
     pub app_links_profile: Option<ProfileId>,
     _subscriptions: Vec<Subscription>,
 }
@@ -162,6 +163,7 @@ impl Automations {
             test_typed: String::new(),
             rule_sheet: None,
             connect_sheet: None,
+            connect_attempt: 0,
             app_links_profile: None,
             _subscriptions: subscriptions,
         }
@@ -204,10 +206,11 @@ fn on_input(
             match event {
                 InputEvent::Changed { .. } => cx.notify(),
                 InputEvent::Submit(_) => connect::submit(view, field, window, cx),
+                InputEvent::Cancel => view.dismiss_top(window, cx),
                 _ => {}
             }
         }
-        (_, InputEvent::Cancel) => close_sheet(view, cx),
+        (_, InputEvent::Cancel) => view.dismiss_top(window, cx),
         _ => {}
     }
 }
