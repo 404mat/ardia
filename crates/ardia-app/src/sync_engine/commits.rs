@@ -493,11 +493,17 @@ impl Writer {
                     .or_else(|| head.sgens.get(name).cloned());
                 if let Some(sgen) = sgen {
                     if let Some(files) = step.outgoing {
-                        entries.push(Entry::Outgoing {
-                            scope: name.to_owned(),
-                            sgen: sgen.clone(),
-                            files,
+                        let already_saved = head.scopes.get(name).is_some_and(|known| {
+                            known.journal.as_deref() == Some(files.as_slice())
+                                && files.iter().all(|file| file.seq <= known.seq)
                         });
+                        if !already_saved {
+                            entries.push(Entry::Outgoing {
+                                scope: name.to_owned(),
+                                sgen: sgen.clone(),
+                                files,
+                            });
+                        }
                     }
                     for chunk in step.applying {
                         entries.push(Entry::Applying {

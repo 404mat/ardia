@@ -1110,14 +1110,7 @@ fn landed(count: usize) -> Pending {
 }
 
 fn import_tick(wait: std::time::Duration) -> futures::channel::oneshot::Receiver<()> {
-    let (done, tick) = futures::channel::oneshot::channel();
-    let _ = std::thread::Builder::new()
-        .name("ardia-import-wait".into())
-        .spawn(move || {
-            std::thread::sleep(wait);
-            let _ = done.send(());
-        });
-    tick
+    crate::counted::sleep_under("import-wait", wait)
 }
 
 async fn import_profile_ready(
