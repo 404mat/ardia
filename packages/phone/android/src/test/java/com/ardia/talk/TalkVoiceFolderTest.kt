@@ -206,6 +206,54 @@ class TalkVoiceFolderTest {
         root.deleteRecursively()
     }
 
+    private fun gone(folder: File): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (folder.exists() && System.nanoTime() < deadline) Thread.onSpinWait()
+        return !folder.exists()
+    }
+
+    @Test
+    fun aVoiceRemovedWhileItLoadsIsGoneAtOnceForReadersAndDeletedWhenTheLoadEnds() {
+        val root = Files.createTempDirectory("talk-remove-leased").toFile()
+        val store = File(root, "store")
+        val loading = TalkVoiceFolder.install(store, pinned) { contents.getValue(it.path).byteInputStream() }
+        TalkVoiceFolder.remove(store)
+        assertNull("a removed voice no longer counts as in", TalkVoiceFolder.staged(store, pinned))
+        assertTrue("the load still reads its files", File(loading.folder, "model.q8.gguf").isFile)
+        loading.close()
+        assertTrue("the copy goes once the load lets go", gone(loading.folder))
+        root.deleteRecursively()
+    }
+
+    @Test
+    fun anOutdatedCopyStillLoadingIsDeletedWhenItsLoadEnds() {
+        val root = Files.createTempDirectory("talk-outdated-leased").toFile()
+        val store = File(root, "store")
+        val loading = TalkVoiceFolder.install(store, pinned) { contents.getValue(it.path).byteInputStream() }
+        val newPins = pinned.map { if (it.path == "config.json") it.copy(sha256 = "0".repeat(64)) else it }
+        TalkVoiceFolder.removeOutdated(store, newPins)
+        assertTrue(loading.folder.isDirectory)
+        loading.close()
+        assertTrue(gone(loading.folder))
+        root.deleteRecursively()
+    }
+
+    @Test
+    fun installingAgainBeforeARemovedVoiceFinishesLoadingKeepsThatCopy() {
+        val root = Files.createTempDirectory("talk-rescue").toFile()
+        val store = File(root, "store")
+        val loading = TalkVoiceFolder.install(store, pinned) { contents.getValue(it.path).byteInputStream() }
+        TalkVoiceFolder.remove(store)
+        var opened = 0
+        val again = TalkVoiceFolder.install(store, pinned) { opened++; contents.getValue(it.path).byteInputStream() }
+        assertEquals(loading.folder, again.folder)
+        assertEquals(0, opened)
+        loading.close()
+        again.close()
+        assertEquals(loading.folder, TalkVoiceFolder.staged(store, pinned))
+        root.deleteRecursively()
+    }
+
     private fun entries(store: File): List<String> = store.listFiles().orEmpty().map { it.name }.filter { !it.startsWith(".") }.sorted()
 
     @Test

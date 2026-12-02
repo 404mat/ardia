@@ -10,6 +10,7 @@ class TalkToMeVoice(
     private val seams: Seams,
     private val downloadBytes: Long = TalkVoicePack.BYTES,
     private val files: List<TalkVoiceFolder.Pinned> = TalkVoiceFolder.FILES,
+    private val scratch: File? = null,
 ) {
     interface Seams {
         fun work(task: () -> Unit)
@@ -48,6 +49,7 @@ class TalkToMeVoice(
         if (running != null || state is State.Failed) return
         val check = ++checks
         seams.work {
+            scratch?.let { TalkVoiceDownload.reclaimArchives(it) }
             val staged = runCatching { TalkVoiceFolder.staged(store, files) }.getOrNull()
             if (staged == null) runCatching { TalkVoiceFolder.removeOutdated(store, files) }
             seams.main {
@@ -98,7 +100,10 @@ class TalkToMeVoice(
     fun remove() {
         cancel()
         checks++
-        seams.work { runCatching { TalkVoiceFolder.remove(store) } }
+        seams.work {
+            scratch?.let { TalkVoiceDownload.reclaimArchives(it) }
+            runCatching { TalkVoiceFolder.remove(store) }
+        }
     }
 
     fun clearFailure() {

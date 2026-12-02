@@ -40,7 +40,7 @@ class TalkVoiceDownload(
     }
 
     fun fetch(isCancelled: () -> Boolean = { false }, progress: (Double) -> Unit = {}): TalkVoiceFolder.Lease {
-        reclaimArchives()
+        reclaimArchives(scratch)
         if (!scratch.isDirectory && !scratch.mkdirs() && !scratch.isDirectory) throw Problem.Archive("the download folder can't be made")
         val needed = pin.bytes + files.sumOf { it.bytes } + SPACE_MARGIN
         val free = freeBytes(scratch)
@@ -81,7 +81,9 @@ class TalkVoiceDownload(
         val scheme = next.scheme?.lowercase()
         if (scheme != "https" && !(plainAllowed && scheme == "http")) throw Problem.Redirects("a redirect away from https")
         if (next.rawUserInfo != null || next.host.isNullOrEmpty()) throw Problem.Redirects("a redirect to an address with no host or with a login")
-        return next.toASCIIString()
+        val resolved = next.toASCIIString()
+        if (resolved.length > MAX_URL) throw Problem.Redirects("a redirect to an address longer than $MAX_URL characters")
+        return resolved
     }
 
     private fun receive(response: Response, archive: File, isCancelled: () -> Boolean, progress: (Double) -> Unit) {
@@ -154,10 +156,6 @@ class TalkVoiceDownload(
         return byName
     }
 
-    private fun reclaimArchives() {
-        scratch.listFiles()?.filter { it.name.startsWith(ARCHIVE_PREFIX) }?.forEach { it.delete() }
-    }
-
     private class Cancellable(input: InputStream, private val isCancelled: () -> Boolean) : FilterInputStream(input) {
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
             checkCancelled(isCancelled)
@@ -172,6 +170,10 @@ class TalkVoiceDownload(
         private const val PROGRESS_STEP = 0.005
         private const val SPACE_MARGIN = 32L shl 20
         private const val ARCHIVE_PREFIX = "voice-pack-"
+
+        fun reclaimArchives(scratch: File) {
+            scratch.listFiles()?.filter { it.name.startsWith(ARCHIVE_PREFIX) }?.forEach { it.delete() }
+        }
 
         internal fun checkCancelled(isCancelled: () -> Boolean) {
             if (isCancelled()) throw CancellationException("the download was cancelled")

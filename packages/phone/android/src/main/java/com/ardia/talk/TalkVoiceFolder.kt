@@ -42,6 +42,7 @@ object TalkVoiceFolder {
 
     fun staged(store: File, files: List<Pinned> = FILES): File? {
         val ready = File(store, READY_PREFIX + key(files))
+        if (stateOf(store).isDoomed(ready.name)) return null
         val marker = File(ready, MARKER)
         if (!Files.isRegularFile(marker.toPath(), LinkOption.NOFOLLOW_LINKS)) return null
         if (runCatching { marker.readText() }.getOrNull() != key(files)) return null
@@ -63,12 +64,13 @@ object TalkVoiceFolder {
 
     private class StoreState {
         private val leases = mutableMapOf<String, Int>()
+        private val doomed = mutableSetOf<String>()
 
         fun take(name: String) {
             synchronized(leases) { leases[name] = (leases[name] ?: 0) + 1 }
         }
 
-        fun give(name: String) {
+        fun give(name: String): Boolean =
             synchronized(leases) {
                 val left = (leases[name] ?: 1) - 1
                 if (left <= 0) {
@@ -76,10 +78,32 @@ object TalkVoiceFolder {
                 } else {
                     leases[name] = left
                 }
+                left <= 0 && name in doomed
             }
-        }
 
         fun held(name: String): Boolean = synchronized(leases) { name in leases }
+
+        fun doom(name: String) {
+            synchronized(leases) { doomed += name }
+        }
+
+        fun spare(name: String) {
+            synchronized(leases) { doomed -= name }
+        }
+
+        fun isDoomed(name: String): Boolean = synchronized(leases) { name in doomed }
+
+        fun deleteOrDoom(folder: File) {
+            if (held(folder.name)) doom(folder.name) else folder.deleteRecursively()
+        }
+
+        fun deleteDoomed(store: File) {
+            val names = synchronized(leases) { doomed.filter { it !in leases } }
+            for (name in names) {
+                File(store, name).deleteRecursively()
+                spare(name)
+            }
+        }
     }
 
     private val stores = mutableMapOf<String, StoreState>()
@@ -103,7 +127,12 @@ object TalkVoiceFolder {
 
     private fun lease(state: StoreState, folder: File, copied: Boolean = false): Lease {
         state.take(folder.name)
-        return Lease(folder, copied) { state.give(folder.name) }
+        return Lease(folder, copied) {
+            if (state.give(folder.name)) {
+                val store = folder.parentFile ?: return@Lease
+                Thread({ runCatching { exclusive(store) { it.deleteDoomed(store) } } }, "talk-voice-cleanup").start()
+            }
+        }
     }
 
     private fun reclaimAbandoned(store: File) {
@@ -121,7 +150,7 @@ object TalkVoiceFolder {
         val current = READY_PREFIX + key(files)
         exclusive(store) { state ->
             reclaimAbandoned(store)
-            store.listFiles()?.filter { it.name.startsWith(READY_PREFIX) && it.name != current && !state.held(it.name) }?.forEach { it.deleteRecursively() }
+            store.listFiles()?.filter { it.name.startsWith(READY_PREFIX) && it.name != current }?.forEach { state.deleteOrDoom(it) }
         }
     }
 
@@ -129,7 +158,7 @@ object TalkVoiceFolder {
         if (!store.isDirectory) return
         exclusive(store) { state ->
             reclaimAbandoned(store)
-            store.listFiles()?.filter { it.name.startsWith(READY_PREFIX) && !state.held(it.name) }?.forEach { it.deleteRecursively() }
+            store.listFiles()?.filter { it.name.startsWith(READY_PREFIX) }?.forEach { state.deleteOrDoom(it) }
         }
     }
 
@@ -140,6 +169,7 @@ object TalkVoiceFolder {
         open: (Pinned) -> InputStream,
     ): Lease = exclusive(store) { state ->
         reclaimAbandoned(store)
+        state.spare(READY_PREFIX + key(files))
         staged(store, files)?.let { return@exclusive lease(state, it) }
         val key = key(files)
         val ready = File(store, READY_PREFIX + key)
@@ -158,8 +188,8 @@ object TalkVoiceFolder {
             if (incoming.exists()) incoming.deleteRecursively()
         }
         store.listFiles()
-            ?.filter { it.name != ready.name && it.name.startsWith(READY_PREFIX) && !state.held(it.name) }
-            ?.forEach { it.deleteRecursively() }
+            ?.filter { it.name != ready.name && it.name.startsWith(READY_PREFIX) }
+            ?.forEach { state.deleteOrDoom(it) }
         lease(state, ready, copied = true)
     }
 

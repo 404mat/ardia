@@ -4,6 +4,7 @@ import com.ardia.browser.SharedHostileInputs
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.time.LocalDateTime
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
@@ -37,7 +38,7 @@ class TalkVoiceDownloadTest {
         val bytes = ByteArrayOutputStream()
         ZipOutputStream(bytes).use { zip ->
             for ((name, data) in entries) {
-                val entry = ZipEntry(name)
+                val entry = ZipEntry(name).apply { timeLocal = LocalDateTime.of(1980, 1, 1, 0, 0) }
                 if (stored) {
                     entry.method = ZipEntry.STORED
                     entry.size = data.size.toLong()
@@ -124,6 +125,14 @@ class TalkVoiceDownloadTest {
         assertTrue(failure is TalkVoiceDownload.Problem.Redirects)
         assertEquals(TalkVoiceDownload.MAX_REDIRECTS + 1, requested.size)
         assertTrue(leftOver().isEmpty())
+    }
+
+    @Test
+    fun aRedirectWhoseResolvedAddressIsTooLongIsRefused() {
+        val path = "/" + "p".repeat(4090)
+        val failure = fails(download { url -> if (url == "https://voices.example/pack.zip") TalkVoiceDownload.Response(302, path, null, ByteArrayInputStream(ByteArray(0))) else ok(pack) })
+        assertTrue("$failure", failure is TalkVoiceDownload.Problem.Redirects)
+        assertEquals(1, requested.size)
     }
 
     @Test

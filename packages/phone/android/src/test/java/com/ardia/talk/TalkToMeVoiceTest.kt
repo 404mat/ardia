@@ -3,6 +3,7 @@ package com.ardia.talk
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.time.LocalDateTime
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
@@ -22,7 +23,7 @@ class TalkToMeVoiceTest {
     private val pack = ByteArrayOutputStream().also { bytes ->
         ZipOutputStream(bytes).use { zip ->
             for ((path, text) in contents) {
-                zip.putNextEntry(ZipEntry(path))
+                zip.putNextEntry(ZipEntry(path).apply { timeLocal = LocalDateTime.of(1980, 1, 1, 0, 0) })
                 zip.write(text.toByteArray())
                 zip.closeEntry()
             }
@@ -56,7 +57,8 @@ class TalkToMeVoiceTest {
 
     private val seams = Seams()
     private var serve: (String) -> TalkVoiceDownload.Response = { TalkVoiceDownload.Response(200, null, pack.size.toLong(), ByteArrayInputStream(pack)) }
-    private val voice = TalkToMeVoice(store, { TalkVoiceDownload(store, File(root, "scratch"), { serve(it) }, pin, pinned) { Long.MAX_VALUE } }, seams, pack.size.toLong(), pinned)
+    private val scratch = File(root, "scratch")
+    private val voice = TalkToMeVoice(store, { TalkVoiceDownload(store, scratch, { serve(it) }, pin, pinned) { Long.MAX_VALUE } }, seams, pack.size.toLong(), pinned, scratch)
     private val seen = mutableListOf<TalkToMeVoice.State>()
 
     init {
@@ -99,7 +101,7 @@ class TalkToMeVoiceTest {
         voice.refresh()
         seams.runAll()
         assertEquals(TalkToMeVoice.State.Failed(TalkToMeVoice.CHECK_CONNECTION), voice.state)
-        serve = { TalkVoiceDownload.Response(200, null, null, ByteArrayInputStream(pack.copyOf().also { it[10] = 0 })) }
+        serve = { TalkVoiceDownload.Response(200, null, null, ByteArrayInputStream(pack.copyOf().also { it[it.size / 2] = (it[it.size / 2].toInt() xor 1).toByte() })) }
         voice.start()
         seams.runAll()
         assertEquals(TalkToMeVoice.State.Failed(TalkToMeVoice.TRY_LATER), voice.state)
@@ -141,6 +143,26 @@ class TalkToMeVoiceTest {
         seams.runAll()
         assertEquals(TalkToMeVoice.State.Absent(pack.size.toLong()), repinned.state)
         assertTrue("the copy made for the old pins is gone", store.listFiles().orEmpty().none { it.name.startsWith("voice-") })
+    }
+
+    @Test
+    fun anArchiveLeftByAKilledDownloadIsReclaimedOnTheNextCheckAndOnRemove() {
+        fun leftOver() = File(scratch, "voice-pack-killed.zip").apply { parentFile!!.mkdirs(); writeText("half a pack") }
+        val stale = leftOver()
+        voice.refresh()
+        seams.runAll()
+        assertFalse("the check reclaims it", stale.exists())
+        voice.start()
+        seams.runAll()
+        assertTrue(voice.isReady)
+        val again = leftOver()
+        voice.refresh()
+        seams.runAll()
+        assertFalse("also with the voice already in", again.exists())
+        val third = leftOver()
+        voice.remove()
+        seams.runAll()
+        assertFalse("Remove reclaims it too", third.exists())
     }
 
     private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
