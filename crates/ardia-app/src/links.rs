@@ -1,7 +1,7 @@
 use ardia_state::air_traffic::{LinkSource, OpenAs};
 use ardia_state::omnibox::url::{AppRoute, app_url_route, to_app_url};
 use ardia_state::windows::WindowKind;
-use ardia_state::{BrowserState, GroupId, ProfileId, WindowId};
+use ardia_state::{BrowserState, GroupId, ProfileId, TabId, WindowId};
 use ardia_ui::settings::SettingsDestination;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,23 +32,47 @@ impl Batch {
     };
 }
 
-pub type SettledLink = Box<dyn FnOnce(&crate::AppCoordinator) + Send>;
+#[derive(Clone, Default)]
+pub struct BatchOpened(
+    std::sync::Arc<parking_lot::Mutex<std::collections::HashMap<(WindowId, ProfileId), TabId>>>,
+);
+
+impl BatchOpened {
+    pub fn last(&self, window: &WindowId, profile: &ProfileId) -> Option<TabId> {
+        self.0
+            .lock()
+            .get(&(window.clone(), profile.clone()))
+            .cloned()
+    }
+
+    pub fn remember(&self, window: WindowId, profile: ProfileId, tab: TabId) {
+        self.0.lock().insert((window, profile), tab);
+    }
+}
+
+pub type SettledLink = Box<dyn FnOnce(&crate::AppCoordinator, &BatchOpened) + Send>;
 
 #[derive(Default)]
 pub struct BatchSlots {
     next: usize,
     ready: std::collections::BTreeMap<usize, Option<SettledLink>>,
+    opened: BatchOpened,
 }
 
 #[derive(Default)]
 pub struct LinkBatches(std::collections::HashMap<u64, BatchSlots>);
 
 impl LinkBatches {
-    pub fn settle(&mut self, batch: Batch, link: Option<SettledLink>) -> Vec<SettledLink> {
+    pub fn settle(
+        &mut self,
+        batch: Batch,
+        link: Option<SettledLink>,
+    ) -> (Vec<SettledLink>, BatchOpened) {
         if batch.len <= 1 {
-            return link.into_iter().collect();
+            return (link.into_iter().collect(), BatchOpened::default());
         }
         let slots = self.0.entry(batch.id).or_default();
+        let opened = slots.opened.clone();
         slots.ready.insert(batch.index, link);
         let mut due = Vec::new();
         while let Some(link) = slots.ready.remove(&slots.next) {
@@ -58,7 +82,7 @@ impl LinkBatches {
         if slots.next >= batch.len {
             self.0.remove(&batch.id);
         }
-        due
+        (due, opened)
     }
 }
 

@@ -37,18 +37,23 @@ rule:
         follows:
           stopBy:
             not:
-              kind: attribute_item
+              any:
+                - kind: attribute_item
+                - kind: line_comment
           kind: attribute_item
-          regex: cfg\(.*\btest\b
+          regex: ^#\[cfg\(\s*(test\b|(all|any)\(\s*(((not|all|any)\([^()]*\)|[^(),]*),\s*)*test\b)
     - not:
         inside:
           stopBy: end
           any:
             - kind: mod_item
             - kind: function_item
+            - kind: impl_item
           follows:
             stopBy:
               not:
-                kind: attribute_item
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
             kind: attribute_item
-            regex: cfg\(.*\btest\b
+            regex: ^#\[cfg\(\s*(test\b|(all|any)\(\s*(((not|all|any)\([^()]*\)|[^(),]*),\s*)*test\b)

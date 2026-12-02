@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use ardia_state::TabId;
 use ardia_state::model::TileFolder;
+use ardia_state::{ProfileId, TabId};
 
 use crate::primitives::a11y::Accessible;
 use crate::scale::px;
@@ -21,7 +21,7 @@ use ardia_state::unread::tab_unread;
 use crate::msg::{MenuTarget, Msg};
 use crate::primitives::controls::shadow;
 use crate::primitives::favicon::{Favicon, render_favicon};
-use crate::primitives::glass::{GlassState, PINNED_GRID_GLASS_GROUP, grouped_control_glass};
+use crate::primitives::glass::{GlassState, grouped_control_glass, pinned_grid_glass_group};
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::theme_bridge::hsla;
 use crate::primitives::unread::tile_unread;
@@ -50,7 +50,10 @@ pub fn tile_look(selection: &DockSelection) -> TileLook {
     };
     let (ring, inner) = match selection.ring {
         DockRing::Solid { color, width } => (Some((hsla(color), width)), None),
-        DockRing::SoftLight { color, width } => (Some((hsla(color).opacity(0.3), width)), None),
+        DockRing::SoftLight { color, width } => (
+            Some((hsla(color).opacity(SOFT_LIGHT_RING_ALPHA), width)),
+            None,
+        ),
         DockRing::BlurredIcon { width, backing, .. } => {
             (Some((hsla(backing).opacity(0.75), width)), None)
         }
@@ -134,6 +137,7 @@ pub(crate) fn top_app_look(
 }
 
 pub const GLASS_RING: f32 = 2.0;
+pub const SOFT_LIGHT_RING_ALPHA: f32 = 0.3;
 pub const PEEK_MARK_ICON: f32 = 16.0;
 
 pub fn glass_selection(look: TileLook) -> TileLook {
@@ -153,7 +157,9 @@ pub fn glass_ring(look: TileLook, theme: IconTheme) -> TileLook {
             (
                 match theme {
                     IconTheme::Blur { .. } => color,
-                    IconTheme::Template { .. } | IconTheme::Default => Hsla::white(),
+                    IconTheme::Template { .. } | IconTheme::Default => {
+                        Hsla::white().opacity(SOFT_LIGHT_RING_ALPHA)
+                    }
                 },
                 GLASS_RING,
             )
@@ -294,6 +300,7 @@ pub(crate) fn refresh_shown(tab: &Tab, shown: bool) -> Option<Msg> {
 
 fn tile(
     c: &Chrome,
+    glass_group: u64,
     tab: &Arc<Tab>,
     width: f32,
     drops: &DropContext,
@@ -448,6 +455,7 @@ fn tile(
     let close_id = tab.id.clone();
     let drop_ctx = drops.clone();
     let double_click = refresh_shown(tab, active);
+    let defer_pick = c.layout.peek.is_some() && folder_press.is_none();
     let row = div()
         .id(row_id("tile", tab.id.as_str()))
         .a11y_button(crate::sidebar::tab_row::shown_title(c, tab))
@@ -476,7 +484,7 @@ fn tile(
                 } else {
                     GlassState::Rest
                 },
-                PINNED_GRID_GLASS_GROUP,
+                glass_group,
             ))
         })
         .when_some(
@@ -566,11 +574,15 @@ fn tile(
                 return;
             }
             hover_card::dismiss(&pick_key, window, cx);
+            let deferred = defer_pick && crate::sidebar::tab_row::plain_press(event);
             crate::press_telemetry::note_press_started(
                 pick_id.as_str(),
-                event.click_count < 2 && !event.modifiers.modified() && !active,
+                !deferred && event.click_count < 2 && !event.modifiers.modified() && !active,
                 window.is_window_active(),
             );
+            if deferred {
+                return;
+            }
             if event.click_count == 2 {
                 crate::press_telemetry::note_tile_double_click(match &double_click {
                     Some(Msg::Store(_)) => crate::press_telemetry::TileDoubleClick::Return,
@@ -591,6 +603,9 @@ fn tile(
                 window,
                 cx,
             );
+        })
+        .when(defer_pick, |tile| {
+            tile.on_click(crate::sidebar::tab_row::pick_on_click(c, tab))
         })
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             cx.stop_propagation();
@@ -657,7 +672,13 @@ fn gap_tile(width: f32) -> AnyElement {
         .into_any_element()
 }
 
-fn folder_tile(c: &Chrome, folder: &TileFolder, members: &[Arc<Tab>], width: f32) -> AnyElement {
+fn folder_tile(
+    c: &Chrome,
+    glass_group: u64,
+    folder: &TileFolder,
+    members: &[Arc<Tab>],
+    width: f32,
+) -> AnyElement {
     let p = *c.p;
     let drag_source = members.first().map(|lead| {
         let mut ghost = Ghost::new(c, lead, DragKind::Tile, drag::row_ghost_width(c), width);
@@ -712,7 +733,7 @@ fn folder_tile(c: &Chrome, folder: &TileFolder, members: &[Arc<Tab>], width: f32
                 } else {
                     GlassState::Rest
                 },
-                PINNED_GRID_GLASS_GROUP,
+                glass_group,
             ))
         })
         .when(!glass, |this| {
@@ -780,15 +801,22 @@ fn folder_tile(c: &Chrome, folder: &TileFolder, members: &[Arc<Tab>], width: f32
         .into_any_element()
 }
 
-fn cell_element(c: &Chrome, cell: &TileCell, width: f32, drops: &DropContext) -> AnyElement {
+fn cell_element(
+    c: &Chrome,
+    glass_group: u64,
+    cell: &TileCell,
+    width: f32,
+    drops: &DropContext,
+) -> AnyElement {
     match cell {
-        TileCell::Tab(tab) => tile(c, tab, width, drops, None, None),
+        TileCell::Tab(tab) => tile(c, glass_group, tab, width, drops, None, None),
         TileCell::Folder { folder, members } => match folders::shown_folder_tab(c, members) {
             Some(tab) => div()
                 .relative()
                 .flex_none()
                 .child(tile(
                     c,
+                    glass_group,
                     &tab,
                     width,
                     drops,
@@ -797,7 +825,7 @@ fn cell_element(c: &Chrome, cell: &TileCell, width: f32, drops: &DropContext) ->
                 ))
                 .child(folders::folder_badge(c))
                 .into_any_element(),
-            None => folder_tile(c, folder, members, width),
+            None => folder_tile(c, glass_group, folder, members, width),
         },
     }
 }
@@ -910,7 +938,14 @@ fn folderable(c: &Chrome) -> std::rc::Rc<std::collections::HashSet<TabId>> {
     ids
 }
 
-pub fn pinned_grid(c: &Chrome, tiles: &[Arc<Tab>], inner_width: f32, floor: f32) -> AnyElement {
+pub fn pinned_grid(
+    c: &Chrome,
+    profile: &ProfileId,
+    tiles: &[Arc<Tab>],
+    inner_width: f32,
+    floor: f32,
+) -> AnyElement {
+    let glass_group = pinned_grid_glass_group(profile.as_str());
     let balanced = c.state.settings.balanced_top_apps;
     let dragging = drag::snapshot(c);
     let dragged_tile = dragging
@@ -988,7 +1023,7 @@ pub fn pinned_grid(c: &Chrome, tiles: &[Arc<Tab>], inner_width: f32, floor: f32)
     let mut children: Vec<AnyElement> = cells
         .iter()
         .map(|cell| {
-            let element = cell_element(c, cell, width, &drops);
+            let element = cell_element(c, glass_group, cell, width, &drops);
             let ring = cell_head(cell).and_then(|head| {
                 rings
                     .iter()
@@ -1113,7 +1148,7 @@ mod tests {
     }
 
     #[test]
-    fn a_selected_glass_tile_draws_a_white_two_point_ring() {
+    fn a_selected_glass_tile_draws_a_soft_light_two_point_ring() {
         let theme = IconTheme::Default;
         let look = glass_ring(
             glass_selection(tile_look(&dock_selection(
@@ -1123,7 +1158,10 @@ mod tests {
             ))),
             theme,
         );
-        assert_eq!(look.ring, Some((Hsla::white(), GLASS_RING)));
+        assert_eq!(
+            look.ring,
+            Some((Hsla::white().opacity(SOFT_LIGHT_RING_ALPHA), GLASS_RING))
+        );
         assert!(look.inner.is_none());
         let blur = IconTheme::Blur {
             mean: RgbaColor::hex(0x3366CC),
@@ -1142,6 +1180,38 @@ mod tests {
             tinted.ring,
             Some((hsla(RgbaColor::hex(0x3366CC)), GLASS_RING))
         );
+    }
+
+    #[test]
+    fn dark_tinted_glass_tiles_never_draw_an_opaque_white_border() {
+        let green = ardia_theme::Theme::preset(
+            ardia_theme::profile_theme::ThemeFamily::Preset(
+                ardia_theme::tokens::ProfileColor::Green,
+            ),
+            true,
+        );
+        let template = IconTheme::Template {
+            mean: RgbaColor::hex(0x111111),
+            spread: 0.0,
+        };
+        for theme in [IconTheme::Default, template] {
+            let look = glass_ring(
+                glass_selection(tile_look(&dock_selection(
+                    theme,
+                    &green.roles,
+                    SelectionStyle::Glass,
+                ))),
+                theme,
+            );
+            let (color, width) = look.ring.expect("selected glass tile has a ring");
+            assert_eq!(width, GLASS_RING);
+            assert!(
+                (color.a - SOFT_LIGHT_RING_ALPHA).abs() < 1e-4,
+                "expected soft-light ring alpha {SOFT_LIGHT_RING_ALPHA}, got {}",
+                color.a
+            );
+            assert!(color.a < 0.5, "glass tile ring must not be opaque white");
+        }
     }
 
     #[test]

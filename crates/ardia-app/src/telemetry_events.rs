@@ -99,6 +99,7 @@ pub fn resource_usage() -> Option<Usage> {
     {
         let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
         if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0 {
+            #[allow(clippy::useless_conversion)]
             let ms = |t: libc::timeval| t.tv_sec * 1000 + i64::from(t.tv_usec) / 1000;
             return Some(Usage {
                 page_ins: usage.ru_majflt,
@@ -1169,15 +1170,11 @@ fn list_tasks(coordinator: &AppCoordinator, consent: Option<Consent>, warm_up: b
             .map(|reply| tasks_of(&reply))
             .unwrap_or_default();
         if warm_up {
-            let _ = std::thread::Builder::new()
-                .name("ardia-memory-sample".into())
-                .spawn(move || {
-                    std::thread::sleep(Duration::from_secs(2));
-                    if let Some(coordinator) = me.upgrade() {
-                        coordinator
-                            .post(move |coordinator| list_tasks(coordinator, consent, false));
-                    }
-                });
+            crate::counted::schedule_under("memory-sample", Duration::from_secs(2), move || {
+                if let Some(coordinator) = me.upgrade() {
+                    coordinator.post(move |coordinator| list_tasks(coordinator, consent, false));
+                }
+            });
             return;
         }
         send_memory(&tasks, tabs, consent.as_ref());
@@ -1399,6 +1396,42 @@ pub fn hang_bucket(ms: i64) -> &'static str {
         .iter()
         .find(|(limit, _)| ms < *limit)
         .map_or("renderer_unresponsive_over_2m", |(_, field)| field)
+}
+
+const ENGINE_COUNTS: [(&str, &str); 4] = [
+    ("keptFramesHeld", "kept_frames_held"),
+    ("keptFramesReleasedAtLimit", "kept_frames_released_at_limit"),
+    (
+        "keptFramesReleasedUnderPressure",
+        "kept_frames_released_under_pressure",
+    ),
+    ("memorySaverKeptPageRearms", "memory_saver_kept_tab_rearms"),
+];
+
+const MOST_PER_ENGINE_COUNT: u64 = 10_000;
+
+pub(crate) fn note_engine_counts(payload: &Value) {
+    let Some(counts) = payload.get("counts").and_then(Value::as_object) else {
+        return;
+    };
+    let Some(at) = payload
+        .get("at")
+        .and_then(Value::as_f64)
+        .filter(|at| at.is_finite())
+    else {
+        return;
+    };
+    let Some(consent) = ardia_telemetry::consent::consent_for_engine_count(at) else {
+        return;
+    };
+    if ardia_telemetry::counts::consent_in_scope().as_ref() != Some(&consent) {
+        return;
+    }
+    for (key, field) in ENGINE_COUNTS {
+        if let Some(by) = counts.get(key).and_then(Value::as_u64) {
+            ardia_telemetry::counts::add_for(Some(&consent), field, by.min(MOST_PER_ENGINE_COUNT));
+        }
+    }
 }
 
 fn close_hang(tab: &str, exited: bool, consent: Option<&Consent>) {
@@ -1687,6 +1720,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn freeze_and_suggest_mappings_match_the_old_tables() {
         assert_eq!(tabs_floor(0), 0);
         assert_eq!(tabs_floor(24), 10);

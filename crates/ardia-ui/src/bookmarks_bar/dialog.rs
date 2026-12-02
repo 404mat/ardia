@@ -599,6 +599,9 @@ pub fn render_prompt(
     let (cancel, create) = (ctx.clone(), ctx.clone());
     let panel = gpui::visual_effect(gpui::VisualEffectMaterial::Sheet)
         .blending(gpui::VisualEffectBlending::WithinWindow)
+        .appearance(crate::primitives::theme_bridge::backdrop_appearance(
+            p.surface_dark,
+        ))
         .id("bookmark-prompt")
         .debug_selector(|| "bookmark-prompt".into())
         .occlude()
@@ -799,6 +802,7 @@ pub fn render(
     let p = ctx.p;
     let ui = ctx.ui.read(cx);
     let dialog = ui.dialog.as_ref()?;
+    let escape_keeps = matches!(dialog, Dialog::Added { .. } | Dialog::AllTabs { .. });
     let fields = dialog.fields();
     let tree = tree?;
     let template = template(ctx);
@@ -980,6 +984,16 @@ pub fn render(
             .child(title),
     )
     .children(body);
+    let escape = ctx.clone();
+    let panel = crate::primitives::sheets::SheetFocus::new("bookmark-dialog", panel).on_dismiss(
+        move |_, cx| {
+            if escape_keeps {
+                done(&escape, cx);
+            } else {
+                close(&escape, cx);
+            }
+        },
+    );
     let dismiss = ctx.clone();
     let dismiss_placed = placed;
     let backdrop = div()

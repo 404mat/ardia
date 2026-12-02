@@ -15,10 +15,34 @@ const GROUPS: &[(&str, &str)] = &[
     ("text/*", "public.text"),
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UploadAsk {
     pub multiple: bool,
     pub directories: bool,
+    pub origin: String,
+    pub documents: Option<i32>,
+}
+
+pub fn frame_origin(protocol: &str, host: &str, port: isize) -> String {
+    let scheme = protocol.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return String::new();
+    }
+    let host = host.trim();
+    if host.is_empty() {
+        return String::new();
+    }
+    let bracketed = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    let raw = if port > 0 && port <= u16::MAX as isize {
+        format!("{scheme}://{bracketed}:{port}/")
+    } else {
+        format!("{scheme}://{bracketed}/")
+    };
+    crate::webkit::site_settings::origin_of(&raw).unwrap_or_default()
 }
 
 pub type Answerer = Arc<dyn Fn(&TabId, &UploadAsk) -> ArmedPanel + Send + Sync>;
@@ -90,6 +114,7 @@ pub(crate) mod mac {
 
     use super::{
         ALL_FILES, Accepted, CUSTOM_FILES, FORMAT_LABEL, MAX_ACCEPTED_RAW, UploadAsk, accepted,
+        frame_origin,
     };
 
     pub struct ChooserIvars {
@@ -198,13 +223,28 @@ pub(crate) mod mac {
         read_strings(&found)
     }
 
-    pub fn ask_of(parameters: &AnyObject) -> UploadAsk {
+    pub fn ask_of(parameters: &AnyObject, frame: &AnyObject) -> UploadAsk {
         unsafe {
             let multiple: Bool = msg_send![parameters, allowsMultipleSelection];
             let directories: Bool = msg_send![parameters, allowsDirectories];
+            let security: Option<Retained<AnyObject>> = msg_send![frame, securityOrigin];
+            let origin = security
+                .map(|origin| {
+                    let protocol: Option<Retained<NSString>> = msg_send![&*origin, protocol];
+                    let host: Option<Retained<NSString>> = msg_send![&*origin, host];
+                    let port: isize = msg_send![&*origin, port];
+                    frame_origin(
+                        &protocol.map(|s| s.to_string()).unwrap_or_default(),
+                        &host.map(|s| s.to_string()).unwrap_or_default(),
+                        port,
+                    )
+                })
+                .unwrap_or_default();
             UploadAsk {
                 multiple: multiple.as_bool(),
                 directories: directories.as_bool(),
+                origin,
+                documents: None,
             }
         }
     }
@@ -288,7 +328,7 @@ pub(crate) mod mac {
 
     pub fn show(
         window: &AnyObject,
-        ask: UploadAsk,
+        ask: &UploadAsk,
         parameters: &AnyObject,
         done: Picked,
     ) -> Option<Retained<AnyObject>> {
@@ -365,6 +405,22 @@ mod tests {
         assert_eq!(picks(two, true), Some(owned(&["/a", "/b"])));
         assert_eq!(picks(owned(&[""]), true), None);
         assert_eq!(picks(Vec::new(), false), None);
+    }
+
+    #[test]
+    fn frame_origin_matches_web_origin_rules() {
+        assert_eq!(
+            frame_origin("HTTPS", "Example.COM", 443),
+            "https://example.com"
+        );
+        assert_eq!(
+            frame_origin("http", "example.com", 8080),
+            "http://example.com:8080"
+        );
+        assert_eq!(frame_origin("http", "example.com", 0), "http://example.com");
+        assert_eq!(frame_origin("http", "::1", 8080), "http://[::1]:8080");
+        assert_eq!(frame_origin("file", "", 0), "");
+        assert_eq!(frame_origin("https", "", 0), "");
     }
 
     #[cfg(target_os = "macos")]

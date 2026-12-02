@@ -337,7 +337,16 @@ impl BrowserState {
     fn closed_for_launch(mut self, now: Millis) -> BrowserState {
         let ids = crate::ids::IdGen::with_launch(crate::ids::to_base36(now.max(0) as u64));
         let windows: Vec<WindowId> = self.window_order.iter().cloned().collect();
+        let main_windows: Vec<Arc<BrowserWindow>> = windows
+            .iter()
+            .filter_map(|id| self.windows.get(id))
+            .filter(|w| w.kind == WindowKind::Main)
+            .cloned()
+            .collect();
         let mut tx = crate::actions::Tx::new(&mut self, now, &ids);
+        for w in &main_windows {
+            tx.park_pins_for_launch(w);
+        }
         for w in windows {
             tx.close_window(&w, false);
         }
@@ -412,6 +421,14 @@ impl BrowserState {
         (source_shown && own).then_some(peek)
     }
 
+    pub fn tab_is_active_or_peek(&self, window: &str, tab: &TabId) -> bool {
+        self.active_tab(window)
+            .is_some_and(|active| active.id == *tab)
+            || self
+                .shown_peek(window)
+                .is_some_and(|peek| peek.tab_id == *tab)
+    }
+
     pub fn fullscreen_tab(&self, window: &str) -> Option<&Arc<Tab>> {
         let full = |id: &str| self.tabs.get(id).filter(|t| t.live.fullscreen);
         if let Some(peek) = self.shown_peek(window)
@@ -452,6 +469,32 @@ impl BrowserState {
             .is_some_and(|t| t.is_pinned() || crate::groups::in_pinned_group(&self.groups, tab))
     }
 
+    pub fn kept_with_top_app(&self, tab: &TabId) -> bool {
+        if !self.in_pinned_container(tab.as_str()) {
+            return false;
+        }
+        let is_tile = |id: &TabId| {
+            self.tabs
+                .get(id)
+                .is_some_and(|t| t.pin.as_ref().is_some_and(TabPin::is_tile))
+        };
+        if is_tile(tab) {
+            return true;
+        }
+        self.split_of(tab.as_str()).is_some_and(|split| {
+            split
+                .tab_ids()
+                .iter()
+                .any(|p| self.in_pinned_container(p.as_str()) && is_tile(p))
+        })
+    }
+
+    pub(crate) fn ignored_on_close(&self, tab: &Tab, keep_top_apps: bool) -> bool {
+        tab.is_unloaded()
+            || self.hidden_empty_card(tab)
+            || (keep_top_apps && self.kept_with_top_app(&tab.id))
+    }
+
     fn closing_closes_window(&self, tab: &TabId) -> bool {
         let Some(listed) = self.tab(tab.as_str()) else {
             return false;
@@ -459,12 +502,13 @@ impl BrowserState {
         let Some(w) = self.window(listed.window_id.as_str()) else {
             return false;
         };
+        let keep = self.settings.keep_top_apps_running;
         listed.profile_id == w.profile_id
             && !self.in_pinned_container(tab.as_str())
             && self
                 .view_tabs(w.id.as_str(), None)
                 .iter()
-                .all(|t| t.id == *tab || t.is_unloaded())
+                .all(|t| t.id == *tab || self.ignored_on_close(t, keep))
     }
 
     fn pinned_items_remain_without(&self, tab: &TabId) -> bool {
@@ -591,6 +635,14 @@ impl BrowserState {
     }
 
     pub fn last_active_profile(&self) -> ProfileId {
+        if let Some(main) = self
+            .focus_order
+            .iter()
+            .filter_map(|id| self.windows.get(id))
+            .find(|w| w.kind == WindowKind::Main && self.profiles.contains_key(&w.profile_id))
+        {
+            return main.profile_id.clone();
+        }
         if let Some(last) = self
             .last_profile_id
             .as_ref()
