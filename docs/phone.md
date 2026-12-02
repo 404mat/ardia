@@ -5570,12 +5570,18 @@ under it where the Mac has one, no icon tile. Titles and section headers use the
 - Telemetry: `settings_panes_opened` counts a pane opening (not which pane).
 
 Appearance (`AppearancePage.swift`, `ColorChoiceRows.swift`):
+- Preview (ours, #6248): the page opens on a picture of the bar over a sample page, drawn with the real
+  `ChromeSurface` over a `FrostSource`, so Color, Glass or Classic, Clarity and Match Bar to Page change it as they
+  change. The sample page takes the scheme opposite the app's, so Match Bar to Page shows a difference. Both phones
+  share `AppearancePreview.tsx` (iPhone hosts it in the Form through `RNHostView`); hidden in Material You. VoiceOver
+  and TalkBack read it as one image whose label names the style, the clarity and the switch.
 - Colour: the word "Color" over nine swatches in one row (`ColorSwatch`: 26 pt circle, a 2 pt ring 3 pt out when
   chosen, 44 pt hit height, `Motion.snappy` spring 0.2/1), then a `Toggle` "Match My Mac" when sync is on.
   The Expo app shows the nine presets and a tenth swatch, Custom, in two rows of five (2026-11-22). See "Custom theme"
   below.
-- "Interface style" section: `CheckmarkRow`s Glass, Classic (a semibold checkmark in `formAccent`,
-  the row a plain `Button` tinted primary, `.isSelected` trait). Footer: "Reduce Transparency in iOS Settings always
+- "Interface style" section: Glass and Classic as two pictures side by side, like Light and Dark in iOS Settings
+  (#6248, `InterfaceStylePictures`): each a small page with its bar, a `formAccent` ring and filled check when
+  chosen, radio role and selected state for VoiceOver and TalkBack; Android greys them out with Material You on. Footer: "Reduce Transparency in iOS Settings always
   uses Classic." The phone's default is Glass. It has no Match My Mac here: a Mac's Classic is a desktop choice, and
   following it once left synced iPhones without the glass and the Clarity slider while Android had both (#4986). A
   saved Match My Mac reads as Glass. Colour and Light or dark still follow the Mac.
