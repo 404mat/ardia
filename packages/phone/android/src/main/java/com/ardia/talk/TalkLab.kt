@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.ardia.phone.LaunchExtras
 import java.io.File
+import java.util.Locale
 
 object TalkLab {
     const val MODELS = "ArdiaTalkToMeModels"
@@ -48,7 +49,6 @@ object TalkLab {
         val session = sessions.begin(launch.outputs)
         Thread({
             val started = SystemClock.elapsedRealtime()
-            val wasStaged = TalkVoiceFolder.staged(launch.store) != null
             val folder = runCatching { TalkVoiceFolder.installFrom(launch.models, launch.roots, launch.store) }
             main.post {
                 folder.onFailure {
@@ -60,7 +60,7 @@ object TalkLab {
                         lease.close()
                         return@post
                     }
-                    Log.i(TAG, "TALKTOME voice ${if (wasStaged) "already staged" else "copied and checked"} after ${SystemClock.elapsedRealtime() - started} ms")
+                    Log.i(TAG, "TALKTOME voice ${if (lease.copied) "copied and checked" else "already staged"} after ${SystemClock.elapsedRealtime() - started} ms")
                     runCatching { load(session, launch, lease) }.onFailure {
                         lease.close()
                         Log.i(TAG, "TALKTOME failed: ${it.message}")
@@ -80,10 +80,11 @@ object TalkLab {
             Log.i(TAG, "TALKTOME failed: nothing to say")
             return null
         }
-        val recordPath = (arguments[RECORD] as? String)?.takeIf { it.isNotBlank() }
-        val outputs = recordPath?.let { TalkLabSessions.outputs(it, roots) }
-        if (recordPath != null && outputs == null) {
-            Log.i(TAG, "TALKTOME recording refused: it and its .txt must be two different files inside the app's own storage")
+        val recordName = (arguments[RECORD] as? String)?.takeIf { it.isNotBlank() }
+        val labFolder = File(activity.getExternalFilesDir(null) ?: activity.filesDir, TalkLabSessions.FOLDER)
+        val outputs = recordName?.let { TalkLabSessions.outputs(it, labFolder) }
+        if (recordName != null && outputs == null) {
+            Log.i(TAG, "TALKTOME recording refused: give a plain file name ending in .wav; it is written to ${labFolder.path}")
         }
         val switchAfter = number(arguments[SWITCH_AFTER])
         return Launch(
@@ -133,7 +134,7 @@ object TalkLab {
             Log.i(TAG, "TALKTOME utterance: $index")
             session.noteBlock(index, text)
         }
-        loaded.onProgress = { fraction -> Log.i(TAG, "TALKTOME progress %.2f".format(fraction)) }
+        loaded.onProgress = { fraction -> Log.i(TAG, "TALKTOME progress %.2f".format(Locale.ROOT, fraction)) }
         loaded.onFailure = { message ->
             Log.i(TAG, "TALKTOME failed: $message")
             session.end()

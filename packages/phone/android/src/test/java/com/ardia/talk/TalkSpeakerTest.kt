@@ -236,7 +236,7 @@ class TalkSpeakerTest {
     }
 
     @Test
-    fun aPauseBetweenTwoWatchTicksDoesNotCountTowardsAStall() {
+    fun aPauseIsLeftOutOfTheStallTimeWithoutLosingTheStallBeforeIt() {
         speaker.play(listOf("only"))
         seams.runAll()
         val track = seams.tracks.single()
@@ -247,10 +247,40 @@ class TalkSpeakerTest {
         speaker.pause()
         seams.advance(800)
         speaker.resume()
-        seams.advance(1_100)
-        assertEquals("2.2 s of unpaused stall is not yet a dead track", 1, seams.tracks.size)
-        seams.advance(TalkSpeaker.STALL_MILLIS)
-        assertEquals(2, seams.tracks.size)
+        seams.advance(2_099)
+        assertEquals("the 4 s tick follows 2.2 s of unpaused stall", 1, seams.tracks.size)
+        seams.advance(1)
+        assertEquals("the 5 s tick follows 3.2 s of unpaused stall, the 1.1 s before the pause included", 2, seams.tracks.size)
+    }
+
+    @Test
+    fun aWatchTickDuringAPauseKeepsTheStallBeforeThePause() {
+        speaker.play(listOf("only"))
+        seams.runAll()
+        seams.tracks.single().head = 1
+        seams.advance(TalkSpeaker.WATCH_MILLIS)
+        seams.advance(TalkSpeaker.WATCH_MILLIS)
+        seams.advance(100)
+        speaker.pause()
+        seams.advance(1_400)
+        speaker.resume()
+        seams.advance(2_499)
+        assertEquals("the 5 s tick follows 2.6 s of unpaused stall", 1, seams.tracks.size)
+        seams.advance(1)
+        assertEquals("the 6 s tick follows 3.6 s, the 1.1 s before the pause included", 2, seams.tracks.size)
+    }
+
+    @Test
+    fun aLongPauseNeverCountsTowardsAStall() {
+        speaker.play(listOf("only"))
+        seams.runAll()
+        seams.tracks.single().head = 1
+        seams.advance(TalkSpeaker.WATCH_MILLIS)
+        speaker.pause()
+        seams.advance(10 * TalkSpeaker.STALL_MILLIS)
+        speaker.resume()
+        seams.advance(TalkSpeaker.STALL_MILLIS - 1)
+        assertEquals(1, seams.tracks.size)
     }
 
     @Test

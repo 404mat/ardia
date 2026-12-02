@@ -2,6 +2,7 @@ package com.ardia.talk
 
 import java.io.File
 import java.nio.file.Files
+import java.util.Locale
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,7 +36,8 @@ class TalkLabSessionsTest {
     private var clock = 0L
     private val reports = mutableListOf<String>()
     private val sessions = TalkLabSessions(now = { clock }, report = { reports += it })
-    private val outputs = TalkLabSessions.outputs(File(root, "run.wav").path, listOf(root))!!
+    private val labFolder = File(root, TalkLabSessions.FOLDER)
+    private val outputs = TalkLabSessions.outputs("run.wav", labFolder)!!
 
     @After
     fun cleanUp() {
@@ -106,18 +108,56 @@ class TalkLabSessionsTest {
     }
 
     @Test
-    fun theRecordingAndItsBlockLogMustBeTwoFilesInsideTheAllowedRoots() {
-        assertNotNull(TalkLabSessions.outputs(File(root, "ok.wav").path, listOf(root)))
-        val wav = File(root, "same.wav").apply { writeText("wav") }
-        Files.createSymbolicLink(File(root, "same.wav.txt").toPath(), wav.toPath())
-        assertNull(TalkLabSessions.outputs(wav.path, listOf(root)))
-        val linked = File(root, "linked.wav").apply { writeText("wav") }
-        Files.createLink(File(root, "linked.wav.txt").toPath(), linked.toPath())
-        assertNull(TalkLabSessions.outputs(linked.path, listOf(root)))
-        val outside = Files.createTempDirectory("talk-lab-outside").toFile()
-        assertNull(TalkLabSessions.outputs(File(outside, "out.wav").path, listOf(root)))
-        Files.createSymbolicLink(File(root, "away.wav.txt").toPath(), File(outside, "log.txt").toPath())
-        assertNull(TalkLabSessions.outputs(File(root, "away.wav").path, listOf(root)))
-        outside.deleteRecursively()
+    fun theBlockLogReadsTheSameInEveryLocale() {
+        val before = Locale.getDefault()
+        Locale.setDefault(Locale.GERMANY)
+        try {
+            val session = sessions.begin(outputs)
+            session.attach(FakeSpeaker())
+            clock = 1_500
+            session.noteBlock(0, "Hallo.")
+            session.end()
+        } finally {
+            Locale.setDefault(before)
+        }
+        assertEquals("1.500\t0\tHallo.\n", outputs.blockLog.readText())
+    }
+
+    @Test
+    fun recordingsGoOnlyIntoTheLabFolderUnderAPlainName() {
+        assertEquals(File(labFolder, "run.wav"), outputs.recording)
+        assertEquals(File(labFolder, "run.wav.txt"), outputs.blockLog)
+        for (name in listOf("", "run", "run.txt", ".run.wav", "../run.wav", "a/run.wav", "/data/run.wav", "a\\run.wav", "run\u0000.wav", "run.wav/", "x".repeat(200) + ".wav")) {
+            assertNull(name, TalkLabSessions.outputs(name, labFolder))
+        }
+    }
+
+    @Test
+    fun aPreviousLabRecordingMayBeReplacedButNoLinkOrFolderIsWrittenThrough() {
+        File(labFolder, "again.wav").writeText("an earlier recording")
+        File(labFolder, "again.wav.txt").writeText("an earlier list")
+        assertNotNull(TalkLabSessions.outputs("again.wav", labFolder))
+        assertEquals("an earlier recording", File(labFolder, "again.wav").readText())
+        val privateFile = File(root, "app.db").apply { writeText("data") }
+        Files.createSymbolicLink(File(labFolder, "linked.wav").toPath(), privateFile.toPath())
+        assertNull(TalkLabSessions.outputs("linked.wav", labFolder))
+        Files.createSymbolicLink(File(labFolder, "dangling.wav.txt").toPath(), File(root, "not-yet.txt").toPath())
+        assertNull(TalkLabSessions.outputs("dangling.wav", labFolder))
+        File(labFolder, "hard.wav").writeText("wav")
+        Files.createLink(File(labFolder, "hard.wav.txt").toPath(), File(labFolder, "hard.wav").toPath())
+        assertNull(TalkLabSessions.outputs("hard.wav", labFolder))
+        File(labFolder, "folder.wav").mkdirs()
+        assertNull(TalkLabSessions.outputs("folder.wav", labFolder))
+        assertEquals("data", privateFile.readText())
+    }
+
+    @Test
+    fun aLabFolderThatIsALinkOrAFileIsRefused() {
+        val elsewhere = File(root, "elsewhere").apply { mkdirs() }
+        val linkedFolder = File(root, "linked-lab")
+        Files.createSymbolicLink(linkedFolder.toPath(), elsewhere.toPath())
+        assertNull(TalkLabSessions.outputs("run.wav", linkedFolder))
+        val fileInPlace = File(root, "file-lab").apply { writeText("not a folder") }
+        assertNull(TalkLabSessions.outputs("run.wav", fileInPlace))
     }
 }

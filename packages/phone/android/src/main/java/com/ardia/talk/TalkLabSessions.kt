@@ -2,6 +2,8 @@ package com.ardia.talk
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.util.Locale
 
 internal class TalkLabSessions(private val now: () -> Long, private val report: (String) -> Unit) {
     interface Speaker {
@@ -37,7 +39,7 @@ internal class TalkLabSessions(private val now: () -> Long, private val report: 
         }
 
         fun noteBlock(index: Int, text: String) {
-            if (!ended) blocks.append("%.3f\t%d\t%s\n".format((now() - began) / 1000.0, index, text))
+            if (!ended) blocks.append("%.3f\t%d\t%s\n".format(Locale.ROOT, (now() - began) / 1000.0, index, text))
         }
 
         fun elapsed(): Long = now() - began
@@ -70,20 +72,30 @@ internal class TalkLabSessions(private val now: () -> Long, private val report: 
     }
 
     companion object {
-        fun outputs(path: String, roots: List<File>): Outputs? {
-            val recording = inside(File(path), roots) ?: return null
-            val blockLog = inside(File("$path.txt"), roots) ?: return null
+        const val FOLDER = "talk-lab"
+        private val NAME = Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}\\.wav")
+
+        fun outputs(name: String, folder: File): Outputs? {
+            if (!NAME.matches(name) || !ownFolder(folder)) return null
+            val recording = File(folder, name)
+            val blockLog = File(folder, "$name.txt")
+            if (!absentOrPlainFile(recording) || !absentOrPlainFile(blockLog)) return null
             return Outputs(recording, blockLog).takeIf { !sameFile(recording, blockLog) }
         }
 
-        private fun sameFile(one: File, other: File): Boolean =
-            one == other || (one.exists() && other.exists() && runCatching { Files.isSameFile(one.toPath(), other.toPath()) }.getOrDefault(true))
+        private fun ownFolder(folder: File): Boolean =
+            runCatching {
+                val path = folder.toPath()
+                if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) Files.createDirectories(path)
+                Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+            }.getOrDefault(false)
 
-        private fun inside(file: File, roots: List<File>): File? {
-            if (runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(true)) return null
-            val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return null
-            val allowed = roots.any { root -> runCatching { canonical.path.startsWith(root.canonicalPath + File.separator) }.getOrDefault(false) }
-            return canonical.takeIf { allowed }
+        private fun absentOrPlainFile(file: File): Boolean {
+            val path = file.toPath()
+            return !Files.exists(path, LinkOption.NOFOLLOW_LINKS) || Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
         }
+
+        private fun sameFile(one: File, other: File): Boolean =
+            one.exists() && other.exists() && runCatching { Files.isSameFile(one.toPath(), other.toPath()) }.getOrDefault(true)
     }
 }

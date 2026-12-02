@@ -206,6 +206,9 @@ android {
       test.systemProperty("ardia.phoneSchema", phoneSchema.absolutePath)
       test.inputs.file(phoneSchema).withPropertyName("phoneSchema").withPathSensitivity(PathSensitivity.RELATIVE)
       test.inputs.dir(file("../ios/ArdiaKit/Sources/ArdiaBrowser/Web")).withPropertyName("iphonePageScripts").withPathSensitivity(PathSensitivity.RELATIVE)
+      test.inputs.file(file("${repository}/scripts/security/hostile-inputs.mjs")).withPropertyName("hostileInputs").withPathSensitivity(PathSensitivity.RELATIVE)
+      test.inputs.file(file("${repository}/apps/phone/ios/TalkToMe/voices.tsv")).withPropertyName("talkVoices").withPathSensitivity(PathSensitivity.RELATIVE)
+      test.inputs.files(file("${repository}/apps/phone/src/components/ui/tokens.ts"), file("${repository}/apps/phone/src/lib/readableInk.ts")).withPropertyName("phoneInkSources").withPathSensitivity(PathSensitivity.RELATIVE)
       findProperty('ardiaBlockingLists')?.with { lists ->
         test.systemProperty("ardia.blockingLists", lists)
         test.inputs.files(lists).withPropertyName("blockingLists").withPathSensitivity(PathSensitivity.RELATIVE)

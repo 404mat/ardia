@@ -11,10 +11,7 @@ import android.os.Process
 import android.os.SystemClock
 import androidx.annotation.MainThread
 import java.io.File
-import java.io.IOException
 import java.io.RandomAccessFile
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -88,8 +85,9 @@ class TalkSpeaker internal constructor(
     private var needsRestart = false
     private var deadRestarts = 0
     private var stallSince = 0L
+    private var pausedAt = -1L
     private var closed = false
-    private var recorder: Recorder? = null
+    private var recorder: TalkRecorder? = null
 
     private class VoiceRequest(val name: String, val waiters: List<(Result<Unit>) -> Unit>)
 
@@ -110,15 +108,7 @@ class TalkSpeaker internal constructor(
 
     fun record(file: File): Result<Unit> {
         finishRecording().onFailure { onRecordingFailed?.invoke(it) }
-        return runCatching {
-            val opened = seams.recordingFile(file)
-            try {
-                Recorder(opened)
-            } catch (failure: Exception) {
-                runCatching { opened.close() }
-                throw failure
-            }
-        }.onSuccess { recorder = it }.map { }
+        return runCatching { TalkRecorder.open(seams.recordingFile(file)) }.onSuccess { recorder = it }.map { }
     }
 
     fun finishRecording(): Result<Unit> {
@@ -135,13 +125,15 @@ class TalkSpeaker internal constructor(
     fun pause() {
         if (!isSpeaking || isPaused) return
         isPaused = true
+        pausedAt = seams.now()
         playback?.pause()
     }
 
     fun resume() {
         if (!isSpeaking || !isPaused) return
         isPaused = false
-        stallSince = seams.now()
+        if (pausedAt >= 0) stallSince += seams.now() - pausedAt
+        pausedAt = -1L
         val current = playback
         if (needsRestart || current == null) {
             start(blocks, currentBlock)
@@ -190,6 +182,7 @@ class TalkSpeaker internal constructor(
             return
         }
         stallSince = seams.now()
+        pausedAt = -1L
         watch(current, -1L)
     }
 
@@ -253,9 +246,13 @@ class TalkSpeaker internal constructor(
             if (playback !== current) return@mainAfter
             heard(current)
             if (playback !== current) return@mainAfter
+            if (isPaused) {
+                watch(current, lastHead)
+                return@mainAfter
+            }
             val now = seams.now()
             val head = current.head()
-            if (isPaused || head != lastHead || !current.hasQueuedAudio(head)) stallSince = now
+            if (head != lastHead || !current.hasQueuedAudio(head)) stallSince = now
             if (now - stallSince >= STALL_MILLIS) {
                 current.markDead()
                 restartAfterDeadTrack(current)
@@ -314,7 +311,7 @@ class TalkSpeaker internal constructor(
         finished?.invoke()
     }
 
-    private inner class Playback(rate: Float, private val recorder: Recorder?) {
+    private inner class Playback(rate: Float, private val recorder: TalkRecorder?) {
         private val lock = ReentrantLock()
         private val room = lock.newCondition()
         private val askedAt = seams.now()
@@ -467,54 +464,6 @@ class TalkSpeaker internal constructor(
         }
     }
 
-    private class Recorder(file: RandomAccessFile) {
-        private val lock = Any()
-        private var out: RandomAccessFile? = file.apply {
-            setLength(0)
-            write(ByteArray(WAV_HEADER))
-        }
-        private var samples = 0L
-        private var failure: IOException? = null
-
-        fun write(pcm: FloatArray) {
-            synchronized(lock) {
-                val target = out ?: return
-                val bytes = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-                for (sample in pcm) bytes.putShort((sample.coerceIn(-1f, 1f) * 32767f).toInt().toShort())
-                try {
-                    target.write(bytes.array())
-                    samples += pcm.size
-                } catch (error: IOException) {
-                    failure = error
-                    out = null
-                    runCatching { target.close() }
-                }
-            }
-        }
-
-        fun finish(): Result<Unit> {
-            synchronized(lock) {
-                failure?.let { return Result.failure(it) }
-                val target = out ?: return Result.success(Unit)
-                out = null
-                return finishWriting(target)
-            }
-        }
-
-        private fun finishWriting(target: RandomAccessFile): Result<Unit> =
-            runCatching {
-                target.use {
-                    val data = (samples * 2).coerceAtMost(Int.MAX_VALUE.toLong() - 36).toInt()
-                    val header = ByteBuffer.allocate(WAV_HEADER).order(ByteOrder.LITTLE_ENDIAN)
-                        .put("RIFF".toByteArray()).putInt(36 + data).put("WAVEfmt ".toByteArray()).putInt(16)
-                        .putShort(1).putShort(1).putInt(SAMPLE_RATE).putInt(SAMPLE_RATE * 2).putShort(2).putShort(16)
-                        .put("data".toByteArray()).putInt(data)
-                    it.seek(0)
-                    it.write(header.array())
-                }
-            }
-    }
-
     private class AudioTrackOutput(onHead: () -> Unit, main: Handler) : Track {
         private val track = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -602,7 +551,6 @@ class TalkSpeaker internal constructor(
         private const val PROGRESS_FRAMES = SAMPLE_RATE / 10
         private const val BUFFER_FRAMES = SAMPLE_RATE / 2
         private const val WAIT_MILLIS = 20L
-        private const val WAV_HEADER = 44
 
         fun load(models: File, voice: String?, warmUp: Boolean = true, threads: Int = Phonon.DEFAULT_THREADS, done: (Result<TalkSpeaker>) -> Unit) {
             val seams = AndroidSeams()

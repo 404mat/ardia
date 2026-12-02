@@ -2307,11 +2307,14 @@ xn-ptts' C library `libptts_ffi.so`.
   `install` its archive's entries the same way. That is its row in `boundaries.json`.
 - **Testing** (lab and debug builds). `ArdiaTalkToMeModels <folder>` loads a voice folder pushed to the app's
   external files folder, and reads `ArdiaTalkToMeSay` (blocks split by ` | `, else a sample line) aloud;
-  `ArdiaTalkToMeRecord <path.wav>` records the PCM Phonon generated, as it was generated: it is written before the
+  `ArdiaTalkToMeRecord <name.wav>` records the PCM Phonon generated, as it was generated: it is written before the
   `AudioTrack` takes it, so a failed track write can leave samples that never played, and it leaves out the track's
-  final padding. It is not proof of what played. `<path.wav>.txt` lists each block; both paths must resolve to two
-  different files inside the app's own storage, or neither is written, and the list is written only for a session
-  whose recording opened;
+  final padding. It is not proof of what played. `<name.wav>.txt` lists each block. The name is a plain file name
+  (letters, digits, `.`, `_` and `-`, ending in `.wav`), and both files go only into the lab's own folder,
+  `talk-lab` in the app's external files folder (`/sdcard/Android/data/<package>/files/talk-lab/`). A link, a folder
+  or a pair that is one file under two names is refused and nothing is written, so no launch can point the recorder
+  at another of the app's files; an earlier recording of the same name is replaced. The list is written only for a
+  session whose recording opened;
   `ArdiaTalkToMeVoice`, `ArdiaTalkToMeSpeed`, `ArdiaTalkToMeWarmUp false` and `ArdiaTalkToMeStopAfter <s>`, and `ArdiaTalkToMeSwitchVoice <name>` with `ArdiaTalkToMeSwitchAfter <s>`, and `ArdiaTalkToMePauseAfter <s>` with `ArdiaTalkToMePauseFor <s>` set the
   rest. The log has `TALKTOME` lines: loaded, first audio (when the track first accepts audio), utterance,
   progress, finished, stopped. `TalkLabSessions` owns the lab's lifecycle, one session at a time: a newer launch

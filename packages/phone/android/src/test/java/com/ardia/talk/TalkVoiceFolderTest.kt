@@ -112,18 +112,19 @@ class TalkVoiceFolderTest {
         val letFirstFinish = CountDownLatch(1)
         var secondOpened = 0
         val results = arrayOfNulls<Result<File>>(2)
+        val copied = arrayOfNulls<Boolean>(2)
         val first = Thread {
             results[0] = runCatching {
                 TalkVoiceFolder.install(store, pinned) { pin ->
                     firstIsCopying.countDown()
                     assertTrue(letFirstFinish.await(30, TimeUnit.SECONDS))
                     contents.getValue(pin.path).byteInputStream()
-                }.use { it.folder }
+                }.use { copied[0] = it.copied; it.folder }
             }
         }
         val second = Thread {
             results[1] = runCatching {
-                TalkVoiceFolder.install(store, pinned) { pin -> secondOpened++; contents.getValue(pin.path).byteInputStream() }.use { it.folder }
+                TalkVoiceFolder.install(store, pinned) { pin -> secondOpened++; contents.getValue(pin.path).byteInputStream() }.use { copied[1] = it.copied; it.folder }
             }
         }
         first.start()
@@ -139,6 +140,7 @@ class TalkVoiceFolderTest {
         assertTrue(results[1]!!.isSuccess)
         assertEquals(results[0]!!.getOrThrow(), results[1]!!.getOrThrow())
         assertEquals(0, secondOpened)
+        assertEquals("the first copied, the second reused that copy after waiting", listOf(true, false), copied.toList())
         assertEquals(listOf(results[0]!!.getOrThrow().name), entries(store))
         assertEquals("weights", File(results[0]!!.getOrThrow(), "model.q8.gguf").readText())
         root.deleteRecursively()

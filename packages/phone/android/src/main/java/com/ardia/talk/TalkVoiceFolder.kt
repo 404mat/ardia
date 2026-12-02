@@ -49,7 +49,7 @@ object TalkVoiceFolder {
         return ready
     }
 
-    class Lease internal constructor(val folder: File, private val release: () -> Unit) : AutoCloseable {
+    class Lease internal constructor(val folder: File, val copied: Boolean, private val release: () -> Unit) : AutoCloseable {
         private var closed = false
 
         override fun close() {
@@ -101,9 +101,9 @@ object TalkVoiceFolder {
         }
     }
 
-    private fun lease(state: StoreState, folder: File): Lease {
+    private fun lease(state: StoreState, folder: File, copied: Boolean = false): Lease {
         state.take(folder.name)
-        return Lease(folder) { state.give(folder.name) }
+        return Lease(folder, copied) { state.give(folder.name) }
     }
 
     private fun reclaimAbandoned(store: File) {
@@ -143,7 +143,7 @@ object TalkVoiceFolder {
         store.listFiles()
             ?.filter { it.name != ready.name && it.name.startsWith(READY_PREFIX) && !state.held(it.name) }
             ?.forEach { it.deleteRecursively() }
-        lease(state, ready)
+        lease(state, ready, copied = true)
     }
 
     fun installFrom(source: File, allowedRoots: List<File>, store: File, files: List<Pinned> = FILES): Lease {
