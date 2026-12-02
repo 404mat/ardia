@@ -399,6 +399,10 @@ pub enum Action {
         anchor: TabId,
         side: SplitSide,
     },
+    SplitLinkTab {
+        tab: TabId,
+        page: TabId,
+    },
     MoveGroup {
         group: GroupId,
         before: Option<TabId>,
