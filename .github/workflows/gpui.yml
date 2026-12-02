@@ -416,7 +416,11 @@ jobs:
         run: scripts/gpui-checks.sh --crates "$GPUI_CRATES" clippy
       - name: Test
         if: matrix.role == 'test'
-        run: scripts/gpui-checks.sh --crates "$GPUI_CRATES" test
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            exec dbus-run-session -- bash -c 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null && exec scripts/gpui-checks.sh --crates "$GPUI_CRATES" test'
+          fi
+          scripts/gpui-checks.sh --crates "$GPUI_CRATES" test
       - name: Attached harness
         if: matrix.role == 'attached'
         env:

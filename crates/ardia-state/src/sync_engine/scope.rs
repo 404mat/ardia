@@ -2138,7 +2138,7 @@ pub fn sync_scope(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         if !applied {
             unapplied.extend(keys.iter().filter(|k| k.starts_with(&prefix)).cloned());
         } else {
-            unapplied.extend(deferred);
+            unapplied.extend(keys.iter().filter(|k| deferred.contains(*k)).cloned());
         }
     }
     if waited_this_cycle {
