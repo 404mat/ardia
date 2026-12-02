@@ -400,11 +400,26 @@ fn the_page_menu_offers_translate_then_show_original() {
         titles(other_engine).is_empty(),
         "never translating the site reaches its other tabs"
     );
-    h.app.site_answer(tab, SiteAnswer::NeverTranslate(false));
+    h.app
+        .site_answer(tab.clone(), SiteAnswer::NeverTranslate(false));
     h.pump();
     assert_eq!(
         titles(other_engine),
         offer,
         "translating the site again reaches its other tabs"
     );
+
+    pick("translatePage");
+    h.engine.emit(EngineEvent::LoadingChanged {
+        tab: engine_tab,
+        loading: true,
+    });
+    h.pump();
+    pick("showOriginal");
+    assert!(
+        titles(engine_tab).is_empty(),
+        "showing the original during navigation must not restore the previous document's language"
+    );
+    h.loaded(&tab);
+    assert_eq!(titles(engine_tab), offer);
 }

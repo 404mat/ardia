@@ -1287,7 +1287,12 @@ impl AppCoordinator {
 
     async fn revert_page(self: &Arc<Self>, tab: &TabId, quiet: bool) {
         let before = self.translate_state(tab);
-        if self.tab_never_translated(tab) {
+        let loading = self
+            .store
+            .snapshot()
+            .tab(tab.as_str())
+            .is_some_and(|tab| tab.live.loading);
+        if loading || self.tab_never_translated(tab) {
             self.set_translate_state(tab, TranslateState::default());
         } else {
             self.translate_to_idle(tab);
