@@ -358,6 +358,7 @@ pub fn editor(
     let on_change: Change = {
         let emit = emit.clone();
         let host = Arc::clone(host);
+        let expected = std::cell::RefCell::new(target.stored.as_deref().cloned());
         let target = Rc::clone(&target);
         Rc::new(move |next, _settle, window, cx| {
             let merged = merged_into_stored(&target, next);
@@ -367,7 +368,11 @@ pub fn editor(
                 .snapshot()
                 .profile(target.profile.as_str())
                 .and_then(|p| p.theme.clone());
-            if current_stored.is_none() && kept.is_none() {
+            let write = {
+                let mut expected = expected.borrow_mut();
+                shared::should_write_theme(&mut expected, current_stored.as_deref(), kept.as_ref())
+            };
+            if !write {
                 return;
             }
             emit.send(store_theme(&target.profile, kept), window, cx);

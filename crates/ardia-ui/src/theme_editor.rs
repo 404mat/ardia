@@ -90,6 +90,18 @@ pub fn is_untouched(theme: &ProfileTheme, start: &ProfileTheme) -> bool {
     theme.dark.is_none() && theme.mode == start.mode && same_look(&theme.look, &start.look)
 }
 
+pub fn should_write_theme(
+    expected: &mut Option<ProfileTheme>,
+    current: Option<&ProfileTheme>,
+    kept: Option<&ProfileTheme>,
+) -> bool {
+    if kept.is_none() && (expected.is_none() || current != expected.as_ref()) {
+        return false;
+    }
+    *expected = kept.cloned();
+    true
+}
+
 pub fn snap_to_start(value: f64, start: f64, pixels: f64) -> f64 {
     if (value - start).abs() * pixels <= 0.5 {
         start
@@ -938,5 +950,25 @@ mod tests {
         let file = bmp(20, 20, &pixels);
         assert_eq!(&file[0..2], b"BM");
         assert_eq!(file.len(), 14 + 108 + 20 * 20 * 4);
+    }
+
+    #[test]
+    fn should_write_theme_clears_only_themes_this_editor_owns() {
+        let start = preset_starting_theme(ardia_theme::ProfileColor::Blue.spec().swatch);
+        let mut local = start.clone();
+        local.look.grain = 0.7;
+        let mut synced = start;
+        synced.look.grain = 0.4;
+        synced.look.texture = ardia_theme::ThemeTexture::Tweed;
+
+        let mut expected = None;
+        assert!(!should_write_theme(&mut expected, None, None));
+        assert!(!should_write_theme(&mut expected, Some(&synced), None));
+        assert!(should_write_theme(&mut expected, None, Some(&local)));
+        assert_eq!(expected.as_ref(), Some(&local));
+        assert!(!should_write_theme(&mut expected, Some(&synced), None));
+        assert!(should_write_theme(&mut expected, Some(&local), None));
+        assert_eq!(expected, None);
+        assert!(!should_write_theme(&mut expected, None, None));
     }
 }

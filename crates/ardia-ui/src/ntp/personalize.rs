@@ -380,7 +380,8 @@ fn theme_editor(
     ui: gpui::Entity<PersonalizeUi>,
 ) -> AnyElement {
     use crate::theme_editor::{
-        ThemeEditor, is_untouched, preset_starting_theme, texture_menu_items, with_texture,
+        ThemeEditor, is_untouched, preset_starting_theme, should_write_theme, texture_menu_items,
+        with_texture,
     };
     use ardia_theme::profile_theme::LookSource;
     use std::rc::Rc;
@@ -402,6 +403,7 @@ fn theme_editor(
     let change_emit = corner.emit.clone();
     let change_profile = corner.profile.clone();
     let change_stored = corner.stored.clone();
+    let change_expected = std::cell::RefCell::new(corner.stored.clone());
     let change_original = original.clone();
     let change_host = std::sync::Arc::clone(&corner.host);
     let reset_emit = corner.emit.clone();
@@ -428,7 +430,11 @@ fn theme_editor(
                     .profile(id.as_str())
                     .and_then(|p| p.theme.clone())
             });
-            if current_stored.is_none() && kept.is_none() {
+            let write = {
+                let mut expected = change_expected.borrow_mut();
+                should_write_theme(&mut expected, current_stored.as_deref(), kept.as_ref())
+            };
+            if !write {
                 return;
             }
             write_theme(&change_emit, &change_profile, kept, window, cx)

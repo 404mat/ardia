@@ -490,6 +490,7 @@ impl OnboardingWindowView {
         );
         let weak = cx.weak_entity();
         let start = original.clone();
+        let expected = std::cell::RefCell::new(profile.theme.as_deref().cloned());
         let on_change: crate::theme_editor::Change = Rc::new(move |next, _settle, _window, cx| {
             let kept = (!crate::theme_editor::is_untouched(&next, &start)).then_some(next);
             let _ = weak.update(cx, |this, cx| {
@@ -499,7 +500,15 @@ impl OnboardingWindowView {
                     .snapshot()
                     .profile(this.profile().as_str())
                     .and_then(|p| p.theme.clone());
-                if current_stored.is_none() && kept.is_none() {
+                let write = {
+                    let mut expected = expected.borrow_mut();
+                    crate::theme_editor::should_write_theme(
+                        &mut expected,
+                        current_stored.as_deref(),
+                        kept.as_ref(),
+                    )
+                };
+                if !write {
                     return;
                 }
                 this.preview_theme(kept, cx);

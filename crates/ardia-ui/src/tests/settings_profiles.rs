@@ -1116,3 +1116,142 @@ fn texture_menu_follows_live_window_appearance_after_system_switch(cx: &mut Test
         "Settings leaves light look untouched after switching to Dark"
     );
 }
+
+#[gpui::test]
+fn clicking_noise_at_zero_before_redraw_preserves_newly_synced_theme(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let profile = browser.state().profile_order[0].clone();
+    let mut synced =
+        crate::theme_editor::preset_starting_theme(ardia_theme::ProfileColor::Plum.spec().swatch);
+    synced.look.grain = 0.65;
+    synced.look.texture = ardia_theme::ThemeTexture::Tweed;
+    let synced = Arc::new(synced);
+
+    browser.keys(cx, "cmd-t");
+    browser.redraw(cx);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let button = visual
+        .debug_bounds("ntp-customize")
+        .expect("Personalize button");
+    visual.simulate_click(button.center(), Modifiers::none());
+    visual.run_until_parked();
+
+    let noise_id = format!("personalize-theme:{}-noise", browser.window.as_str());
+    let slider = visual
+        .update(|window, _| window.debug_bounds(&noise_id))
+        .expect("Personalize Noise slider");
+    let zero = point(slider.left() + px(1.), slider.center().y);
+    let host = browser.host.clone();
+    let profile_sync = profile.clone();
+    let synced_personalize = Arc::clone(&synced);
+    visual.update(|window, cx| {
+        host.dispatch(Action::UpdateProfile {
+            profile: profile_sync,
+            patch: ProfilePatch {
+                theme: Some(Some(synced_personalize)),
+                ..Default::default()
+            },
+        });
+        window.dispatch_event(
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position: zero,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position: zero,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: 1,
+            }),
+            cx,
+        );
+    });
+    visual.run_until_parked();
+    let after_personalize = browser.state().profile(profile.as_str()).cloned().unwrap();
+    assert_eq!(
+        after_personalize.theme.as_deref(),
+        Some(synced.as_ref()),
+        "clicking Noise at 0 in Personalize before redraw must preserve a newly synced theme"
+    );
+    assert!(!after_personalize.theme_cleared);
+
+    browser.host.dispatch(Action::UpdateProfile {
+        profile: profile.clone(),
+        patch: ProfilePatch {
+            theme: Some(None),
+            ..Default::default()
+        },
+    });
+    cx.run_until_parked();
+
+    let shared: Arc<dyn UiHost> = browser.host.clone();
+    let settings_handle = cx
+        .update(|cx| open_settings_window(shared, cx))
+        .expect("settings open")
+        .downcast::<SettingsWindowView>()
+        .expect("a settings window");
+    let mut settings_visual = VisualTestContext::from_window(settings_handle.into(), cx);
+    let profiles = settings_visual
+        .debug_bounds("settings-pane:Profiles")
+        .expect("Profiles pane");
+    settings_visual.simulate_click(profiles.center(), Modifiers::none());
+    settings_visual.run_until_parked();
+    let content = settings_visual
+        .debug_bounds("settings-card")
+        .expect("settings card");
+    settings_visual.simulate_event(ScrollEvent {
+        position: content.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-450.))),
+        ..ScrollEvent::default()
+    });
+    settings_visual.run_until_parked();
+    let settings_slider = settings_visual
+        .debug_bounds("settings-theme-noise")
+        .expect("Settings Noise slider");
+    let settings_zero = point(settings_slider.left() + px(1.), settings_slider.center().y);
+    let host = browser.host.clone();
+    let profile_sync = profile.clone();
+    let synced_settings = Arc::clone(&synced);
+    settings_visual.update(|window, cx| {
+        host.dispatch(Action::UpdateProfile {
+            profile: profile_sync,
+            patch: ProfilePatch {
+                theme: Some(Some(synced_settings)),
+                ..Default::default()
+            },
+        });
+        window.dispatch_event(
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position: settings_zero,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position: settings_zero,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: 1,
+            }),
+            cx,
+        );
+    });
+    settings_visual.run_until_parked();
+    let after_settings = browser.state().profile(profile.as_str()).cloned().unwrap();
+    assert_eq!(
+        after_settings.theme.as_deref(),
+        Some(synced.as_ref()),
+        "clicking Noise at 0 in Settings before redraw must preserve a newly synced theme"
+    );
+    assert!(!after_settings.theme_cleared);
+}
