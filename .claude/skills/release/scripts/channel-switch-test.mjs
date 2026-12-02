@@ -567,7 +567,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return note(bytes=sent, done=False, aborted=True)
         note(bytes=sent, done=True)
-server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+import socketserver
+class LocalServer(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+server = LocalServer(('127.0.0.1', 0), Handler)
 print(server.server_port, flush=True)
 server.serve_forever()
 `, feedRoot], { stdio: ["ignore", "pipe", "inherit"] });

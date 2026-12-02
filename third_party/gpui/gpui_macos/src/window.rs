@@ -1917,6 +1917,9 @@ impl Drop for MacWindow {
             }
             let foreground_executor = this.foreground_executor.clone();
             drop(this);
+            for view in &native_views {
+                native_views::note_native_view_hiding(view);
+            }
             if !host_closed {
                 detached.restore_chrome();
             }
@@ -1937,6 +1940,11 @@ impl Drop for MacWindow {
                 .detach();
             return;
         }
+        let foreground_executor = this.foreground_executor.clone();
+        drop(this);
+        for view in &native_views {
+            native_views::note_native_view_hiding(view);
+        }
         drop((
             glass,
             effects,
@@ -1945,7 +1953,7 @@ impl Drop for MacWindow {
             native_views,
             blurred_view,
         ));
-        this.foreground_executor
+        foreground_executor
             .spawn(async move {
                 unsafe {
                     if let Some(parent) = sheet_parent {
@@ -2782,6 +2790,7 @@ impl PlatformWindow for MacWindow {
         }
         key_appearance::set_keeps(window, keeps);
         if let Some(backdrop) = &this.backdrop {
+            backdrop.set_keeps_key(keeps);
             backdrop.set_key(backdrop_looks_key_window(window));
         }
     }
@@ -3393,21 +3402,25 @@ fn backdrop_looks_key_window(window: &NSWindow) -> bool {
 }
 
 fn update_backdrop(window_state: &Mutex<MacWindowState>) {
-    let (host, backdrop, spec, gradients, scale_factor, is_key) = {
+    let (host, backdrop, spec, gradients, scale_factor, is_key, keeps_key) = {
         let mut lock = window_state.lock();
         let liquid = lock.background_appearance == WindowBackgroundAppearance::LiquidGlass;
+        let backdrop = lock.backdrop.take();
+        let window = lock.native_window();
         (
             lock.host_view().filter(|_| liquid),
-            lock.backdrop.take(),
+            backdrop,
             lock.backdrop_spec,
             lock.backdrop_gradients,
             f64::from(lock.scale_factor()),
-            backdrop_looks_key_window(lock.native_window()),
+            backdrop_looks_key_window(window),
+            key_appearance::forces(window),
         )
     };
     let backdrop = match host {
         Some(host) => {
             let mut backdrop = backdrop.unwrap_or_else(|| backdrop::Backdrop::new(&host));
+            backdrop.set_keeps_key(keeps_key);
             backdrop.update(&host, spec.as_ref(), &gradients, scale_factor, is_key);
             Some(backdrop)
         }

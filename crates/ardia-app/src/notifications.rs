@@ -14,10 +14,20 @@ pub struct RichNotification {
     pub info: Vec<(String, String)>,
 }
 
+impl RichNotification {
+    pub(crate) fn post_token(&self) -> Option<u64> {
+        self.info
+            .iter()
+            .find(|(key, _)| key == "postToken")
+            .and_then(|(_, value)| value.parse().ok())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct NotificationResponse {
     pub id: String,
     pub action: String,
+    pub activation_token: Option<String>,
     pub info: Vec<(String, String)>,
 }
 
@@ -28,6 +38,7 @@ pub enum IconPosted {
     #[default]
     None,
     Attached,
+    Copied,
     Rejected(Option<i64>),
 }
 
@@ -40,10 +51,69 @@ pub struct PostReport {
 }
 
 pub type PostDone = Box<dyn FnOnce(PostReport) + Send>;
+pub type PostFailure = PostDone;
+
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Default)]
+pub(super) struct PostCancellation(std::sync::atomic::AtomicU8);
+
+#[cfg(any(target_os = "linux", windows))]
+impl PostCancellation {
+    const WAITING: u8 = 0;
+    const CANCELLED: u8 = 1;
+    #[cfg(target_os = "linux")]
+    const REMOVED: u8 = 2;
+    const COMMITTED: u8 = 3;
+
+    fn advance(&self, state: u8) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.0
+            .compare_exchange(Self::WAITING, state, Relaxed, Relaxed)
+            .is_ok()
+    }
+
+    pub(super) fn cancel(&self) -> bool {
+        self.advance(Self::CANCELLED)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn remove(&self) {
+        self.advance(Self::REMOVED);
+    }
+
+    pub(super) fn commit(&self) -> bool {
+        self.advance(Self::COMMITTED)
+    }
+
+    pub(super) fn explicitly_cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed) == Self::CANCELLED
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn cancelled(&self) -> bool {
+        matches!(
+            self.0.load(std::sync::atomic::Ordering::Relaxed),
+            Self::CANCELLED | Self::REMOVED
+        )
+    }
+}
 
 pub trait Notifier: Send + Sync {
+    fn post_rich_with_failure(
+        &self,
+        note: &RichNotification,
+        done: PostDone,
+        _failure: PostFailure,
+    ) {
+        self.post_rich_reporting(note, done);
+    }
+
     fn post(&self, id: &str, title: &str, body: &str);
     fn remove(&self, ids: &[String]);
+
+    fn cancel_queued_post(&self, _id: &str, _token: u64) -> bool {
+        false
+    }
     fn app_active(&self) -> bool;
 
     fn post_rich(&self, note: &RichNotification) {
@@ -56,13 +126,11 @@ pub trait Notifier: Send + Sync {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub fn install_responder(responder: Responder) {
-    #[cfg(target_os = "macos")]
     if macos::bundled() {
         macos::install_hub(responder);
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = responder;
 }
 
 #[derive(Default)]
@@ -76,13 +144,37 @@ impl Notifier for Silent {
     }
 }
 
-pub fn system() -> Arc<dyn Notifier> {
+pub fn system(background: bool, responder: Option<Responder>) -> Arc<dyn Notifier> {
+    if cfg!(any(target_os = "linux", windows)) && background {
+        return Arc::new(Silent);
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = responder;
     #[cfg(target_os = "macos")]
     if macos::bundled() {
         return Arc::new(macos::UserNotifications::default());
     }
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(freedesktop::DesktopNotifications::answering(
+            responder, None,
+        ))
+    }
+    #[cfg(windows)]
+    {
+        Arc::new(toast::DesktopNotifications::answering(responder))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     Arc::new(Silent)
 }
+
+#[cfg(target_os = "linux")]
+#[path = "notifications_freedesktop.rs"]
+pub mod freedesktop;
+
+#[cfg(windows)]
+#[path = "notifications_toast.rs"]
+pub mod toast;
 
 #[cfg(target_os = "macos")]
 mod macos {
