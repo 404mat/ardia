@@ -290,8 +290,8 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["bar_load_washes"],
       },
       {
-        text: "In the same daily counts, on Android: how often the content blocker built and installed its rule engine. Counts only, never which lists or sites",
-        fields: ["blocker_engines_installed"],
+        text: "In the same daily counts, on Android: how often the content blocker built and installed its rule engine, and how many list rules it left out because they nest too deeply to build safely. Counts only, never which lists, rules or sites",
+        fields: ["blocker_engines_installed", "blocker_regex_rules_too_deep"],
       },
       {
         text: "In the same daily counts: how often you retried a failed download, cancelled one in Downloads, opened Downloads from the download ring or check in the address bar, or opened it from the warning a failed download leaves there, never while browsing privately or for a private download. Counts only, never which file or site",

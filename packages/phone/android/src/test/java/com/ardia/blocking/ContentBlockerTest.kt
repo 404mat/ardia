@@ -43,6 +43,20 @@ class ContentBlockerTest {
     }
 
     @Test
+    fun aListRuleNestedTooDeeplyIsLeftOutCountedAndTheRestStillBlock() = runBlocking {
+        Fixture(catalog).use { fixture ->
+            fixture.serveSamples()
+            fixture.downloader.serve("https://lists.test/easylist.txt", resource("easylist-sample.txt") + "\n/^https?:\\/\\/[a-z]+\\.example\\/[a-z]{0,1000}x/\n")
+            val reported = java.util.concurrent.atomic.AtomicInteger()
+            ListRegex.takeUnreportedDepthSkips()
+            val blocker = ContentBlocker(BlockingSettings(fixture.store), fixture.lists(), fixture.scope, onRegexRulesTooDeep = { reported.addAndGet(it) })
+            blocker.refreshIfDue(fixture.clock.now)
+            assertTrue("the rule nested too deeply was counted", reported.get() >= 1)
+            assertTrue(blocker.blocks("https://000491b06a.com/x", "https://news.test/", false))
+        }
+    }
+
+    @Test
     fun aRelaunchServesTheCachedListsWithoutTheNetwork() = runBlocking {
         Fixture(catalog).use { fixture ->
             fixture.serveSamples()

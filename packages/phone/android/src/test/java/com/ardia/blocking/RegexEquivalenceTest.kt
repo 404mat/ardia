@@ -2,6 +2,7 @@ package com.ardia.blocking
 
 import java.util.Random
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -59,6 +60,24 @@ class RegexEquivalenceTest {
                 .format(sizes[sizes.size / 2], sizes[sizes.size * 9 / 10], sizes[sizes.size * 99 / 100], sizes.last(), ListRegex.MAX_PROGRAM_SIZE),
         )
         assertTrue(sizes.last() * 2 <= ListRegex.MAX_PROGRAM_SIZE)
+    }
+
+    @Test
+    fun everyDefaultListRegexRuleCompilesFromAWorkerWithASmallStack() {
+        val (honoured, _) = defaultListRules()
+        var failure: Throwable? = null
+        var missing = emptyList<String>()
+        val worker = Thread(null, {
+            try {
+                missing = honoured.filter { ListRegex.compile(it.source, it.matchCase) == null }.map { it.line }
+            } catch (thrown: Throwable) {
+                failure = thrown
+            }
+        }, "small-stack", 128L shl 10)
+        worker.start()
+        worker.join(120_000)
+        assertNull("compiling the default lists' rules threw $failure", failure)
+        assertEquals(emptyList<String>(), missing)
     }
 
     private val escapeAndFoldRules = listOf(

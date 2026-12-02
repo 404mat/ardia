@@ -29,6 +29,60 @@ class ListSafetyTest {
         "/.*a.*a.*a.*a.*a.*a.*b/",
     )
 
+    private fun <T> onSmallStack(stackBytes: Long, work: () -> T): Result<T> {
+        var result: Result<T>? = null
+        val thread = Thread(null, { result = runCatching(work) }, "small-stack", stackBytes)
+        thread.start()
+        thread.join(60_000)
+        return result ?: Result.failure(IllegalStateException("the small-stack thread didn't finish"))
+    }
+
+    private val wideRange = "^https?:\\/\\/[a-z]{7,}\\.example\\/[+\\/0-9a-zA-Z]{400,1000}\$"
+    private val narrowerRange = "^https?:\\/\\/[a-z]{7,}\\.example\\/[+\\/0-9a-zA-Z]{140,400}\$"
+    private val tooDeep = "^x[a-z]{0,1000}y"
+    private val deepShapes = listOf(
+        wideRange,
+        tooDeep,
+        narrowerRange,
+        "\\/[0-9a-z]{3,20}\\/[0-9a-z]{40,300}\$",
+        "[a-z]{0,1000}",
+        "(?:".repeat(1_100) + "a" + ")?".repeat(1_100),
+        "(".repeat(1_100) + "a" + ")".repeat(1_100),
+        "((a{0,9}){0,9}){0,9}b",
+        "(".repeat(4_000) + "a",
+    )
+
+    @Test
+    fun deeplyNestedListRulesNeverOverflowTheCallersStack() {
+        val skippedBefore = ListRegex.rulesSkippedForDepth
+        val outcomes = onSmallStack(256L shl 10) { deepShapes.map { rule -> rule to runCatching { ListRegex.compile(rule, false) } } }.getOrThrow()
+        for ((rule, outcome) in outcomes) assertTrue("${rule.take(60)} threw ${outcome.exceptionOrNull()}", outcome.isSuccess)
+        val compiled = outcomes.toMap()
+        assertNotNull("a {400,1000} rule like the ones in today's lists still blocks", compiled.getValue(wideRange).getOrNull())
+        assertNotNull(compiled.getValue(narrowerRange).getOrNull())
+        assertNull("a {0,1000} range nests past the bound and is skipped", compiled.getValue(tooDeep).getOrNull())
+        assertTrue("the skipped rule is counted", ListRegex.rulesSkippedForDepth > skippedBefore)
+    }
+
+    @Test
+    fun aRuleSkippedForDepthIsLeftOutOfTheEngineAndTheRestStillBlock() {
+        val engine = onSmallStack(256L shl 10) {
+            engineOf("/$tooDeep/\n||ads.example^")
+        }.getOrThrow()
+        assertTrue(engine.blocks("https://ads.example/x.js", "https://site.test/"))
+        assertFalse(engine.blocks("https://site.test/xabcy", "https://site.test/"))
+    }
+
+    @Test
+    fun theDepthEstimateCountsRangesNotJustParentheses() {
+        assertTrue(ListRegex.shape("[a-z]{0,700}").depth > ListRegex.MAX_TREE_DEPTH)
+        assertTrue(ListRegex.shape("[a-z]{400,1000}").depth <= ListRegex.MAX_TREE_DEPTH)
+        assertTrue(ListRegex.shape("[a-z]{140,400}").depth <= ListRegex.MAX_TREE_DEPTH)
+        assertTrue(ListRegex.shape("(".repeat(2_000) + "a" + ")".repeat(2_000)).depth > ListRegex.MAX_TREE_DEPTH)
+        assertEquals(1L, ListRegex.shape("abc").repeatProduct)
+        assertEquals(1_000L, ListRegex.shape("(a{10}){100}").repeatProduct)
+    }
+
     private fun millis(block: () -> Unit): Double {
         val start = System.nanoTime()
         block()
