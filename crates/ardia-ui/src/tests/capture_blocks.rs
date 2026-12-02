@@ -105,6 +105,31 @@ fn outline_of(pane: Bounds<Pixels>, block: CaptureRect) -> Bounds<Pixels> {
 }
 
 #[gpui::test]
+fn leaving_the_window_in_keyboard_mode_does_not_restore_hover_on_refresh(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let position = point(px(400.0), px(200.0));
+    visual(&browser, cx).simulate_mouse_move(position, None, Modifiers::none());
+    browser.keys(cx, "shift-cmd-2");
+    let pane = still(&browser, cx);
+    let spot = (
+        f32::from(position.x - pane.origin.x),
+        f32::from(position.y - pane.origin.y),
+    );
+    answer(&browser, cx, 1, spot, &[INNER], Some(0));
+    let size = (f32::from(pane.size.width), f32::from(pane.size.height));
+    offer_as(&browser, size, false);
+    browser.redraw(cx);
+    visual(&browser, cx).simulate_event(gpui::MouseExitEvent {
+        position,
+        ..Default::default()
+    });
+    capture_calls(&browser);
+    show(&browser, cx, size);
+    browser.keys(cx, "enter");
+    assert_eq!(capture_calls(&browser), Vec::<HostCall>::new());
+}
+
+#[gpui::test]
 fn hovering_asks_for_the_block_under_the_pointer_one_lookup_at_a_time(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let pane = still(&browser, cx);

@@ -125,11 +125,13 @@ impl BrowserWindowView {
         if self.capture.press.is_some() || event.pressed_button.is_some() {
             return;
         }
+        let point = page_point(pane, event.position);
+        if !inside(pane, point) {
+            self.capture_left(cx);
+            return;
+        }
         let outlined = self.capture.blocks.outlines_blocks();
-        let outcome = self
-            .capture
-            .blocks
-            .hover_at(page_point(pane, event.position));
+        let outcome = self.capture.blocks.hover_at(point);
         self.apply_blocks(outcome, cx);
         if outlined != self.capture.blocks.outlines_blocks() {
             cx.notify();
@@ -137,12 +139,16 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn capture_left(&mut self, cx: &mut Context<Self>) {
-        self.capture.pointer_left = true;
         if self.capture.press.is_some() {
             return;
         }
         self.capture.blocks.left(None);
         cx.notify();
+    }
+
+    pub(crate) fn capture_window_left(&mut self, cx: &mut Context<Self>) {
+        self.capture.pointer_left = true;
+        self.capture_left(cx);
     }
 
     pub(crate) fn capture_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {

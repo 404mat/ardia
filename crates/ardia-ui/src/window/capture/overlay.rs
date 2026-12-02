@@ -3,8 +3,8 @@ use std::sync::Arc;
 use ardia_theme::tokens::space;
 use gpui::{
     AnyElement, App, Context, CursorStyle, DispatchPhase, FontWeight, Hsla, ImageSource,
-    KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, RenderImage, ScrollEvent,
-    SharedString, Window, canvas, div, img, prelude::*,
+    KeyDownEvent, MouseButton, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    RenderImage, ScrollEvent, SharedString, Window, canvas, div, img, prelude::*,
 };
 
 use crate::keybindings::Dismiss;
@@ -42,7 +42,6 @@ pub struct CaptureScene {
     pub picture: Arc<RenderImage>,
     pub lens: Option<LensScene>,
     pub blocks_hint: bool,
-    pub pressing: bool,
 }
 
 fn page_px(points: f32) -> gpui::Pixels {
@@ -108,14 +107,6 @@ impl BrowserWindowView {
             .on_scroll(
                 cx.listener(|view, event: &ScrollEvent, _, cx| view.capture_scrolled(event, cx)),
             )
-            .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
-                view.capture_hovered(pane, event, cx)
-            }))
-            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                if !*hovered {
-                    view.capture_left(cx)
-                }
-            }))
             .on_key_down(
                 cx.listener(|view, event: &KeyDownEvent, _, cx| view.capture_key(event, cx)),
             )
@@ -134,7 +125,7 @@ impl BrowserWindowView {
             ))
             .children(scene.lens.map(|shown| lens(c, &scene.picture, shown, size)))
             .child(hint(c, scene.blocks_hint))
-            .when(scene.pressing, |this| this.child(drag_tracker(pane, cx)))
+            .child(input_tracker(pane, cx))
             .into_any_element()
     }
 }
@@ -269,14 +260,22 @@ fn hint(c: &Chrome, blocks: bool) -> AnyElement {
         .into_any_element()
 }
 
-fn drag_tracker(pane: Rect, cx: &Context<BrowserWindowView>) -> AnyElement {
-    let moved =
-        cx.listener(move |view, event: &MouseMoveEvent, _, cx| view.capture_moved(pane, event, cx));
+fn input_tracker(pane: Rect, cx: &Context<BrowserWindowView>) -> AnyElement {
+    let exited = cx.listener(|view, _: &MouseExitEvent, _, cx| view.capture_window_left(cx));
+    let moved = cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
+        view.capture_hovered(pane, event, cx);
+        view.capture_moved(pane, event, cx);
+    });
     let released = cx
         .listener(move |view, event: &MouseUpEvent, _, cx| view.capture_released(pane, event, cx));
     canvas(
         |_, _, _| {},
         move |_, _, window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |event: &MouseExitEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    exited(event, window, cx)
+                }
+            });
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     moved(event, window, cx)

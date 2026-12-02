@@ -171,7 +171,6 @@ impl BrowserWindowView {
             picture,
             lens,
             blocks_hint: self.capture.blocks.outlines_blocks(),
-            pressing: self.capture.press.is_some(),
         })
     }
 
