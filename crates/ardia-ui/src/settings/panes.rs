@@ -1311,9 +1311,11 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                 .px(px(6.))
                 .flex()
                 .items_end()
+                .gap(px(12.))
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .child(
@@ -1334,7 +1336,7 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                                 ),
                         ),
                 )
-                .child({
+                .child(div().flex_none().child({
                     let emit = view.emit.clone();
                     let host = view.host.clone();
                     let profile = profile_id.clone();
@@ -1349,7 +1351,7 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                             )
                         },
                     )
-                }),
+                })),
         )
         .child(group(&p, vec![swatch_row, editor]))
         .into_any_element()
