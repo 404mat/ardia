@@ -445,12 +445,13 @@ impl RenderOnce for ScrollBar {
             }
             (bar.reveal, bar.held(), bar.drag.is_some())
         });
+        let auto_hide = cx.should_auto_hide_scrollbars();
         let opacity = if overflows {
-            reveal.opacity(held, now, fade)
+            reveal.opacity(held || !auto_hide, now, fade)
         } else {
             0.0
         };
-        if overflows {
+        if overflows && auto_hide {
             if reveal.fading(held, now, fade) {
                 window.request_animation_frame();
             }
@@ -697,7 +698,11 @@ mod tests {
         let thumb = visual.debug_bounds("scroll-bar-thumb:scrolled-by-code");
         motion_clock::run_freely();
         assert!(settled, "the first frames stop asking for more");
-        assert!(hidden, "an untouched list shows no bar");
+        assert_eq!(
+            hidden,
+            visual.update(|_, cx| cx.should_auto_hide_scrollbars()),
+            "an untouched list follows the system scroller preference"
+        );
         assert!(went > 0.0, "the list scrolled to the row");
         assert!(
             asked > 0,

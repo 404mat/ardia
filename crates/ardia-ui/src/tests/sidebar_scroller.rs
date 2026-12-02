@@ -127,7 +127,7 @@ fn the_tab_list_shows_a_draggable_scroll_bar_while_it_scrolls(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_scroll_bar_fades_out_once_the_list_is_still(cx: &mut TestAppContext) {
+fn the_scroll_bar_only_fades_when_the_system_auto_hides_bars(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let (scroller, _) = long_list(&browser, cx);
     motion_clock::step_by_hand();
@@ -143,7 +143,32 @@ fn the_scroll_bar_fades_out_once_the_list_is_still(cx: &mut TestAppContext) {
     browser.redraw(cx);
     let gone = shown(&browser, cx, &scroller).is_none();
     motion_clock::run_freely();
-    assert!(gone, "the bar fades away a second after the list stops");
+    assert_eq!(
+        gone,
+        cx.update(|cx| cx.should_auto_hide_scrollbars()),
+        "the bar only fades away if the system auto-hides scroll bars"
+    );
+}
+
+#[gpui::test]
+fn the_systems_persistent_bar_can_be_dragged_without_a_scroll_gesture(cx: &mut TestAppContext) {
+    assert!(!cx.update(|cx| cx.should_auto_hide_scrollbars()));
+    let browser = Browser::open(cx);
+    let (scroller, active) = long_list(&browser, cx);
+    let thumb = shown(&browser, cx, &scroller)
+        .expect("the system's persistent bar shows before any pointer or scroll event");
+    let grab = thumb.center();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(grab, None, Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    let to = point(grab.x, grab.y + px(60.0));
+    creep(&mut visual, grab, to);
+    release(&mut visual, to);
+    browser.redraw(cx);
+    assert!(offset(&scroller.key) > 60.0);
+    assert_eq!(browser.active(), active);
 }
 
 #[gpui::test]
