@@ -354,6 +354,7 @@ pub fn applied_tree(
             pending_engine.insert(id.clone());
         }
     }
+    let mut replaced_folders: Vec<String> = Vec::new();
     for (id, v) in &values {
         let new_sync_key = (!is_bookmark_uuid(&keys[id])).then(|| keys[id].as_str());
         let new_is_folder = v.k != "u";
@@ -366,6 +367,22 @@ pub fn applied_tree(
         };
         if !same_identity {
             pending_engine.insert(BookmarkId::new(id.as_str()));
+            if new_is_folder {
+                replaced_folders.push(id.clone());
+            }
+        }
+    }
+    let mut visited_replaced: HashSet<String> = replaced_folders.iter().cloned().collect();
+    while let Some(folder_id) = replaced_folders.pop() {
+        if let Some(kids) = children.get(&folder_id) {
+            for kid in kids {
+                pending_engine.insert(BookmarkId::new(kid.as_str()));
+                if visited_replaced.insert(kid.clone())
+                    && values.get(kid).is_some_and(|v| v.k != "u")
+                {
+                    replaced_folders.push(kid.clone());
+                }
+            }
         }
     }
     Some(BookmarkTree::from_nodes_with_pending(
@@ -928,5 +945,57 @@ mod tests {
         .collect();
         let replaced_tree = applied_tree(&initial, &native_takeover, 6).unwrap();
         assert!(replaced_tree.is_pending_engine(&uuid));
+    }
+
+    #[test]
+    fn applied_tree_marks_children_of_replaced_folder_as_pending() {
+        let legacy_folder = "bf-takeover";
+        let folder_uuid = bookmark_uuid_for(legacy_folder);
+        let initial = BookmarkTree::from_nodes(
+            "",
+            vec![
+                BookmarkNode::Folder {
+                    id: BookmarkId::new("bar@default"),
+                    parent_id: None,
+                    title: "Bookmarks Bar".into(),
+                    children: vec![BookmarkId::new(folder_uuid.as_str())],
+                    added_at: 1,
+                    sync_key: None,
+                },
+                BookmarkNode::Folder {
+                    id: BookmarkId::new(folder_uuid.as_str()),
+                    parent_id: Some(BookmarkId::new("bar@default")),
+                    title: "Legacy Folder".into(),
+                    children: vec![BookmarkId::new(C)],
+                    added_at: 2,
+                    sync_key: Some(legacy_folder.to_owned()),
+                },
+                BookmarkNode::Url {
+                    id: BookmarkId::new(C),
+                    parent_id: BookmarkId::new(folder_uuid.as_str()),
+                    title: "Existing Child".into(),
+                    url: "https://child.example/".into(),
+                    favicon: None,
+                    added_at: 3,
+                    sync_key: None,
+                },
+            ],
+            1,
+        );
+        let takeover: IndexMap<String, Value> = [
+            (
+                format!("bm:{folder_uuid}"),
+                json!({ "k": "f", "p": "bar", "t": "Native Folder", "a": 4, "pos": "V" }),
+            ),
+            (
+                format!("bm:{C}"),
+                json!({ "k": "u", "p": folder_uuid, "t": "Existing Child", "u": "https://child.example/", "a": 3, "pos": "V" }),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let next = applied_tree(&initial, &takeover, 10).unwrap();
+        assert!(next.is_pending_engine(&folder_uuid));
+        assert!(next.is_pending_engine(C));
     }
 }

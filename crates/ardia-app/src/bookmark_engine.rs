@@ -479,157 +479,6 @@ fn bookmark_ops_inner(
     ops
 }
 
-const MAX_URL_BYTES: usize = 2 * 1024 * 1024;
-
-fn is_chromium_standard_scheme(scheme: &str) -> bool {
-    matches!(
-        scheme,
-        "http"
-            | "https"
-            | "ws"
-            | "wss"
-            | "ftp"
-            | "chrome"
-            | "chrome-extension"
-            | "chrome-untrusted"
-            | "chrome-search"
-            | "chrome-native"
-            | "chrome-distiller"
-            | "chrome-error"
-            | "chrome-guest"
-            | "devtools"
-            | "isolated-app"
-            | "ardia"
-    )
-}
-
-fn has_valid_filesystem_type(raw_path: &str) -> bool {
-    let Some(first) = raw_path.as_bytes().first().copied() else {
-        return false;
-    };
-    if first != b'/' && first != b'\\' {
-        return false;
-    }
-    let first_seg = raw_path[1..].split(['/', '\\']).next().unwrap_or("");
-    !first_seg.is_empty()
-        && !first_seg.eq_ignore_ascii_case(".")
-        && !first_seg.eq_ignore_ascii_case("..")
-        && !first_seg.eq_ignore_ascii_case("%2e")
-        && !first_seg.eq_ignore_ascii_case("%2e%2e")
-        && !first_seg.eq_ignore_ascii_case(".%2e")
-        && !first_seg.eq_ignore_ascii_case("%2e.")
-}
-
-fn keeps_filesystem_url(rest: &str, max_bytes: usize) -> bool {
-    let trimmed = rest.trim_matches(|c: char| c <= ' ');
-    let Some((raw_scheme, after_colon)) = trimmed.split_once(':') else {
-        return false;
-    };
-    let inner_scheme = raw_scheme.to_ascii_lowercase();
-    if inner_scheme == "file" {
-        let Ok(inner) = url::Url::parse(trimmed) else {
-            return false;
-        };
-        if "filesystem:".len() + inner.as_str().len() > max_bytes {
-            return false;
-        }
-        let without_qf = after_colon.split(['?', '#']).next().unwrap_or("");
-        let raw_path = if let Some(after_two) = without_qf
-            .strip_prefix("//")
-            .or_else(|| without_qf.strip_prefix("\\\\"))
-            .or_else(|| without_qf.strip_prefix("/\\"))
-            .or_else(|| without_qf.strip_prefix("\\/"))
-        {
-            if after_two.starts_with(['/', '\\']) {
-                after_two
-            } else if let Some(idx) = after_two.find(['/', '\\']) {
-                &after_two[idx..]
-            } else {
-                ""
-            }
-        } else {
-            without_qf
-        };
-        return has_valid_filesystem_type(raw_path);
-    }
-    if !is_chromium_standard_scheme(&inner_scheme) {
-        return false;
-    }
-    let after_slashes = after_colon.trim_start_matches(['/', '\\']);
-    let Ok(as_standard) = url::Url::parse(&format!("https://{after_slashes}")) else {
-        return false;
-    };
-    if !as_standard.host_str().is_some_and(|h| !h.is_empty()) {
-        return false;
-    }
-    let canonical_len = "filesystem:".len()
-        + inner_scheme.len()
-        + "://".len()
-        + as_standard.as_str().len().saturating_sub("https://".len());
-    if canonical_len > max_bytes {
-        return false;
-    }
-    let without_qf = after_slashes.split(['?', '#']).next().unwrap_or("");
-    let Some(slash_pos) = without_qf.find(['/', '\\']) else {
-        return false;
-    };
-    has_valid_filesystem_type(&without_qf[slash_pos..])
-}
-
-fn keeps_url_inner(url: &str, depth: u8, max_bytes: usize) -> bool {
-    if depth > 4 || url.len() > max_bytes {
-        return false;
-    }
-    let trimmed = url.trim_matches(|c: char| c <= ' ');
-    let Ok(parsed) = url::Url::parse(trimmed) else {
-        return false;
-    };
-    if parsed.as_str().len() > max_bytes {
-        return false;
-    }
-    let scheme = parsed.scheme();
-    if scheme == "filesystem" {
-        return trimmed
-            .split_once(':')
-            .map(|(_, rest)| rest)
-            .is_some_and(|rest| keeps_filesystem_url(rest, max_bytes));
-    }
-    if scheme == "view-source" {
-        return trimmed
-            .split_once(':')
-            .map(|(_, rest)| rest)
-            .is_some_and(|rest| {
-                !rest.is_empty()
-                    && keeps_url_inner(
-                        rest,
-                        depth + 1,
-                        max_bytes.saturating_sub("view-source:".len()),
-                    )
-            });
-    }
-    match scheme {
-        "http" | "https" | "ws" | "wss" | "ftp" => parsed.host_str().is_some_and(|h| !h.is_empty()),
-        "chrome" | "chrome-extension" | "chrome-untrusted" | "chrome-search" | "chrome-native"
-        | "chrome-distiller" | "chrome-error" | "chrome-guest" | "devtools" | "isolated-app"
-        | "ardia" => {
-            let after_colon = trimmed.split_once(':').map(|(_, rest)| rest).unwrap_or("");
-            let after_slashes = after_colon.trim_start_matches(['/', '\\']);
-            let Ok(as_standard) = url::Url::parse(&format!("https://{after_slashes}")) else {
-                return false;
-            };
-            let canonical_len = scheme.len()
-                + "://".len()
-                + as_standard.as_str().len().saturating_sub("https://".len());
-            canonical_len <= max_bytes && as_standard.host_str().is_some_and(|h| !h.is_empty())
-        }
-        _ => true,
-    }
-}
-
-fn keeps_url(url: &str) -> bool {
-    keeps_url_inner(url, 0, MAX_URL_BYTES)
-}
-
 pub fn apply_ops(tree: &Flat, ops: &[Value], engine: &str) -> Flat {
     let mut flat = tree.clone();
     let text = |op: &Value, key: &str| op.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -688,7 +537,7 @@ pub fn apply_ops(tree: &Flat, ops: &[Value], engine: &str) -> Flat {
                 if let Some(t) = text(op, "t") {
                     node.title = t;
                 }
-                if let Some(u) = text(op, "u").filter(|u| !node.folder && keeps_url(u)) {
+                if let Some(u) = text(op, "u").filter(|_| !node.folder) {
                     node.url = Some(u);
                 }
                 if let Some(key_val) = op.get("key") {
@@ -722,7 +571,7 @@ pub fn apply_ops(tree: &Flat, ops: &[Value], engine: &str) -> Flat {
                         && let Some(current) = flat.nodes.get_mut(&id)
                     {
                         current.title = text(op, "t").unwrap_or_default();
-                        if let Some(u) = text(op, "u").filter(|u| !node.folder && keeps_url(u)) {
+                        if let Some(u) = text(op, "u").filter(|_| !node.folder) {
                             current.url = Some(u);
                         }
                     }
@@ -730,9 +579,6 @@ pub fn apply_ops(tree: &Flat, ops: &[Value], engine: &str) -> Flat {
                 }
                 let folder = text(op, "k").as_deref() != Some("u");
                 let url = text(op, "u").unwrap_or_default();
-                if !folder && !keeps_url(&url) {
-                    continue;
-                }
                 flat.nodes.insert(
                     id.clone(),
                     FlatNode {
@@ -815,6 +661,12 @@ fn tree_from_flat_with_pending(
     BookmarkTree::from_nodes_with_pending(engine, nodes, pending_engine, now)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingUrlUpdate {
+    old_url: String,
+    attempted_url: String,
+}
+
 #[derive(Default)]
 struct EngineState {
     shadow: Option<Arc<Flat>>,
@@ -823,14 +675,37 @@ struct EngineState {
     synced_tree: Option<Arc<BookmarkTree>>,
     paused_tree: Option<Arc<BookmarkTree>>,
     recovery_tree: Option<Arc<BookmarkTree>>,
+    last_failed_tree: Option<Arc<BookmarkTree>>,
     installing_tree: Option<Arc<BookmarkTree>>,
     rejected_urls: HashMap<String, String>,
+    verify_url_updates: HashMap<String, PendingUrlUpdate>,
     apply_failures: u8,
     busy: bool,
     need_read: bool,
     recovery_read: bool,
     need_push: bool,
     started: bool,
+}
+
+impl EngineState {
+    fn record_failure(&mut self, attempted_tree: Option<&Arc<BookmarkTree>>) -> u8 {
+        let same_tree = match (&self.last_failed_tree, attempted_tree) {
+            (Some(prev), Some(curr)) => Arc::ptr_eq(prev, curr),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_tree {
+            self.apply_failures = 0;
+            self.last_failed_tree = attempted_tree.cloned();
+        }
+        self.apply_failures = self.apply_failures.saturating_add(1);
+        self.apply_failures
+    }
+
+    fn clear_failures(&mut self) {
+        self.apply_failures = 0;
+        self.last_failed_tree = None;
+    }
 }
 
 #[derive(Default)]
@@ -852,7 +727,7 @@ impl BookmarkSync {
     pub(crate) fn forget_engine(&mut self, key: &str) {
         if let Some(entry) = self.engines.get_mut(key) {
             entry.started = false;
-            entry.apply_failures = 0;
+            entry.clear_failures();
             entry.paused_tree = None;
             entry.recovery_tree = None;
             entry.recovery_read = false;
@@ -1095,39 +970,79 @@ fn flat_without_rejected(
     out
 }
 
-fn collect_local_rejected_urls(
-    flat: &Flat,
-    only_in: Option<&HashSet<&str>>,
-    also_in: Option<&Flat>,
-    out: &mut HashMap<String, String>,
-) {
-    for (id, node) in &flat.nodes {
-        if node.folder {
-            continue;
-        }
-        let Some(url) = node.url.as_deref() else {
-            continue;
-        };
-        if keeps_url(url) {
-            continue;
-        }
-        let eligible = only_in.is_none_or(|set| {
-            set.contains(id.as_str()) || also_in.is_some_and(|f| f.nodes.contains_key(id))
-        });
-        if eligible {
-            out.insert(id.clone(), url.to_owned());
+fn fetched_matches_tree_node(fetched_node: &FlatNode, tree_node: &BookmarkNode) -> bool {
+    match tree_node {
+        BookmarkNode::Folder {
+            title, sync_key, ..
+        } => fetched_node.folder && fetched_node.title == *title && fetched_node.key == *sync_key,
+        BookmarkNode::Url {
+            title,
+            url,
+            sync_key,
+            ..
+        } => {
+            !fetched_node.folder
+                && fetched_node.title == *title
+                && fetched_node.url.as_deref() == Some(url.as_str())
+                && fetched_node.key == *sync_key
         }
     }
 }
 
-fn collect_recreated_subtree_ids<'a>(base: &'a Flat, attempt: &'a Flat) -> HashSet<&'a str> {
+fn flat_node_content_eq(a: &FlatNode, b: &FlatNode) -> bool {
+    a.folder == b.folder && a.key == b.key && a.title == b.title && a.url == b.url
+}
+
+fn collect_url_updates(base: &Flat, ops: &[Value]) -> HashMap<String, PendingUrlUpdate> {
+    let mut out = HashMap::new();
+    for op in ops {
+        if op.get("op").and_then(Value::as_str) != Some("update") {
+            continue;
+        }
+        let Some(id) = op.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(attempted_url) = op.get("u").and_then(Value::as_str) else {
+            continue;
+        };
+        let old_url = base
+            .nodes
+            .get(id)
+            .and_then(|n| n.url.as_deref())
+            .unwrap_or_default()
+            .to_owned();
+        out.insert(
+            id.to_owned(),
+            PendingUrlUpdate {
+                old_url,
+                attempted_url: attempted_url.to_owned(),
+            },
+        );
+    }
+    out
+}
+
+fn collect_recreated_subtree_ids<'a>(
+    base: &'a Flat,
+    attempt: &'a Flat,
+    fetched: &Flat,
+) -> HashSet<&'a str> {
     let mut roots: Vec<&'a str> = Vec::new();
     for (id, attempt_node) in &attempt.nodes {
         if let Some(base_node) = base.nodes.get(id)
             && base_node.parent.is_some()
             && (base_node.key != attempt_node.key || base_node.folder != attempt_node.folder)
         {
-            roots.push(id.as_str());
+            let recreation_ran = match fetched.nodes.get(id) {
+                None => true,
+                Some(fetched_node) => {
+                    fetched_node.key == attempt_node.key
+                        && fetched_node.folder == attempt_node.folder
+                }
+            };
+            if recreation_ran {
+                roots.push(id.as_str());
+            }
         }
     }
     if roots.is_empty() {
@@ -1159,6 +1074,81 @@ fn collect_recreated_subtree_ids<'a>(base: &'a Flat, attempt: &'a Flat) -> HashS
     ids
 }
 
+fn merge_siblings_linear(
+    existing: &[String],
+    desired_kids: &[String],
+    insert_set: &HashSet<&str>,
+) -> (Vec<String>, Vec<(String, usize)>) {
+    if insert_set.is_empty() {
+        return (existing.to_vec(), Vec::new());
+    }
+    if existing.is_empty() {
+        let mut merged = Vec::with_capacity(insert_set.len());
+        let mut placements = Vec::with_capacity(insert_set.len());
+        for id in desired_kids {
+            if insert_set.contains(id.as_str()) {
+                let idx = merged.len();
+                merged.push(id.clone());
+                placements.push((id.clone(), idx));
+            }
+        }
+        return (merged, placements);
+    }
+    let existing_pos: HashMap<&str, usize> = existing
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+    let mut before_first: Option<(usize, Vec<&str>)> = None;
+    let mut leading: Vec<&str> = Vec::new();
+    let mut after: Vec<Vec<&str>> = vec![Vec::new(); existing.len()];
+    let mut trailing: Vec<&str> = Vec::new();
+    let mut last_anchor: Option<usize> = None;
+    for id in desired_kids {
+        let s = id.as_str();
+        if let Some(&pos) = existing_pos.get(s) {
+            if last_anchor.is_none() && !leading.is_empty() {
+                before_first = Some((pos, std::mem::take(&mut leading)));
+            }
+            last_anchor = Some(pos);
+        } else if insert_set.contains(s) {
+            if let Some(anchor) = last_anchor {
+                after[anchor].push(s);
+            } else {
+                leading.push(s);
+            }
+        }
+    }
+    if !leading.is_empty() {
+        trailing = leading;
+    }
+    let mut merged = Vec::with_capacity(existing.len() + insert_set.len());
+    let mut placements = Vec::with_capacity(insert_set.len());
+    for (i, id) in existing.iter().enumerate() {
+        if let Some((first_pos, ref items)) = before_first
+            && first_pos == i
+        {
+            for &item in items {
+                let idx = merged.len();
+                merged.push(item.to_owned());
+                placements.push((item.to_owned(), idx));
+            }
+        }
+        merged.push(id.clone());
+        for &item in &after[i] {
+            let idx = merged.len();
+            merged.push(item.to_owned());
+            placements.push((item.to_owned(), idx));
+        }
+    }
+    for item in trailing {
+        let idx = merged.len();
+        merged.push(item.to_owned());
+        placements.push((item.to_owned(), idx));
+    }
+    (merged, placements)
+}
+
 fn rescue_pending_ops(
     desired: &Flat,
     rescue_ids: &HashSet<&str>,
@@ -1177,6 +1167,8 @@ fn rescue_pending_ops(
         .map(|(id, _)| id.clone())
         .collect();
     let mut working_children = target.children.clone();
+    let mut removed_from_target: HashSet<String> = HashSet::new();
+    let mut replaced_folders: HashSet<String> = HashSet::new();
     let mut ops = Vec::new();
     let mut queue = vec![bar, other.clone()];
     let mut next = 0;
@@ -1184,91 +1176,169 @@ fn rescue_pending_ops(
         let folder = queue[next].clone();
         next += 1;
         let kids: &[String] = desired.children.get(&folder).map_or(&[], Vec::as_slice);
-        let had_existing = target.children.get(&folder).is_some_and(|c| !c.is_empty());
-        let mut last_idx: Option<usize> = None;
-        for (pos, id) in kids.iter().enumerate() {
+        let mut removed_in_folder = false;
+        let mut add_into_folder: HashSet<&str> = HashSet::new();
+        let mut fallback_adds: Vec<&str> = Vec::new();
+        for id in kids {
             let Some(node) = desired.nodes.get(id) else {
                 continue;
             };
-            if rescue_ids.contains(id.as_str()) && !target.nodes.contains_key(id) {
-                let rejected_add = !node.folder
-                    && (node.url.as_deref().is_some_and(|u| !keeps_url(u))
-                        || rejected_urls.get(id).map(String::as_str) == node.url.as_deref());
-                if !rejected_add {
-                    let parent = node
-                        .parent
-                        .as_deref()
-                        .filter(|p| known_folders.contains(*p))
-                        .unwrap_or(other.as_str());
-                    let out_kids = working_children.entry(parent.to_owned()).or_default();
-                    let index = if parent != folder || !had_existing {
-                        out_kids.len()
-                    } else if pos > 0
-                        && let Some(prev) = last_idx
-                        && out_kids.get(prev).map(String::as_str) == Some(kids[pos - 1].as_str())
-                    {
-                        prev + 1
+            let in_target = target.nodes.contains_key(id) && !removed_from_target.contains(id);
+            if in_target {
+                if rescue_ids.contains(id.as_str())
+                    && let Some(existing) = target.nodes.get(id)
+                {
+                    let identity_changed =
+                        existing.folder != node.folder || existing.key != node.key;
+                    if identity_changed {
+                        let rejected_add = !node.folder
+                            && rejected_urls.get(id).map(String::as_str) == node.url.as_deref();
+                        if !rejected_add {
+                            ops.push(json!({ "op": "remove", "id": id }));
+                            if existing.parent.as_deref() == Some(folder.as_str()) {
+                                removed_in_folder = true;
+                            } else if let Some(prev_parent) = &existing.parent
+                                && let Some(prev_kids) = working_children.get_mut(prev_parent)
+                            {
+                                prev_kids.retain(|c| c != id);
+                            }
+                            let mut dropping = vec![id.clone()];
+                            while let Some(gone) = dropping.pop() {
+                                if !removed_from_target.insert(gone.clone()) {
+                                    continue;
+                                }
+                                known_folders.remove(&gone);
+                                if let Some(sub) = working_children.remove(&gone) {
+                                    dropping.extend(sub);
+                                }
+                            }
+                            let parent = node
+                                .parent
+                                .as_deref()
+                                .filter(|p| known_folders.contains(*p))
+                                .unwrap_or(other.as_str());
+                            if parent == folder {
+                                add_into_folder.insert(id.as_str());
+                            } else {
+                                fallback_adds.push(id.as_str());
+                            }
+                            if node.folder {
+                                replaced_folders.insert(id.clone());
+                            }
+                        }
                     } else {
-                        relative_insert_index(out_kids, kids, pos)
-                    };
-                    out_kids.insert(index, id.clone());
-                    if parent == folder {
-                        last_idx = Some(index);
+                        let title_changed = existing.title != node.title;
+                        let rejected_url = !node.folder
+                            && rejected_urls.get(id).map(String::as_str) == node.url.as_deref();
+                        let url_changed = !node.folder
+                            && !rejected_url
+                            && node.url.is_some()
+                            && existing.url != node.url;
+                        if title_changed || url_changed {
+                            let mut op = Map::new();
+                            op.insert("op".into(), "update".into());
+                            op.insert("id".into(), id.clone().into());
+                            if title_changed {
+                                op.insert("t".into(), node.title.clone().into());
+                            }
+                            if url_changed && let Some(url) = &node.url {
+                                op.insert("u".into(), url.clone().into());
+                            }
+                            ops.push(Value::Object(op));
+                        }
                     }
-                    let mut op = Map::new();
-                    op.insert("op".into(), "add".into());
-                    op.insert("id".into(), id.clone().into());
-                    op.insert("k".into(), if node.folder { "f" } else { "u" }.into());
-                    op.insert("t".into(), node.title.clone().into());
-                    if let Some(url) = &node.url {
-                        op.insert("u".into(), url.clone().into());
-                    }
-                    op.insert("a".into(), node.added_at.into());
-                    if let Some(key) = &node.key {
-                        op.insert("key".into(), key.clone().into());
-                    }
-                    op.insert("parent".into(), op_parent(engine, parent).into());
-                    op.insert("index".into(), index.into());
-                    ops.push(Value::Object(op));
-                    if node.folder {
-                        known_folders.insert(id.clone());
-                        working_children.entry(id.clone()).or_default();
+                }
+            } else {
+                let eligible = rescue_ids.contains(id.as_str())
+                    || removed_from_target.contains(id)
+                    || replaced_folders.contains(&folder);
+                if eligible {
+                    let rejected_add = !node.folder
+                        && rejected_urls.get(id).map(String::as_str) == node.url.as_deref();
+                    if !rejected_add {
+                        let parent = node
+                            .parent
+                            .as_deref()
+                            .filter(|p| known_folders.contains(*p))
+                            .unwrap_or(other.as_str());
+                        if parent == folder {
+                            add_into_folder.insert(id.as_str());
+                        } else {
+                            fallback_adds.push(id.as_str());
+                        }
+                        if node.folder && replaced_folders.contains(&folder) {
+                            replaced_folders.insert(id.clone());
+                        }
                     }
                 }
             }
+        }
+        if removed_in_folder && let Some(existing_kids) = working_children.get_mut(&folder) {
+            existing_kids.retain(|c| !removed_from_target.contains(c));
+        }
+        if !add_into_folder.is_empty() {
+            let existing_kids = working_children.get(&folder).map_or(&[][..], Vec::as_slice);
+            let (merged, placements) = merge_siblings_linear(existing_kids, kids, &add_into_folder);
+            working_children.insert(folder.clone(), merged);
+            for (id, index) in placements {
+                let Some(node) = desired.nodes.get(&id) else {
+                    continue;
+                };
+                let mut op = Map::new();
+                op.insert("op".into(), "add".into());
+                op.insert("id".into(), id.clone().into());
+                op.insert("k".into(), if node.folder { "f" } else { "u" }.into());
+                op.insert("t".into(), node.title.clone().into());
+                if let Some(url) = &node.url {
+                    op.insert("u".into(), url.clone().into());
+                }
+                op.insert("a".into(), node.added_at.into());
+                if let Some(key) = &node.key {
+                    op.insert("key".into(), key.clone().into());
+                }
+                op.insert("parent".into(), op_parent(engine, &folder).into());
+                op.insert("index".into(), index.into());
+                ops.push(Value::Object(op));
+                if node.folder {
+                    known_folders.insert(id.clone());
+                    working_children.entry(id).or_default();
+                }
+            }
+        }
+        for id in fallback_adds {
+            let Some(node) = desired.nodes.get(id) else {
+                continue;
+            };
+            let out_kids = working_children.entry(other.clone()).or_default();
+            let index = out_kids.len();
+            out_kids.push(id.to_owned());
+            let mut op = Map::new();
+            op.insert("op".into(), "add".into());
+            op.insert("id".into(), id.into());
+            op.insert("k".into(), if node.folder { "f" } else { "u" }.into());
+            op.insert("t".into(), node.title.clone().into());
+            if let Some(url) = &node.url {
+                op.insert("u".into(), url.clone().into());
+            }
+            op.insert("a".into(), node.added_at.into());
+            if let Some(key) = &node.key {
+                op.insert("key".into(), key.clone().into());
+            }
+            op.insert("parent".into(), op_parent(engine, &other).into());
+            op.insert("index".into(), index.into());
+            ops.push(Value::Object(op));
             if node.folder {
+                known_folders.insert(id.to_owned());
+                working_children.entry(id.to_owned()).or_default();
+            }
+        }
+        for id in kids {
+            if desired.nodes.get(id).is_some_and(|n| n.folder) {
                 queue.push(id.clone());
             }
         }
     }
     ops
-}
-
-fn relative_insert_index(out_kids: &[String], local_kids: &[String], pos: usize) -> usize {
-    if let Some(prev_idx) = local_kids[..pos]
-        .iter()
-        .rev()
-        .find_map(|sib| out_kids.iter().position(|k| k == sib))
-    {
-        return prev_idx + 1;
-    }
-    if let Some(next_idx) = local_kids[pos + 1..]
-        .iter()
-        .find_map(|sib| out_kids.iter().position(|k| k == sib))
-    {
-        return next_idx;
-    }
-    out_kids.len()
-}
-
-fn insert_relative_to_siblings(
-    out_kids: &mut Vec<String>,
-    local_kids: &[String],
-    pos: usize,
-    id: String,
-) {
-    let idx = relative_insert_index(out_kids, local_kids, pos);
-    out_kids.insert(idx, id);
 }
 
 fn overlay_rejected_nodes(
@@ -1285,7 +1355,9 @@ fn overlay_rejected_nodes(
         let folder = queue[next].clone();
         next += 1;
         let kids: &[String] = local.children.get(&folder).map_or(&[], Vec::as_slice);
-        for (pos, id) in kids.iter().enumerate() {
+        let mut insert_into_folder: HashSet<&str> = HashSet::new();
+        let mut fallback_adds: Vec<String> = Vec::new();
+        for id in kids {
             let Some(node) = local.nodes.get(id) else {
                 continue;
             };
@@ -1321,13 +1393,23 @@ fn overlay_rejected_nodes(
                         key: node.key.clone(),
                     },
                 );
-                let out_kids = out.children.entry(target_parent.clone()).or_default();
                 if target_parent == folder {
-                    insert_relative_to_siblings(out_kids, kids, pos, id.clone());
+                    insert_into_folder.insert(id.as_str());
                 } else {
-                    out_kids.push(id.clone());
+                    fallback_adds.push(id.clone());
                 }
             }
+        }
+        if !insert_into_folder.is_empty() {
+            let existing_kids = out.children.get(&folder).map_or(&[][..], Vec::as_slice);
+            let (merged, _) = merge_siblings_linear(existing_kids, kids, &insert_into_folder);
+            out.children.insert(folder.clone(), merged);
+        }
+        if !fallback_adds.is_empty() {
+            out.children
+                .entry(other.clone())
+                .or_default()
+                .extend(fallback_adds);
         }
     }
     out
@@ -1437,7 +1519,9 @@ enum ReadWork {
         next_tree: Arc<BookmarkTree>,
         tree_changed: bool,
         to_send: Vec<Value>,
-        local_rejected: HashMap<String, String>,
+        url_updates: HashMap<String, PendingUrlUpdate>,
+        verified_rejected: HashMap<String, String>,
+        accepted_url_ids: Vec<String>,
     },
 }
 
@@ -1450,6 +1534,7 @@ struct ReadInputs {
     synced_tree: Option<Arc<BookmarkTree>>,
     current_tree: Option<Arc<BookmarkTree>>,
     rejected_urls: HashMap<String, String>,
+    verify_url_updates: HashMap<String, PendingUrlUpdate>,
     now: i64,
 }
 
@@ -1463,9 +1548,32 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
         synced_tree,
         current_tree,
         mut rejected_urls,
+        verify_url_updates,
         now,
     } = inputs;
     let fetched = Arc::new(flat_from_engine(&answer, &engine)?);
+    let mut verified_rejected: HashMap<String, String> = HashMap::new();
+    let mut accepted_url_updates: HashMap<String, String> = HashMap::new();
+    for (id, pending) in &verify_url_updates {
+        let chrome_unchanged = fetched
+            .nodes
+            .get(id)
+            .is_some_and(|n| !n.folder && n.url.as_deref() == Some(pending.old_url.as_str()));
+        if chrome_unchanged {
+            let still_attempted = current_tree.as_deref().is_some_and(|t| {
+                matches!(
+                    t.get(id),
+                    Some(BookmarkNode::Url { url, .. }) if url == &pending.attempted_url
+                )
+            });
+            if still_attempted {
+                verified_rejected.insert(id.clone(), pending.attempted_url.clone());
+                rejected_urls.insert(id.clone(), pending.attempted_url.clone());
+            }
+        } else {
+            accepted_url_updates.insert(id.clone(), pending.attempted_url.clone());
+        }
+    }
     let unchanged_local = if pending_attempt.is_some() {
         false
     } else if shadow.is_some() {
@@ -1474,12 +1582,17 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
         opt_arc_ptr_eq(&current_tree, &shown_tree)
     };
     let has_fetched_pending = current_tree.as_deref().is_some_and(|t| {
-        t.pending_engine()
-            .iter()
-            .any(|id| fetched.nodes.contains_key(id.as_str()))
+        t.pending_engine().iter().any(|id| {
+            fetched
+                .nodes
+                .get(id.as_str())
+                .zip(t.get(id.as_str()))
+                .is_some_and(|(f, n)| fetched_matches_tree_node(f, n))
+        })
     });
     if unchanged_local
         && pending_attempt.is_none()
+        && verify_url_updates.is_empty()
         && !has_fetched_pending
         && shadow.as_deref() == Some(fetched.as_ref())
         && opt_arc_ptr_eq(&current_tree, &synced_tree)
@@ -1508,7 +1621,12 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
         }
         if let Some(tree) = effective_tree {
             for id in tree.pending_engine() {
-                if !fetched.nodes.contains_key(id.as_str()) {
+                let matched = fetched
+                    .nodes
+                    .get(id.as_str())
+                    .zip(tree.get(id.as_str()))
+                    .is_some_and(|(f, n)| fetched_matches_tree_node(f, n));
+                if !matched {
                     ids.insert(id.as_str());
                 }
             }
@@ -1518,38 +1636,15 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
         HashSet::new()
     };
 
-    let has_local_invalid = effective_tree.is_some_and(|t| {
-        t.nodes()
-            .any(|n| matches!(n, BookmarkNode::Url { url, .. } if !keeps_url(url)))
-    });
-
     let desired = if !unchanged_local
         || normalized.is_some()
         || !rescue_ids.is_empty()
         || !rejected_urls.is_empty()
-        || has_local_invalid
     {
         effective_tree.map(flat_from_tree)
     } else {
         None
     };
-
-    let mut local_rejected = HashMap::new();
-    if let Some(desired_flat) = desired.as_ref() {
-        if shadow.is_none() {
-            collect_local_rejected_urls(
-                desired_flat,
-                Some(&rescue_ids),
-                Some(fetched.as_ref()),
-                &mut local_rejected,
-            );
-        } else {
-            collect_local_rejected_urls(desired_flat, None, None, &mut local_rejected);
-        }
-        for (id, url) in &local_rejected {
-            rejected_urls.insert(id.clone(), url.clone());
-        }
-    }
 
     let mut chrome_flat = if unchanged_local {
         (*fetched).clone()
@@ -1566,36 +1661,55 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
                 },
             ))
         };
-        let base = shadow.as_deref().or(shown_flat.as_ref());
+        let adjusted_shadow = if !accepted_url_updates.is_empty()
+            && let Some(shadow_flat) = shadow.as_deref()
+        {
+            let mut copy = shadow_flat.clone();
+            for (id, attempted_url) in &accepted_url_updates {
+                if let Some(node) = copy.nodes.get_mut(id)
+                    && !node.folder
+                {
+                    node.url = Some(attempted_url.clone());
+                }
+            }
+            Some(copy)
+        } else {
+            None
+        };
+        let base = adjusted_shadow
+            .as_ref()
+            .or(shadow.as_deref())
+            .or(shown_flat.as_ref());
         match (base, desired.as_ref()) {
             (Some(base), Some(desired_flat)) => {
                 let desired_clean = flat_without_rejected(desired_flat, Some(base), &rejected_urls);
                 if let Some(attempt) = pending_attempt.as_deref() {
                     let attempt_clean = flat_without_rejected(attempt, Some(base), &rejected_urls);
-                    let pre_edits = rebase_ops(base, &attempt_clean, &engine);
-                    let post_edits = rebase_ops(&attempt_clean, &desired_clean, &engine);
-                    let mut after_pre = if pre_edits.is_empty() {
-                        (*fetched).clone()
-                    } else {
-                        apply_ops(&fetched, &pre_edits, &engine)
-                    };
                     let recreated_missing: HashSet<&str> =
-                        collect_recreated_subtree_ids(base, &attempt_clean)
+                        collect_recreated_subtree_ids(base, &attempt_clean, &fetched)
                             .into_iter()
-                            .filter(|id| !after_pre.nodes.contains_key(*id))
+                            .filter(|id| !fetched.nodes.contains_key(*id))
                             .collect();
+                    let mut rebased_fetched = (*fetched).clone();
                     if !recreated_missing.is_empty() {
                         let restore_ops = rescue_pending_ops(
                             &attempt_clean,
                             &recreated_missing,
-                            &after_pre,
+                            &rebased_fetched,
                             &rejected_urls,
                             &engine,
                         );
                         if !restore_ops.is_empty() {
-                            after_pre = apply_ops(&after_pre, &restore_ops, &engine);
+                            rebased_fetched = apply_ops(&rebased_fetched, &restore_ops, &engine);
                         }
                     }
+                    let pre_edits = rebase_ops(base, &attempt_clean, &engine);
+                    let post_edits = rebase_ops(&attempt_clean, &desired_clean, &engine);
+                    let after_pre = if pre_edits.is_empty() {
+                        rebased_fetched
+                    } else {
+                        apply_ops(&rebased_fetched, &pre_edits, &engine)
+                    };
                     if post_edits.is_empty() {
                         after_pre
                     } else {
@@ -1640,6 +1754,7 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
             &rejected_urls,
         )
     };
+    let url_updates = collect_url_updates(&fetched, &to_send);
     let applied_shadow = if to_send.is_empty() {
         Arc::clone(&fetched)
     } else {
@@ -1662,11 +1777,16 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
     let (bar, other) = roots_for(&engine);
     let pending_engine: HashSet<BookmarkId> = final_flat
         .nodes
-        .keys()
-        .filter(|id| {
-            id.as_str() != bar && id.as_str() != other && !fetched.nodes.contains_key(id.as_str())
+        .iter()
+        .filter(|(id, node)| {
+            id.as_str() != bar
+                && id.as_str() != other
+                && !fetched
+                    .nodes
+                    .get(id.as_str())
+                    .is_some_and(|f| flat_node_content_eq(f, node))
         })
-        .map(|id| BookmarkId::new(id.as_str()))
+        .map(|(id, _)| BookmarkId::new(id.as_str()))
         .collect();
     let next_tree = Arc::new(tree_from_flat_with_pending(
         final_flat,
@@ -1685,7 +1805,9 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
         next_tree,
         tree_changed,
         to_send,
-        local_rejected,
+        url_updates,
+        verified_rejected,
+        accepted_url_ids: accepted_url_updates.into_keys().collect(),
     })
 }
 
@@ -1693,7 +1815,7 @@ struct PushWork {
     normalized: Option<Arc<BookmarkTree>>,
     applied_shadow: Arc<Flat>,
     ops: Vec<Value>,
-    local_rejected: HashMap<String, String>,
+    url_updates: HashMap<String, PendingUrlUpdate>,
     diff_ms: u64,
 }
 
@@ -1708,16 +1830,11 @@ fn prepare_push_work(
         normalize_non_uuid_ids(desired_tree, Some(shadow), None, now).map(|n| Arc::new(n.tree));
     let effective = normalized.as_deref().unwrap_or(desired_tree);
     let desired_flat = flat_from_tree(effective);
-    let mut local_rejected = HashMap::new();
-    collect_local_rejected_urls(&desired_flat, None, None, &mut local_rejected);
-    let mut effective_rejected = rejected_urls.clone();
-    for (id, url) in &local_rejected {
-        effective_rejected.insert(id.clone(), url.clone());
-    }
-    let chrome_desired = flat_without_rejected(&desired_flat, Some(shadow), &effective_rejected);
+    let chrome_desired = flat_without_rejected(&desired_flat, Some(shadow), rejected_urls);
     let diff_started = std::time::Instant::now();
     let ops = bookmark_ops(shadow, &chrome_desired, engine);
     let diff_ms = diff_started.elapsed().as_millis() as u64;
+    let url_updates = collect_url_updates(shadow, &ops);
     let applied_shadow = if ops.is_empty() {
         Arc::new(shadow.clone())
     } else {
@@ -1727,7 +1844,7 @@ fn prepare_push_work(
         normalized,
         applied_shadow,
         ops,
-        local_rejected,
+        url_updates,
         diff_ms,
     }
 }
@@ -1883,26 +2000,37 @@ impl AppCoordinator {
                 let edited_during_recovery =
                     recovery_tree.is_some() && !opt_arc_ptr_eq(&latest_tree, &recovery_tree);
                 if edited_during_recovery {
-                    entry.apply_failures = 0;
+                    entry.clear_failures();
                     entry.paused_tree = None;
                     entry.need_read = true;
                     entry.recovery_read = true;
                     entry.recovery_tree = latest_tree;
                 } else {
-                    entry.apply_failures = entry.apply_failures.saturating_add(1);
-                    if entry.apply_failures <= MAX_APPLY_RETRIES {
+                    let target_tree = recovery_tree.or(latest_tree.clone());
+                    let failures = entry.record_failure(target_tree.as_ref());
+                    if failures <= MAX_APPLY_RETRIES {
                         entry.need_read = true;
                         entry.recovery_read = true;
-                        entry.recovery_tree = recovery_tree.or(latest_tree);
+                        entry.recovery_tree = target_tree;
                     } else {
                         log::warn!(
                             "[bookmarks] stopping bookmark recovery reads for {engine} after {} failures",
-                            entry.apply_failures
+                            failures
                         );
                         entry.paused_tree = latest_tree;
                         entry.recovery_read = false;
                         entry.recovery_tree = None;
                     }
+                }
+            } else if !entry.verify_url_updates.is_empty() && entry.shadow.is_some() {
+                let failures = entry.record_failure(latest_tree.as_ref());
+                if failures <= MAX_APPLY_RETRIES {
+                    entry.need_read = true;
+                    if had_push {
+                        entry.need_push = true;
+                    }
+                } else if had_push {
+                    entry.need_push = true;
                 }
             } else if had_push && entry.shadow.is_some() {
                 if entry.pending_attempt.is_some() {
@@ -1999,7 +2127,7 @@ impl AppCoordinator {
                         && crate::reconcile::chromium_profile_folder(key) == canonical
                 })
                 .map(|(key, entry)| {
-                    entry.apply_failures = 0;
+                    entry.clear_failures();
                     entry.paused_tree = None;
                     entry.recovery_tree = None;
                     key.clone()
@@ -2033,11 +2161,14 @@ impl AppCoordinator {
                     let switching_recovery = entry.pending_attempt.is_some()
                         && entry.recovery_tree.is_some()
                         && !opt_arc_ptr_eq(&entry.recovery_tree, &current_tree);
+                    let switching_failed_tree = entry.last_failed_tree.is_some()
+                        && !opt_arc_ptr_eq(&entry.last_failed_tree, &current_tree);
                     if (!entry.busy && !entry.need_read)
                         || entry.paused_tree.is_some()
                         || switching_recovery
+                        || switching_failed_tree
                     {
-                        entry.apply_failures = 0;
+                        entry.clear_failures();
                         entry.paused_tree = None;
                     }
                     if entry.pending_attempt.is_some() {
@@ -2095,6 +2226,7 @@ impl AppCoordinator {
         reply: Result<Value, ardia_engine::EngineError>,
         applied_shadow: Arc<Flat>,
         attempted_tree: Arc<BookmarkTree>,
+        url_updates: HashMap<String, PendingUrlUpdate>,
         guard: BusyGuard,
     ) {
         let mut latest_tree = self.store.snapshot().bookmarks.get(engine).cloned();
@@ -2133,14 +2265,34 @@ impl AppCoordinator {
                     );
                 }
                 if skipped == 0 && invalid.is_empty() {
-                    let needs_clear = attempted_tree
-                        .pending_engine()
-                        .iter()
-                        .any(|id| applied_shadow.nodes.contains_key(id.as_str()));
+                    let shadow_to_store = if url_updates.is_empty() {
+                        Arc::clone(&applied_shadow)
+                    } else {
+                        let mut copy = (*applied_shadow).clone();
+                        for (id, pending) in &url_updates {
+                            if let Some(node) = copy.nodes.get_mut(id)
+                                && !node.folder
+                            {
+                                node.url = Some(pending.old_url.clone());
+                            }
+                        }
+                        Arc::new(copy)
+                    };
+                    let needs_clear = attempted_tree.pending_engine().iter().any(|id| {
+                        shadow_to_store
+                            .nodes
+                            .get(id.as_str())
+                            .zip(attempted_tree.get(id.as_str()))
+                            .is_some_and(|(s, n)| fetched_matches_tree_node(s, n))
+                    });
                     let mut final_tree = Arc::clone(&attempted_tree);
                     if needs_clear {
                         let cleaned = Arc::new(attempted_tree.without_pending_engine(|id| {
-                            applied_shadow.nodes.contains_key(id.as_str())
+                            shadow_to_store
+                                .nodes
+                                .get(id.as_str())
+                                .zip(attempted_tree.get(id.as_str()))
+                                .is_some_and(|(s, n)| fetched_matches_tree_node(s, n))
                         }));
                         drop(bridge);
                         match self.install_bookmarks_tree(engine, Some(&attempted_tree), &cleaned) {
@@ -2164,13 +2316,17 @@ impl AppCoordinator {
                         bridge = self.bridge.lock();
                     }
                     if let Some(entry) = bridge.bookmark_sync.engines.get_mut(engine) {
-                        entry.shadow = Some(applied_shadow);
+                        entry.shadow = Some(shadow_to_store);
                         entry.pending_attempt = None;
                         entry.synced_tree = Some(Arc::clone(&final_tree));
                         entry.paused_tree = None;
-                        entry.apply_failures = 0;
+                        entry.clear_failures();
                         entry.recovery_read = false;
                         entry.recovery_tree = None;
+                        if !url_updates.is_empty() {
+                            entry.verify_url_updates.extend(url_updates);
+                            entry.need_read = true;
+                        }
                         if !opt_arc_ptr_eq(&latest_tree, &Some(final_tree)) {
                             entry.need_push = true;
                         }
@@ -2180,15 +2336,15 @@ impl AppCoordinator {
                     if opt_arc_ptr_eq(&entry.synced_tree, &Some(Arc::clone(&attempted_tree))) {
                         entry.synced_tree = None;
                     }
-                    entry.apply_failures = entry.apply_failures.saturating_add(1);
-                    if entry.apply_failures <= MAX_APPLY_RETRIES {
+                    let failures = entry.record_failure(Some(&attempted_tree));
+                    if failures <= MAX_APPLY_RETRIES {
                         entry.need_read = true;
                         entry.recovery_read = true;
                         entry.recovery_tree = Some(attempted_tree);
                     } else if opt_arc_ptr_eq(&latest_tree, &Some(attempted_tree)) {
                         log::warn!(
                             "[bookmarks] stopping bookmark sync retries for {engine} after {} failed apply attempts (skipped={skipped}, invalid={})",
-                            entry.apply_failures,
+                            failures,
                             invalid.len()
                         );
                         entry.paused_tree = latest_tree;
@@ -2196,7 +2352,7 @@ impl AppCoordinator {
                         entry.recovery_tree = None;
                     } else {
                         entry.paused_tree = None;
-                        entry.apply_failures = 0;
+                        entry.clear_failures();
                         entry.recovery_read = true;
                         entry.recovery_tree = latest_tree;
                         entry.need_read = true;
@@ -2209,22 +2365,22 @@ impl AppCoordinator {
                 if opt_arc_ptr_eq(&entry.synced_tree, &Some(Arc::clone(&attempted_tree))) {
                     entry.synced_tree = None;
                 }
-                entry.apply_failures = entry.apply_failures.saturating_add(1);
-                if entry.apply_failures <= MAX_APPLY_RETRIES {
+                let failures = entry.record_failure(Some(&attempted_tree));
+                if failures <= MAX_APPLY_RETRIES {
                     entry.need_read = true;
                     entry.recovery_read = true;
                     entry.recovery_tree = Some(attempted_tree);
                 } else if opt_arc_ptr_eq(&latest_tree, &Some(attempted_tree)) {
                     log::warn!(
                         "[bookmarks] stopping bookmark sync retries for {engine} after {} errors",
-                        entry.apply_failures
+                        failures
                     );
                     entry.paused_tree = latest_tree;
                     entry.recovery_read = false;
                     entry.recovery_tree = None;
                 } else {
                     entry.paused_tree = None;
-                    entry.apply_failures = 0;
+                    entry.clear_failures();
                     entry.recovery_read = true;
                     entry.recovery_tree = latest_tree;
                     entry.need_read = true;
@@ -2312,7 +2468,14 @@ impl AppCoordinator {
                     return;
                 };
                 let current_tree = me.store.snapshot().bookmarks.get(&engine).cloned();
-                let (shadow, pending_attempt, shown_tree, synced_tree, rejected_urls) = {
+                let (
+                    shadow,
+                    pending_attempt,
+                    shown_tree,
+                    synced_tree,
+                    rejected_urls,
+                    verify_url_updates,
+                ) = {
                     let mut bridge = me.bridge.lock();
                     let Some(entry) = bridge.bookmark_sync.engines.get_mut(&engine) else {
                         drop(bridge);
@@ -2328,8 +2491,10 @@ impl AppCoordinator {
                         entry.shown_tree.clone(),
                         entry.synced_tree.clone(),
                         entry.rejected_urls.clone(),
+                        entry.verify_url_updates.clone(),
                     )
                 };
+                let checked_verify_updates = verify_url_updates.clone();
                 let work_engine = engine.clone();
                 let work_current = current_tree.clone();
                 let now = ardia_state::store::now_ms();
@@ -2354,6 +2519,7 @@ impl AppCoordinator {
                         synced_tree,
                         current_tree: work_current,
                         rejected_urls,
+                        verify_url_updates,
                         now,
                     })
                 })
@@ -2380,7 +2546,7 @@ impl AppCoordinator {
                         if let Some(entry) = me.bridge.lock().bookmark_sync.engines.get_mut(&engine)
                         {
                             entry.pending_attempt = None;
-                            entry.apply_failures = 0;
+                            entry.clear_failures();
                             entry.paused_tree = None;
                             entry.recovery_read = false;
                             entry.recovery_tree = None;
@@ -2397,7 +2563,9 @@ impl AppCoordinator {
                         next_tree,
                         tree_changed,
                         to_send,
-                        local_rejected,
+                        url_updates,
+                        verified_rejected,
+                        accepted_url_ids,
                     } => {
                         let adopted_tree = if tree_changed {
                             match me.install_bookmarks_tree(
@@ -2457,11 +2625,19 @@ impl AppCoordinator {
                             entry.shadow = Some(Arc::clone(&fetched));
                             entry.shown_tree = None;
                             entry.pending_attempt = None;
-                            entry.rejected_urls.extend(local_rejected);
+                            for (id, pending) in &checked_verify_updates {
+                                if entry.verify_url_updates.get(id) == Some(pending) {
+                                    entry.verify_url_updates.remove(id);
+                                }
+                            }
+                            for id in &accepted_url_ids {
+                                entry.rejected_urls.remove(id);
+                            }
+                            entry.rejected_urls.extend(verified_rejected);
                             if to_send.is_empty() {
                                 entry.synced_tree = Some(Arc::clone(&adopted_tree));
                                 entry.paused_tree = None;
-                                entry.apply_failures = 0;
+                                entry.clear_failures();
                                 entry.recovery_read = false;
                                 entry.recovery_tree = None;
                             }
@@ -2479,7 +2655,14 @@ impl AppCoordinator {
                             me.abort_stale_bookmark_work(&engine, Some(applied_shadow), guard);
                             return;
                         }
-                        me.handle_apply_reply(&engine, reply, applied_shadow, adopted_tree, guard);
+                        me.handle_apply_reply(
+                            &engine,
+                            reply,
+                            applied_shadow,
+                            adopted_tree,
+                            url_updates,
+                            guard,
+                        );
                     }
                 }
             });
@@ -2542,8 +2725,8 @@ impl AppCoordinator {
             .await
             else {
                 if let Some(entry) = me.bridge.lock().bookmark_sync.engines.get_mut(&engine) {
-                    entry.apply_failures = entry.apply_failures.saturating_add(1);
-                    if entry.apply_failures <= MAX_APPLY_RETRIES {
+                    let failures = entry.record_failure(Some(&desired_tree));
+                    if failures <= MAX_APPLY_RETRIES {
                         entry.need_push = true;
                     } else {
                         entry.paused_tree = Some(desired_tree);
@@ -2596,21 +2779,22 @@ impl AppCoordinator {
                 }
                 Arc::clone(&desired_tree)
             };
-            if !work.local_rejected.is_empty()
-                && let Some(entry) = me.bridge.lock().bookmark_sync.engines.get_mut(&engine)
-            {
-                entry.rejected_urls.extend(work.local_rejected);
-            }
             if work.ops.is_empty() {
-                let needs_clear = target_tree
-                    .pending_engine()
-                    .iter()
-                    .any(|id| check_shadow.nodes.contains_key(id.as_str()));
+                let needs_clear = target_tree.pending_engine().iter().any(|id| {
+                    check_shadow
+                        .nodes
+                        .get(id.as_str())
+                        .zip(target_tree.get(id.as_str()))
+                        .is_some_and(|(s, n)| fetched_matches_tree_node(s, n))
+                });
                 if needs_clear {
-                    let cleaned =
-                        Arc::new(target_tree.without_pending_engine(|id| {
-                            check_shadow.nodes.contains_key(id.as_str())
-                        }));
+                    let cleaned = Arc::new(target_tree.without_pending_engine(|id| {
+                        check_shadow
+                            .nodes
+                            .get(id.as_str())
+                            .zip(target_tree.get(id.as_str()))
+                            .is_some_and(|(s, n)| fetched_matches_tree_node(s, n))
+                    }));
                     match me.install_bookmarks_tree(&engine, Some(&target_tree), &cleaned) {
                         ReplaceBookmarksOutcome::Applied => {
                             target_tree = cleaned;
@@ -2639,7 +2823,7 @@ impl AppCoordinator {
                 if let Some(entry) = me.bridge.lock().bookmark_sync.engines.get_mut(&engine) {
                     entry.synced_tree = Some(Arc::clone(&target_tree));
                     entry.paused_tree = None;
-                    entry.apply_failures = 0;
+                    entry.clear_failures();
                     if !opt_arc_ptr_eq(&latest_tree, &Some(target_tree)) {
                         entry.need_push = true;
                     }
@@ -2655,7 +2839,14 @@ impl AppCoordinator {
                 me.abort_stale_bookmark_work(&engine, Some(work.applied_shadow), guard);
                 return;
             }
-            me.handle_apply_reply(&engine, reply, work.applied_shadow, target_tree, guard);
+            me.handle_apply_reply(
+                &engine,
+                reply,
+                work.applied_shadow,
+                target_tree,
+                work.url_updates,
+                guard,
+            );
         });
     }
 
@@ -2771,8 +2962,6 @@ mod tests {
             to.nodes.keys().collect::<HashSet<_>>()
         );
         assert!(bookmark_ops(&to, &to, "").is_empty());
-        assert!(!keeps_url("javascript"));
-        assert!(keeps_url("https://x"));
     }
 
     #[test]
@@ -3076,6 +3265,14 @@ mod tests {
         })
     }
 
+    fn mock_chrome_accepts_url(url: &str) -> bool {
+        url.starts_with("https://")
+            && url.len() > "https://".len()
+            && !url.contains('[')
+            && !url.contains(' ')
+            && !url.contains("chrome-rejected.invalid")
+    }
+
     fn strict_chrome_apply(tree: &mut Flat, ops: &[Value], engine: &str) -> Value {
         let mut applied = 0usize;
         let mut invalid = Vec::new();
@@ -3091,16 +3288,25 @@ mod tests {
                 let folder = op.get("k").and_then(Value::as_str) != Some("u");
                 if !folder {
                     let url = op.get("u").and_then(Value::as_str).unwrap_or_default();
-                    let valid = url.starts_with("https://")
-                        && url.len() > "https://".len()
-                        && !url.contains('[')
-                        && !url.contains(' ')
-                        && !url.contains("chrome-rejected.invalid");
-                    if !valid {
+                    if !mock_chrome_accepts_url(url) {
                         invalid.push(Value::String(id.to_owned()));
                         continue;
                     }
                 }
+            }
+            if kind == "update"
+                && op
+                    .get("u")
+                    .and_then(Value::as_str)
+                    .is_some_and(|u| !mock_chrome_accepts_url(u))
+            {
+                let mut stripped = op.clone();
+                if let Some(obj) = stripped.as_object_mut() {
+                    obj.remove("u");
+                }
+                *tree = apply_ops(tree, std::slice::from_ref(&stripped), engine);
+                applied += 1;
+                continue;
             }
             *tree = apply_ops(tree, std::slice::from_ref(op), engine);
             applied += 1;
@@ -5812,75 +6018,6 @@ mod tests {
     }
 
     #[test]
-    fn keeps_url_rejects_empty_host_chrome_and_standard_urls() {
-        for invalid in [
-            "",
-            "not a url",
-            "https://",
-            "http://:80/path",
-            "chrome:",
-            "chrome://",
-            "chrome:///",
-            "chrome://:80",
-            "chrome://bad host/",
-            "chrome://[bad/",
-            "chrome-extension://",
-            "devtools://",
-            "ardia:",
-            "ardia://",
-            "view-source:",
-            "view-source:chrome://",
-            "filesystem:https://",
-            "filesystem:http://www.foo.com",
-            "filesystem:http://www.foo.com/",
-            "filesystem:http://www.foo.com//",
-            "filesystem:http://www.foo.com/./a",
-            "filesystem:http://www.foo.com/../a",
-            "filesystem:mailto:person@example.com",
-            "filesystem:filesystem:http://www.foo.com/temporary",
-            "filesystem:file:///",
-            "filesystem:file:////foo",
-        ] {
-            assert!(!keeps_url(invalid), "expected invalid URL: {invalid}");
-        }
-        let encoded_overflow = format!("https://example.test/{}", "é".repeat(400_000));
-        assert!(encoded_overflow.len() < MAX_URL_BYTES);
-        assert!(!keeps_url(&encoded_overflow));
-        let chrome_overflow = format!("chrome://settings/{}", "é".repeat(400_000));
-        assert!(!keeps_url(&chrome_overflow));
-        let fs_overflow = format!(
-            "filesystem:https://example.test/temporary/{}",
-            "é".repeat(400_000)
-        );
-        assert!(!keeps_url(&fs_overflow));
-
-        for valid in [
-            "https://example.com/",
-            "http://localhost:8080/a",
-            "chrome:settings",
-            "chrome:/settings",
-            "chrome:///settings",
-            "chrome://settings",
-            "chrome://extensions/?id=abc",
-            "chrome-extension://abcdefghijklmnop/popup.html",
-            "devtools://devtools/bundled/inspector.html",
-            "ardia:settings",
-            "ardia://settings",
-            "file:///tmp/bookmarks.html",
-            "about:blank",
-            "data:text/html,hello",
-            "mailto:user@example.com",
-            "view-source:https://example.com/",
-            "filesystem:http://www.foo.com/temporary",
-            "filesystem:https://example.com/temporary/file.txt",
-            "filesystem:file:///temporary/file.txt",
-            "filesystem:chrome://settings/temporary",
-        ] {
-            assert!(keeps_url(valid), "expected valid URL: {valid}");
-        }
-    }
-
-    #[test]
     fn folder_key_change_recovery_preserves_concurrent_chrome_child() {
         let (bar, other) = roots_for("");
         let folder_id = bookmark_uuid_for("folder-key-recovery");
@@ -5937,6 +6074,7 @@ mod tests {
             synced_tree: None,
             current_tree: Some(Arc::clone(&current)),
             rejected_urls: HashMap::new(),
+            verify_url_updates: HashMap::new(),
             now: 20,
         })
         .expect("read work")
@@ -5978,6 +6116,7 @@ mod tests {
             synced_tree: None,
             current_tree: Some(Arc::clone(&current)),
             rejected_urls: HashMap::new(),
+            verify_url_updates: HashMap::new(),
             now: 21,
         })
         .expect("read work old key")
@@ -6018,6 +6157,7 @@ mod tests {
             synced_tree: None,
             current_tree: Some(Arc::clone(&current)),
             rejected_urls: HashMap::new(),
+            verify_url_updates: HashMap::new(),
             now: 22,
         })
         .expect("read work remove only")
@@ -6061,6 +6201,7 @@ mod tests {
             synced_tree: None,
             current_tree: Some(Arc::clone(&current)),
             rejected_urls: HashMap::new(),
+            verify_url_updates: HashMap::new(),
             now: 23,
         })
         .expect("read work missing child")
@@ -6147,6 +6288,7 @@ mod tests {
             synced_tree: None,
             current_tree: Some(current),
             rejected_urls: HashMap::new(),
+            verify_url_updates: HashMap::new(),
             now: 10,
         })
         .expect("read work")
@@ -6420,5 +6562,672 @@ mod tests {
             seen_ops.lock().is_empty(),
             "stale ops from undone tree must not be applied to Chrome"
         );
+    }
+
+    #[test]
+    fn url_update_verification_detects_chrome_gurl_rejections_and_accepts_canonicalized_urls() {
+        use ardia_state::actions::Action;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let (bar, other) = roots_for("");
+        let id_a = bookmark_uuid_for("gurl-verify-a");
+        let initial = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": id_a, "k": "u", "t": "Original", "u": "https://old.example/", "a": 2 }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let chrome = Arc::new(Mutex::new(flat_from_engine(&initial, "").unwrap()));
+        let apply_calls = Arc::new(AtomicUsize::new(0));
+        let chrome_read = Arc::clone(&chrome);
+        let chrome_write = Arc::clone(&chrome);
+        let apply_count = Arc::clone(&apply_calls);
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_watch", |_, _| Ok(json!({ "ok": true })));
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_tree", move |_, _| {
+                Ok(engine_tree_from_flat(&chrome_read.lock(), ""))
+            });
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_apply", move |_, args| {
+                apply_count.fetch_add(1, Ordering::Relaxed);
+                let ops = args
+                    .get("ops")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut guard = chrome_write.lock();
+                let mut applied = 0usize;
+                for op in &ops {
+                    if op.get("op").and_then(Value::as_str) == Some("update")
+                        && let Some(id) = op.get("id").and_then(Value::as_str)
+                        && let Some(node) = guard.nodes.get_mut(id)
+                    {
+                        if let Some(t) = op.get("t").and_then(Value::as_str) {
+                            node.title = t.to_owned();
+                        }
+                        if let Some(u) = op.get("u").and_then(Value::as_str) {
+                            if u == "https://canonical.example" {
+                                node.url = Some("https://canonical.example/".to_owned());
+                            } else if u == "https://old.example/" || u == "https://good.example/" {
+                                node.url = Some(u.to_owned());
+                            }
+                        }
+                        applied += 1;
+                    }
+                }
+                Ok(json!({ "applied": applied, "skipped": 0, "invalid": [] }))
+            });
+
+        app.bridge.lock().bookmark_sync.engines.clear();
+        world.pump();
+
+        for bad_url in [
+            "filesystem:https://example.test/.\t/a",
+            "chrome://settings:65536/",
+        ] {
+            app.dispatch_action(Action::UpdateBookmark {
+                profile: ProfileId::default_profile(),
+                id: BookmarkId::new(id_a.as_str()),
+                title: Some("Kept Title".into()),
+                url: Some(bad_url.into()),
+            })
+            .unwrap();
+            world.pump();
+
+            assert_eq!(chrome.lock().nodes[&id_a].title, "Kept Title");
+            assert_eq!(
+                chrome.lock().nodes[&id_a].url.as_deref(),
+                Some("https://old.example/")
+            );
+            {
+                let bridge = app.bridge.lock();
+                let entry = bridge.bookmark_sync.engines.get("").unwrap();
+                assert_eq!(
+                    entry.shadow.as_ref().unwrap().nodes[&id_a].url.as_deref(),
+                    Some("https://old.example/")
+                );
+                assert_eq!(
+                    entry.rejected_urls.get(&id_a).map(String::as_str),
+                    Some(bad_url),
+                    "ground-truth verification must record Chrome-rejected URL {bad_url}"
+                );
+            }
+
+            let changed = ardia_engine::ServiceEvent {
+                topic: "bookmarks.changed".into(),
+                profile: Some("/mock/Default".into()),
+                off_the_record: false,
+                payload: json!({ "profile": "/mock/Default" }),
+            };
+            let applies_before_event = apply_calls.load(Ordering::Relaxed);
+            app.engine_bookmarks_changed(&changed);
+            world.pump();
+            assert_eq!(apply_calls.load(Ordering::Relaxed), applies_before_event);
+            let stored = app.store().snapshot().bookmarks.get("").unwrap().clone();
+            assert!(matches!(
+                stored.get(&id_a),
+                Some(BookmarkNode::Url { url, .. }) if url == bad_url
+            ));
+        }
+
+        app.dispatch_action(Action::UpdateBookmark {
+            profile: ProfileId::default_profile(),
+            id: BookmarkId::new(id_a.as_str()),
+            title: None,
+            url: Some("https://canonical.example".into()),
+        })
+        .unwrap();
+        world.pump();
+
+        assert_eq!(
+            chrome.lock().nodes[&id_a].url.as_deref(),
+            Some("https://canonical.example/")
+        );
+        let stored = app.store().snapshot().bookmarks.get("").unwrap().clone();
+        assert!(matches!(
+            stored.get(&id_a),
+            Some(BookmarkNode::Url { url, .. }) if url == "https://canonical.example/"
+        ));
+        assert!(
+            app.bridge
+                .lock()
+                .bookmark_sync
+                .engines
+                .get("")
+                .unwrap()
+                .rejected_urls
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn cold_start_keeps_pending_replacement_with_same_uuid_and_rescues_missing_children() {
+        let (bar, other) = roots_for("");
+        let bar_id = BookmarkId::new(bar.as_str());
+        let other_id = BookmarkId::new(other.as_str());
+        let folder_id = bookmark_uuid_for("legacy-replaced-folder");
+        let new_child = bookmark_uuid_for("new-replacement-child");
+        let old_child = bookmark_uuid_for("old-legacy-child");
+
+        let mut pending = HashSet::new();
+        pending.insert(BookmarkId::new(folder_id.as_str()));
+        pending.insert(BookmarkId::new(new_child.as_str()));
+
+        let cached = Arc::new(BookmarkTree::from_nodes_with_pending(
+            "",
+            vec![
+                BookmarkNode::Folder {
+                    id: bar_id.clone(),
+                    parent_id: None,
+                    title: "Bookmarks Bar".into(),
+                    children: vec![BookmarkId::new(folder_id.as_str())],
+                    added_at: 1,
+                    sync_key: None,
+                },
+                BookmarkNode::Folder {
+                    id: other_id,
+                    parent_id: None,
+                    title: "Other Bookmarks".into(),
+                    children: Vec::new(),
+                    added_at: 1,
+                    sync_key: None,
+                },
+                BookmarkNode::Folder {
+                    id: BookmarkId::new(folder_id.as_str()),
+                    parent_id: Some(bar_id),
+                    title: "New Native Folder".into(),
+                    children: vec![BookmarkId::new(new_child.as_str())],
+                    added_at: 5,
+                    sync_key: None,
+                },
+                BookmarkNode::Url {
+                    id: BookmarkId::new(new_child.as_str()),
+                    parent_id: BookmarkId::new(folder_id.as_str()),
+                    title: "New Child".into(),
+                    url: "https://new-child.example/".into(),
+                    favicon: None,
+                    added_at: 6,
+                    sync_key: None,
+                },
+            ],
+            pending,
+            10,
+        ));
+
+        let chrome_old_folder = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": folder_id, "k": "f", "t": "Old Legacy Folder", "a": 2, "key": "legacy-replaced-folder", "c": [
+                    { "id": old_child, "k": "u", "t": "Old Child", "u": "https://old-child.example/", "a": 3 }
+                ] }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let ReadWork::Apply {
+            next_tree, to_send, ..
+        } = prepare_read_work(ReadInputs {
+            engine: String::new(),
+            answer: chrome_old_folder.clone(),
+            shadow: None,
+            pending_attempt: None,
+            shown_tree: Some(Arc::clone(&cached)),
+            synced_tree: None,
+            current_tree: Some(Arc::clone(&cached)),
+            rejected_urls: HashMap::new(),
+            verify_url_updates: HashMap::new(),
+            now: 20,
+        })
+        .expect("cold start old folder")
+        else {
+            panic!("expected ReadWork::Apply");
+        };
+        assert_eq!(
+            next_tree.get(&folder_id).unwrap().title(),
+            "New Native Folder"
+        );
+        assert_eq!(
+            next_tree.children(&folder_id),
+            &[BookmarkId::new(new_child.as_str())]
+        );
+        assert!(next_tree.get(&old_child).is_none());
+        let mut simulated = flat_from_engine(&chrome_old_folder, "").unwrap();
+        let reply = strict_chrome_apply(&mut simulated, &to_send, "");
+        assert_eq!(reply["skipped"], 0);
+        assert_eq!(simulated.nodes[&folder_id].title, "New Native Folder");
+        assert_eq!(simulated.nodes[&folder_id].key, None);
+        assert_eq!(simulated.children[&folder_id], vec![new_child.clone()]);
+
+        let chrome_recreated_empty = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": folder_id, "k": "f", "t": "New Native Folder", "a": 5, "c": [] }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let ReadWork::Apply {
+            next_tree: empty_next,
+            to_send: empty_send,
+            ..
+        } = prepare_read_work(ReadInputs {
+            engine: String::new(),
+            answer: chrome_recreated_empty.clone(),
+            shadow: None,
+            pending_attempt: None,
+            shown_tree: Some(Arc::clone(&cached)),
+            synced_tree: None,
+            current_tree: Some(cached),
+            rejected_urls: HashMap::new(),
+            verify_url_updates: HashMap::new(),
+            now: 21,
+        })
+        .expect("cold start recreated empty")
+        else {
+            panic!("expected ReadWork::Apply");
+        };
+        assert_eq!(
+            empty_next.children(&folder_id),
+            &[BookmarkId::new(new_child.as_str())]
+        );
+        let mut sim_empty = flat_from_engine(&chrome_recreated_empty, "").unwrap();
+        let reply_empty = strict_chrome_apply(&mut sim_empty, &empty_send, "");
+        assert_eq!(reply_empty["skipped"], 0);
+        assert_eq!(sim_empty.children[&folder_id], vec![new_child]);
+    }
+
+    #[test]
+    fn interrupted_folder_key_recreation_respects_chrome_deletion_and_replays_moved_child() {
+        let (bar, other) = roots_for("");
+        let folder_id = bookmark_uuid_for("recreate-folder-edge");
+        let deleted_child = bookmark_uuid_for("deleted-in-chrome");
+        let moved_child = bookmark_uuid_for("moved-into-folder");
+
+        let base_del = Arc::new(
+            flat_from_engine(
+                &json!({
+                    "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                        { "id": folder_id, "k": "f", "t": "Folder", "a": 2, "key": "old-key", "c": [
+                            { "id": deleted_child, "k": "u", "t": "Deleted", "u": "https://deleted.example/", "a": 3 }
+                        ] }
+                    ] },
+                    "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+                }),
+                "",
+            )
+            .unwrap(),
+        );
+        let attempt_del = Arc::new(
+            flat_from_engine(
+                &json!({
+                    "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                        { "id": folder_id, "k": "f", "t": "Folder", "a": 2, "key": "new-key", "c": [
+                            { "id": deleted_child, "k": "u", "t": "Deleted", "u": "https://deleted.example/", "a": 3 }
+                        ] }
+                    ] },
+                    "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+                }),
+                "",
+            )
+            .unwrap(),
+        );
+        let current_del = Arc::new(tree_from_flat(&attempt_del, "", None, 10));
+        let fetched_old_key_deleted = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": folder_id, "k": "f", "t": "Folder", "a": 2, "key": "old-key", "c": [] }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let ReadWork::Apply {
+            next_tree: next_del,
+            to_send: send_del,
+            ..
+        } = prepare_read_work(ReadInputs {
+            engine: String::new(),
+            answer: fetched_old_key_deleted.clone(),
+            shadow: Some(base_del),
+            pending_attempt: Some(attempt_del),
+            shown_tree: None,
+            synced_tree: None,
+            current_tree: Some(current_del),
+            rejected_urls: HashMap::new(),
+            verify_url_updates: HashMap::new(),
+            now: 20,
+        })
+        .expect("read work old key deletion")
+        else {
+            panic!("expected ReadWork::Apply");
+        };
+        assert!(
+            next_del.get(&deleted_child).is_none(),
+            "must not resurrect child deleted in Chrome when folder still has old key"
+        );
+        let mut sim_del = flat_from_engine(&fetched_old_key_deleted, "").unwrap();
+        let reply_del = strict_chrome_apply(&mut sim_del, &send_del, "");
+        assert_eq!(reply_del["skipped"], 0);
+        assert!(!sim_del.nodes.contains_key(&deleted_child));
+        assert_eq!(sim_del.nodes[&folder_id].key.as_deref(), Some("new-key"));
+
+        let base_move = Arc::new(
+            flat_from_engine(
+                &json!({
+                    "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                        { "id": folder_id, "k": "f", "t": "Folder", "a": 2, "key": "old-key", "c": [] },
+                        { "id": moved_child, "k": "u", "t": "Moved", "u": "https://moved.example/", "a": 3 }
+                    ] },
+                    "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+                }),
+                "",
+            )
+            .unwrap(),
+        );
+        let attempt_move = Arc::new(
+            flat_from_engine(
+                &json!({
+                    "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                        { "id": folder_id, "k": "f", "t": "Folder", "a": 2, "key": "new-key", "c": [
+                            { "id": moved_child, "k": "u", "t": "Moved", "u": "https://moved.example/", "a": 3 }
+                        ] }
+                    ] },
+                    "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+                }),
+                "",
+            )
+            .unwrap(),
+        );
+        let current_move = Arc::new(tree_from_flat(&attempt_move, "", None, 11));
+        let fetched_after_remove_only = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": moved_child, "k": "u", "t": "Moved", "u": "https://moved.example/", "a": 3 }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let ReadWork::Apply {
+            next_tree: next_move,
+            to_send: send_move,
+            ..
+        } = prepare_read_work(ReadInputs {
+            engine: String::new(),
+            answer: fetched_after_remove_only.clone(),
+            shadow: Some(base_move),
+            pending_attempt: Some(attempt_move),
+            shown_tree: None,
+            synced_tree: None,
+            current_tree: Some(current_move),
+            rejected_urls: HashMap::new(),
+            verify_url_updates: HashMap::new(),
+            now: 21,
+        })
+        .expect("read work moved child")
+        else {
+            panic!("expected ReadWork::Apply");
+        };
+        assert_eq!(
+            next_move.children(&folder_id),
+            &[BookmarkId::new(moved_child.as_str())],
+            "move into recreated folder must be replayed after folder is restored"
+        );
+        let mut sim_move = flat_from_engine(&fetched_after_remove_only, "").unwrap();
+        let reply_move = strict_chrome_apply(&mut sim_move, &send_move, "");
+        assert_eq!(reply_move["skipped"], 0);
+        assert_eq!(sim_move.nodes[&folder_id].key.as_deref(), Some("new-key"));
+        assert_eq!(sim_move.children[&folder_id], vec![moved_child]);
+    }
+
+    #[test]
+    fn newer_edit_during_recovery_gets_full_retry_budget() {
+        use ardia_state::actions::Action;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let (bar, other) = roots_for("");
+        let initial = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let chrome = Arc::new(Mutex::new(flat_from_engine(&initial, "").unwrap()));
+        let tree_calls = Arc::new(AtomicUsize::new(0));
+        let apply_calls = Arc::new(AtomicUsize::new(0));
+        let second_id: Arc<Mutex<Option<BookmarkId>>> = Arc::new(Mutex::new(None));
+
+        let chrome_read = Arc::clone(&chrome);
+        let tree_count = Arc::clone(&tree_calls);
+        let app_for_read = Arc::clone(app);
+        let bar_id = BookmarkId::new(bar.as_str());
+        let bar_for_read = bar_id.clone();
+        let second_for_read = Arc::clone(&second_id);
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_watch", |_, _| Ok(json!({ "ok": true })));
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_tree", move |_, _| {
+                let n = tree_count.fetch_add(1, Ordering::Relaxed);
+                if n == 2 {
+                    let added = app_for_read
+                        .dispatch_action(Action::AddBookmarkAt {
+                            profile: ProfileId::default_profile(),
+                            parent: Some(bar_for_read.clone()),
+                            index: None,
+                            title: "Second Edit".into(),
+                            url: "https://second-budget.example/".into(),
+                        })
+                        .unwrap()
+                        .bookmark
+                        .expect("second");
+                    *second_for_read.lock() = Some(added);
+                }
+                Ok(engine_tree_from_flat(&chrome_read.lock(), ""))
+            });
+        let chrome_write = Arc::clone(&chrome);
+        let apply_count = Arc::clone(&apply_calls);
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_apply", move |_, args| {
+                let n = apply_count.fetch_add(1, Ordering::Relaxed);
+                if n < 4 {
+                    return Ok(json!({ "applied": 0, "skipped": 1, "invalid": [] }));
+                }
+                let ops = args
+                    .get("ops")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut guard = chrome_write.lock();
+                Ok(strict_chrome_apply(&mut guard, &ops, ""))
+            });
+
+        app.bridge.lock().bookmark_sync.engines.clear();
+        world.pump();
+
+        let first = app
+            .dispatch_action(Action::AddBookmarkAt {
+                profile: ProfileId::default_profile(),
+                parent: Some(bar_id),
+                index: None,
+                title: "First Edit".into(),
+                url: "https://first-budget.example/".into(),
+            })
+            .unwrap()
+            .bookmark
+            .expect("first");
+        world.pump();
+
+        let second = second_id
+            .lock()
+            .clone()
+            .expect("second edit created during second recovery read");
+        assert!(
+            chrome.lock().nodes.contains_key(first.as_str()),
+            "first edit should reach Chrome once second edit succeeds within its fresh budget"
+        );
+        assert!(
+            chrome.lock().nodes.contains_key(second.as_str()),
+            "newer edit must receive a full MAX_APPLY_RETRIES budget rather than inheriting prior failures"
+        );
+        assert!(
+            app.bridge
+                .lock()
+                .bookmark_sync
+                .engines
+                .get("")
+                .unwrap()
+                .paused_tree
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn rescue_pending_ops_front_insertions_preserve_order_linearly() {
+        let (bar, other) = roots_for("");
+        let front_count = 1_500usize;
+        let existing_count = 3_000usize;
+        let mut desired_kids = Vec::with_capacity(front_count + existing_count);
+        let mut target_kids = Vec::with_capacity(existing_count);
+        let mut front_ids = Vec::with_capacity(front_count);
+        let mut existing_ids = Vec::with_capacity(existing_count);
+        for i in 0..front_count {
+            let id = bookmark_uuid_for(&format!("front-{i}"));
+            desired_kids.push(json!({
+                "id": id,
+                "k": "u",
+                "t": format!("F{i}"),
+                "u": format!("https://f{i}.example/"),
+                "a": 2 + i as i64
+            }));
+            front_ids.push(id);
+        }
+        for i in 0..existing_count {
+            let id = bookmark_uuid_for(&format!("existing-{i}"));
+            let node = json!({
+                "id": id,
+                "k": "u",
+                "t": format!("E{i}"),
+                "u": format!("https://e{i}.example/"),
+                "a": 10_000 + i as i64
+            });
+            desired_kids.push(node.clone());
+            target_kids.push(node);
+            existing_ids.push(id);
+        }
+        let desired = flat_from_engine(
+            &json!({
+                "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": desired_kids },
+                "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+            }),
+            "",
+        )
+        .unwrap();
+        let target = flat_from_engine(
+            &json!({
+                "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": target_kids },
+                "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+            }),
+            "",
+        )
+        .unwrap();
+        let rescue_ids: HashSet<&str> = front_ids.iter().map(String::as_str).collect();
+        let ops = rescue_pending_ops(&desired, &rescue_ids, &target, &HashMap::new(), "");
+        assert_eq!(ops.len(), front_count);
+        for (i, op) in ops.iter().enumerate() {
+            assert_eq!(op["id"], json!(front_ids[i]));
+            assert_eq!(op["index"], json!(i));
+        }
+        let applied = apply_ops(&target, &ops, "");
+        let mut expected = front_ids;
+        expected.extend(existing_ids);
+        assert_eq!(applied.children[&bar], expected);
+    }
+
+    #[test]
+    fn url_update_concurrent_revert_before_verification_wins() {
+        use ardia_state::actions::Action;
+
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let (bar, other) = roots_for("");
+        let id_a = bookmark_uuid_for("revert-before-verify-a");
+        let initial = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": id_a, "k": "u", "t": "A", "u": "https://old.example/", "a": 2 }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let chrome = Arc::new(Mutex::new(flat_from_engine(&initial, "").unwrap()));
+        let chrome_read = Arc::clone(&chrome);
+        let chrome_write = Arc::clone(&chrome);
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_watch", |_, _| Ok(json!({ "ok": true })));
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_tree", move |_, _| {
+                Ok(engine_tree_from_flat(&chrome_read.lock(), ""))
+            });
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_apply", move |_, args| {
+                let ops = args
+                    .get("ops")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut guard = chrome_write.lock();
+                Ok(strict_chrome_apply(&mut guard, &ops, ""))
+            });
+
+        let (tasks, waker) = manual_spawner(app);
+        app.bridge.lock().bookmark_sync.engines.clear();
+        drain_manual(app, "", &tasks, &waker, &|| app.engine_bookmarks_read(""));
+
+        world.engine.gate().hold_services(&["ac_bookmarks_tree"]);
+        app.dispatch_action(Action::UpdateBookmark {
+            profile: ProfileId::default_profile(),
+            id: BookmarkId::new(id_a.as_str()),
+            title: None,
+            url: Some("https://new.example/".into()),
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while world.engine.gate().held().is_empty() {
+            assert!(std::time::Instant::now() < deadline);
+            poll_once(app, &tasks, &waker);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(
+            chrome.lock().nodes[&id_a].url.as_deref(),
+            Some("https://new.example/")
+        );
+
+        app.dispatch_action(Action::UpdateBookmark {
+            profile: ProfileId::default_profile(),
+            id: BookmarkId::new(id_a.as_str()),
+            title: None,
+            url: Some("https://old.example/".into()),
+        })
+        .unwrap();
+        world.engine.gate().stop_holding();
+        world.engine.gate().release_all();
+
+        drain_manual(app, "", &tasks, &waker, &|| {
+            let bridge = app.bridge.lock();
+            let entry = bridge.bookmark_sync.engines.get("").unwrap();
+            !entry.busy
+                && !entry.need_read
+                && !entry.need_push
+                && entry.verify_url_updates.is_empty()
+        });
+        assert_eq!(
+            chrome.lock().nodes[&id_a].url.as_deref(),
+            Some("https://old.example/")
+        );
+        let stored = app.store().snapshot().bookmarks.get("").unwrap().clone();
+        assert!(matches!(
+            stored.get(&id_a),
+            Some(BookmarkNode::Url { url, .. }) if url == "https://old.example/"
+        ));
     }
 }
