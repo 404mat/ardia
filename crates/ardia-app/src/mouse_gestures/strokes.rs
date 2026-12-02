@@ -114,7 +114,6 @@ pub struct Strokes {
     directions: Vec<Direction>,
     is_gesture: bool,
     strayed: bool,
-    diagonal_distance: f64,
     anchor: Point,
 }
 
@@ -125,7 +124,6 @@ impl Strokes {
             directions: Vec::new(),
             is_gesture: false,
             strayed: false,
-            diagonal_distance: 0.0,
             anchor: start,
         }
     }
@@ -168,16 +166,14 @@ impl Strokes {
         if major < STEP_DISTANCE {
             return true;
         }
-        self.anchor = point;
         self.is_gesture = true;
         if major < DOMINANCE * minor {
-            self.diagonal_distance += major;
-            if !self.directions.is_empty() && self.diagonal_distance >= STRAYING_DISTANCE {
+            if !self.directions.is_empty() && major >= STRAYING_DISTANCE {
                 self.strayed = true;
             }
             return true;
         }
-        self.diagonal_distance = 0.0;
+        self.anchor = point;
         let direction = if dx.abs() >= dy.abs() {
             if dx < 0.0 { Left } else { Right }
         } else if dy > 0.0 {
@@ -293,9 +289,12 @@ mod tests {
     fn a_coalesced_diagonal_tail_cancels_as_several_small_samples_do() {
         let coarse = through(&[(0.0, -48.0), (48.0, -48.0), (96.0, 0.0)]);
         let fine = through(&[(0.0, -48.0), (48.0, -48.0), (72.0, -24.0), (96.0, 0.0)]);
+        let uneven = through(&[(0.0, -48.0), (48.0, -48.0), (84.0, -12.0), (96.0, 0.0)]);
         assert_eq!(coarse.directions(), fine.directions());
+        assert_eq!(coarse.directions(), uneven.directions());
         assert_eq!(coarse.action(), None);
         assert_eq!(coarse.action(), fine.action());
+        assert_eq!(uneven.action(), None);
     }
 
     #[test]
