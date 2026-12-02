@@ -15,6 +15,9 @@ object PageMediaSessionHub {
     var host: (String) -> String = { "" }
 
     @Volatile
+    var pageTitle: (String) -> String = { "" }
+
+    @Volatile
     var command: (pageId: String, name: String, seconds: Double?) -> Boolean = { _, _, _ -> false }
 
     private val watchers = CopyOnWriteArraySet<() -> Unit>()
@@ -34,7 +37,7 @@ object PageMediaSessionHub {
         watchers -= watcher
     }
 
-    fun view(nowWallMs: Double): PageMediaSessionView? = item?.let { PageMediaSessionView.of(it, skipSeconds, host, nowWallMs) }
+    fun view(nowWallMs: Double): PageMediaSessionView? = item?.let { PageMediaSessionView.of(it, skipSeconds, host, pageTitle, nowWallMs) }
 
     fun send(name: String, seconds: Double? = null): Boolean {
         val pageId = item?.pageId ?: return false

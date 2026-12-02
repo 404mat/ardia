@@ -162,7 +162,7 @@ class PageMediaBackgroundTest {
         bench.media("music", "playing", startedAt = 1.0)
         bench.media("secret", "playing", startedAt = 2.0, isPrivate = true)
         assertEquals("secret", bench.item?.pageId)
-        val view = PageMediaSessionView.of(bench.item!!, 30, { "example.com" }, 0.0)
+        val view = PageMediaSessionView.of(bench.item!!, 30, { "example.com" }, { "Tab title" }, 0.0)
         assertEquals(PageMediaSessionView.INCOGNITO_TITLE, view.title)
         assertNull(view.artist)
         assertNull(view.artworkUrl)
@@ -170,5 +170,21 @@ class PageMediaBackgroundTest {
         bench.media("secret", "none")
         assertEquals("music", bench.item?.pageId)
         assertEquals(PageMediaSettingsStore.STANDARD_SKIP, bench.skip)
+    }
+
+    @Test
+    fun aPageWithoutMediaMetadataShowsItsTabTitleAndHostAsTheMiniPlayerDoes() {
+        val bench = Bench()
+        bench.background.took(mapOf("name" to "pages.media", "pageId" to "music", "state" to "playing", "isPrivate" to false, "title" to "", "artist" to "", "startedAt" to 1.0, "at" to 0.0, "position" to 3.0, "rate" to 1.0))
+        val bare = PageMediaSessionView.of(bench.item!!, 15, { "example.com" }, { "Tab A video" }, 0.0)
+        assertEquals("Tab A video", bare.title)
+        assertEquals("example.com", bare.artist)
+        val untitled = PageMediaSessionView.of(bench.item!!, 15, { "example.com" }, { "" }, 0.0)
+        assertEquals("example.com", untitled.title)
+        assertNull(untitled.artist)
+        bench.media("music", "playing")
+        val tagged = PageMediaSessionView.of(bench.item!!, 15, { "example.com" }, { "Tab A video" }, 0.0)
+        assertEquals("Song", tagged.title)
+        assertEquals("Band", tagged.artist)
     }
 }

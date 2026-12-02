@@ -273,6 +273,7 @@ class DevelopmentWebViewEngine(
         service = { run -> PageMediaServiceControl.run(appContext, run) },
         session = { item, skip ->
             PageMediaSessionHub.host = { id -> roster.page(id)?.state?.value?.url?.let(BrowserUrl::host) ?: "" }
+            PageMediaSessionHub.pageTitle = { id -> roster.page(id)?.state?.value?.title ?: "" }
             PageMediaSessionHub.command = ::mediaCommand
             PageMediaSessionHub.publish(item, skip)
         },

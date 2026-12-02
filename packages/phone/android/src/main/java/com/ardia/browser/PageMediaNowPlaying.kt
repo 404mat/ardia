@@ -74,15 +74,16 @@ data class PageMediaSessionView(
     companion object {
         const val INCOGNITO_TITLE = "Playing in Incognito"
 
-        fun of(item: PageMediaSessionItem, skipSeconds: Int, host: (String) -> String, nowWallMs: Double): PageMediaSessionView {
+        fun of(item: PageMediaSessionItem, skipSeconds: Int, host: (String) -> String, pageTitle: (String) -> String, nowWallMs: Double): PageMediaSessionView {
             val moved = if (item.playing) ((nowWallMs - item.sampledAtWallMs).coerceAtLeast(0.0) * item.rate).toLong() else 0L
             val position = (item.positionMs + moved).let { at -> item.durationMs?.let { at.coerceAtMost(it) } ?: at }
             val skip = (PageMediaFrames.skipSeconds(skipSeconds.toDouble()) ?: PageMediaFrames.SKIP_CHOICES[1]) * 1000L
             if (item.isPrivate) {
                 return PageMediaSessionView(INCOGNITO_TITLE, null, null, item.durationMs, position, item.playing, skip, item.canPrevious, item.canNext)
             }
-            val title = item.title.ifEmpty { host(item.pageId) }
-            val artist = item.artist.ifEmpty { host(item.pageId) }.takeIf { it != title }
+            val site = host(item.pageId)
+            val title = item.title.ifEmpty { pageTitle(item.pageId) }.ifEmpty { site }
+            val artist = item.artist.ifEmpty { site }.takeIf { it.isNotEmpty() && it != title }
             return PageMediaSessionView(title, artist, item.artworkUrl, item.durationMs, position, item.playing, skip, item.canPrevious, item.canNext)
         }
     }
