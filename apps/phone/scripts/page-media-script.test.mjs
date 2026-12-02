@@ -184,7 +184,10 @@ function page({ keepsPlaying = true, android = false } = {}) {
     event.target = document;
     window.dispatchEvent(event);
   };
-  return { Media, Video, Event, flush, sent, posted, command, now: () => clock, wait, mediaSession, show, hide };
+  const leave = () => {
+    window.dispatchEvent(new Event("pagehide"));
+  };
+  return { Media, Video, Event, flush, sent, posted, command, now: () => clock, wait, mediaSession, show, hide, leave };
 }
 
 async function retained(refs) {
@@ -703,15 +706,20 @@ test("a refused resume is not tried again once the leave window has closed", asy
 });
 
 test("on Android every media report starts with the head the Kotlin first-report peek reads, and nothing else does", () => {
-  const { Media, flush, posted } = page({ android: true });
+  const { Media, flush, posted, leave } = page({ android: true });
   assert.equal(firstReportHead, 'ardiaMedia:{"type":"media","token":"');
   const one = new Media();
   one.play();
   flush();
   one.pause();
   flush();
+  leave();
+  flush();
+  const types = posted.map((text) => JSON.parse(text.slice(androidPrefix.length)).type);
   const media = posted.filter((text) => JSON.parse(text.slice(androidPrefix.length)).type === "media");
-  assert.ok(media.length >= 2, `${posted.length} messages, ${media.length} media reports`);
+  assert.ok(media.length >= 3, `${posted.length} messages, ${media.length} media reports`);
+  assert.equal(JSON.parse(media.at(-1).slice(androidPrefix.length)).state, "none");
+  assert.ok(types.includes("hello") && types.includes("gone"), types.join(" "));
   for (const text of media) assert.ok(text.startsWith(firstReportHead), text.slice(0, 60));
   for (const text of posted.filter((one) => !media.includes(one))) assert.ok(!text.startsWith(firstReportHead), text.slice(0, 60));
   const token = media[0].slice(firstReportHead.length).split('"')[0];

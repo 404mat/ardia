@@ -15,6 +15,7 @@ class PageMediaPublisherTest {
 
     private class Bench {
         var now = 0L
+        var emitFails = false
         val due = LinkedHashMap<Pair<Int, PageMediaPublisher.Timer>, Long>()
         val publishers = ArrayList<PageMediaPublisher<String>>()
         val emitted = ArrayList<Pair<Long, Map<String, Any?>>>()
@@ -31,7 +32,10 @@ class PageMediaPublisherTest {
                 timers = { timer, at -> if (at == null) due.remove(index to timer) else due[index to timer] = at },
                 post = { reply, message -> posted += Triple(now, reply, message); true },
                 heardBy = { _, heard -> claimed += heard },
-                emit = { emitted += now to it },
+                emit = {
+                    if (emitFails) throw IllegalStateException("the event could not be sent")
+                    emitted += now to it
+                },
             ).also { publishers += it }
         }
 
@@ -166,5 +170,19 @@ class PageMediaPublisherTest {
         assertTrue(bench.due.isEmpty())
         bench.runUntil(1_000)
         assertEquals(2, bench.emitted.size)
+    }
+
+    @Test
+    fun aClearThatCouldNotBeSentIsSentWhenThePageIsTornDown() {
+        val bench = Bench()
+        val page = bench.publisher("page")
+        page.heard(report("aaaaaaaa"), "player", page.currentGeneration)
+        bench.now = 200
+        bench.emitFails = true
+        assertTrue(runCatching { page.heard(report("aaaaaaaa", state = "none"), "player", page.currentGeneration) }.isFailure)
+        bench.emitFails = false
+        bench.now = 210
+        page.ended()
+        assertEquals(listOf(0L to "playing", 210L to "none"), bench.emitted.map { it.first to it.second["state"] })
     }
 }
