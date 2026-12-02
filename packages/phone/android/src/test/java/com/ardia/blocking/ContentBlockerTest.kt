@@ -90,6 +90,24 @@ class ContentBlockerTest {
     }
 
     @Test
+    fun aPageFilterBlocksAFrameItsAcceptHeaderGivesAway() = runBlocking {
+        Fixture(catalog).use { fixture ->
+            fixture.serveSamples()
+            val blocker = ContentBlocker(BlockingSettings(fixture.store), fixture.lists(), fixture.scope)
+            blocker.refreshIfDue(fixture.clock.now)
+            val counter = BlockedResourceCounter()
+            val page = blocker.pageFilter(counter = counter)
+            val frame = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
+            val offer = "https://offers.example/go?id=1&subaffid=%7Bclick%7D"
+            assertFalse(page.blocks(offer, "https://news.test/", false))
+            assertFalse(page.blocks(offer, "https://news.test/", false, "*/*"))
+            assertTrue(page.blocks(offer, "https://news.test/", false, frame))
+            assertFalse(page.blocks(offer, offer, true, frame))
+            assertEquals(1, counter.count.value)
+        }
+    }
+
+    @Test
     fun aPageFilterCountsWhatItBlocksAndKeepsPrivateExemptionsApart() = runBlocking {
         Fixture(catalog).use { fixture ->
             val settings = BlockingSettings(fixture.store)
