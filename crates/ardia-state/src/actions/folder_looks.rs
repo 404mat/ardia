@@ -4,11 +4,9 @@ use serde_json::{Map, Value};
 
 use super::Tx;
 use super::changes::Topics;
-use crate::groups::{FolderLook, GroupColor};
+use crate::groups::{FOLDER_LOOKS, FolderLook, GroupColor};
 use crate::ids::BookmarkId;
 use crate::state::BrowserState;
-
-const FOLDER_LOOKS: &str = "folderLooks";
 
 impl BrowserState {
     fn folder_look_rows(&self) -> Option<&Map<String, Value>> {

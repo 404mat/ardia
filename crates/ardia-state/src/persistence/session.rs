@@ -1,5 +1,5 @@
 use crate::closed::{ClosedGroup, ClosedLists, ClosedTab, ClosedWindow, ParkedPins};
-use crate::groups::TabGroup;
+use crate::groups::{FOLDER_LOOKS, TabGroup, bounded_folder_looks};
 use crate::ids::{GroupId, ProfileId, SplitId, TabId, WindowId};
 use crate::json::Fields;
 use crate::model::Millis;
@@ -384,6 +384,10 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
             .filter(|(k, _)| {
                 !KNOWN_KEYS.contains(&k.as_str()) && !TRANSIENT_KEYS.contains(&k.as_str())
             })
+            .filter_map(|(k, v)| match k.as_str() {
+                FOLDER_LOOKS => bounded_folder_looks(&v).map(|v| (k, v)),
+                _ => Some((k, v)),
+            })
             .collect(),
     };
     (data, dropped)
@@ -750,7 +754,13 @@ mod tests {
             "tabs": [{"id": "t1", "windowId": "w1", "profileId": "default", "url": "https://a.example/", "title": "A", "page": {"kind": "idle"}, "createdAt": 1, "lastActiveAt": 2}, {"id": "bad"}],
             "groups": [], "splits": [], "closedTabs": [], "closedWindows": [], "closedGroups": [], "deletedGroups": [], "cleanedTabs": [],
             "parkedPins": {}, "pinChoices": {}, "pinSync": {}, "topAppsMerged": "", "orphanedProfileData": [],
-            "launchTab": {"id": "t1"}, "somethingNew": [1, 2]
+            "launchTab": {"id": "t1"}, "somethingNew": [1, 2],
+            "folderLooks": {
+                "f1": {"icon": "symbol:star.fill", "color": "blue", "engine": ""},
+                "f2": {"icon": null, "color": "chartreuse"},
+                "f3": {"icon": null, "color": null},
+                "f4": "not a row"
+            }
         })
     }
 
@@ -764,7 +774,14 @@ mod tests {
         assert_eq!(data.profile_order, vec![ProfileId::new("default")]);
         assert_eq!(data.settings.page_frame(), 4);
         assert_eq!(data.settings.extra.get("futureSetting"), Some(&json!(1)));
-        assert_eq!(data.extra.keys().collect::<Vec<_>>(), vec!["somethingNew"]);
+        assert_eq!(
+            data.extra.keys().collect::<Vec<_>>(),
+            vec!["somethingNew", "folderLooks"]
+        );
+        assert_eq!(
+            data.extra["folderLooks"],
+            json!({"f1": {"icon": "symbol:star.fill", "color": "blue", "engine": ""}})
+        );
         assert_eq!(data.tabs.len(), 1);
         assert!(!data.row_tables);
     }

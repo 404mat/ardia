@@ -793,7 +793,20 @@ impl AppCoordinator {
                 adopt(&me, &engine, &merged);
                 mark_read(&engine);
                 if edits.is_empty() {
-                    me.forget_gone_looks(&engine, &merged, consent);
+                    let mut gone = Vec::new();
+                    for folder in me.looks_missing_from(&engine, &merged) {
+                        let probe = Services::new(apply_core.as_ref(), &dir)
+                            .bookmarks()
+                            .apply(json!([{ "op": "update", "id": folder.as_str() }]));
+                        let missing = probe
+                            .await
+                            .ok()
+                            .is_some_and(|r| r.get("skipped").and_then(Value::as_u64) == Some(1));
+                        if missing {
+                            gone.push(folder);
+                        }
+                    }
+                    me.forget_folder_looks(&engine, gone, consent);
                     me.finish_bookmark_work(&engine, false);
                     return;
                 }
@@ -863,14 +876,21 @@ impl AppCoordinator {
         });
     }
 
-    fn forget_gone_looks(&self, engine: &str, chrome: &Flat, consent: crate::counted::Token) {
-        let folders: Vec<BookmarkId> = self
-            .store
+    fn looks_missing_from(&self, engine: &str, chrome: &Flat) -> Vec<BookmarkId> {
+        self.store
             .snapshot()
             .orphaned_folder_looks(engine)
             .into_iter()
             .filter(|folder| !chrome.nodes.contains_key(folder.as_str()))
-            .collect();
+            .collect()
+    }
+
+    fn forget_folder_looks(
+        &self,
+        engine: &str,
+        folders: Vec<BookmarkId>,
+        consent: crate::counted::Token,
+    ) {
         if folders.is_empty() {
             return;
         }
