@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use std::path::{Path, PathBuf};
 
 use ardia_state::actions::Action;
@@ -26,6 +28,25 @@ pub struct LateHome {
 pub struct NewTabPages {
     book: NewTabExtensions<LateHome>,
     overridable: OverridableTabs<TabId>,
+}
+
+impl NewTabPages {
+    pub fn has_waiter(&self, profile: &ProfileId) -> bool {
+        self.book.has_waiter(profile)
+    }
+
+    pub fn forget_profile(&mut self, profile: &ProfileId) {
+        self.book.forget_profile(profile);
+    }
+
+    pub(crate) fn forget_extension_list(&mut self, profile: &ProfileId) {
+        self.book.forget_list(profile);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_list(&mut self, profile: ProfileId, list: Vec<NewTabCandidate>, now: i64) {
+        let _ = self.book.set_list(profile, list, now);
+    }
 }
 
 fn store_folder(profile_dir: &Path, id: &str, version: Option<&str>) -> Option<PathBuf> {
@@ -232,27 +253,47 @@ impl AppCoordinator {
         profile: &ProfileId,
         listed: Option<Value>,
         profile_dir: String,
+        request: Arc<()>,
     ) {
+        let expected_folder =
+            crate::reconcile::canonical_profile_folder(&self.store().snapshot(), profile);
+        let expected_gen = self.bridge.lock().profile_generation(profile);
         let me = self.weak();
         let profile = profile.clone();
         self.spawn(async move {
-            let Some(list) = read_new_tab_candidates(listed, profile_dir).await else {
+            let list = read_new_tab_candidates(listed, profile_dir).await;
+            let Some(me) = me.upgrade() else {
                 return;
             };
-            if let Some(me) = me.upgrade() {
-                me.new_tab_list_arrived(profile, list);
+            let current_state = me.store().snapshot();
+            if !current_state.profiles.contains_key(&profile)
+                || crate::reconcile::canonical_profile_folder(&current_state, &profile)
+                    != expected_folder
+                || me.bridge.lock().profile_generation(&profile) != expected_gen
+            {
+                return;
             }
+            me.new_tab_list_arrived(profile, list, &request);
         });
     }
 
-    pub(crate) fn new_tab_list_arrived(&self, profile: ProfileId, list: Vec<NewTabCandidate>) {
+    fn new_tab_list_arrived(
+        &self,
+        profile: ProfileId,
+        list: Option<Vec<NewTabCandidate>>,
+        request: &Arc<()>,
+    ) {
         let now = ardia_state::store::now_ms();
-        let due = self
-            .bridge
-            .lock()
-            .new_tab_pages
-            .book
-            .set_list(profile, list, now);
+        let due = {
+            let mut bridge = self.bridge.lock();
+            if !bridge.finish_extension_load(&profile, request) {
+                return;
+            }
+            let Some(list) = list else {
+                return;
+            };
+            bridge.new_tab_pages.book.set_list(profile, list, now)
+        };
         for late in due {
             self.open_late_new_tab_page(late);
         }

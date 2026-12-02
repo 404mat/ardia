@@ -38,9 +38,11 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   `deleted file` entries (drop them and run `pnpm install` again under the same lock).
 
 ## The engine
-- **Which tree.** Main's Mac engine is built from **`mbp2:~/chromium-build-158-88`** (Chromium 158.0.8127.88, the
-  version `engine/patches/build/env.sh` pins); every `~/chromium-build` on the Macs is still 158.0.8127.36 and builds a
-  stale engine. Name the tree on each engine command rather than exporting it, since `AC_LOCK_ROOT` moves every lock
+- **Which tree.** `mbp2:~/chromium-build-158-88` (Chromium 158.0.8127.88) was retired with `mbp2` (2026-12-01);
+  fresh Mac Chromium builds run on **`mbp1`** (and sync to `mini`), and Mac engine changes also build on CI
+  ([engine-ci.md](engine-ci.md)). Check `engine/patches/build/env.sh` against a local tree's `chrome/VERSION` before
+  building in it (older `~/chromium-build` trees on the Macs may still be 158.0.8127.36). When building in a named tree,
+  pass it on each engine command rather than exporting it, since `AC_LOCK_ROOT` moves every lock
   `scripts/agent/locked` takes, cargo's and xcodebuild's included:
   `T=~/chromium-build-158-88; AC_CHROMIUM_BUILD=$T CHROMIUM_SRC=$T/chromium_git/chromium/src AC_SERIES_BASE=$T/series-base AC_LOCK_ROOT=$T/lock scripts/agent/engine-build --as <you>`.
   Build the app against what it made from a copy taken under that tree's lock, so a rebuild can't change it mid-copy:
@@ -55,8 +57,8 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
 - ArdiaCore is built outside the repo in that tree (the tree and its patches: `engine/patches`,
   `docs/engine-build.md` › "Rebuilding"; `engine/chromium/apply.sh` and `engine/ardiacore/apply.sh` copy our code in).
   Fresh Mac Chromium builds (full rebuilds and version bumps) run on `mbp1` (MacBook M5 Pro, when plugged in) and are
-  synced to `mbp2` and `mini`; incremental builds run on whichever Mac has resources free, prioritizing plugged-in
-  machines (`pmset -g batt`; if both MacBooks are on battery, use `mini`).
+  synced to `mini`; incremental builds run on whichever Mac (`mbp1` or `mini`) has resources free, prioritizing plugged-in
+  machines (`pmset -g batt`; if `mbp1` is on battery, use `mini`).
   The GPUI build (`scripts/build-gpui-macos.sh`) bundles the published prebuilt engine for the tree's engine key
   (`packages/ardiacore/prebuilt-engines.tsv`, cached in `ARDIA_ENGINE_CACHE`), or the one you built with
   `--local-engine`, or any framework with `--framework <path>`.
@@ -250,7 +252,7 @@ git history.
     remove` clears that, while a worktree deleted by hand keeps its cache until `git worktree prune` runs. A scratch
     export that moves must run the setup again.
   - The script drops `.metadata_never_index` into the worktree, the cache, `~/ardia-scratch` and `~/ardia-wt`. On
-    the other Macs (`mbp2`, `mini`), run it there the same way, or `touch ~/ardia-scratch/.metadata_never_index` once.
+    `mini`, run it there the same way, or `touch ~/ardia-scratch/.metadata_never_index` once.
 - **Commit your own work to `main`** from the shared checkout, or push a branch from your worktree (`git add -p`
   or explicit paths, only your hunks). Never commit another agent's work in progress. The index and the working
   tree are shared, and `git commit -- <paths>` (`--only`) takes the whole working-tree file, other agents' hunks included: check `git diff --cached --stat` lists only your

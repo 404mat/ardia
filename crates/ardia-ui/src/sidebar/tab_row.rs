@@ -166,12 +166,12 @@ pub fn holds_selection(c: &Chrome, tab: &TabId) -> bool {
     selection.len() > 1 && selection.contains(tab)
 }
 
-fn plain_press(event: &MouseDownEvent) -> bool {
+pub(crate) fn plain_press(event: &MouseDownEvent) -> bool {
     let m = event.modifiers;
     event.click_count < 2 && !m.platform && !m.control && !m.shift && !m.alt
 }
 
-fn pick_on_click(
+pub(crate) fn pick_on_click(
     c: &Chrome,
     tab: &Tab,
 ) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static {
@@ -198,25 +198,24 @@ fn pick_on_click(
 fn pick(
     c: &Chrome,
     tab: &Tab,
-    defer_in_selection: bool,
+    defer_pick: bool,
 ) -> impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static {
     let emit = c.emit.clone();
     let id = tab.id.clone();
     let key = c.window.id.as_str().to_owned();
     let was_active = c.is_active(&tab.id);
-    let deferred = defer_in_selection && holds_selection(c, &tab.id);
     move |event, window, cx| {
-        if deferred && plain_press(event) {
-            hover_card::dismiss(&key, window, cx);
-            return;
-        }
         hover_card::dismiss(&key, window, cx);
+        let deferred = defer_pick && plain_press(event);
         let toggle = event.modifiers.platform || event.modifiers.control;
         crate::press_telemetry::note_press_started(
             id.as_str(),
-            event.click_count < 2 && !toggle && !event.modifiers.shift && !was_active,
+            !deferred && event.click_count < 2 && !toggle && !event.modifiers.shift && !was_active,
             window.is_window_active(),
         );
+        if deferred {
+            return;
+        }
         if event.click_count == 2 {
             emit.send(Msg::Rename(Some(RenameTarget::Tab(id.clone()))), window, cx);
             return;
@@ -915,6 +914,7 @@ pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
         .items_center()
         .gap(px(TITLE_GAP));
     let (fade, fading) = row_look::hover_fade(c.window.id.as_str(), tab.id.as_str());
+    let defer_pick = c.layout.peek.is_some() || holds_selection(c, &tab.id);
     let row = painted_with(
         row,
         c,
@@ -923,13 +923,11 @@ pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
         Some(fade),
     )
     .when(fading, |this| this.child(frame_pump()))
-    .on_mouse_down(MouseButton::Left, pick(c, tab, true))
+    .on_mouse_down(MouseButton::Left, pick(c, tab, defer_pick))
     .on_mouse_up(MouseButton::Left, |_, _, _| {
         crate::press_telemetry::note_press_released()
     })
-    .when(holds_selection(c, &tab.id), |row| {
-        row.on_click(pick_on_click(c, tab))
-    })
+    .when(defer_pick, |row| row.on_click(pick_on_click(c, tab)))
     .on_mouse_down(MouseButton::Right, menu(c, tab))
     .on_mouse_down(MouseButton::Middle, middle_close(c, tab));
     let payload = drag_payload_with(c, tab, favicon.clone());
@@ -1395,7 +1393,10 @@ fn split_pane(
                 row_look::set_hovered(&hover_key, &item, *hovered, redraw, window, cx)
             },
         ))
-        .on_mouse_down(MouseButton::Left, pick(c, tab, false))
+        .on_mouse_down(MouseButton::Left, pick(c, tab, c.layout.peek.is_some()))
+        .when(c.layout.peek.is_some(), |row| {
+            row.on_click(pick_on_click(c, tab))
+        })
         .on_mouse_up(MouseButton::Left, |_, _, _| {
             crate::press_telemetry::note_press_released()
         })

@@ -11,7 +11,6 @@ const DOC = "docs/privacy.md";
 const SCANNED = [
   "apps/browser/src",
   "apps/browser/official-plugins.json",
-  "apps/desktop/src",
   "packages/ardiacore",
   "packages/core",
   "packages/core-rs",
