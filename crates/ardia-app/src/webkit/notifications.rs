@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::btree_map::OccupiedEntry;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -12,7 +13,9 @@ use serde_json::{Value, json};
 use super::services::{self, PageMessage, js_string, url_origin};
 use super::site_answers::{self, NOTIFICATIONS};
 use crate::coordinator::{AppCoordinator, ShellEffect};
-use crate::notifications::{NotificationResponse, Notifier, PostReport, RichNotification};
+use crate::notifications::{
+    NotificationResponse, Notifier, PostReport, Responder, RichNotification,
+};
 
 pub const REQUEST_PREFIX: &str = "wk-notify-";
 pub const SHOWN_PER_SCOPE: usize = 50;
@@ -50,8 +53,37 @@ pub struct ShownEntry {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Posted {
+    answered: bool,
+    closed: bool,
+    submitted: bool,
     engine: String,
     post: u64,
+}
+
+#[derive(Default)]
+struct PostSlot {
+    confirmed: Option<Posted>,
+    submissions: BTreeMap<u64, Posted>,
+    withdraw_when_settled: bool,
+}
+
+#[derive(Default)]
+struct ClosedPosts {
+    native: Vec<String>,
+    submissions: Vec<(String, u64)>,
+}
+
+impl PostSlot {
+    fn should_withdraw(&self) -> bool {
+        self.withdraw_when_settled && !self.submissions.values().any(|entry| entry.submitted)
+    }
+
+    fn current(&self) -> Option<&Posted> {
+        self.submissions
+            .last_key_value()
+            .map(|(_, post)| post)
+            .or(self.confirmed.as_ref())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,7 +111,7 @@ pub struct WebNote {
 struct Book {
     asked: HashMap<String, Asked>,
     shown: HashMap<String, Vec<ShownEntry>>,
-    posted: HashMap<String, Posted>,
+    posted: HashMap<String, PostSlot>,
     next_post: u64,
     sequence: u64,
     next_request: u64,
@@ -149,17 +181,12 @@ pub fn forget_asks(tab: &TabId) -> Vec<String> {
 }
 
 static BOOK: Mutex<Option<Book>> = Mutex::new(None);
-static NOTIFIER: OnceLock<Arc<dyn Notifier>> = OnceLock::new();
 static COORDINATOR: Mutex<Option<Weak<AppCoordinator>>> = Mutex::new(None);
 static LAUNCH: OnceLock<String> = OnceLock::new();
 
 fn with_book<R>(run: impl FnOnce(&mut Book) -> R) -> R {
     let mut slot = BOOK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     run(slot.get_or_insert_with(Book::default))
-}
-
-fn notifier() -> &'static Arc<dyn Notifier> {
-    NOTIFIER.get_or_init(crate::notifications::system)
 }
 
 pub(crate) fn coordinator() -> Option<Arc<AppCoordinator>> {
@@ -322,26 +349,192 @@ pub fn listed(profile: &str, scope: &str, tag: &str) -> Vec<Value> {
     })
 }
 
-fn note_posted(mac: &str, engine: &str) -> u64 {
-    with_book(|book| {
-        if book.posted.len() >= POSTED_KEPT {
-            book.posted.clear();
+impl Book {
+    fn note_posted(&mut self, id: &str, engine: &str) -> u64 {
+        if !self.posted.contains_key(id)
+            && self.posted.len() >= POSTED_KEPT
+            && let Some(oldest) = self
+                .posted
+                .iter()
+                .min_by_key(|(_, slot)| slot.current().map(|post| post.post))
+                .map(|(id, _)| id.clone())
+        {
+            self.posted.remove(&oldest);
         }
-        book.next_post = book.next_post.wrapping_add(1);
-        let post = book.next_post;
-        book.posted.insert(
-            mac.to_owned(),
+        self.next_post = self.next_post.wrapping_add(1);
+        let slot = self.posted.entry(id.to_owned()).or_default();
+        slot.submissions.retain(|_, entry| entry.submitted);
+        if slot.submissions.len() == POSTED_KEPT {
+            slot.submissions.pop_first();
+        }
+        slot.submissions.insert(
+            self.next_post,
             Posted {
+                answered: false,
+                closed: false,
+                submitted: false,
                 engine: engine.to_owned(),
-                post,
+                post: self.next_post,
             },
         );
-        post
-    })
+        self.next_post
+    }
+
+    fn submitted(&mut self, id: &str, post: u64) -> bool {
+        let Some(entry) = self
+            .posted
+            .get_mut(id)
+            .and_then(|slot| slot.submissions.last_entry())
+            .filter(|entry| *entry.key() == post)
+            .map(OccupiedEntry::into_mut)
+        else {
+            return false;
+        };
+        entry.submitted = true;
+        true
+    }
+
+    fn settle_post(&mut self, id: &str, post: u64, failed: bool) -> bool {
+        let Some(slot) = self.posted.get_mut(id) else {
+            return false;
+        };
+        let Some(entry) = slot.submissions.remove(&post) else {
+            return false;
+        };
+        if !failed {
+            slot.withdraw_when_settled = entry.closed;
+            slot.confirmed = (!entry.closed).then_some(entry);
+            slot.submissions.retain(|token, _| *token > post);
+        }
+        let should_withdraw = slot.should_withdraw();
+        if slot.current().is_none() && !should_withdraw {
+            self.posted.remove(id);
+        }
+        should_withdraw
+    }
+
+    fn take_deferred_withdrawal(&mut self, id: &str) -> bool {
+        let Some(slot) = self
+            .posted
+            .get_mut(id)
+            .filter(|slot| slot.should_withdraw())
+        else {
+            return false;
+        };
+        slot.withdraw_when_settled = false;
+        if slot.current().is_none() {
+            self.posted.remove(id);
+        }
+        true
+    }
+
+    fn invalidate_confirmed(&mut self, id: &str, post: u64) {
+        let Some(slot) = self.posted.get_mut(id) else {
+            return;
+        };
+        if slot
+            .confirmed
+            .as_ref()
+            .is_some_and(|entry| entry.post == post)
+        {
+            slot.confirmed = None;
+            if slot.submissions.is_empty() {
+                self.posted.remove(id);
+            }
+        }
+    }
+
+    fn respond(&mut self, id: &str, engine: Option<&str>, post: Option<u64>, action: &str) -> bool {
+        let (Some(engine), Some(post), Some(slot)) = (engine, post, self.posted.get_mut(id)) else {
+            return false;
+        };
+        let newest = slot.submissions.last_key_value().map(|(token, _)| *token);
+        let submitted = slot
+            .submissions
+            .get_mut(&post)
+            .filter(|entry| entry.submitted || newest == Some(post));
+        let from_submission = submitted.is_some();
+        let entry =
+            submitted.or_else(|| slot.confirmed.as_mut().filter(|entry| entry.post == post));
+        let Some(entry) =
+            entry.filter(|entry| entry.engine == engine && !entry.answered && !entry.closed)
+        else {
+            return false;
+        };
+        if action == "click" {
+            entry.answered = true;
+        } else if from_submission {
+            slot.withdraw_when_settled = false;
+            slot.confirmed = None;
+            slot.submissions.retain(|token, _| *token > post);
+            if slot.submissions.is_empty() {
+                self.posted.remove(id);
+            }
+        } else {
+            self.invalidate_confirmed(id, post);
+        }
+        true
+    }
+
+    fn close_engine(&mut self, engine: &str) -> ClosedPosts {
+        let mut closed = ClosedPosts::default();
+        self.posted.retain(|id, slot| {
+            let closes_confirmed = slot
+                .confirmed
+                .as_ref()
+                .is_some_and(|entry| entry.engine == engine);
+            let has_other_post = slot.confirmed.is_some()
+                || slot
+                    .submissions
+                    .values()
+                    .any(|entry| entry.submitted && entry.engine != engine);
+            if has_other_post && !closes_confirmed {
+                slot.submissions.retain(|token, entry| {
+                    if entry.engine != engine {
+                        return true;
+                    }
+                    if entry.submitted && !entry.closed {
+                        closed.submissions.push((id.clone(), *token));
+                    }
+                    entry.closed = true;
+                    entry.submitted
+                });
+                return slot.current().is_some() || slot.withdraw_when_settled;
+            }
+            let closes_submission = slot
+                .submissions
+                .values()
+                .any(|entry| entry.submitted && entry.engine == engine);
+            let defer_withdrawal = closes_confirmed
+                && !closes_submission
+                && slot.submissions.values().any(|entry| entry.submitted);
+            let withdraw = closes_submission || (closes_confirmed && !defer_withdrawal);
+            if closes_confirmed || withdraw {
+                slot.confirmed = None;
+                slot.withdraw_when_settled = defer_withdrawal;
+            }
+            if withdraw {
+                closed.native.push(id.clone());
+            }
+            slot.submissions
+                .retain(|_, entry| entry.engine != engine && !(withdraw && entry.submitted));
+            slot.current().is_some() || slot.withdraw_when_settled
+        });
+        closed
+    }
 }
 
-fn posted_entry(mac: &str) -> Option<Posted> {
-    with_book(|book| book.posted.get(mac).cloned())
+fn note_posted(id: &str, engine: &str) -> u64 {
+    with_book(|book| book.note_posted(id, engine))
+}
+
+#[cfg(test)]
+fn settle_post(id: &str, post: u64, failed: bool) {
+    with_book(|book| book.settle_post(id, post, failed));
+}
+
+fn posted_entry(id: &str) -> Option<Posted> {
+    with_book(|book| book.posted.get(id).and_then(PostSlot::current).cloned())
 }
 
 pub fn count(name: &str) {
@@ -494,11 +687,12 @@ fn icon_file_or_failure(id: &str, icon: &str) -> (Option<PathBuf>, Option<&'stat
 }
 
 pub const WEB_NOTIFICATION_FAILED_EVENT: &str = "web_notification_failed";
-const KNOWN_ERROR_DOMAINS: [&str; 4] = [
+const KNOWN_ERROR_DOMAINS: [&str; 5] = [
     "UNErrorDomain",
     "NSCocoaErrorDomain",
     "NSPOSIXErrorDomain",
     "NSOSStatusErrorDomain",
+    "WinRT",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -537,7 +731,7 @@ pub fn web_failure_properties(
     use crate::notifications::IconPosted;
     use serde_json::json;
     let icon_status = match &report.icon {
-        IconPosted::Attached => "attached",
+        IconPosted::Attached | IconPosted::Copied => "attached",
         IconPosted::Rejected(_) => "attachment_rejected",
         IconPosted::None if sent.icon_requested => sent.icon_failure.unwrap_or("download_failed"),
         IconPosted::None => "none",
@@ -578,7 +772,7 @@ fn still_owns(rich: &RichNotification) -> bool {
     let Some(entry) = posted_entry(&rich.id) else {
         return false;
     };
-    let post = info_field(rich, "postToken").and_then(|v| v.parse::<u64>().ok());
+    let post = rich.post_token();
     Some(entry.engine.as_str()) == info_field(rich, "engineId") && post == Some(entry.post)
 }
 
@@ -612,28 +806,6 @@ impl Drop for TempIcon {
             let _ = std::fs::remove_file(path);
         }
     }
-}
-
-fn post_web(
-    rich: &RichNotification,
-    mut icon: TempIcon,
-    sent: SentWeb,
-    consent: crate::counted::Token,
-) {
-    let icon_sent = rich.icon.is_some();
-    notifier().post_rich_reporting(
-        rich,
-        Box::new(move |report| {
-            icon.settle(&report);
-            if report.failed {
-                ardia_telemetry::capture_for(
-                    WEB_NOTIFICATION_FAILED_EVENT,
-                    web_failure_properties(&sent, icon_sent, &report),
-                    consent.as_ref(),
-                );
-            }
-        }),
-    );
 }
 
 pub fn fetched_icon_file(id: &str, bytes: Option<Vec<u8>>) -> Option<PathBuf> {
@@ -736,16 +908,19 @@ impl AppCoordinator {
         *COORDINATOR
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(self.weak());
+        #[cfg(target_os = "macos")]
+        crate::notifications::install_responder(self.notification_responder());
+    }
+
+    fn notification_responder(&self) -> Responder {
         let me = self.weak();
-        crate::notifications::install_responder(Arc::new(move |response| {
+        Arc::new(move |response| {
             if let Some(c) = me.upgrade() {
                 c.post(move |c| {
-                    #[cfg(target_os = "macos")]
-                    super::notification_hub::activate_on_click(&response.action);
                     c.handle_notification_response(&response);
                 });
             }
-        }));
+        })
     }
 
     fn webkit_notify_reply(&self, tab: &TabId, detail: Value) {
@@ -990,6 +1165,72 @@ impl AppCoordinator {
         true
     }
 
+    fn web_notifier(&self) -> &dyn Notifier {
+        self.web_notifier
+            .get_or_init(|| {
+                crate::notifications::system(
+                    self.config.background,
+                    Some(self.notification_responder()),
+                )
+            })
+            .as_ref()
+    }
+
+    fn withdraw_settled_notification(&self, id: String) {
+        if with_book(|book| book.take_deferred_withdrawal(&id)) {
+            self.web_notifier().remove(&[id]);
+        }
+    }
+
+    fn post_web(
+        &self,
+        rich: &RichNotification,
+        mut icon: TempIcon,
+        sent: SentWeb,
+        consent: crate::counted::Token,
+    ) {
+        let icon_sent = rich.icon.is_some();
+        let id = rich.id.clone();
+        let Some(post) = rich.post_token() else {
+            return;
+        };
+        if !with_book(|book| book.submitted(&id, post)) {
+            return;
+        }
+        let async_failure = {
+            let sent = sent.clone();
+            let consent = consent.clone();
+            let id = id.clone();
+            Box::new(move |report: PostReport| {
+                with_book(|book| book.invalidate_confirmed(&id, post));
+                ardia_telemetry::capture_for(
+                    WEB_NOTIFICATION_FAILED_EVENT,
+                    web_failure_properties(&sent, icon_sent, &report),
+                    consent.as_ref(),
+                );
+            })
+        };
+        let app = self.weak();
+        self.web_notifier().post_rich_with_failure(
+            rich,
+            Box::new(move |report| {
+                icon.settle(&report);
+                let should_withdraw = with_book(|book| book.settle_post(&id, post, report.failed));
+                if should_withdraw && let Some(app) = app.upgrade() {
+                    app.post(move |app| app.withdraw_settled_notification(id));
+                }
+                if report.failed {
+                    ardia_telemetry::capture_for(
+                        WEB_NOTIFICATION_FAILED_EVENT,
+                        web_failure_properties(&sent, icon_sent, &report),
+                        consent.as_ref(),
+                    );
+                }
+            }),
+            async_failure,
+        );
+    }
+
     pub(crate) fn show_web_notification(&self, tab: &TabId, note: WebNote) {
         ardia_telemetry::counts::count("web_notifications_from_shim");
         let state = self.store().snapshot();
@@ -1042,7 +1283,7 @@ impl AppCoordinator {
             icon_failure: None,
         };
         let Some(icon) = note.icon else {
-            post_web(&rich, TempIcon::new(None), sent, consent);
+            self.post_web(&rich, TempIcon::new(None), sent, consent);
             return;
         };
         let done = Arc::new(AtomicBool::new(false));
@@ -1056,7 +1297,7 @@ impl AppCoordinator {
                     Some(engine.fetch_icon(profile, &icon, MAX_FETCHED_ICON_BYTES))
                 }
                 _ => {
-                    post_web(
+                    self.post_web(
                         &rich,
                         TempIcon::new(None),
                         SentWeb {
@@ -1111,7 +1352,7 @@ impl AppCoordinator {
                     return;
                 };
                 {
-                    c.post(move |_| {
+                    c.post(move |c| {
                         if !still_owns(&fetched_rich) {
                             return;
                         }
@@ -1121,7 +1362,7 @@ impl AppCoordinator {
                         } else {
                             Some(failure.unwrap_or("write_failed"))
                         };
-                        post_web(
+                        c.post_web(
                             &RichNotification {
                                 icon: icon_path,
                                 ..fetched_rich
@@ -1138,7 +1379,7 @@ impl AppCoordinator {
             });
         if spawned.is_err() {
             done.store(true, Ordering::Release);
-            post_web(
+            self.post_web(
                 &rich,
                 TempIcon::new(None),
                 SentWeb {
@@ -1154,9 +1395,9 @@ impl AppCoordinator {
                 return;
             }
             if let Some(c) = me.upgrade() {
-                c.post(move |_| {
+                c.post(move |c| {
                     if still_owns(&rich) {
-                        post_web(
+                        c.post_web(
                             &rich,
                             TempIcon::new(None),
                             SentWeb {
@@ -1172,25 +1413,39 @@ impl AppCoordinator {
     }
 
     pub(crate) fn close_web_notification(&self, engine: &str) {
-        let macs: Vec<String> = with_book(|book| {
-            let macs: Vec<String> = book
-                .posted
-                .iter()
-                .filter(|(_, p)| p.engine == engine)
-                .map(|(mac, _)| mac.clone())
-                .collect();
-            for mac in &macs {
-                book.posted.remove(mac);
+        let closed = with_book(|book| book.close_engine(engine));
+        if !closed.native.is_empty() {
+            self.web_notifier().remove(&closed.native);
+        }
+        for (id, token) in closed.submissions {
+            if self.web_notifier().cancel_queued_post(&id, token)
+                && with_book(|book| book.settle_post(&id, token, true))
+            {
+                self.withdraw_settled_notification(id);
             }
-            macs
-        });
-        if !macs.is_empty() {
-            notifier().remove(&macs);
         }
     }
 
     pub(crate) fn handle_notification_response(&self, response: &NotificationResponse) -> bool {
+        self.handle_notification_response_with_activation(response, |action| {
+            #[cfg(target_os = "macos")]
+            super::notification_hub::activate_on_click(action);
+            #[cfg(not(target_os = "macos"))]
+            let _ = action;
+        })
+    }
+
+    fn handle_notification_response_with_activation(
+        &self,
+        response: &NotificationResponse,
+        activate: impl FnOnce(&str),
+    ) -> bool {
+        if response.id.starts_with("meeting:") {
+            activate(&response.action);
+            return true;
+        }
         if response.id == super::notification_hub::ENGINE_RESPONSE_ID {
+            activate(&response.action);
             ardia_telemetry::counts::count("worker_notification_responses");
             return true;
         }
@@ -1202,14 +1457,13 @@ impl AppCoordinator {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        let engine = info.get("engineId").map(|e| (*e).to_owned());
+        let engine = info.get("engineId").copied();
         let post = info.get("postToken").and_then(|v| v.parse::<u64>().ok());
-        if let Some(engine) = &engine
-            && posted_entry(&response.id)
-                .is_some_and(|p| p.engine == *engine && post.is_none_or(|t| p.post == t))
-        {
-            with_book(|book| book.posted.remove(&response.id));
+        let current = with_book(|book| book.respond(&response.id, engine, post, &response.action));
+        if !current {
+            return true;
         }
+        activate(&response.action);
         let state = self.store().snapshot();
         let tab = info
             .get("tabId")
@@ -1221,13 +1475,14 @@ impl AppCoordinator {
             count("notificationClicked");
             ardia_telemetry::counts::count("web_notification_clicks");
             self.dispatch_quietly(Action::ActivateTab { tab: tab.clone() });
-            self.effect(ShellEffect::FocusWindow {
+            self.effect(ShellEffect::ActivateNotification {
                 window: window.clone(),
+                token: response.activation_token.clone(),
             });
             self.mark_dirty();
         }
         if let Some(engine) = engine {
-            self.act_on_web_notification(&engine, &response.action);
+            self.act_on_web_notification(engine, &response.action);
         }
         true
     }
@@ -1332,7 +1587,7 @@ mod tests {
         assert_eq!(plain["icon_status"], "none");
     }
 
-    fn notes_app(launch: &str) -> (Arc<AppCoordinator>, TabId) {
+    fn notes_coordinator(launch: &str, background: bool) -> Arc<AppCoordinator> {
         let store = Arc::new(ardia_state::BrowserStore::in_memory(
             ardia_state::BrowserState::from_session(
                 ardia_state::persistence::session::SessionData::fresh(
@@ -1344,7 +1599,18 @@ mod tests {
         ));
         let engine: Arc<dyn ardia_engine::BrowserEngine> =
             Arc::new(ardia_engine::MockBrowserEngine::started());
-        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        AppCoordinator::new(
+            store,
+            engine,
+            crate::CoordinatorConfig {
+                background,
+                ..crate::CoordinatorConfig::default()
+            },
+        )
+    }
+
+    fn notes_app(launch: &str) -> (Arc<AppCoordinator>, TabId) {
+        let app = notes_coordinator(launch, true);
         app.start();
         app.pump();
         let window = app
@@ -1366,6 +1632,352 @@ mod tests {
             .id
             .clone();
         (app, tab)
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_hosted_background_launch_uses_silent_notifiers() {
+        let crate::cli::CliOutcome::Run(config) =
+            crate::cli::parse(["ardia".into(), "--background".into()], &|_| None)
+        else {
+            panic!("the hosted launch arguments must parse");
+        };
+        assert!(config.background);
+        let foreground = notes_coordinator("foreground-notifications", false);
+        let background = notes_coordinator("background-notifications", config.background);
+        assert!(!foreground.web_notifier().app_active());
+        assert!(background.web_notifier().app_active());
+        assert!(crate::notifications::system(config.background, None).app_active());
+    }
+
+    #[test]
+    fn an_old_or_removed_notification_cannot_focus_its_tab() {
+        let (app, tab) = notes_app("stale-notifications");
+        let id = "web:stale-notifications";
+        let wire = "old-notification";
+        let first = note_posted(id, wire);
+        let second = note_posted(id, wire);
+        let mut response = NotificationResponse {
+            id: id.into(),
+            action: "click".into(),
+            activation_token: Some("stale-token".into()),
+            info: vec![
+                ("tabId".into(), tab.to_string()),
+                ("engineId".into(), wire.into()),
+                ("postToken".into(), first.to_string()),
+            ],
+        };
+        assert!(app.handle_notification_response(&response));
+        assert_eq!(posted_entry(id).unwrap().post, second);
+        app.close_web_notification(wire);
+        response.info[2].1 = second.to_string();
+        assert!(app.handle_notification_response(&response));
+        assert!(
+            !app.take_effects()
+                .iter()
+                .any(|effect| matches!(effect, ShellEffect::ActivateNotification { .. }))
+        );
+    }
+
+    #[test]
+    fn a_failed_replacement_restores_the_previous_post() {
+        let id = "web:failed-replacement";
+        let previous = note_posted(id, "previous");
+        settle_post(id, previous, false);
+        let replacement = note_posted(id, "replacement");
+        settle_post(id, replacement, true);
+        let restored = posted_entry(id).unwrap();
+        assert_eq!(
+            (restored.engine.as_str(), restored.post),
+            ("previous", previous)
+        );
+        with_book(|book| book.posted.remove(id));
+    }
+
+    #[test]
+    fn two_failed_replacements_leave_the_visible_web_notification_clickable() {
+        let (app, tab) = notes_app("overlapping-replacements");
+        let id = "web:overlapping-replacements";
+        let visible = note_posted(id, "visible");
+        settle_post(id, visible, false);
+        let first = note_posted(id, "first");
+        assert!(with_book(|book| book.submitted(id, first)));
+        let second = note_posted(id, "second");
+        settle_post(id, first, true);
+        settle_post(id, second, true);
+        let response = NotificationResponse {
+            id: id.into(),
+            action: "click".into(),
+            activation_token: Some("visible-click".into()),
+            info: vec![
+                ("tabId".into(), tab.to_string()),
+                ("engineId".into(), "visible".into()),
+                ("postToken".into(), visible.to_string()),
+            ],
+        };
+        assert!(app.handle_notification_response(&response));
+        assert!(app.take_effects().iter().any(|effect| {
+            matches!(effect, ShellEffect::ActivateNotification { token, .. } if token.as_deref() == Some("visible-click"))
+        }));
+        app.close_web_notification("visible");
+    }
+
+    #[test]
+    fn a_clicked_submission_can_answer_before_settling_with_a_newer_post_waiting() {
+        let mut book = Book::default();
+        let id = "web:submitted-click";
+        let visible = book.note_posted(id, "visible");
+        book.settle_post(id, visible, false);
+        let replacement = book.note_posted(id, "replacement");
+        assert!(book.submitted(id, replacement));
+        let next = book.note_posted(id, "next");
+        assert!(book.respond(id, Some("replacement"), Some(replacement), "click"));
+        book.settle_post(id, replacement, false);
+        assert!(!book.respond(id, Some("replacement"), Some(replacement), "click"));
+        assert_eq!(book.posted[id].current().unwrap().post, next);
+    }
+
+    #[test]
+    fn closing_a_visible_post_withdraws_it_while_its_replacement_fetches() {
+        let (app, tab) = notes_app("close-visible-during-icon-fetch");
+        let notifier = Arc::new(crate::notifications::mock::MockNotifier::default());
+        assert!(app.web_notifier.set(notifier.clone()).is_ok());
+        let id = "web:close-visible-during-icon-fetch";
+        let first = note_posted(id, "visible-wire");
+        settle_post(id, first, false);
+        let next = note_posted(id, "fetching-wire");
+        app.close_web_notification("visible-wire");
+        assert_eq!(*notifier.removed.lock(), [id.to_owned()]);
+        assert_eq!(posted_entry(id).unwrap().post, next);
+        assert!(app.handle_notification_response(&NotificationResponse {
+            id: id.into(),
+            action: "click".into(),
+            activation_token: None,
+            info: vec![
+                ("engineId".into(), "visible-wire".into()),
+                ("postToken".into(), first.to_string()),
+                ("tabId".into(), tab.to_string()),
+            ],
+        }));
+        assert!(
+            !app.take_effects()
+                .iter()
+                .any(|effect| matches!(effect, ShellEffect::ActivateNotification { .. }))
+        );
+        assert!(with_book(|book| book.submitted(id, next)));
+        app.close_web_notification("fetching-wire");
+    }
+
+    #[test]
+    fn closing_a_visible_post_waits_for_its_submitted_replacement() {
+        use crate::notifications::PostDone;
+        use std::sync::mpsc;
+
+        struct DeferredNotifier {
+            posted: mpsc::Sender<PostDone>,
+            removed: std::sync::Mutex<Vec<String>>,
+        }
+
+        impl Notifier for DeferredNotifier {
+            fn post(&self, _: &str, _: &str, _: &str) {
+                unreachable!();
+            }
+
+            fn post_rich_reporting(&self, _: &RichNotification, done: PostDone) {
+                self.posted.send(done).expect("the test receives the post");
+            }
+
+            fn remove(&self, ids: &[String]) {
+                self.removed.lock().unwrap().extend_from_slice(ids);
+            }
+
+            fn app_active(&self) -> bool {
+                false
+            }
+        }
+
+        for failed in [false, true] {
+            let (app, _) = notes_app("close-visible-during-submission");
+            let (posted, reports) = mpsc::channel();
+            let notifier = Arc::new(DeferredNotifier {
+                posted,
+                removed: std::sync::Mutex::default(),
+            });
+            assert!(app.web_notifier.set(notifier.clone()).is_ok());
+            let id = format!("web:close-during-submission-{failed}");
+            let first = note_posted(&id, "close-submitted-predecessor");
+            settle_post(&id, first, false);
+            let next = note_posted(&id, "submitted-replacement");
+            app.post_web(
+                &posted_rich(&id, "submitted-replacement", next, None),
+                TempIcon::new(None),
+                SentWeb::default(),
+                crate::counted::token(),
+            );
+            let report = reports.try_recv().unwrap();
+            app.close_web_notification("close-submitted-predecessor");
+            assert!(notifier.removed.lock().unwrap().is_empty());
+            assert_eq!(posted_entry(&id).unwrap().post, next);
+            assert!(!with_book(|book| book.respond(
+                &id,
+                Some("close-submitted-predecessor"),
+                Some(first),
+                "click",
+            )));
+            report(PostReport {
+                failed,
+                ..PostReport::default()
+            });
+            app.pump();
+            if failed {
+                assert_eq!(
+                    notifier.removed.lock().unwrap().as_slice(),
+                    std::slice::from_ref(&id)
+                );
+                assert!(posted_entry(&id).is_none());
+            } else {
+                assert!(notifier.removed.lock().unwrap().is_empty());
+                assert_eq!(posted_entry(&id).unwrap().post, next);
+                app.close_web_notification("submitted-replacement");
+            }
+        }
+    }
+
+    #[test]
+    fn closing_a_submitted_replacement_only_withdraws_after_it_replaces_the_predecessor() {
+        for failed in [false, true] {
+            let mut book = Book::default();
+            let id = "web:close-submitted-replacement";
+            let first = book.note_posted(id, "predecessor");
+            assert!(!book.settle_post(id, first, false));
+            let replacement = book.note_posted(id, "replacement");
+            assert!(book.submitted(id, replacement));
+            assert!(book.close_engine("replacement").native.is_empty());
+            assert!(!book.respond(id, Some("replacement"), Some(replacement), "click"));
+            assert_eq!(book.settle_post(id, replacement, failed), !failed);
+            assert_eq!(book.take_deferred_withdrawal(id), !failed);
+            assert_eq!(
+                book.respond(id, Some("predecessor"), Some(first), "click"),
+                failed
+            );
+        }
+    }
+
+    #[test]
+    fn a_queued_replacement_close_does_not_withdraw_an_unconfirmed_predecessor() {
+        let mut book = Book::default();
+        let id = "web:queued-close";
+        let first = book.note_posted(id, "first");
+        assert!(book.submitted(id, first));
+        let second = book.note_posted(id, "second");
+        assert!(book.submitted(id, second));
+
+        let closed = book.close_engine("second");
+        assert!(closed.native.is_empty());
+        assert_eq!(closed.submissions, [(id.to_owned(), second)]);
+        assert!(!book.settle_post(id, second, true));
+        assert!(!book.settle_post(id, first, false));
+        assert!(book.respond(id, Some("first"), Some(first), "click"));
+    }
+
+    #[test]
+    fn a_late_success_of_an_earlier_submission_can_answer_after_replacement_fails() {
+        let mut book = Book::default();
+        let id = "web:earlier";
+        let earlier = book.note_posted(id, "earlier");
+        assert!(book.submitted(id, earlier));
+        let replacement = book.note_posted(id, "replacement");
+        book.settle_post(id, replacement, true);
+        book.settle_post(id, earlier, false);
+        assert!(book.respond(id, Some("earlier"), Some(earlier), "click"));
+    }
+
+    #[test]
+    fn a_late_failure_invalidates_only_the_matching_confirmed_post() {
+        let mut book = Book::default();
+        let id = "web:late-winrt-failure";
+        let earlier = book.note_posted(id, "earlier");
+        book.settle_post(id, earlier, false);
+        let latest = book.note_posted(id, "latest");
+        book.invalidate_confirmed(id, earlier);
+        assert!(!book.respond(id, Some("earlier"), Some(earlier), "click"));
+        book.settle_post(id, latest, false);
+        book.invalidate_confirmed(id, earlier);
+        assert_eq!(book.posted[id].current().unwrap().post, latest);
+        book.invalidate_confirmed(id, latest);
+        assert!(!book.posted.contains_key(id));
+    }
+
+    #[test]
+    fn web_failure_properties_preserve_the_winrt_domain_and_hresult() {
+        let code = -2_147_467_259_i64;
+        let props = web_failure_properties(
+            &SentWeb::default(),
+            false,
+            &PostReport {
+                failed: true,
+                error_domain: Some("WinRT".into()),
+                error_code: Some(code),
+                ..PostReport::default()
+            },
+        );
+        assert_eq!(props["error_domain"], "WinRT");
+        assert_eq!(props["error_code"], code);
+    }
+
+    #[test]
+    fn meeting_click_reaches_application_activation() {
+        let (app, _) = notes_app("meeting-activation");
+        let response = NotificationResponse {
+            id: "meeting:focus".into(),
+            action: "click".into(),
+            activation_token: None,
+            info: Vec::new(),
+        };
+        let action = std::cell::Cell::new(false);
+        assert!(
+            app.handle_notification_response_with_activation(&response, |received| {
+                action.set(received == "click");
+            })
+        );
+        assert!(action.get());
+    }
+
+    #[test]
+    fn recent_web_posts_still_answer_after_the_ownership_limit() {
+        let (app, tab) = notes_app("bounded-notification-ownership");
+        let wire = "bounded-wire";
+        let mut book = Book::default();
+        for index in 0..405 {
+            book.note_posted(&format!("web:bounded-{index}"), wire);
+        }
+        assert!(!book.posted.contains_key("web:bounded-0"));
+        assert!(book.posted.contains_key("web:bounded-399"));
+        assert!(book.posted.contains_key("web:bounded-404"));
+        let latest = note_posted("web:bounded-404", wire);
+        let response = NotificationResponse {
+            id: "web:bounded-404".into(),
+            action: "click".into(),
+            activation_token: Some("recent-token".into()),
+            info: vec![
+                ("tabId".into(), tab.to_string()),
+                ("engineId".into(), wire.into()),
+                ("postToken".into(), latest.to_string()),
+            ],
+        };
+        let _ = app.take_effects();
+        assert!(app.handle_notification_response(&response));
+        assert!(
+            matches!(app.take_effects().iter().find(|effect| matches!(effect, ShellEffect::ActivateNotification { .. })),
+            Some(ShellEffect::ActivateNotification { token, .. }) if token.as_deref() == Some("recent-token"))
+        );
+        assert!(app.handle_notification_response(&response));
+        assert!(
+            !app.take_effects()
+                .iter()
+                .any(|effect| matches!(effect, ShellEffect::ActivateNotification { .. }))
+        );
+        app.close_web_notification(wire);
     }
 
     fn taken(field: &str) -> u64 {
@@ -1403,11 +2015,13 @@ mod tests {
         let (app, _tab) = notes_app("notes-engine-response");
         let _ = taken("worker_notification_responses");
         assert!(app.handle_notification_response(&NotificationResponse {
+            activation_token: None,
             id: super::super::notification_hub::ENGINE_RESPONSE_ID.to_owned(),
             action: String::new(),
             info: Vec::new(),
         }));
         assert!(!app.handle_notification_response(&NotificationResponse {
+            activation_token: None,
             id: "other:1".to_owned(),
             action: "click".to_owned(),
             info: Vec::new(),
@@ -1647,7 +2261,7 @@ mod tests {
     }
 
     #[test]
-    fn an_icon_macos_didnt_take_is_deleted_after_the_post() {
+    fn a_temp_icon_is_deleted_unless_the_notifier_needs_the_file() {
         let png = png_of(16, 16);
         for (report, kept) in [
             (
@@ -1660,6 +2274,13 @@ mod tests {
             (
                 PostReport {
                     icon: crate::notifications::IconPosted::Rejected(None),
+                    ..PostReport::default()
+                },
+                false,
+            ),
+            (
+                PostReport {
+                    icon: crate::notifications::IconPosted::Copied,
                     ..PostReport::default()
                 },
                 false,

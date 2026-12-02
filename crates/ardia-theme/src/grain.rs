@@ -88,6 +88,21 @@ pub struct GrainTile {
     pub texture: GrainTexture,
     pub side: usize,
     pub alpha: Box<[u8]>,
+    dark_pivot: u8,
+}
+
+fn compute_dark_pivot(alpha: &[u8]) -> u8 {
+    if alpha.is_empty() {
+        return 0;
+    }
+    let mut min = u8::MAX;
+    let mut total = 0u64;
+    for &a in alpha {
+        min = min.min(a);
+        total += u64::from(a);
+    }
+    let mean = (total / alpha.len() as u64) as u8;
+    min.max(mean / 3)
 }
 
 impl GrainTile {
@@ -107,10 +122,12 @@ impl GrainTile {
             GrainTexture::Film => film_alpha(),
             _ => theme_alpha(texture),
         };
+        let dark_pivot = compute_dark_pivot(&alpha);
         GrainTile {
             texture,
             side: TILE_SIDE,
             alpha,
+            dark_pivot,
         }
     }
 
@@ -126,6 +143,21 @@ impl GrainTile {
     pub fn mean_alpha(&self) -> f32 {
         let total: u64 = self.alpha.iter().map(|&a| u64::from(a)).sum();
         (total as f64 / (self.alpha.len().max(1) as f64 * 255.0)) as f32
+    }
+
+    pub const fn dark_pivot(&self) -> u8 {
+        self.dark_pivot
+    }
+
+    pub fn composite_channel(&self, channel: f32, tile_alpha: u8, opacity: f32, dark: bool) -> f32 {
+        let op = film_grain_opacity(opacity);
+        let a = f32::from(tile_alpha) / 255.0 * op;
+        let rgb = if dark {
+            f32::from(tile_alpha.saturating_sub(self.dark_pivot)) / 255.0 * op
+        } else {
+            0.0
+        };
+        (channel * (1.0 - a) + rgb).clamp(0.0, 1.0)
     }
 
     pub fn premultiplied_black_rgba(&self) -> Vec<u8> {
@@ -385,5 +417,36 @@ mod tests {
             TILE_SIDE * TILE_SIDE * 4
         );
         assert_eq!(multiply_grain(base, 0, 1.0), base);
+    }
+
+    #[test]
+    fn dark_grain_compositing_stays_visible_on_dark_surfaces_without_lifting_floors() {
+        for (texture, strength) in [
+            (GrainTexture::Grain, 0.8f32),
+            (GrainTexture::Sand, 0.15),
+            (GrainTexture::Denim, 0.6),
+            (GrainTexture::Tweed, 0.4),
+        ] {
+            let tile = GrainTile::get(texture);
+            let min_a = *tile.alpha.iter().min().unwrap_or(&0);
+            let max_a = *tile.alpha.iter().max().unwrap_or(&0);
+            let bg = 0.15f32;
+            let low = tile.composite_channel(bg, min_a, strength, true);
+            let high = tile.composite_channel(bg, max_a, strength, true);
+            assert!(
+                low <= bg + 1e-5,
+                "{texture:?} floor lifted dark background: {low} > {bg}"
+            );
+            assert!(
+                high - low > 0.06,
+                "{texture:?} dark grain contrast too weak: {} - {} = {}",
+                high,
+                low,
+                high - low
+            );
+            let light_high = tile.composite_channel(0.85, max_a, strength, false);
+            assert!(light_high < 0.85 - 0.06, "{texture:?} light darkening");
+            assert_eq!(tile.composite_channel(bg, max_a, 0.0, true), bg);
+        }
     }
 }

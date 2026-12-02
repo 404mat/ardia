@@ -171,6 +171,7 @@ pub struct RowFrame {
     pub pinned_section: bool,
     pub splits: bool,
     pub panes: usize,
+    pub open_group: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -188,6 +189,31 @@ impl Metrics {
     }
 }
 
+pub fn group_tail<'a>(frames: &'a [RowFrame], tab: &TabId) -> Option<&'a RowFrame> {
+    let at = frames.iter().position(|f| &f.tab == tab)?;
+    let mut tail = &frames[at];
+    let Some(root) = tab.as_str().strip_prefix("~group:") else {
+        return Some(tail);
+    };
+    let mut active = vec![root];
+    for frame in &frames[at + 1..] {
+        if frame
+            .lane
+            .group
+            .as_ref()
+            .is_some_and(|g| active.contains(&g.as_str()))
+        {
+            tail = frame;
+            if let Some(child) = frame.tab.as_str().strip_prefix("~group:") {
+                active.push(child);
+            }
+        } else {
+            break;
+        }
+    }
+    Some(tail)
+}
+
 pub fn shown_top(
     frame: &RowFrame,
     frames: &[RowFrame],
@@ -198,7 +224,7 @@ pub fn shown_top(
     let anchor = |tab: &TabId| frames.iter().find(|f| &f.tab == tab).map(|f| f.top);
     let opened = match gap {
         Some(DropSpot::BeforeRow(t)) => anchor(t).is_some_and(|top| top <= frame.top),
-        Some(DropSpot::AfterRow(t)) => anchor(t).is_some_and(|top| top < frame.top),
+        Some(DropSpot::AfterRow(t)) => group_tail(frames, t).is_some_and(|f| f.top < frame.top),
         Some(DropSpot::PinnedEnd) => !frame.pinned_section,
         _ => false,
     };
@@ -265,12 +291,13 @@ fn aim_among(
             }
             _ => tail,
         };
-        return (in_group && y < reach).then(|| DropSpot::AfterRow(last.tab.clone()));
+        return (!last.open_group && in_group && y < reach)
+            .then(|| DropSpot::AfterRow(last.tab.clone()));
     };
     let below = among[at];
     if at > 0 {
         let above = among[at - 1];
-        if above.lane != below.lane {
+        if !above.open_group && above.lane != below.lane {
             let seam = (top(above) + m.height + top(below)) / 2.0;
             if y < seam {
                 return Some(DropSpot::AfterRow(above.tab.clone()));
@@ -360,7 +387,10 @@ pub fn slot_of(
     let top = |f: &RowFrame| shown_top(f, frames, source, gap, m);
     match gap? {
         DropSpot::BeforeRow(t) => find(t).map(|f| point(f.left, top(f) - m.pitch)),
-        DropSpot::AfterRow(t) => find(t).map(|f| point(f.left, top(f) + m.pitch)),
+        DropSpot::AfterRow(t) => find(t).map(|f| {
+            let tail = group_tail(frames, t).unwrap_or(f);
+            point(f.left, top(tail) + m.pitch)
+        }),
         DropSpot::RowsEnd => frames
             .last()
             .map(|f| point(f.left, top(f) + m.pitch))
@@ -812,6 +842,7 @@ mod tests {
             pinned_section: pinned,
             splits: !pinned,
             panes: 1,
+            open_group: false,
         }
     }
 
@@ -1119,5 +1150,65 @@ mod tests {
             Some(&DropSpot::RowsEnd),
             &TabId::from("a")
         ));
+    }
+
+    #[test]
+    fn an_open_group_header_aims_before_the_group_above_its_mid_and_enters_below() {
+        let header = RowFrame {
+            open_group: true,
+            ..frame("~group:g", 0.0, true)
+        };
+        let frames = vec![header, grouped("a", 37.0), grouped("b", 74.0)];
+        assert_eq!(
+            aim_section(&frames, None, None, 10.0, m(), true, None),
+            DropSpot::BeforeRow(TabId::from("~group:g"))
+        );
+        assert_eq!(
+            aim_section(&frames, None, None, 25.0, m(), true, None),
+            DropSpot::BeforeRow(TabId::from("a"))
+        );
+    }
+
+    #[test]
+    fn landing_after_a_collapsed_group_clears_its_peeked_active_tabs() {
+        let header = frame("~group:g", 100.0, false);
+        let peeked = RowFrame {
+            left: 21.0,
+            pinned_section: false,
+            ..grouped("active", 137.0)
+        };
+        let next = frame("below", 174.0, false);
+        let frames = vec![header, peeked, next];
+        let gap = DropSpot::AfterRow(TabId::from("~group:g"));
+        assert_eq!(shown_top(&frames[1], &frames, None, Some(&gap), m()), 137.0);
+        assert_eq!(shown_top(&frames[2], &frames, None, Some(&gap), m()), 211.0);
+        assert_eq!(
+            slot_of(&frames, None, Some(&gap), m()),
+            Some(point(9.0, 174.0))
+        );
+        let outer = frame("~group:outer", 100.0, false);
+        let inner = RowFrame {
+            left: 21.0,
+            lane: Lane {
+                pinned: false,
+                group: Some(GroupId::new("outer")),
+            },
+            ..frame("~group:inner", 137.0, false)
+        };
+        let deep = RowFrame {
+            left: 33.0,
+            lane: Lane {
+                pinned: false,
+                group: Some(GroupId::new("inner")),
+            },
+            ..frame("deep-active", 174.0, false)
+        };
+        let after = frame("after", 211.0, false);
+        let nested = vec![outer, inner, deep, after];
+        let outer_gap = DropSpot::AfterRow(TabId::from("~group:outer"));
+        assert_eq!(
+            slot_of(&nested, None, Some(&outer_gap), m()),
+            Some(point(9.0, 211.0))
+        );
     }
 }
