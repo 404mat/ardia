@@ -340,6 +340,7 @@ mod mac {
     }
 
     pub struct Ivars {
+        site_data_navigation: RefCell<Option<Retained<WKNavigation>>>,
         tab: RefCell<Option<TabId>>,
         sink: RefCell<Option<WebKitSink>>,
         generation: Cell<u64>,
@@ -390,6 +391,7 @@ mod mac {
     impl Ivars {
         fn new(profile: &str) -> Self {
             Self {
+                site_data_navigation: RefCell::new(None),
                 tab: RefCell::new(None),
                 sink: RefCell::new(None),
                 generation: Cell::new(0),
@@ -432,18 +434,29 @@ mod mac {
             }
 
             #[unsafe(method(webView:didStartProvisionalNavigation:))]
-            unsafe fn started(&self, web: &WKWebView, _navigation: Option<&WKNavigation>) {
+            unsafe fn started(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
+                self.ivars().site_data_navigation.replace(navigation.map(|navigation| navigation.retain()));
                 provisional_started(self, web);
                 self.queue_navigation();
             }
 
+            #[unsafe(method(webView:didReceiveServerRedirectForProvisionalNavigation:))]
+            unsafe fn redirected(&self, _web: &WKWebView, navigation: Option<&WKNavigation>) {
+                self.ivars()
+                    .site_data_navigation
+                    .replace(navigation.map(|navigation| navigation.retain()));
+            }
+
             #[unsafe(method(webView:didCommitNavigation:))]
-            unsafe fn committed(&self, web: &WKWebView, _navigation: Option<&WKNavigation>) {
-                self.on_commit(web);
+            unsafe fn committed(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
+                self.on_commit(web, self.finish_site_data_navigation(navigation));
             }
 
             #[unsafe(method(webView:didFinishNavigation:))]
-            unsafe fn finished(&self, web: &WKWebView, _navigation: Option<&WKNavigation>) {
+            unsafe fn finished(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
+                if self.finish_site_data_navigation(navigation) {
+                    self.emit(WebKitEvent::PendingLoadEnded);
+                }
                 if self.ivars().muted.get() {
                     apply_mute(web, true);
                 }
@@ -454,9 +467,12 @@ mod mac {
             unsafe fn failed_early(
                 &self,
                 web: &WKWebView,
-                _navigation: Option<&WKNavigation>,
+                navigation: Option<&WKNavigation>,
                 error: &NSError,
             ) {
+                if self.finish_site_data_navigation(navigation) {
+                    self.emit(WebKitEvent::PendingLoadEnded);
+                }
                 load_failed(self, web, error, false);
             }
 
@@ -641,6 +657,73 @@ mod mac {
                 handler: &block2::DynBlock<dyn Fn(isize)>,
             ) {
                 ask_display(self, web, origin, handler.copy());
+            }
+
+            #[unsafe(method(_webViewFullscreenMayReturnToInline:))]
+            fn fullscreen_may_return_to_inline(&self, web: &WKWebView) {
+                let Some(ours) = self.web() else {
+                    return;
+                };
+                if !std::ptr::eq(Retained::as_ptr(&ours), web) {
+                    return;
+                }
+                if self.ivars().tab.borrow().is_none() || self.ivars().sink.borrow().is_none() {
+                    return;
+                }
+                let from_other_app = unsafe {
+                    let app: *mut AnyObject =
+                        msg_send![objc2::class!(NSApplication), sharedApplication];
+                    if app.is_null() {
+                        false
+                    } else {
+                        let active: bool = msg_send![app, isActive];
+                        if !background() {
+                            crate::pip_activation::claim_webkit_return(!active);
+                        }
+                        if !active && !background() {
+                            let current: *mut AnyObject =
+                                msg_send![objc2::class!(NSRunningApplication), currentApplication];
+                            if !current.is_null() {
+                                let _: bool = msg_send![current, activateWithOptions: 3usize];
+                            }
+                            let _: () = msg_send![app, activateIgnoringOtherApps: true];
+                        }
+                        !active
+                    }
+                };
+                unsafe {
+                    let superview: Option<Retained<AnyObject>> = msg_send![web, superview];
+                    let mut target_window: Option<Retained<AnyObject>> = msg_send![web, window];
+                    if let Some(container) = superview.as_ref()
+                        && container.class().name().to_string_lossy() == "GPUINativeViewContainer"
+                    {
+                        let hidden: bool = msg_send![&**container, isHidden];
+                        if hidden {
+                            let _: () = msg_send![&**container, setHidden: false];
+                        }
+                        if target_window.is_none() {
+                            target_window = msg_send![&**container, window];
+                        }
+                    }
+                    let web_hidden: bool = msg_send![web, isHidden];
+                    if web_hidden {
+                        let _: () = msg_send![web, setHidden: false];
+                    }
+                    if !background()
+                        && let Some(window) = target_window.as_ref()
+                    {
+                        let mini: bool = msg_send![&**window, isMiniaturized];
+                        if mini {
+                            let _: () =
+                                msg_send![&**window, deminiaturize: std::ptr::null::<AnyObject>()];
+                        }
+                        let _: () = msg_send![
+                            &**window,
+                            makeKeyAndOrderFront: std::ptr::null::<AnyObject>()
+                        ];
+                    }
+                }
+                self.emit(WebKitEvent::ActivateForPictureInPicture { from_other_app });
             }
 
             #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
@@ -897,7 +980,19 @@ mod mac {
             let _: () = unsafe { msg_send![web, _doAfterNextPresentationUpdate: &*completion] };
         }
 
-        fn on_commit(&self, web: &WKWebView) {
+        fn finish_site_data_navigation(&self, navigation: Option<&WKNavigation>) -> bool {
+            let mut current = self.ivars().site_data_navigation.borrow_mut();
+            let matches = current
+                .as_deref()
+                .zip(navigation)
+                .is_some_and(|(current, finished)| std::ptr::eq(current, finished));
+            if matches {
+                current.take();
+            }
+            matches
+        }
+
+        fn on_commit(&self, web: &WKWebView, finished_pending: bool) {
             self.reveal_after_first_paint(web);
             let url = current_url(web);
             let host = host_of(&url);
@@ -918,7 +1013,10 @@ mod mac {
                 drop_capture_requests(tab);
             }
             committed(self, web);
-            self.emit(WebKitEvent::Committed);
+            self.emit(WebKitEvent::Committed {
+                url: committed_url(web),
+                finished_pending,
+            });
             self.emit(WebKitEvent::Zoom(unsafe { web.pageZoom() }));
             self.queue_navigation();
         }
@@ -1233,6 +1331,16 @@ mod mac {
             handler.call((policy, NonNull::from(preferences)));
             return;
         };
+        let owner =
+            delegate
+                .ivars()
+                .tab
+                .borrow()
+                .clone()
+                .map(|tab| crate::webkit::site_gate::Owner {
+                    tab,
+                    generation: delegate.ivars().generation.get(),
+                });
         let gated = crate::webkit::site_gate::gated_host(&url).is_some();
         let current = unsafe { web.backForwardList().currentItem() }
             .and_then(|item| unsafe { item.URL() }.absoluteString())
@@ -1246,6 +1354,9 @@ mod mac {
         let profile = delegate.ivars().profile.borrow().clone();
         let gate_url = url.clone();
         let gate_profile = profile.clone();
+        if crate::webkit::site_gate::gate_origin(&profile, &url, current.as_deref()).is_some() {
+            delegate.ivars().site_data_navigation.take();
+        }
         let decided: Box<dyn FnOnce()> = Box::new(move || {
             let proceed: crate::webkit::site_gate::Proceed = Box::new(move || {
                 answer.give(WKNavigationActionPolicy::Allow);
@@ -1257,6 +1368,7 @@ mod mac {
                 &gate_profile,
                 &gate_url,
                 current.as_deref(),
+                owner,
                 proceed,
             ) {
                 proceed();
@@ -1746,16 +1858,21 @@ mod mac {
         }
     }
 
+    fn committed_url(web: &WKWebView) -> String {
+        unsafe {
+            web.backForwardList()
+                .currentItem()
+                .and_then(|item| item.URL().absoluteString())
+                .map(|url| url.to_string())
+                .unwrap_or_default()
+        }
+    }
+
     fn snapshot(web: &WKWebView) -> WebKitNavigation {
         unsafe {
             WebKitNavigation {
                 url: current_url(web),
-                committed_url: web
-                    .backForwardList()
-                    .currentItem()
-                    .and_then(|item| item.URL().absoluteString())
-                    .map(|s| s.to_string())
-                    .unwrap_or_default(),
+                committed_url: committed_url(web),
                 title: web.title().map(|t| t.to_string()).unwrap_or_default(),
                 can_go_back: web.canGoBack(),
                 can_go_forward: web.canGoForward(),
@@ -2176,14 +2293,62 @@ mod mac {
         .unwrap_or(false)
     }
 
+    fn fullscreen_focus_allowed(
+        state: isize,
+        key: Option<usize>,
+        fullscreen: usize,
+        owner: Option<usize>,
+        pip: Option<usize>,
+    ) -> bool {
+        state == objc2_web_kit::WKFullscreenState::InFullscreen.0
+            && key.is_none_or(|key| {
+                key != fullscreen && (Some(key) == pip || owner.is_none_or(|owner| key == owner))
+            })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn held_fullscreen_can_take_focus_from_only_its_owner_or_video_pip() {
+        let full = objc2_web_kit::WKFullscreenState::InFullscreen.0;
+        for state in [0, 1, 3] {
+            assert!(!fullscreen_focus_allowed(
+                state,
+                Some(3),
+                1,
+                Some(2),
+                Some(3)
+            ));
+        }
+        assert!(fullscreen_focus_allowed(full, None, 1, Some(2), None));
+        assert!(fullscreen_focus_allowed(full, Some(2), 1, Some(2), None));
+        assert!(fullscreen_focus_allowed(full, Some(3), 1, Some(2), Some(3)));
+        assert!(!fullscreen_focus_allowed(full, Some(3), 1, Some(2), None));
+        assert!(!fullscreen_focus_allowed(
+            full,
+            Some(4),
+            1,
+            Some(2),
+            Some(3)
+        ));
+        assert!(!fullscreen_focus_allowed(
+            full,
+            Some(1),
+            1,
+            Some(2),
+            Some(3)
+        ));
+    }
+
     pub fn focus_fullscreen_window(
         tab: &TabId,
         owner_window: Option<ardia_engine::NativeWindowHandle>,
+        pip_key_window: Option<usize>,
     ) -> bool {
         if background() {
             return false;
         }
         with_page(tab, |page| {
+            let state = fullscreen_state_of(&page.web);
             let Some(fs_window) = fullscreen_window_of(&page.web) else {
                 return false;
             };
@@ -2198,13 +2363,13 @@ mod mac {
                     return false;
                 }
                 let key: *mut AnyObject = msg_send![app, keyWindow];
-                let fs_ptr = Retained::as_ptr(&fs_window).cast_mut();
-                if std::ptr::eq(key, fs_ptr) {
-                    return false;
-                }
-                if !key.is_null()
-                    && owner_window.is_some_and(|owner| !std::ptr::eq(key, owner.0.cast()))
-                {
+                if !fullscreen_focus_allowed(
+                    state,
+                    (!key.is_null()).then_some(key as usize),
+                    Retained::as_ptr(&fs_window) as usize,
+                    owner_window.map(|owner| owner.0 as usize),
+                    pip_key_window,
+                ) {
                     return false;
                 }
                 let _: () =
@@ -2940,8 +3105,9 @@ mod stub {
     pub fn focus_fullscreen_window(
         tab: &TabId,
         owner_window: Option<ardia_engine::NativeWindowHandle>,
+        pip_key_window: Option<usize>,
     ) -> bool {
-        let _ = (tab, owner_window);
+        let _ = (tab, owner_window, pip_key_window);
         false
     }
 
@@ -3141,6 +3307,7 @@ mod tests {
                     "webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:",
                     "v@:@@@@?",
                 ),
+                ("_webViewFullscreenMayReturnToInline:", "v@:@"),
             ],
         );
         crate::webkit::native_audit::assert_signatures(

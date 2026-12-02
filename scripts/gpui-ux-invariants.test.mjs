@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { blankFrame, runScenario } from "./gpui-ux-invariants.mjs";
+import { blankFrame, runScenario, transition } from "./gpui-ux-invariants.mjs";
 
 test("one white, black or transparent compositor frame counts as a flash", () => {
   const fixture = { total: 10_000, white: 110, black: 340, transparent: 0 };
@@ -12,6 +12,16 @@ test("one white, black or transparent compositor frame counts as a flash", () =>
   }
   assert.equal(blankFrame({ blank: "capture returned no window content" }), "capture returned no window content");
   assert.equal(blankFrame({ ready: true }), undefined);
+});
+
+test("a white frame fails a transition even if the destination paints", async () => {
+  const capture = { rows: [] };
+  await assert.rejects(
+    transition(capture, "open a local site", () => {
+      capture.rows.push({ total: 100, white: 100 }, { total: 100, green: 100 });
+    }, (frames) => frames.some((frame) => frame.green === 100)),
+    /open a local site: a blank frame was visible/,
+  );
 });
 
 test("a pending launch can finish after cancellation without starting checks or the next launch", async (t) => {

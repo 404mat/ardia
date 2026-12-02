@@ -1574,11 +1574,14 @@ fn extension_page(view: &SettingsWindowView, profile: &ProfileId, id: &str) -> A
         settings_rows.push(
             row("ext-options", &p)
                 .title_line("Extension options")
-                .child(button(
-                    view,
-                    "ext-options-open",
-                    "Open",
-                    panes::open_page_owned(view, url.clone()),
+                .child(tagged(
+                    "ext-options-open".into(),
+                    button(
+                        view,
+                        "ext-options-open",
+                        "Open",
+                        panes::open_page_in_profile(profile, url.clone()),
+                    ),
                 ))
                 .into_any_element(),
         );
@@ -1587,16 +1590,19 @@ fn extension_page(view: &SettingsWindowView, profile: &ProfileId, id: &str) -> A
         settings_rows.push(
             row("ext-store", &p)
                 .title_line("View in Chrome Web Store")
-                .child(button(
-                    view,
-                    "ext-store-open",
-                    "Open",
-                    panes::open_page_owned(view, url.clone()),
+                .child(tagged(
+                    "ext-store-open".into(),
+                    button(
+                        view,
+                        "ext-store-open",
+                        "Open",
+                        panes::open_page_in_profile(profile, url.clone()),
+                    ),
                 ))
                 .into_any_element(),
         );
     }
-    if !ext.from_web_store {
+    if ext.source == ardia_state::extension_rules::ExtensionInstallSource::Unpacked {
         let mut reload = row("ext-reload", &p).title_line("Reload");
         if let Some(path) = &ext.path {
             reload = reload.description(path.clone());
@@ -1748,7 +1754,7 @@ fn new_field(
         window,
         |view, _, event: &InputEvent, window, cx| match event {
             InputEvent::Submit(_) => save_sheet(view, window, cx),
-            InputEvent::Cancel => close_sheet(view, window, cx),
+            InputEvent::Cancel => view.dismiss_top(window, cx),
             InputEvent::Changed { .. } => {
                 match view.sub.sheet.as_mut() {
                     Some(Sheet::Card { error, .. }) | Some(Sheet::Engine { error, .. }) => {

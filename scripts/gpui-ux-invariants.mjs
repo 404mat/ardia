@@ -45,13 +45,8 @@ async function until(description, read, timeout = 10_000) {
 
 async function recordCheck(failures, name, run) {
   try {
-    const advisory = await run();
-    if (typeof advisory === "string") {
-      console.warn(`WARN  ${name}: ${advisory}`);
-      if (process.env.GITHUB_ACTIONS === "true") console.warn(`::warning::${name}: ${advisory}`);
-    } else {
-      console.log(`PASS  ${name}`);
-    }
+    await run();
+    console.log(`PASS  ${name}`);
   } catch (error) {
     failures.push(new Error(name, { cause: error }));
     console.error(`FAIL  ${name}: ${error.message}`);
@@ -196,7 +191,7 @@ async function recorder(probe, pid, refresh) {
   }
 }
 
-async function transition(capture, name, action, ready, allowKnownWhiteFlash = false) {
+export async function transition(capture, name, action, ready) {
   const start = capture.rows.length;
   await action();
   try {
@@ -208,10 +203,8 @@ async function transition(capture, name, action, ready, allowKnownWhiteFlash = f
   const frames = capture.rows.slice(start).filter((frame) => frame.total || frame.blank);
   assert.ok(frames.length, `${name}: must observe rendered frames`);
   const anomalies = frames.map(blankFrame).filter(Boolean);
-  const blocking = allowKnownWhiteFlash ? anomalies.filter((kind) => kind !== "white") : anomalies;
-  assert.deepEqual(blocking, [], `${name}: a blank frame was visible`);
+  assert.deepEqual(anomalies, [], `${name}: a blank frame was visible`);
   console.log(`INFO  ${name}: ${frames.length} captured frames`);
-  if (anomalies.length) return `${anomalies.length} transient white frame(s); use --strict-flashes to fail`;
 }
 
 function snapshotInventory(path) {
@@ -247,7 +240,7 @@ async function idleBudget(probe, instance) {
   console.log(`PASS  idle budget (${wakeups} wakeups, ${bytes} bytes, ${Object.keys(snapshots).length} sync snapshots)`);
 }
 
-async function checkWidth(instance, probe, width, fixture, data, runFull, failures, launched, strictFlashes) {
+async function checkWidth(instance, probe, width, fixture, data, runFull, failures, launched) {
   const rpc = (method, params) => call(data, method, params);
   const describeWindows = () => rpc("windows");
   const get = (tab) => rpc("tabs.get", { tab });
@@ -319,9 +312,9 @@ async function checkWidth(instance, probe, width, fixture, data, runFull, failur
     const switchSpace = (profile) => rpc("windows.switchProfile", { window: windowId, profile });
     const navigate = () => rpc("tabs.navigate", { tab: newTab.tab, url: fixture.url("opened") });
     await recordCheck(failures, "open a local site without flashing", () =>
-      transition(capture, "open a local site", navigate, (frames) => frames.some((frame) => colorIn(frame, "green")), !strictFlashes));
+      transition(capture, "open a local site", navigate, (frames) => frames.some((frame) => colorIn(frame, "green"))));
     await recordCheck(failures, "switch to a Space with a cold page without flashing", () =>
-      transition(capture, "switch to Work", () => switchSpace(profileId), (frames) => frames.some((frame) => colorIn(frame, "ochre")), !strictFlashes));
+      transition(capture, "switch to Work", () => switchSpace(profileId), (frames) => frames.some((frame) => colorIn(frame, "ochre"))));
     await recordCheck(failures, "switch back without flashing", () =>
       transition(capture, "switch back", () => switchSpace("default"), (frames) => frames.some((frame) => colorIn(frame, "green"))));
   } finally {
@@ -412,11 +405,10 @@ export async function runScenario(signal, launchScenario, checkScenario) {
 
 export async function main(args) {
   if (args.includes("--help") || args.includes("-h")) {
-    console.log("Usage: node scripts/gpui-ux-invariants.mjs <GPUI .app> [private data parent] [--strict-flashes]");
-    console.log("Requires macOS Accessibility and Screen Recording access. --strict-flashes also fails the two currently advisory white-flash checks.");
+    console.log("Usage: node scripts/gpui-ux-invariants.mjs <GPUI .app> [private data parent]");
+    console.log("Requires macOS Accessibility and Screen Recording access. A blank transition frame fails the check.");
     return;
   }
-  const strictFlashes = args.includes("--strict-flashes");
   const [source, base = process.env.ARDIA_DATA_DIR ?? homedir(), extra] = args.filter((arg) => arg !== "--strict-flashes");
   assert.ok(!extra, "unexpected arguments; see --help");
   assert.ok(process.platform === "darwin" && source, "pass a macOS GPUI build; see --help");
@@ -450,7 +442,7 @@ export async function main(args) {
             env: { ARDIA_TEST_INPUT: "1", ...(width === sidebarWidths[0] ? { ARDIA_FRAME_TAP: join(dir, "frames") } : {}) }, startTimeout: 25_000,
           });
           return instance;
-        }, (acquired) => checkWidth(acquired, probe, width, fixture, data, width === sidebarWidths[0], failures, launched, strictFlashes));
+        }, (acquired) => checkWidth(acquired, probe, width, fixture, data, width === sidebarWidths[0], failures, launched));
       } catch (error) {
         if (signal.aborted) return;
         const tail = instance?.output().split("\n").slice(-18).join("\n");

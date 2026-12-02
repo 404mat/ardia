@@ -28,7 +28,7 @@ NATIVE = {
     "app-integration-2": ("ardia-app",),
     "app-integration-3": ("ardia-app",),
     "ui-native": ("ardia-ui",),
-    "support-native": PORTABLE["support"] + PORTABLE["state"],
+    "support-native": PORTABLE["support"] + PORTABLE["state"] + ("ardia-app-host",),
     "visual": ("ardia-ui",),
 }
 
@@ -96,6 +96,7 @@ def plan(packages, paths, full=False):
         "plugin_host": not bundle and any(path.startswith("packages/plugin-broker/") for path in paths),
         "desktop": full or not paths or not all(matches(path, MAC_ONLY) for path in paths),
         "crates": names,
+        "full": selected == set(packages),
     }
 
 

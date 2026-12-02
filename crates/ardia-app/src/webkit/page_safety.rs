@@ -2916,6 +2916,7 @@ mod history_tests {
 
     #[test]
     fn a_clear_removes_history_written_before_it_once_the_queue_drains() {
+        let _alone = drain_alone();
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("pQUEUED");
         let file = folder.join("TAB");
@@ -3400,7 +3401,9 @@ mod history_tests {
         let _alone = drain_alone();
         let dir = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
+        let soon = || std::time::Instant::now() + std::time::Duration::from_secs(5);
         set_history_dir(Some(dir.path().to_path_buf()));
+        assert!(history_saved_by(soon()).succeeded);
         let folder = history_folder("Default").unwrap();
         let name = folder.file_name().unwrap().to_owned();
         let target = elsewhere.path().join(&name);
@@ -3408,7 +3411,7 @@ mod history_tests {
         std::fs::write(target.join("VICTIM"), "not Ardia's").unwrap();
         std::os::unix::fs::symlink(elsewhere.path(), folder.parent().unwrap()).unwrap();
         clear_history("Default", None);
-        history_saved_by(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        history_saved_by(soon());
         let linked_root_kept = target.join("VICTIM").exists();
         let marker_outside = std::fs::read_dir(elsewhere.path())
             .unwrap()
@@ -3418,7 +3421,7 @@ mod history_tests {
         std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&target, &folder).unwrap();
         clear_history("Default", None);
-        history_saved_by(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        assert!(history_saved_by(soon()).succeeded);
         let linked_folder_kept = target.join("VICTIM").exists();
         set_history_dir(None);
         assert!(
