@@ -2236,11 +2236,71 @@ phone. The owner chose Phonon over Apple's voices and Kokoro, and the model must
   earpiece route, the microphone prompt, the sound with the silent switch on, ducking under music, a call
   interrupting it, and the Neural Engine's speed.
 
-#### Talk to Me on Android: the engine (#5792)
+#### Talk to Me on Android (#5792)
 
-The engine only, with no setting or listen bar yet: the voice download and the UI come in later layers, and the
-answer text and raise-to-ear rules were ported on their own (#5852). It is the same Phonon 31M, on the CPU, through
-xn-ptts' C library `libptts_ffi.so`.
+The same feature as iPhone: turn it on in Settings › Browse for Me, the voice downloads, pick a voice and a speed,
+and a finished English answer is read by the listen bar's speaker button or by raising the phone to the ear. It is
+the same Phonon 31M, on the CPU, through xn-ptts' C library `libptts_ffi.so`. The answer text and the raise-to-ear
+rules are the ported `SpokenAnswer` and `EarListening` (#5852).
+
+- **Distribution: our own download from GitHub, on demand.** The voice is one ZIP, `phonon-31m-en-android.zip` in
+  the same `phonon-31m-en-v0.7.1` release of `ardia-browser/ardia-voices` as iPhone's archive (55,915,832 bytes,
+  SHA-256 `2e2500eb…d8c3`), pinned with its address in `TalkVoicePack.kt`. It holds exactly the nine files
+  `TalkVoiceFolder` pins (below), deflated, 66.3 MB unpacked; Android reads it with `java.util.zip`, so no new
+  dependency. `apps/phone/scripts/build-voice-android` makes it: it fetches `config.json`, `tokenizer.json` and
+  `model.q8.gguf` from `gradium/phonon-31m-en` at commit `8f7a37c94a4c` and the six voices from xn-ptts' Core ML
+  release zip (or takes them from `--from DIR`), checks every file against its pin read from `TalkVoiceFolder.kt`,
+  writes the entries in pinned order with fixed dates and attributes (the same files give the same bytes) and prints
+  the name, size and SHA-256 (`scripts/ci/voice-pack-android.test.mjs`). Model files are never committed.
+  `TalkVoiceDownload` checks room for the pack, the unpacked voice and 32 MB first, follows at most five redirects by
+  hand (each https with a host and no login; plain http only when the pinned address itself is a lab address on
+  http), reads only a 200, refuses a Content-Length other than the pin, reads at most one byte past the pinned size
+  into `filesDir/talk-to-me-download/` while hashing it, and fails on anything but exactly the pinned size and
+  SHA-256. Only then is the ZIP opened: its central directory must list exactly the pinned entries, each once, by
+  exact name, at its pinned size, stored or deflated, and `TalkVoiceFolder.install` copies each into the store,
+  hashing it against its pin. Any failure leaves no archive and no staged voice, and Cancel stops the transfer and
+  the copy (`TalkVoiceDownloadTest`, which also runs the shared hostile strings as entry names). Nothing downloads
+  before the switch. The voice counts as in only when the staged copy's marker matches the pinned set, so pinning a
+  new voice treats the old copy as absent and deletes it (`TalkVoiceFolder.removeOutdated`). Disk work runs on a
+  worker, never the main thread (`TalkToMeVoice`, `TalkToMeVoiceTest`).
+- **Settings › Browse for Me › Talk to Me** (`components/settings/TalkToMeSettings.tsx`, through
+  `ArdiaPhoneBrowseForMe`'s Talk to Me functions and its `talkToMeState` event). The same rows and order as iPhone:
+  the switch (off by default) starts the download and shows Download Voice with its size, the progress with Cancel
+  Download, or the failure in red with Try Again ("Check your connection" for a network error, "Try again in a
+  moment" for anything else, a wrong size, hash or archive and too little room included); a failure stays until Try
+  Again or the switch. With the voice in: Speed (0.8× to 1.5×), the six voices with their accents (a tap chooses
+  one and plays a short sample out loud), the voice's size and Remove Voice Download (confirmed; it turns Talk to
+  Me off). The footer is iPhone's with "phone" for "iPhone". Settings are in the `talk_to_me` SharedPreferences
+  under iPhone's names (`ArdiaTalkToMeOn`, `ArdiaTalkToMeVoice`, `ArdiaTalkToMeSpeed`). Phonon is the only voice.
+- **Nothing reads on its own.** Reading starts only from the speaker button or from raising the phone to the ear.
+- **The listen bar and hold to your ear** (`ListenBar.kt` on the answer page, `TalkToMe.kt` the rules,
+  `TalkToMeHost.kt` the Android side). While the answer page is open, Talk to Me is on and the voice is in, the
+  proximity sensor is on, with a `PROXIMITY_SCREEN_OFF_WAKE_LOCK` so the screen turns off while near (hence
+  `WAKE_LOCK`). Once the answer is done and English, a bar sits at the bottom of the page: an ear, iPhone's six
+  lines with "phone" for "iPhone", the speaker button (Play Out Loud, then Pause, a spinner while the voice loads)
+  and a fill showing how far it has read. Raising, lowering and the button follow `EarListening`: the earpiece at
+  the ear, out loud from the button, raising moves out-loud reading to the earpiece, lowering pauses, raising
+  resumes, after the end it starts over, and holding it up before the answer is done starts it when it is. Moving
+  between the two replaces the `AudioTrack` and restarts at the block being heard (`TalkSpeaker.route`). The
+  earpiece is a `USAGE_VOICE_COMMUNICATION` track with the audio mode `MODE_IN_COMMUNICATION` and, from Android 12,
+  the built-in earpiece as the communication device (`setCommunicationDevice`); on Android 10 and 11 the speakerphone
+  is turned off instead. That is the platform's way to reach the receiver on every version from API 29 to 36, and a
+  phone without an earpiece (a tablet) refuses the route, so raising it pauses rather than playing out loud. Out
+  loud is a `USAGE_MEDIA` speech track holding `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`, so other audio ducks; the
+  earpiece holds `AUDIOFOCUS_GAIN_TRANSIENT`. Losing focus (a call, another app) or `ACTION_AUDIO_BECOMING_NOISY`
+  (headphones unplugged) pauses it, as does the activity stopping, which also turns the sensor off; a new search,
+  opening a source, Search the Web or closing the page stop it and turn the sensor off. The language comes from
+  the platform's `TextClassifier.detectLanguage` (part of Android since API 29, on the phone, with no Google Play
+  services and no download), taking its top locale at a confidence of 0.5 or more; an answer under 40 letters, or
+  one the classifier gives no answer for (a phone whose text classifier is off returns none), counts as English
+  when every letter is Latin, as iPhone's rule does. `TalkToMeTest` drives these rules on the JVM with the storage,
+  speaker, audio route, sensor and language as seams.
+- **Telemetry.** iPhone's five counts in `usage_counts` (`talk_to_me_answers_read`, `talk_to_me_ear_listens`,
+  `talk_to_me_voice_downloads`, `talk_to_me_download_failed`, `talk_to_me_failed`): the native side sends
+  `{ name: "talkToMe", count }` on `onBrowseForMe` and `noteBrowseForMe` counts it outside Incognito. An answer is
+  counted once, at its first audio, also when its track is replaced; a sample never is.
+- **Credits.** Open Source Licenses list ptts and Phonon 31M, and its Talk to Me's Engine row shows the notices the
+  engine build writes into the APK (below).
 
 - **The library is built from source**, at the revision `Package.resolved` pins, by
   `apps/phone/scripts/build-phonon-android` (Rust 1.99.1, NDK 27.1.12297006, API 29, upstream's `android/build.sh`
@@ -2272,7 +2332,7 @@ xn-ptts' C library `libptts_ffi.so`.
 - **`TalkSpeaker.kt`** is `TalkSpeaker.swift`'s counterpart with the same names: `load`, `play(blocks, from)`,
   `pause`, `resume`, `stop`, `setVoice`, `rate` (0.5 to 2), `record`, and the callbacks. One worker thread runs
   Phonon, a block at a time, two Rayon threads (`RAYON_NUM_THREADS`, set once before the first load); each play has
-  its own float `AudioTrack` (24 kHz mono, media, speech) whose `PlaybackParams` set the speed with pitch kept. It
+  its own float `AudioTrack` (24 kHz mono, speech; media out loud, voice communication at the ear) whose `PlaybackParams` set the speed with pitch kept. It
   starts after 100 ms of audio is queued, so 1.5× keeps ahead (below Android 12, which can't lower the start
   threshold, a short answer is followed by silence up to the track's buffer size so playback always begins), writes without blocking so pause and stop never wait
   on the track, and follows the block being heard from the playback head. A track whose write reports a dead
@@ -2303,8 +2363,9 @@ xn-ptts' C library `libptts_ffi.so`.
   refuses to start without room for the files and 16 MB, then copies, hashes and publishes with one rename. A load
   reads through a lease (`use` or `install` returns one), and no cleanup removes a `voice-*` folder while a lease on
   it is open, so a newer install never deletes a copy that is still being loaded. The lab
-  folder must sit in the app's own storage with exactly the pinned layout (`installFrom`). The download will hand
-  `install` its archive's entries the same way. That is its row in `boundaries.json`.
+  folder must sit in the app's own storage with exactly the pinned layout (`installFrom`), and the download hands
+  `install` its archive's entries the same way. Those are its rows in `boundaries.json` (`phone-talk:voiceFolder`,
+  `phone-talk:voiceDownload`, `phone-talk:voicePack`).
 - **Testing** (lab and debug builds). `ArdiaTalkToMeModels <folder>` loads a voice folder pushed to the app's
   external files folder, and reads `ArdiaTalkToMeSay` (blocks split by ` | `, else a sample line) aloud;
   `ArdiaTalkToMeRecord <name.wav>` records the PCM Phonon generated, as it was generated: it is written before the
@@ -2320,7 +2381,19 @@ xn-ptts' C library `libptts_ffi.so`.
   progress, finished, stopped. `TalkLabSessions` owns the lab's lifecycle, one session at a time: a newer launch
   ends the older one, and a session's one end (finished, failed, stopped or replaced) finishes its recording and
   block list and closes its speaker; a voice that finishes loading after a newer launch is closed without playing.
-  `TalkLabSessionsTest` covers it.
+  `TalkLabSessionsTest` covers it. A block replayed on a new track is cut from the recording first, so the WAV holds
+  each block once. The recording's checks are by name when the launch arrives; the files are opened by path when
+  the voice has loaded. A phone with no external files folder gets no recording, and the log says so. For the
+  feature itself, lab and debug builds take `ArdiaTalkToMeVoiceUrl <url>` (the download from another address, such
+  as a server on the Mac through `adb reverse`), `ArdiaTalkToMeOn true`, `ArdiaProximity "4:near,12:far"`
+  (proximity changes at those seconds after the answer page opens; the emulator console's `sensor set proximity`
+  works too) and `ArdiaTalkToMeRecord <name.wav>` without `ArdiaTalkToMeModels` (the answer's audio into the
+  same `talk-lab` folder). The log adds `TALKTOME first audio after … (earpiece|speaker|sample)`, `TALKTOME voice
+  installed after …`, `TALKTOME download failed: …` and `TALKTOME audio route …` lines.
+- **Left for a person.** The download over a phone's cellular connection, the real proximity sensor turning the
+  screen off, the earpiece route and its loudness, a call interrupting it, ducking under music, and the speed of a
+  mid-range phone's CPU; the emulator proves the rest with the lab recording, the `TALKTOME` lines and the route
+  `dumpsys audio` reports.
 
 ## Pinch to Summarize
 
