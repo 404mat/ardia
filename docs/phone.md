@@ -4751,7 +4751,7 @@ titles and phrases that post links instead.
     and play inside those 600 ms also counts as the same session; that is accepted. Nothing is held back:
     every accepted message is applied at once, so a timed step (the move window's end, a claim's lapse, the keeper's
     settle, a trim) judges each frame by its last accepted message. A frame over its budget can be behind until it is
-    asked to report again or its claim lapses. The settler reads it once for its own checks; the roster reads it again
+    asked to report again or its claim lapses. The settler reads the clock once for its own checks; the roster reads it again
     when it asks which pages are kept, which can only see the same state or later. Every
     other background page stays detached and hidden as before, and leaving Ardia still pauses every WebView (#5571).
   - The System WebView has no Media Session API, so the mini player shows the tab's title and host, and no track
