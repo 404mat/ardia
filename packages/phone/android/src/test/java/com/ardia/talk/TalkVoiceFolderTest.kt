@@ -176,6 +176,23 @@ class TalkVoiceFolderTest {
         root.deleteRecursively()
     }
 
+    @Test
+    fun abandonedCopiesAreReclaimedEvenWhenTheVoiceIsAlreadyStaged() {
+        val root = Files.createTempDirectory("talk-staged-hit").toFile()
+        val store = File(root, "store")
+        TalkVoiceFolder.install(store, pinned) { contents.getValue(it.path).byteInputStream() }.close()
+        File(store, "incoming-abandoned/model.q8.gguf").apply { parentFile!!.mkdirs() }.writeBytes(ByteArray(4096))
+        TalkVoiceFolder.use(store, pinned)!!.close()
+        assertEquals(1, entries(store).size)
+        File(store, "incoming-abandoned/model.q8.gguf").apply { parentFile!!.mkdirs() }.writeBytes(ByteArray(4096))
+        var opened = 0
+        TalkVoiceFolder.install(store, pinned) { opened++; contents.getValue(it.path).byteInputStream() }.close()
+        assertEquals(0, opened)
+        assertEquals(1, entries(store).size)
+        assertTrue(entries(store).single().startsWith("voice-"))
+        root.deleteRecursively()
+    }
+
     private fun entries(store: File): List<String> = store.listFiles().orEmpty().map { it.name }.filter { !it.startsWith(".") }.sorted()
 
     @Test
