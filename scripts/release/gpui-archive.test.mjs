@@ -183,9 +183,11 @@ codesign --force --sign - "$app/MacOS/ardia"
   );
   assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
 
-  const archivedArdia = join(dist, "Ardia.xcarchive/Products/Applications/Ardia.app/Contents/MacOS/Ardia");
-  const archivedHost = join(dist, "Ardia.xcarchive/Products/Applications/Ardia.app/Contents/Helpers/ArdiaPluginHost");
+  const archivedApp = join(dist, "Ardia.xcarchive/Products/Applications/Ardia.app");
+  const archivedArdia = join(archivedApp, "Contents/MacOS/Ardia");
+  const archivedHost = join(archivedApp, "Contents/Helpers/ArdiaPluginHost");
   const archivedDsym = join(dist, "Ardia.xcarchive/dSYMs/Ardia.app.dSYM/Contents/Resources/DWARF/Ardia");
+  const archivedHostDsym = join(dist, "Ardia.xcarchive/dSYMs/ArdiaPluginHost.dSYM/Contents/Resources/DWARF/ArdiaPluginHost");
 
   assert.ok(statSync(archivedArdia).size < unstrippedArdiaSize, "archived Ardia should be smaller after stripping");
   assert.ok(statSync(archivedHost).size < unstrippedHostSize, "archived ArdiaPluginHost should be smaller after stripping");
@@ -200,5 +202,25 @@ codesign --force --sign - "$app/MacOS/ardia"
   assert.ok(binaryUuid, "stripped Ardia keeps its Mach-O UUID");
   assert.equal(binaryUuid, dsymUuid, "stripped Ardia UUID still matches Ardia.app.dSYM");
 
+  const hostBinaryUuid = runTool("dwarfdump", ["--uuid", archivedHost]).match(/UUID:\s+([0-9A-F-]+)/)?.[1];
+  const hostDsymUuid = runTool("dwarfdump", ["--uuid", archivedHostDsym]).match(/UUID:\s+([0-9A-F-]+)/)?.[1];
+  assert.ok(hostBinaryUuid, "stripped ArdiaPluginHost keeps its Mach-O UUID");
+  assert.equal(hostBinaryUuid, hostDsymUuid, "stripped ArdiaPluginHost UUID still matches ArdiaPluginHost.dSYM");
+
+  const nmHostDsym = runTool("nm", ["-a", archivedHostDsym]);
+  assert.match(nmHostDsym, /host_helper_symbol_for_strip_test/, "archived ArdiaPluginHost.dSYM retains helper symbols");
+
+  const packSymbols = join(root, "scripts/lib/pack-symbols.sh");
+  const packedArchive = join(work, "Ardia-symbols.tar.xz");
+  const packedUuids = join(work, "Ardia-uuids.txt");
+  runTool("bash", [packSymbols, "--app", archivedApp, join(dist, "Ardia.xcarchive/dSYMs"), packedArchive, packedUuids]);
+  const uuidRows = readFileSync(packedUuids, "utf8");
+  assert.match(uuidRows, new RegExp(`^${binaryUuid.toLowerCase()}\\t\\S+\\tArdia\\.app\\.dSYM/Contents/Resources/DWARF/Ardia$`, "m"));
+  assert.match(uuidRows, new RegExp(`^${hostBinaryUuid.toLowerCase()}\\t\\S+\\tArdiaPluginHost\\.dSYM/Contents/Resources/DWARF/ArdiaPluginHost$`, "m"));
+  const tarMembers = runTool("tar", ["-tJf", packedArchive]);
+  assert.match(tarMembers, /Ardia\.app\.dSYM\/Contents\/Resources\/DWARF\/Ardia/);
+  assert.match(tarMembers, /ArdiaPluginHost\.dSYM\/Contents\/Resources\/DWARF\/ArdiaPluginHost/);
+
   assert.equal(statSync(ardiaBin).size, unstrippedArdiaSize, "target/release/ardia remains unstripped for GPUI_SKIP_BUILD re-runs");
+  assert.equal(statSync(hostBin).size, unstrippedHostSize, "target/release/ardia-plugin-host remains unstripped for GPUI_SKIP_BUILD re-runs");
 });
