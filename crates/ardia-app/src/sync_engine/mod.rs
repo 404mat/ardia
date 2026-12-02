@@ -2341,9 +2341,6 @@ impl SyncEngine {
         }
         let added = {
             let mut inner = self.inner.lock();
-            if !still_wanted() {
-                return None;
-            }
             inner
                 .writer
                 .consent_from(ardia_telemetry::counts::consent_in_scope());
@@ -2353,7 +2350,13 @@ impl SyncEngine {
                 writer,
                 ..
             } = &mut *inner;
-            let prior_doc = doc.lock().clone();
+            let prior_doc = {
+                let held = doc.lock();
+                if !still_wanted() {
+                    return None;
+                }
+                held.clone()
+            };
             let prior_scopes = scopes.clone();
             let mut meta = prior_doc.clone();
             let mut adds = Vec::new();

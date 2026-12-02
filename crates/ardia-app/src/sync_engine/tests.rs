@@ -1683,7 +1683,14 @@ fn a_send_checks_its_request_and_its_page_only_once_it_holds_the_document() {
             asked.load(std::sync::atomic::Ordering::Acquire)
         })
     });
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while a.engine.inner.try_lock().is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the send never took the engine's lock"
+        );
+        std::thread::yield_now();
+    }
     assert!(!sending.is_finished(), "the send waits for the document");
     wanted.store(false, std::sync::atomic::Ordering::Release);
     drop(held);
