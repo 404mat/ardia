@@ -246,6 +246,11 @@ fn indicator_plate(c: &Chrome, id: &'static str, incognito: bool) -> gpui::State
         .flex()
         .items_center()
         .justify_center()
+        .when(incognito, |this| {
+            this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        })
         .when(!incognito, |this| {
             this.hover(move |style| style.bg(p.tab_hover))
                 .active(move |style| style.bg(p.tab_pressed))
@@ -310,6 +315,7 @@ pub fn profile_indicator(c: &Chrome, room: f32) -> AnyElement {
         )
         .into_any_element();
     let glyph = indicator_plate(c, "profile-indicator-icon", incognito)
+        .debug_selector(|| "profile-indicator-icon".into())
         .w(px(INDICATOR_ICON_WIDTH))
         .child(icon(Icon::Person, 14., color))
         .into_any_element();
@@ -461,6 +467,7 @@ fn header_tools(c: &Chrome) -> Vec<AnyElement> {
         let toggle_place = place(at);
         out.push(
             div()
+                .debug_selector(|| "arc-sidebar-toggle".into())
                 .absolute()
                 .left(px(toggle_place.left))
                 .top(px(toggle_place.top))

@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -244,6 +245,7 @@ fn merge_update(into: &mut PageUpdate, from: PageUpdate) {
         can_go_back,
         can_go_forward,
         audible,
+        discarded,
         theme_color,
         icon_theme,
         security,
@@ -269,6 +271,7 @@ fn merge_update(into: &mut PageUpdate, from: PageUpdate) {
         can_go_back,
         can_go_forward,
         audible,
+        discarded,
         theme_color,
         icon_theme,
         security,
@@ -308,6 +311,27 @@ impl PageBatch {
     }
 }
 
+type MediaReportFrames = HashMap<EngineTabId, HashSet<String>>;
+
+fn drop_retired_media_reports(events: &mut Vec<crate::counted::Counted<EngineEvent>>) {
+    let mut retired = HashSet::new();
+    events.reverse();
+    events.retain(|event| match event.get() {
+        EngineEvent::DiscardedChanged { tab, .. } => {
+            retired.insert(*tab);
+            true
+        }
+        EngineEvent::PageMessage { tab, message } if message.kind == "nowPlaying" => {
+            !retired.contains(tab)
+        }
+        EngineEvent::AudioChanged { tab, .. }
+        | EngineEvent::PipChanged { tab, .. }
+        | EngineEvent::MediaAccessChanged { tab, .. } => !retired.contains(tab),
+        _ => true,
+    });
+    events.reverse();
+}
+
 impl AppCoordinator {
     pub(crate) fn quit_cancel_in_flight(&self) -> bool {
         self.events_ahead
@@ -324,7 +348,33 @@ impl AppCoordinator {
         self.events_ahead.lock().contains(event) || self.feed.is_queued(event)
     }
 
-    pub(crate) fn apply_counted_events(&self, events: Vec<crate::counted::Counted<EngineEvent>>) {
+    pub(crate) fn apply_counted_events(
+        &self,
+        mut events: Vec<crate::counted::Counted<EngineEvent>>,
+    ) {
+        let media_recovery = if let Some(overflow) = events
+            .first()
+            .filter(|event| matches!(event.get(), EngineEvent::EventsDropped { resync: true, .. }))
+        {
+            let _counting = overflow.enter();
+            drop_retired_media_reports(&mut events);
+            let mut media_report_frames = MediaReportFrames::new();
+            for event in &events {
+                if let EngineEvent::PageMessage { tab, message } = event.get()
+                    && message.kind == "nowPlaying"
+                    && !message.main_frame
+                    && !message.frame_id.is_empty()
+                {
+                    media_report_frames
+                        .entry(*tab)
+                        .or_default()
+                        .insert(message.frame_id.clone());
+                }
+            }
+            Some(crate::counted::Counted::new(media_report_frames))
+        } else {
+            None
+        };
         let outer = {
             let mut ahead = self.events_ahead.lock();
             let outer = ahead.clone();
@@ -383,6 +433,9 @@ impl AppCoordinator {
         }
         self.flush_pages(&mut batch);
         self.report_commits(&mut commits);
+        if let Some(recovery) = media_recovery {
+            recovery.run(|frames| self.refresh_resynced_media(&frames));
+        }
     }
 
     fn flush_pages(&self, batch: &mut PageBatch) {
@@ -737,11 +790,7 @@ impl AppCoordinator {
                 );
             }
             EngineEvent::CastDialog { tab, ref dialog } => {
-                let open = dialog.open;
-                self.hold_or_release(event.clone(), open);
-                self.set_tab_popover(tab, open.then_some(Popover::Cast), |popover| {
-                    *popover == Popover::Cast
-                });
+                self.update_cast_dialog(tab, dialog, event.clone());
                 self.signal.emit(ardia_ui::host_data::HostTopics::CAST);
             }
             EngineEvent::CastRoutes { routes, .. } => {
@@ -749,7 +798,7 @@ impl AppCoordinator {
                 self.signal.emit(ardia_ui::host_data::HostTopics::CAST);
             }
             EngineEvent::MediaAccessChanged { tab, access } => {
-                if let Some(tab) = self.state_tab(tab) {
+                if let Some(tab) = self.engine_media_tab(tab) {
                     let mut bridge = self.bridge.lock();
                     let any = access.camera || access.microphone || access.screen;
                     let changed = if any {
@@ -839,7 +888,11 @@ impl AppCoordinator {
                 discarded,
                 ref reason,
             } => {
-                if discarded && let Some(tab) = self.state_tab(tab) {
+                if let Some(tab) = self.state_tab(tab) {
+                    if !discarded {
+                        self.resume_media_after_discard(&tab);
+                        return;
+                    }
                     let pinned = self
                         .store()
                         .snapshot()
@@ -848,13 +901,7 @@ impl AppCoordinator {
                     if pinned && reason.as_deref() == Some("proactive") {
                         ardia_telemetry::counts::count("pinned_tabs_slept_by_memory_saver");
                     }
-                    self.bridge
-                        .lock()
-                        .applied
-                        .entry(tab.clone())
-                        .or_default()
-                        .asleep = true;
-                    self.dispatch_quietly(Action::SleepTabs { tabs: vec![tab] });
+                    self.mark_slept(&tab);
                 }
             }
             EngineEvent::AppUrlRequested { tab, url, .. } => {
@@ -1142,10 +1189,19 @@ impl AppCoordinator {
             .map(|tab| tab.profile_id.clone())
             .into_iter()
             .chain(state.window(window.as_str()).map(|w| w.profile_id.clone()));
+        let owner_folder = state
+            .profiles
+            .contains_key(&owner)
+            .then(|| crate::reconcile::canonical_profile_folder(&state, &owner));
         let bridge = self.bridge.lock();
         let shares = |profile: &ProfileId| {
             *profile == owner
                 || engine_profile.is_some_and(|id| bridge.profiles.engine_of(profile) == Some(id))
+                || owner_folder.as_deref().is_some_and(|folder| {
+                    !profile.is_incognito()
+                        && state.profiles.contains_key(profile)
+                        && crate::reconcile::canonical_profile_folder(&state, profile) == folder
+                })
         };
         let chosen = candidates.into_iter().find(|profile| shares(profile));
         drop(bridge);
@@ -1174,6 +1230,10 @@ impl AppCoordinator {
                     .first()
                     .and_then(|window| state.window(window.as_str()))
                     .map(|window| window.profile_id.clone());
+                let owner_folder = state
+                    .profiles
+                    .contains_key(owner)
+                    .then(|| crate::reconcile::canonical_profile_folder(&state, owner));
                 let bridge = self.bridge.lock();
                 let front = focused
                     .into_iter()
@@ -1182,6 +1242,12 @@ impl AppCoordinator {
                         profile == owner
                             || (engine_profile.is_some()
                                 && bridge.profiles.engine_of(profile) == engine_profile)
+                            || owner_folder.as_deref().is_some_and(|folder| {
+                                !profile.is_incognito()
+                                    && state.profiles.contains_key(profile)
+                                    && crate::reconcile::canonical_profile_folder(&state, profile)
+                                        == folder
+                            })
                     });
                 drop(bridge);
                 match front {
@@ -1397,6 +1463,12 @@ impl AppCoordinator {
         };
         if let Some(known) = self.state_tab(tab) {
             let state = self.store.snapshot();
+            if let Some(listed) = state.tab(known.as_str()) {
+                self.bridge
+                    .lock()
+                    .stale_profile_recoveries
+                    .remove(&listed.profile_id);
+            }
             let moved = state
                 .tab(known.as_str())
                 .is_some_and(|t| t.window_id != state_window);
@@ -1985,16 +2057,19 @@ impl AppCoordinator {
             }
             return;
         }
-        let (state_tab, ours, window_closing) = {
+        let (state_tab, bound_engine_profile, ours, window_closing) = {
             let mut bridge = self.bridge.lock();
             let ours = bridge.closing_tabs.remove(&tab);
             let state_tab = bridge.tabs.by_right(&tab).cloned();
+            let bound_engine_profile = state_tab
+                .as_ref()
+                .and_then(|t| bridge.tab_engine_profiles.get(t).copied());
             let window_closing = state_tab
                 .as_ref()
                 .and_then(|t| bridge.tab_homes.get(t))
                 .and_then(|w| bridge.windows.by_left(w))
                 .is_some_and(|w| bridge.closing_windows.contains_key(w));
-            (state_tab, ours, window_closing)
+            (state_tab, bound_engine_profile, ours, window_closing)
         };
         let Some(state_tab) = state_tab else {
             return;
@@ -2007,6 +2082,29 @@ impl AppCoordinator {
         let Some(listed) = state.tab(state_tab.as_str()) else {
             return;
         };
+        if let Some((bound_profile, Some(bound_epoch))) = bound_engine_profile
+            && self.bridge.lock().profiles.epoch(bound_profile) != Some(bound_epoch)
+        {
+            self.mark_dirty();
+            return;
+        }
+        if let Some(engine) = self.engine() {
+            let current_profile = self.engine_profile(&listed.profile_id);
+            let check_profile = bound_engine_profile
+                .map(|(engine_profile, _)| engine_profile)
+                .or(current_profile);
+            if let Some(engine_profile) = check_profile
+                && !crate::reconcile::engine_profile_live(engine.as_ref(), engine_profile)
+            {
+                if current_profile == Some(engine_profile) {
+                    self.recover_stale_engine_profile(engine_profile, &listed.profile_id);
+                    let _ = self.resolve_profile(&listed.profile_id);
+                } else {
+                    self.mark_dirty();
+                }
+                return;
+            }
+        }
         let single = state
             .window(listed.window_id.as_str())
             .is_some_and(|w| w.kind == WindowKind::LittleArdia);
@@ -2214,7 +2312,7 @@ impl AppCoordinator {
     }
 
     fn on_audio(&self, tab: EngineTabId, audible: bool, muted: bool) {
-        let Some(state_tab) = self.state_tab(tab) else {
+        let Some(state_tab) = self.engine_media_tab(tab) else {
             return;
         };
         if !muted {
@@ -2568,18 +2666,21 @@ impl AppCoordinator {
                 self.unbind_tab(&tab);
                 continue;
             };
+            if info.discarded {
+                self.mark_slept(&tab);
+            }
             let app_page = self.internal_page_of(&tab).is_some() || self.shows_plugin_page(&tab);
             if !app_page {
                 self.dispatch_quietly(Action::UpdatePage {
                     tab: tab.clone(),
                     update: PageUpdate {
-                        url: (!info.url.is_empty()).then_some(info.url),
+                        url: (!info.discarded && !info.url.is_empty()).then_some(info.url),
                         title: Some(info.title),
                         loading: Some(info.loading),
                         progress: Some(info.progress as f32),
                         can_go_back: Some(info.can_go_back),
                         can_go_forward: Some(info.can_go_forward),
-                        audible: Some(info.audible),
+                        audible: Some(!info.discarded && info.audible),
                         ..PageUpdate::default()
                     },
                 });
@@ -2607,6 +2708,41 @@ impl AppCoordinator {
         }
         self.apply_counted_events(held);
         self.mark_dirty();
+    }
+
+    fn refresh_resynced_media(&self, report_frames: &MediaReportFrames) {
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        let waking: Vec<_> = {
+            let bridge = self.bridge.lock();
+            bridge
+                .media
+                .waiting_for_wake
+                .iter()
+                .filter_map(|tab| Some((tab.clone(), *bridge.tabs.by_left(tab)?)))
+                .collect()
+        };
+        for (tab, live) in waking {
+            if self.engine_tab(&tab) != Some(live) {
+                continue;
+            }
+            let Ok(info) = engine.tab_info(live) else {
+                continue;
+            };
+            if info.closed || info.discarded || !self.resume_media_after_discard(&tab) {
+                continue;
+            }
+            if self.engine_media_tab(live).is_none() {
+                continue;
+            }
+            self.on_audio(live, info.audible, info.muted);
+            let report = r#"{"action":"report"}"#;
+            let _ = engine.call_page(live, "media", report);
+            for frame in report_frames.get(&live).into_iter().flatten() {
+                let _ = engine.call_frame(live, frame, "media", report);
+            }
+        }
     }
 }
 

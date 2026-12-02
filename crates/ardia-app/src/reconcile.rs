@@ -224,6 +224,25 @@ impl AppCoordinator {
             if failures >= WINDOW_ATTEMPTS {
                 continue;
             }
+            if engine.app_owns_windows() {
+                let retry = {
+                    let bridge = self.bridge.lock();
+                    bridge
+                        .unattached
+                        .get(&window.id)
+                        .copied()
+                        .filter(|_| bridge.gpui.contains_key(&window.id))
+                };
+                match retry {
+                    Some((native, content)) => self.attach_app_window(
+                        &window.id,
+                        ardia_engine::NativeWindowHandle(native as usize as *mut std::ffi::c_void),
+                        content,
+                    ),
+                    None => self.request_gpui_window(&window.id, window.kind, None),
+                }
+                continue;
+            }
             let fallback = if window.kind == WindowKind::LittleArdia {
                 little_ardia_frame(state.settings.little_ardia_size)
             } else {
@@ -292,6 +311,55 @@ impl AppCoordinator {
             crate::acted_full_screen::join_full_screen_spaces(native.handle());
         }
         self.request_gpui_window(window, kind, host);
+    }
+
+    pub fn attach_app_window(
+        &self,
+        window: &WindowId,
+        native: ardia_engine::NativeWindowHandle,
+        content: Rect,
+    ) {
+        let Some(engine) = self.engine().filter(|engine| engine.app_owns_windows()) else {
+            return;
+        };
+        if self.engine_window(window).is_some() {
+            return;
+        }
+        match engine.attach_app_window(native, Some(content)) {
+            Ok(engine_window) => {
+                let mut bridge = self.bridge.lock();
+                bridge.unattached.remove(window);
+                bridge.windows.insert(window.clone(), engine_window);
+                drop(bridge);
+                self.mark_dirty();
+            }
+            Err(problem) => {
+                log::warn!("{window} couldn't take page content: {problem}");
+                let mut bridge = self.bridge.lock();
+                *bridge.window_failures.entry(window.clone()).or_default() += 1;
+                bridge
+                    .unattached
+                    .insert(window.clone(), (native.as_ptr() as usize as u64, content));
+                drop(bridge);
+                self.mark_dirty();
+            }
+        }
+    }
+
+    pub fn detach_app_windows(&self) {
+        let Some(engine) = self.engine().filter(|engine| engine.app_owns_windows()) else {
+            return;
+        };
+        let windows: Vec<EngineWindowId> = self
+            .bridge
+            .lock()
+            .windows
+            .iter()
+            .map(|(_, window)| *window)
+            .collect();
+        for window in windows {
+            engine.detach_app_window(window);
+        }
     }
 
     pub(crate) fn frame_sink(&self) -> crate::window_frames::FrameSink {
@@ -466,15 +534,30 @@ impl AppCoordinator {
                 .filter(|(profile, key)| {
                     !profile.is_incognito()
                         && (!state.profiles.contains_key(*profile)
-                            || state.engine_profile(profile) != **key)
+                            || canonical_profile_folder(state, profile)
+                                != chromium_profile_folder(key))
                 })
                 .map(|(profile, _)| profile.clone())
                 .collect();
             let mut cleared_settings = false;
             for profile in &stale {
+                bridge.bump_profile_generation(profile);
                 bridge.forget_native_profile(profile);
                 bridge.profile_failures.remove(profile);
+                bridge.stale_profile_recoveries.remove(profile);
                 bridge.profile_waits.remove(profile);
+                bridge.settings_services.forget_profile(profile);
+                bridge.new_tab_pages.forget_profile(profile);
+                bridge.toolbar_snapshots.retain(|window, _| {
+                    state
+                        .window(window.as_str())
+                        .is_none_or(|listed| &listed.profile_id != profile)
+                });
+                bridge.pending_restores.retain(|tab, _| {
+                    state
+                        .tab(tab.as_str())
+                        .is_none_or(|listed| &listed.profile_id != profile)
+                });
                 cleared_settings |= bridge.settings_data.forget_profile(profile);
             }
             if !stale.is_empty() {
@@ -542,9 +625,11 @@ impl AppCoordinator {
         }
         let mut bridge = self.bridge.lock();
         bridge.forget_closed_tabs(|tab| state.tab(tab.as_str()).is_some());
-        bridge
-            .pending_tabs
-            .retain(|tab| state.tab(tab.as_str()).is_some());
+        bridge.pending_restores.retain(|tab, _| {
+            state
+                .tab(tab.as_str())
+                .is_some_and(|listed| !listed.page.is_asleep())
+        });
         bridge
             .closing_rows
             .retain(|tab| state.tab(tab.as_str()).is_some());
@@ -602,6 +687,7 @@ impl AppCoordinator {
                 bridge.window_profiles.remove(&window);
                 bridge.placeholders.remove(&window);
                 bridge.gpui_requested.remove(&window);
+                bridge.unattached.remove(&window);
             }
             self.forget_closed_window(&window);
             self.rehome_waiting_links(&window, state, engine);
@@ -668,7 +754,17 @@ impl AppCoordinator {
                         .window_profiles
                         .insert(window.id.clone(), window.profile_id.clone());
                 }
-                Err(problem) => log::warn!("{} couldn't show its profile: {problem}", window.id),
+                Err(problem) => {
+                    log::warn!("{} couldn't show its profile: {problem}", window.id);
+                    if self.handle_stale_profile(
+                        engine.as_ref(),
+                        profile,
+                        &window.profile_id,
+                        &problem,
+                    ) {
+                        return;
+                    }
+                }
             }
         }
         let wanted = shown_tabs(state, window);
@@ -765,6 +861,250 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn forget_engine_profile(&self, engine_profile: EngineProfileId) -> Vec<ProfileId> {
+        self.close_blocker_for_profile(engine_profile);
+        let state = self.store().snapshot();
+        let mut bridge = self.bridge.lock();
+        bridge
+            .lifecycle
+            .profiles
+            .orphaned
+            .retain(|_, current| *current != engine_profile);
+        let forgotten = bridge.profiles.forget_engine(engine_profile);
+        for profile in &forgotten {
+            bridge.bump_profile_generation(profile);
+            bridge.profile_keys.remove(profile);
+            if let Some(path) = bridge.profile_paths.remove(profile) {
+                bridge.downloads_watched.remove(&path);
+            }
+            bridge.history_loaded.remove(profile);
+            bridge.forget_extension_load(profile);
+            bridge.settings_services.forget_profile(profile);
+            bridge.settings_data.forget_profile(profile);
+            bridge.toolbar_snapshots.retain(|window, _| {
+                state
+                    .window(window.as_str())
+                    .is_none_or(|listed| &listed.profile_id != profile)
+            });
+            bridge
+                .window_profiles
+                .retain(|_, current| current != profile);
+            bridge.pending_restores.retain(|tab, _| {
+                state
+                    .tab(tab.as_str())
+                    .is_none_or(|listed| &listed.profile_id != profile)
+            });
+            if state.profiles.contains_key(profile) {
+                let raw = state.engine_profile(profile);
+                let canonical = chromium_profile_folder(&raw);
+                bridge.bookmark_sync.forget_engine(&raw);
+                bridge.bookmark_sync.forget_engine(&canonical);
+            }
+        }
+        forgotten
+    }
+
+    pub(crate) fn forget_profile_binding(&self, profile: &ProfileId) {
+        let state = self.store().snapshot();
+        let mut bridge = self.bridge.lock();
+        bridge.bump_profile_generation(profile);
+        bridge.profiles.forget(profile);
+        bridge.profile_keys.remove(profile);
+        bridge.profile_paths.remove(profile);
+        bridge.profile_waits.remove(profile);
+        bridge.profile_failures.remove(profile);
+        bridge.stale_profile_recoveries.remove(profile);
+        bridge.history_loaded.remove(profile);
+        bridge.forget_extension_load(profile);
+        bridge.settings_services.forget_profile(profile);
+        bridge.settings_data.forget_profile(profile);
+        bridge.new_tab_pages.forget_profile(profile);
+        bridge.toolbar_snapshots.retain(|window, _| {
+            state
+                .window(window.as_str())
+                .is_none_or(|listed| &listed.profile_id != profile)
+        });
+        bridge.pending_restores.retain(|tab, _| {
+            state
+                .tab(tab.as_str())
+                .is_none_or(|listed| &listed.profile_id != profile)
+        });
+        if !profile.is_incognito() {
+            let keep_private = |other: &ProfileId| other.incognito_original() != *profile;
+            bridge.profiles.retain_private(keep_private);
+            let closed_loads: HashSet<_> = bridge
+                .extension_loads
+                .keys()
+                .chain(bridge.extension_watched.iter())
+                .chain(bridge.extension_lists.keys())
+                .filter(|other| other.is_incognito() && !keep_private(other))
+                .cloned()
+                .collect();
+            for private in closed_loads {
+                bridge.forget_extension_load(&private);
+            }
+            bridge
+                .profile_keys
+                .retain(|other, _| !other.is_incognito() || keep_private(other));
+            bridge
+                .profile_paths
+                .retain(|other, _| !other.is_incognito() || keep_private(other));
+            bridge
+                .profile_failures
+                .retain(|other, _| !other.is_incognito() || keep_private(other));
+            bridge
+                .stale_profile_recoveries
+                .retain(|other, _| !other.is_incognito() || keep_private(other));
+            bridge
+                .profile_waits
+                .retain(|other, _| !other.is_incognito() || keep_private(other));
+            let private_ids: Vec<ProfileId> = state
+                .windows
+                .values()
+                .filter(|window| {
+                    window.profile_id.is_incognito() && !keep_private(&window.profile_id)
+                })
+                .map(|window| window.profile_id.clone())
+                .collect();
+            for private in &private_ids {
+                bridge.bump_profile_generation(private);
+            }
+            bridge.window_profiles.retain(|_, current| {
+                current != profile
+                    && !(current.is_incognito() && current.incognito_original() == *profile)
+            });
+        } else {
+            bridge
+                .window_profiles
+                .retain(|_, current| current != profile);
+            bridge.pending_restores.retain(|tab, _| {
+                state
+                    .tab(tab.as_str())
+                    .is_none_or(|listed| &listed.profile_id != profile)
+            });
+        }
+    }
+
+    pub(crate) fn clear_profile_failures(&self, profile: &ProfileId) {
+        let mut bridge = self.bridge.lock();
+        bridge.profile_failures.remove(profile);
+        bridge.stale_profile_recoveries.remove(profile);
+        if profile.is_incognito() {
+            let original = profile.incognito_original();
+            bridge.profile_failures.remove(&original);
+            bridge.stale_profile_recoveries.remove(&original);
+        }
+    }
+
+    pub(crate) fn recover_stale_engine_profile(
+        &self,
+        engine_profile: EngineProfileId,
+        profile: &ProfileId,
+    ) {
+        let state = self.store().snapshot();
+        let folder = if profile.is_incognito() {
+            profile.as_str().to_owned()
+        } else {
+            canonical_profile_folder(&state, profile)
+        };
+        let forgotten = self.forget_engine_profile(engine_profile);
+        let exhausted = {
+            let mut bridge = self.bridge.lock();
+            let attempts = bridge
+                .stale_profile_recoveries
+                .entry(profile.clone())
+                .or_insert(0);
+            *attempts += 1;
+            let exhausted = *attempts > PROFILE_ATTEMPTS;
+            if exhausted {
+                bridge.recovering_stale_folders.remove(&folder);
+                bridge
+                    .profile_failures
+                    .insert(profile.clone(), PROFILE_ATTEMPTS);
+                for space in &forgotten {
+                    bridge
+                        .profile_failures
+                        .insert(space.clone(), PROFILE_ATTEMPTS);
+                }
+            } else {
+                bridge.recovering_stale_folders.insert(folder);
+                bridge.profile_failures.remove(profile);
+                for space in &forgotten {
+                    bridge.profile_failures.remove(space);
+                }
+            }
+            exhausted
+        };
+        if exhausted {
+            log::warn!(
+                "{profile} stopped recovering after {PROFILE_ATTEMPTS} consecutive stale engine profile failures"
+            );
+            return;
+        }
+        self.mark_dirty();
+    }
+
+    fn note_recovered_stale_profile(&self, folder: &str) {
+        if self.bridge.lock().recovering_stale_folders.remove(folder) {
+            ardia_telemetry::counts::count("stale_engine_profiles_recovered");
+        }
+    }
+
+    fn handle_stale_profile(
+        &self,
+        engine: &dyn BrowserEngine,
+        engine_profile: EngineProfileId,
+        profile: &ProfileId,
+        problem: &EngineError,
+    ) -> bool {
+        if !matches!(problem, EngineError::UnknownProfile(_))
+            && engine_profile_live(engine, engine_profile)
+        {
+            return false;
+        }
+        self.recover_stale_engine_profile(engine_profile, profile);
+        let _ = self.resolve_profile(profile);
+        true
+    }
+
+    fn shared_loaded_profile(
+        &self,
+        state: &BrowserState,
+        canonical_folder: &str,
+        engine: &dyn BrowserEngine,
+    ) -> Option<EngineProfileId> {
+        let candidate = {
+            let bridge = self.bridge.lock();
+            bridge.profiles.iter().find_map(|(other, id)| {
+                (!other.is_incognito()
+                    && state.profiles.contains_key(other)
+                    && canonical_profile_folder(state, other) == canonical_folder)
+                    .then_some((other.clone(), id))
+            })
+        };
+        if let Some((other, id)) = candidate {
+            if engine_profile_live(engine, id) {
+                return Some(id);
+            }
+            self.recover_stale_engine_profile(id, &other);
+            return None;
+        }
+        let orphaned = self
+            .bridge
+            .lock()
+            .lifecycle
+            .profiles
+            .orphaned
+            .get(canonical_folder)
+            .copied()?;
+        if engine_profile_live(engine, orphaned) {
+            Some(orphaned)
+        } else {
+            self.forget_engine_profile(orphaned);
+            None
+        }
+    }
+
     pub(crate) fn resolve_profile(&self, profile: &ProfileId) -> Option<EngineProfileId> {
         let state = self.store().snapshot();
         if !profile.is_incognito() {
@@ -796,30 +1136,37 @@ impl AppCoordinator {
                 },
             )
         } else {
+            if !state.profiles.contains_key(profile) {
+                return None;
+            }
             let folder = state.engine_profile(profile);
-            let shared = {
-                let bridge = self.bridge.lock();
-                bridge.profile_keys.iter().find_map(|(other, key)| {
-                    (!other.is_incognito() && *key == folder)
-                        .then(|| bridge.profiles.engine_of(other))
-                        .flatten()
-                })
-            };
             let wanted = chromium_profile_folder(&folder);
-            let loaded = shared.or_else(|| {
-                engine.default_profile().ok().filter(|id| {
-                    engine.profile_info(*id).is_ok_and(|info| {
-                        std::path::Path::new(&info.path)
-                            .file_name()
-                            .is_some_and(|name| name == wanted.as_str())
+            let loaded = self
+                .shared_loaded_profile(&state, &wanted, engine.as_ref())
+                .or_else(|| {
+                    engine.default_profile().ok().filter(|id| {
+                        engine.profile_info(*id).is_ok_and(|info| {
+                            !info.destroyed
+                                && std::path::Path::new(&info.path)
+                                    .file_name()
+                                    .is_some_and(|name| name == wanted.as_str())
+                        })
                     })
-                })
-            });
+                });
             if let Some(id) = loaded {
-                let mut bridge = self.bridge.lock();
-                bridge.profiles.insert(profile.clone(), id);
-                bridge.profile_keys.insert(profile.clone(), folder);
-                drop(bridge);
+                {
+                    let mut bridge = self.bridge.lock();
+                    bridge.profiles.insert(profile.clone(), id);
+                    bridge.profile_keys.insert(profile.clone(), folder);
+                    bridge.profile_failures.remove(profile);
+                    bridge.lifecycle.profiles.orphaned.remove(&wanted);
+                    bridge
+                        .lifecycle
+                        .profiles
+                        .orphaned
+                        .retain(|_, current| *current != id);
+                }
+                self.note_recovered_stale_profile(&wanted);
                 self.content_blocker_profile_loaded(profile, id);
                 self.note_profile_loaded(profile);
                 self.note_profile_reloaded(profile);
@@ -828,7 +1175,7 @@ impl AppCoordinator {
                 self.fetch_extensions(profile);
                 return Some(id);
             }
-            self.note_profile_reopening(&folder);
+            self.note_profile_reopening(&wanted);
             (
                 engine.load_profile(&wanted),
                 ExpectedProfile::Regular(folder),
@@ -853,19 +1200,75 @@ impl AppCoordinator {
     }
 
     pub fn service_profile_dir(&self, profile: &ProfileId) -> Option<String> {
-        if let Some(path) = self.bridge.lock().profile_paths.get(profile) {
-            return Some(path.clone());
-        }
         let engine_profile = self.engine_profile(profile)?;
-        let path = self.engine()?.profile_info(engine_profile).ok()?.path;
-        if path.is_empty() {
+        let engine = self.engine()?;
+        let cached = self.bridge.lock().profile_paths.get(profile).cloned();
+        if let Some(path) = cached {
+            if engine_profile_live(engine.as_ref(), engine_profile) {
+                return Some(path);
+            }
+            self.recover_stale_engine_profile(engine_profile, profile);
+            return None;
+        }
+        let info = match engine.profile_info(engine_profile) {
+            Ok(info) if !info.destroyed => info,
+            Ok(_) => {
+                self.recover_stale_engine_profile(engine_profile, profile);
+                return None;
+            }
+            Err(problem) => {
+                if problem.is_gone() {
+                    self.recover_stale_engine_profile(engine_profile, profile);
+                }
+                return None;
+            }
+        };
+        if info.path.is_empty() {
             return None;
         }
         self.bridge
             .lock()
             .profile_paths
-            .insert(profile.clone(), path.clone());
-        Some(path)
+            .insert(profile.clone(), info.path.clone());
+        Some(info.path)
+    }
+
+    fn release_if_unreferenced_folder(&self, folder: &str, engine_profile: EngineProfileId) {
+        if !crate::idle_profiles::unloadable(folder) {
+            return;
+        }
+        let state = self.store().snapshot();
+        let still_referenced = {
+            let bridge = self.bridge.lock();
+            bridge.profiles.iter().any(|(_, id)| id == engine_profile)
+                || bridge.profile_waits.keys().any(|waiting| {
+                    state.profiles.contains_key(waiting)
+                        && canonical_profile_folder(&state, waiting) == folder
+                })
+        };
+        if still_referenced {
+            return;
+        }
+        let still_mapped = state
+            .profiles
+            .keys()
+            .any(|other| canonical_profile_folder(&state, other) == folder);
+        if still_mapped {
+            let mut bridge = self.bridge.lock();
+            bridge
+                .lifecycle
+                .profiles
+                .orphaned
+                .insert(folder.to_owned(), engine_profile);
+            bridge
+                .lifecycle
+                .profiles
+                .had_pages
+                .insert(folder.to_owned());
+            return;
+        }
+        let engine = self.engine().filter(|engine| engine.is_started());
+        self.release_abandoned_engine_profile(folder, engine_profile, engine.as_deref());
     }
 
     pub(crate) fn profile_ready(
@@ -885,18 +1288,52 @@ impl AppCoordinator {
             }
         };
         if !current_wait {
+            if let Ok(id) = result
+                && let ExpectedProfile::Regular(folder) = &expected
+            {
+                self.release_if_unreferenced_folder(&chromium_profile_folder(folder), id);
+            }
             self.mark_dirty();
             return;
         }
         match result {
             Ok(id) => {
                 let current = self.store().snapshot();
+                let canonical = match &expected {
+                    ExpectedProfile::Regular(folder) => chromium_profile_folder(folder),
+                    ExpectedProfile::Private { .. } => profile.as_str().to_owned(),
+                };
+                if let Some(engine) = self.engine() {
+                    let Ok(info) = engine.profile_info(id) else {
+                        self.profile_failed(profile, &EngineError::UnknownProfile(id));
+                        return;
+                    };
+                    if info.destroyed {
+                        self.profile_failed(profile, &EngineError::UnknownProfile(id));
+                        return;
+                    }
+                    if let ExpectedProfile::Regular(_) = &expected
+                        && !info.path.is_empty()
+                        && std::path::Path::new(&info.path).file_name()
+                            != Some(std::ffi::OsStr::new(canonical.as_str()))
+                    {
+                        self.profile_failed(
+                            profile,
+                            &EngineError::failed(format!(
+                                "profile path {} does not match {canonical}",
+                                info.path
+                            )),
+                        );
+                        return;
+                    }
+                }
                 let valid = {
                     let mut bridge = self.bridge.lock();
                     let still_matches = match &expected {
                         ExpectedProfile::Regular(folder) => {
                             current.profiles.contains_key(profile)
-                                && current.engine_profile(profile) == *folder
+                                && canonical_profile_folder(&current, profile)
+                                    == chromium_profile_folder(folder)
                         }
                         ExpectedProfile::Private {
                             original,
@@ -904,22 +1341,34 @@ impl AppCoordinator {
                             expected_folder,
                         } => {
                             current.profiles.contains_key(original)
-                                && current.engine_profile(original) == *expected_folder
+                                && canonical_profile_folder(&current, original)
+                                    == chromium_profile_folder(expected_folder)
                                 && bridge.profiles.engine_of(original) == Some(*original_engine)
                         }
                     };
                     if still_matches {
                         bridge.profiles.insert(profile.clone(), id);
-                        if let ExpectedProfile::Regular(folder) = expected {
-                            bridge.profile_keys.insert(profile.clone(), folder);
+                        bridge.profile_failures.remove(profile);
+                        bridge.lifecycle.profiles.orphaned.remove(&canonical);
+                        bridge
+                            .lifecycle
+                            .profiles
+                            .orphaned
+                            .retain(|_, current| *current != id);
+                        if let ExpectedProfile::Regular(folder) = &expected {
+                            bridge.profile_keys.insert(profile.clone(), folder.clone());
                         }
                     }
                     still_matches
                 };
                 if !valid {
+                    if let ExpectedProfile::Regular(_) = &expected {
+                        self.release_if_unreferenced_folder(&canonical, id);
+                    }
                     self.mark_dirty();
                     return;
                 }
+                self.note_recovered_stale_profile(&canonical);
                 self.content_blocker_profile_loaded(profile, id);
                 #[cfg(target_os = "macos")]
                 if !profile.is_incognito() {
@@ -967,7 +1416,7 @@ impl AppCoordinator {
         }
         {
             let bridge = self.bridge.lock();
-            if bridge.pending_tabs.contains(tab)
+            if bridge.pending_restores.contains_key(tab)
                 || bridge.closing_rows.contains(tab)
                 || bridge.placeholders.get(window) == Some(tab)
             {
@@ -1025,9 +1474,18 @@ impl AppCoordinator {
             }
             Err(problem) => {
                 log::warn!("{tab} couldn't open its page: {problem}");
+                self.handle_stale_profile(engine.as_ref(), profile, &listed.profile_id, &problem);
                 None
             }
         }
+    }
+
+    pub(crate) fn begin_restore(&self, tab: &TabId) -> u64 {
+        let mut bridge = self.bridge.lock();
+        bridge.next_restore += 1;
+        let generation = bridge.next_restore;
+        bridge.pending_restores.insert(tab.clone(), generation);
+        generation
     }
 
     fn restore_through_engine(
@@ -1040,37 +1498,65 @@ impl AppCoordinator {
         let Some(folder) = self.service_profile_dir(profile) else {
             return;
         };
-        self.bridge.lock().pending_tabs.insert(tab.clone());
+        let generation = self.begin_restore(tab);
         let reply = engine.call_service(
             "ac_tab_restore_take",
             &folder,
-            &json!({ "key": key }).to_string(),
+            &json!({ "key": key, "keep": true }).to_string(),
         );
+        let engine = engine.clone();
         let me = self.weak();
         let tab = tab.clone();
         self.spawn(async move {
-            let saved = reply.await;
-            if let Some(me) = me.upgrade() {
-                me.finish_restore(&tab, saved.ok());
+            let saved = reply.await.ok();
+            let entry = saved
+                .as_ref()
+                .and_then(|reply| reply.get("entry"))
+                .and_then(Value::as_i64);
+            if let Some(me) = me.upgrade()
+                && me.finish_restore(&tab, generation, saved)
+                && let Some(entry) = entry
+            {
+                let _ = engine
+                    .call_service(
+                        "ac_tab_restore_forget",
+                        &folder,
+                        &json!({ "entry": entry }).to_string(),
+                    )
+                    .await;
             }
         });
     }
 
-    pub(crate) fn finish_restore(&self, tab: &TabId, saved: Option<Value>) {
-        self.bridge.lock().pending_tabs.remove(tab);
+    pub(crate) fn finish_restore(
+        &self,
+        tab: &TabId,
+        generation: u64,
+        saved: Option<Value>,
+    ) -> bool {
+        {
+            let mut bridge = self.bridge.lock();
+            if bridge.pending_restores.get(tab).copied() != Some(generation) {
+                return false;
+            }
+            bridge.pending_restores.remove(tab);
+        }
         let state = self.store().snapshot();
         let (Some(listed), Some(engine)) = (state.tab(tab.as_str()), self.engine()) else {
-            return;
+            return false;
         };
-        if self.engine_tab(tab).is_some() || !engine.is_started() {
-            return;
+        if matches!(listed.page.kind, PageKind::Asleep | PageKind::Frozen { .. })
+            || self.engine_tab(tab).is_some()
+            || !engine.is_started()
+        {
+            return false;
         }
         let (Some(engine_window), Some(profile)) = (
             self.engine_window(&listed.window_id),
             self.engine_profile(&listed.profile_id),
         ) else {
             self.mark_dirty();
-            return;
+            return false;
         };
         let state_text = saved
             .as_ref()
@@ -1079,13 +1565,24 @@ impl AppCoordinator {
             .filter(|text| !text.is_empty());
         let into_empty_strip = self.strip_is_empty(&state, &listed.window_id, &listed.profile_id);
         let reopening = listed.page.pending_restore().is_some();
-        let restored = state_text
-            .and_then(|text| {
-                engine
-                    .restore_tab(engine_window, Some(text), profile, false)
-                    .ok()
-            })
-            .flatten();
+        let restored = match state_text {
+            Some(text) => match engine.restore_tab(engine_window, Some(text), profile, false) {
+                Ok(tab) => tab,
+                Err(problem) => {
+                    log::warn!("{tab} couldn't restore its saved page: {problem}");
+                    if self.handle_stale_profile(
+                        engine.as_ref(),
+                        profile,
+                        &listed.profile_id,
+                        &problem,
+                    ) {
+                        return false;
+                    }
+                    None
+                }
+            },
+            None => None,
+        };
         if let Some(engine_tab) = restored {
             let _ = engine.tab_command(engine_tab, ardia_engine::TabCommand::LoadIfNeeded);
         }
@@ -1113,21 +1610,31 @@ impl AppCoordinator {
                 }
                 Some(engine_tab)
             }
-            None => engine
-                .open_tab(
-                    engine_window,
-                    OpenTab {
-                        url: match (&internal, &plugin_page) {
-                            (None, None) => ardia_state::omnibox::url::to_engine_url(
-                                &navigation.unwrap_or_else(|| listed.url.clone()),
-                            ),
-                            _ => String::new(),
-                        },
-                        profile,
-                        foreground: false,
+            None => match engine.open_tab(
+                engine_window,
+                OpenTab {
+                    url: match (&internal, &plugin_page) {
+                        (None, None) => ardia_state::omnibox::url::to_engine_url(
+                            &navigation.unwrap_or_else(|| listed.url.clone()),
+                        ),
+                        _ => String::new(),
                     },
-                )
-                .ok(),
+                    profile,
+                    foreground: false,
+                },
+            ) {
+                Ok(engine_tab) => Some(engine_tab),
+                Err(problem) => {
+                    log::warn!("{tab} couldn't reopen its page: {problem}");
+                    self.handle_stale_profile(
+                        engine.as_ref(),
+                        profile,
+                        &listed.profile_id,
+                        &problem,
+                    );
+                    None
+                }
+            },
         };
         if let Some(engine_tab) = engine_tab {
             self.bind_tab(tab, engine_tab, &listed.window_id);
@@ -1158,6 +1665,7 @@ impl AppCoordinator {
             }
         }
         self.mark_dirty();
+        restored.is_some()
     }
 
     pub(crate) fn note_reopened_page(&self, event: &EngineEvent) {
@@ -1239,53 +1747,90 @@ impl AppCoordinator {
         known_profile: Option<EngineProfileId>,
     ) {
         let state = self.store().snapshot();
+        let engine = self.engine();
+        let listed = state.tab(tab.as_str());
+        let resuming = listed.is_some_and(|tab| crate::media::can_resume_discarded_page(tab));
+        let native = if known_profile.is_none() || resuming {
+            engine
+                .as_ref()
+                .and_then(|engine| engine.tab_info(engine_tab).ok())
+        } else {
+            None
+        };
         let profile = known_profile
-            .or_else(|| {
-                self.engine()
-                    .and_then(|engine| engine.tab_info(engine_tab).ok())
-                    .and_then(|info| info.profile)
-            })
-            .or_else(|| {
-                let listed_profile = &state.tab(tab.as_str())?.profile_id;
-                self.bridge.lock().profiles.engine_of(listed_profile)
-            });
-        let replaced = {
+            .or_else(|| native.as_ref().and_then(|info| info.profile))
+            .or_else(|| self.bridge.lock().profiles.engine_of(&listed?.profile_id));
+        let (replaced, woke) = {
             let mut bridge = self.bridge.lock();
             let prev = bridge.tabs.by_left(tab).copied();
             bridge.tabs.insert(tab.clone(), engine_tab);
             bridge.tab_homes.insert(tab.clone(), window.clone());
             match profile {
-                Some(profile) => bridge.tab_profiles.insert(tab.clone(), profile),
-                None => bridge.tab_profiles.remove(tab),
-            };
-            bridge.applied.entry(tab.clone()).or_default();
-            bridge.pending_tabs.remove(tab);
-            prev.is_some_and(|old| old != engine_tab)
+                Some(profile) => {
+                    bridge.tab_profiles.insert(tab.clone(), profile);
+                    let epoch = bridge.profiles.epoch(profile);
+                    bridge
+                        .tab_engine_profiles
+                        .insert(tab.clone(), (profile, epoch));
+                }
+                None => {
+                    bridge.tab_profiles.remove(tab);
+                    bridge.tab_engine_profiles.remove(tab);
+                }
+            }
+            let fresh = prev != Some(engine_tab);
+            let replaced = prev.is_some() && fresh;
+            let woke = fresh
+                && resuming
+                && native
+                    .as_ref()
+                    .is_some_and(|info| !info.closed && !info.discarded);
+            let applied = bridge.applied.entry(tab.clone()).or_default();
+            if woke {
+                applied.asleep = false;
+            }
+            bridge.pending_restores.remove(tab);
+            if replaced || woke {
+                bridge.media.waiting_for_wake.remove(tab);
+            }
+            if fresh
+                && resuming
+                && native
+                    .as_ref()
+                    .is_some_and(|info| info.discarded && !info.closed)
+            {
+                bridge.media.waiting_for_wake.insert(tab.clone());
+            }
+            (replaced, woke)
         };
         if replaced {
             self.end_upload_arms_for_unbound_tab(tab);
+            self.clear_page_media(tab);
         }
-        if let Some(engine) = self.engine() {
-            if self.backend() == EngineBackend::Mac {
-                let color = contents_background(&state, window, self.system_dark());
-                let applied = apply_contents_background(engine.as_ref(), engine_tab, color);
-                if let Some(settings) = self.bridge.lock().applied.get_mut(tab) {
-                    settings.contents_background = applied.then_some(color);
-                }
-                if applied {
-                    ardia_telemetry::counts::count("tab_loading_backdrops_applied");
-                }
+        if let Some(engine) = engine.as_ref()
+            && self.backend() == EngineBackend::Mac
+        {
+            let color = contents_background(&state, window, self.system_dark());
+            let applied = apply_contents_background(engine.as_ref(), engine_tab, color);
+            if let Some(settings) = self.bridge.lock().applied.get_mut(tab) {
+                settings.contents_background = applied.then_some(color);
             }
-            let _ = engine.tab_command(engine_tab, TabCommand::DeliverHeldPageMessages);
+            if applied {
+                ardia_telemetry::counts::count("tab_loading_backdrops_applied");
+            }
         }
         self.note_tab_had_page(tab);
         self.dispatch_quietly(Action::UpdatePage {
             tab: tab.clone(),
             update: PageUpdate {
                 engine_tab_id: Some(Some(engine_tab.to_string())),
+                discarded: woke.then_some(false),
                 ..PageUpdate::default()
             },
         });
+        if let Some(engine) = engine {
+            let _ = engine.tab_command(engine_tab, TabCommand::DeliverHeldPageMessages);
+        }
         self.mark_dirty();
     }
 
@@ -1295,13 +1840,15 @@ impl AppCoordinator {
             let engine_tab = bridge.tabs.remove_left(tab);
             bridge.tab_homes.remove(tab);
             bridge.tab_profiles.remove(tab);
+            bridge.tab_engine_profiles.remove(tab);
             bridge.applied.remove(tab);
+            bridge.media.waiting_for_wake.remove(tab);
             bridge.icon_themes.remove(tab);
             bridge.icon_urls.remove(tab);
             bridge.favicon_pages.remove(tab);
             bridge.readers.remove(tab);
             bridge.devtools_open.remove(tab);
-            bridge.pending_tabs.remove(tab);
+            bridge.pending_restores.remove(tab);
             for shown in bridge.shown.values_mut() {
                 shown.retain(|known| known != tab);
             }
@@ -1312,6 +1859,9 @@ impl AppCoordinator {
             }
             engine_tab
         };
+        if engine_tab.is_some() {
+            self.clear_page_media(tab);
+        }
         if let Some(engine_tab) = engine_tab {
             self.drop_tab_held_prompts(engine_tab);
             if let Some(side) = self.side() {
@@ -1430,8 +1980,8 @@ impl AppCoordinator {
             if asleep && !applied.asleep {
                 if listed.page.kind == PageKind::Asleep {
                     stays_asleep = self.sleep_when_asked(listed, engine_tab, engine);
-                } else {
-                    let _ = engine.discard(engine_tab);
+                } else if engine.discard(engine_tab).unwrap_or(false) {
+                    self.suspend_media_for_discard(&tab);
                 }
             }
             next.asleep = stays_asleep;
@@ -1455,6 +2005,16 @@ impl AppCoordinator {
 }
 
 impl crate::coordinator::Bridge {
+    pub(crate) fn profile_generation(&self, profile: &ProfileId) -> u64 {
+        self.profile_generations.get(profile).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn bump_profile_generation(&mut self, profile: &ProfileId) -> u64 {
+        let next = self.profile_generation(profile).wrapping_add(1);
+        self.profile_generations.insert(profile.clone(), next);
+        next
+    }
+
     pub(crate) fn forget_closed_tabs(&mut self, open: impl Fn(&TabId) -> bool) {
         self.media_access.retain(|tab, _| open(tab));
         self.scrolled_down.retain(|tab| open(tab));
@@ -1465,6 +2025,14 @@ impl crate::coordinator::Bridge {
         self.site.keep_tabs(&open);
         self.typed_redirects.keep_tabs(&open);
     }
+}
+
+pub(crate) fn engine_profile_live(engine: &dyn BrowserEngine, id: EngineProfileId) -> bool {
+    engine.profile_info(id).is_ok_and(|info| !info.destroyed)
+}
+
+pub(crate) fn canonical_profile_folder(state: &BrowserState, profile: &ProfileId) -> String {
+    chromium_profile_folder(&state.engine_profile(profile))
 }
 
 fn changed_profile(
@@ -1479,10 +2047,10 @@ fn changed_profile(
             if let Some(target) = profiles.engine_of(&listed.profile_id) {
                 target != bound
             } else {
-                let wanted = state.engine_profile(&listed.profile_id);
+                let wanted = canonical_profile_folder(state, &listed.profile_id);
                 !profile_keys.iter().any(|(other, key)| {
                     !other.is_incognito()
-                        && *key == wanted
+                        && chromium_profile_folder(key) == wanted
                         && profiles.engine_of(other) == Some(bound)
                 })
             }
@@ -1838,6 +2406,20 @@ mod little_frame_tests {
             .unwrap()
             .profile
             .unwrap();
+        let work_sibling = app
+            .dispatch_action(Action::CreateProfile {
+                name: "Work Sibling".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .unwrap();
+        app.dispatch_action(Action::ShareProfileData {
+            profile: work_sibling,
+            with: work.clone(),
+        })
+        .unwrap();
         app.dispatch_action(Action::SwitchProfile {
             window: window.clone(),
             profile: work.clone(),
@@ -1912,5 +2494,117 @@ mod little_frame_tests {
             engine.tab_info(replacement).unwrap().profile,
             Some(default_engine)
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tab_lifecycle::tests::World;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn a_restore_from_before_close_cannot_load_a_pins_previous_url() {
+        let world = World::new(1);
+        let tab = &world.hidden[0];
+        let old_url = "https://away.example/";
+        world
+            .app
+            .dispatch_action(Action::SetPin {
+                tab: tab.clone(),
+                pin: Some(ardia_state::model::TabPin::Row),
+            })
+            .unwrap();
+        let pinned = world.app.store().snapshot().tabs[tab].url.clone();
+        world
+            .app
+            .dispatch_action(Action::Navigate {
+                tab: tab.clone(),
+                input: old_url.into(),
+            })
+            .unwrap();
+        world.pump();
+        let profile = world.app.store().snapshot().tabs[tab].profile_id.clone();
+        assert_eq!(world.app.store().snapshot().tabs[tab].url, old_url);
+        world.app.unbind_tab(tab);
+
+        let consumed = Arc::new(AtomicBool::new(false));
+        let consumed_by_take = consumed.clone();
+        world
+            .engine
+            .set_service_handler("ac_tab_restore_take", move |_, args| {
+                let keep = args["keep"].as_bool().unwrap_or(false);
+                consumed_by_take.store(!keep, Ordering::Relaxed);
+                Ok(json!({ "state": json!([old_url]).to_string(), "entry": 41 }))
+            });
+        let consumed_by_forget = consumed.clone();
+        world
+            .engine
+            .set_service_handler("ac_tab_restore_forget", move |_, _| {
+                consumed_by_forget.store(true, Ordering::Relaxed);
+                Ok(json!({}))
+            });
+        world.engine.gate().hold_services(&["ac_tab_restore_take"]);
+        let engine: Arc<dyn BrowserEngine> = world.engine.clone();
+        world
+            .app
+            .restore_through_engine(tab, "old-history", &profile, &engine);
+        let held = world.engine.gate().held();
+        assert_eq!(held.len(), 1);
+
+        world
+            .app
+            .dispatch_action(Action::CloseTabs {
+                tabs: vec![tab.clone()],
+                last_closes_window: false,
+            })
+            .unwrap();
+        assert!(world.app.store().snapshot().tabs[tab].page.is_asleep());
+        world
+            .app
+            .dispatch_action(Action::ActivateTab { tab: tab.clone() })
+            .unwrap();
+        assert!(world.engine.gate().release(held[0].id));
+        world.app.poll_parked();
+        world.pump();
+
+        let info = world.engine.tab_info(world.engine_tab(tab)).unwrap();
+        assert_eq!(info.url, pinned);
+        assert!(!consumed.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn mismatched_profile_path_counts_as_a_load_failure() {
+        let world = World::new(1);
+        let work = world
+            .app
+            .dispatch_action(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .expect("work profile");
+        let default_engine = world.engine.default_profile().unwrap();
+        let wait_id = 77;
+        world
+            .app
+            .bridge
+            .lock()
+            .profile_waits
+            .insert(work.clone(), wait_id);
+        world.app.profile_ready(
+            &work,
+            wait_id,
+            ExpectedProfile::Regular(work.as_str().to_owned()),
+            Ok(default_engine),
+        );
+        assert_eq!(
+            world.app.bridge.lock().profile_failures.get(&work).copied(),
+            Some(1),
+            "a mismatched profile path basename must count toward the retry limit"
+        );
+        assert_eq!(world.app.engine_profile(&work), None);
     }
 }

@@ -269,14 +269,29 @@ pub fn deferred_fullscreen_deadline_fires(any_still_in_fullscreen: bool) -> bool
     !any_still_in_fullscreen
 }
 
+pub fn is_settings_menu_command(command: &str, arg: Option<&str>) -> bool {
+    arg.is_none()
+        && matches!(
+            command,
+            "findInPage"
+                | "focusCommandBar"
+                | "searchTabs"
+                | "closeTab"
+                | "closeWindow"
+                | "std:closeWindow:"
+        )
+}
+
 impl AppCoordinator {
     pub fn run_menu_command(
         &self,
         command: &str,
         arg: Option<&str>,
     ) -> Result<CommandOutcome, String> {
-        if command == Command::FindInPage.id() && arg.is_none() && self.settings_is_key() {
-            ardia_telemetry::counts::count("menu_find_in_settings");
+        if is_settings_menu_command(command, arg) && self.settings_is_key() {
+            if command == Command::FindInPage.id() {
+                ardia_telemetry::counts::count("menu_find_in_settings");
+            }
             self.effect(ShellEffect::UtilityCommand {
                 kind: UtilityWindowKind::Settings,
                 command: command.to_owned(),

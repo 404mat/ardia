@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use ardia_state::commands::{COMMANDS, InLittleArdia, Scope};
+use ardia_state::commands::{COMMANDS, Command, InLittleArdia, Scope};
 use ardia_state::model::{PageEngine, TabLayout};
 use ardia_state::settings::AddressBar;
 use ardia_state::splits::PaneDirection;
@@ -218,7 +218,11 @@ pub fn menu_marks(
         .and_then(|w| state.shown_peek(w.id.as_str()))
         .and_then(|card| state.tab(card.tab_id.as_str()))
         .cloned();
-    let page = tab.clone();
+    let page = |command: Command| {
+        peek.as_ref()
+            .filter(|_| command.acts_on_peek())
+            .or(tab.as_ref())
+    };
     let settings = &state.settings;
 
     let split = tab.as_ref().and_then(|t| state.split_of(t.id.as_str()));
@@ -253,26 +257,19 @@ pub fn menu_marks(
                 .map(|spec| spec.command.id()),
         ),
         Some(w) => {
-            match page
-                .as_ref()
-                .map(|p| p.url.as_str())
-                .filter(|url| !url.is_empty())
-            {
-                None => marks.disable(
-                    COMMANDS
-                        .iter()
-                        .filter(|spec| spec.scope == Scope::Page)
-                        .map(|spec| spec.command.id()),
-                ),
-                Some(url) if ardia_ui::pages::is_internal(url) => marks.disable(
-                    COMMANDS
-                        .iter()
-                        .filter(|spec| spec.scope == Scope::Page && !spec.on_internal_pages)
-                        .map(|spec| spec.command.id()),
-                ),
-                Some(_) => {}
-            }
-            if !page.as_ref().is_some_and(|p| p.live.loading) {
+            marks.disable(
+                COMMANDS
+                    .iter()
+                    .filter(|spec| spec.scope == Scope::Page)
+                    .filter(|spec| {
+                        page(spec.command).is_none_or(|p| {
+                            p.url.is_empty()
+                                || (!spec.on_internal_pages && ardia_ui::pages::is_internal(&p.url))
+                        })
+                    })
+                    .map(|spec| spec.command.id()),
+            );
+            if !page(Command::Stop).is_some_and(|p| p.live.loading) {
                 marks.disable(["stop"]);
             }
             if w.kind == WindowKind::Incognito {
@@ -329,7 +326,7 @@ pub fn menu_marks(
             marks.retitle("togglePin:tile", "Move to Top Apps");
         }
     }
-    if let Some(page) = &page
+    if let Some(page) = page(Command::BookmarkPage)
         && !page.url.is_empty()
         && state
             .bookmarks_of(&bookmark_profile(state, window.as_ref()))
@@ -343,8 +340,10 @@ pub fn menu_marks(
             "Open Links from Other Apps in Little Ardia",
         );
     }
-    if !page.as_ref().is_some_and(|p| can_hide_elements(state, p)) {
-        marks.disable(["hideElement", "showHiddenElements"]);
+    for command in [Command::HideElement, Command::ShowHiddenElements] {
+        if !page(command).is_some_and(|p| can_hide_elements(state, p)) {
+            marks.disable([command.id()]);
+        }
     }
 
     if let (Some(id), Some(w)) = (&window, w) {

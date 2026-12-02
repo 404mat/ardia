@@ -183,7 +183,8 @@ impl Runs {
             }
             book.launching += 1;
         }
-        let spawned = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(arguments)
             .env_clear()
             .envs(environment.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -191,8 +192,8 @@ impl Runs {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .process_group(0)
-            .spawn();
+            .process_group(0);
+        let spawned = crate::spawn::spawn(&mut command);
         let mut book = self.book.lock();
         let Ok(mut child) = spawned else {
             book.launching -= 1;

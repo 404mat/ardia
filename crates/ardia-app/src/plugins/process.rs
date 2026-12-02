@@ -528,11 +528,8 @@ impl Running {
         unsafe {
             libc::kill(-pid, libc::SIGTERM);
         }
-        std::thread::spawn(move || {
-            std::thread::sleep(grace);
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
-            }
+        crate::counted::schedule_under("plugin-terminate", grace, move || unsafe {
+            libc::kill(-pid, libc::SIGKILL);
         });
     }
 }
@@ -702,9 +699,8 @@ pub fn spawn(
             Ok(())
         });
     }
-    let mut child: Child = command
-        .spawn()
-        .map_err(|e| format!("it couldn't start ({e})"))?;
+    let mut child: Child =
+        crate::spawn::spawn(&mut command).map_err(|e| format!("it couldn't start ({e})"))?;
     drop(theirs);
     let pid = child.id();
     let running = Arc::new(Running {
