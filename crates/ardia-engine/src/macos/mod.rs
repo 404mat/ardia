@@ -1512,7 +1512,12 @@ impl BrowserEngine for MacEngine {
         )
     }
 
-    fn copy_capture_image(&self, png: Vec<u8>, backing: f64) -> Reply<crate::CapturedImage> {
+    fn copy_capture_image(
+        &self,
+        png: Vec<u8>,
+        points: (f64, f64),
+        job: u64,
+    ) -> Reply<crate::CapturedImage> {
         let (id, reply) = REQUESTS.register_reply(|completion: Completion| {
             let encoded = completion.bytes.clone().unwrap_or_default();
             let reply = payload(completion)?;
@@ -1522,8 +1527,16 @@ impl BrowserEngine for MacEngine {
                 png: encoded,
             })
         });
-        let status =
-            unsafe { ffi::ardia_bridge_capture_copy_image(png.as_ptr(), png.len(), backing, id) };
+        let status = unsafe {
+            ffi::ardia_bridge_capture_copy_image(
+                png.as_ptr(),
+                png.len(),
+                points.0,
+                points.1,
+                job,
+                id,
+            )
+        };
         if status != ffi::OK {
             REQUESTS.withdraw(id);
             return Reply::err(status_error(status, || {
@@ -1531,6 +1544,14 @@ impl BrowserEngine for MacEngine {
             }));
         }
         reply
+    }
+
+    fn begin_capture_copy(&self, tab: EngineTabId, job: u64) -> bool {
+        unsafe { ffi::ardia_bridge_capture_begin_copy(tab.get(), job) == ffi::OK }
+    }
+
+    fn cancel_capture_copy(&self, job: u64) {
+        let _ = unsafe { ffi::ardia_bridge_capture_cancel_copy(job) };
     }
 
     fn release_capture(&self, frame: u64) {

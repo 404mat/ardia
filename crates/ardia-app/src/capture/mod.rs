@@ -262,11 +262,11 @@ impl AppCoordinator {
     }
 
     pub(crate) fn capture_document_committed(&self, tab: &TabId) {
-        self.drop_full_page(tab);
         self.end_captures_of_tab(tab);
     }
 
     pub(crate) fn end_captures_of_tab(&self, tab: &TabId) {
+        self.drop_full_page(tab);
         let windows = self.bridge.lock().capture.windows_of(tab);
         for window in windows {
             self.end_capture_in(&window);
@@ -317,5 +317,15 @@ mod tests {
         assert!(world.app.capture_shown_in(&window).is_some());
         world.app.forget_closed_window(&window);
         assert!(world.app.capture_shown_in(&window).is_none());
+        let began = world
+            .app
+            .bridge
+            .lock()
+            .capture
+            .pages
+            .begin(&hidden, &window, None);
+        assert!(began.is_some());
+        world.app.unbind_tab(&hidden);
+        assert!(!world.app.bridge.lock().capture.pages.is_running(&hidden));
     }
 }

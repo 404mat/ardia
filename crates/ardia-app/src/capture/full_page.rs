@@ -14,10 +14,18 @@ pub const OF_PAGES: &str = "captures_of_pages";
 const METRICS_DEADLINE: Duration = Duration::from_secs(2);
 const PICTURE_DEADLINE: Duration = Duration::from_secs(20);
 const MOST_PIXELS: f64 = 16_384.0;
+const FEWEST_PER_CSS: f64 = 0.25;
+const MOST_PER_CSS: f64 = 16.0;
+
+pub struct Run {
+    pub attempt: u64,
+    pub window: WindowId,
+    pub consent: crate::counted::Token,
+}
 
 #[derive(Default)]
 pub struct FullPages {
-    runs: HashMap<TabId, (u64, WindowId)>,
+    runs: HashMap<TabId, Run>,
     progress: HashMap<WindowId, Progress>,
     last: u64,
 }
@@ -34,12 +42,24 @@ pub struct Finished {
 }
 
 impl FullPages {
-    pub fn begin(&mut self, tab: &TabId, window: &WindowId) -> Option<(u64, bool)> {
+    pub fn begin(
+        &mut self,
+        tab: &TabId,
+        window: &WindowId,
+        consent: crate::counted::Token,
+    ) -> Option<(u64, bool)> {
         if self.runs.contains_key(tab) {
             return None;
         }
         self.last += 1;
-        self.runs.insert(tab.clone(), (self.last, window.clone()));
+        self.runs.insert(
+            tab.clone(),
+            Run {
+                attempt: self.last,
+                window: window.clone(),
+                consent,
+            },
+        );
         let progress = self.progress.entry(window.clone()).or_default();
         progress.pending += 1;
         Some((self.last, progress.sticky.is_empty()))
@@ -50,7 +70,7 @@ impl FullPages {
     }
 
     pub fn is_current(&self, tab: &TabId, attempt: u64) -> bool {
-        self.runs.get(tab).is_some_and(|(run, _)| *run == attempt)
+        self.runs.get(tab).is_some_and(|run| run.attempt == attempt)
     }
 
     pub fn note_sticky(&mut self, window: &WindowId, toast: u64) {
@@ -62,10 +82,16 @@ impl FullPages {
     }
 
     pub fn finish(&mut self, tab: &TabId, attempt: u64) -> Option<(WindowId, Finished)> {
+        self.end(tab, attempt)
+            .map(|(run, finished)| (run.window, finished))
+    }
+
+    fn end(&mut self, tab: &TabId, attempt: u64) -> Option<(Run, Finished)> {
         if !self.is_current(tab, attempt) {
             return None;
         }
-        let (_, window) = self.runs.remove(tab)?;
+        let run = self.runs.remove(tab)?;
+        let window = run.window.clone();
         let progress = self.progress.entry(window.clone()).or_default();
         progress.pending = progress.pending.saturating_sub(1);
         let still_coming = progress.pending;
@@ -78,7 +104,7 @@ impl FullPages {
             self.progress.remove(&window);
         }
         Some((
-            window,
+            run,
             Finished {
                 still_coming,
                 dismiss,
@@ -86,9 +112,9 @@ impl FullPages {
         ))
     }
 
-    pub fn drop_tab(&mut self, tab: &TabId) -> Option<(WindowId, Finished)> {
-        let attempt = self.runs.get(tab)?.0;
-        self.finish(tab, attempt)
+    pub fn drop_tab(&mut self, tab: &TabId) -> Option<(Run, Finished)> {
+        let attempt = self.runs.get(tab)?.attempt;
+        self.end(tab, attempt)
     }
 }
 
@@ -100,32 +126,28 @@ pub fn still_coming_note(count: usize) -> Option<String> {
     }
 }
 
-pub fn screenshot_params(metrics: &Value) -> Option<(Value, f64)> {
+pub fn screenshot_params(metrics: &Value) -> Option<(Value, (f64, f64))> {
     let css_width = metrics.pointer("/cssContentSize/width")?.as_f64()?;
     let css_height = metrics.pointer("/cssContentSize/height")?.as_f64()?;
-    if !(css_width > 0.0 && css_height > 0.0) {
+    let device_width = metrics.pointer("/contentSize/width")?.as_f64()?;
+    let per_css = device_width / css_width;
+    if !(css_width >= 1.0 && css_height >= 1.0 && css_height.is_finite())
+        || !(FEWEST_PER_CSS..=MOST_PER_CSS).contains(&per_css)
+    {
         return None;
     }
-    let device_width = metrics
-        .pointer("/contentSize/width")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    let per_css = if device_width > 0.0 {
-        device_width / css_width
+    let (height, scale) = if css_height > MOST_PIXELS {
+        (MOST_PIXELS, 1.0 / per_css)
     } else {
-        2.0
+        (css_height, (MOST_PIXELS / (css_height * per_css)).min(1.0))
     };
-    let scale = (MOST_PIXELS / (css_height * per_css))
-        .min(1.0)
-        .max(1.0 / per_css);
-    let shown = css_height.min((MOST_PIXELS / (per_css * scale)).floor());
     let params = json!({
         "format": "png",
         "captureBeyondViewport": true,
         "fromSurface": true,
-        "clip": { "x": 0, "y": 0, "width": css_width, "height": shown, "scale": scale },
+        "clip": { "x": 0, "y": 0, "width": css_width, "height": height, "scale": scale },
     });
-    Some((params, per_css))
+    Some((params, (css_width, height)))
 }
 
 impl AppCoordinator {
@@ -141,14 +163,24 @@ impl AppCoordinator {
         let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(tab)) else {
             return;
         };
-        let Some((attempt, first)) = self.bridge.lock().capture.pages.begin(tab, &window) else {
+        let consent = crate::counted::token();
+        let Some((attempt, first)) =
+            self.bridge
+                .lock()
+                .capture
+                .pages
+                .begin(tab, &window, consent.clone())
+        else {
             return;
         };
         if self.bridge.lock().capture.tab_of(&window).as_ref() == Some(tab) {
             self.end_capture_in(&window);
         }
-        let consent = crate::counted::token();
         ardia_telemetry::counts::add_for(consent.as_ref(), super::STARTED, 1);
+        if !engine.begin_capture_copy(engine_tab, attempt) {
+            self.full_page_done(tab, attempt, consent, None);
+            return;
+        }
         if first {
             let toast = self.capture_sticky_toast(
                 &window,
@@ -167,8 +199,15 @@ impl AppCoordinator {
         let me = self.weak();
         let tab = tab.clone();
         self.spawn(async move {
-            let shot = match metrics.await.ok().as_ref().and_then(screenshot_params) {
-                Some((params, backing)) => {
+            let params = metrics.await.ok().as_ref().and_then(screenshot_params);
+            let still_running = me
+                .upgrade()
+                .is_some_and(|me| me.bridge.lock().capture.pages.is_current(&tab, attempt));
+            if !still_running {
+                return;
+            }
+            let shot = match params {
+                Some((params, points)) => {
                     let cover = engine.cover_page(engine_tab, false).await.ok().flatten();
                     let reply = engine
                         .devtools_call(
@@ -186,14 +225,14 @@ impl AppCoordinator {
                         .and_then(|reply| {
                             reply.get("data").and_then(Value::as_str).map(str::to_owned)
                         })
-                        .map(|data| (data, backing))
+                        .map(|data| (data, points))
                 }
                 None => None,
             };
             let Some(me) = me.upgrade() else {
                 return;
             };
-            let Some((data, backing)) = shot else {
+            let Some((data, points)) = shot else {
                 me.full_page_done(&tab, attempt, consent, None);
                 return;
             };
@@ -207,7 +246,7 @@ impl AppCoordinator {
                         .ok();
                     if let Some(me) = weak.upgrade() {
                         me.post_under(counted.clone(), move |me| {
-                            me.full_page_decoded(&decoding, attempt, counted, png, backing)
+                            me.full_page_decoded(&decoding, attempt, counted, png, points)
                         });
                     }
                 });
@@ -223,7 +262,7 @@ impl AppCoordinator {
         attempt: u64,
         consent: crate::counted::Token,
         png: Option<Vec<u8>>,
-        backing: f64,
+        points: (f64, f64),
     ) {
         if !self.bridge.lock().capture.pages.is_current(tab, attempt) {
             return;
@@ -232,7 +271,7 @@ impl AppCoordinator {
             self.full_page_done(tab, attempt, consent, None);
             return;
         };
-        let reply = engine.copy_capture_image(png, backing);
+        let reply = engine.copy_capture_image(png, points, attempt);
         let me = self.weak();
         let tab = tab.clone();
         self.spawn(async move {
@@ -250,6 +289,9 @@ impl AppCoordinator {
         consent: crate::counted::Token,
         copied: Option<CapturedImage>,
     ) {
+        if let Some(engine) = self.engine() {
+            engine.cancel_capture_copy(attempt);
+        }
         let Some((window, finished)) = self.bridge.lock().capture.pages.finish(tab, attempt) else {
             return;
         };
@@ -292,13 +334,16 @@ impl AppCoordinator {
     }
 
     pub(crate) fn drop_full_page(&self, tab: &TabId) {
-        let Some((window, finished)) = self.bridge.lock().capture.pages.drop_tab(tab) else {
+        let Some((run, finished)) = self.bridge.lock().capture.pages.drop_tab(tab) else {
             return;
         };
-        ardia_telemetry::counts::count(super::CANCELLED);
+        if let Some(engine) = self.engine() {
+            engine.cancel_capture_copy(run.attempt);
+        }
+        ardia_telemetry::counts::add_for(run.consent.as_ref(), super::CANCELLED, 1);
         for toast in finished.dismiss {
             let _ = self.dispatch_quietly(Action::DismissToast {
-                window: window.clone(),
+                window: run.window.clone(),
                 id: toast,
             });
         }
@@ -348,11 +393,11 @@ mod tests {
     #[test]
     fn one_run_per_tab_and_only_the_first_in_a_window_shows_progress() {
         let mut pages = FullPages::default();
-        let (first, shows) = pages.begin(&tab("a"), &window()).unwrap();
+        let (first, shows) = pages.begin(&tab("a"), &window(), None).unwrap();
         assert!(shows);
         pages.note_sticky(&window(), 10);
-        assert!(pages.begin(&tab("a"), &window()).is_none());
-        let (_, shows) = pages.begin(&tab("b"), &window()).unwrap();
+        assert!(pages.begin(&tab("a"), &window(), None).is_none());
+        let (_, shows) = pages.begin(&tab("b"), &window(), None).unwrap();
         assert!(!shows);
         let (_, finished) = pages.finish(&tab("a"), first).unwrap();
         assert_eq!(finished.still_coming, 1);
@@ -362,9 +407,9 @@ mod tests {
     #[test]
     fn the_last_result_in_a_window_dismisses_every_sticky_toast() {
         let mut pages = FullPages::default();
-        let (a, _) = pages.begin(&tab("a"), &window()).unwrap();
+        let (a, _) = pages.begin(&tab("a"), &window(), None).unwrap();
         pages.note_sticky(&window(), 10);
-        let (b, _) = pages.begin(&tab("b"), &window()).unwrap();
+        let (b, _) = pages.begin(&tab("b"), &window(), None).unwrap();
         pages.finish(&tab("a"), a).unwrap();
         pages.note_sticky(&window(), 11);
         let (_, finished) = pages.finish(&tab("b"), b).unwrap();
@@ -375,31 +420,39 @@ mod tests {
     #[test]
     fn a_dropped_run_never_finishes_again() {
         let mut pages = FullPages::default();
-        let (a, _) = pages.begin(&tab("a"), &window()).unwrap();
-        assert!(pages.drop_tab(&tab("a")).is_some());
+        let (a, _) = pages.begin(&tab("a"), &window(), None).unwrap();
+        assert_eq!(
+            pages.drop_tab(&tab("a")).map(|(run, _)| run.attempt),
+            Some(a)
+        );
         assert!(pages.finish(&tab("a"), a).is_none());
         assert!(!pages.is_running(&tab("a")));
     }
 
     #[test]
-    fn a_tall_page_is_scaled_down_to_fit_but_not_below_one_pixel_per_css_pixel() {
+    fn a_tall_page_is_scaled_down_to_fit_but_keeps_its_size_in_points() {
         let metrics = json!({ "cssContentSize": { "width": 900.0, "height": 3000.0 }, "contentSize": { "width": 1800.0, "height": 6000.0 } });
-        let (params, backing) = screenshot_params(&metrics).unwrap();
-        assert_eq!(backing, 2.0);
+        let (params, points) = screenshot_params(&metrics).unwrap();
         assert_eq!(params["clip"]["scale"], 1.0);
         assert_eq!(params["clip"]["height"], 3000.0);
+        assert_eq!(points, (900.0, 3000.0));
         let tall = json!({ "cssContentSize": { "width": 900.0, "height": 9430.0 }, "contentSize": { "width": 1800.0 } });
-        let (params, _) = screenshot_params(&tall).unwrap();
+        let (params, points) = screenshot_params(&tall).unwrap();
         let scale = params["clip"]["scale"].as_f64().unwrap();
         assert!((scale - 16_384.0 / (9430.0 * 2.0)).abs() < 1e-9);
+        assert_eq!(points, (900.0, 9430.0));
         let huge = json!({ "cssContentSize": { "width": 900.0, "height": 40_000.0 }, "contentSize": { "width": 1800.0 } });
-        let (params, _) = screenshot_params(&huge).unwrap();
+        let (params, points) = screenshot_params(&huge).unwrap();
         assert_eq!(params["clip"]["scale"], 0.5);
         assert_eq!(params["clip"]["height"], 16_384.0);
-        assert!(
-            screenshot_params(&json!({ "cssContentSize": { "width": 0.0, "height": 10.0 } }))
-                .is_none()
-        );
+        assert_eq!(points, (900.0, 16_384.0));
+        for broken in [
+            json!({ "cssContentSize": { "width": 0.0, "height": 10.0 }, "contentSize": { "width": 10.0 } }),
+            json!({ "cssContentSize": { "width": 900.0, "height": 3000.0 } }),
+            json!({ "cssContentSize": { "width": 900.0, "height": 3000.0 }, "contentSize": { "width": 90_000.0 } }),
+        ] {
+            assert!(screenshot_params(&broken).is_none());
+        }
     }
 
     #[test]
