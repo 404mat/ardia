@@ -2,6 +2,7 @@ package com.ardia.browser
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Process
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
@@ -10,14 +11,20 @@ class PageMediaSessionService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val builder = MediaSession.Builder(this, PageMediaPlayer(mainLooper)).setId(SESSION_ID)
+        val builder = MediaSession.Builder(this, PageMediaPlayer(mainLooper)).setId(SESSION_ID).setCallback(ownAndTrustedOnly)
         packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
             builder.setSessionActivity(PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         }
         session = builder.build().also(::addSession)
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
+        session.takeIf { PageMediaControllers.accepts(controllerInfo.uid, Process.myUid(), controllerInfo.isTrusted) }
+
+    private val ownAndTrustedOnly = object : MediaSession.Callback {
+        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
+            if (PageMediaControllers.accepts(controller.uid, Process.myUid(), controller.isTrusted)) super.onConnect(session, controller) else MediaSession.ConnectionResult.reject()
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         pauseAllPlayersAndStopSelf()
