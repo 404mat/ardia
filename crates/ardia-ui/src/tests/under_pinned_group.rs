@@ -242,6 +242,46 @@ fn a_small_wiggle_down_from_a_pinned_row_above_a_pinned_group_leaves_it_in_place
 }
 
 #[gpui::test]
+fn returning_home_beside_a_group_cancels_a_pending_split_hold(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let t: Vec<TabId> = (0..4)
+        .map(|i| browser.new_tab(cx, &format!("https://return{i}.test/")))
+        .collect();
+    browser.settle_rows(cx);
+    group_of(&browser, cx, &[&t[0], &t[1]], false);
+    let before = order(&browser);
+    let source = row(&browser, cx, &t[2]);
+    let neighbor = row(&browser, cx, &t[1]);
+    let from = source.center();
+    let outside = point(neighbor.left() - px(6.), neighbor.top() + px(2.));
+    let home = from + point(px(0.), px(2.));
+    crate::sidebar::motion_clock::step_by_hand();
+    let mut visual = press(&browser, cx, from);
+    to(&mut visual, outside);
+    to(&mut visual, outside + point(px(0.), px(0.5)));
+    assert_eq!(spot(&browser), Some(DropSpot::BeforeRow(t[1].clone())));
+    to(&mut visual, home);
+    let aimed = spot(&browser);
+    let delay = std::time::Duration::from_millis(300);
+    crate::sidebar::motion_clock::advance(delay);
+    visual.executor().advance_clock(delay);
+    to(&mut visual, home);
+    let waited = spot(&browser);
+    release(&mut visual, home);
+    crate::sidebar::motion_clock::run_freely();
+    assert_eq!(aimed, None, "returning home overrides the split wait");
+    assert_eq!(waited, None, "the old hold cannot rearm over home");
+    assert_eq!(
+        browser
+            .state()
+            .group_of(t[2].as_str())
+            .map(|g| g.id.clone()),
+        None
+    );
+    assert_eq!(order(&browser), before);
+}
+
+#[gpui::test]
 fn a_one_point_jitter_at_the_boundary_under_a_pinned_group_keeps_the_slot(cx: &mut TestAppContext) {
     let world = World::new(cx, false);
     let (browser, t) = (&world.browser, &world.t);

@@ -1122,6 +1122,21 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
             }
             let frames = s.frames.clone();
             let source = s.source.clone();
+            let section = s.list_top.map(|list_top| {
+                if s.kind == Some(DragKind::Group) {
+                    y < list_top
+                } else {
+                    let held = if s.over_own_place {
+                        source.as_ref().is_some_and(|f| f.lane.pinned)
+                    } else {
+                        pins_a_row(&frames, s.spot.as_ref())
+                    };
+                    over_pins(y, list_top, held)
+                }
+            });
+            home = s.kind == Some(DragKind::Row)
+                && s.moving.len() < 2
+                && over_home(&frames, source.as_ref(), s.gap.as_ref(), y, m, section);
             let capsule = s.pane.clone().and_then(|pane| {
                 let f = frames.iter().find(|f| f.tab == pane.split)?;
                 let top = drag_motion::shown_top(f, &frames, source.as_ref(), s.gap.as_ref(), m);
@@ -1142,7 +1157,7 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                 && capsule.is_none()
                 && (source.as_ref().is_some_and(|f| f.splits) || (s.pane.is_some() && home_page));
             let split_ready = s.moving.len() < 2 && !drags_split(s);
-            let splits = holds && (s.hold_groups || split_ready);
+            let splits = holds && !home && (s.hold_groups || split_ready);
             let two_stage = s.hold_groups && split_ready;
             let moving = s.moving.clone();
             let offered = splits
@@ -1253,21 +1268,6 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                         && gap_beside(&frames, s.gap.as_ref(), w)
                 })
             {
-                let section = s.list_top.map(|list_top| {
-                    if s.kind == Some(DragKind::Group) {
-                        y < list_top
-                    } else {
-                        let held = if s.over_own_place {
-                            source.as_ref().is_some_and(|f| f.lane.pinned)
-                        } else {
-                            pins_a_row(&frames, s.spot.as_ref())
-                        };
-                        over_pins(y, list_top, held)
-                    }
-                });
-                home = s.kind == Some(DragKind::Row)
-                    && s.moving.len() < 2
-                    && over_home(&frames, source.as_ref(), s.gap.as_ref(), y, m, section);
                 let spot = match (home, section, s.list_top) {
                     (true, ..) => None,
                     (false, Some(pinned), Some(list_top)) => Some(aim_section(
