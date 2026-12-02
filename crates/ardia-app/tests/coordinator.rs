@@ -866,6 +866,53 @@ fn menu_commands_reach_the_state_the_engine_and_the_shell() {
 }
 
 #[test]
+fn the_standard_quit_command_reaches_the_shell() {
+    let h = Harness::new();
+    let window = h.window();
+    h.effects();
+    h.app.run_app_command(window, "std:quit:");
+    assert!(h.app.is_shutting_down());
+    assert!(h.effects().contains(&ShellEffect::Quit));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_desktop_quit_command_waits_for_confirmation_and_can_be_retried() {
+    let h = Harness::new();
+    let window = h.window();
+    h.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("warnBeforeQuitting", true),
+            from_sync: false,
+        })
+        .unwrap();
+    h.effects();
+
+    for confirmed in [false, true] {
+        h.app.run_app_command(window.clone(), "std:quit:");
+        h.app.run_app_command(window.clone(), "std:quit:");
+        let confirmations: Vec<_> = h
+            .effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                ShellEffect::Confirm(request) => Some(request),
+                _ => None,
+            })
+            .collect();
+        let [request] = confirmations.as_slice() else {
+            panic!("expected one quit confirmation, got {confirmations:?}");
+        };
+        assert_eq!(request.confirm, "Quit");
+        assert!(!h.app.is_shutting_down());
+        h.app.answer_confirm(request.id, confirmed);
+        h.app.poll_parked();
+        h.pump();
+        assert_eq!(h.app.is_shutting_down(), confirmed);
+        assert_eq!(h.effects().contains(&ShellEffect::Quit), confirmed);
+    }
+}
+
+#[test]
 fn dropped_events_resync_prompts_and_page_state() {
     let h = Harness::new();
     let window = h.window();
