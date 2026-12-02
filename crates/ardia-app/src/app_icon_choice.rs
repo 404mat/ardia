@@ -516,6 +516,10 @@ mod platform {
             crate::bundle_icon::probe_icon(&self.path)
         }
 
+        fn identity(&self) -> Option<String> {
+            crate::bundle_icon::icon_identity(&self.path)
+        }
+
         fn writable(&self) -> bool {
             use std::os::unix::ffi::OsStrExt;
             std::ffi::CString::new(self.path.as_os_str().as_bytes())

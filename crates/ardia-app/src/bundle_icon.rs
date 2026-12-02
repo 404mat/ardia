@@ -328,11 +328,33 @@ pub fn fingerprint(bundle: &Path) -> Option<String> {
     }
 }
 
-fn fingerprint_of(probe: &IconProbe) -> Option<String> {
-    match probe {
-        IconProbe::Valid(fingerprint) => Some(fingerprint.clone()),
-        _ => None,
-    }
+#[cfg(unix)]
+pub fn icon_identity(bundle: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let file = custom_icon_path(bundle);
+    let icon = match std::fs::symlink_metadata(&file) {
+        Ok(meta) => meta,
+        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(problem) => return Some(format!("unreadable {:?}", problem.kind())),
+    };
+    let mut fork = file.into_os_string();
+    fork.push("/..namedfork/rsrc");
+    let fork = std::fs::symlink_metadata(&fork).map_or_else(
+        |_| "-".to_owned(),
+        |meta| format!("{} {} {}", meta.len(), meta.mtime(), meta.mtime_nsec()),
+    );
+    Some(format!(
+        "{} {} {} {} {fork}",
+        icon.dev(),
+        icon.ino(),
+        icon.mtime(),
+        icon.mtime_nsec()
+    ))
+}
+
+#[cfg(not(unix))]
+pub fn icon_identity(bundle: &Path) -> Option<String> {
+    has_custom_icon(bundle).then(|| "present".to_owned())
 }
 
 pub fn disk_of_probe(probe: &IconProbe, written: &[(String, String)]) -> Disk {
@@ -379,6 +401,9 @@ pub trait IconDisk: Send + Sync {
             Some(digest) => IconProbe::Valid(digest),
             None => IconProbe::None,
         }
+    }
+    fn identity(&self) -> Option<String> {
+        self.fingerprint()
     }
     fn writable(&self) -> bool;
     fn set_icon(&self, id: Option<&str>) -> bool;
@@ -556,7 +581,7 @@ impl BundleIconWriter {
     fn ticket(&self, picked: Option<&str>) -> u64 {
         let pick = picked.map(|id| Pick {
             id: id.to_owned(),
-            replaces: fingerprint_of(&self.disk.probe()),
+            replaces: self.disk.identity(),
         });
         let mut queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
         queue.latest += 1;
@@ -593,7 +618,7 @@ impl BundleIconWriter {
         let _turn = self.work.lock().unwrap_or_else(|p| p.into_inner());
         let claim = self.claim(ticket)?;
         let probe = self.disk.probe();
-        let on_bundle = fingerprint_of(&probe);
+        let on_bundle = self.disk.identity();
         let pick = claim.pick.clone().filter(|pick| {
             pick.replaces == on_bundle || {
                 self.replace_pick(&claim, pick, None);
@@ -760,6 +785,29 @@ mod tests {
             written: Mutex::new(Vec::new()),
             writable,
         })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_icon_file_is_identified_even_when_its_fork_cant_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Ardia.app");
+        std::fs::create_dir_all(&app).unwrap();
+        assert_eq!(icon_identity(&app), None);
+        std::fs::write(custom_icon_path(&app), b"").unwrap();
+        let present = icon_identity(&app);
+        assert!(
+            present.is_some(),
+            "an icon file with no readable fork is still an icon"
+        );
+        std::fs::remove_file(custom_icon_path(&app)).unwrap();
+        std::fs::write(app.join("placeholder"), b"keeps the old inode taken").unwrap();
+        std::fs::write(custom_icon_path(&app), b"").unwrap();
+        assert_ne!(
+            icon_identity(&app),
+            present,
+            "a new icon file is a different icon"
+        );
     }
 
     #[test]
