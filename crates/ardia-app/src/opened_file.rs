@@ -14,6 +14,17 @@ pub enum Opened {
     File(File, Metadata),
 }
 
+pub fn is_link_error(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(libc::ELOOP)
+    }
+    #[cfg(not(unix))]
+    {
+        error.kind() == std::io::ErrorKind::Other && error.raw_os_error().is_none()
+    }
+}
+
 pub fn open(path: &Path, links: Links) -> Opened {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -95,7 +106,42 @@ pub fn opened_path(file: &File) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn opened_path(file: &File) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFinalPathNameByHandleW(
+            file: *mut std::ffi::c_void,
+            path: *mut u16,
+            capacity: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    let handle = file.as_raw_handle();
+    let mut buffer = vec![0u16; 512];
+    loop {
+        let written = unsafe {
+            GetFinalPathNameByHandleW(handle, buffer.as_mut_ptr(), buffer.len() as u32, 0)
+        };
+        if written == 0 {
+            return None;
+        }
+        let written = written as usize;
+        if written < buffer.len() {
+            return Some(PathBuf::from(std::ffi::OsString::from_wide(
+                &buffer[..written],
+            )));
+        }
+        if written > 65_536 {
+            return None;
+        }
+        buffer.resize(written + 1, 0);
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn opened_path(_: &File) -> Option<PathBuf> {
     None
 }
