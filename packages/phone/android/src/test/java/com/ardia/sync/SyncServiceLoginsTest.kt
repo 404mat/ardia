@@ -8,6 +8,7 @@ import com.ardia.sync.core.RecoveryPhrase
 import com.ardia.sync.core.SyncKeys
 import java.io.File
 import java.nio.file.Files
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -29,6 +30,12 @@ class SyncServiceLoginsTest {
     private val sameChain = folderWith(SyncKeys(entropy).chainTag)
     private val otherChain = folderWith(SyncKeys(ByteArray(RecoveryPhrase.ENTROPY_BYTES) { 9 }).chainTag)
     private val empty = Files.createTempDirectory("empty").toFile()
+
+    @After
+    fun removeFolders() {
+        Rig.removeAll()
+        listOf(sync, working, sameChain, otherChain, empty).forEach { it.deleteRecursively() }
+    }
 
     private fun folderWith(tag: String): File = Files.createTempDirectory("folder").toFile().also { assertTrue(Base32.isTag(tag)); File(it, tag).mkdirs() }
 
@@ -139,7 +146,7 @@ class SyncServiceLoginsTest {
     }
 
     @Test
-    fun aFolderChangeThatFailsAfterItsRevokeRestoresTheConnectionAndForgetsTheView() {
+    fun afterFolderChangeMapsAFailureWhileRunningToRestore() {
         assertEquals(SyncService.FolderFollowUp.RESTORE, SyncService.afterFolderChange(ConnectResult.FolderUnavailable, running = true))
         assertEquals(SyncService.FolderFollowUp.RESTORE, SyncService.afterFolderChange(ConnectResult.KeyStoreFailed, running = true))
         assertEquals(SyncService.FolderFollowUp.RESUME, SyncService.afterFolderChange(ConnectResult.Connected, running = true))

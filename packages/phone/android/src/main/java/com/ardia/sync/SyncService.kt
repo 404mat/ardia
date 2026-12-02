@@ -321,6 +321,7 @@ class SyncService(
             try {
                 current.changeStorage(grant.storage)
             } catch (error: Exception) {
+                if (previousStorage != null) runCatching { current.changeStorage(previousStorage) }
                 folders.release(grant.location, keeping = previous)
                 return ConnectResult.FolderUnavailable
             }
@@ -421,7 +422,7 @@ class SyncService(
                 restoreDirty(dirty)
                 phase = SyncPhase.Stalled(STALLED_MESSAGE)
             }
-        } while (again && isEnabled)
+        } while (again && isEnabled && !stopRequested)
     }
 
     fun send(url: String, title: String, to: SyncedDevice, profileSyncId: String? = null, key: String = UUID.randomUUID().toString()): Boolean =

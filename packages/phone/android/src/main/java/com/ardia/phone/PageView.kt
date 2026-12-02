@@ -307,7 +307,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         scope = running
         running.launch { opened.view.collect(::show) }
         (opened as? com.ardia.browser.WebViewPage)?.logins?.let { logins ->
-            logins.shown = isAttachedToWindow
+            if (isAttachedToWindow) logins.show(this) else logins.hide(this)
             running.launch { logins.offer.collect { showLoginChip(logins, it) } }
         }
         running.launch { opened.state.collect(::sendState) }
@@ -320,7 +320,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         insetSettlement.touching = false
         appliedObscuredInsets = obscuredInsets
         dismissSummary(animated = false)
-        (page as? com.ardia.browser.WebViewPage)?.logins?.shown = false
+        (page as? com.ardia.browser.WebViewPage)?.logins?.hide(this)
         showLoginChip(null, null)
         drawn.reset()
         page?.id?.let { PhonePages.viewLeaves(it, this) }
@@ -345,7 +345,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         page?.id?.let(PhonePages::activate)
-        (page as? com.ardia.browser.WebViewPage)?.logins?.shown = true
+        (page as? com.ardia.browser.WebViewPage)?.logins?.show(this)
         viewTreeObserver.addOnPreDrawListener(asksWhenShown)
         viewTreeObserver.addOnScrollChangedListener(pageScrolled)
         applyObscuredInsets()
@@ -353,7 +353,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
 
     override fun onDetachedFromWindow() {
         dismissSummary(animated = false)
-        (page as? com.ardia.browser.WebViewPage)?.logins?.shown = false
+        (page as? com.ardia.browser.WebViewPage)?.logins?.hide(this)
         viewTreeObserver.removeOnPreDrawListener(asksWhenShown)
         viewTreeObserver.removeOnScrollChangedListener(pageScrolled)
         cancelInsetSettlement()

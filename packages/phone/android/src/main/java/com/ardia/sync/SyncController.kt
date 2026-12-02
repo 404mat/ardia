@@ -232,8 +232,8 @@ class SyncController(
         val result = current.changeFolder(pick)
         current.loginSession()?.let { session -> runCatching { logins.session(session) } }
         publish()
-        if (result == ConnectResult.Connected && !current.isDemo && current.isEnabled && current.isRunning) {
-            if (inForeground) startLoop()
+        if (!current.isDemo && current.isEnabled && current.isRunning) {
+            if (result == ConnectResult.Connected && inForeground) startLoop()
             requestCycle()
         }
         return result

@@ -331,10 +331,10 @@ from every other app. The user's own autofill service keeps working in Ardia's p
     sync replica on the phone already stores the same seals. Rows are charged as the companion charges them
     (`logins.ts`): origin, username and seal by their JSON-escaped bytes (quote, backslash and slash 2; control
     characters, U+2028/2029 and lone surrogates 6), at most 5,000 rows and 4 MiB, a username of at most 512 escaped
-    bytes and no hidden or line-breaking characters, a Base64 seal of at most 8,192 characters, a profile name of at
+    bytes, a Base64 seal of at most 8,192 characters, an owner of at most 128 escaped bytes, a profile name of at
     most 384 escaped bytes. The file is read back capped at the companion's `MOST_INDEX_BYTES` (4 MiB + 5,000 × 640 +
     1,024), so any list the companion emits fits, and each row is checked again as on write. A row is eligible exactly
-    when the companion would emit it: any owner, any username of at most 512 escaped bytes (hidden characters
+    when the companion would emit it: any owner the desktop writes (a short sync id), any username of at most 512 escaped bytes (hidden characters
     included; the picker shows them as U+FFFD), so no row the companion budgeted is dropped
     (`LoginIndexTest.aMixedListIsEligibleExactlyAsTheCompanionEmitsIt` runs one list through the companion's own
     `viewLogins` and then through Kotlin). Lone surrogates are written as `\u` escapes, which cost the 6 bytes they are
@@ -380,18 +380,21 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   - the store: `none` (no `state`, or a malformed one), `unreadable`, `damaged` (its committed set doesn't check
     out), or bound to the connection id in `state`.
 
-  | Connection | Store | Switch | Lock and key | View | Decision |
-  | --- | --- | --- | --- | --- | --- |
-  | unconfirmed | any | any | any | any | hold: offer nothing, delete nothing |
-  | none | any | any | any | any | revoke |
-  | set | bound to another connection, or damaged | any | any | any | revoke |
-  | set | any | off | any | any | revoke |
-  | set | any | on | capability or lock or key notReady | any | revoke |
-  | set | unreadable, or capability, lock or key unknown | on | unknown | any | hold: change nothing |
-  | set | none, with leftovers (files or key pairs) | on | ready | any | revoke |
-  | set | none, or bound to it | on | ready | unread | hold |
-  | set | bound to it, same digest | on | ready | current | hold |
-  | set | none, or bound to it with another digest | on | ready | current | activate |
+  | Connection | Store | Switch | Capability | Lock and key | View | Decision |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | unconfirmed | any | any | any | any | any | hold: offer nothing, delete nothing |
+  | none | any | any | any | any | any | revoke |
+  | set | bound to another connection, or damaged | any | any | any | any | revoke |
+  | set | any | off | any | any | any | revoke |
+  | set | any | on | notReady | any | any | revoke |
+  | set | any | on | any | notReady | any | revoke |
+  | set | any | on | unknown | ready or unknown | any | hold: change nothing |
+  | set | unreadable | on | ready | any but notReady | any | hold: change nothing |
+  | set | any | on | ready | unknown | any | hold: change nothing |
+  | set | none, with leftovers (files or key pairs) | on | ready | ready | any | revoke |
+  | set | none, or bound to it | on | ready | ready | unread | hold |
+  | set | bound to it, same digest | on | ready | ready | current | hold |
+  | set | none, or bound to it with another digest | on | ready | ready | current | activate |
 
   After a revoke the same pass decides again, so a new connection with a current view activates at once. The
   observation itself revokes: a pass, a foreground check or a report that finds the switch off or the lock gone
@@ -452,7 +455,11 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   the activation it was made in, and only with a key authorized for that activation. A key file that is gone or
   malformed, a wrap that won't unwrap or is bound elsewhere, or a seal that won't open is counted then
   (`passwords_open_failed`), tells the user the fill didn't work, and marks the activation bad: it is revoked and the
-  same view activates again, at most once per 10 minutes so a phone that keeps failing doesn't loop. A user who
+  same view activates again. The backoff is per activation: an activation that came from a rebuild and never filled
+  isn't rebuilt again for 10 minutes, so a phone that keeps failing doesn't loop, while an activation that filled
+  gets its own rebuild. A state file that is gone or malformed at fill time takes the same path; one that can't be
+  read right now changes nothing. A row whose seal isn't a well-formed password envelope (version byte, nonce, tag)
+  stays in the index, as the companion budgets it, but is never offered. A user who
   isn't authenticated any more changes nothing.
 - **Plainly:** a password already handed to the page cannot be recalled. During a fill the app briefly holds a key
   that can open any synced password; it lives inside one function and is wiped. Android's sync already derives that

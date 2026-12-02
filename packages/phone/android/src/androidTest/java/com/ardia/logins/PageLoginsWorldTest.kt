@@ -23,6 +23,7 @@ import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.PublicKey
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import org.json.JSONArray
@@ -91,11 +92,23 @@ class PageLoginsWorldTest {
         @Volatile
         var lock = Readiness.READY
 
+        @Volatile
+        var gate: CountDownLatch? = null
+
+        val gated = CountDownLatch(1)
+
         override fun switchedOn() = on
 
         override fun capable() = Readiness.READY
 
-        override fun lock() = lock
+        override fun lock(): Readiness {
+            val held = gate
+            if (held != null && android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+                gated.countDown()
+                held.await(10, TimeUnit.SECONDS)
+            }
+            return lock
+        }
     }
 
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
@@ -122,6 +135,7 @@ class PageLoginsWorldTest {
         "https://other.example/login" to hostilePage(""),
         "https://shop.example/leave" to "<script>location.replace('https://other.example/login')</script>",
         "http://shop.example/login" to hostilePage(""),
+        "https://shop.example/autofocus" to hostilePage("<script>document.getElementById('p').focus()</script>"),
         "https://shop.example/two" to hostilePage("<form id=second><input id=u2 type=email><input id=p2 type=password autocomplete=current-password></form>"),
         "https://shop.example/retype" to hostilePage("<script>document.getElementById('u').addEventListener('input', () => { const p = document.getElementById('p'); window.__atUsernameInput = [p.type, p.value.length]; p.type = 'text'; });</script>"),
         "https://shop.example/rerender" to hostilePage("<script>document.getElementById('u').addEventListener('input', () => { const p = document.getElementById('p'); window.__atUsernameInput = [p.type, p.value.length]; document.getElementById('login').innerHTML = '<input id=u type=email><input id=p type=password>'; });</script>"),
@@ -151,7 +165,7 @@ class PageLoginsWorldTest {
             installed = PageLoginScript.install(web, { true }, { data, origin, isMainFrame, reply ->
                 heard.put(Heard(data, origin, isMainFrame, reply))
                 logins.heard(data, origin, isMainFrame, reply, web)
-            }, { logins.navigated() })
+            }, { started -> logins.navigationEvent(started) })
             activity.container.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             logins.shown = true
         }
@@ -497,6 +511,66 @@ class PageLoginsWorldTest {
         nextReport()
         await { logins.offer.value != null }
         assertEquals(1, logins.offer.value!!.count)
+    }
+
+    @Test
+    fun aRecoveryOffersTheFieldReportedLastNotTheOneThatStartedIt() {
+        conditions.lock = Readiness.UNKNOWN
+        store.reconcile()
+        assertEquals(0, store.count)
+        conditions.lock = Readiness.READY
+        val gate = CountDownLatch(1)
+        conditions.gate = gate
+        try {
+            load("https://shop.example/two")
+            focus("p")
+            val first = nextReport()
+            assertTrue(conditions.gated.await(10, TimeUnit.SECONDS))
+            focus("p2")
+            val second = nextReport()
+            assertTrue(fieldOf(first) != fieldOf(second))
+            quiet(300)
+            gate.countDown()
+            await { logins.offer.value != null }
+            assertEquals(fieldOf(second), logins.offer.value!!.field)
+        } finally {
+            conditions.gate = null
+            gate.countDown()
+        }
+    }
+
+    @Test
+    fun aReportMadeAfterANavigationStartedSurvivesItsCompletion() {
+        load("https://shop.example/login")
+        onMain { logins.navigationEvent(true) }
+        focus("p")
+        nextReport()
+        await { logins.offer.value != null }
+        onMain { logins.navigationEvent(false) }
+        assertNotNull(logins.offer.value)
+        onMain { logins.navigationEvent(true) }
+        assertNull(logins.offer.value)
+        onMain { web.requestFocus() }
+        load("https://shop.example/autofocus")
+        nextReport()
+        await { logins.offer.value != null }
+        quiet(1_000)
+        assertNotNull(logins.offer.value)
+    }
+
+    @Test
+    fun hidingAnOlderViewLeavesTheNewerViewShown() {
+        val older = Any()
+        val newer = Any()
+        onMain {
+            logins.show(older)
+            logins.show(newer)
+            logins.hide(older)
+        }
+        assertTrue(logins.shown)
+        onMain { logins.hide(newer) }
+        assertFalse(logins.shown)
+        onMain { logins.shown = true }
     }
 
     @Test

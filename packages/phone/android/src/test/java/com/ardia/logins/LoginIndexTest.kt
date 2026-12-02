@@ -74,7 +74,7 @@ class LoginIndexTest {
         val emitted = view.flatMap { owner -> owner.logins.map { listOf(owner.owner, it.origin, it.username, it.sealed) } }
         assertTrue(emitted.size > 50)
         val kept = LoginRows.eligible(view, emptyList(), truncated)
-        assertEquals(emitted.sortedBy { it.joinToString("\u0001") }, kept.rows.map { listOf(it.owner, it.origin, it.username, it.sealed) }.sortedBy { it.joinToString("\u0001") })
+        assertEquals(emitted, kept.rows.map { listOf(it.owner, it.origin, it.username, it.sealed) })
         assertEquals(truncated, kept.truncated)
     }
 
@@ -83,6 +83,40 @@ class LoginIndexTest {
         assertTrue(LoginRows.recordId("p1", "https://shop.example", "ada\ud800") != LoginRows.recordId("p1", "https://shop.example", "ada\ud801"))
         val rows = LoginRows.eligible(listOf(owner("p1", SyncedLogin("https://shop.example", "ada\ud800", seal), SyncedLogin("https://shop.example", "ada\ud801", seal))), emptyList(), false).rows
         assertEquals(2, rows.size)
+    }
+
+    @Test
+    fun anOwnerLongerThanTheBoundIsNotIndexedSoTheIndexAlwaysFitsItsCap() {
+        val login = SyncedLogin("https://shop.example", "ada", seal)
+        val rows = LoginRows.eligible(listOf(owner("o".repeat(LoginRows.LONGEST_OWNER_ESCAPED_BYTES), login), owner("o".repeat(LoginRows.LONGEST_OWNER_ESCAPED_BYTES + 1), login), owner("\"".repeat(LoginRows.LONGEST_OWNER_ESCAPED_BYTES / 2 + 1), login)), emptyList(), false).rows
+        assertEquals(listOf("o".repeat(LoginRows.LONGEST_OWNER_ESCAPED_BYTES)), rows.map { it.owner })
+        val directory: File = Files.createTempDirectory("index").toFile()
+        val huge = IndexRow(LoginRows.recordId("p1", "https://shop.example", "ada"), "p1", null, "https://shop.example", "ada", "A".repeat(LoginRows.MOST_INDEX_BYTES.toInt() + 8))
+        assertFalse(LoginFiles(directory).writeIndex(IndexFile(activation = "a".repeat(22), connection = "s1", rows = listOf(huge))))
+        assertFalse(File(directory, LoginFiles.INDEX).exists())
+        directory.deleteRecursively()
+    }
+
+    @Test
+    fun aStateTheReaderCantSeeIsUnreadableNotAbsent() {
+        val directory: File = Files.createTempDirectory("index").toFile()
+        val files = LoginFiles(directory)
+        assertTrue(files.writeState(StateFile(activation = "a".repeat(22), connection = "s1", serial = 1, digest = "d")))
+        assertTrue(directory.setExecutable(false, false) && directory.setReadable(false, false))
+        try {
+            org.junit.Assume.assumeFalse("running as a user who can read anything", File(directory, LoginFiles.STATE).canRead())
+            assertEquals(Read.Unreadable, files.readState())
+        } finally {
+            directory.setExecutable(true, false)
+            directory.setReadable(true, false)
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun aNodeHelperThatNeverEndsFailsWithinItsDeadline() {
+        val failure = runCatching { SharedFixtures.runNode(listOf("-e", "setInterval(() => {}, 1000)"), seconds = 2) }.exceptionOrNull()
+        assertTrue(failure.toString(), failure?.message?.contains("didn't finish") == true)
     }
 
     @Test

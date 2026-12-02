@@ -49,6 +49,7 @@ object LoginRows {
     const val LONGEST_SEALED = 8_192
     const val LONGEST_USERNAME_BYTES = 512
     const val LONGEST_PROFILE_ESCAPED_BYTES = 384
+    const val LONGEST_OWNER_ESCAPED_BYTES = 128
     const val ROW_OVERHEAD = 640
     const val INDEX_HEADER_BYTES = 1_024
     const val MOST_INDEX_BYTES = MOST_LOGIN_BYTES.toLong() + MOST_LOGINS * ROW_OVERHEAD + INDEX_HEADER_BYTES
@@ -95,6 +96,7 @@ object LoginRows {
     fun valid(row: IndexRow): Boolean {
         val origin = LoginOrigin.parse(row.origin) ?: return false
         if (origin.serialized != row.origin) return false
+        if (escapedBytes(row.owner) > LONGEST_OWNER_ESCAPED_BYTES) return false
         if (!ID.matches(row.id) || row.id != recordId(row.owner, row.origin, row.username)) return false
         if (escapedBytes(row.username) > LONGEST_USERNAME_BYTES) return false
         if (row.profile != null && !isProfile(row.profile)) return false
@@ -170,7 +172,12 @@ open class LoginFiles(val directory: File) {
 
     fun writeKey(key: KeyFile): Boolean = write(KEY, json.encodeToString(KeyFile.serializer(), key))
 
-    fun writeIndex(index: IndexFile): Boolean = write(INDEX, escapeLoneSurrogates(json.encodeToString(IndexFile.serializer(), index)))
+    fun writeIndex(index: IndexFile): Boolean {
+        val text = escapeLoneSurrogates(json.encodeToString(IndexFile.serializer(), index))
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        if (bytes.size > MOST_INDEX_BYTES) return false
+        return writeBytes(File(directory, INDEX), bytes)
+    }
 
     fun leftovers(): Boolean? = try {
         val names = directory.list() ?: if (directory.exists()) null else emptyArray()
@@ -238,7 +245,6 @@ open class LoginFiles(val directory: File) {
     private fun <T> read(name: String, most: Long, decode: (String) -> T): Read<T> {
         val file = File(directory, name)
         val bytes = try {
-            if (!java.nio.file.Files.exists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return Read.Absent
             readBytes(file, most) ?: return Read.Malformed
         } catch (missing: FileNotFoundException) {
             return Read.Absent

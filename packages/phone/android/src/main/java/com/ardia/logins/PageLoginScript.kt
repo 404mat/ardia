@@ -11,7 +11,7 @@ import androidx.webkit.WebViewFeature
 object PageLoginScript {
     class Installed(val navigationListener: Boolean)
 
-    fun install(web: WebView, attached: () -> Boolean, heard: (String?, String, Boolean, JavaScriptReplyProxy) -> Unit, navigated: () -> Unit): Installed? = runCatching {
+    fun install(web: WebView, attached: () -> Boolean, heard: (String?, String, Boolean, JavaScriptReplyProxy) -> Unit, navigated: (started: Boolean) -> Unit): Installed? = runCatching {
         val world = WebViewCompat.getExecutionWorld(web, WORLD)
         WebViewCompat.addWebMessageListener(web, BRIDGE, setOf("*"), world) { _, message, origin, isMainFrame, reply ->
             if (!attached() || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
@@ -22,15 +22,15 @@ object PageLoginScript {
         if (listens) {
             WebViewCompat.addNavigationListener(web, object : NavigationListener {
                 override fun onNavigationStarted(navigation: Navigation) {
-                    if (attached() && !navigation.isSameDocument) navigated()
+                    if (attached() && !navigation.isSameDocument) navigated(true)
                 }
 
                 override fun onNavigationRedirected(navigation: Navigation) {
-                    if (attached() && !navigation.isSameDocument) navigated()
+                    if (attached() && !navigation.isSameDocument) navigated(true)
                 }
 
                 override fun onNavigationCompleted(navigation: Navigation) {
-                    if (attached() && !navigation.isSameDocument) navigated()
+                    if (attached() && !navigation.isSameDocument) navigated(false)
                 }
             })
         }

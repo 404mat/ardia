@@ -26,9 +26,9 @@ interface LoginKeyPairs {
     fun activations(): List<String>?
 }
 
-class KeystoreLoginKeys : LoginKeyPairs {
+class KeystoreLoginKeys(private val prefix: String = PREFIX, private val legacy: String? = LEGACY) : LoginKeyPairs {
     override fun create(activation: String): PublicKey? {
-        val alias = alias(activation)
+        val alias = aliasFor(activation)
         return try {
             val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_DECRYPT)
                 .setAlgorithmParameterSpec(RSAKeyGenParameterSpec(KEY_BITS, RSAKeyGenParameterSpec.F4))
@@ -54,7 +54,7 @@ class KeystoreLoginKeys : LoginKeyPairs {
 
     override fun state(activation: String): Readiness = try {
         val store = keyStore()
-        val private = if (store.containsAlias(alias(activation))) store.getKey(alias(activation), null) as? PrivateKey else null
+        val private = if (store.containsAlias(aliasFor(activation))) store.getKey(aliasFor(activation), null) as? PrivateKey else null
         if (private == null) {
             Readiness.NOT_READY
         } else {
@@ -68,27 +68,29 @@ class KeystoreLoginKeys : LoginKeyPairs {
     }
 
     override fun decrypter(activation: String): Cipher {
-        val private = keyStore().getKey(alias(activation), null) as? PrivateKey ?: throw KeyPermanentlyInvalidatedException("the logins key for this activation is gone")
+        val private = keyStore().getKey(aliasFor(activation), null) as? PrivateKey ?: throw KeyPermanentlyInvalidatedException("the logins key for this activation is gone")
         return Cipher.getInstance(SyncKeys.KEY_WRAP).apply { init(Cipher.DECRYPT_MODE, private, SyncKeys.KEY_WRAP_PARAMETERS) }
     }
 
     override fun delete(activation: String): Boolean = try {
         val store = keyStore()
-        store.deleteEntry(alias(activation))
-        !store.containsAlias(alias(activation))
+        store.deleteEntry(aliasFor(activation))
+        !store.containsAlias(aliasFor(activation))
     } catch (error: Exception) {
         false
     }
 
     override fun activations(): List<String>? = try {
-        keyStore().aliases().toList().filter { it == LEGACY || it.startsWith(PREFIX) }.map { if (it == LEGACY) "" else it.removePrefix(PREFIX) }
+        keyStore().aliases().toList().filter { (legacy != null && it == legacy) || it.startsWith(prefix) }.map { if (it == legacy) "" else it.removePrefix(prefix) }
     } catch (error: Exception) {
         null
     }
 
-    fun exists(activation: String): Boolean = runCatching { keyStore().containsAlias(alias(activation)) }.getOrDefault(true)
+    fun exists(activation: String): Boolean = runCatching { keyStore().containsAlias(aliasFor(activation)) }.getOrDefault(true)
 
     private fun keyStore(): KeyStore = KeyStore.getInstance(PROVIDER).apply { load(null) }
+
+    fun aliasFor(activation: String): String = if (activation.isEmpty()) legacy ?: prefix else prefix + activation
 
     companion object {
         const val LEGACY = "Ardia Logins Key"
@@ -97,6 +99,6 @@ class KeystoreLoginKeys : LoginKeyPairs {
         private const val PROVIDER = "AndroidKeyStore"
         private const val KEY_BITS = 2048
 
-        fun alias(activation: String): String = if (activation.isEmpty()) LEGACY else PREFIX + activation
+        const val TEST_PREFIX = "Ardia Logins Test Key/"
     }
 }

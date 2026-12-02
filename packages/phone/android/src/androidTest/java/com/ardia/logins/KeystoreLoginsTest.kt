@@ -21,12 +21,13 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class KeystoreLoginsTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
-    private val keys = KeystoreLoginKeys()
+    private val keys = KeystoreLoginKeys(prefix = KeystoreLoginKeys.TEST_PREFIX, legacy = null)
     private val directory get() = File(context.noBackupFilesDir, "LoginsTest")
     private val sync = SyncKeys(ByteArray(32) { it.toByte() })
     private val shop = SyncedLogin("https://shop.example", "ada", sync.sealPassword("correct horse", "https://shop.example", "ada"))
     private val wrapper = PasswordKeyWrapper { public, binding -> runCatching { sync.wrapPasswordKey(public, binding) }.getOrNull() }
-    private val secure: Boolean get() = LoginStore.lock(context) == Readiness.READY
+    private val deviceSecure: Boolean get() = LoginStore.deviceSecure(context)
+    private val lockReady: Boolean get() = LoginStore.lock(context) == Readiness.READY
 
     @After
     fun cleanUp() {
@@ -54,8 +55,26 @@ class KeystoreLoginsTest {
     }
 
     @Test
+    fun cleanupNeverTouchesTheAppsOwnLoginKeys() {
+        val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val canary = KeystoreLoginKeys.PREFIX + "canary-" + System.nanoTime()
+        java.security.KeyPairGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore").apply {
+            initialize(android.security.keystore.KeyGenParameterSpec.Builder(canary, android.security.keystore.KeyProperties.PURPOSE_DECRYPT).setKeySize(2048).build())
+            generateKeyPair()
+        }
+        try {
+            assertTrue(store.containsAlias(canary))
+            cleanUp()
+            assertTrue("the test's cleanup deleted a key in the app's namespace", java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.containsAlias(canary))
+            assertFalse(keys.activations()!!.any { it.startsWith("canary-") })
+        } finally {
+            runCatching { java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(canary) }
+        }
+    }
+
+    @Test
     fun withoutAScreenLockNoKeyPairIsMadeAndNothingIsStored() {
-        assumeTrue(!secure)
+        assumeTrue(!deviceSecure)
         val store = store()
         assertEquals(0, store.count)
         assertEquals(emptyList<String>(), keys.activations())
@@ -64,7 +83,7 @@ class KeystoreLoginsTest {
 
     @Test
     fun withAScreenLockTheIndexIsWrittenUnattendedTheKeyNeedsTheUserAndRevokeLeavesNoAliasAndNoFiles() {
-        assumeTrue(secure)
+        assumeTrue(deviceSecure && lockReady)
         val store = store()
         assertEquals(1, store.count)
         val activation = store.activation!!
@@ -72,7 +91,11 @@ class KeystoreLoginsTest {
         assertEquals(listOf(LoginFiles.INDEX, LoginFiles.KEY, LoginFiles.STATE), directory.list()!!.sorted())
         assertFalse(File(directory, LoginFiles.INDEX).readText().contains("correct horse"))
         val entry = store.offers(PageOrigin("shop.example", null)).single()
-        assertNull(runCatching { store.dispatch(entry, keys.decrypter(activation)) { String(it) } }.getOrNull())
+        val wrapped = java.util.Base64.getDecoder().decode(Regex("\"wrapped\":\"([^\"]+)\"").find(File(directory, LoginFiles.KEY).readText())!!.groupValues[1])
+        val refused = runCatching { keys.decrypter(activation).doFinal(wrapped) }.exceptionOrNull()
+        assertTrue(refused.toString(), refused is android.security.keystore.UserNotAuthenticatedException)
+        assertNull(store.dispatch(entry, keys.decrypter(activation)) { String(it) })
+        assertTrue(keys.exists(activation))
         assertTrue(store.revoke())
         assertFalse(keys.exists(activation))
         assertEquals(emptyList<String>(), keys.activations())

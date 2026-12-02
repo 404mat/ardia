@@ -90,6 +90,11 @@ class SyncKeys(entropy: ByteArray) {
         const val PADDING = 1024
         private const val PASSWORD_PADDING = 32
         private const val PASSWORD_VERSION: Byte = 1
+
+        fun isPasswordEnvelope(sealed: String): Boolean = runCatching {
+            val bytes = Base64.getDecoder().decode(sealed)
+            bytes.size >= 1 + NONCE_BYTES + TAG_BYTES && bytes[0] == PASSWORD_VERSION
+        }.getOrDefault(false)
         private const val NONCE_BYTES = 12
         private const val TAG_BYTES = 16
         const val PASSWORD_KEY_BYTES = 32

@@ -558,7 +558,7 @@ internal class WebViewPage(
 
     @SuppressLint("RequiresFeature")
     private fun installLogins(web: WebView) {
-        com.ardia.logins.PageLoginScript.install(web, { web === webView }, { data, origin, isMainFrame, reply -> logins.heard(data, origin, isMainFrame, reply, web) }, logins::navigated)
+        com.ardia.logins.PageLoginScript.install(web, { web === webView }, { data, origin, isMainFrame, reply -> logins.heard(data, origin, isMainFrame, reply, web) }, logins::navigationEvent)
     }
 
     @SuppressLint("RequiresFeature")

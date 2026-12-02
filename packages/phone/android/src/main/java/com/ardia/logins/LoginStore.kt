@@ -70,6 +70,7 @@ class LoginSwitch(private val read: () -> Boolean, private val write: (Boolean) 
 
     fun on(): Boolean = !offUnsaved && runCatching(read).getOrDefault(false)
 
+    @Synchronized
     fun set(on: Boolean): Boolean {
         val saved = runCatching { write(on) }.getOrDefault(false)
         if (on) {
@@ -80,6 +81,7 @@ class LoginSwitch(private val read: () -> Boolean, private val write: (Boolean) 
         return saved
     }
 
+    @Synchronized
     fun retry(): Boolean {
         if (!offUnsaved) return true
         if (runCatching { write(false) }.getOrDefault(false)) offUnsaved = false
@@ -113,6 +115,10 @@ class LoginStore(
     private var committed: Pair<StateFile, List<IndexRow>>? = null
     private var lastRebuild: Long? = null
     private var rebuildAsked = false
+    private var rebuildPending = false
+    private var unproven: String? = null
+
+    val lockWaiters: Boolean get() = lock.hasQueuedThreads()
 
     @Volatile
     private var session: LoginConnection? = null
@@ -226,16 +232,20 @@ class LoginStore(
         val connection = session ?: return@locked null
         if (authorizedFor != entry.activation) return@locked null
         if (now.activation != entry.activation || now.connection != connection.id || !ready()) return@locked null
-        val state = (files.readState() as? Read.Present)?.value ?: return@locked null
-        if (state.activation != entry.activation || state.connection != connection.id) return@locked null
         val row = now.rows[entry.id] ?: return@locked null
         if (row.origin != entry.origin.serialized || row.username != entry.username) return@locked null
         val fail = { why: String ->
             count(PendingCounts.PASSWORDS_OPEN_FAILED)
-            brokenLocked(why)
+            brokenLocked(entry.activation, why)
             broken()
             null
         }
+        val state = when (val read = files.readState()) {
+            is Read.Present -> read.value
+            Read.Unreadable -> return@locked null
+            Read.Absent, Read.Malformed -> return@locked fail("the state file is gone or malformed")
+        }
+        if (state.activation != entry.activation || state.connection != connection.id) return@locked fail("the state file names another activation")
         val key = (files.readKey() as? Read.Present)?.value ?: return@locked fail("the key file is gone or unreadable")
         if (key.activation != entry.activation || key.connection != connection.id) return@locked fail("the key file belongs to another activation")
         val wrapped = runCatching { Base64.getDecoder().decode(key.wrapped) }.getOrNull() ?: return@locked fail("the wrapped key isn't Base64")
@@ -260,7 +270,11 @@ class LoginStore(
                     return@locked fail("the selected login didn't open")
                 }
                 try {
-                    if (password.isEmpty()) null else deliver(password)
+                    if (password.isEmpty()) {
+                        null
+                    } else {
+                        deliver(password).also { if (it != null && unproven == entry.activation) unproven = null }
+                    }
                 } finally {
                     password.fill('\u0000')
                 }
@@ -275,14 +289,15 @@ class LoginStore(
     private fun isLockout(error: Exception): Boolean =
         error.javaClass.name.let { it == "android.security.keystore.UserNotAuthenticatedException" || it == "android.security.keystore.KeyPermanentlyInvalidatedException" }
 
-    private fun brokenLocked(why: String) {
+    private fun brokenLocked(activation: String, why: String) {
         val at = now()
         val last = lastRebuild
-        if (last != null && at - last < REBUILD_BACKOFF_MILLIS) {
-            lab("$why; already rebuilt recently, so not again yet")
+        if (activation == unproven && last != null && at - last < REBUILD_BACKOFF_MILLIS) {
+            lab("$why; this activation came from a rebuild that never filled, so not again until the backoff ends")
             return
         }
         lastRebuild = at
+        rebuildPending = true
         lab("$why; revoking so the same view activates again")
         revokeLocked("the activation didn't open")
         rebuildAsked = true
@@ -401,7 +416,9 @@ class LoginStore(
         publishLocked(state.activation, state.connection, rows)
     }
 
-    private fun publishLocked(activation: String, connection: String, rows: List<IndexRow>) {
+    private fun publishLocked(activation: String, connection: String, indexed: List<IndexRow>) {
+        val rows = indexed.filter { SyncKeys.isPasswordEnvelope(it.sealed) }
+        if (rows.size < indexed.size) lab("${indexed.size - rows.size} row(s) with a malformed seal are indexed but not offered")
         val byOrigin = HashMap<PageOrigin, MutableList<LoginEntry>>()
         for (row in rows) {
             val origin = LoginOrigin.parse(row.origin) ?: continue
@@ -428,6 +445,10 @@ class LoginStore(
         val state = StateFile(activation = activation, connection = connection.id, serial = connection.transition, digest = view.eligible.digest)
         if (!files.writeState(state)) return failed("state file")
         committed = state to rows
+        if (rebuildPending) {
+            unproven = activation
+            rebuildPending = false
+        }
         publishLocked(activation, connection.id, rows)
         lab("activated ${rows.size} login(s)${if (view.eligible.truncated) " (the view was truncated)" else ""}")
         return true

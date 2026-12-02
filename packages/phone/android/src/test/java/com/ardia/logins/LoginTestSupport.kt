@@ -106,6 +106,19 @@ class Rig(
     val directory: File = Files.createTempDirectory("logins").toFile(),
     val device: LoginConditions? = null,
 ) {
+    init {
+        synchronized(made) { made += directory }
+    }
+
+    companion object {
+        private val made = LinkedHashSet<File>()
+
+        fun removeAll() {
+            val all = synchronized(made) { made.toList().also { made.clear() } }
+            all.forEach { it.deleteRecursively() }
+        }
+    }
+
     val counted = ArrayList<Pair<String, Int>>()
     val windows = ArrayList<Pair<String, Long?>>()
     var window: Long? = 1L
@@ -159,12 +172,27 @@ class Rig(
 }
 
 object SharedFixtures {
-    private fun node(script: String, vararg args: String): String {
-        val process = ProcessBuilder(listOf("node", "-e", script) + args).start()
-        val text = process.inputStream.readBytes().toString(Charsets.UTF_8)
-        check(process.waitFor(60, TimeUnit.SECONDS) && process.exitValue() == 0) { "node failed: " + process.errorStream.readBytes().toString(Charsets.UTF_8) }
-        return text
+    fun runNode(arguments: List<String>, input: ByteArray? = null, seconds: Long = 60): String {
+        val errors = File.createTempFile("node-errors", ".txt")
+        try {
+            val process = ProcessBuilder(listOf("node") + arguments).redirectError(errors).start()
+            val output = java.io.ByteArrayOutputStream()
+            val reader = Thread { runCatching { process.inputStream.copyTo(output) } }.apply { isDaemon = true }
+            reader.start()
+            runCatching { process.outputStream.use { if (input != null) it.write(input) } }
+            if (!process.waitFor(seconds, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                error("node didn't finish within $seconds s")
+            }
+            reader.join(TimeUnit.SECONDS.toMillis(seconds))
+            check(process.exitValue() == 0) { "node failed: " + errors.readText() }
+            return output.toByteArray().toString(Charsets.UTF_8)
+        } finally {
+            errors.delete()
+        }
     }
+
+    private fun node(script: String, vararg args: String): String = runNode(listOf("-e", script) + args)
 
     private val root: File by lazy {
         File(System.getProperty("ardia.syncFixtures") ?: error("ardia.syncFixtures isn't set")).parentFile.parentFile.parentFile.parentFile
@@ -205,10 +233,7 @@ object SharedFixtures {
     fun companionEscapedBytes(strings: List<String>): List<Int> {
         val logins = File(root, "packages/sync/src/companion/logins.ts")
         val script = "let input = ''; process.stdin.on('data', (d) => (input += d)); process.stdin.on('end', () => import(process.argv[1]).then((m) => process.stdout.write(JSON.stringify(JSON.parse(input).map(m.escapedBytes)))))"
-        val process = ProcessBuilder(listOf("node", "--experimental-strip-types", "--no-warnings", "-e", script, logins.toURI().toString())).start()
-        process.outputStream.use { it.write(asciiJson(strings).toByteArray(Charsets.US_ASCII)) }
-        val text = process.inputStream.readBytes().toString(Charsets.UTF_8)
-        check(process.waitFor(60, TimeUnit.SECONDS) && process.exitValue() == 0) { "node failed: " + process.errorStream.readBytes().toString(Charsets.UTF_8) }
+        val text = runNode(listOf("--experimental-strip-types", "--no-warnings", "-e", script, logins.toURI().toString()), asciiJson(strings).toByteArray(Charsets.US_ASCII))
         val array = JSONArray(text)
         return (0 until array.length()).map { array.getInt(it) }
     }
@@ -229,10 +254,7 @@ object SharedFixtures {
         input.put("scopes", scopes)
         val module = File(root, "packages/sync/src/companion/logins.ts")
         val script = "let input = ''; process.stdin.on('data', (d) => (input += d)); process.stdin.on('end', () => import(process.argv[1]).then((m) => { const { owners, scopes } = JSON.parse(input); process.stdout.write(JSON.stringify(m.viewLogins(owners, scopes))); }))"
-        val process = ProcessBuilder(listOf("node", "--experimental-strip-types", "--no-warnings", "-e", script, module.toURI().toString())).start()
-        process.outputStream.use { it.write(ascii(input.toString()).toByteArray(Charsets.US_ASCII)) }
-        val text = process.inputStream.readBytes().toString(Charsets.UTF_8)
-        check(process.waitFor(60, TimeUnit.SECONDS) && process.exitValue() == 0) { "node failed: " + process.errorStream.readBytes().toString(Charsets.UTF_8) }
+        val text = runNode(listOf("--experimental-strip-types", "--no-warnings", "-e", script, module.toURI().toString()), ascii(input.toString()).toByteArray(Charsets.US_ASCII))
         val view = org.json.JSONObject(text)
         val listed = view.getJSONArray("owners")
         val result = (0 until listed.length()).map { i ->

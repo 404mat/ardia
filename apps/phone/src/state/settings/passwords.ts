@@ -1,10 +1,12 @@
 import { create } from "zustand";
 import { logins, type LoginsState } from "../../platform/logins";
 import { settled } from "../pages/store";
-import { passwordsOffered, passwordsStillOnPhone } from "../../lib/passwords";
+import { latestWins, passwordsOffered, passwordsStillOnPhone } from "../../lib/passwords";
 import { useSyncEnabled } from "../sync/hooks";
 
 export const usePasswords = create<{ state: LoginsState | null }>()(() => ({ state: null }));
+
+const writes = latestWins<LoginsState>((state) => usePasswords.setState({ state }));
 
 export const passwordsState = () => usePasswords.getState().state;
 
@@ -12,7 +14,7 @@ export const usePasswordsStillOnPhone = () => usePasswords((s) => passwordsStill
 
 export async function removePasswordsFromPhone(): Promise<LoginsState | null> {
   const state = await settled(() => logins.removeFromPhone(), null);
-  if (state) usePasswords.setState({ state });
+  if (state) writes.pushed(state);
   return state;
 }
 
@@ -22,22 +24,20 @@ export function usePasswordsOffered() {
 }
 
 export async function refreshPasswords(): Promise<LoginsState | null> {
-  const state = await settled(() => logins.state(), null);
-  usePasswords.setState({ state });
-  return state;
+  return writes.read(() => settled(() => logins.state(), null));
 }
 
 let watching: { remove(): void } | null = null;
 
 export function watchPasswords() {
   if (watching) return;
-  watching = logins.onChange((state) => usePasswords.setState({ state }));
+  watching = logins.onChange((state) => writes.pushed(state));
   void refreshPasswords();
 }
 
 export async function setPasswordsFill(on: boolean): Promise<LoginsState | null> {
   const state = await settled(() => logins.setEnabled(on), null);
-  if (state) usePasswords.setState({ state });
+  if (state) writes.pushed(state);
   return state;
 }
 

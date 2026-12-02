@@ -89,6 +89,9 @@ class PageLogins(
     private var lastReport: Pair<String, Long>? = null
     private val reports = ArrayDeque<Long>()
     private var recovering = false
+    private var recoveryReport: (() -> Unit)? = null
+    private var navigating = false
+    private var holder: Any? = null
     private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
 
     @Volatile
@@ -113,6 +116,7 @@ class PageLogins(
         }
         if (data == LoginFields.HIDE) {
             if (mutableOffer.value?.reply === reply && filling == null) mutableOffer.value = null
+            recoveryReport = null
             return true
         }
         val report = LoginFields.parse(data) ?: return true
@@ -136,22 +140,39 @@ class PageLogins(
         val activation = entries.firstOrNull()?.activation
         if (activation == null) {
             if (mutableOffer.value?.origin == origin) mutableOffer.value = null
-            if (retry && logins.count == 0 && !recovering) recover(logins, report, origin, reply, view)
+            if (retry && logins.count == 0) recover(logins, report, origin, reply, view)
             return
         }
         mutableOffer.value = Offer(origin, entries.size, activation, report.token, report.field, reply, page, view)
     }
 
     private fun recover(logins: LoginStore, report: LoginFieldReport, origin: PageOrigin, reply: JavaScriptReplyProxy, view: Any) {
-        recovering = true
         val at = page
+        recoveryReport = {
+            if (page == at && filling == null && visible(view) && PageOrigin.ofUrl(committedUrl()) == origin) offerFor(logins, report, origin, reply, view, retry = false)
+        }
+        if (recovering) return
+        recovering = true
         Thread {
             logins.reconcile()
             main.post {
                 recovering = false
-                if (page == at && filling == null && visible(view) && PageOrigin.ofUrl(committedUrl()) == origin) offerFor(logins, report, origin, reply, view, retry = false)
+                val latest = recoveryReport
+                recoveryReport = null
+                latest?.invoke()
             }
         }.start()
+    }
+
+    fun show(owner: Any) {
+        holder = owner
+        shown = true
+    }
+
+    fun hide(owner: Any) {
+        if (holder !== owner) return
+        holder = null
+        shown = false
     }
 
     private fun visible(view: Any?): Boolean = shown && foreground && (view as? android.view.View)?.isShown == true
@@ -175,10 +196,25 @@ class PageLogins(
 
     fun navigated() {
         page++
+        navigating = false
         clear()
     }
 
+    fun navigationEvent(started: Boolean) {
+        if (started) {
+            page++
+            navigating = true
+            clear()
+            return
+        }
+        if (!navigating) return navigated()
+        navigating = false
+        val offer = mutableOffer.value
+        if (offer != null && offer.page != page) clear()
+    }
+
     fun clear() {
+        recoveryReport = null
         filling?.cancel()
         filling = null
         fillingActivation = null

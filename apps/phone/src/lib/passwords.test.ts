@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { passwordsCopy, passwordsLeftCopy, passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsStillOnPhone, passwordsTelemetry, whenSettled } from "./passwords.ts";
+import { latestWins, passwordsCopy, passwordsLeftCopy, passwordsMirroredBucket, passwordsOffered, passwordsReadyLine, passwordsStillOnPhone, passwordsTelemetry, whenSettled } from "./passwords.ts";
 import { EVENT_FIELDS } from "./telemetrySchema.ts";
 
 test("the mirrored count is sent only as a coarse bucket", () => {
@@ -77,4 +77,23 @@ test("the launch report waits for sync to load before it reads whether sync is o
   const never = await whenSettled(() => ({ loaded: false }), (s) => s.loaded, subscribe, 1);
   assert.deepEqual(never, { loaded: false });
   assert.equal(listeners.size, 0);
+});
+
+test("a passwords read that started before a newer state, or failed, never replaces it", async () => {
+  const written: string[] = [];
+  const writes = latestWins<string>((value) => written.push(value));
+  let finishOld: (value: string | null) => void = () => undefined;
+  const old = writes.read(() => new Promise<string | null>((resolve) => (finishOld = resolve)));
+  writes.pushed("removed, left on phone");
+  finishOld("filling on");
+  assert.equal(await old, "filling on", "the caller still gets what it read");
+  assert.deepEqual(written, ["removed, left on phone"]);
+  assert.equal(await writes.read(async () => null), null);
+  assert.deepEqual(written, ["removed, left on phone"], "a failed read keeps the last state");
+  await writes.read(async () => "fresh");
+  assert.deepEqual(written, ["removed, left on phone", "fresh"]);
+});
+
+test("Android says when turning filling on could not be saved", () => {
+  assert.match(passwordsReadyLine({ supported: true, providerEnabled: false, count: 0, saveFailed: true }, "android"), /couldn’t save this setting, so filling is still off/);
 });

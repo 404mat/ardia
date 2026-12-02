@@ -1,4 +1,4 @@
-export type PasswordsState = { supported: boolean; providerEnabled: boolean; count: number; needsScreenLock?: boolean; lockUnavailable?: boolean; leftOnPhone?: boolean; offNotSaved?: boolean };
+export type PasswordsState = { supported: boolean; providerEnabled: boolean; count: number; needsScreenLock?: boolean; lockUnavailable?: boolean; leftOnPhone?: boolean; offNotSaved?: boolean; saveFailed?: boolean };
 
 export const PASSWORDS_MIRRORED_BUCKETS = ["0", "1-10", "11-100", "101-1000", "1000+"] as const;
 
@@ -41,6 +41,7 @@ export function passwordsCopy(platform: "android" | "ios"): PasswordsCopy {
 export function passwordsReadyLine(state: PasswordsState, platform: "android" | "ios" = "ios"): string {
   if (platform === "android") {
     if (state.leftOnPhone) return "Passwords are still on this phone. Remove them below.";
+    if (state.saveFailed) return "Ardia couldn’t save this setting, so filling is still off. Try again.";
     if (state.offNotSaved) return "Ardia couldn’t save this setting. Passwords stay off, and Ardia keeps trying to save it.";
     if (state.needsScreenLock) return "Set a screen lock on this phone to fill passwords.";
     if (state.lockUnavailable) return "Your fingerprint and screen lock can’t be checked right now. Try again later.";
@@ -55,6 +56,25 @@ export function passwordsReadyLine(state: PasswordsState, platform: "android" | 
 
 export const passwordsTelemetry = (state: PasswordsState | null, syncEnabled: boolean) =>
   syncEnabled && state?.supported ? { passwords_mirrored_bucket: passwordsMirroredBucket(state.providerEnabled ? state.count : 0), autofill_provider_enabled: state.providerEnabled } : {};
+
+export function latestWins<T>(set: (value: T) => void) {
+  let version = 0;
+  return {
+    pushed(value: T) {
+      version += 1;
+      set(value);
+    },
+    async read(load: () => Promise<T | null>): Promise<T | null> {
+      const started = version;
+      const value = await load();
+      if (value !== null && version === started) {
+        version += 1;
+        set(value);
+      }
+      return value;
+    },
+  };
+}
 
 export function whenSettled<T>(read: () => T, settled: (value: T) => boolean, subscribe: (listener: () => void) => () => void, within: number): Promise<T> {
   return new Promise((resolve) => {

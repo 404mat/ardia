@@ -7,6 +7,7 @@ import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -16,11 +17,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LoginStoreTest {
+    @After
+    fun removeDirectories() = Rig.removeAll()
+
     private fun ready(rig: Rig = Rig()): Rig {
         assertFalse(rig.store.session(connection("s1")))
         rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse"), rig.replica.login("https://bank.example:8443", "luke", "hunter2")))
         assertEquals(2, rig.store.count)
         return rig
+    }
+
+    private fun waitersSeen(rig: Rig): Boolean {
+        val until = System.currentTimeMillis() + 5_000
+        while (!rig.store.lockWaiters && System.currentTimeMillis() < until) Thread.sleep(5)
+        return rig.store.lockWaiters
     }
 
     private fun holdsNothing(rig: Rig) {
@@ -296,7 +306,7 @@ class LoginStoreTest {
         holdsNothing(rig)
         assertEquals(1, rig.rebuilds)
         view()
-        assertEquals("correct horse", rig.password(rig.offered("https://shop.example").single()))
+        assertEquals(2, rig.store.count)
         damage()
         rig.clock += 1_000
         assertNull(rig.password(rig.offered("https://shop.example").single()))
@@ -306,6 +316,52 @@ class LoginStoreTest {
         assertNull(rig.password(rig.offered("https://shop.example").single()))
         assertEquals(2, rig.rebuilds)
         holdsNothing(rig)
+    }
+
+    @Test
+    fun aReplacementActivationThatFilledGetsItsOwnRebuildInsideTheBackoff() {
+        val rig = ready()
+        val view = { rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse"), rig.replica.login("https://bank.example:8443", "luke", "hunter2"))) }
+        File(rig.directory, LoginFiles.KEY).delete()
+        assertNull(rig.password(rig.offered("https://shop.example").single()))
+        assertEquals(1, rig.rebuilds)
+        view()
+        assertEquals("correct horse", rig.password(rig.offered("https://shop.example").single()))
+        rig.clock += 60_000
+        File(rig.directory, LoginFiles.KEY).delete()
+        assertNull(rig.password(rig.offered("https://shop.example").single()))
+        assertEquals(2, rig.rebuilds)
+        holdsNothing(rig)
+        view()
+        assertEquals("correct horse", rig.password(rig.offered("https://shop.example").single()))
+    }
+
+    @Test
+    fun aStateFileLostAfterPublishingIsRebuiltAndAnUnreadableOneChangesNothing() {
+        val rig = ready()
+        rig.files.unreadable = true
+        assertNull(rig.password(rig.offered("https://shop.example").single()))
+        assertEquals(0, rig.rebuilds)
+        rig.files.unreadable = false
+        assertEquals(2, rig.store.count)
+        File(rig.directory, LoginFiles.STATE).delete()
+        assertNull(rig.password(rig.offered("https://shop.example").single()))
+        assertEquals(1, rig.rebuilds)
+        holdsNothing(rig)
+        rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse")))
+        assertEquals("correct horse", rig.password(rig.offered("https://shop.example").single()))
+    }
+
+    @Test
+    fun aRowWithAMalformedSealIsIndexedButNeverOffered() {
+        val rig = Rig()
+        rig.connect()
+        rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse"), SyncedLogin("https://bad.example", "x", "AAAA"), SyncedLogin("https://bad.example", "y", "c2VhbGVk")))
+        assertEquals(3, org.json.JSONObject(File(rig.directory, LoginFiles.INDEX).readText()).getJSONArray("rows").length())
+        assertEquals(1, rig.store.count)
+        assertTrue(rig.offered("https://bad.example").isEmpty())
+        assertEquals("correct horse", rig.password(rig.offered("https://shop.example").single()))
+        assertEquals(0, rig.rebuilds)
     }
 
     @Test
@@ -327,6 +383,7 @@ class LoginStoreTest {
         val rig = ready(Rig(device = device))
         worlds = null
         assertEquals(Readiness.UNKNOWN, device.capable())
+        assertEquals(Readiness.UNKNOWN, DeviceConditions(switch = { true }, offered = { true }, worlds = { throw IllegalStateException("probe failed") }, secure = { true }, answer = { null }).capable())
         rig.store.reconcile()
         assertEquals(listOf(LoginFiles.INDEX, LoginFiles.KEY, LoginFiles.STATE), rig.onDisk())
         worlds = true
@@ -371,9 +428,12 @@ class LoginStoreTest {
             revoked.set(System.nanoTime())
         }
         revoker.start()
-        Thread.sleep(200)
-        assertEquals(0, revoked.get())
-        release.countDown()
+        try {
+            assertTrue(waitersSeen(rig))
+            assertEquals(0, revoked.get())
+        } finally {
+            release.countDown()
+        }
         filler.join(5_000)
         revoker.join(5_000)
         assertTrue(delivered.get() in 1 until revoked.get())
@@ -510,7 +570,7 @@ class LoginStoreTest {
         }
         val restarted = rig.fresh()
         restarted.store.session(connection("s1"))
-        assertEquals(rows.length(), restarted.store.count)
+        assertEquals((0 until rows.length()).count { com.ardia.sync.core.SyncKeys.isPasswordEnvelope(rows.getJSONObject(it).getString("sealed")) }, restarted.store.count)
     }
 
     @Test
@@ -565,6 +625,7 @@ class LoginStoreTest {
             revoked.set(System.nanoTime())
         }
         revoker.start()
+        assertTrue(waitersSeen(rig))
         holder.join(10_000)
         revoker.join(10_000)
         assertEquals(true, answer.get())
@@ -594,9 +655,12 @@ class LoginStoreTest {
             returned.set(System.nanoTime())
         }
         revoker.start()
-        Thread.sleep(300)
-        assertEquals(0, returned.get())
-        release.countDown()
+        try {
+            assertTrue(waitersSeen(rig))
+            assertEquals(0, returned.get())
+        } finally {
+            release.countDown()
+        }
         activating.join(5_000)
         revoker.join(5_000)
         assertTrue(returned.get() > 0)
@@ -673,6 +737,38 @@ class LoginStoreTest {
         assertFalse(switch.on())
     }
 
+    @Test(timeout = 20_000)
+    fun aSwitchOnDuringARetryOfAnUnsavedOffEndsOn() {
+        var stored = true
+        var writable = false
+        val inRetry = CountDownLatch(1)
+        val finishRetry = CountDownLatch(1)
+        val switch = LoginSwitch({ stored }, { on ->
+            if (!writable) {
+                false
+            } else {
+                if (!on && Thread.currentThread().name == "retry") {
+                    inRetry.countDown()
+                    finishRetry.await(10, TimeUnit.SECONDS)
+                }
+                stored = on
+                true
+            }
+        })
+        assertFalse(switch.set(false))
+        writable = true
+        val retry = Thread({ switch.retry() }, "retry").apply { start() }
+        assertTrue(inRetry.await(5, TimeUnit.SECONDS))
+        val turnOn = Thread { switch.set(true) }.apply { start() }
+        turnOn.join(300)
+        finishRetry.countDown()
+        retry.join(5_000)
+        turnOn.join(5_000)
+        assertTrue(stored)
+        assertTrue(switch.on())
+        assertFalse(switch.offUnsaved)
+    }
+
     @Test
     fun aCountKeepsTheConsentWindowItsEventHappenedIn() {
         val rig = ready()
@@ -733,9 +829,10 @@ class LoginStoreTest {
         val profileName = "\"".repeat(120)
         val profiles = listOf(profile(ownerId, profileName))
         val username = "\"".repeat(LoginRows.LONGEST_USERNAME_BYTES / 2)
+        val envelope = java.util.Base64.getEncoder().encodeToString(ByteArray(29) { if (it == 0) 1 else 0 })
         val logins = (0 until LoginRows.MOST_LOGINS).map { i ->
             val host = "h$i-" + "x".repeat(55) + "." + "y".repeat(60) + "." + "z".repeat(60) + ".example"
-            com.ardia.sync.SyncedLogin("https://$host", username, "////")
+            com.ardia.sync.SyncedLogin("https://$host", username, envelope)
         }
         val eligible = LoginRows.eligible(listOf(owner(ownerId, *logins.toTypedArray())), profiles, false)
         assertEquals(LoginRows.MOST_LOGINS, eligible.rows.size)
