@@ -742,7 +742,7 @@ pub fn hosted_coordinator(
             crate::telemetry::started(&coordinator);
             kept.push(Box::new(crate::auto_clean_up::start(&store)));
             owner_writes.run(&coordinator);
-            coordinator.start_plugins(&config.data_dir, config.scratch);
+            coordinator.start_plugins_async(&config.data_dir, config.scratch);
             kept.push(Box::new(start_ipc(&config, &coordinator)));
             kept
         })
@@ -802,7 +802,7 @@ fn run_standalone(
     let _clean_up = crate::auto_clean_up::start(coordinator.store());
     ardia_telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
     coordinator.queue_urls(config.open_urls.clone());
-    coordinator.start_plugins(&config.data_dir, config.scratch);
+    coordinator.start_plugins_async(&config.data_dir, config.scratch);
     let control = start_ipc(&config, &coordinator);
     let (sender, wakes) = unbounded();
     coordinator.set_waker(move || {

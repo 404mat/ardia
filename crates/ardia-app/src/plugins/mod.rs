@@ -351,7 +351,7 @@ impl PluginEnv for CoordinatorEnv {
 
 static HOOK_REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-pub fn start(
+pub fn create(
     coordinator: &Arc<AppCoordinator>,
     data_dir: &Path,
     scratch: bool,
@@ -376,17 +376,31 @@ pub fn start(
         home.as_deref(),
         instance.as_deref(),
     );
+    service.set_trash_free(scratch);
+    service.set_refuses_removal(coordinator.config.background && !scratch);
+    crate::control_events::record_launch(&coordinator.store().snapshot());
+    service
+}
+
+pub fn finish_start(service: &PluginService, data_dir: &Path) {
     after_update::take_quit_stops(
         data_dir,
         &crate::counted::token()
             .map(|c| c.epoch().to_owned())
             .unwrap_or_default(),
     );
-    service.set_trash_free(scratch);
-    service.set_refuses_removal(coordinator.config.background && !scratch);
-    crate::control_events::record_launch(&coordinator.store().snapshot());
-    service.start();
-    service.watch_folders();
+    if service.start_if_running() {
+        service.watch_folders();
+    }
+}
+
+pub fn start(
+    coordinator: &Arc<AppCoordinator>,
+    data_dir: &Path,
+    scratch: bool,
+) -> Arc<PluginService> {
+    let service = create(coordinator, data_dir, scratch);
+    finish_start(&service, data_dir);
     service
 }
 
@@ -553,5 +567,19 @@ mod tests {
         assert!(!service.is_isolated());
         configure(&service, &data, true, Some(&home), None);
         assert!(service.is_isolated());
+    }
+
+    #[test]
+    fn stopped_plugin_service_does_not_start_or_watch_when_background_start_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap();
+        let service = PluginService::new(
+            PluginFolders::new(data.clone(), data.join("config")),
+            Arc::new(CoordinatorEnv::new(Weak::new())),
+        );
+        service.stop_all();
+        assert!(!service.start_if_running());
+        service.watch_folders();
+        assert!(!service.watching_folders());
     }
 }

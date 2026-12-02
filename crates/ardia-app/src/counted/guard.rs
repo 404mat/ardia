@@ -40,7 +40,6 @@ const REVIEWED: &[(&str, &str)] = &[
     ("control_signals.rs add_observer block", "per-event"),
     ("control_signals.rs watch_user_idle thread", "per-event"),
     ("coordinator.rs arc_themes thread", "no-telemetry"),
-    ("coordinator.rs boot_session thread", "token-captured"),
     (
         "coordinator.rs save_intro_music_muted thread",
         "no-telemetry",

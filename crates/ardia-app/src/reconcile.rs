@@ -89,6 +89,20 @@ fn utility_kind(kind: WindowKind) -> Option<UtilityWindowKind> {
     }
 }
 
+fn primary_browser_window(state: &BrowserState) -> Option<WindowId> {
+    state
+        .focus_order
+        .iter()
+        .find(|id| state.window(id.as_str()).is_some_and(|w| w.kind.has_tabs()))
+        .or_else(|| {
+            state
+                .window_order
+                .iter()
+                .find(|id| state.window(id.as_str()).is_some_and(|w| w.kind.has_tabs()))
+        })
+        .cloned()
+}
+
 pub fn shown_tabs(state: &BrowserState, window: &BrowserWindow) -> Vec<TabId> {
     let Some(active) = window.active_tab().filter(|tab| {
         state
@@ -145,17 +159,30 @@ impl AppCoordinator {
         }
         let state = self.store().snapshot();
         let requested = self.bridge.lock().gpui_requested.len();
-        self.open_new_windows(&state, &engine);
-        if show_windows_first
+        let shows_before_tabs = show_windows_first
             && self
                 .shows_windows_before_tabs
-                .load(std::sync::atomic::Ordering::Acquire)
-            && self.bridge.lock().gpui_requested.len() > requested
-        {
-            self.windows_waiting_to_show
-                .store(true, std::sync::atomic::Ordering::Release);
-            self.mark_dirty();
-            return;
+                .load(std::sync::atomic::Ordering::Acquire);
+        let primary_tabs_shown = self
+            .first_window_tabs_shown
+            .load(std::sync::atomic::Ordering::Acquire);
+        if shows_before_tabs && !primary_tabs_shown && requested == 0 {
+            let primary = primary_browser_window(&state);
+            self.open_new_windows(&state, &engine, primary.as_ref());
+            if self.bridge.lock().gpui_requested.len() > requested {
+                self.windows_waiting_to_show
+                    .store(true, std::sync::atomic::Ordering::Release);
+                self.mark_dirty();
+                return;
+            }
+        } else if !shows_before_tabs || primary_tabs_shown {
+            self.open_new_windows(&state, &engine, None);
+            if shows_before_tabs && self.bridge.lock().gpui_requested.len() > requested {
+                self.windows_waiting_to_show
+                    .store(true, std::sync::atomic::Ordering::Release);
+                self.mark_dirty();
+                return;
+            }
         }
         self.take_in_strays(&state, &engine);
         self.refresh_profile_bindings(&state);
@@ -190,6 +217,20 @@ impl AppCoordinator {
         self.bridge.lock().lifecycle.end_pass();
         self.note_shown_tabs(&state, ardia_state::store::now_ms());
         self.release_closed_hidden_pages();
+        if !primary_tabs_shown {
+            self.first_window_tabs_shown
+                .store(true, std::sync::atomic::Ordering::Release);
+            let state = self.store().snapshot();
+            let before = self.bridge.lock().gpui_requested.len();
+            self.open_new_windows(&state, &engine, None);
+            if self.bridge.lock().gpui_requested.len() > before {
+                if shows_before_tabs {
+                    self.windows_waiting_to_show
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+                self.mark_dirty();
+            }
+        }
         let state = self.store().snapshot();
         self.apply_tab_settings(&state, &engine);
         self.apply_auto_pip_for(&state, &engine);
@@ -199,12 +240,22 @@ impl AppCoordinator {
         self.apply_page_scroll_bars(state.settings.page_scroll_bars);
     }
 
-    fn open_new_windows(&self, state: &BrowserState, engine: &Arc<dyn BrowserEngine>) {
+    fn open_new_windows(
+        &self,
+        state: &BrowserState,
+        engine: &Arc<dyn BrowserEngine>,
+        only_window: Option<&WindowId>,
+    ) {
         for window in state
             .window_order
             .iter()
             .filter_map(|id| state.window(id.as_str()))
         {
+            if let Some(only) = only_window
+                && &window.id != only
+            {
+                continue;
+            }
             if let Some(kind) = utility_kind(window.kind) {
                 let fresh = self.bridge.lock().gpui_requested.insert(window.id.clone());
                 if fresh {

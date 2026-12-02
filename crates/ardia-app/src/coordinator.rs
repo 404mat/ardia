@@ -364,6 +364,7 @@ pub struct AppCoordinator {
     pub(crate) windows_waiting_to_show: AtomicBool,
     launch_tail: Mutex<Vec<crate::counted::Counted<Job>>>,
     pub(crate) shows_windows_before_tabs: AtomicBool,
+    pub(crate) first_window_tabs_shown: AtomicBool,
     pub(crate) shutting_down: Arc<AtomicBool>,
     pub(crate) quit_attempt: Mutex<Option<QuitAttempt>>,
     download_quit_holds: Mutex<HashMap<u64, DownloadQuitHold>>,
@@ -465,6 +466,7 @@ impl AppCoordinator {
             windows_waiting_to_show: AtomicBool::new(false),
             launch_tail: Mutex::new(Vec::new()),
             shows_windows_before_tabs: AtomicBool::new(false),
+            first_window_tabs_shown: AtomicBool::new(false),
             shutting_down,
             quit_attempt: Mutex::new(None),
             download_quit_holds: Mutex::new(HashMap::new()),
@@ -714,6 +716,33 @@ impl AppCoordinator {
         crate::config_theme::start(self, config_dir);
     }
 
+    pub fn start_plugins_async(self: &Arc<Self>, data_dir: &std::path::Path, scratch: bool) {
+        let started = std::time::Instant::now();
+        let service = crate::plugins::create(self, data_dir, scratch);
+        let config_dir = service.folders().config_dir.clone();
+        *self.plugins.lock() = Some(service.clone());
+        crate::config_problems::start(self);
+        crate::config_theme::start(self, config_dir);
+        let bg_service = service.clone();
+        let bg_dir = data_dir.to_path_buf();
+        if crate::counted::thread_under("plugins-start", crate::counted::token(), move || {
+            crate::plugins::finish_start(&bg_service, &bg_dir);
+            ardia_telemetry::counts::add(
+                PLUGIN_START_MS,
+                started.elapsed().as_millis().min(u128::from(u32::MAX)) as u64,
+            );
+        })
+        .is_err()
+        {
+            log::warn!("couldn't start plugins in the background; starting synchronously");
+            crate::plugins::finish_start(&service, data_dir);
+            ardia_telemetry::counts::add(
+                PLUGIN_START_MS,
+                started.elapsed().as_millis().min(u128::from(u32::MAX)) as u64,
+            );
+        }
+    }
+
     pub fn plugin_service(&self) -> Option<Arc<crate::plugins::PluginService>> {
         self.plugins.lock().clone()
     }
@@ -912,10 +941,9 @@ impl AppCoordinator {
         self.reclaim_dropped_crx_at_launch();
         self.after_first_windows(|_| crate::app_icon_choice::restore());
         crate::system_probe::prewarm_login_item();
-        crate::system_probe::prewarm_default_browser();
         let launch_consent = crate::counted::token();
-        std::thread::spawn(move || {
-            if crate::system_probe::is_default_browser() {
+        crate::system_probe::prewarm_default_browser_then(move |is_default| {
+            if is_default {
                 ardia_telemetry::counts::add_for(
                     launch_consent.as_ref(),
                     "launches_as_default_browser",
@@ -5495,6 +5523,68 @@ mod tests {
         app.pump();
         app.pump();
         assert_eq!(ran.load(Ordering::SeqCst), 1, "and only once");
+    }
+
+    #[test]
+    fn launch_opens_focused_window_before_secondary_windows() {
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("unit-multi"),
+        ));
+        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let engine: Arc<dyn BrowserEngine> = mock.clone();
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        app.show_windows_before_tabs();
+        let first = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("https://first.example/".into()),
+                frame: None,
+            })
+            .expect("first window")
+            .window
+            .expect("first id");
+        let second = app
+            .dispatch_action(Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("https://second.example/".into()),
+                frame: None,
+            })
+            .expect("second window")
+            .window
+            .expect("second id");
+        assert_eq!(app.focused_window().as_ref(), Some(&second));
+        app.start();
+        let opened_pass_1: Vec<WindowId> = app
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                ShellEffect::OpenBrowserWindow { window, .. } => Some(window),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(opened_pass_1, vec![second]);
+        assert!(mock.live_tabs().is_empty());
+        app.pump();
+        let opened_pass_2: Vec<WindowId> = app
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                ShellEffect::OpenBrowserWindow { window, .. } => Some(window),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(opened_pass_2, vec![first]);
+        assert_eq!(mock.live_tabs().len(), 1);
+        app.pump();
+        assert_eq!(mock.live_tabs().len(), 2);
     }
 
     #[test]

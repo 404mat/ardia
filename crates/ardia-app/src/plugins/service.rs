@@ -491,10 +491,24 @@ impl PluginService {
     }
 
     pub fn start(&self) {
+        self.start_inner(false);
+    }
+
+    pub fn start_if_running(&self) -> bool {
+        self.start_inner(true)
+    }
+
+    fn start_inner(&self, respect_stopped: bool) -> bool {
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         let listings = self.folders.list();
         let records = read_records(&self.folders.data_dir);
         let eager: Vec<String> = {
             let mut state = self.state.lock();
+            if respect_stopped && state.stopped {
+                return false;
+            }
             state.listings = listings.into_iter().map(|l| (l.name.clone(), l)).collect();
             state.records = records;
             state.stopped = false;
@@ -505,11 +519,24 @@ impl PluginService {
                 .collect()
         };
         for name in eager {
+            if respect_stopped && self.state.lock().stopped {
+                return false;
+            }
             self.supervise(&name);
         }
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         self.reconcile_programs();
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         self.reconcile_official();
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         self.env.notify();
+        true
     }
 
     pub fn rescan(&self) {
