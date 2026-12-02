@@ -1,0 +1,8 @@
+{
+  "kind": "confirm",
+  "title": "Remove “Work” from Sync?",
+  "message": "It leaves this list on all your devices. A device that still has this profile keeps it, and it comes back here.",
+  "confirmTitle": "Remove",
+  "cancelTitle": "Cancel",
+  "destructive": true
+}
