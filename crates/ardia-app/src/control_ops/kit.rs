@@ -95,6 +95,32 @@ pub fn refused(message: impl Into<String>) -> ControlError {
     ControlError::new("refused", message)
 }
 
+const ASKING_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+pub async fn answered_while_connected(
+    weak: std::sync::Weak<AppCoordinator>,
+    connection: u64,
+    (mut reply, asked): (
+        futures::channel::oneshot::Receiver<Option<bool>>,
+        crate::close_warnings::WarningAsk,
+    ),
+) -> Option<bool> {
+    let mut taken_away = false;
+    loop {
+        match futures::future::select(&mut reply, super::targets::timer(ASKING_POLL)).await {
+            futures::future::Either::Left((answer, _)) => return answer.ok().flatten(),
+            futures::future::Either::Right(_) => {
+                let gone = weak.upgrade().is_none_or(|c| {
+                    !c.program_control_on() || !c.control_connection_live(connection)
+                });
+                if gone && !taken_away {
+                    taken_away = asked.take_away();
+                }
+            }
+        }
+    }
+}
+
 pub fn unseen(outcome: impl std::fmt::Display) -> ControlError {
     refused(format!(
         "{outcome}: Ardia asks the user first, and nobody can see that question here (Ardia runs in the background, or the question couldn't be shown)."

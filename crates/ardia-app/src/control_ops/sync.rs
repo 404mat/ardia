@@ -361,12 +361,12 @@ fn devices(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError>
 
 fn send_tab(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
     let checked = sendable(c, &p);
-    let (tab, device) = match checked {
+    let (tab, url, device) = match checked {
         Ok(found) => found,
         Err(e) => return done(Err(e)),
     };
     let device_id = device["id"].as_str().unwrap_or_default().to_owned();
-    let queued = ui_bridge::send_tab(c, tab, device_id, still_wanted(c, connection));
+    let queued = ui_bridge::send_tab(c, tab, device_id, url, still_wanted(c, connection));
     later(c, done, async move {
         if !queued.await.unwrap_or(false) {
             return Err(didnt("the tab wasn't queued for the device."));
@@ -375,7 +375,10 @@ fn send_tab(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
     });
 }
 
-fn sendable(c: &AppCoordinator, p: &Value) -> Result<(ardia_state::TabId, Value), ControlError> {
+fn sendable(
+    c: &AppCoordinator,
+    p: &Value,
+) -> Result<(ardia_state::TabId, String, Value), ControlError> {
     let s = writable(c, "sending a tab")?;
     let t = tab_of(&now(c), p.get("tab"))?;
     let lower = t.url.to_ascii_lowercase();
@@ -396,7 +399,7 @@ fn sendable(c: &AppCoordinator, p: &Value) -> Result<(ardia_state::TabId, Value)
             ),
         ));
     };
-    Ok((t.id.clone(), device))
+    Ok((t.id.clone(), t.url.clone(), device))
 }
 const ADDING: &str = "adding a profile from your other devices";
 const REMOVING: &str = "removing a profile from sync";
@@ -540,7 +543,7 @@ fn remove_remote(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
     );
     let weak = c.weak();
     later(c, done, async move {
-        let answer = answer.await.ok().flatten();
+        let answer = super::kit::answered_while_connected(weak.clone(), connection, answer).await;
         let c = upgraded(&weak)?;
         if !c.program_control_on() || !c.control_connection_live(connection) {
             return Err(failed(super::kit::STOPPED));

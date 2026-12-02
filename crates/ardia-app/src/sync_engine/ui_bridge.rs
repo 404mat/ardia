@@ -897,10 +897,11 @@ pub fn send_tab(
     coordinator: &AppCoordinator,
     tab: ardia_state::TabId,
     device: String,
+    checked_url: String,
     still_wanted: impl FnOnce() -> bool + Send + 'static,
 ) -> futures::channel::oneshot::Receiver<bool> {
     on_sync_thread(coordinator, false, move |engine| {
-        still_wanted() && engine.send_tab(&tab, &device)
+        engine.send_tab_if(&tab, &device, Some(&checked_url), still_wanted)
     })
 }
 

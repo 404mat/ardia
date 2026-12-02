@@ -2291,20 +2291,29 @@ impl SyncEngine {
     }
 
     pub fn send_tab(&self, tab: &ardia_state::TabId, device: &str) -> bool {
+        self.send_tab_if(tab, device, None, || true)
+    }
+
+    pub fn send_tab_if(
+        &self,
+        tab: &ardia_state::TabId,
+        device: &str,
+        checked_url: Option<&str>,
+        still_wanted: impl FnOnce() -> bool,
+    ) -> bool {
         if self.stopping() || self.status().state == SyncState::Locked {
             return false;
         }
         let queued = {
             let inner = self.inner.lock();
+            let state = self.host.state();
+            let moved = checked_url
+                .is_some_and(|url| state.tab(tab.as_str()).is_none_or(|now| now.url != url));
+            if moved || !still_wanted() {
+                return false;
+            }
             let mut doc = inner.doc.lock();
-            adapters::tabs::queue_send(
-                &mut doc,
-                &inner.scopes,
-                &self.host.state(),
-                tab,
-                device,
-                now_ms(),
-            )
+            adapters::tabs::queue_send(&mut doc, &inner.scopes, &state, tab, device, now_ms())
         };
         if queued {
             self.save();
