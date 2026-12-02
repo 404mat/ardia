@@ -103,6 +103,7 @@ object PhonePages {
         made.onPrivateBrowsingEnded = ::privateBrowsingEnded
         made.addPrivateSessionEndListener { session -> downloadNotices(context).endPrivateSession(session) }
         made.onPageNightChange = { night -> pageSink?.invoke(mapOf("name" to "pages.dark", "dark" to night)) }
+        made.onPageMedia = { payload -> pageSink?.invoke(payload) }
         made.onScriptletPage = { isPrivate -> pageSink?.invoke(mapOf("name" to "pages.scriptlets", "isPrivate" to isPrivate)) }
         made.pageNight = sitePreferences.pageNight
         made.onNightShadeVerdict = { use -> scope.launch(Dispatchers.IO) { PendingCounts.add(context, PendingCounts.nightShadeField(use), UsageConsent.window(context)) } }
@@ -217,6 +218,10 @@ object PhonePages {
     fun require(pageId: String): Page = page(pageId) ?: throw CodedException("ERR_NO_PAGE", "No page is open with id $pageId", null)
 
     private var shownPageId: String? = null
+
+    fun mediaCommand(pageId: String, command: String, seconds: Double?): Boolean = shared?.mediaCommand(pageId, command, seconds) ?: false
+
+    fun parksMedia(view: android.view.View): Boolean = shared?.parksMedia(view) == true
 
     fun setShownPage(pageId: String?) {
         shownPageId = pageId

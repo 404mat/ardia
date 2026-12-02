@@ -787,6 +787,9 @@ impl AppCoordinator {
         if let Some(engine_tab) = active {
             let current = self.bridge.lock().engine_active.get(&window.id).copied();
             if current != Some(engine_tab) {
+                if let Some(previous) = current {
+                    self.cancel_scroll_for_engine_tab(previous);
+                }
                 let now = std::time::Instant::now();
                 self.bridge
                     .lock()
@@ -841,6 +844,7 @@ impl AppCoordinator {
             }
             self.note_tab_left_screen(tab);
             if let Some(engine_tab) = self.engine_tab(tab) {
+                self.cancel_scroll_for_engine_tab(engine_tab);
                 let _ = engine.note_shown(engine_tab, false);
                 let _ =
                     engine.tab_command(engine_tab, ardia_engine::TabCommand::ExitExclusiveAccess);
@@ -1835,6 +1839,27 @@ impl AppCoordinator {
         self.mark_dirty();
     }
 
+    fn cancel_scroll_for_engine_tab(&self, engine_tab: EngineTabId) {
+        #[cfg(target_os = "macos")]
+        {
+            let Some(side) = self.side() else {
+                return;
+            };
+            let handle = side
+                .borrow()
+                .views
+                .get(&engine_tab)
+                .map(|view| view.handle().0.cast_const());
+            if let Some(handle) = handle {
+                unsafe {
+                    crate::scroll_phase::cancel_for_ancestor_view_ptr(handle);
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = engine_tab;
+    }
+
     pub(crate) fn unbind_tab(&self, tab: &TabId) {
         let engine_tab = {
             let mut bridge = self.bridge.lock();
@@ -1864,6 +1889,7 @@ impl AppCoordinator {
             self.clear_page_media(tab);
         }
         if let Some(engine_tab) = engine_tab {
+            self.cancel_scroll_for_engine_tab(engine_tab);
             self.drop_tab_held_prompts(engine_tab);
             if let Some(side) = self.side() {
                 let (view, devtools) = {

@@ -811,6 +811,7 @@ impl AppCoordinator {
         self.install_webkit_services();
         crate::mouse_shortcuts::install(self.weak());
         crate::mouse_gestures::install(self.weak());
+        crate::scroll_phase::install();
         crate::scroll_zoom::install(self.weak());
         crate::page_window_drag::install(self.weak());
         crate::peek_links::watch_mouse();
@@ -1817,11 +1818,11 @@ impl AppCoordinator {
         }
     }
 
-    pub fn open_url(&self, url: &str) {
-        self.open_url_at(url, Batch::SINGLE);
+    pub fn open_url(&self, url: &str) -> bool {
+        self.open_url_at(url, Batch::SINGLE)
     }
 
-    pub fn open_url_at(&self, url: &str, batch: Batch) {
+    pub fn open_url_at(&self, url: &str, batch: Batch) -> bool {
         let state = self.store.snapshot();
         let scripted =
             state.settings.allow_javascript_from_apple_events && crate::links::runs_javascript(url);
@@ -1831,7 +1832,8 @@ impl AppCoordinator {
         else {
             ardia_telemetry::counts::count("incoming_links_refused");
             log::info!("refused a link from another app that Ardia doesn't open");
-            return self.settle_link(batch, None);
+            self.settle_link(batch, None);
+            return false;
         };
         let source = crate::link_sources::take(&url);
         if let Some(dir) = self.config.data_dir.as_deref() {
@@ -1872,6 +1874,7 @@ impl AppCoordinator {
             }
             me.route_external_link(url, source, batch, return_to);
         });
+        true
     }
 
     fn route_external_link(
