@@ -770,6 +770,16 @@ class LoginStoreTest {
     }
 
     @Test
+    fun aCipherThatNeedsTheUserAgainIsRecognisedEvenWhenTheProviderWrapsTheError() {
+        val needsTheUser = android.security.keystore.UserNotAuthenticatedException()
+        assertTrue(LoginStore.needsTheUserAgain(needsTheUser))
+        assertTrue(LoginStore.needsTheUserAgain(javax.crypto.IllegalBlockSizeException("doFinal").apply { initCause(needsTheUser) }))
+        assertTrue(LoginStore.needsTheUserAgain(java.security.ProviderException("outer").apply { initCause(javax.crypto.IllegalBlockSizeException("inner").apply { initCause(android.security.keystore.KeyPermanentlyInvalidatedException()) }) }))
+        assertFalse(LoginStore.needsTheUserAgain(javax.crypto.BadPaddingException("wrong key")))
+        assertFalse(LoginStore.needsTheUserAgain(javax.crypto.IllegalBlockSizeException("doFinal").apply { initCause(IllegalStateException("broken")) }))
+    }
+
+    @Test
     fun aCountKeepsTheConsentWindowItsEventHappenedIn() {
         val rig = ready()
         rig.window = 1L

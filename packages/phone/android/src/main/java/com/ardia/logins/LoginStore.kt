@@ -252,7 +252,7 @@ class LoginStore(
         val unwrapped = try {
             authorized.doFinal(wrapped)
         } catch (error: Exception) {
-            if (isLockout(error)) {
+            if (needsTheUserAgain(error)) {
                 lab("the authorized key needs the user again; nothing changes")
                 return@locked null
             }
@@ -285,9 +285,6 @@ class LoginStore(
             unwrapped.fill(0)
         }
     }
-
-    private fun isLockout(error: Exception): Boolean =
-        error.javaClass.name.let { it == "android.security.keystore.UserNotAuthenticatedException" || it == "android.security.keystore.KeyPermanentlyInvalidatedException" }
 
     private fun brokenLocked(activation: String, why: String) {
         val at = now()
@@ -481,6 +478,21 @@ class LoginStore(
 
     companion object {
         private const val WRAPPED_BYTES = 256
+        private const val KEY_USER_NOT_AUTHENTICATED = -26
+
+        fun needsTheUserAgain(error: Throwable): Boolean = generateSequence(error) { it.cause }.take(8).any { cause ->
+            when (cause.javaClass.name) {
+                "android.security.keystore.UserNotAuthenticatedException", "android.security.keystore.KeyPermanentlyInvalidatedException" -> true
+                "android.security.KeyStoreException" -> keystoreWantsTheUser(cause)
+                else -> false
+            }
+        }
+
+        private fun keystoreWantsTheUser(error: Throwable): Boolean {
+            if (android.os.Build.VERSION.SDK_INT >= 33 && error is android.security.KeyStoreException) return error.requiresUserAuthentication()
+            val code = runCatching { error.javaClass.getMethod("getErrorCode").invoke(error) as? Int }.getOrNull()
+            return code == KEY_USER_NOT_AUTHENTICATED || error.message?.contains("not authenticated", ignoreCase = true) == true
+        }
         const val REBUILD_BACKOFF_MILLIS = 10L * 60 * 1000
         private val version = MutableStateFlow(0L)
 

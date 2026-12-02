@@ -459,8 +459,9 @@ from every other app. The user's own autofill service keeps working in Ardia's p
   isn't rebuilt again for 10 minutes, so a phone that keeps failing doesn't loop, while an activation that filled
   gets its own rebuild. A state file that is gone or malformed at fill time takes the same path; one that can't be
   read right now changes nothing. A row whose seal isn't a well-formed password envelope (version byte, nonce, tag)
-  stays in the index, as the companion budgets it, but is never offered. A user who
-  isn't authenticated any more changes nothing.
+  stays in the index, as the companion budgets it, but is never offered. A key that needs the user again changes
+  nothing, including when the platform wraps that error (an auth-per-use RSA key fails at `doFinal` with
+  `IllegalBlockSizeException`, caused by a Keystore error that requires user authentication).
 - **Plainly:** a password already handed to the page cannot be recalled. During a fill the app briefly holds a key
   that can open any synced password; it lives inside one function and is wiped. Android's sync already derives that
   key in the app process, so this adds only the fill path.
