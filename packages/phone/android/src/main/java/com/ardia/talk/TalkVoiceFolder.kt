@@ -101,8 +101,15 @@ object TalkVoiceFolder {
         return Lease(folder) { state.give(folder.name) }
     }
 
+    private fun reclaimAbandoned(store: File) {
+        store.listFiles()?.filter { it.name.startsWith(INCOMING_PREFIX) }?.forEach { it.deleteRecursively() }
+    }
+
     fun use(store: File, files: List<Pinned> = FILES): Lease? =
-        if (!store.isDirectory) null else exclusive(store) { state -> staged(store, files)?.let { lease(state, it) } }
+        if (!store.isDirectory) null else exclusive(store) { state ->
+            reclaimAbandoned(store)
+            staged(store, files)?.let { lease(state, it) }
+        }
 
     fun install(
         store: File,
@@ -110,10 +117,10 @@ object TalkVoiceFolder {
         freeBytes: (File) -> Long = { it.usableSpace },
         open: (Pinned) -> InputStream,
     ): Lease = exclusive(store) { state ->
+        reclaimAbandoned(store)
         staged(store, files)?.let { return@exclusive lease(state, it) }
         val key = key(files)
         val ready = File(store, READY_PREFIX + key)
-        store.listFiles()?.filter { it.name.startsWith(INCOMING_PREFIX) }?.forEach { it.deleteRecursively() }
         if (ready.exists() && !state.held(ready.name) && !ready.deleteRecursively()) {
             throw IllegalStateException("a broken voice copy can't be removed")
         }
