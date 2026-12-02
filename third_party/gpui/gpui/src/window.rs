@@ -5676,6 +5676,12 @@ impl Window {
         self.pending_asset_loads
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn debug_bounds(&self, selector: &str) -> Option<Bounds<Pixels>> {
+        self.rendered_frame.debug_bounds.get(selector).copied()
+    }
+
     #[allow(missing_docs)]
     pub fn capture_debug_bounds<R>(
         &mut self,
