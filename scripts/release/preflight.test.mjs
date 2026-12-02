@@ -330,7 +330,7 @@ function preflightStep() {
   return body.split("\n").map((line) => line.slice(10)).join("\n");
 }
 
-function runPreflightStep({ dryRun, published, alreadyReleased, version = "1.2.3-nightly.2", latest = "v1.2.2", outage = "", fullGpui = true }) {
+function runPreflightStep({ dryRun, published, alreadyReleased, version = "1.2.3-nightly.2", latest = "v1.2.2", outage = "", fullGpui = true, checkRuns = "1\tcompleted\tsuccess\tGPUI crates" }) {
   const dir = mkdtempSync(join(tmpdir(), "ac-preflight-step-"));
   const bin = join(dir, "bin");
   mkdirSync(bin);
@@ -339,7 +339,9 @@ function runPreflightStep({ dryRun, published, alreadyReleased, version = "1.2.3
   mkdirSync(join(dir, "engine"));
   const stub = (path, body) => { writeFileSync(path, `#!/usr/bin/env bash\n${body}\n`); chmodSync(path, 0o755); };
   stub(join(dir, "engine/engine-key.sh"), "echo 0123456789abcdef0123");
-  stub(join(bin, "gh"), `case "$*" in *workflows/gpui.yml/runs*event=push*) echo ${fullGpui ? 1 : 0}; exit 0 ;; *workflows/gpui.yml/runs*) echo 1; exit 0 ;; *check-runs*) echo "completed success GPUI crates"; exit 0 ;; esac\ncase "$*" in ${outage || "never-matches"}) echo "HTTP 503: Service Unavailable (https://api.github.com/repos/ardia-browser/ardia/releases)" >&2; exit 1 ;; esac\ncase "$*" in *--json*) echo "${latest}"; exit 0 ;; esac\n${published ? "exit 0" : 'echo "release not found" >&2; exit 1'}`);
+  const checkRunsFile = join(dir, "check-runs.tsv");
+  writeFileSync(checkRunsFile, `${checkRuns}\n`);
+  stub(join(bin, "gh"), `case "$*" in *workflows/gpui.yml/runs*event=push*) echo ${fullGpui ? 1 : 0}; exit 0 ;; *workflows/gpui.yml/runs*) echo 1; exit 0 ;; *check-runs*) cat "${checkRunsFile}"; exit 0 ;; esac\ncase "$*" in ${outage || "never-matches"}) echo "HTTP 503: Service Unavailable (https://api.github.com/repos/ardia-browser/ardia/releases)" >&2; exit 1 ;; esac\ncase "$*" in *--json*) echo "${latest}"; exit 0 ;; esac\n${published ? "exit 0" : 'echo "release not found" >&2; exit 1'}`);
   stub(join(bin, "node"), `out=""; while [ $# -gt 0 ]; do [ "$1" = --values-out ] && out="$2"; shift; done; printf 'release_build=41\\nalready_released=${alreadyReleased}\\n' > "$out"`);
   const result = spawnSync("bash", ["-c", preflightStep()], {
     cwd: dir,
@@ -402,4 +404,46 @@ test("a GitHub outage while looking a release up stops the preflight job instead
   assert.match(latest.output, /::error::couldn't ask GitHub for the latest release, so this stops rather than guess: HTTP 503/);
   const absent = runPreflightStep({ dryRun: false, published: false, alreadyReleased: "none", version: "1.2.3" });
   assert.equal(absent.status, 0, absent.output);
+});
+
+test("release preflight evaluates only the latest check run per name and ignores Land queue checks", () => {
+  const superseded = runPreflightStep({
+    dryRun: true,
+    published: false,
+    alreadyReleased: "none",
+    checkRuns: [
+      "200\tcompleted\tsuccess\tGPUI crates",
+      "100\tcompleted\tfailure\tGPUI crates",
+      "150\tcompleted\tcancelled\tCommand",
+      "250\tcompleted\tsuccess\tCommand",
+      "300\tcompleted\tcancelled\tevaluate",
+      "301\tin_progress\tnull\tLand gate",
+      "302\tcompleted\tfailure\tsweep",
+    ].join("\n"),
+  });
+  assert.equal(superseded.status, 0, superseded.output);
+
+  const newerFailure = runPreflightStep({
+    dryRun: true,
+    published: false,
+    alreadyReleased: "none",
+    checkRuns: [
+      "100\tcompleted\tsuccess\tGPUI crates",
+      "200\tcompleted\tfailure\tGPUI crates",
+    ].join("\n"),
+  });
+  assert.notEqual(newerFailure.status, 0);
+  assert.match(newerFailure.output, /has failed checks: completed failure GPUI crates/);
+
+  const newerRunning = runPreflightStep({
+    dryRun: true,
+    published: false,
+    alreadyReleased: "none",
+    checkRuns: [
+      "100\tcompleted\tsuccess\tGPUI crates",
+      "200\tin_progress\tnull\tGPUI crates",
+    ].join("\n"),
+  });
+  assert.notEqual(newerRunning.status, 0);
+  assert.match(newerRunning.output, /still has checks running: in_progress null GPUI crates/);
 });

@@ -130,7 +130,12 @@ pub fn sidebar_tokens(dark: bool, high_contrast: bool) -> SidebarTokens {
 }
 
 pub fn tokens_of(c: &Chrome) -> SidebarTokens {
-    sidebar_tokens(c.p.dark, c.look.theme.high_contrast_text)
+    let mut tokens = sidebar_tokens(c.p.dark, c.look.theme.high_contrast_text);
+    if c.look.theme.adaptive_ink && c.look.theme.custom.is_some() {
+        tokens.new_tab_label = c.p.text_secondary;
+        tokens.new_tab_icon = c.p.icon;
+    }
+    tokens
 }
 
 pub fn quiet(c: &Chrome) -> bool {

@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::future::Future;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ardia_telemetry::Consent;
@@ -42,6 +42,10 @@ impl Ord for Scheduled {
 struct TimerState {
     queue: BinaryHeap<Scheduled>,
     next_seq: u64,
+    #[cfg(test)]
+    on_wait_for: Option<(Instant, std::sync::mpsc::Sender<()>)>,
+    #[cfg(test)]
+    stop: bool,
 }
 
 struct TimerWheel {
@@ -70,6 +74,10 @@ impl TimerWheel {
             state: Mutex::new(TimerState {
                 queue: BinaryHeap::new(),
                 next_seq: 0,
+                #[cfg(test)]
+                on_wait_for: None,
+                #[cfg(test)]
+                stop: false,
             }),
             wake: Condvar::new(),
         });
@@ -81,12 +89,24 @@ impl TimerWheel {
                     let due_jobs = {
                         let mut state = worker.state.lock();
                         loop {
+                            #[cfg(test)]
+                            if state.stop {
+                                return;
+                            }
                             let Some(due) = state.queue.peek().map(|item| item.due) else {
                                 worker.wake.wait(&mut state);
                                 continue;
                             };
                             let now = Instant::now();
                             if due > now {
+                                #[cfg(test)]
+                                if let Some((target, tx)) = state.on_wait_for.take() {
+                                    if due >= target {
+                                        let _ = tx.send(());
+                                    } else {
+                                        state.on_wait_for = Some((target, tx));
+                                    }
+                                }
                                 worker.wake.wait_for(&mut state, due - now);
                                 continue;
                             }
@@ -136,18 +156,6 @@ fn schedule(delay: Duration, job: impl FnOnce() + Send + 'static) -> bool {
     };
     wheel.push_at(Instant::now() + delay, job);
     true
-}
-
-fn schedule_repeat(me: Weak<AppCoordinator>, delay: Duration, job: fn(&AppCoordinator)) -> bool {
-    schedule(delay, move || {
-        let Some(coordinator) = me.upgrade() else {
-            return;
-        };
-        if !coordinator.is_shutting_down() {
-            coordinator.post(job);
-        }
-        schedule_repeat(me, delay, job);
-    })
 }
 
 pub(crate) type Token = Option<Consent>;
@@ -242,6 +250,25 @@ pub(crate) fn thread_under(
         .map(|_| ())
 }
 
+pub(crate) fn schedule_under(
+    name: &str,
+    delay: Duration,
+    job: impl FnOnce() + Send + 'static,
+) -> bool {
+    let scope = ardia_telemetry::scope::Carried::here();
+    let carried = carried();
+    let started = schedule(delay, move || {
+        scope.run(|| {
+            let _counting = carried.enter();
+            job();
+        });
+    });
+    if !started {
+        log::debug!("a {name} timer didn't start");
+    }
+    started
+}
+
 pub(crate) fn sleep_under(name: &str, delay: Duration) -> oneshot::Receiver<()> {
     let (done, wait) = oneshot::channel();
     if !schedule(delay, move || {
@@ -254,7 +281,11 @@ pub(crate) fn sleep_under(name: &str, delay: Duration) -> oneshot::Receiver<()> 
 
 impl AppCoordinator {
     pub(crate) fn spawn_under(&self, token: Token, task: impl Future<Output = ()> + 'static) {
-        self.spawn_uncounted(counting_in(token, task));
+        let ticket = crate::request_ticket::current();
+        self.spawn_uncounted(counting_in(
+            token,
+            crate::request_ticket::carried(ticket, task),
+        ));
     }
 
     pub(crate) fn post_under(
@@ -298,10 +329,6 @@ impl AppCoordinator {
             log::debug!("a {name} timer didn't start");
         }
         started
-    }
-
-    pub(crate) fn repeat_while_alive(&self, delay: Duration, job: fn(&AppCoordinator)) -> bool {
-        schedule_repeat(self.weak(), delay, job)
     }
 }
 
@@ -409,7 +436,7 @@ mod timer_tests {
 
     use parking_lot::Mutex;
 
-    use super::{TIMER_WHEEL, TimerWheel, get_or_start, schedule};
+    use super::{TimerWheel, get_or_start, schedule};
 
     #[test]
     fn failed_timer_start_retries_and_caches_once_started() {
@@ -438,7 +465,7 @@ mod timer_tests {
 
     #[test]
     fn earlier_deadline_wakes_and_runs_before_later_deadline() {
-        let wheel = get_or_start(&TIMER_WHEEL, TimerWheel::start).expect("timer wheel starts");
+        let wheel = TimerWheel::start().expect("timer wheel starts");
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         wheel.push_at(Instant::now(), move || {
@@ -466,17 +493,25 @@ mod timer_tests {
             .expect("later timer should still run");
         assert_eq!([first, second], ["early", "late"]);
 
+        let (waiting_tx, waiting_rx) = mpsc::channel();
+        wheel.state.lock().on_wait_for =
+            Some((Instant::now() + Duration::from_secs(30), waiting_tx));
+        wheel.push_at(Instant::now() + Duration::from_secs(60), || {});
+        waiting_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker should enter timed wait for the 60s deadline");
         let (wake_tx, wake_rx) = mpsc::channel();
-        assert!(schedule(Duration::from_secs(60), || {}));
-        assert!(schedule(Duration::from_millis(10), move || {
+        wheel.push_at(Instant::now() + Duration::from_millis(10), move || {
             let _ = wake_tx.send("woke");
-        }));
+        });
         assert_eq!(
             wake_rx
                 .recv_timeout(Duration::from_secs(5))
                 .expect("earlier timer should wake a sleeping worker"),
             "woke"
         );
+        wheel.state.lock().stop = true;
+        wheel.wake.notify_one();
     }
 
     #[test]

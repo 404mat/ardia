@@ -111,6 +111,7 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"WKNavigationResponse", "response", () -> Got);
     inst!(a, c"NSObject", "performSelectorOnMainThread:withObject:waitUntilDone:", (Sel, Maybe, Bool) -> ());
     inst!(a, ?c"WKWebView", "_isPlayingAudio", () -> Bool);
+    inst!(a, ?c"WKWebView", "_doAfterNextPresentationUpdate:", (Block) -> ());
     inst!(a, c"NSObject", "addObserver:forKeyPath:options:context:", (Object, &NSString, usize, *mut c_void) -> ());
     inst!(a, c"NSObject", "removeObserver:forKeyPath:", (Object, &NSString) -> ());
     inst!(a, c"WKNavigationAction", "shouldPerformDownload", () -> Bool);
@@ -374,6 +375,17 @@ fn message_sends(a: &mut Audit) {
     class!(a, c"NSOperationQueue", "mainQueue", () -> MaybeGot);
     inst!(a, c"NSWindow", "isVisible", () -> Bool);
     inst!(a, c"NSWindow", "orderOut:", (*const AnyObject) -> ());
+    inst!(a, c"NSApplication", "isActive", () -> Bool);
+    inst!(a, c"NSApplication", "keyWindow", () -> MaybeGot);
+    inst!(a, c"NSWindow", "windowController", () -> MaybeGot);
+    inst!(a, c"NSWindow", "makeKeyAndOrderFront:", (*const AnyObject) -> ());
+    inst!(a, c"NSView", "hitTest:", (NSPoint) -> *mut NSView);
+    inst!(a, c"NSResponder", "keyDown:", (&NSEvent) -> ());
+    inst!(a, c"NSView", "performKeyEquivalent:", (&NSEvent) -> Bool);
+    inst!(a, c"NSResponder", "resignFirstResponder", () -> Bool);
+    inst!(a, c"NSView", "superview", () -> MaybeGot);
+    inst!(a, ?c"WKWebView", "fullscreenState", () -> isize);
+    inst!(a, ?c"WKFullScreenWindowController", "requestExitFullScreen", () -> ());
 
     inst!(a, ?c"WKWebsiteDataStore", "set_delegate:", (Object) -> ());
     inst!(a, ?c"WKWebsiteDataStore", "_processPersistentNotificationClick:completionHandler:", (Object, &block2::DynBlock<dyn Fn(Bool)>) -> ());
@@ -414,6 +426,15 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"UNNotificationRequest", "identifier", () -> *mut NSString);
     class!(a, c"NSApplication", "sharedApplication", () -> MaybeGot);
     inst!(a, c"NSApplication", "activateIgnoringOtherApps:", (Bool) -> ());
+    inst!(a, c"NSApplication", "isActive", () -> Bool);
+    class!(a, c"NSRunningApplication", "currentApplication", () -> MaybeGot);
+    inst!(a, c"NSRunningApplication", "activateWithOptions:", (usize) -> Bool);
+    inst!(a, c"NSView", "superview", () -> MaybeGot);
+    inst!(a, c"NSView", "isHidden", () -> Bool);
+    inst!(a, c"NSView", "setHidden:", (Bool) -> ());
+    inst!(a, c"NSWindow", "isMiniaturized", () -> Bool);
+    inst!(a, c"NSWindow", "deminiaturize:", (*const AnyObject) -> ());
+    inst!(a, c"NSWindow", "makeKeyAndOrderFront:", (*const AnyObject) -> ());
     class!(a, ?c"WKWebsiteDataStore", "_sharedServiceWorkerNotificationManager", () -> *const Opaque);
     inst!(a, ?c"WKProcessPool", "_notificationManagerForTesting", () -> *const Opaque);
     let _: Option<(Block, Opaque, &NSEvent, NSString)> = None;

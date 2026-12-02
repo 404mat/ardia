@@ -279,6 +279,7 @@ struct Recorded {
     hook_asks: Vec<HookAsk>,
     content_blocker: Option<crate::site::model::ContentBlockerView>,
     views: HashMap<TabId, (usize, usize)>,
+    devtools_layouts: HashMap<TabId, ardia_engine::DevToolsLayout>,
     page_focus_refused: std::collections::HashSet<TabId>,
     page_frames: HashMap<TabId, ardia_engine::PageFrame>,
     page_overlays: HashMap<TabId, crate::window::page_overlays::PageOverlay>,
@@ -306,7 +307,7 @@ struct Recorded {
     settings_values: HashMap<crate::settings::data::SettingsQuery, serde_json::Value>,
     settings_revisions: HashMap<crate::settings::data::SettingsQuery, u64>,
     settings_revision: u64,
-    settings_replies: Vec<(String, serde_json::Value)>,
+    settings_replies: Vec<(String, Result<serde_json::Value, String>)>,
     menu_pick: Option<Option<String>>,
     prompt_answer: Option<Option<String>>,
     arc_themes: Vec<crate::host::ArcThemeChoice>,
@@ -325,6 +326,8 @@ struct Recorded {
     suggestion_asks: Vec<SuggestionAsk>,
     downloads: Option<crate::host::DownloadSettings>,
     live_pointer: Option<gpui::Point<gpui::Pixels>>,
+    #[cfg(test)]
+    scrolled_down: std::collections::HashSet<TabId>,
 }
 
 pub struct MockUiHost {
@@ -373,6 +376,12 @@ impl MockUiHost {
             .collect();
     }
 
+    #[cfg(test)]
+    pub fn scroll_toolbar_down(&self, tab: &TabId) {
+        self.recorded.lock().scrolled_down.insert(tab.clone());
+        self.signal.emit(HostTopics::PAGE);
+    }
+
     pub fn set_live_pointer(&self, at: Option<gpui::Point<gpui::Pixels>>) {
         self.recorded.lock().live_pointer = at;
     }
@@ -393,7 +402,14 @@ impl MockUiHost {
         self.recorded
             .lock()
             .settings_replies
-            .push((variant.to_owned(), value));
+            .push((variant.to_owned(), Ok(value)));
+    }
+
+    pub fn refuse_settings(&self, variant: &str, problem: &str) {
+        self.recorded
+            .lock()
+            .settings_replies
+            .push((variant.to_owned(), Err(problem.to_owned())));
     }
 
     pub fn settings_calls(&self) -> Vec<crate::settings::data::SettingsCall> {
@@ -635,6 +651,14 @@ impl MockUiHost {
         let page = page.map_or(0, |view| view.as_ptr() as usize);
         let devtools = devtools.map_or(0, |view| view.as_ptr() as usize);
         self.recorded.lock().views.insert(tab, (page, devtools));
+    }
+
+    pub fn set_devtools_layout(&self, tab: TabId, layout: Option<ardia_engine::DevToolsLayout>) {
+        let mut recorded = self.recorded.lock();
+        match layout {
+            Some(layout) => recorded.devtools_layouts.insert(tab, layout),
+            None => recorded.devtools_layouts.remove(&tab),
+        };
     }
 
     pub fn set_page_frame(&self, tab: TabId, frame: Option<ardia_engine::PageFrame>) {
@@ -905,7 +929,7 @@ impl UiHost for MockUiHost {
             .push(tab_id.clone());
     }
 
-    fn switcher_keys_held(&self) -> bool {
+    fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {
         !self.recorded.lock().switcher_keys_up
     }
 
@@ -1289,6 +1313,16 @@ impl UiHost for MockUiHost {
         self.record(HostCall::Share(tab));
     }
 
+    #[cfg(test)]
+    fn scrolled_down(&self, tab_id: &TabId) -> bool {
+        self.recorded.lock().scrolled_down.contains(tab_id)
+    }
+
+    #[cfg(test)]
+    fn reveal_toolbar(&self, tab_id: &TabId) {
+        self.recorded.lock().scrolled_down.remove(tab_id);
+    }
+
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView> {
         let (page, devtools) = *self.recorded.lock().views.get(&tab_id)?;
         let handle = |raw: usize| (raw != 0).then_some(NativeViewHandle(raw as *mut c_void));
@@ -1297,6 +1331,14 @@ impl UiHost for MockUiHost {
             page_view: handle(page),
             devtools_view: handle(devtools),
         })
+    }
+
+    fn devtools_layout(
+        &self,
+        tab_id: TabId,
+        _size: [f32; 2],
+    ) -> Option<ardia_engine::DevToolsLayout> {
+        self.recorded.lock().devtools_layouts.get(&tab_id).copied()
     }
 
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {
@@ -1765,7 +1807,7 @@ impl UiHost for MockUiHost {
             at.map(|at| recorded.settings_replies.remove(at).1)
         };
         let (answer, receiver) = futures::channel::oneshot::channel();
-        let _ = answer.send(Ok(reply.unwrap_or_else(|| serde_json::json!({}))));
+        let _ = answer.send(reply.unwrap_or_else(|| Ok(serde_json::json!({}))));
         receiver
     }
 
