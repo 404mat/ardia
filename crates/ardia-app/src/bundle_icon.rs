@@ -628,9 +628,7 @@ impl BundleIconWriter {
         let chosen = pick.as_ref().is_some_and(|pick| pick.id == shown);
         let disk = disk_of_probe(&probe, &self.disk.written());
         let step = step(shown, &disk, chosen);
-        if chosen && disk == Disk::Foreign && !self.still_current(ticket, &claim) {
-            return None;
-        }
+        let overwrites_users_icon = chosen && disk == Disk::Foreign;
         let can_write = step == Step::Keep || self.disk.writable();
         let mut cleared_damaged = false;
         let ok = match step {
@@ -641,6 +639,9 @@ impl BundleIconWriter {
                 } else {
                     if disk == Disk::Damaged {
                         cleared_damaged = self.disk.set_icon(None);
+                    }
+                    if overwrites_users_icon && !self.still_current(ticket, &claim) {
+                        return None;
                     }
                     let ok = self.disk.set_icon(Some(shown));
                     if ok && let Some(written) = self.disk.fingerprint() {
@@ -800,8 +801,7 @@ mod tests {
             present.is_some(),
             "an icon file with no readable fork is still an icon"
         );
-        std::fs::remove_file(custom_icon_path(&app)).unwrap();
-        std::fs::write(app.join("placeholder"), b"keeps the old inode taken").unwrap();
+        std::fs::rename(custom_icon_path(&app), app.join("old icon")).unwrap();
         std::fs::write(custom_icon_path(&app), b"").unwrap();
         assert_ne!(
             icon_identity(&app),
@@ -813,7 +813,7 @@ mod tests {
     #[test]
     fn a_pick_made_under_tinted_replaces_the_users_icon_once_the_style_returns() {
         let disk = fake(Some("mine"), true);
-        let writer = BundleIconWriter::new(disk.clone());
+        let writer = BundleIconWriter::new(disk);
         let t = writer.ticket(Some("plum"));
         assert_eq!(
             writer.sync_now(t, "default").map(|s| s.step),
