@@ -791,6 +791,7 @@ fn tree_from_flat_with_pending(
 struct PendingUrlUpdate {
     old_url: String,
     confirmed_old_url: Option<String>,
+    unverified_old_urls: Vec<String>,
     attempted_url: String,
 }
 
@@ -1144,6 +1145,7 @@ fn collect_url_updates(base: &Flat, ops: &[Value]) -> HashMap<String, PendingUrl
             PendingUrlUpdate {
                 old_url,
                 confirmed_old_url: None,
+                unverified_old_urls: Vec::new(),
                 attempted_url: attempted_url.to_owned(),
             },
         );
@@ -1865,9 +1867,21 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
             .filter(|n| !n.folder)
             .and_then(|n| n.url.as_deref());
         let chrome_unchanged = fetched_url.is_some_and(|u| {
-            u != pending.attempted_url.as_str()
-                && (u == pending.old_url.as_str()
-                    || pending.confirmed_old_url.as_deref() == Some(u))
+            if u == pending.attempted_url.as_str() {
+                return false;
+            }
+            if u == pending.old_url.as_str() || pending.confirmed_old_url.as_deref() == Some(u) {
+                return true;
+            }
+            !pending.unverified_old_urls.is_empty()
+                && pending.unverified_old_urls.iter().any(|old| {
+                    url::Url::parse(old)
+                        .ok()
+                        .is_some_and(|parsed| parsed.as_str() == u)
+                })
+                && !url::Url::parse(&pending.attempted_url)
+                    .ok()
+                    .is_some_and(|parsed| parsed.as_str() == u)
         });
         if chrome_unchanged {
             let still_attempted = current_tree.as_deref().is_some_and(|t| {
@@ -2420,6 +2434,7 @@ impl AppCoordinator {
                                     .entry(id.clone())
                                     .or_insert(Some(confirmed));
                             }
+                            entry.clear_failures();
                             entry.need_push = true;
                             entry.skip_canonical_read = true;
                         } else {
@@ -3177,7 +3192,7 @@ impl AppCoordinator {
             let now = ardia_state::store::now_ms();
             #[cfg(test)]
             let test_me = me.weak();
-            let Some(work) = run_off_main(&me, move || {
+            let Some(mut work) = run_off_main(&me, move || {
                 #[cfg(test)]
                 if let Some(coord) = test_me.upgrade() {
                     let mut bridge = coord.bridge.lock();
@@ -3238,6 +3253,28 @@ impl AppCoordinator {
                 }
                 guard.finish();
                 return;
+            }
+            if skip_canonical_read && !work.url_updates.is_empty() {
+                let bridge = me.bridge.lock();
+                if let Some(e) = bridge.bookmark_sync.engines.get(&engine) {
+                    for (id, pending) in &mut work.url_updates {
+                        let prev = e.verify_url_updates.get(id);
+                        if prev.is_some() || e.unverified_urls.contains_key(id) {
+                            if let Some(prev) = prev {
+                                for old in &prev.unverified_old_urls {
+                                    if !pending.unverified_old_urls.contains(old) {
+                                        pending.unverified_old_urls.push(old.clone());
+                                    }
+                                }
+                            }
+                            if !pending.old_url.is_empty()
+                                && !pending.unverified_old_urls.contains(&pending.old_url)
+                            {
+                                pending.unverified_old_urls.push(pending.old_url.clone());
+                            }
+                        }
+                    }
+                }
             }
             let mut target_tree = if let Some(normalized) = work.normalized {
                 match me.install_bookmarks_tree(&engine, Some(&desired_tree), &normalized) {
@@ -9790,5 +9827,272 @@ mod tests {
             stored.get(&id_a),
             Some(BookmarkNode::Url { url, .. }) if url == "https://c.example/"
         ));
+    }
+
+    #[test]
+    fn fallback_push_after_canonical_read_exhaustion_preserves_rejected_invalid_url_when_reads_recover()
+     {
+        use ardia_state::actions::Action;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let (bar, other) = roots_for("");
+        let id_a = bookmark_uuid_for("fallback-push-preserves-invalid-on-recover");
+        let initial = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": id_a, "k": "u", "t": "A", "u": "https://old.example/", "a": 2 }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let chrome = Arc::new(Mutex::new(flat_from_engine(&initial, "").unwrap()));
+        let chrome_read = Arc::clone(&chrome);
+        let chrome_write = Arc::clone(&chrome);
+        let tree_calls = Arc::new(AtomicUsize::new(0));
+        let tree_count = Arc::clone(&tree_calls);
+
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_watch", |_, _| Ok(json!({ "ok": true })));
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_tree", move |_, _| {
+                let n = tree_count.fetch_add(1, Ordering::Relaxed);
+                if (1..=9).contains(&n) {
+                    return Err(ardia_engine::EngineError::BadReply(
+                        "transient read error".into(),
+                    ));
+                }
+                Ok(engine_tree_from_flat(&chrome_read.lock(), ""))
+            });
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_apply", move |_, args| {
+                let ops = args
+                    .get("ops")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut guard = chrome_write.lock();
+                let mut filtered = Vec::new();
+                for mut op in ops {
+                    if op.get("op").and_then(Value::as_str) == Some("update")
+                        && let Some(u) = op.get("u").and_then(Value::as_str)
+                    {
+                        if u.contains('[') {
+                            continue;
+                        }
+                        if u == "https://new.example"
+                            && let Some(obj) = op.as_object_mut()
+                        {
+                            obj.insert("u".into(), Value::String("https://new.example/".into()));
+                        }
+                    }
+                    filtered.push(op);
+                }
+                let reply = strict_chrome_apply(&mut guard, &filtered, "");
+                Ok(json!({
+                    "applied": reply["applied"].as_u64().unwrap_or(0) + 1,
+                    "skipped": 0,
+                    "invalid": []
+                }))
+            });
+
+        let (tasks, waker) = manual_spawner(app);
+        app.bridge.lock().bookmark_sync.engines.clear();
+        drain_manual(app, "", &tasks, &waker, &|| app.engine_bookmarks_read(""));
+
+        world.engine.gate().hold_services(&["ac_bookmarks_tree"]);
+        app.dispatch_action(Action::UpdateBookmark {
+            profile: ProfileId::default_profile(),
+            id: BookmarkId::new(id_a.as_str()),
+            title: None,
+            url: Some("https://new.example".into()),
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while world.engine.gate().held().is_empty() {
+            assert!(std::time::Instant::now() < deadline);
+            poll_once(app, &tasks, &waker);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        app.dispatch_action(Action::UpdateBookmark {
+            profile: ProfileId::default_profile(),
+            id: BookmarkId::new(id_a.as_str()),
+            title: None,
+            url: Some("https://[bad".into()),
+        })
+        .unwrap();
+        world.engine.gate().stop_holding();
+        world.engine.gate().release_all();
+
+        drain_manual(app, "", &tasks, &waker, &|| {
+            let bridge = app.bridge.lock();
+            let entry = bridge.bookmark_sync.engines.get("").unwrap();
+            !entry.busy && !entry.need_read && !entry.need_push
+        });
+        assert_eq!(tree_calls.load(Ordering::Relaxed), 10);
+        assert_eq!(
+            chrome.lock().nodes[&id_a].url.as_deref(),
+            Some("https://new.example/")
+        );
+
+        let changed = ardia_engine::ServiceEvent {
+            topic: "bookmarks.changed".into(),
+            profile: Some("/mock/Default".into()),
+            off_the_record: false,
+            payload: json!({ "profile": "/mock/Default" }),
+        };
+        app.engine_bookmarks_changed(&changed);
+        drain_manual(app, "", &tasks, &waker, &|| {
+            let bridge = app.bridge.lock();
+            let entry = bridge.bookmark_sync.engines.get("").unwrap();
+            !entry.busy
+                && !entry.need_read
+                && !entry.need_push
+                && entry.verify_url_updates.is_empty()
+        });
+
+        let stored = app.store().snapshot().bookmarks.get("").unwrap().clone();
+        assert!(
+            matches!(
+                stored.get(&id_a),
+                Some(BookmarkNode::Url { url, .. }) if url == "https://[bad"
+            ),
+            "rejected invalid URL sent via canonical fallback push must remain editable once reads recover"
+        );
+        let bridge = app.bridge.lock();
+        let entry = bridge.bookmark_sync.engines.get("").unwrap();
+        assert_eq!(
+            entry.rejected_urls.get(&id_a),
+            Some(&RejectedUrl {
+                desired: "https://[bad".into(),
+                chromium_baseline: Some("https://new.example/".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn fallback_push_transient_apply_error_gets_write_retry_budget_and_succeeds() {
+        use ardia_state::actions::Action;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let app = &world.app;
+        let (bar, other) = roots_for("");
+        let id_a = bookmark_uuid_for("fallback-push-transient-apply-err");
+        let initial = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": id_a, "k": "u", "t": "A", "u": "https://old.example/", "a": 2 }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let chrome = Arc::new(Mutex::new(flat_from_engine(&initial, "").unwrap()));
+        let chrome_read = Arc::clone(&chrome);
+        let chrome_write = Arc::clone(&chrome);
+        let tree_calls = Arc::new(AtomicUsize::new(0));
+        let tree_count = Arc::clone(&tree_calls);
+        let apply_calls = Arc::new(AtomicUsize::new(0));
+        let apply_count = Arc::clone(&apply_calls);
+
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_watch", |_, _| Ok(json!({ "ok": true })));
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_tree", move |_, _| {
+                let n = tree_count.fetch_add(1, Ordering::Relaxed);
+                if (1..=6).contains(&n) {
+                    return Err(ardia_engine::EngineError::BadReply(
+                        "transient read error".into(),
+                    ));
+                }
+                Ok(engine_tree_from_flat(&chrome_read.lock(), ""))
+            });
+        world
+            .engine
+            .set_service_handler("ac_bookmarks_apply", move |_, args| {
+                let n = apply_count.fetch_add(1, Ordering::Relaxed);
+                if n == 1 {
+                    return Err(ardia_engine::EngineError::BadReply(
+                        "transient apply error".into(),
+                    ));
+                }
+                let ops = args
+                    .get("ops")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut guard = chrome_write.lock();
+                let mut rewritten = Vec::with_capacity(ops.len());
+                for mut op in ops {
+                    if op.get("op").and_then(Value::as_str) == Some("update")
+                        && op.get("u").and_then(Value::as_str) == Some("https://new.example")
+                        && let Some(obj) = op.as_object_mut()
+                    {
+                        obj.insert("u".into(), Value::String("https://new.example/".into()));
+                    }
+                    rewritten.push(op);
+                }
+                Ok(strict_chrome_apply(&mut guard, &rewritten, ""))
+            });
+
+        let (tasks, waker) = manual_spawner(app);
+        app.bridge.lock().bookmark_sync.engines.clear();
+        drain_manual(app, "", &tasks, &waker, &|| app.engine_bookmarks_read(""));
+
+        world.engine.gate().hold_services(&["ac_bookmarks_tree"]);
+        app.dispatch_action(Action::UpdateBookmark {
+            profile: ProfileId::default_profile(),
+            id: BookmarkId::new(id_a.as_str()),
+            title: None,
+            url: Some("https://new.example".into()),
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while world.engine.gate().held().is_empty() {
+            assert!(std::time::Instant::now() < deadline);
+            poll_once(app, &tasks, &waker);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        app.dispatch_action(Action::UpdateBookmark {
+            profile: ProfileId::default_profile(),
+            id: BookmarkId::new(id_a.as_str()),
+            title: None,
+            url: Some("https://c.example/".into()),
+        })
+        .unwrap();
+        world.engine.gate().stop_holding();
+        world.engine.gate().release_all();
+
+        drain_manual(app, "", &tasks, &waker, &|| {
+            let bridge = app.bridge.lock();
+            let entry = bridge.bookmark_sync.engines.get("").unwrap();
+            !entry.busy && !entry.need_read && !entry.need_push
+        });
+
+        assert_eq!(
+            chrome.lock().nodes[&id_a].url.as_deref(),
+            Some("https://c.example/"),
+            "fallback push must get a fresh write retry budget after a transient apply error"
+        );
+        assert_eq!(apply_calls.load(Ordering::Relaxed), 3);
+        let stored = app.store().snapshot().bookmarks.get("").unwrap().clone();
+        assert!(matches!(
+            stored.get(&id_a),
+            Some(BookmarkNode::Url { url, .. }) if url == "https://c.example/"
+        ));
+        assert!(
+            app.bridge
+                .lock()
+                .bookmark_sync
+                .engines
+                .get("")
+                .unwrap()
+                .paused_tree
+                .is_none()
+        );
     }
 }
