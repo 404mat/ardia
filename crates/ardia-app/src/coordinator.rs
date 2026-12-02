@@ -4949,6 +4949,14 @@ impl UiHost for AppCoordinator {
         self.refresh_capture_in(window_id);
     }
 
+    fn capture_lookup(&self, window_id: &WindowId, ask: u64, point: (f32, f32)) {
+        self.capture_lookup_in(window_id, ask, point);
+    }
+
+    fn capture_block(&self, window_id: &WindowId, block: ardia_ui::window::capture::CaptureRect) {
+        self.capture_block_in(window_id, block);
+    }
+
     fn switcher_keys_held(&self, binding: ardia_state::shortcuts::Modifiers) -> bool {
         crate::synthetic_input::enabled() || crate::menu_tracking::switcher_keys_held(binding)
     }

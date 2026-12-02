@@ -235,6 +235,15 @@ pub enum HostCall {
     },
     CaptureScrolled(WindowId),
     RefreshCapture(WindowId),
+    CaptureLookup {
+        window: WindowId,
+        ask: u64,
+        point: (f32, f32),
+    },
+    CaptureBlock {
+        window: WindowId,
+        block: crate::window::capture::CaptureRect,
+    },
 }
 
 type PopupRecord = (String, String, usize, (f32, f32), bool);
@@ -372,6 +381,13 @@ impl MockUiHost {
 
     pub fn set_capture_shown(&self, shown: Option<crate::window::capture::CaptureShown>) {
         self.recorded.lock().capture_shown = shown;
+        self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
+    }
+
+    pub fn answer_capture_lookup(&self, lookup: crate::window::capture::CaptureLookup) {
+        if let Some(shown) = self.recorded.lock().capture_shown.as_mut() {
+            shown.lookup = Some(lookup);
+        }
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
     }
 
@@ -1004,6 +1020,21 @@ impl UiHost for MockUiHost {
 
     fn refresh_capture(&self, window_id: &WindowId) {
         self.record(HostCall::RefreshCapture(window_id.clone()));
+    }
+
+    fn capture_lookup(&self, window_id: &WindowId, ask: u64, point: (f32, f32)) {
+        self.record(HostCall::CaptureLookup {
+            window: window_id.clone(),
+            ask,
+            point,
+        });
+    }
+
+    fn capture_block(&self, window_id: &WindowId, block: crate::window::capture::CaptureRect) {
+        self.close_capture(HostCall::CaptureBlock {
+            window: window_id.clone(),
+            block,
+        });
     }
 
     fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {

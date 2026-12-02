@@ -3,8 +3,8 @@ use std::sync::Arc;
 use ardia_theme::tokens::space;
 use gpui::{
     AnyElement, App, Context, CursorStyle, DispatchPhase, FontWeight, Hsla, ImageSource,
-    MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, RenderImage, ScrollEvent, SharedString,
-    Window, canvas, div, img, prelude::*,
+    KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, RenderImage, ScrollEvent,
+    SharedString, Window, canvas, div, img, prelude::*,
 };
 
 use crate::keybindings::Dismiss;
@@ -17,23 +17,31 @@ use crate::window::page_overlays::{
     HAIRLINE, HudShape, NOTICE_HEIGHT, STATUS_HEIGHT, hud_plate, window_colors,
 };
 
-use super::model::{CaptureMsg, CaptureRect, size_label};
+use super::model::{CaptureMsg, CaptureRect};
 use super::pane_points;
 
 pub const CAPTURE_HINT: &str = "Drag to capture \u{b7} Esc to cancel";
+pub const CAPTURE_BLOCK_HINT: &str = "Click or drag to capture \u{b7} \u{2318}-scroll for a bigger or smaller block \u{b7} Esc to cancel";
+pub(super) const RING: f32 = 4.0;
+pub(super) const LENS_PADDING: f32 = 6.0;
 const HINT_TOP: f32 = 12.0;
 const BADGE_GAP: f32 = 6.0;
 const BADGE_EDGE_ROOM: f32 = 60.0;
-const RING: f32 = 4.0;
 const CORNER: f32 = 7.0;
 const WASH: f32 = 0.25;
 const DARK_RING: u32 = 0x151C30;
 
+pub struct LensScene {
+    pub outer: CaptureRect,
+    pub opacity: f32,
+    pub label: Option<String>,
+}
+
 pub struct CaptureScene {
     pub pane: Rect,
     pub picture: Arc<RenderImage>,
-    pub picture_points: (f32, f32),
-    pub drag: Option<CaptureRect>,
+    pub lens: Option<LensScene>,
+    pub blocks_hint: bool,
     pub pressing: bool,
 }
 
@@ -68,10 +76,6 @@ impl BrowserWindowView {
     ) -> AnyElement {
         let pane = scene.pane;
         let size = pane_points(pane);
-        let pixels_wide = scene.picture.size(0).width.0 as f32;
-        let label = scene
-            .drag
-            .map(|rect| size_label(rect, pixels_wide, scene.picture_points.0));
         div()
             .id("capture-overlay")
             .debug_selector(|| "capture-overlay".into())
@@ -104,6 +108,17 @@ impl BrowserWindowView {
             .on_scroll(
                 cx.listener(|view, event: &ScrollEvent, _, cx| view.capture_scrolled(event, cx)),
             )
+            .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
+                view.capture_hovered(pane, event, cx)
+            }))
+            .on_hover(cx.listener(move |view, hovered: &bool, window, cx| {
+                if !*hovered {
+                    view.capture_left(pane, window, cx)
+                }
+            }))
+            .on_key_down(
+                cx.listener(|view, event: &KeyDownEvent, _, cx| view.capture_key(event, cx)),
+            )
             .child(pane_corners(
                 img(ImageSource::Render(Arc::clone(&scene.picture)))
                     .absolute()
@@ -117,64 +132,58 @@ impl BrowserWindowView {
                 div().absolute().inset_0().bg(gpui::black().opacity(WASH)),
                 c,
             ))
-            .children(
-                scene
-                    .drag
-                    .map(|rect| selection(c, &scene.picture, rect, size)),
-            )
-            .children(
-                scene
-                    .drag
-                    .zip(label)
-                    .map(|(rect, label)| size_badge(c, rect, size, label)),
-            )
-            .child(hint(c))
+            .children(scene.lens.map(|shown| lens(c, &scene.picture, shown, size)))
+            .child(hint(c, scene.blocks_hint))
             .when(scene.pressing, |this| this.child(drag_tracker(pane, cx)))
             .into_any_element()
     }
 }
 
-fn selection(
-    c: &Chrome,
-    picture: &Arc<RenderImage>,
-    rect: CaptureRect,
-    pane: (f32, f32),
-) -> AnyElement {
-    let ring = RING * crate::scale::current();
+fn lens(c: &Chrome, picture: &Arc<RenderImage>, shown: LensScene, pane: (f32, f32)) -> AnyElement {
+    let scale = crate::scale::current();
+    let outer = shown.outer;
+    let inner = outer.grown(-RING * scale);
+    let fits =
+        |corner: f32, rect: CaptureRect| page_px((corner * scale).min(rect.w.min(rect.h) / 2.0));
     div()
         .absolute()
         .inset_0()
+        .opacity(shown.opacity)
+        .when(inner.w > 0.0 && inner.h > 0.0, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .left(page_px(inner.x))
+                    .top(page_px(inner.y))
+                    .w(page_px(inner.w))
+                    .h(page_px(inner.h))
+                    .rounded(fits(CORNER, inner))
+                    .overflow_hidden()
+                    .debug_selector(|| "capture-selection".into())
+                    .child(
+                        img(ImageSource::Render(Arc::clone(picture)))
+                            .absolute()
+                            .left(page_px(-inner.x))
+                            .top(page_px(-inner.y))
+                            .w(page_px(pane.0))
+                            .h(page_px(pane.1))
+                            .object_fit(ObjectFit::Fill),
+                    ),
+            )
+        })
         .child(
             div()
                 .absolute()
-                .left(page_px(rect.x))
-                .top(page_px(rect.y))
-                .w(page_px(rect.w))
-                .h(page_px(rect.h))
-                .rounded(px(CORNER))
-                .overflow_hidden()
-                .debug_selector(|| "capture-selection".into())
-                .child(
-                    img(ImageSource::Render(Arc::clone(picture)))
-                        .absolute()
-                        .left(page_px(-rect.x))
-                        .top(page_px(-rect.y))
-                        .w(page_px(pane.0))
-                        .h(page_px(pane.1))
-                        .object_fit(ObjectFit::Fill),
-                ),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(page_px(rect.x - ring))
-                .top(page_px(rect.y - ring))
-                .w(page_px(rect.w + 2.0 * ring))
-                .h(page_px(rect.h + 2.0 * ring))
+                .left(page_px(outer.x))
+                .top(page_px(outer.y))
+                .w(page_px(outer.w))
+                .h(page_px(outer.h))
+                .debug_selector(|| "capture-lens".into())
                 .border(px(RING))
                 .border_color(ring_color(c.look.dark))
-                .rounded(px(CORNER + RING)),
+                .rounded(fits(CORNER + RING, outer)),
         )
+        .children(shown.label.map(|label| size_badge(c, inner, pane, label)))
         .into_any_element()
 }
 
@@ -223,7 +232,7 @@ fn size_badge(c: &Chrome, rect: CaptureRect, pane: (f32, f32), label: String) ->
         .into_any_element()
 }
 
-fn hint(c: &Chrome) -> AnyElement {
+fn hint(c: &Chrome, blocks: bool) -> AnyElement {
     div()
         .absolute()
         .top(px(HINT_TOP))
@@ -231,6 +240,13 @@ fn hint(c: &Chrome) -> AnyElement {
         .right_0()
         .flex()
         .justify_center()
+        .debug_selector(move || {
+            if blocks {
+                "capture-hint:blocks".into()
+            } else {
+                "capture-hint:drag".into()
+            }
+        })
         .child(
             hud_plate(HudShape::Capsule, NOTICE_HEIGHT, c.look.dark).child(
                 div()
@@ -243,7 +259,11 @@ fn hint(c: &Chrome) -> AnyElement {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.p.text)
                     .whitespace_nowrap()
-                    .child(CAPTURE_HINT),
+                    .child(if blocks {
+                        CAPTURE_BLOCK_HINT
+                    } else {
+                        CAPTURE_HINT
+                    }),
             ),
         )
         .into_any_element()

@@ -1,3 +1,4 @@
+mod lookup;
 mod save;
 #[cfg(target_os = "macos")]
 mod scroll;
@@ -20,6 +21,7 @@ use crate::coordinator::AppCoordinator;
 
 pub const STARTED: &str = "captures_started";
 pub const OF_AREAS: &str = "captures_of_areas";
+pub const OF_BLOCKS: &str = "captures_of_blocks";
 pub const CANCELLED: &str = "captures_cancelled";
 pub const FAILED: &str = "captures_failed";
 pub const SAVED: &str = "captures_saved";
@@ -28,6 +30,11 @@ pub const NOT_CAPTURED: &str = "Couldn't capture the page";
 pub const COPIED_SYMBOL: &str = "camera.viewfinder";
 pub const FAILED_SYMBOL: &str = "exclamationmark.triangle";
 const SETTLED_SCROLL: Duration = Duration::from_millis(150);
+
+fn fits(frame: &CaptureFrame, points: (f32, f32)) -> bool {
+    (frame.points_width as f32 - points.0).abs() < 1.0
+        && (frame.points_height as f32 - points.1).abs() < 1.0
+}
 
 pub fn captures_page(url: &str) -> bool {
     cfg!(target_os = "macos") && !url.is_empty() && !ardia_ui::pages::is_internal(url)
@@ -130,18 +137,82 @@ impl AppCoordinator {
             return;
         };
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
-        let (Some(engine), Some(frame), Some(area)) =
-            (self.engine(), ended.frame, ended.area(rect))
-        else {
-            ardia_telemetry::counts::add_for(ended.consent.as_ref(), FAILED, 1);
+        let area = ended.area(rect);
+        self.copy_capture_frame(
+            window,
+            &ended.tab,
+            ended.consent,
+            ended.frame,
+            area,
+            OF_AREAS,
+        );
+    }
+
+    pub(crate) fn capture_block_in(&self, window: &WindowId, block: CaptureRect) {
+        let Some(ended) = self.bridge.lock().capture.end(window) else {
+            return;
+        };
+        self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
+        let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(&ended.tab)) else {
+            let area = ended.area(block);
+            self.copy_capture_frame(
+                window,
+                &ended.tab,
+                ended.consent,
+                ended.frame,
+                area,
+                OF_BLOCKS,
+            );
+            return;
+        };
+        let fresh = engine.capture_frame(engine_tab);
+        let me = self.weak();
+        let window = window.clone();
+        self.spawn(async move {
+            let fresh = fresh.await.ok().flatten();
+            let Some(me) = me.upgrade() else {
+                return;
+            };
+            let (frame, pixels) = match fresh {
+                Some(taken) if fits(&taken, ended.points) => {
+                    if let (Some(engine), Some(frozen)) = (me.engine(), ended.frame) {
+                        engine.release_capture(frozen);
+                    }
+                    (Some(taken.frame), (taken.width, taken.height))
+                }
+                other => {
+                    if let (Some(engine), Some(taken)) = (me.engine(), other) {
+                        engine.release_capture(taken.frame);
+                    }
+                    (ended.frame, ended.pixels)
+                }
+            };
+            let area = frame.and_then(|_| pixel_area(block, pixels, ended.points));
+            me.copy_capture_frame(&window, &ended.tab, ended.consent, frame, area, OF_BLOCKS);
+        });
+    }
+
+    fn copy_capture_frame(
+        &self,
+        window: &WindowId,
+        tab: &TabId,
+        consent: crate::counted::Token,
+        frame: Option<u64>,
+        area: Option<ardia_engine::CaptureArea>,
+        copied_field: &'static str,
+    ) {
+        let (Some(engine), Some(frame), Some(area)) = (self.engine(), frame, area) else {
+            if let (Some(engine), Some(frame)) = (self.engine(), frame) {
+                engine.release_capture(frame);
+            }
+            ardia_telemetry::counts::add_for(consent.as_ref(), FAILED, 1);
             self.capture_toast(window, NOT_CAPTURED.to_owned(), FAILED_SYMBOL, None);
             return;
         };
         let reply = engine.copy_capture(frame, area);
         let me = self.weak();
         let window = window.clone();
-        let consent = ended.consent;
-        let tab = ended.tab;
+        let tab = tab.clone();
         self.spawn(async move {
             let copied = reply.await;
             let Some(me) = me.upgrade() else {
@@ -152,7 +223,7 @@ impl AppCoordinator {
             }
             match copied {
                 Ok(image) => {
-                    ardia_telemetry::counts::add_for(consent.as_ref(), OF_AREAS, 1);
+                    ardia_telemetry::counts::add_for(consent.as_ref(), copied_field, 1);
                     let save = me.keep_capture(&window, &tab, image.png);
                     me.capture_toast(
                         &window,

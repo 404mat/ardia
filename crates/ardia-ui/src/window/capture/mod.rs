@@ -1,12 +1,19 @@
+pub mod blocks;
+mod hover;
+pub mod lens;
 pub mod model;
 mod overlay;
 
-pub use model::{CaptureMsg, CapturePress, CaptureRect, CaptureShown, DRAG_SLOP, SMALLEST_DRAG};
-pub use overlay::{CAPTURE_HINT, CaptureScene};
+pub use model::{
+    CaptureLookup, CaptureMsg, CapturePress, CaptureRect, CaptureShown, DRAG_SLOP, SMALLEST_DRAG,
+};
+pub use overlay::{CAPTURE_BLOCK_HINT, CAPTURE_HINT, CaptureScene, LensScene};
+
+use std::time::Instant;
 
 use gpui::{
     Context, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollEvent, Window,
+    ScrollDelta, ScrollEvent, ScrollPhase, Task, Window,
 };
 
 use crate::window::browser_window::BrowserWindowView;
@@ -18,6 +25,13 @@ pub struct CaptureUi {
     held_focus: bool,
     ending: bool,
     refreshed_for: Option<(f32, f32)>,
+    blocks: blocks::Blocks,
+    lens: lens::LensSpring,
+    aimed: Option<Option<CaptureRect>>,
+    label: Option<String>,
+    picture_seen: Option<usize>,
+    lookup_timer: Option<Task<()>>,
+    clock: Option<Instant>,
 }
 
 impl CaptureUi {
@@ -28,7 +42,23 @@ impl CaptureUi {
             held_focus: false,
             ending: false,
             refreshed_for: None,
+            blocks: blocks::Blocks::default(),
+            lens: lens::LensSpring::default(),
+            aimed: None,
+            label: None,
+            picture_seen: None,
+            lookup_timer: None,
+            clock: None,
         }
+    }
+
+    fn forget_blocks(&mut self) {
+        self.blocks = self.blocks.fresh();
+        self.lens = lens::LensSpring::default();
+        self.aimed = None;
+        self.label = None;
+        self.picture_seen = None;
+        self.lookup_timer = None;
     }
 
     pub fn focus(&self) -> &FocusHandle {
@@ -58,6 +88,7 @@ impl BrowserWindowView {
                 if let Some(tab) = self.active_tab() {
                     self.capture.ending = false;
                     self.capture.press = None;
+                    self.capture.forget_blocks();
                     self.host.start_capture(&self.window_id, &tab.id);
                 }
             }
@@ -70,6 +101,7 @@ impl BrowserWindowView {
     fn end_capture(&mut self) {
         self.capture.press = None;
         self.capture.ending = true;
+        self.capture.lookup_timer = None;
         self.host.end_capture(&self.window_id);
     }
 
@@ -83,6 +115,7 @@ impl BrowserWindowView {
             self.capture.press = None;
             self.capture.ending = false;
             self.capture.refreshed_for = None;
+            self.capture.forget_blocks();
             self.give_back_capture_focus(window, cx);
             return None;
         };
@@ -105,6 +138,7 @@ impl BrowserWindowView {
             .is_none_or(|asked| !model::frame_fits(size, asked))
         {
             self.capture.refreshed_for = Some(size);
+            self.capture.blocks.unpin();
             self.host.refresh_capture(&self.window_id);
         }
         if let Some(press) = self.capture.press.as_mut() {
@@ -113,11 +147,22 @@ impl BrowserWindowView {
         if !self.capture.held_focus || self.natives.holds_focus(window, cx) {
             self.take_capture_focus(window, cx);
         }
+        self.follow_frame(pane, &picture, window, cx);
+        if let Some(lookup) = shown.lookup.as_ref() {
+            let pressing = self.capture.press.is_some();
+            let outcome = self.capture.blocks.answer(lookup, pressing);
+            self.apply_blocks(outcome, cx);
+        }
+        if self.capture.ending {
+            self.give_back_capture_focus(window, cx);
+            return None;
+        }
+        let lens = self.place_lens(&picture, shown.picture_points, window, cx);
         Some(CaptureScene {
             pane,
             picture,
-            picture_points: shown.picture_points,
-            drag: self.capture.press.and_then(|press| press.rect()),
+            lens,
+            blocks_hint: self.capture.blocks.outlines_blocks(),
             pressing: self.capture.press.is_some(),
         })
     }
@@ -179,19 +224,48 @@ impl BrowserWindowView {
         let Some(mut press) = self.capture.press.take() else {
             return;
         };
-        press.move_to(page_point(pane, event.position));
+        let point = page_point(pane, event.position);
+        press.move_to(point);
         if let Some(rect) = press.rect().filter(CaptureRect::copies) {
             self.capture.ending = true;
+            self.capture.lookup_timer = None;
             self.host.capture_area(&self.window_id, rect);
+        } else {
+            if press.dragging {
+                self.capture.blocks.drop_lens();
+            }
+            let outcome = self.capture.blocks.click(point);
+            self.apply_blocks(outcome, cx);
         }
         cx.notify();
     }
 
     pub(crate) fn capture_scrolled(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        cx.stop_propagation();
         if event.modifiers.platform {
+            if self.capture.press.is_some() || event.momentum_phase != ScrollPhase::None {
+                return;
+            }
+            let began = matches!(
+                event.gesture_phase,
+                ScrollPhase::MayBegin | ScrollPhase::Began
+            );
+            let now = cx.background_executor().now();
+            let clock = *self.capture.clock.get_or_insert(now);
+            let at = event
+                .timestamp
+                .unwrap_or_else(|| now.saturating_duration_since(clock));
+            let wheel = match event.delta {
+                ScrollDelta::Pixels(delta) => blocks::Wheel::Precise(f32::from(delta.y)),
+                ScrollDelta::Lines(delta) => blocks::Wheel::Notch(delta.y),
+            };
+            if self.capture.blocks.wheel(wheel, began, at) {
+                cx.notify();
+            }
             return;
         }
-        cx.stop_propagation();
+        self.capture.blocks.scrolled();
         self.host.capture_scrolled(&self.window_id);
+        cx.notify();
     }
 }
