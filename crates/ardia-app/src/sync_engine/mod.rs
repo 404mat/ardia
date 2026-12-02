@@ -17,6 +17,8 @@ pub mod vault;
 #[cfg(all(test, unix))]
 mod crash_tests;
 #[cfg(all(test, unix))]
+mod growth_invariants;
+#[cfg(all(test, unix))]
 mod rebase_tests;
 #[cfg(all(test, unix))]
 mod settings_commit_tests;
@@ -148,6 +150,8 @@ struct TestHooks {
     cycle_began: Option<DocHook>,
     snapshot_taken: Option<TestHook>,
     vault_taken: Option<TestHook>,
+    launch: Option<String>,
+    monotonic: Option<fn() -> f64>,
 }
 
 const SYNC_FOLDERS_UNSUPPORTED: &str = "Sync folders need Ardia on macOS or Linux for now.";
@@ -1568,7 +1572,8 @@ impl SyncEngine {
                 Ok(())
             };
             let now = || now_ms();
-            let options = ScopeOptions {
+            #[allow(unused_mut)]
+            let mut options = ScopeOptions {
                 expired: history.then_some(&expired as &dyn Fn(&str, &Value, i64) -> bool),
                 persist: Some(Box::new(persist)),
                 hold_apply: Some(&hold),
@@ -1577,6 +1582,16 @@ impl SyncEngine {
                 before_durable: Some(Box::new(before_durable)),
                 ..ScopeOptions::default()
             };
+            #[cfg(test)]
+            {
+                let hooks = self.hooks.lock();
+                if let Some(launch) = hooks.launch.clone() {
+                    options.launch = launch;
+                }
+                if let Some(monotonic) = hooks.monotonic {
+                    options.monotonic = monotonic;
+                }
+            }
             sync_scope(SyncScopeArgs {
                 scope,
                 state: &mut state,

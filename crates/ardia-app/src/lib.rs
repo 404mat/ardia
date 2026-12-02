@@ -67,6 +67,7 @@ pub mod hidden_pages;
 pub mod hidden_windows;
 pub mod history_sync;
 mod host_idn;
+pub mod hosted_desktop;
 #[cfg(target_os = "macos")]
 pub mod hosted_input;
 pub mod hover_wake;
@@ -112,6 +113,7 @@ pub mod notifications;
 pub mod ntp_extras;
 pub mod onboarding_doc;
 pub mod opened_file;
+pub mod os_secrets;
 pub mod page_actions;
 pub mod page_icons;
 pub mod page_notifications;

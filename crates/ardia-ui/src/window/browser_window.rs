@@ -3707,10 +3707,7 @@ impl BrowserWindowView {
                 })
                 .flatten();
         let full_toolbar_row = layout.toolbar;
-        if developer_bar || plugin_page_bar.is_some() {
-            layout.toolbar = crate::content::developer_bar::HEIGHT;
-            self.layout = Some(layout);
-        } else if let Some(height) = (!page_full)
+        let collapsed_toolbar = (!page_full && !developer_bar && plugin_page_bar.is_none())
             .then(|| {
                 crate::content::auto_hide::toolbar_height(
                     &state,
@@ -3719,8 +3716,11 @@ impl BrowserWindowView {
                     &layout,
                 )
             })
-            .flatten()
-        {
+            .flatten();
+        if developer_bar || plugin_page_bar.is_some() {
+            layout.toolbar = crate::content::developer_bar::HEIGHT;
+            self.layout = Some(layout);
+        } else if let Some(height) = collapsed_toolbar {
             layout.toolbar = height;
             self.layout = Some(layout);
         }
@@ -4050,7 +4050,7 @@ impl BrowserWindowView {
                 share_bar,
                 developer_bar,
                 page_bar: plugin_page_bar,
-                sidebar_toggle,
+                collapsed_toolbar: collapsed_toolbar.is_some(),
                 share_tab,
             },
             cx,
@@ -4163,6 +4163,13 @@ impl BrowserWindowView {
                     crate::window::frozen_page::bridge_layer(&chrome, page, picture)
                 }),
             )
+            .when_some(collapsed_toolbar, |this, height| {
+                this.child(crate::content::toolbar::toolbar(
+                    &chrome,
+                    card,
+                    Some(height),
+                ))
+            })
             .child(crate::bookmarks_bar::bookmarks_layer(&chrome, window, cx))
             .when_some(active_id.as_ref(), |this, tab| {
                 let pane = self.active_pane(page, tab);

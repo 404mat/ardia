@@ -57,17 +57,7 @@ fn opener_answer(answer: Option<&serde_json::Value>) -> OpenerState {
 }
 
 fn pause(delay: Duration) -> oneshot::Receiver<()> {
-    let (done, wait) = oneshot::channel();
-    let spawned = std::thread::Builder::new()
-        .name("ardia-opener-check".into())
-        .spawn(move || {
-            std::thread::sleep(delay);
-            let _ = done.send(());
-        });
-    if let Err(problem) = spawned {
-        log::debug!("an opener check pause didn't start: {problem}");
-    }
-    wait
+    crate::counted::sleep_under("opener-check", delay)
 }
 
 type StillWanted = Rc<dyn Fn(&AppCoordinator) -> bool>;

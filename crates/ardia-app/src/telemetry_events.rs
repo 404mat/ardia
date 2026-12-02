@@ -1170,15 +1170,11 @@ fn list_tasks(coordinator: &AppCoordinator, consent: Option<Consent>, warm_up: b
             .map(|reply| tasks_of(&reply))
             .unwrap_or_default();
         if warm_up {
-            let _ = std::thread::Builder::new()
-                .name("ardia-memory-sample".into())
-                .spawn(move || {
-                    std::thread::sleep(Duration::from_secs(2));
-                    if let Some(coordinator) = me.upgrade() {
-                        coordinator
-                            .post(move |coordinator| list_tasks(coordinator, consent, false));
-                    }
-                });
+            crate::counted::schedule_under("memory-sample", Duration::from_secs(2), move || {
+                if let Some(coordinator) = me.upgrade() {
+                    coordinator.post(move |coordinator| list_tasks(coordinator, consent, false));
+                }
+            });
             return;
         }
         send_memory(&tasks, tabs, consent.as_ref());
