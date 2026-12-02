@@ -773,6 +773,10 @@ fn tree_from_flat_with_pending(
             node.title.clone()
         };
         if node.folder {
+            let sync_key = match previous.and_then(|t| t.get(id)) {
+                Some(BookmarkNode::Folder { sync_key, .. }) => sync_key.clone(),
+                _ => node.key.clone(),
+            };
             nodes.push(BookmarkNode::Folder {
                 id: bookmark,
                 parent_id: node.parent.as_deref().map(BookmarkId::new),
@@ -785,7 +789,7 @@ fn tree_from_flat_with_pending(
                     .map(|c| BookmarkId::new(c.as_str()))
                     .collect(),
                 added_at: node.added_at,
-                sync_key: node.key.clone(),
+                sync_key,
             });
         } else {
             let favicon = previous.and_then(|t| t.get(id)).and_then(|n| match n {
@@ -8390,6 +8394,34 @@ mod tests {
         assert_eq!(
             live_chrome.children[&folder_id],
             vec![existing_child, concurrent_child]
+        );
+
+        let local_native = Arc::new(tree_from_flat(&to, "", None, 10));
+        let ReadWork::Apply {
+            next_tree, to_send, ..
+        } = prepare_read_work(ReadInputs {
+            engine: String::new(),
+            answer: engine_tree_from_flat(&live_chrome, ""),
+            shadow: Some(Arc::new(from)),
+            pending_attempt: None,
+            shown_tree: None,
+            synced_tree: None,
+            current_tree: Some(local_native),
+            rejected_urls: HashMap::new(),
+            verify_url_updates: HashMap::new(),
+            now: 20,
+        })
+        .expect("read work after folder key replacement")
+        else {
+            panic!("expected ReadWork::Apply");
+        };
+        assert!(to_send.is_empty());
+        assert!(
+            matches!(
+                next_tree.get(&folder_id),
+                Some(BookmarkNode::Folder { sync_key: None, .. })
+            ),
+            "subsequent Chromium read must preserve local folder sync_key instead of restoring Chrome's old key"
         );
     }
 
