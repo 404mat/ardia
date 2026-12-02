@@ -53,6 +53,11 @@ pub struct CoordinatorConfig {
     pub favicon_dir: Option<PathBuf>,
     pub delays_new_tab_pages: bool,
     pub reads_config_at_launch: bool,
+    pub dev_build: bool,
+    pub force_release_notes: bool,
+    pub release_notes_launch: Option<ardia_state::ntp_extras::InspectedReleaseNotes>,
+    pub release_notes_page: Option<String>,
+    pub app_version: Option<String>,
 }
 
 impl Default for CoordinatorConfig {
@@ -67,6 +72,11 @@ impl Default for CoordinatorConfig {
             favicon_dir: None,
             delays_new_tab_pages: false,
             reads_config_at_launch: false,
+            dev_build: crate::cli::is_dev_build(),
+            force_release_notes: false,
+            release_notes_launch: None,
+            release_notes_page: None,
+            app_version: None,
         }
     }
 }
@@ -352,7 +362,7 @@ pub struct AppCoordinator {
     touched: Mutex<HashSet<WindowId>>,
     dirty: AtomicBool,
     pub(crate) windows_waiting_to_show: AtomicBool,
-    launch_tail: Mutex<Vec<Job>>,
+    launch_tail: Mutex<Vec<crate::counted::Counted<Job>>>,
     pub(crate) shows_windows_before_tabs: AtomicBool,
     pub(crate) shutting_down: Arc<AtomicBool>,
     pub(crate) quit_attempt: Mutex<Option<QuitAttempt>>,
@@ -364,6 +374,11 @@ pub struct AppCoordinator {
     pub(crate) launch_actions_ran: AtomicBool,
     pub(crate) launch_window_up: AtomicBool,
     pub(crate) launch_config_pending: AtomicBool,
+    release_notes_launch:
+        Mutex<Option<crate::counted::Counted<ardia_state::ntp_extras::InspectedReleaseNotes>>>,
+    release_notes_rollback: Mutex<Option<crate::app_commands::PendingReleaseNotesRollback>>,
+    release_notes_io_pending: std::sync::atomic::AtomicUsize,
+    standalone_release_notes_rollback: AtomicBool,
     pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
     link_batches: Mutex<crate::links::LinkBatches>,
     next_link_batch: std::sync::atomic::AtomicU64,
@@ -415,6 +430,10 @@ impl AppCoordinator {
         let feed = EngineFeed::attach(engine.as_ref(), store.clone(), shutting_down.clone());
         let backend = engine.backend();
         let reads_config_at_launch = config.reads_config_at_launch;
+        let release_notes_launch = config
+            .release_notes_launch
+            .clone()
+            .map(crate::counted::Counted::new);
         let coordinator = Arc::new_cyclic(|me: &Weak<AppCoordinator>| AppCoordinator {
             icon_disk: config.favicon_dir.clone().and_then(|dir| {
                 let me = me.clone();
@@ -456,6 +475,10 @@ impl AppCoordinator {
             launch_actions_ran: AtomicBool::new(false),
             launch_window_up: AtomicBool::new(false),
             launch_config_pending: AtomicBool::new(reads_config_at_launch),
+            release_notes_launch: Mutex::new(release_notes_launch),
+            release_notes_rollback: Mutex::new(None),
+            release_notes_io_pending: std::sync::atomic::AtomicUsize::new(0),
+            standalone_release_notes_rollback: AtomicBool::new(false),
             pending_urls: Mutex::new(Vec::new()),
             link_batches: Mutex::new(crate::links::LinkBatches::default()),
             next_link_batch: std::sync::atomic::AtomicU64::new(1),
@@ -510,6 +533,91 @@ impl AppCoordinator {
 
     pub fn config(&self) -> &CoordinatorConfig {
         &self.config
+    }
+
+    pub(crate) fn note_release_notes_launch(
+        &self,
+        plan: ardia_state::ntp_extras::InspectedReleaseNotes,
+    ) {
+        *self.release_notes_launch.lock() = Some(crate::counted::Counted::new(plan));
+    }
+
+    pub(crate) fn take_release_notes_launch(
+        &self,
+    ) -> Option<crate::counted::Counted<ardia_state::ntp_extras::InspectedReleaseNotes>> {
+        self.release_notes_launch.lock().take()
+    }
+
+    pub(crate) fn arm_release_notes_rollback(
+        &self,
+        entry: crate::app_commands::PendingReleaseNotesRollback,
+    ) {
+        *self.release_notes_rollback.lock() = Some(entry);
+    }
+
+    pub(crate) fn arm_release_notes_rollback_if_empty(
+        &self,
+        entry: crate::app_commands::PendingReleaseNotesRollback,
+    ) {
+        let mut slot = self.release_notes_rollback.lock();
+        if slot.is_none() {
+            *slot = Some(entry);
+        }
+    }
+
+    pub(crate) fn has_release_notes_rollback(&self) -> bool {
+        self.release_notes_rollback.lock().is_some()
+    }
+
+    fn peek_release_notes_rollback(
+        &self,
+    ) -> Option<(
+        ardia_state::ntp_extras::ReleaseNotesDoc,
+        Option<ardia_state::ntp_extras::ReleaseNotesDoc>,
+    )> {
+        self.release_notes_rollback
+            .lock()
+            .as_ref()
+            .map(|entry| (entry.written.clone(), entry.previous.clone()))
+    }
+
+    pub(crate) fn clear_release_notes_rollback(&self) {
+        *self.release_notes_rollback.lock() = None;
+    }
+
+    pub fn rollback_pending_release_notes(&self) -> bool {
+        let Some(dir) = self.config.data_dir.as_deref() else {
+            return true;
+        };
+        ardia_state::ntp_extras::rollback_release_notes_with(
+            &ardia_state::DataDir::new(dir),
+            || self.peek_release_notes_rollback(),
+            || self.clear_release_notes_rollback(),
+        )
+    }
+
+    pub(crate) fn claim_standalone_release_notes_rollback(&self) -> bool {
+        !self
+            .standalone_release_notes_rollback
+            .swap(true, Ordering::AcqRel)
+    }
+
+    pub(crate) fn release_standalone_release_notes_rollback(&self) {
+        self.standalone_release_notes_rollback
+            .store(false, Ordering::Release);
+    }
+
+    pub(crate) fn begin_release_notes_io(&self) {
+        self.release_notes_io_pending.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn end_release_notes_io(&self) {
+        self.release_notes_io_pending.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn release_notes_io_pending(&self) -> usize {
+        self.release_notes_io_pending.load(Ordering::Acquire)
     }
 
     pub fn engine(&self) -> Option<Arc<dyn BrowserEngine>> {
@@ -839,17 +947,20 @@ impl AppCoordinator {
                 UtilityWindowKind::Onboarding
             }));
         }
+        self.schedule_release_notes_after_update();
         self.mark_dirty();
     }
 
     pub(crate) fn after_first_windows(&self, job: impl FnOnce(&AppCoordinator) + Send + 'static) {
-        self.launch_tail.lock().push(Box::new(job));
+        self.launch_tail
+            .lock()
+            .push(crate::counted::Counted::new(Box::new(job)));
     }
 
     fn run_launch_tail(&self) {
         let jobs = std::mem::take(&mut *self.launch_tail.lock());
         for job in jobs {
-            job(self);
+            job.run(|job| job(self));
         }
     }
 
@@ -4151,8 +4262,7 @@ impl UiHost for AppCoordinator {
 
     fn about(&self) -> Option<ardia_ui::AboutInfo> {
         Some(ardia_ui::AboutInfo {
-            app_version: crate::system_probe::app_version()
-                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned()),
+            app_version: crate::cli::current_app_version(),
             chromium_version: self
                 .engine()
                 .and_then(|engine| engine.chromium_version().ok()),
