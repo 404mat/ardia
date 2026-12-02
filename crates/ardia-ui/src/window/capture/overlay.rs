@@ -111,9 +111,9 @@ impl BrowserWindowView {
             .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
                 view.capture_hovered(pane, event, cx)
             }))
-            .on_hover(cx.listener(move |view, hovered: &bool, window, cx| {
+            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
                 if !*hovered {
-                    view.capture_left(pane, window, cx)
+                    view.capture_left(cx)
                 }
             }))
             .on_key_down(

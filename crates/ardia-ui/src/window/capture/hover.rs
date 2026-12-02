@@ -134,18 +134,20 @@ impl BrowserWindowView {
         }
     }
 
-    pub(crate) fn capture_left(&mut self, pane: Rect, window: &Window, cx: &mut Context<Self>) {
-        let point = page_point(pane, window.mouse_position());
-        if self.capture.press.is_some() || inside(pane, point) {
+    pub(crate) fn capture_left(&mut self, cx: &mut Context<Self>) {
+        if self.capture.press.is_some() {
             return;
         }
-        self.capture.blocks.left(Some(point));
+        self.capture.blocks.left(None);
         cx.notify();
     }
 
     pub(crate) fn capture_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let held = event.keystroke.modifiers;
         if held.platform || held.control || held.alt {
+            return;
+        }
+        if self.capture.press.is_some() {
             return;
         }
         match event.keystroke.key.as_str() {
