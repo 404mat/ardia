@@ -2950,7 +2950,7 @@ impl Intent {
         match action {
             Action::Navigate { tab, .. } => Intent::Navigate(tab.clone()),
             Action::SetPinnedUrl { url: Some(_), .. } => Intent::NavigateIfMoved,
-            Action::DuplicateTab { tab } => Intent::Duplicate(tab.clone()),
+            Action::DuplicateTab { tab, .. } => Intent::Duplicate(tab.clone()),
             Action::DeleteProfile { profile } => {
                 let state = coordinator.store.snapshot();
                 let folder = crate::reconcile::canonical_profile_folder(&state, profile);
