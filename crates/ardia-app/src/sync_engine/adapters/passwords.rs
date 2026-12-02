@@ -452,6 +452,9 @@ impl Adapter for PasswordsAdapter {
         if now < quiet_until || (now - last_read < READ_INTERVAL_MS && !self.forced) {
             return None;
         }
+        if !data_engine::profile_open(&self.cx, &self.profile) {
+            return None;
+        }
         let read = self.read(cx.state(), &partial_revisions(cx.state()))?;
         self.with_memory(|m| {
             m.last_read = now;

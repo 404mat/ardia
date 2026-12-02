@@ -31,7 +31,11 @@ globalThis.acTestNativeModules = {
       if (heldKeychain) await heldKeychain;
       return value;
     },
-    read: async (account) => (keychain.has(account) ? { status: "ok", value: keychain.get(account) } : { status: "missing" }),
+    read: async (account) => {
+      const result = keychain.has(account) ? { status: "ok", value: keychain.get(account) } : { status: "missing" };
+      if (heldKeychain) await heldKeychain;
+      return result;
+    },
     set: async (account, value) => (keychainWrites.push({ account, value }), keychain.set(account, value), !account.startsWith("ardia.plugin.refuse.")),
     delete: async (account) => keychain.delete(account),
   },
@@ -77,7 +81,7 @@ const { watchSecretDrops, takeSecretValuesDropped } = await import("./state/tele
 const { fittedEvent, fittedReply } = await import("./state/automation/socketWire.ts");
 const { getPluginSecret, setPluginSecret } = await import("./state/plugins/secrets.ts");
 const { secretsMethod } = await import("./state/plugins/channelData.ts");
-const { getSecret, googleTokensOf, bearer, basic } = await import("./state/live/net.ts");
+const { getSecret, githubTokensOf, googleTokensOf, bearer, basic } = await import("./state/live/net.ts");
 const { getPassword, savePassword } = await import("./platform/passwords.ts");
 const { recoveryWords } = await import("./state/sync/recoveryKit.ts");
 const { controlDevtoolsEndpoint } = await import("./platform/automation.ts");
@@ -488,8 +492,17 @@ test("an unreadable Google sign-in fails without echoing the stored value", () =
   }
 });
 
+test("an unreadable GitHub sign-in fails without echoing the stored value", () => {
+  for (const stored of [JSON.stringify({ refresh_token: CANARY.oauthToken }), JSON.stringify({ access_token: 7, refresh_token: CANARY.oauthToken })]) {
+    assert.throws(
+      () => githubTokensOf(asSecret("oauthToken", stored)),
+      (error) => !String(error.message).includes(CANARY.oauthToken) && error.kind === "signedOut",
+    );
+  }
+});
+
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
-const SCANNED = ["apps/browser/src", "apps/desktop/src", "packages/core/src", "packages/sync/src", "packages/ardiacore/src", "packages/shell/src", "packages/import/src", "packages/phone/src"];
+const SCANNED = ["apps/browser/src", "packages/core/src", "packages/sync/src", "packages/ardiacore/src", "packages/shell/src", "packages/import/src", "packages/phone/src"];
 const SKIP = /\.test\.|\/secretSinkTypes\.ts$|\/test-native\/|\/node_modules\//;
 
 const WRAP_SITES = {
@@ -504,8 +517,6 @@ const WRAP_SITES = {
   "apps/browser/src/state/plugins/secrets.ts": ["pluginSecret"],
   "apps/browser/src/state/sync/recoveryKit.ts": ["syncPhrase"],
   "apps/browser/src/components/settings/panes/SyncSheets.tsx": ["syncPhrase"],
-  "apps/desktop/src/syncEngine.ts": ["syncPhrase"],
-  "apps/desktop/src/syncAuthority.ts": ["*"],
   "apps/browser/src/state/sync/engine.ts": ["syncPhrase"],
   "apps/browser/src/components/dev/devHarness.ts": ["syncPhrase"],
   "apps/browser/src/platform/automation.ts": ["devtoolsToken"],
@@ -514,15 +525,12 @@ const WRAP_SITES = {
 const REVEAL_SINKS = {
   "apps/browser/src/platform/keychain.ts": { calls: 1, why: "the Keychain stores the plaintext" },
   "apps/browser/src/platform/passwords.ts": { calls: 2, why: "Chrome's password store saves and updates the plaintext" },
-  "apps/browser/src/state/live/net.ts": { calls: 7, why: "Authorization headers and token request bodies to the account's own provider, and the Keychain copy of Google's tokens" },
+  "apps/browser/src/state/live/net.ts": { calls: 10, why: "Authorization headers and token request bodies to the account's own provider, and the Keychain copies of Google's and GitHub's tokens" },
   "apps/browser/src/state/plugins/channelData.ts": { calls: 1, why: "secrets.get answers the plugin that owns the secret" },
   "apps/browser/src/state/sync/engine.ts": { calls: 2, why: "the native sync module unlocks with the recovery phrase" },
   "apps/browser/src/components/settings/panes/ProfilePasswords.tsx": { calls: 1, why: "the password sheet shows and edits the password the user unlocked" },
   "apps/browser/src/components/settings/panes/SyncSheets.tsx": { calls: 1, why: "Show Words displays the recovery phrase to the user" },
-  "apps/desktop/src/importedPasswordSave.ts": { calls: 1, why: "Linux tells a CSV import handle, which its host resolves, from a typed password" },
-  "apps/desktop/src/liveSources.ts": { calls: 2, why: "Linux's host exchanges Google's authorization code and PKCE verifier for tokens" },
   "apps/browser/src/state/automation/socketDevtools.ts": { calls: 1, why: "control.devtoolsEndpoint writes the DevTools token on the reply line to the peer the socket admitted" },
-  "apps/desktop/src/syncAuthority.ts": { calls: 1, why: "a Linux window hands the recovery phrase to the window that runs sync, over the app's own channel, and it is branded again on arrival" },
 };
 
 function sourceFiles() {
