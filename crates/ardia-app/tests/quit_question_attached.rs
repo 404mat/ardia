@@ -112,20 +112,27 @@ mod macos {
         coordinator.start();
         coordinator.pump();
         coordinator.take_effects();
-        let pending = Rc::new(Cell::new(0usize));
-        let started = Rc::new(Cell::new(0usize));
+        let record_question = Rc::new(Cell::new(false));
+        let question_pending = Rc::new(Cell::new(0usize));
+        let question_started = Rc::new(Cell::new(0usize));
         application.update(|cx| {
             let executor = cx.foreground_executor().clone();
-            let pending = pending.clone();
-            let started = started.clone();
+            let question_pending = question_pending.clone();
+            let question_started = question_started.clone();
+            let record_question = record_question.clone();
             coordinator.attach_spawner(move |task| {
-                pending.set(pending.get() + 1);
-                started.set(started.get() + 1);
-                let pending = pending.clone();
+                let question = record_question.get();
+                if question {
+                    question_pending.set(question_pending.get() + 1);
+                    question_started.set(question_started.get() + 1);
+                }
+                let question_pending = question_pending.clone();
                 executor
                     .spawn(async move {
                         task.await;
-                        pending.set(pending.get() - 1);
+                        if question {
+                            question_pending.set(question_pending.get() - 1);
+                        }
                     })
                     .detach();
             });
@@ -145,7 +152,7 @@ mod macos {
             let application = application.clone();
             let engine = engine.clone();
             let shell = shell.clone();
-            let pending = pending.clone();
+            let question_pending = question_pending.clone();
             let shown = shown.clone();
             let ended = ended.clone();
             let closed = closed.clone();
@@ -166,29 +173,24 @@ mod macos {
                         .expect("the native quit suppression checkbox");
                     *alert_window.borrow_mut() = Some(window.clone());
                     shown.set(true);
-                    let engine = engine.clone();
-                    let shell = shell.clone();
-                    let pump_application = application.clone();
-                    let ended = ended.clone();
-                    application.update(|cx| {
-                        cx.foreground_executor().spawn(async move {
-                            engine.emit(quit_event("terminateUnanswered"));
-                            ended.set(true);
-                            if stale_click {
-                                unsafe {
-                                    let _: () = msg_send![&*suppression, setState: 1isize];
-                                    let _: () = msg_send![&*quit, performClick: std::ptr::null_mut::<AnyObject>()];
-                                }
-                            } else {
-                                pump_application.update(|cx| { shell.borrow_mut().run_pump(cx); });
-                            }
-                        }).detach();
-                    });
+                    engine.emit(quit_event("terminateUnanswered"));
+                    ended.set(true);
+                    if stale_click {
+                        unsafe {
+                            let _: () = msg_send![&*suppression, setState: 1isize];
+                            let _: () =
+                                msg_send![&*quit, performClick: std::ptr::null_mut::<AnyObject>()];
+                        }
+                    } else {
+                        application.update(|cx| {
+                            shell.borrow_mut().run_pump(cx);
+                        });
+                    }
                 }
                 if shown.get()
                     && ended.get()
                     && modal.is_none()
-                    && pending.get() == 0
+                    && question_pending.get() == 0
                     && alert_window
                         .borrow()
                         .as_ref()
@@ -219,10 +221,12 @@ mod macos {
             let _: () = msg_send![run_loop, addTimer: timer, forMode: NSRunLoopCommonModes];
             let _: () = msg_send![run_loop, addTimer: timer, forMode: NSModalPanelRunLoopMode];
         }
+        record_question.set(true);
         engine.emit(quit_event("terminateRequested"));
         application.update(|cx| {
             shell.borrow_mut().run_pump(cx);
         });
+        record_question.set(false);
         while !done.get() {
             pump();
         }
@@ -247,16 +251,16 @@ mod macos {
             && !timed_out.get()
             && no_quit
             && preference_unchanged
-            && started.get() >= 2
-            && pending.get() == 0;
+            && question_started.get() >= 2
+            && question_pending.get() == 0;
         eprintln!(
-            "quit-question native stale_click={stale_click}: shown={} ended={} closed={} timed_out={} no_quit={no_quit} preference_unchanged={preference_unchanged} pending={} started={}",
+            "quit-question native stale_click={stale_click}: shown={} ended={} closed={} timed_out={} no_quit={no_quit} preference_unchanged={preference_unchanged} question_pending={} question_started={}",
             shown.get(),
             ended.get(),
             closed.get(),
             timed_out.get(),
-            pending.get(),
-            started.get()
+            question_pending.get(),
+            question_started.get()
         );
         passed
     }

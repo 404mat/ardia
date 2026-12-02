@@ -135,7 +135,7 @@ copy of the profile that lags (never the live one) to see which interaction and 
 `scripts/gpui-checks.sh dialogs` runs `cargo test --locked -p ardia-app --test quit_question_attached` on macOS.
 It uses an attached GPUI application, the real AppKit quit warning and the coordinator's engine-event pump.
 It waits for the native window and its Quit and suppression controls, then ends that quit with
-`terminateUnanswered` on the GPUI foreground executor. The alert must become invisible without an answer.
+`terminateUnanswered` from a native timer that also runs the shell pump. The alert must become invisible without an answer.
 A second case clicks Quit with suppression selected after the engine has ended its quit but before the
 coordinator pumps the end event; the app must stay open and keep the warning setting. Each case has a
 five-second native timer that fails the check and closes a stuck modal, so a regression cannot hang CI.
