@@ -34,7 +34,7 @@ class PhoneBlocking(context: Context) {
         settings,
         lists,
         onEngineInstalled = PendingCounts.blockerEnginesInstalled(app),
-        onRegexRulesTooDeep = PendingCounts.blockerRegexRulesTooDeep(app),
+        onRegexRulesOverBudget = PendingCounts.blockerRegexRulesOverBudget(app),
     )
     val isEnabled: StateFlow<Boolean> = mutableEnabled.asStateFlow()
 

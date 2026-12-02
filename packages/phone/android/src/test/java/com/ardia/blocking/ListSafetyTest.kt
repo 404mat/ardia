@@ -3,6 +3,7 @@ package com.ardia.blocking
 import java.io.File
 import java.util.zip.CRC32
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -29,59 +30,61 @@ class ListSafetyTest {
         "/.*a.*a.*a.*a.*a.*a.*b/",
     )
 
-    private fun <T> onSmallStack(stackBytes: Long, work: () -> T): Result<T> {
+    private fun <T> onThread(stackBytes: Long, work: () -> T): T {
         var result: Result<T>? = null
-        val thread = Thread(null, { result = runCatching(work) }, "small-stack", stackBytes)
+        val thread = Thread(null, { result = runCatching(work) }, "sized-stack", stackBytes)
         thread.start()
         thread.join(60_000)
-        return result ?: Result.failure(IllegalStateException("the small-stack thread didn't finish"))
+        assertFalse("the thread finished within a minute", thread.isAlive)
+        return result!!.getOrThrow()
     }
 
     private val wideRange = "^https?:\\/\\/[a-z]{7,}\\.example\\/[+\\/0-9a-zA-Z]{400,1000}\$"
-    private val narrowerRange = "^https?:\\/\\/[a-z]{7,}\\.example\\/[+\\/0-9a-zA-Z]{140,400}\$"
-    private val tooDeep = "^x[a-z]{0,1000}y"
-    private val deepShapes = listOf(
-        wideRange,
-        tooDeep,
-        narrowerRange,
-        "\\/[0-9a-z]{3,20}\\/[0-9a-z]{40,300}\$",
-        "[a-z]{0,1000}",
-        "(?:".repeat(1_100) + "a" + ")?".repeat(1_100),
-        "(".repeat(1_100) + "a" + ")".repeat(1_100),
-        "((a{0,9}){0,9}){0,9}b",
-        "(".repeat(4_000) + "a",
-    )
+    private val nestedOptionals = "(?:".repeat(760) + "a" + ")?".repeat(760)
 
     @Test
-    fun deeplyNestedListRulesNeverOverflowTheCallersStack() {
-        val skippedBefore = ListRegex.rulesSkippedForDepth
-        val outcomes = onSmallStack(256L shl 10) { deepShapes.map { rule -> rule to runCatching { ListRegex.compile(rule, false) } } }.getOrThrow()
-        for ((rule, outcome) in outcomes) assertTrue("${rule.take(60)} threw ${outcome.exceptionOrNull()}", outcome.isSuccess)
-        val compiled = outcomes.toMap()
-        assertNotNull("a {400,1000} rule like the ones in today's lists still blocks", compiled.getValue(wideRange).getOrNull())
-        assertNotNull(compiled.getValue(narrowerRange).getOrNull())
-        assertNull("a {0,1000} range nests past the bound and is skipped", compiled.getValue(tooDeep).getOrNull())
-        assertTrue("the skipped rule is counted", ListRegex.rulesSkippedForDepth > skippedBefore)
+    fun rulesOverEitherBudgetAreRefusedBeforeRe2jSimplifiesOrCompilesThem() {
+        val overBudget = listOf(
+            "\\p{L}{0,1000}",
+            "\\x{61}{0,1000}",
+            "x{(?:(?:a{1000}){1000}){1000}}",
+            "a(?:b|".repeat(900) + "z" + ")".repeat(900),
+            "[a-z]{0,1000}",
+        )
+        for (rule in overBudget) {
+            val started = System.nanoTime()
+            assertEquals(rule.take(40), ListRegex.Checked.OverBudget, ListRegex.check(rule, false))
+            assertTrue("refusing ${rule.take(40)} took too long", System.nanoTime() - started < 500_000_000L)
+        }
+        assertTrue("a brace RE2J reads as a literal stays cheap", ListRegex.check("a{ 0,1000}", false) is ListRegex.Checked.Ready)
+        assertTrue("a {400,1000} rule like today's lists' still compiles", ListRegex.check(wideRange, false) is ListRegex.Checked.Ready)
     }
 
     @Test
-    fun aRuleSkippedForDepthIsLeftOutOfTheEngineAndTheRestStillBlock() {
-        val engine = onSmallStack(256L shl 10) {
-            engineOf("/$tooDeep/\n||ads.example^")
-        }.getOrThrow()
+    fun theBlockingWorkerHasTheStackTheDeepestRuleInBudgetNeeds() {
+        val onWorker = runBlocking { withContext(BlockingWorker.dispatcher) { ListRegex.check(nestedOptionals, false) } }
+        assertTrue("a rule at the depth budget compiles on the blocking worker", onWorker is ListRegex.Checked.Ready)
+        assertEquals("on a 128 KB thread the same rule overflows and is caught", ListRegex.Checked.OverBudget, onThread(128L shl 10) { ListRegex.check(nestedOptionals, false) })
+    }
+
+    @Test
+    fun aRuleOverBudgetIsLeftOutCountedOnceAndTheRestStillBlock() {
+        val deep = "x[a-z]{0,1000}y"
+        val engine = engineOf("/$deep/\n||ads.example^")
         assertTrue(engine.blocks("https://ads.example/x.js", "https://site.test/"))
-        assertFalse(engine.blocks("https://site.test/xabcy", "https://site.test/"))
+        assertFalse("the rule would match this address if it had been built", engine.blocks("https://site.test/xabcy", "https://site.test/"))
+        assertEquals(1, engine.stats.regexRulesOverBudget)
+        assertTrue(Regex(deep).containsMatchIn("https://site.test/xabcy"))
     }
 
     @Test
-    fun theDepthEstimateCountsRangesNotJustParentheses() {
-        assertTrue(ListRegex.shape("[a-z]{0,800}").depth > ListRegex.MAX_TREE_DEPTH)
-        assertTrue(ListRegex.shape("[a-z]{200,915}").depth <= ListRegex.MAX_TREE_DEPTH)
-        assertTrue(ListRegex.shape("[a-z]{400,1000}").depth <= ListRegex.MAX_TREE_DEPTH)
-        assertTrue(ListRegex.shape("[a-z]{140,400}").depth <= ListRegex.MAX_TREE_DEPTH)
-        assertTrue(ListRegex.shape("(".repeat(2_000) + "a" + ")".repeat(2_000)).depth > ListRegex.MAX_TREE_DEPTH)
-        assertEquals(1L, ListRegex.shape("abc").repeatProduct)
-        assertEquals(1_000L, ListRegex.shape("(a{10}){100}").repeatProduct)
+    fun anInterruptedCallerStillGetsEveryRule() {
+        val rules = (1..50).joinToString("\n") { "/^https?:\\/\\/ad$it\\.example\\/[a-z]{2,40}\$/" }
+        val counts = onThread(1L shl 20) {
+            Thread.currentThread().interrupt()
+            FilterParser.parse(rules, "interrupted").network.size
+        }
+        assertEquals(50, counts)
     }
 
     private fun millis(block: () -> Unit): Double {
@@ -128,13 +131,14 @@ class ListSafetyTest {
             "/x(?=a+)y/",
             "/(?<!a)b/",
             "/a{1,99999}/",
-            "/((a{100}){100}){100}/",
             "/(" + "a".repeat(9_000) + ")/",
         )
-        val parsed = FilterParser.parse(unsupported.joinToString("\n"), "unsupported")
+        val overBudget = listOf("/((a{100}){100}){100}/", "/(a{1000}){20}/")
+        val parsed = FilterParser.parse((unsupported + overBudget).joinToString("\n"), "unsupported")
         assertEquals(0, parsed.network.size)
         assertEquals(unsupported.size, parsed.skipped[SkipReason.UNSUPPORTED_REGEX])
-        assertNull(ListRegex.compile("(a{1000}){2}", matchCase = false))
+        assertEquals(overBudget.size, parsed.skipped[SkipReason.REGEX_OVER_BUDGET])
+        assertNotNull("2,003 compiler visits is in budget", ListRegex.compile("(a{1000}){2}", matchCase = false))
         assertNotNull(ListRegex.compile("(\\d){1,3}\\.(\\d){1,3}", matchCase = false))
         assertEquals("(?:a(?:b))[(]\\((?:x)(?:z)", ListRegex.withoutCaptures("(a(b))[(]\\((?:x)(?<name>z)"))
     }

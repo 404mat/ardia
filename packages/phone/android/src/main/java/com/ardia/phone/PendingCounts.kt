@@ -44,7 +44,7 @@ object PendingCounts {
     const val GLASS_SHADERS_FAILED = "glass_shaders_failed"
     const val GLASS_UNSOURCED = "glass_unsourced"
     const val BLOCKER_ENGINES_INSTALLED = "blocker_engines_installed"
-    const val BLOCKER_REGEX_RULES_TOO_DEEP = "blocker_regex_rules_too_deep"
+    const val BLOCKER_REGEX_RULES_OVER_BUDGET = "blocker_regex_rules_over_budget"
     const val GLASS_PLATES_PULLED = "glass_plates_pulled"
     const val NIGHT_SHADE_VERDICTS_REUSED = "night_shade_verdicts_reused"
     const val NIGHT_SHADE_VERDICTS_LEARNED = "night_shade_verdicts_learned"
@@ -96,9 +96,9 @@ object PendingCounts {
 
     fun blockerEnginesInstalled(app: Context, write: (() -> Unit) -> Unit = offMain): () -> Unit = counter(app, BLOCKER_ENGINES_INSTALLED, write)
 
-    fun blockerRegexRulesTooDeep(app: Context, write: (() -> Unit) -> Unit = offMain): (Int) -> Unit = { rules ->
+    fun blockerRegexRulesOverBudget(app: Context, write: (() -> Unit) -> Unit = offMain): (Int) -> Unit = { rules ->
         val window = UsageConsent.window(app)
-        if (window != null && rules > 0) write { add(app, BLOCKER_REGEX_RULES_TOO_DEEP, window, rules) }
+        if (window != null && rules > 0) write { add(app, BLOCKER_REGEX_RULES_OVER_BUDGET, window, rules) }
     }
     fun glassPlatesPulled(app: Context, write: (() -> Unit) -> Unit = offMain): () -> Unit = counter(app, GLASS_PLATES_PULLED, write)
 

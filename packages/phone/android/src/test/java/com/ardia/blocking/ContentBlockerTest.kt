@@ -43,15 +43,16 @@ class ContentBlockerTest {
     }
 
     @Test
-    fun aListRuleNestedTooDeeplyIsLeftOutCountedAndTheRestStillBlock() = runBlocking {
+    fun aListRuleOverBudgetIsLeftOutReportedPerEngineAndTheRestStillBlock() = runBlocking {
         Fixture(catalog).use { fixture ->
             fixture.serveSamples()
-            fixture.downloader.serve("https://lists.test/easylist.txt", resource("easylist-sample.txt") + "\n/^https?:\\/\\/[a-z]+\\.example\\/[a-z]{0,1000}x/\n")
-            val reported = java.util.concurrent.atomic.AtomicInteger()
-            ListRegex.takeUnreportedDepthSkips()
-            val blocker = ContentBlocker(BlockingSettings(fixture.store), fixture.lists(), fixture.scope, onRegexRulesTooDeep = { reported.addAndGet(it) })
+            fixture.downloader.serve("https://lists.test/easylist.txt", resource("easylist-sample.txt") + "\n/x[a-z]{0,1000}y/\n")
+            val reported = java.util.concurrent.CopyOnWriteArrayList<Int>()
+            val blocker = ContentBlocker(BlockingSettings(fixture.store), fixture.lists(), fixture.scope, onRegexRulesOverBudget = { reported += it })
             blocker.refreshIfDue(fixture.clock.now)
-            assertTrue("the rule nested too deeply was counted", reported.get() >= 1)
+            assertEquals(1, blocker.engine.stats.regexRulesOverBudget)
+            assertEquals("each installed engine reports its distinct rules once", listOf(1), reported.distinct())
+            assertFalse(blocker.blocks("https://site.test/xabcy", "https://news.test/", false))
             assertTrue(blocker.blocks("https://000491b06a.com/x", "https://news.test/", false))
         }
     }

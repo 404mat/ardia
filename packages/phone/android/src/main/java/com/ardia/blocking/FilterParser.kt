@@ -33,6 +33,7 @@ enum class SkipReason {
     NEVER_APPLIES,
     UNSUPPORTED_REGEX,
     UNINDEXED_REGEX,
+    REGEX_OVER_BUDGET,
 }
 
 internal object Party {
@@ -427,8 +428,12 @@ object FilterParser {
         if (typeMask == 0) return skip(SkipReason.NEVER_APPLIES)
         if (typeMask and RequestType.POPUP.bit.inv() == 0) return skip(SkipReason.NEVER_APPLIES)
 
-        if (isRegexBody && ListRegex.compile(body.substring(1, body.length - 1), matchCase) == null) {
-            return skip(SkipReason.UNSUPPORTED_REGEX)
+        if (isRegexBody) {
+            when (ListRegex.check(body.substring(1, body.length - 1), matchCase)) {
+                is ListRegex.Checked.Ready -> Unit
+                ListRegex.Checked.Unsupported -> return skip(SkipReason.UNSUPPORTED_REGEX)
+                ListRegex.Checked.OverBudget -> return skip(SkipReason.REGEX_OVER_BUDGET)
+            }
         }
         val shape = patternShape(body, matchCase) ?: return skip(SkipReason.UNSUPPORTED_PATTERN)
         val unrestricted = shape.anchor == Anchor.NONE && !shape.isRegex && shape.pattern.isEmpty() && !shape.anchorEnd &&
