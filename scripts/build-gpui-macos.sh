@@ -8,8 +8,7 @@ Usage: scripts/build-gpui-macos.sh [options]
 Builds the GPUI Ardia (crates/ardia-app) and packages it as a macOS app:
   <out>/Ardia.app/Contents/{MacOS/ardia, Helpers/ardia-plugin-host,
                             Frameworks/Chromium Framework.framework,
-                            PlugIns/ArdiaDockTile.plugin,
-                            Resources/{AppIcon.icns, AppIcon-<id>.png, Ardia.sdef, Extensions/ublock,
+                            Resources/{AppIcon.icns, Ardia.sdef, Extensions/ublock,
                                        Extensions/ublock-lite-settings, ContentRules, HSTS},
                             Info.plist, PkgInfo}
 uBlock Origin is downloaded once at the pinned version, checked against its SHA-256 and
@@ -21,6 +20,13 @@ place, and the bundle is signed ad hoc so macOS launches it.
 
 Options:
   --release            Build with the release profile (default: debug)
+  --brand <dev|release>
+                       dev (the default) names the app "Ardia Dev" and gives it the old app's
+                       Debug icon (crates/ardia-app/resources/AppIcon-Dev.icon), so a local
+                       build never looks like the Ardia people install; release keeps "Ardia"
+                       and AppIcon.icon (scripts/release/gpui-archive.sh passes it). Either icon
+                       is compiled with actool into Assets.car, so it follows the Default, Dark,
+                       Clear and Tinted icon styles
   --test-build         Build with the test-build feature, so a scratch copy honours test answers
                        such as ARDIA_TEST_REFUSAL_ANSWER; never for a copy anyone installs
   --out <dir>          Put Ardia.app in <dir> (default: target/gpui-app)
@@ -68,6 +74,7 @@ fail() {
 }
 
 release=0
+brand=dev
 test_build=0
 out=""
 framework="${ARDIACORE_FRAMEWORK:-}"
@@ -82,6 +89,12 @@ dry=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --release) release=1 ;;
+    --brand)
+      [[ $# -ge 2 && ( "$2" == dev || "$2" == release ) ]] || fail "--brand needs dev or release"
+      brand="$2"
+      shift
+      ;;
+    --brand=dev | --brand=release) brand="${1#--brand=}" ;;
     --test-build) test_build=1 ;;
     --out)
       [[ $# -ge 2 && -n "$2" ]] || fail "--out needs a folder"
@@ -151,12 +164,12 @@ prebuilt_table="packages/ardiacore/prebuilt-engines.tsv"
 
 prebuilt_row() {
   local key="$1" row=""
-  row="$(git -C "$repo" show "$engine_commit:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k { print; exit }')"
-  [[ -n "$row" ]] || row="$(awk -v k="$key" '$1 == k { print; exit }' "$repo/$prebuilt_table" 2>/dev/null || true)"
-  [[ -n "$row" ]] || row="$(git -C "$repo" show "origin/main:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k { print; exit }')"
+  row="$(git -C "$repo" show "$engine_commit:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k && !found { print; found = 1 }')"
+  [[ -n "$row" ]] || row="$(awk -v k="$key" '$1 == k && !found { print; found = 1 }' "$repo/$prebuilt_table" 2>/dev/null || true)"
+  [[ -n "$row" ]] || row="$(git -C "$repo" show "origin/main:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k && !found { print; found = 1 }')"
   if [[ -z "$row" ]]; then
     row="$(curl -fsL --retry 2 --max-time 30 "https://raw.githubusercontent.com/$prebuilt_repo/main/$prebuilt_table" 2>/dev/null \
-      | awk -v k="$key" '$1 == k { print; exit }' || true)"
+      | awk -v k="$key" '$1 == k && !found { print; found = 1 }' || true)"
   fi
   printf '%s' "$row"
 }
@@ -262,7 +275,7 @@ if [[ $bundle_framework -eq 1 || $print_framework -eq 1 ]]; then
     exit 0
   fi
 fi
-version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml" | head -n 1)"
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml" | awk 'NR == 1')"
 version="${version:-0.0.0}"
 build_number="$(git -C "$repo" rev-list --count HEAD 2>/dev/null || echo 1)"
 icon_source="$crate/resources/AppIcon.appiconset"
@@ -386,6 +399,30 @@ fi
 if [[ -n "$engine_match" ]]; then
   run plutil -replace ArdiaEngineMatch -string "$engine_match" "$contents/Info.plist"
 fi
+styled_icon_dir="$repo/crates/ardia-app/resources"
+compile_styled_icon() {
+  local name=$1 into
+  into="$(mktemp -d "${TMPDIR:-/tmp}/ardia-styled-icon.XXXXXX")" || return 1
+  if xcrun actool --compile "$into" --app-icon "$name" --platform macosx \
+    --minimum-deployment-target 12.0 --output-partial-info-plist "$into/partial.plist" \
+    "$styled_icon_dir/$name.icon" >/dev/null 2>&1 &&
+    [[ -f "$into/Assets.car" && -f "$into/$name.icns" ]] &&
+    cp "$into/Assets.car" "$into/$name.icns" "$contents/Resources/"; then
+    rm -rf "$into"
+    return 0
+  fi
+  rm -f "$contents/Resources/Assets.car"
+  [[ "$name" == AppIcon ]] || rm -f "$contents/Resources/$name.icns"
+  rm -rf "$into"
+  return 1
+}
+if [[ "$brand" == dev ]]; then
+  styled_icon=AppIcon-Dev
+  run plutil -replace CFBundleName -string "Ardia Dev" "$contents/Info.plist"
+  run plutil -replace CFBundleDisplayName -string "Ardia Dev" "$contents/Info.plist"
+else
+  styled_icon=AppIcon
+fi
 run cp "$crate/resources/Ardia.sdef" "$contents/Resources/Ardia.sdef"
 if [[ $dry -eq 0 ]]; then
   xmllint --noout "$contents/Resources/Ardia.sdef"
@@ -398,33 +435,15 @@ if [[ -d "$icon_source" ]]; then
   fi
   run cp "$icon_cache" "$contents/Resources/AppIcon.icns"
 fi
-
-dock_tile_art="$repo/apps/browser/macos/Ardia-macOS/Assets.xcassets"
-embed_dock_tile() {
-  local art id bundle_id
-  for art in "$dock_tile_art"/AppIcon-*.imageset/icon.png; do
-    [[ -f "$art" ]] || continue
-    id="${art%.imageset/icon.png}"
-    id="${id##*/AppIcon-}"
-    cp "$art" "$contents/Resources/AppIcon-$id.png"
-  done
-  bundle_id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$contents/Info.plist")"
-  if ! TARGET_BUILD_DIR="$staging" PLUGINS_FOLDER_PATH="Contents/PlugIns" \
-    DERIVED_FILE_DIR="$target_dir/gpui-docktile" EXPANDED_CODE_SIGN_IDENTITY=- \
-    PRODUCT_BUNDLE_IDENTIFIER="$bundle_id" MARKETING_VERSION="$version" \
-    CURRENT_PROJECT_VERSION="$build_number" MACOSX_DEPLOYMENT_TARGET=12.0 \
-    bash "$repo/packages/shell/docktile/build.sh" >/dev/null; then
-    printf 'build-gpui-macos: warning: the Dock tile plug-in could not be built; a picked icon leaves the Dock when Ardia quits\n' >&2
-    rm -rf "$contents/PlugIns"
-    plutil -remove NSDockTilePlugIn "$contents/Info.plist"
-  fi
-}
-
 if [[ $dry -eq 1 ]]; then
-  run bash "$repo/packages/shell/docktile/build.sh"
+  run xcrun actool --compile "<a temporary folder>" --app-icon "$styled_icon" "$styled_icon_dir/$styled_icon.icon"
+elif [[ -d "$styled_icon_dir/$styled_icon.icon" ]] && compile_styled_icon "$styled_icon"; then
+  plutil -replace CFBundleIconFile -string "$styled_icon" "$contents/Info.plist"
+  plutil -replace CFBundleIconName -string "$styled_icon" "$contents/Info.plist"
 else
-  embed_dock_tile
+  printf 'build-gpui-macos: warning: %s.icon could not be compiled (actool); the app keeps a flat icon that ignores the Dark, Clear and Tinted icon styles\n' "$styled_icon" >&2
 fi
+
 
 embed_ublock() {
   local extensions="$contents/Resources/Extensions"
@@ -462,7 +481,7 @@ if [[ $bundle_framework -eq 1 ]]; then
   fi
 fi
 
-if [[ $dry -eq 1 ]] || ! otool -l "$contents/MacOS/ardia" | grep -q "@executable_path/../Frameworks"; then
+if [[ $dry -eq 1 ]] || ! otool -l "$contents/MacOS/ardia" | grep "@executable_path/../Frameworks" >/dev/null; then
   run install_name_tool -add_rpath "@executable_path/../Frameworks" "$contents/MacOS/ardia"
 fi
 
