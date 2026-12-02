@@ -10,8 +10,42 @@ use serde_json::{Value, json};
 
 use crate::coordinator::AppCoordinator;
 
+pub(crate) type ExtensionInstallNotices = std::collections::HashMap<
+    String,
+    std::collections::VecDeque<crate::counted::Counted<ExtensionInstallNotice>>,
+>;
+
+pub(crate) struct ExtensionInstallNotice {
+    id: String,
+    name: String,
+    lookup: Option<Arc<()>>,
+}
+
+fn install_notice_identity(service: &ardia_engine::ServiceEvent) -> Option<(&str, &str)> {
+    let folder = std::path::Path::new(service.profile.as_deref()?)
+        .file_name()?
+        .to_str()?;
+    let id = service.payload.get("id")?.as_str()?;
+    (!service.off_the_record && crate::import_readers::extensions::is_extension_id(id))
+        .then_some((folder, id))
+}
+
+fn install_notice_window(
+    state: &ardia_state::BrowserState,
+    folder: &str,
+) -> Option<(WindowId, ProfileId)> {
+    state.focus_order.iter().find_map(|id| {
+        let window = state.window(id.as_str())?;
+        (window.kind.has_tabs()
+            && !window.profile_id.is_incognito()
+            && crate::reconcile::canonical_profile_folder(state, &window.profile_id) == folder)
+            .then(|| (id.clone(), window.profile_id.clone()))
+    })
+}
+
 pub const MAX_DROPPED_CRX: u64 = 1 << 30;
 const MAX_CRX_INSTALLS: usize = 4;
+const INSTALL_NOTICE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 pub const DROPPED_CRX_FOLDER: &str = "DroppedExtensions";
 const STAGED_CRX_NAME: &str = "extension.crx";
 const STAGING_PREFIX: &str = "ardia-crx-";
@@ -535,6 +569,15 @@ enum ExtensionLoadStage {
 }
 
 impl crate::coordinator::Bridge {
+    fn discard_install_notice(&mut self, folder: &str, id: &str) {
+        if let Some(notices) = self.extension_install_notices.get_mut(folder) {
+            notices.retain(|notice| notice.get().id != id);
+            if notices.is_empty() {
+                self.extension_install_notices.remove(folder);
+            }
+        }
+    }
+
     pub(crate) fn begin_extension_load(
         &mut self,
         profile: &ProfileId,
@@ -910,6 +953,198 @@ impl AppCoordinator {
             self.reload_extensions(&profile);
         }
         self.refresh_snapshots();
+    }
+
+    pub(crate) fn extension_installed(&self, service: &ardia_engine::ServiceEvent) {
+        let Some((profile, id)) = install_notice_identity(service) else {
+            return;
+        };
+        let Some(name) = service.payload.get("name").and_then(Value::as_str) else {
+            return;
+        };
+        let name: String = name
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(128)
+            .collect();
+        if name.is_empty() {
+            return;
+        }
+        let state = self.store.snapshot();
+        if !state.profiles.keys().any(|id| {
+            !id.is_incognito() && crate::reconcile::canonical_profile_folder(&state, id) == profile
+        }) {
+            return;
+        }
+        let mut bridge = self.bridge.lock();
+        bridge.discard_install_notice(profile, id);
+        if let Some((window, _)) = install_notice_window(&state, profile) {
+            drop(bridge);
+            self.show_extension_install_notice(window, &name);
+            return;
+        }
+        let notices = bridge
+            .extension_install_notices
+            .entry(profile.to_owned())
+            .or_default();
+        if notices.len() == ardia_state::windows::MAX_TOASTS {
+            notices.pop_front();
+        }
+        notices.push_back(crate::counted::Counted::new(ExtensionInstallNotice {
+            id: id.to_owned(),
+            name,
+            lookup: None,
+        }));
+    }
+
+    pub(crate) fn extension_install_invalidated(&self, service: &ardia_engine::ServiceEvent) {
+        let Some((folder, id)) = install_notice_identity(service) else {
+            return;
+        };
+        let mut bridge = self.bridge.lock();
+        if service.payload.get("reason").and_then(Value::as_str) == Some("update") {
+            if let Some(notice) = bridge
+                .extension_install_notices
+                .get_mut(folder)
+                .and_then(|notices| notices.iter_mut().find(|notice| notice.get().id == id))
+            {
+                notice.get_mut().lookup = None;
+            }
+        } else {
+            bridge.discard_install_notice(folder, id);
+        }
+    }
+
+    fn show_extension_install_notice(&self, window: WindowId, name: &str) {
+        self.notify_window(
+            window,
+            ardia_state::windows::ToastKind::Info,
+            format!("{name} installed"),
+        );
+        ardia_telemetry::counts::count("extension_install_toasts");
+    }
+
+    pub(crate) fn show_extension_install_notices(&self, state: &ardia_state::BrowserState) {
+        let folders: Vec<_> = self
+            .bridge
+            .lock()
+            .extension_install_notices
+            .keys()
+            .cloned()
+            .collect();
+        for folder in folders {
+            let Some((_, profile)) = install_notice_window(state, &folder) else {
+                continue;
+            };
+            let (Some(engine), Some(dir)) = (self.engine(), self.service_profile_dir(&profile))
+            else {
+                continue;
+            };
+            let lookup = Arc::new(());
+            {
+                let mut bridge = self.bridge.lock();
+                let Some(notices) = bridge.extension_install_notices.get_mut(&folder) else {
+                    continue;
+                };
+                let mut fresh = false;
+                for notice in notices
+                    .iter_mut()
+                    .filter(|notice| notice.get().lookup.is_none())
+                {
+                    notice.get_mut().lookup = Some(lookup.clone());
+                    fresh = true;
+                }
+                if !fresh {
+                    continue;
+                }
+            }
+            let watching = Services::new(engine.as_ref(), &dir)
+                .extensions()
+                .watch_actions();
+            let me = self.weak();
+            self.spawn(async move {
+                let _ = watching.await;
+                let mut result = Services::new(engine.as_ref(), &dir)
+                    .extensions()
+                    .list()
+                    .await;
+                if result.is_err() {
+                    let _ = crate::counted::sleep_under(
+                        "extension-install-notice",
+                        INSTALL_NOTICE_RETRY_DELAY,
+                    )
+                    .await;
+                    if me.strong_count() == 0 {
+                        return;
+                    }
+                    result = Services::new(engine.as_ref(), &dir)
+                        .extensions()
+                        .list()
+                        .await;
+                }
+                let Some(me) = me.upgrade() else {
+                    return;
+                };
+                if let Ok(value) = result {
+                    let enabled = parse_list(&value, false)
+                        .into_iter()
+                        .filter(|item| item.enabled)
+                        .map(|item| item.id)
+                        .collect();
+                    me.post(move |me| {
+                        me.finish_extension_install_notices(&folder, &lookup, Some(enabled));
+                    });
+                } else {
+                    me.finish_extension_install_notices(&folder, &lookup, None);
+                }
+            });
+        }
+    }
+
+    fn finish_extension_install_notices(
+        &self,
+        folder: &str,
+        lookup: &Arc<()>,
+        enabled: Option<std::collections::HashSet<String>>,
+    ) {
+        let window = install_notice_window(&self.store.snapshot(), folder).map(|(id, _)| id);
+        let mut ready = Vec::new();
+        {
+            let mut bridge = self.bridge.lock();
+            let Some(pending) = bridge.extension_install_notices.get_mut(folder) else {
+                return;
+            };
+            for mut notice in std::mem::take(pending) {
+                if notice
+                    .get()
+                    .lookup
+                    .as_ref()
+                    .is_some_and(|ticket| Arc::ptr_eq(ticket, lookup))
+                {
+                    notice.get_mut().lookup = None;
+                    if let Some(enabled) = &enabled {
+                        if !enabled.contains(&notice.get().id) {
+                            continue;
+                        }
+                        if window.is_some() {
+                            ready.push(notice);
+                            continue;
+                        }
+                    }
+                }
+                pending.push_back(notice);
+            }
+            if pending.is_empty() {
+                bridge.extension_install_notices.remove(folder);
+            }
+        }
+        if let Some(window) = window {
+            for notice in ready {
+                notice
+                    .run(|notice| self.show_extension_install_notice(window.clone(), &notice.name));
+            }
+        }
     }
 
     pub(crate) fn extensions_changed(&self) {
@@ -2166,6 +2401,369 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use ardia_engine::BrowserEngine;
+
+    fn queued_extension_confirmation(enabled: Option<bool>, retry_succeeds: Option<bool>) {
+        use ardia_state::actions::Action;
+        use ardia_state::windows::WindowKind;
+
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let profile = world
+            .app
+            .store()
+            .dispatch(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .unwrap();
+        let state = world.app.store().snapshot();
+        let folder = crate::reconcile::canonical_profile_folder(&state, &profile);
+        let event = ardia_engine::ServiceEvent {
+            topic: "extensionInstalled".into(),
+            profile: Some(format!("/chromium/{folder}")),
+            off_the_record: false,
+            payload: json!({"id": "b".repeat(32), "name": "Work extension"}),
+        };
+        world.app.extension_installed(&event);
+        world.app.extension_installed(&event);
+        let pending = world.app.bridge.lock().extension_install_notices[&folder].len();
+        assert_eq!(pending, 1);
+        let lookup_fails = Arc::new(std::sync::atomic::AtomicBool::new(retry_succeeds.is_some()));
+        let lookup_fails_in_handler = lookup_fails.clone();
+        world
+            .engine
+            .set_service_handler("ac_extensions_list", move |_, _| {
+                if lookup_fails_in_handler.load(Ordering::Relaxed) {
+                    return Err(ardia_engine::EngineError::Cancelled);
+                }
+                let extensions = enabled
+                    .into_iter()
+                    .map(|enabled| {
+                        json!({
+                            "id": "b".repeat(32),
+                            "name": "Work extension",
+                            "enabled": enabled,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                Ok(json!({"extensions": extensions}))
+            });
+        let window = world
+            .app
+            .store()
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: Some(profile),
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        world.pump();
+        if let Some(retry_succeeds) = retry_succeeds {
+            let state = world.app.store().snapshot();
+            assert!(
+                state
+                    .window(window.as_str())
+                    .unwrap()
+                    .chrome
+                    .toasts
+                    .is_empty()
+            );
+            lookup_fails.store(!retry_succeeds, Ordering::Relaxed);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                world.app.poll_parked();
+                if retry_succeeds {
+                    world.pump();
+                }
+                let state = world.app.store().snapshot();
+                let pending = world
+                    .app
+                    .bridge
+                    .lock()
+                    .extension_install_notices
+                    .get(&folder)
+                    .is_some_and(|notices| {
+                        notices.iter().all(|notice| notice.get().lookup.is_none())
+                    });
+                let has_toast = !state
+                    .window(window.as_str())
+                    .unwrap()
+                    .chrome
+                    .toasts
+                    .is_empty();
+                if pending || has_toast {
+                    assert_eq!(has_toast, retry_succeeds);
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "extension lookup retry did not finish"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if !retry_succeeds {
+                assert_eq!(
+                    world.app.bridge.lock().extension_install_notices[&folder].len(),
+                    1
+                );
+                lookup_fails.store(false, Ordering::Relaxed);
+                world
+                    .app
+                    .show_extension_install_notices(&world.app.store().snapshot());
+                world.pump();
+            }
+        }
+        let state = world.app.store().snapshot();
+        let toasts = &state.window(window.as_str()).unwrap().chrome.toasts;
+        if enabled == Some(true) {
+            assert_eq!(toasts.len(), 1);
+            assert_eq!(toasts[0].message, "Work extension installed");
+        } else {
+            assert!(toasts.is_empty());
+        }
+        assert!(world.app.bridge.lock().extension_install_notices.is_empty());
+    }
+
+    #[test]
+    fn extension_confirmation_waits_for_the_installing_profiles_window() {
+        queued_extension_confirmation(Some(true), None);
+    }
+
+    #[test]
+    fn queued_extension_confirmation_is_discarded_if_disabled_or_removed() {
+        queued_extension_confirmation(Some(false), None);
+        queued_extension_confirmation(None, None);
+    }
+
+    #[test]
+    fn queued_extension_confirmation_survives_a_failed_lookup() {
+        queued_extension_confirmation(Some(true), Some(false));
+    }
+
+    #[test]
+    fn queued_extension_confirmation_retries_without_a_window_change() {
+        queued_extension_confirmation(Some(true), Some(true));
+    }
+
+    fn extension_confirmation_with_held_list() -> (
+        crate::tab_lifecycle::tests::World,
+        WindowId,
+        ardia_engine::ServiceEvent,
+    ) {
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let profile = world
+            .app
+            .store()
+            .dispatch(ardia_state::actions::Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .unwrap();
+        let folder =
+            crate::reconcile::canonical_profile_folder(&world.app.store().snapshot(), &profile);
+        let id = "b".repeat(32);
+        let installed = ardia_engine::ServiceEvent {
+            topic: "extensionInstalled".into(),
+            profile: Some(format!("/chromium/{folder}")),
+            off_the_record: false,
+            payload: json!({"id": id, "name": "Original extension"}),
+        };
+        world.app.extension_installed(&installed);
+        world.engine.set_service_handler("ac_extensions_list", move |_, _| {
+            Ok(json!({"extensions": [{"id": id, "name": "Original extension", "enabled": true}]}))
+        });
+        world.engine.gate().hold_services(&["ac_extensions_list"]);
+        let window = world
+            .app
+            .store()
+            .dispatch(ardia_state::actions::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: Some(profile),
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        (world, window, installed)
+    }
+
+    #[test]
+    fn queued_extension_confirmation_ignores_an_enabled_snapshot_after_invalidation() {
+        let (world, window, installed) = extension_confirmation_with_held_list();
+        world.pump();
+        assert!(!world.engine.gate().held().is_empty());
+        world.engine.emit(ardia_engine::EngineEvent::Service(
+            ardia_engine::ServiceEvent {
+                topic: "extensionInstallInvalidated".into(),
+                profile: installed.profile,
+                off_the_record: false,
+                payload: json!({"id": installed.payload["id"]}),
+            },
+        ));
+        world.engine.gate().stop_holding();
+        assert_ne!(world.engine.gate().release_all(), 0);
+        world.app.poll_parked();
+        world.pump();
+        assert!(
+            world
+                .app
+                .store()
+                .snapshot()
+                .window(window.as_str())
+                .unwrap()
+                .chrome
+                .toasts
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn extension_update_preserves_queued_confirmation() {
+        let (world, window, installed) = extension_confirmation_with_held_list();
+        world.engine.emit(ardia_engine::EngineEvent::Service(
+            ardia_engine::ServiceEvent {
+                topic: "extensionInstallInvalidated".into(),
+                profile: installed.profile,
+                off_the_record: false,
+                payload: json!({"id": installed.payload["id"], "reason": "update"}),
+            },
+        ));
+        world.pump();
+        world.engine.gate().stop_holding();
+        world.engine.gate().release_all();
+        world.app.poll_parked();
+        world.pump();
+        let state = world.app.store().snapshot();
+        let toasts = &state.window(window.as_str()).unwrap().chrome.toasts;
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].message, "Original extension installed");
+    }
+
+    #[test]
+    fn extension_update_rechecks_an_in_flight_confirmation() {
+        let (world, window, installed) = extension_confirmation_with_held_list();
+        world.pump();
+        assert!(!world.engine.gate().held().is_empty());
+        let id = installed.payload["id"].clone();
+        world.engine.set_service_handler("ac_extensions_list", move |_, _| {
+            Ok(json!({"extensions": [{"id": installed.payload["id"], "name": "Original extension", "enabled": false}]}))
+        });
+        world.engine.emit(ardia_engine::EngineEvent::Service(
+            ardia_engine::ServiceEvent {
+                topic: "extensionInstallInvalidated".into(),
+                profile: installed.profile,
+                off_the_record: false,
+                payload: json!({"id": id, "reason": "update"}),
+            },
+        ));
+        assert_ne!(world.engine.gate().release_all(), 0);
+        world.app.poll_parked();
+        world.pump();
+        let state = world.app.store().snapshot();
+        assert!(
+            state
+                .window(window.as_str())
+                .unwrap()
+                .chrome
+                .toasts
+                .is_empty()
+        );
+        assert!(!world.engine.gate().held().is_empty());
+
+        world.engine.gate().stop_holding();
+        assert_ne!(world.engine.gate().release_all(), 0);
+        world.app.poll_parked();
+        world.pump();
+        let state = world.app.store().snapshot();
+        assert!(
+            state
+                .window(window.as_str())
+                .unwrap()
+                .chrome
+                .toasts
+                .is_empty()
+        );
+        assert!(world.app.bridge.lock().extension_install_notices.is_empty());
+    }
+
+    #[test]
+    fn a_reinstall_supersedes_a_queued_or_in_flight_confirmation() {
+        for in_flight in [false, true] {
+            let (world, window, mut installed) = extension_confirmation_with_held_list();
+            if in_flight {
+                world.pump();
+                assert!(!world.engine.gate().held().is_empty());
+            }
+            installed.payload["name"] = json!("Reinstalled extension");
+            world.app.extension_installed(&installed);
+            world.engine.gate().stop_holding();
+            world.engine.gate().release_all();
+            world.app.poll_parked();
+            world.pump();
+            let state = world.app.store().snapshot();
+            let toasts = &state.window(window.as_str()).unwrap().chrome.toasts;
+            assert_eq!(toasts.len(), 1);
+            assert_eq!(toasts[0].message, "Reinstalled extension installed");
+        }
+    }
+
+    #[test]
+    fn extension_install_event_shows_a_toast_only_for_its_regular_profile() {
+        let world = crate::tab_lifecycle::tests::World::new(0);
+        let window = world.app.window_of(&world.front).unwrap();
+        let state = world.app.store().snapshot();
+        let profile = &state.window(window.as_str()).unwrap().profile_id;
+        let folder = crate::reconcile::canonical_profile_folder(&state, profile);
+        let profile_path = format!("/chromium/{folder}");
+        let id = "a".repeat(32);
+        let send = |profile: &str, id: &str, name: &str, private: bool| {
+            let payload = json!({
+                "profile": profile,
+                "id": id,
+                "name": name,
+                "offTheRecord": private,
+            });
+            let event =
+                ardia_engine::abi::decode_service_event("extensionInstalled", &payload.to_string());
+            world
+                .app
+                .apply_counted_events(vec![crate::counted::Counted::new(event)]);
+        };
+        let toasts = || {
+            world
+                .app
+                .store()
+                .snapshot()
+                .window(window.as_str())
+                .unwrap()
+                .chrome
+                .toasts
+                .clone()
+        };
+        assert!(toasts().is_empty());
+        send("/chromium/Profile other", &id, "Other extension", false);
+        send(&profile_path, &id, "Private extension", true);
+        send(&profile_path, "../bad", "Malformed extension", false);
+        send(&profile_path, &id, "\n\t", false);
+        assert!(toasts().is_empty());
+
+        send(&profile_path, &id, "  Sample\n Extension ", false);
+        let toasts = toasts();
+        assert_eq!(toasts.len(), 1);
+        let toast = &toasts[0];
+        assert_eq!(toast.message, "Sample Extension installed");
+        assert_eq!(toast.kind, ardia_state::windows::ToastKind::Info);
+        assert!(toast.expires_at.is_some());
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
