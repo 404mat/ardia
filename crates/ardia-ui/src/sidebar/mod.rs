@@ -11,6 +11,7 @@ pub mod folders;
 pub mod footer;
 pub mod group_list;
 pub mod header;
+pub mod header_room;
 pub mod hover_card;
 pub mod hover_wake;
 pub mod icon_picker;
