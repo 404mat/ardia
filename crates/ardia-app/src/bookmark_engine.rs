@@ -1120,6 +1120,45 @@ fn collect_local_rejected_urls(
     }
 }
 
+fn collect_recreated_subtree_ids<'a>(base: &'a Flat, attempt: &'a Flat) -> HashSet<&'a str> {
+    let mut roots: Vec<&'a str> = Vec::new();
+    for (id, attempt_node) in &attempt.nodes {
+        if let Some(base_node) = base.nodes.get(id)
+            && base_node.parent.is_some()
+            && (base_node.key != attempt_node.key || base_node.folder != attempt_node.folder)
+        {
+            roots.push(id.as_str());
+        }
+    }
+    if roots.is_empty() {
+        return HashSet::new();
+    }
+    let mut ids: HashSet<&'a str> = HashSet::new();
+    let mut stack = roots.clone();
+    while let Some(cur) = stack.pop() {
+        if !ids.insert(cur) {
+            continue;
+        }
+        if let Some(kids) = attempt.children.get(cur) {
+            stack.extend(kids.iter().map(String::as_str));
+        }
+    }
+    let mut base_stack = roots;
+    let mut base_seen: HashSet<&'a str> = HashSet::new();
+    while let Some(cur) = base_stack.pop() {
+        if !base_seen.insert(cur) {
+            continue;
+        }
+        if attempt.nodes.contains_key(cur) {
+            ids.insert(cur);
+        }
+        if let Some(kids) = base.children.get(cur) {
+            base_stack.extend(kids.iter().map(String::as_str));
+        }
+    }
+    ids
+}
+
 fn rescue_pending_ops(
     desired: &Flat,
     rescue_ids: &HashSet<&str>,
@@ -1535,11 +1574,28 @@ fn prepare_read_work(inputs: ReadInputs) -> Option<ReadWork> {
                     let attempt_clean = flat_without_rejected(attempt, Some(base), &rejected_urls);
                     let pre_edits = rebase_ops(base, &attempt_clean, &engine);
                     let post_edits = rebase_ops(&attempt_clean, &desired_clean, &engine);
-                    let after_pre = if pre_edits.is_empty() {
+                    let mut after_pre = if pre_edits.is_empty() {
                         (*fetched).clone()
                     } else {
                         apply_ops(&fetched, &pre_edits, &engine)
                     };
+                    let recreated_missing: HashSet<&str> =
+                        collect_recreated_subtree_ids(base, &attempt_clean)
+                            .into_iter()
+                            .filter(|id| !after_pre.nodes.contains_key(*id))
+                            .collect();
+                    if !recreated_missing.is_empty() {
+                        let restore_ops = rescue_pending_ops(
+                            &attempt_clean,
+                            &recreated_missing,
+                            &after_pre,
+                            &rejected_urls,
+                            &engine,
+                        );
+                        if !restore_ops.is_empty() {
+                            after_pre = apply_ops(&after_pre, &restore_ops, &engine);
+                        }
+                    }
                     if post_edits.is_empty() {
                         after_pre
                     } else {
@@ -5916,11 +5972,11 @@ mod tests {
         } = prepare_read_work(ReadInputs {
             engine: String::new(),
             answer: fetched_still_old_key,
-            shadow: Some(base),
-            pending_attempt: Some(attempt),
+            shadow: Some(Arc::clone(&base)),
+            pending_attempt: Some(Arc::clone(&attempt)),
             shown_tree: None,
             synced_tree: None,
-            current_tree: Some(current),
+            current_tree: Some(Arc::clone(&current)),
             rejected_urls: HashMap::new(),
             now: 21,
         })
@@ -5944,6 +6000,81 @@ mod tests {
                 BookmarkId::new(concurrent_child.as_str())
             ]
         );
+
+        let fetched_after_remove_only = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let ReadWork::Apply {
+            next_tree: restored_tree,
+            to_send: restore_send,
+            ..
+        } = prepare_read_work(ReadInputs {
+            engine: String::new(),
+            answer: fetched_after_remove_only.clone(),
+            shadow: Some(Arc::clone(&base)),
+            pending_attempt: Some(Arc::clone(&attempt)),
+            shown_tree: None,
+            synced_tree: None,
+            current_tree: Some(Arc::clone(&current)),
+            rejected_urls: HashMap::new(),
+            now: 22,
+        })
+        .expect("read work remove only")
+        else {
+            panic!("expected ReadWork::Apply");
+        };
+        assert_eq!(
+            restored_tree.children(&folder_id),
+            &[BookmarkId::new(existing_child.as_str())]
+        );
+        let mut sim_removed = flat_from_engine(&fetched_after_remove_only, "").unwrap();
+        let reply_removed = strict_chrome_apply(&mut sim_removed, &restore_send, "");
+        assert_eq!(reply_removed["skipped"], 0);
+        assert_eq!(
+            sim_removed.nodes[&folder_id].key.as_deref(),
+            Some("new-key")
+        );
+        assert_eq!(
+            sim_removed.children[&folder_id],
+            vec![existing_child.clone()]
+        );
+
+        let fetched_empty_recreated = json!({
+            "bar": { "id": bar, "k": "f", "t": "Bookmarks Bar", "a": 1, "c": [
+                { "id": folder_id, "k": "f", "t": "Shared Folder", "a": 2, "key": "new-key", "c": [
+                    { "id": concurrent_child, "k": "u", "t": "Concurrent Chrome", "u": "https://concurrent.example/", "a": 4 }
+                ] }
+            ] },
+            "other": { "id": other, "k": "f", "t": "Other Bookmarks", "a": 1, "c": [] }
+        });
+        let ReadWork::Apply {
+            next_tree: restored_child_tree,
+            to_send: restore_child_send,
+            ..
+        } = prepare_read_work(ReadInputs {
+            engine: String::new(),
+            answer: fetched_empty_recreated.clone(),
+            shadow: Some(Arc::clone(&base)),
+            pending_attempt: Some(Arc::clone(&attempt)),
+            shown_tree: None,
+            synced_tree: None,
+            current_tree: Some(Arc::clone(&current)),
+            rejected_urls: HashMap::new(),
+            now: 23,
+        })
+        .expect("read work missing child")
+        else {
+            panic!("expected ReadWork::Apply");
+        };
+        let mut sim_missing_child = flat_from_engine(&fetched_empty_recreated, "").unwrap();
+        let reply_missing_child =
+            strict_chrome_apply(&mut sim_missing_child, &restore_child_send, "");
+        assert_eq!(reply_missing_child["skipped"], 0);
+        assert!(sim_missing_child.nodes.contains_key(&existing_child));
+        assert!(sim_missing_child.nodes.contains_key(&concurrent_child));
+        assert!(restored_child_tree.get(&existing_child).is_some());
+        assert!(restored_child_tree.get(&concurrent_child).is_some());
     }
 
     #[test]
