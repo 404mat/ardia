@@ -21,7 +21,7 @@ void PrepareLinuxAppHost();
 bool StartLinuxAppHost();
 void StopLinuxAppHost();
 std::optional<std::string> AskLinuxAppQuestion(const base::DictValue& question);
-void HandleLinuxAppUnhandledKey(content::WebContents* contents,
+bool HandleLinuxAppUnhandledKey(content::WebContents* contents,
                                 const input::NativeWebKeyboardEvent& event);
 bool LinuxAppHostTakesOpenUrls();
 void DeliverLinuxAppOpenUrls();

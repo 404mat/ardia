@@ -39,6 +39,7 @@ struct LinuxDesktopEnvironment {
   std::vector<std::string> search_path;
 };
 
+void CaptureLinuxLaunchArgs();
 void InitializeLinuxLaunchConfig();
 
 std::optional<std::string> WellFormedLinuxVersion(std::string_view text);

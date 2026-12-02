@@ -56,6 +56,11 @@ LinuxAppLibraryState& AppLibraryStorage() {
   return *state;
 }
 
+std::vector<std::string>& OriginalLaunchArgs() {
+  static base::NoDestructor<std::vector<std::string>> args;
+  return *args;
+}
+
 std::optional<std::string> NonEmptyVariable(base::Environment& environment, const std::string& name) {
   auto value = environment.GetVar(name);
   if (!value || value->empty()) {
@@ -276,13 +281,29 @@ base::FilePath LinuxAppLibraryPath() {
   return AppLibraryStorage().path;
 }
 
+void CaptureLinuxLaunchArgs() {
+  std::string cmdline;
+  if (base::ReadFileToString(base::FilePath("/proc/self/cmdline"), &cmdline)) {
+    OriginalLaunchArgs() = base::SplitString(
+        cmdline, std::string_view("\0", 1), base::KEEP_WHITESPACE,
+        base::SPLIT_WANT_ALL);
+  }
+}
+
 void InitializeLinuxLaunchConfig() {
   static bool initialized = false;
-  if (std::exchange(initialized, true) ||
-      CommandLine().HasSwitch(switches::kProcessType)) {
+  if (std::exchange(initialized, true)) {
+    return;
+  }
+  const auto original_args = std::exchange(OriginalLaunchArgs(), {});
+  if (CommandLine().HasSwitch(switches::kProcessType)) {
     return;
   }
   auto* command = base::CommandLine::ForCurrentProcess();
+  const std::string cli_data_dir = linux_app::DataDirSwitchValue(
+      original_args.empty() ? command->argv() : original_args,
+      command->GetSwitchValueNative(
+          std::string(linux_app::kDataDirSwitchName)));
   const auto environment = base::Environment::Create();
   if (!command->HasSwitch(kBackgroundSwitch) &&
       environment->GetVar("ARDIA_BACKGROUND").value_or("") == "1") {
@@ -310,10 +331,6 @@ void InitializeLinuxLaunchConfig() {
       command->AppendSwitch(switches::kNoDefaultBrowserCheck);
       command->AppendSwitch(switches::kHideCrashRestoreBubble);
       command->AppendSwitch("keep-old-history");
-      const std::string cli_data_dir = linux_app::DataDirSwitchValue(
-          command->argv(),
-          command->GetSwitchValueNative(
-              std::string(linux_app::kDataDirSwitchName)));
       const auto data_dir = linux_app::ResolveAppDataDir(
           cli_data_dir,
           environment->GetVar("ARDIA_DATA_DIR").value_or(""),

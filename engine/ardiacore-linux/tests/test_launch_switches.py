@@ -55,6 +55,12 @@ inline bool ReadFileToStringWithMaxSize(const FilePath& path, std::string* conte
   }
   return true;
 }
+inline std::string proc_cmdline;
+inline bool ReadFileToString(const FilePath& path, std::string* contents) {
+  if (path.value() != "/proc/self/cmdline" || proc_cmdline.empty()) return false;
+  *contents = proc_cmdline;
+  return true;
+}
 enum BasePathKey { DIR_EXE };
 class PathService {
  public:
@@ -78,8 +84,8 @@ inline FilePath MakeAbsoluteFilePath(const FilePath& path) {
   auto resolved = std::filesystem::canonical(path.value(), error);
   return error ? FilePath() : FilePath(resolved.string());
 }
-enum WhitespaceHandling { TRIM_WHITESPACE };
-enum SplitResult { SPLIT_WANT_NONEMPTY };
+enum WhitespaceHandling { KEEP_WHITESPACE, TRIM_WHITESPACE };
+enum SplitResult { SPLIT_WANT_ALL, SPLIT_WANT_NONEMPTY };
 enum TrimPositions { TRIM_ALL };
 inline std::string_view TrimWhitespaceASCII(std::string_view text, TrimPositions) {
   const auto first = text.find_first_not_of(" \t\r\n");
@@ -91,12 +97,14 @@ inline bool IsStringASCII(std::string_view text) {
   return true;
 }
 inline std::vector<std::string> SplitString(std::string_view text, std::string_view separator,
-                                          WhitespaceHandling, SplitResult) {
+                                          WhitespaceHandling whitespace, SplitResult split) {
   std::vector<std::string> parts;
-  while (!text.empty()) {
-    const auto comma = text.find(separator);
-    const auto part = TrimWhitespaceASCII(text.substr(0, comma), TRIM_ALL);
-    if (!part.empty()) parts.emplace_back(part);
+  if (text.empty()) return parts;
+  for (;;) {
+    const auto comma = text.find_first_of(separator);
+    auto part = text.substr(0, comma);
+    if (whitespace == TRIM_WHITESPACE) part = TrimWhitespaceASCII(part, TRIM_ALL);
+    if (split == SPLIT_WANT_ALL || !part.empty()) parts.emplace_back(part);
     if (comma == std::string_view::npos) break;
     text.remove_prefix(comma + separator.size());
   }
@@ -114,12 +122,19 @@ class CommandLine {
   FilePath GetSwitchValuePath(std::string_view name) const { return FilePath(GetSwitchValueASCII(name)); }
   void AppendSwitch(std::string_view name) { AppendSwitchNative(name, ""); }
   void AppendSwitchASCII(std::string_view name, const std::string& value) { AppendSwitchNative(name, value); }
-  void AppendSwitchNative(std::string_view name, const std::string& value) { switches_[std::string(name)] = value; }
-  void SetArgv(std::vector<std::string> argv) { argv_ = std::move(argv); }
+  void AppendSwitchNative(std::string_view name, const std::string& value) {
+    switches_[std::string(name)] = value;
+    std::string argument = "--" + std::string(name);
+    if (!value.empty()) argument += "=" + value;
+    argv_.insert(argv_.begin() + begin_args_, std::move(argument));
+    ++begin_args_;
+  }
+  void AppendArgNative(const std::string& argument) { argv_.push_back(argument); }
   const std::vector<std::string>& argv() const { return argv_; }
  private:
   std::map<std::string, std::string, std::less<>> switches_;
   std::vector<std::string> argv_ = {"ardia"};
+  size_t begin_args_ = 1;
 };
 class Environment {
  public:
@@ -174,17 +189,27 @@ int main(int argc, char** argv) {
   const std::string scenario = argv[1];
   const std::string_view example_experiment = "example";
   auto* command = base::CommandLine::ForCurrentProcess();
-  std::vector<std::string> raw_argv = {"ardia"};
-  bool raw_mode = scenario == "app-library-data-dir";
+  const bool raw_mode = scenario == "app-library-data-dir";
+  if (raw_mode) {
+    base::proc_cmdline.append("ardia", 6);
+    for (int i = 4; i < argc; ++i) {
+      base::proc_cmdline.append(argv[i]);
+      base::proc_cmdline.push_back('\0');
+    }
+  }
+  ardiacore::CaptureLinuxLaunchArgs();
+  bool parse_switches = true;
   for (int i = 4; i < argc; ++i) {
     const std::string argument = argv[i];
     if (raw_mode) {
-      raw_argv.push_back(argument);
-      if (argument.starts_with("--") && argument.size() > 2) {
+      parse_switches &= argument != "--";
+      if (parse_switches && argument.starts_with("--") && argument.size() > 2) {
         const std::string body = argument.substr(2);
         const auto equals = body.find('=');
         if (equals == std::string::npos) command->AppendSwitch(body);
         else command->AppendSwitchNative(body.substr(0, equals), body.substr(equals + 1));
+      } else {
+        command->AppendArgNative(argument);
       }
       continue;
     }
@@ -192,7 +217,6 @@ int main(int argc, char** argv) {
     if (equals == std::string::npos) command->AppendSwitch(argument);
     else command->AppendSwitchNative(argument.substr(0, equals), argument.substr(equals + 1));
   }
-  command->SetArgv(std::move(raw_argv));
   ardiacore::InitializeLinuxLaunchConfig();
   ardiacore::InitializeLinuxLaunchConfig();
   ardiacore::DecideTestGateAtStartup();
@@ -486,11 +510,13 @@ class LaunchSwitchTests(unittest.TestCase):
         self.run_case(
             'app-library-data-dir',
             '--data-dir',
-            '/tmp/ardia-space',
+            '/custom/path',
+            '--lang=en',
             environment={
                 'FIXTURE_EXE_DIR': str(bundle),
+                'ARDIA_BACKGROUND': '1',
                 'ARDIA_DATA_DIR': '/tmp/ardia-env',
-                'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-space',
+                'FIXTURE_EXPECTED_DATA_DIR': '/custom/path',
             },
         )
         self.run_case(
@@ -510,7 +536,7 @@ class LaunchSwitchTests(unittest.TestCase):
                 'FIXTURE_EXE_DIR': str(bundle),
                 'XDG_DATA_HOME': 'cache',
                 'HOME': '/home/lee',
-                'FIXTURE_EXPECTED_DATA_DIR': '/home/lee/.local/share/ardia-gpui',
+                'FIXTURE_EXPECTED_DATA_DIR': 'cache/ardia-gpui',
             },
         )
 

@@ -126,14 +126,11 @@ uint32_t ReadyBitsFromPollEvents(uint32_t interest,
                                  bool writable,
                                  bool hup_or_error) {
   uint32_t ready = 0;
-  if ((interest & ARDIA_ENGINE_FD_READABLE) && readable) {
+  if (hup_or_error || ((interest & ARDIA_ENGINE_FD_READABLE) && readable)) {
     ready |= ARDIA_ENGINE_FD_READABLE;
   }
-  if ((interest & ARDIA_ENGINE_FD_WRITABLE) && writable) {
+  if ((interest & ARDIA_ENGINE_FD_WRITABLE) && (writable || hup_or_error)) {
     ready |= ARDIA_ENGINE_FD_WRITABLE;
-  }
-  if (hup_or_error) {
-    return ARDIA_ENGINE_FD_READABLE | ARDIA_ENGINE_FD_WRITABLE;
   }
   return ready;
 }

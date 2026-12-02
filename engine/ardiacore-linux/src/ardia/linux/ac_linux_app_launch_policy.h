@@ -89,7 +89,7 @@ inline std::optional<std::string> ResolveAppDataDir(
   if (!env_data_dir.empty()) {
     return TrimTrailingSlashes(env_data_dir);
   }
-  if (!xdg_data_home.empty() && xdg_data_home.front() == '/') {
+  if (!xdg_data_home.empty()) {
     return JoinPath(xdg_data_home, kDefaultAppDataFolder);
   }
   if (!home.empty()) {

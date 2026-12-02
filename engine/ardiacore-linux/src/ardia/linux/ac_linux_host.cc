@@ -323,7 +323,7 @@ extern bool (*g_ardia_linux_off_the_record_navigation)(content::WebContents*, co
 extern void (*g_ardia_linux_devtools_opened_tab)(content::WebContents*, content::WebContents*, const GURL&);
 extern void (*g_ardia_linux_devtools_open_url)(Profile*, const GURL&);
 extern void (*g_ardia_linux_drag_ended)(BrowserWindowInterface*);
-extern void (*g_ardia_linux_unhandled_key)(content::WebContents*, const input::NativeWebKeyboardEvent&);
+extern bool (*g_ardia_linux_unhandled_key)(content::WebContents*, const input::NativeWebKeyboardEvent&);
 extern void (*g_ardia_linux_minimum_size)(const BrowserWindowInterface*, gfx::Size* minimum);
 extern bool (*g_ardia_linux_pins_window_size)(const BrowserWindowInterface*);
 extern const char* (*g_ardia_linux_window_class)(const BrowserWindowInterface*);
@@ -8991,8 +8991,7 @@ void StartLinuxHost() {
   g_ardia_auto_picture_in_picture_off = true;
   g_ardia_linux_unhandled_key = [](content::WebContents* contents, const input::NativeWebKeyboardEvent& event) {
     if (ardiacore::LinuxAppHostActive()) {
-      ardiacore::HandleLinuxAppUnhandledKey(contents, event);
-      return;
+      return ardiacore::HandleLinuxAppUnhandledKey(contents, event);
     }
     const int modifiers = event.GetModifiers();
     if (!ardia::desktop_keys::IsUnhandledEscape({
@@ -9001,11 +9000,12 @@ void StartLinuxHost() {
             .control = (modifiers & blink::WebInputEvent::kControlKey) != 0,
             .alt = (modifiers & blink::WebInputEvent::kAltKey) != 0,
             .meta = (modifiers & blink::WebInputEvent::kMetaKey) != 0})) {
-      return;
+      return false;
     }
     for (const auto& [id, host] : Hosts()) {
-      if (host->ReportUnhandledEscape(contents)) return;
+      if (host->ReportUnhandledEscape(contents)) break;
     }
+    return false;
   };
   ardia::LinuxOpenUrlsSink open_urls;
   open_urls.has_window = base::BindRepeating([] {

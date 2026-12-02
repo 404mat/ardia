@@ -115,7 +115,7 @@ void TestReadableWritableAndHup(GMainContext* context) {
   fds[1] = -1;
   PumpContext(context, 1);
   assert(read_state.calls == 3);
-  assert((read_state.last_bits & ARDIA_ENGINE_FD_READABLE) != 0);
+  assert(read_state.last_bits == ARDIA_ENGINE_FD_READABLE);
 
   registry.Unwatch(read_id);
   assert(registry.Count() == 0);

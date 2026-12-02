@@ -1167,11 +1167,11 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return true;
   }
 
-  void HandleUnhandledKey(content::WebContents* contents,
+  bool HandleUnhandledKey(content::WebContents* contents,
                           const input::NativeWebKeyboardEvent& event) {
     if (!TheLifecycle().OnUiThread() || !TheLifecycle().CanDeliverCallback() ||
         !contents) {
-      return;
+      return false;
     }
     const char* kind = nullptr;
     switch (event.GetType()) {
@@ -1183,12 +1183,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
         kind = "up";
         break;
       default:
-        return;
+        return false;
     }
     Browser* browser = BrowserOf(contents);
     auto hosted = browser ? hosted_.find(browser) : hosted_.end();
     if (hosted == hosted_.end()) {
-      return;
+      return false;
     }
     std::string characters = KeyboardText(event.text);
     std::string unmodified = KeyboardText(event.unmodified_text);
@@ -1222,7 +1222,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
       question.Set("tab", observer->key());
     }
     question.Set("event", std::move(key_event));
-    AskQuestion(question);
+    const std::optional<std::string> answer_json = AskQuestion(question);
+    if (!answer_json) {
+      return false;
+    }
+    const std::optional<base::Value> answer =
+        base::JSONReader::Read(*answer_json, base::JSON_PARSE_RFC);
+    return answer && answer->is_bool() && answer->GetBool();
   }
 
   bool TakesOpenUrls() const {
@@ -1415,13 +1421,22 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (closing) {
       return;
     }
-    quit_committed_ = false;
+    const bool cancelled_committed_quit = std::exchange(quit_committed_, false);
     if (!keep_alive_ &&
         (TheLifecycle().phase() == AppPhase::kRunning ||
          TheLifecycle().phase() == AppPhase::kStarting)) {
       keep_alive_ = std::make_unique<ScopedKeepAlive>(
           KeepAliveOrigin::APP_CONTROLLER, KeepAliveRestartOption::DISABLED);
     }
+    if (cancelled_committed_quit) {
+      EmitQuitCancelled();
+    }
+  }
+
+  void EmitQuitCancelled() {
+    base::DictValue cancelled;
+    cancelled.Set("event", "quitCancelled");
+    Emit("bridge", std::move(cancelled));
   }
 
   void CheckTerminateHeld(uint64_t attempt) {
@@ -1869,8 +1884,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
         if (!hosted.shown.empty()) {
           const bool restored =
               hosted.parent != 0 && hosted.parent <= 0xFFFFFFFFu &&
-              hosted.parent != parent && hosted.place.width > 0 &&
-              hosted.place.height > 0 &&
+              hosted.place.width > 0 && hosted.place.height > 0 &&
               ShowX11PageInParent(page_xid, static_cast<uint32_t>(hosted.parent),
                                   hosted.place.x, hosted.place.y,
                                   hosted.place.width, hosted.place.height,
@@ -2397,9 +2411,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       if (args.FindBool("quit").value_or(false)) {
         CommitQuit();
       } else {
-        base::DictValue cancelled;
-        cancelled.Set("event", "quitCancelled");
-        Emit("bridge", std::move(cancelled));
+        EmitQuitCancelled();
         chrome::OnClosingAllBrowsers(false);
       }
       return;
@@ -3233,12 +3245,9 @@ std::optional<std::string> AskLinuxAppQuestion(const base::DictValue& question) 
   return TheHost().AskQuestion(question);
 }
 
-void HandleLinuxAppUnhandledKey(content::WebContents* contents,
+bool HandleLinuxAppUnhandledKey(content::WebContents* contents,
                                 const input::NativeWebKeyboardEvent& event) {
-  if (!LinuxAppLibraryMode()) {
-    return;
-  }
-  TheHost().HandleUnhandledKey(contents, event);
+  return LinuxAppLibraryMode() && TheHost().HandleUnhandledKey(contents, event);
 }
 
 bool LinuxAppHostTakesOpenUrls() {

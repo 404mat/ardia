@@ -146,9 +146,12 @@ void TestFdWatchHelpers() {
   assert(ReadyBitsFromPollEvents(ARDIA_ENGINE_FD_WRITABLE, false, true, false) ==
          ARDIA_ENGINE_FD_WRITABLE);
   assert(ReadyBitsFromPollEvents(ARDIA_ENGINE_FD_READABLE, false, false, true) ==
-         (ARDIA_ENGINE_FD_READABLE | ARDIA_ENGINE_FD_WRITABLE));
+         ARDIA_ENGINE_FD_READABLE);
   assert(ReadyBitsFromPollEvents(ARDIA_ENGINE_FD_WRITABLE, false, false, true) ==
          (ARDIA_ENGINE_FD_READABLE | ARDIA_ENGINE_FD_WRITABLE));
+  assert(ReadyBitsFromPollEvents(
+             ARDIA_ENGINE_FD_READABLE | ARDIA_ENGINE_FD_WRITABLE, false, false,
+             true) == (ARDIA_ENGINE_FD_READABLE | ARDIA_ENGINE_FD_WRITABLE));
   assert(ReadyBitsFromPollEvents(
              ARDIA_ENGINE_FD_READABLE | ARDIA_ENGINE_FD_WRITABLE, true, true,
              false) == (ARDIA_ENGINE_FD_READABLE | ARDIA_ENGINE_FD_WRITABLE));
@@ -243,7 +246,7 @@ void TestLaunchPolicyAndGeometry() {
   assert(ResolveAppDataDir("", "", "/tmp/xdg/", "/home/u") ==
          std::optional<std::string>("/tmp/xdg/ardia-gpui"));
   assert(ResolveAppDataDir("", "", "cache", "/home/lee") ==
-         std::optional<std::string>("/home/lee/.local/share/ardia-gpui"));
+         std::optional<std::string>("cache/ardia-gpui"));
   assert(ResolveAppDataDir("", "", "", "/home/u/") ==
          std::optional<std::string>("/home/u/.local/share/ardia-gpui"));
   assert(ChromiumUserDataDirFor("/tmp/scratch") == "/tmp/scratch/Chromium");
