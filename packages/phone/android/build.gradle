@@ -135,6 +135,7 @@ androidComponents {
       lab.set(findProperty('ardiaLab') == 'true')
     }
     variant.sources.assets?.addGeneratedSourceDirectory(task, { CompileSyncBundle compile -> compile.outputDir })
+    variant.sources.assets?.addStaticSourceDirectory(file("${repository}/packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/PageMedia").absolutePath)
     if (phononBuilt) {
       def phonon = tasks.register("stage${variant.name.capitalize()}Phonon", StagePhonon) {
         built.set(file(phononBuilt))
