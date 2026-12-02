@@ -108,7 +108,13 @@ fn a_copy_runs_in_the_engine_its_source_page_runs_in() {
         tab: tab.clone(),
         engine: Some(PageEngine::Webkit),
     });
-    let copy = w.act(Action::DuplicateTab { tab }).tab.expect("a copy");
+    let copy = w
+        .act(Action::DuplicateTab {
+            tab,
+            background: false,
+        })
+        .tab
+        .expect("a copy");
     assert_eq!(tab_engine(&w.state, copy.as_str()), PageEngine::Webkit);
     assert_eq!(
         w.state.tabs[&copy].engine, None,
